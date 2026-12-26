@@ -242,6 +242,18 @@ public final class CapsuleShape extends CollisionShape {
     }
 
     @Override
+    public Runnable savePlacement() {
+        var placed = super.savePlacement();
+        var first = new Point3f(endpoint1);
+        var second = new Point3f(endpoint2);
+        return () -> {
+            placed.run();
+            endpoint1.set(first);
+            endpoint2.set(second);
+        };
+    }
+
+    @Override
     public CapsuleShape copy() {
         return new CapsuleShape(new Point3f(endpoint1), new Point3f(endpoint2), radius);
     }

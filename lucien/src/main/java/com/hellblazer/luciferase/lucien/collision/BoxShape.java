@@ -200,6 +200,16 @@ public final class BoxShape extends CollisionShape {
     }
 
     @Override
+    public Runnable savePlacement() {
+        var placed = super.savePlacement();
+        var box = bounds;
+        return () -> {
+            placed.run();
+            bounds = box;
+        };
+    }
+
+    @Override
     public BoxShape copy() {
         return new BoxShape(new Point3f(position), new Vector3f(halfExtents));
     }

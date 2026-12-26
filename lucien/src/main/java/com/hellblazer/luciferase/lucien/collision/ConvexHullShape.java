@@ -118,6 +118,20 @@ public final class ConvexHullShape extends CollisionShape {
     }
 
     @Override
+    public Runnable savePlacement() {
+        var placed = super.savePlacement();
+        var corners = vertices.stream().map(Point3f::new).toList();
+        var box = cachedBounds;
+        return () -> {
+            placed.run();
+            for (var i = 0; i < corners.size(); i++) {
+                vertices.get(i).set(corners.get(i));
+            }
+            cachedBounds = box;
+        };
+    }
+
+    @Override
     public ConvexHullShape copy() {
         // Deep-copy the vertices: translate() mutates every vertex in place, so a shared list would corrupt the
         // original (Luciferase-v2na8). The constructor re-adds position to its input, so back-transform the stored

@@ -144,6 +144,17 @@ public class TriangleMeshData {
         invalidateBounds();
     }
     
+    /** Saves where the vertices are, so that a {@link #transform} can be put back exactly. */
+    Runnable saveVertices() {
+        var saved = vertices.stream().map(Point3f::new).toList();
+        return () -> {
+            for (var i = 0; i < saved.size(); i++) {
+                vertices.get(i).set(saved.get(i));
+            }
+            invalidateBounds();
+        };
+    }
+
     /**
      * Scale the mesh by the given factors
      */

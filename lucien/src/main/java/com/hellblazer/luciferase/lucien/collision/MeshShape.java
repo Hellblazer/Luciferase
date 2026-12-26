@@ -90,6 +90,18 @@ public final class MeshShape extends CollisionShape {
     }
 
     @Override
+    public Runnable savePlacement() {
+        var placed = super.savePlacement();
+        var mesh = meshData.saveVertices();
+        var box = cachedBounds;
+        return () -> {
+            placed.run();
+            mesh.run();
+            cachedBounds = box;
+        };
+    }
+
+    @Override
     public MeshShape copy() {
         // Deep-copy the mesh data: translate() mutates it via transform(), so a shared instance would corrupt the
         // original (Luciferase-v2na8).

@@ -781,9 +781,10 @@ public class ForestEntityManager<Key extends SpatialKey<Key>, ID extends EntityI
         Throwable thrown = null;
         try {
             // The caller's shape object goes to the new tree and is moved there. The old tree is given a copy of it
-            // first, so that nothing there reads the object while it moves
+            // first, so that nothing there reads the object while it moves. A tree that refuses the moved shape leaves
+            // the object as it was: where it is was saved first
+            var putBack = shape == null ? null : shape.savePlacement();
             var swapped = false;
-            var translated = new boolean[1];
             var copied = false;
             try {
                 if (shape != null) {
@@ -792,14 +793,7 @@ public class ForestEntityManager<Key extends SpatialKey<Key>, ID extends EntityI
                 }
                 copy.into(newIndex, () -> copy.fileInto(newIndex), () -> {
                     if (shape != null) {
-                        // The new tree takes a copy at the new position first: a tree that refuses the shape does so
-                        // before the caller's object is touched. Setting a shape gives the entity the shape's box, and
-                        // its box may have been written since
-                        var there = shape.copy();
-                        there.translate(delta);
-                        newIndex.setCollisionShape(entityId, there, copy.kept());
                         shape.translate(delta);
-                        translated[0] = true;
                         newIndex.setCollisionShape(entityId, shape, copy.kept());
                     }
                     newIndex.getEntityManager().recordDynamicsSample(entityId, newPosition);
@@ -807,15 +801,8 @@ public class ForestEntityManager<Key extends SpatialKey<Key>, ID extends EntityI
                 copied = true;
             } finally {
                 if (!copied && swapped) {
-                    if (translated[0]) {
-                        // The new tree took the shape and then failed on the caller's object: the old one keeps its
-                        // copy, and the object goes back
-                        var back = new Vector3f(delta);
-                        back.negate();
-                        shape.translate(back);
-                    } else {
-                        currentIndex.setCollisionShape(entityId, shape, read.kept());
-                    }
+                    putBack.run();
+                    currentIndex.setCollisionShape(entityId, shape, read.kept());
                 }
             }
             forest.probe.copied();

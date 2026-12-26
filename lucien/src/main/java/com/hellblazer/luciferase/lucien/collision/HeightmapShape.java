@@ -135,6 +135,16 @@ public final class HeightmapShape extends CollisionShape {
     }
 
     @Override
+    public Runnable savePlacement() {
+        var placed = super.savePlacement();
+        var box = cachedBounds;
+        return () -> {
+            placed.run();
+            cachedBounds = box;
+        };
+    }
+
+    @Override
     public HeightmapShape copy() {
         // Deep-copy the height grid so mutators on the copy are not observable through the original (Luciferase-v2na8).
         var heightsCopy = new float[heights.length][];

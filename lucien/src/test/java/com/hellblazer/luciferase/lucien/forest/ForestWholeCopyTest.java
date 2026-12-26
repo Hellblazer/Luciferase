@@ -29,6 +29,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArraySet;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
@@ -42,6 +43,7 @@ import static com.hellblazer.luciferase.lucien.forest.Movers.TO;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -208,6 +210,98 @@ class ForestWholeCopyTest {
             assertTrue(key.getLevel() >= 13, "filed in a cell the far end of its box is outside: " + key);
         }
         assertTrue(destination.frustumCullVisible(far.get()).contains(E), "found by the far end of its box");
+    }
+
+    @Test
+    void whileAnUpdateMovesAShapeTheOldTreeHoldsACopyWithTheBoxItHad() {
+        var move = new Movers().set(Movers.Way.MANAGER_UPDATE);
+        var source = move.source();
+        CollisionShape shape = new SphereShape(AT, 5);
+        source.setCollisionShape(E, shape);
+        source.getEntityManager().setEntityBounds(E, BOX);
+        var looked = new AtomicBoolean();
+        var held = new AtomicReference<CollisionShape>();
+        var box = new AtomicReference<EntityBounds>();
+        var found = new AtomicBoolean();
+        move.probe().accept(new MoveProbe() {
+            @Override
+            public void filed(AbstractSpatialIndex<?, ?, ?> destination, EntityID id) {
+                if (E.equals(id) && looked.compareAndSet(false, true)) {
+                    held.set(source.getCollisionShape(E));
+                    box.set(source.getEntityBounds(E));
+                    // only the box written since the shape was set reaches here
+                    found.set(move.forest().findEntitiesInRegion(new Spatial.Cube(385, 95, 95, 10)).contains(E));
+                }
+            }
+        });
+
+        move.move().run();
+
+        assertTrue(looked.get(), "the move was looked at");
+        assertNotSame(shape, held.get(), "the old tree holds a copy, not the object that moves");
+        assertEquals(BOX, box.get(), "with the box the entity had");
+        assertTrue(found.get(), "found by that box while the entity moves");
+        assertSame(shape, move.destination().getCollisionShape(E), "and the object ends in the new tree");
+    }
+
+    /** What E carries besides its position, for {@link #theListenersOfAMoveAreToldThisOften}. */
+    enum Carries {
+        POINT, BOX, SHAPE, SHAPE_AND_BOX
+    }
+
+    /**
+     * How often the bounds and change listeners of the two trees are told of E in one move. Only the manager's update
+     * sets a shape in the source: a copy of it, so that nothing there reads the caller's object while it moves.
+     */
+    @ParameterizedTest
+    @CsvSource({ "MANAGER_UPDATE,POINT,0,2,0,2", "MANAGER_UPDATE,BOX,0,2,0,2", "MANAGER_UPDATE,SHAPE,1,3,1,3",
+                 "MANAGER_UPDATE,SHAPE_AND_BOX,2,4,2,4", "BALANCER,POINT,0,2,0,2", "BALANCER,BOX,0,2,0,2",
+                 "BALANCER,SHAPE,1,3,0,2", "BALANCER,SHAPE_AND_BOX,2,4,0,2", "LEVEL_CHANGE,POINT,0,2,0,2",
+                 "LEVEL_CHANGE,BOX,0,2,0,2", "LEVEL_CHANGE,SHAPE,1,3,0,2", "LEVEL_CHANGE,SHAPE_AND_BOX,2,4,0,2",
+                 "REMOVE_TREE,POINT,0,2,0,2", "REMOVE_TREE,BOX,0,2,0,2", "REMOVE_TREE,SHAPE,1,3,0,2",
+                 "REMOVE_TREE,SHAPE_AND_BOX,2,4,0,2", "MANAGER_SPLIT,POINT,0,2,0,2", "MANAGER_SPLIT,BOX,0,2,0,2",
+                 "MANAGER_SPLIT,SHAPE,1,3,0,2", "MANAGER_SPLIT,SHAPE_AND_BOX,2,4,0,2", "MANAGER_MERGE,POINT,0,2,0,2",
+                 "MANAGER_MERGE,BOX,0,2,0,2", "MANAGER_MERGE,SHAPE,1,3,0,2", "MANAGER_MERGE,SHAPE_AND_BOX,2,4,0,2",
+                 "ADAPTIVE_SPLIT,POINT,0,2,0,2", "ADAPTIVE_SPLIT,BOX,0,2,0,2", "ADAPTIVE_SPLIT,SHAPE,1,3,0,2",
+                 "ADAPTIVE_SPLIT,SHAPE_AND_BOX,2,4,0,2", "ADAPTIVE_SIBLING_MERGE,POINT,0,2,0,2",
+                 "ADAPTIVE_SIBLING_MERGE,BOX,0,2,0,2", "ADAPTIVE_SIBLING_MERGE,SHAPE,1,3,0,2",
+                 "ADAPTIVE_SIBLING_MERGE,SHAPE_AND_BOX,2,4,0,2", "ADAPTIVE_PAIR_MERGE,POINT,0,2,0,2",
+                 "ADAPTIVE_PAIR_MERGE,BOX,0,2,0,2", "ADAPTIVE_PAIR_MERGE,SHAPE,1,3,0,2",
+                 "ADAPTIVE_PAIR_MERGE,SHAPE_AND_BOX,2,4,0,2" })
+    void theListenersOfAMoveAreToldThisOften(Movers.Way way, Carries carries, int bounds, int changes,
+                                             int sourceBounds, int sourceChanges) {
+        var armed = new AtomicBoolean();
+        var toldBounds = new ConcurrentHashMap<Object, Integer>();
+        var toldChanges = new ConcurrentHashMap<Object, Integer>();
+        var move = new Movers(10, index -> {
+            index.getEntityManager().addBoundsListener(id -> {
+                if (armed.get() && E.equals(id)) {
+                    toldBounds.merge(index, 1, Integer::sum);
+                }
+            });
+            index.getEntityManager().addChangeListener(id -> {
+                if (armed.get() && E.equals(id)) {
+                    toldChanges.merge(index, 1, Integer::sum);
+                }
+            });
+        }).set(way);
+        var source = move.source();
+        if (carries == Carries.SHAPE || carries == Carries.SHAPE_AND_BOX) {
+            source.setCollisionShape(E, new SphereShape(AT, 5));
+        }
+        if (carries == Carries.BOX || carries == Carries.SHAPE_AND_BOX) {
+            source.getEntityManager().setEntityBounds(E, BOX);
+        }
+        armed.set(true);
+
+        move.move().run();
+
+        armed.set(false);
+        var destination = move.destination();
+        assertEquals("destination " + bounds + "/" + changes + ", source " + sourceBounds + "/" + sourceChanges,
+                     "destination " + toldBounds.getOrDefault(destination, 0) + "/"
+                     + toldChanges.getOrDefault(destination, 0) + ", source " + toldBounds.getOrDefault(source, 0) + "/"
+                     + toldChanges.getOrDefault(source, 0), "bounds/change calls");
     }
 
     @ParameterizedTest
