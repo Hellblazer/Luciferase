@@ -45,6 +45,8 @@ import java.util.function.Function;
  *
  * <p>Thread Safety: This class is thread-safe and designed for concurrent queries.
  * The parallel processing uses a configurable thread pool for multi-tree operations.
+ * Each tree is read under its index's read lock. A query follows entities that move between trees while it runs, as
+ * {@link Forest} describes; the trees it reads again, it reads on the calling thread.
  *
  * @param <Key>     The spatial key type (e.g., MortonKey, TetreeKey)
  * @param <ID>      The entity ID type

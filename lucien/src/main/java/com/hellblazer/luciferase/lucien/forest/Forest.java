@@ -72,9 +72,17 @@ import java.util.stream.Stream;
  * {@link AdaptiveForest} hands the entities of a split or a merge over, and on a thread that must not wait are refused
  * with {@link IllegalStateException}. An index that no tree of any forest holds any more takes no more writes: they
  * throw {@link IllegalStateException}, until a forest holds it again. So do writes made straight to the index of a split
- * tree. A read made meanwhile is not a snapshot: it can see an entity in the old tree and in the new one, and a read
- * that goes from tree to tree can miss one that is moving, unless it is one of those queries and the move is that
- * hand-over.
+ * tree. A read made meanwhile is not a snapshot: it can see an entity in the old tree and in the new one.
+ *
+ * <p>Moves between trees: whatever makes one copies the entity whole into the new tree under one hold of that index's
+ * write lock, writes a departure note in every forest that holds both trees, and only then takes the entity out of the
+ * old tree. The entity queries of this class, of {@link ForestSpatialQueries} and of {@link HierarchicalForest} read the
+ * trees one at a time, then read again each tree a note says an entity they have not seen went to, until none is left.
+ * So a filter query (region, distance, frustum, all ray hits) reports once an entity that is in the forest and matches
+ * throughout the query, and not one that never matches; any other it may report or not. A ranked answer (nearest
+ * neighbours, first hit, sorted order) can mix positions from different moments. This does not cover two writers on one
+ * entity, a loop of the caller's over the trees, or an index added to the forest while a move into or out of it is
+ * already under way. A query can go on as long as one entity keeps leaving every tree before it is read.
  *
  * @param <Key>     The spatial key type (e.g., MortonKey, TetreeKey)
  * @param <ID>      The entity ID type
@@ -330,8 +338,8 @@ public class Forest<Key extends SpatialKey<Key>, ID extends EntityID, Content> {
     
     /**
      * A query of the forest holds this to read, and {@link AdaptiveForest} holds it to write while it takes the entities
-     * of a split or a merge out of their old trees, so that the query finds each of them in one tree or the other. It is
-     * held over the whole hand-over, not one entity at a time. No other move of an entity takes it.
+     * of a split or a merge out of their old trees. It is held over the whole hand-over, not one entity at a time. No
+     * other move of an entity takes it: queries follow moves by the departure notes ({@link #askTrees}).
      */
     final ReentrantReadWriteLock moves = new ReentrantReadWriteLock();
 
@@ -620,6 +628,8 @@ public class Forest<Key extends SpatialKey<Key>, ID extends EntityID, Content> {
      * write of a tree's entity manager moved is not in the nodes around its position, so such entities
      * of each tree asked are tested too.
      * <p>
+     * An entity that is moving between trees is followed (see the class comment).
+     * <p>
      * Results are deduplicated across trees by entity ID. Currently supports
      * {@link Spatial.Cube}, {@link Spatial.Sphere}, {@link Spatial.aabb},
      * {@link Spatial.Parallelepiped}, and any {@link Spatial.aabt}; other
@@ -739,7 +749,8 @@ public class Forest<Key extends SpatialKey<Key>, ID extends EntityID, Content> {
 
     /**
      * Find K nearest neighbors to a point across all trees. The search is position-based, as an index's
-     * k-nearest-neighbour search is: an entity with bounds is measured to its position, not to its box.
+     * k-nearest-neighbour search is: an entity with bounds is measured to its position, not to its box. An entity that is
+     * moving between trees is followed, and the answer can mix positions from different moments (see the class comment).
      *
      * @param point the query point
      * @param k the number of neighbors to find

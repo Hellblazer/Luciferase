@@ -482,7 +482,8 @@ public class ForestEntityManager<Key extends SpatialKey<Key>, ID extends EntityI
     }
     
     /**
-     * Remove an entity from the forest.
+     * Remove an entity from the forest. The record follows an entity that another move takes to another tree; a removal
+     * that finds its record changed under it looks again.
      *
      * @param entityId the entity ID to remove
      * @return true if the entity was removed, false if not found

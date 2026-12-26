@@ -404,7 +404,9 @@ public class HierarchicalForest<Key extends SpatialKey<Key>, ID extends EntityID
     /**
      * Update viewer position for LOD calculations. With distance-based levels, entities move to the level their distance
      * now asks for. One level move of an entity runs at a time: an update made while another is moving an entity skips
-     * it, without waiting; the skipped move is made up at the next update, and not before.
+     * it, without waiting; the skipped move is made up at the next update, and not before. A move takes the entity's box,
+     * movement history, collision shape and filing level with it, after applying any move DSOC has deferred; a tree that
+     * does not take all of it takes none, the failure comes out of this method, and the entity stays at its level.
      */
     public void updateViewerPosition(Point3f position) {
         this.viewerPosition = new Point3f(position);
@@ -599,7 +601,8 @@ public class HierarchicalForest<Key extends SpatialKey<Key>, ID extends EntityID
     }
     
     /**
-     * Perform hierarchical query that searches appropriate levels
+     * Perform hierarchical query that searches appropriate levels. The levels are chosen when the query begins, and an
+     * entity that moves between trees while it runs is followed among them ({@link Forest}). It waits for no hand-over.
      */
     public List<ID> hierarchicalQuery(Point3f queryPoint, float queryRadius,
                                      QueryMode mode) {
@@ -718,7 +721,8 @@ public class HierarchicalForest<Key extends SpatialKey<Key>, ID extends EntityID
      * The {@code k} entities nearest a point, over the trees of every level, nearest first. A level says nothing about
      * how far its entities are from the query point, so each tree that may hold a nearer one is asked. The search is
      * position-based, as an index's k-nearest-neighbour search is: an entity with bounds is measured to its position,
-     * not to its box.
+     * not to its box. An entity that is moving between trees is followed, and the answer can mix positions from
+     * different moments ({@link Forest}).
      *
      * @throws IllegalArgumentException if k is negative
      */
