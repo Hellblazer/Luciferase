@@ -12,6 +12,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
@@ -19,7 +20,6 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import static com.hellblazer.luciferase.simulation.consensus.choam.RejoinScenario.Anchor.NATURAL;
 import static com.hellblazer.luciferase.simulation.consensus.choam.RejoinScenario.Anchor.ON_CHECKPOINT;
-import static com.hellblazer.luciferase.simulation.consensus.choam.RejoinScenario.WAIT;
 import static com.hellblazer.luciferase.simulation.consensus.choam.RejoinScenario.height;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -44,6 +44,18 @@ class A4RejoinTest {
                                                                     .withEpochs(20, 2)
                                                                     .withCheckpointDelta(1);
 
+    /** Shorter views: a checkpoint is made at the start of each, so the next one is sooner there. */
+    private static final ChoamSettings SHORT_VIEWS = CHECKPOINTING.withEpochs(15, 2);
+
+    /**
+     * Every wait a test here makes ends by this deadline, counted from its start, so that it fails with its own message
+     * and not at its hang guard of 60 s. The waits of the cluster's start and of a restart, and the close, have their
+     * own bounds.
+     */
+    private static final Duration BUDGET = Duration.ofSeconds(45);
+
+    private final long deadline = System.nanoTime() + BUDGET.toNanos();
+
     /**
      * A member that was away from the start, with a checkpoint delta that the test never reaches, so that block 1 is the
      * only checkpoint. It goes on from the genesis and replays the blocks, and restores nothing (Delos ADR-0020, "Taking
@@ -54,6 +66,7 @@ class A4RejoinTest {
     @Timeout(value = 60, unit = TimeUnit.SECONDS)
     void aMemberAwayFromTheStartGoesOnFromTheGenesisAndCatchesUp(@WorkDirectory Path dir) throws Exception {
         try (var scenario = RejoinScenario.absentFromTheStart(dir, ChoamSettings.standard())) {
+            scenario.endBy(deadline);
             scenario.load(8);
 
             var node = scenario.restart(NATURAL);
@@ -72,19 +85,22 @@ class A4RejoinTest {
     @Timeout(value = 60, unit = TimeUnit.SECONDS)
     void aMemberAwayWhileALaterCheckpointIsMadeRestoresItAndCatchesUp(@WorkDirectory Path dir) throws Exception {
         try (var restored = new LogWatch("com.hellblazer.delos.choam.CHOAM");
-             var scenario = RejoinScenario.absentFromTheStart(dir, CHECKPOINTING)) {
+             var scenario = RejoinScenario.absentFromTheStart(dir, SHORT_VIEWS)) {
+            scenario.endBy(deadline);
             var before = scenario.load(1);
             var later = scenario.awaitCheckpointAbove(scenario.survivor().ledger().height());
+            scenario.phase("later checkpoint");
 
             var node = scenario.restart(NATURAL);
 
-            awaitRestore(restored, node);
+            awaitRestore(scenario, restored, node);
             assertEquals(1, node.ledger().restoredHeights().size(), "one checkpoint: " + node.choam().logState());
             assertTrue(node.ledger().restoredHeights().getFirst() >= later,
                        "it restored the checkpoint at " + node.ledger().restoredHeights() + ", not one from " + later);
             var held = node.ledger().restoredTransactions().getFirst();
             assertTrue(held.containsAll(before), "the restored checkpoint does not hold " + before + ": " + held);
             assertCaughtUp(scenario, node);
+            scenario.phase("caught up");
         }
     }
 
@@ -98,6 +114,7 @@ class A4RejoinTest {
     void aMemberThatAnchorsOnACheckpointBlockCatchesUp(@WorkDirectory Path dir) throws Exception {
         try (var restored = new LogWatch("com.hellblazer.delos.choam.CHOAM");
              var scenario = RejoinScenario.absentFromTheStart(dir, CHECKPOINTING)) {
+            scenario.endBy(deadline);
             // a checkpoint above the block that applied it holds it, whatever other blocks there are
             var before = scenario.load(1);
             scenario.awaitCheckpointAbove(scenario.survivor().ledger().height());
@@ -105,7 +122,7 @@ class A4RejoinTest {
 
             var node = scenario.restart(ON_CHECKPOINT);
 
-            awaitRestore(restored, node);
+            awaitRestore(scenario, restored, node);
             assertEquals(List.of(scenario.anchorHeight()), node.ledger().restoredHeights(),
                          "it restored the checkpoint queued as its anchor");
             var held = node.ledger().restoredTransactions().getFirst();
@@ -118,8 +135,8 @@ class A4RejoinTest {
     }
 
     /** The restorer has been called and CHOAM has said it restored. */
-    private static void awaitRestore(LogWatch restored, ChoamCluster.Node node) {
-        assertTrue(Utils.waitForCondition((int) WAIT.toMillis(), 20,
+    private static void awaitRestore(RejoinScenario scenario, LogWatch restored, ChoamCluster.Node node) {
+        assertTrue(Utils.waitForCondition((int) scenario.left().toMillis(), 20,
                                           () -> !node.ledger().restoredHeights().isEmpty()
                                           && restored.containing("Restored to: ")
                                                      .stream()
@@ -131,15 +148,15 @@ class A4RejoinTest {
         var cluster = scenario.cluster();
         var survivor = scenario.survivor();
         var others = height(survivor);
-        var txn = cluster.firstDecided(survivor, WAIT);
+        var txn = cluster.firstDecided(survivor, scenario.left());
         assertTrue(txn >= 0, "the others decided nothing: " + cluster.states());
-        assertTrue(cluster.awaitApplied(List.of(node), List.of(txn), WAIT),
+        assertTrue(cluster.awaitApplied(List.of(node), List.of(txn), scenario.left()),
                    "the member did not apply it: " + cluster.states());
         assertEquals(RejoinScenario.MEMBERS, cluster.running().size(), "every member is compared");
         // The ledgers are read one after another and a transaction asked for above may still be on its way to some of
         // them, so they are read until one pass finds them all the same, and that pass is what is checked.
         var ledgers = new AtomicReference<List<Map<Long, List<LedgerExecutor.Place>>>>();
-        assertTrue(Utils.waitForCondition((int) WAIT.toMillis(), 20, () -> {
+        assertTrue(Utils.waitForCondition((int) scenario.left().toMillis(), 20, () -> {
             ledgers.set(cluster.running().stream().map(n -> n.ledger().applications()).toList());
             return ledgers.get().stream().distinct().count() == 1;
         }), "the ledgers differ: " + ledgers.get() + cluster.states());

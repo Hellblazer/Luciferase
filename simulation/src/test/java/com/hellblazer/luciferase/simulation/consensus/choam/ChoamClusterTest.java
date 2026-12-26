@@ -124,7 +124,8 @@ class ChoamClusterTest {
             assertTrue(cluster.submitUntilApplied(cluster.nodes(), cluster.nodes(), List.of(1L), WAIT),
                        cluster.states());
 
-            assertTrue(Utils.waitForCondition(20_000, 100, () -> assembly.containing("No majority views").size() >= 10),
+            // each of the four says so once in a round of assembly: two rounds' worth
+            assertTrue(Utils.waitForCondition(20_000, 100, () -> assembly.containing("No majority views").size() >= 8),
                        "the next view was not tried: " + cluster.states());
 
             assertTrue(cluster.submitUntilApplied(cluster.nodes(), cluster.nodes(), List.of(2L), WAIT),

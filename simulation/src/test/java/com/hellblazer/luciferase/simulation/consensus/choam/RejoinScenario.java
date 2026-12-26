@@ -52,7 +52,22 @@ final class RejoinScenario implements AutoCloseable {
     private       long         next = 1;
     private       long         checkpointAtStop;
     private       long         anchorHeight = -1;
+    private       Long         endBy;
     private final long         made         = System.nanoTime();
+
+    /** Every wait of this scenario from now on ends by then, in {@link System#nanoTime}. */
+    void endBy(long nanoTime) {
+        endBy = nanoTime;
+    }
+
+    /** How long the next wait may take: {@link #WAIT}, or what is left before {@link #endBy} if that is less. */
+    Duration left() {
+        if (endBy == null) {
+            return WAIT;
+        }
+        var left = Duration.ofNanos(Math.max(0, endBy - System.nanoTime()));
+        return left.compareTo(WAIT) < 0 ? left : WAIT;
+    }
 
     /** Where the time goes, for the runs where only the log can be read: milliseconds since the scenario was made. */
     void phase(String done) {
@@ -152,7 +167,7 @@ final class RejoinScenario implements AutoCloseable {
         for (int i = 0; i < count; i++) {
             ids.add(next++);
         }
-        if (!cluster.submitUntilApplied(running, running, ids, WAIT)) {
+        if (!cluster.submitUntilApplied(running, running, ids, left())) {
             throw new AssertionError("The load was not applied: " + cluster.states());
         }
         return ids;
@@ -162,7 +177,7 @@ final class RejoinScenario implements AutoCloseable {
     void stopMember() {
         checkpointAtStop = checkpointHeight();
         leave();
-        if (!cluster.awaitViews(WAIT)) {
+        if (!cluster.awaitViews(left())) {
             throw new AssertionError("The stopped member was not removed: " + cluster.states());
         }
     }
@@ -182,15 +197,16 @@ final class RejoinScenario implements AutoCloseable {
 
     /**
      * Load until the others have accepted a checkpoint block above this height. With nothing to decide there is no next
-     * block, so no next checkpoint, however long one waits.
+     * block, so no next checkpoint, however long one waits. A new transaction is asked for about every second:
+     * {@link #load} would wait 3 s for one that a view change had dropped, after the checkpoint was there.
      */
     long awaitCheckpointAbove(long height) {
-        var deadline = System.nanoTime() + WAIT.toNanos();
+        var deadline = System.nanoTime() + left().toNanos();
         while (checkpointHeight() <= height) {
             if (System.nanoTime() >= deadline) {
                 throw new AssertionError("No checkpoint above " + height + ": " + cluster.states());
             }
-            load(1);
+            cluster.firstDecided(survivor(), Duration.ofSeconds(1));
         }
         return checkpointHeight();
     }
@@ -209,7 +225,7 @@ final class RejoinScenario implements AutoCloseable {
             return;
         }
         var at = checkpointHeight() + (anchor == Anchor.AFTER_CHECKPOINT ? 1 : 0);
-        if (!Utils.waitForCondition((int) WAIT.toMillis(), 5, () -> height(survivor()) >= at)) {
+        if (!Utils.waitForCondition((int) left().toMillis(), 5, () -> height(survivor()) >= at)) {
             throw new AssertionError("No block at " + at + ": " + cluster.states());
         }
         var block = new HashedCertifiedBlock(DigestAlgorithm.DEFAULT,
