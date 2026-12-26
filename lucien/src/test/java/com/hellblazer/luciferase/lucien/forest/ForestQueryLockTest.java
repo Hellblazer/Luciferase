@@ -66,7 +66,7 @@ class ForestQueryLockTest {
 
     /** The queries that skip a tree their shape or distance limit cannot reach. */
     enum Reaching {
-        NEAREST_WITHIN, RAY, RAY_FIRST, FRUSTUM, FRUSTUM_SORTED
+        NEAREST_WITHIN, WITHIN, RAY, RAY_FIRST, FRUSTUM, FRUSTUM_SORTED
     }
 
     /** Ask from {@link #NEAR_A} along x, no farther than 200. */
@@ -77,6 +77,7 @@ class ForestQueryLockTest {
                                                   200);
         return switch (query) {
             case NEAREST_WITHIN -> queries.findKNearestNeighbors(NEAR_A, 5, 50);
+            case WITHIN -> queries.findEntitiesWithinDistance(NEAR_A, 50);
             case RAY -> queries.rayIntersectAll(ray).stream().map(hit -> hit.entityId()).toList();
             case RAY_FIRST -> queries.rayIntersectFirst(ray).stream().map(hit -> hit.entityId()).toList();
             case FRUSTUM -> queries.frustumCullVisible(frustum);
@@ -91,6 +92,18 @@ class ForestQueryLockTest {
     @ParameterizedTest
     @EnumSource(Reaching.class)
     void aQueryDoesNotWaitForATreeItCannotReach(Reaching query) throws Exception {
+        answersWhileATreeIsWritten(query, new Point3f(900, 100, 100));
+    }
+
+    /** A position inside the cube round the query's sphere and outside the sphere: 78 away, against a limit of 50. */
+    @ParameterizedTest
+    @EnumSource(value = Reaching.class, names = { "NEAREST_WITHIN", "WITHIN" })
+    void aDistanceQueryDoesNotWaitForATreeInACornerOfItsReach(Reaching query) throws Exception {
+        answersWhileATreeIsWritten(query, new Point3f(NEAR_A.x + 45, NEAR_A.y + 45, NEAR_A.z + 45));
+    }
+
+    /** Hold a write inside a tree whose one position is at {@code beyond}, and ask. */
+    private void answersWhileATreeIsWritten(Reaching query, Point3f beyond) throws Exception {
         var forest = new Forest<MortonKey, LongEntityID, String>();
         var ids = new SequentialLongIDGenerator();
         var near = new Octree<LongEntityID, String>(ids, 10, (byte) 20);
@@ -98,7 +111,7 @@ class ForestQueryLockTest {
         forest.addTree(near);
         forest.addTree(far);
         near.insert(IN_A, NEAR_A, (byte) 10, "content");
-        far.insert(IN_B, new Point3f(900, 100, 100), (byte) 10, "content");
+        far.insert(IN_B, beyond, (byte) 10, "content");
         var queries = new ForestSpatialQueries<>(forest);
         var writing = new CountDownLatch(1);
         var release = new CountDownLatch(1);
@@ -112,7 +125,7 @@ class ForestQueryLockTest {
         });
         var threads = threads(2);
         var writer = CompletableFuture.runAsync(
-        () -> far.insert(NEW_B, new Point3f(901, 100, 100), (byte) 10, "content"), threads);
+        () -> far.insert(NEW_B, new Point3f(beyond.x + 1, beyond.y, beyond.z), (byte) 10, "content"), threads);
         try {
             assertTrue(writing.await(10, TimeUnit.SECONDS), "the write is under way");
             assertEquals(List.of(IN_A), within(CompletableFuture.supplyAsync(() -> ask(query, queries), threads)));
@@ -126,7 +139,7 @@ class ForestQueryLockTest {
 
     /** A box reaches the ray or the frustum from a position beyond it: its tree is read. */
     @ParameterizedTest
-    @EnumSource(value = Reaching.class, mode = EnumSource.Mode.EXCLUDE, names = "NEAREST_WITHIN")
+    @EnumSource(value = Reaching.class, mode = EnumSource.Mode.EXCLUDE, names = { "NEAREST_WITHIN", "WITHIN" })
     void aBoxThatReachesInFromATreeBeyondTheQueryIsFound(Reaching query) {
         var forest = new Forest<MortonKey, LongEntityID, String>();
         var ids = new SequentialLongIDGenerator();
@@ -140,16 +153,17 @@ class ForestQueryLockTest {
         queries.shutdown();
     }
 
-    /** A position exactly as far as the limit is in the answer of a k-nearest-neighbour search. */
-    @Test
-    void aPositionAtTheDistanceLimitIsFound() {
+    /** A position exactly as far as the limit is in the answer of a distance query. */
+    @ParameterizedTest
+    @EnumSource(value = Reaching.class, names = { "NEAREST_WITHIN", "WITHIN" })
+    void aPositionAtTheDistanceLimitIsFound(Reaching query) {
         var forest = new Forest<MortonKey, LongEntityID, String>();
         var far = new Octree<LongEntityID, String>(new SequentialLongIDGenerator(), 10, (byte) 20);
         forest.addTree(far);
         far.insert(IN_B, new Point3f(150, 100, 100), (byte) 10, "content");
         var queries = new ForestSpatialQueries<>(forest);
 
-        assertEquals(List.of(IN_B), ask(Reaching.NEAREST_WITHIN, queries));
+        assertEquals(List.of(IN_B), ask(query, queries));
         queries.shutdown();
     }
 

@@ -18,8 +18,10 @@ import org.junit.jupiter.params.provider.ValueSource;
 import javax.vecmath.Point3f;
 import javax.vecmath.Vector3f;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Random;
 import java.util.Set;
 
@@ -41,6 +43,7 @@ class ForestQueryReachTest {
 
     private final Random                                       random    = new Random(8127);
     private final List<Point3f>                                positions = new ArrayList<>();
+    private final Map<LongEntityID, Point3f>                   held      = new HashMap<>();
     private final Forest<MortonKey, LongEntityID, String>      forest    = new Forest<>();
     private final List<Octree<LongEntityID, String>>           trees     = new ArrayList<>();
 
@@ -56,13 +59,15 @@ class ForestQueryReachTest {
                                      base + REGION * ((octant >> 1 & 1) + 0.1f + 0.8f * random.nextFloat()),
                                      base + REGION * ((octant >> 2 & 1) + 0.1f + 0.8f * random.nextFloat()));
                 positions.add(at);
+                var id = ids.generateID();
+                held.put(id, at);
                 if (octant >= 4 && i % 2 == 0) {
                     var reach = 50 + 300 * random.nextFloat();
-                    tree.insert(ids.generateID(), at, (byte) 8, "boxed",
+                    tree.insert(id, at, (byte) 8, "boxed",
                                 new EntityBounds(new Point3f(at.x - reach, at.y - 5, at.z - 5),
                                                  new Point3f(at.x + 5, at.y + reach, at.z + 5)));
                 } else {
-                    tree.insert(ids.generateID(), at, (byte) 8, "point");
+                    tree.insert(id, at, (byte) 8, "point");
                 }
             }
         }
@@ -126,6 +131,13 @@ class ForestQueryReachTest {
                               .filter(neighbor -> neighbor.distance() <= limit)
                               .toList();
             var expected = Forest.nearest(within, 3);
+            var inside = new HashSet<LongEntityID>();
+            held.forEach((id, at) -> {
+                if (point.distance(at) <= limit) {
+                    inside.add(id);
+                }
+            });
+            assertEquals(inside, Set.copyOf(queries.findEntitiesWithinDistance(point, limit)), "within of " + point);
             assertEquals(expected, queries.findKNearestNeighbors(point, 3, limit), "nearest to " + point);
             near += expected.size();
         }

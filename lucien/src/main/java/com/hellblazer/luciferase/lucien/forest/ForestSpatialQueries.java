@@ -129,7 +129,8 @@ public class ForestSpatialQueries<Key extends SpatialKey<Key>, ID extends Entity
 
     /**
      * Find all entities within a specified distance from a point. The distance is to an entity's position, as in an
-     * index's k-nearest-neighbour search: an entity with bounds is not found by the nearness of its box.
+     * index's k-nearest-neighbour search: an entity with bounds is not found by the nearness of its box. A tree is not
+     * locked when the box around its positions is farther from the point than the radius.
      *
      * @param center the center point
      * @param radius the search radius
@@ -144,7 +145,10 @@ public class ForestSpatialQueries<Key extends SpatialKey<Key>, ID extends Entity
         // A tree is left out only when its turn comes: one that was empty when the query began may hold an entity that
         // has moved into it since
         var reach = Forest.reach(center, radius);
-        var found = forest.<ID>askTrees(forest::getAllTrees, treeId -> true, tree -> Forest.mayHoldIn(tree, reach),
+        var found = forest.<ID>askTrees(forest::getAllTrees, treeId -> true,
+                                        // the cube first: it rules out a tree for a centre no index accepts, too
+                                        tree -> Forest.mayHoldIn(tree, reach)
+                                        && QueryReach.mayBeWithin(tree, center, radius),
                                         sofar -> (tree, searched) -> withinDistance(tree, center, radius, searched),
                                         Function.identity(), this::pool);
         return new ArrayList<>(new HashSet<>(found));
