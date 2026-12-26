@@ -64,8 +64,8 @@ than the cube arithmetic used by `Octree`.
 ### 1. Lazy range evaluation
 
 - `LazyRangeIterator`: iterates over a range of `TetreeKey` values with O(1) memory.
-- `LazySFCRangeStream`: a `Stream` over the same ranges.
-- `RangeHandle`: a deferred range computation for spatial queries.
+- `LazySFCRangeStream`: a `Stream` over a `Tet.SFCRange`, a package-private range that nothing in the tree creates.
+- `RangeHandle`: a deferred query for the tetrahedra of one level that meet a box, or lie inside it.
 - `RangeQueryVisitor`: tree traversal with early termination.
 
 Memory savings and early-termination speedups are measured in `PERFORMANCE_METRICS_MASTER.md`.
@@ -80,7 +80,7 @@ Parent lookups also go through the cache. Hit rates and speedups are in `PERFORM
 ### 3. SFC range records
 
 Several records named `SFCRange` exist, one per index type. The Tetree one is `Tet.SFCRange(TetreeKey start, TetreeKey end)`
-in `Tet.java`, which carries the range boundaries used by traversal. `TetreeKey.canMergeWith` decides whether two
+in `Tet.java`, which no query produces. `TetreeKey.canMergeWith` decides whether two
 keys at the same level are adjacent or equal, so adjacent ranges can be combined.
 
 ## Design trade-offs

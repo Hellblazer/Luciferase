@@ -16,6 +16,7 @@
  */
 package com.hellblazer.luciferase.lucien.occlusion;
 
+import com.hellblazer.luciferase.lucien.SmallSpanLimit;
 import com.hellblazer.luciferase.lucien.AbstractSpatialIndex;
 import com.hellblazer.luciferase.lucien.FrustumIntersection;
 import com.hellblazer.luciferase.lucien.entity.LongEntityID;
@@ -85,8 +86,13 @@ class DsocOcclusionCorrectnessTest {
         return Stream.of(DsocOcclusionScene.KINDS);
     }
 
+    /** The kinds the oracle tests run on: also two whose boxes a small spanning limit files coarser. */
+    static Stream<DsocOcclusionScene.Kind> oracleKinds() {
+        return Stream.concat(kinds(), Stream.of(DsocOcclusionScene.SFC_LIMITED, DsocOcclusionScene.PYRAMID_LIMITED));
+    }
+
     static Stream<Arguments> kindsAndScenarios() {
-        return kinds().flatMap(k -> Stream.of(SCENARIOS).map(sc -> Arguments.of(k, sc)));
+        return oracleKinds().flatMap(k -> Stream.of(SCENARIOS).map(sc -> Arguments.of(k, sc)));
     }
 
     @SuppressWarnings("rawtypes")
@@ -167,6 +173,11 @@ class DsocOcclusionCorrectnessTest {
             long s = 20_261_220L + 7919L * seed;
             var scene = new DsocOcclusionScene(kind, sc.small(), sc.occluders(), s, sc.profile(), sc.rig());
             var plain = new DsocOcclusionScene(kind, sc.small(), sc.occluders(), s, sc.profile(), sc.rig());
+            if (kind == DsocOcclusionScene.SFC_LIMITED || kind == DsocOcclusionScene.PYRAMID_LIMITED) {
+                assertTrue(scene.occluderIds.stream()
+                                            .anyMatch(id -> SmallSpanLimit.filedCoarser(scene.index, id, kind.level())),
+                           kind + " / " + sc + ": an occluder filed coarser");
+            }
             scene.index.enableDSOC(sc.defer() ? scene.configWithDeferral() : scene.config(), 512, 512);
             scene.index.forceZBufferActivation();
             var controller = controllerOf(scene.index);
@@ -288,7 +299,7 @@ class DsocOcclusionCorrectnessTest {
      * with itself.
      */
     @ParameterizedTest(name = "{0}")
-    @MethodSource("kinds")
+    @MethodSource("oracleKinds")
     void theShippedCullDropsNothingOnTheMovingScene(DsocOcclusionScene.Kind kind) throws Exception {
         long culled = 0;
         int deferredSeen = 0;

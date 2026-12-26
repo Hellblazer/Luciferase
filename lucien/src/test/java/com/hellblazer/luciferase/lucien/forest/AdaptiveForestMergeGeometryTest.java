@@ -44,8 +44,8 @@ class AdaptiveForestMergeGeometryTest {
     @EnumSource(value = SubdivisionStrategy.class, names = { "TETRAHEDRAL", "OCTANT" })
     void tetrahedraAreNotMerged(SubdivisionStrategy strategy) {
         create(strategy, 5, 1);
-        add("first", new TetrahedralBounds(new Tet(0, 0, 0, (byte) 11, (byte) 0)));
-        add("second", new TetrahedralBounds(new Tet(0, 0, 0, (byte) 11, (byte) 1)));
+        add("first", ForestTestUtil.boundsOf(new Tet(0, 0, 0, (byte) 11, (byte) 0)));
+        add("second", ForestTestUtil.boundsOf(new Tet(0, 0, 0, (byte) 11, (byte) 1)));
 
         forest.performDensityAnalysis();
 

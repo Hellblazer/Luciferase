@@ -16,6 +16,7 @@
  */
 package com.hellblazer.luciferase.lucien.prism;
 
+import com.hellblazer.luciferase.lucien.cull.CullGeometry;
 import com.hellblazer.luciferase.lucien.AbstractSpatialIndex;
 import com.hellblazer.luciferase.lucien.Ray3D;
 import com.hellblazer.luciferase.lucien.Frustum3D;
@@ -24,10 +25,11 @@ import com.hellblazer.luciferase.lucien.Spatial;
 import com.hellblazer.luciferase.lucien.SpatialIndex;
 import com.hellblazer.luciferase.lucien.SubdivisionStrategy;
 import com.hellblazer.luciferase.lucien.VolumeBounds;
+import com.hellblazer.luciferase.lucien.entity.EntityBounds;
 import com.hellblazer.luciferase.lucien.entity.EntityManager;
+import com.hellblazer.luciferase.lucien.entity.EntitySpanningPolicy;
 import com.hellblazer.luciferase.lucien.balancing.NoOpTreeBalancer;
 import com.hellblazer.luciferase.lucien.balancing.TreeBalancer;
-import com.hellblazer.luciferase.lucien.geometry.AABBIntersector;
 import com.hellblazer.luciferase.lucien.visitor.TreeVisitor;
 
 import java.util.*;
@@ -53,14 +55,17 @@ public class Prism<ID extends com.hellblazer.luciferase.lucien.entity.EntityID, 
 
     private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(Prism.class);
 
-    // Warn-once guards for the unsupported query paths (Luciferase-h9r0z): getPlaneTraversalOrder is reachable via
-    // the Culler plane-query path, so a per-call warn would spam the log; warn once per JVM instead.
-    private final java.util.concurrent.atomic.AtomicBoolean planeTraversalWarned = new java.util.concurrent.atomic.AtomicBoolean();
-    private final java.util.concurrent.atomic.AtomicBoolean enclosingVolumeWarned = new java.util.concurrent.atomic.AtomicBoolean();
-
     /** Maximum subdivision level */
     public static final int MAX_LEVEL = 21;
-    
+
+    /**
+     * The most prisms one bounded entity is filed in. A prism index always files a box in every prism it reaches, so
+     * the spanning policy's limit alone (1000 by default) let a box a few cells wide take hundreds of entries. 16 is
+     * two cells along each axis and two prisms to a square, so a box is never filed coarser than the finest level whose
+     * cells are as wide as it, wherever it lies on the grid.
+     */
+    public static final int MOST_PRISMS_PER_BOX = 16;
+
     private final float worldSize;
     private final int maxLevel;
     private final PrismSubdivisionStrategy<ID, Content> subdivisionStrategy;
@@ -178,19 +183,9 @@ public class Prism<ID extends com.hellblazer.luciferase.lucien.entity.EntityID, 
     
     @Override
     protected boolean doesRayIntersectNode(PrismKey prismKey, Ray3D ray) {
-        // Get prism bounds for initial AABB test
-        var bounds = getBounds(prismKey);
-        
-        // Quick AABB rejection test
-        if (!AABBIntersector.intersectsRay(bounds, ray)) {
-            return false;
-        }
-        
-        // For now, use AABB intersection as final result
-        // TODO: Implement exact prism-ray intersection
-        return true;
+        return getRayNodeIntersectionDistance(prismKey, ray) < Float.MAX_VALUE;
     }
-    
+
     @Override
     protected boolean doesFrustumIntersectNode(PrismKey prismKey, Frustum3D frustum) {
         // Get prism bounds
@@ -290,29 +285,26 @@ public class Prism<ID extends com.hellblazer.luciferase.lucien.entity.EntityID, 
     }
     
     
+    /**
+     * The distance at which the ray enters the cell's box, as {@link #getKnnCellBounds} gives it, grown by the
+     * point-hit radius. The box, not the prism. Every ray asks this of every node, so no array is made for it.
+     */
     @Override
     protected float getRayNodeIntersectionDistance(PrismKey nodeIndex, Ray3D ray) {
-        // Get prism bounds
-        var bounds = getBounds(nodeIndex);
-        
-        // Compute AABB intersection
-        float[] tValues = AABBIntersector.computeRayAABBIntersection(bounds, ray);
-        
-        if (tValues == null) {
-            return Float.POSITIVE_INFINITY;
-        }
-        
-        // Use nearest intersection point
-        float t = tValues[0];
-        if (t < 0 && tValues[1] >= 0) {
-            t = tValues[1]; // Ray starts inside box
-        }
-        
-        if (t < 0) {
-            return Float.POSITIVE_INFINITY; // No forward intersection
-        }
-        
-        return t;
+        var triangle = nodeIndex.getTriangle();
+        var line = nodeIndex.getLine();
+        var scale = 1.0f / (1 << triangle.getLevel());
+        var x = triangle.getX() * scale;
+        var y = triangle.getY() * scale;
+        // the second root prism is the first with x and y exchanged
+        var minX = triangle.getHalf() == 1 ? y : x;
+        var minY = triangle.getHalf() == 1 ? x : y;
+        var zScale = 1.0f / (1 << line.getLevel());
+        var minZ = line.getZ() * zScale;
+        var margin = 4 * Math.ulp(worldSize);
+        return CullGeometry.rayEntry(ray, minX * worldSize - margin, minY * worldSize - margin,
+                                     minZ * worldSize - margin, (minX + scale) * worldSize + margin,
+                                     (minY + scale) * worldSize + margin, (minZ + zScale) * worldSize + margin);
     }
     
     protected PrismKey getParentIndex(PrismKey childKey) {
@@ -403,45 +395,85 @@ public class Prism<ID extends com.hellblazer.luciferase.lucien.entity.EntityID, 
         return PrismSubdivisionStrategy.balanced();
     }
     
+    /**
+     * File a bounded entity in every prism its box reaches: at the level asked for, or the finest coarser one at which
+     * the grid squares the box meets hold no more than {@link #MOST_PRISMS_PER_BOX} prisms, fewer if the spanning
+     * policy lets one entity span fewer. A box wholly outside the world is filed at its position.
+     */
     @Override
-    protected boolean isNodeContainedInVolume(PrismKey nodeIndex, Spatial volume) {
-        // True containment: every point of the node must be inside the volume.
-        // We use the node's AABB as a conservative superset of the triangular
-        // prism it actually represents; if the AABB is contained, the prism
-        // (a subset of the AABB) is necessarily contained too. The prior code
-        // returned intersection instead of containment, which produced false
-        // positives that caused range queries to over-include nodes whose
-        // entities sat outside the requested volume.
-        var bounds = getBounds(nodeIndex);
-        var minX = bounds[0];
-        var minY = bounds[1];
-        var minZ = bounds[2];
-        var maxX = bounds[3];
-        var maxY = bounds[4];
-        var maxZ = bounds[5];
-        return switch (volume) {
-            case Spatial.Cube cube ->
-                minX >= cube.originX() && minY >= cube.originY() && minZ >= cube.originZ()
-                && maxX <= cube.originX() + cube.extent()
-                && maxY <= cube.originY() + cube.extent()
-                && maxZ <= cube.originZ() + cube.extent();
-            case Spatial.aabb box ->
-                minX >= box.originX() && minY >= box.originY() && minZ >= box.originZ()
-                && maxX <= box.extentX() && maxY <= box.extentY() && maxZ <= box.extentZ();
-            case Spatial.Sphere sphere -> {
-                var r2 = sphere.radius() * sphere.radius();
-                for (int i = 0; i < 8; i++) {
-                    var cx = ((i & 1) != 0 ? maxX : minX) - sphere.centerX();
-                    var cy = ((i & 2) != 0 ? maxY : minY) - sphere.centerY();
-                    var cz = ((i & 4) != 0 ? maxZ : minZ) - sphere.centerZ();
-                    if (cx * cx + cy * cy + cz * cz > r2) {
-                        yield false;
+    protected void insertWithSpanning(ID entityId, EntityBounds bounds, byte level) {
+        if (bounds == null || bounds.getMaxX() < 0 || bounds.getMaxY() < 0 || bounds.getMaxZ() < 0
+        || bounds.getMinX() >= worldSize || bounds.getMinY() >= worldSize || bounds.getMinZ() >= worldSize) {
+            super.insertWithSpanning(entityId, bounds, level);
+            return;
+        }
+        var min = new float[] { bounds.getMinX(), bounds.getMinY(), bounds.getMinZ() };
+        var max = new float[] { bounds.getMaxX(), bounds.getMaxY(), bounds.getMaxZ() };
+        var low = new int[3];
+        var high = new int[3];
+        var cellLevel = level;
+        var most = Math.min(spanningPolicy.getMaxSpanNodes(), MOST_PRISMS_PER_BOX);
+        while (true) {
+            var cells = 1 << cellLevel;
+            for (var axis = 0; axis < 3; axis++) {
+                low[axis] = Math.max(0, (int) Math.floor((double) min[axis] / worldSize * cells));
+                high[axis] = (int) Math.min(cells - 1L, (long) Math.floor((double) max[axis] / worldSize * cells));
+            }
+            // two prisms to a square of the grid
+            var count = 2.0 * (high[0] - low[0] + 1) * (high[1] - low[1] + 1) * (high[2] - low[2] + 1);
+            if (count <= most || cellLevel == 0) {
+                break;
+            }
+            cellLevel--;
+        }
+
+        var cells = 1 << cellLevel;
+        var size = (double) worldSize / cells;
+        for (var x = low[0]; x <= high[0]; x++) {
+            // the box within this column, in widths of a cell from the column's low face
+            var fromX = Math.max(0, min[0] / size - x);
+            var toX = Math.min(1, max[0] / size - x);
+            for (var y = low[1]; y <= high[1]; y++) {
+                var fromY = Math.max(0, min[1] / size - y);
+                var toY = Math.min(1, max[1] / size - y);
+                // the square is halved by its diagonal from (x, y): one prism has x - y at or above the square's, the
+                // other at or below it
+                var below = toX >= fromY;
+                var above = toY >= fromX;
+                for (var z = low[2]; z <= high[2]; z++) {
+                    if (below) {
+                        fileIn(entityId, x + 2.0 / 3, y + 1.0 / 3, z + 0.5, size, cellLevel);
+                    }
+                    if (above) {
+                        fileIn(entityId, x + 1.0 / 3, y + 2.0 / 3, z + 0.5, size, cellLevel);
                     }
                 }
-                yield true;
             }
-            default -> false; // Conservative: exclude for volume types we don't recognise.
-        };
+        }
+        if (cellLevel < level) {
+            // A lookup at the level asked for names no cell of these: it looks at the box instead
+            markCoarsened(entityId, level);
+        }
+    }
+
+    /** List the entity in the prism holding the point, given in cell widths from the origin. */
+    private void fileIn(ID entityId, double x, double y, double z, double size, byte level) {
+        var key = calculateSpatialIndex(new Point3f((float) (x * size), (float) (y * size), (float) (z * size)),
+                                        level);
+        spatialIndex.computeIfAbsent(key, k -> createNode()).addEntity(entityId);
+        entityManager.addEntityLocation(entityId, key);
+    }
+
+    @Override
+    protected boolean isNodeContainedInVolume(PrismKey nodeIndex, Spatial volume) {
+        // Every kind of volume is convex, so the six vertices of the prism decide
+        for (var vertex : PrismGeometry.getVertices(nodeIndex)) {
+            vertex.scale(worldSize);
+            if (!Spatial.containsPoint(volume, vertex.x, vertex.y, vertex.z)) {
+                return false;
+            }
+        }
+        return true;
     }
     
     @Override
@@ -556,67 +588,95 @@ public class Prism<ID extends com.hellblazer.luciferase.lucien.entity.EntityID, 
         );
     }
     
+    @Override
+    protected Spatial getKnnCellBounds(PrismKey index) {
+        var bounds = getCellBoundsWithMargin(index);
+        return new Spatial.aabb(bounds[0], bounds[1], bounds[2], bounds[3], bounds[4], bounds[5]);
+    }
+
     /**
      * The node bounds, widened by a few ulps of the world size: a position is put in a prism by {@code float}
      * arithmetic of its own, which can leave it that far outside the bounds computed here.
      */
-    @Override
-    protected Spatial getKnnCellBounds(PrismKey index) {
+    private float[] getCellBoundsWithMargin(PrismKey index) {
         var bounds = getBounds(index);
         var margin = 4 * Math.ulp(worldSize);
-        return new Spatial.aabb(bounds[0] - margin, bounds[1] - margin, bounds[2] - margin, bounds[3] + margin,
-                                bounds[4] + margin, bounds[5] + margin);
+        return new float[] { bounds[0] - margin, bounds[1] - margin, bounds[2] - margin, bounds[3] + margin,
+                             bounds[4] + margin, bounds[5] + margin };
     }
 
+    /**
+     * The occupied cells, those whose centroid is nearest the plane first. As in the other indexes every occupied cell
+     * is in the order; {@link #doesPlaneIntersectNode} says which of them the plane cuts.
+     */
     @Override
     protected Stream<PrismKey> getPlaneTraversalOrder(Plane3D plane) {
-        // UNSUPPORTED for Prism (Luciferase-h9r0z): plane-vs-prism traversal is not implemented. Returning an empty
-        // stream would silently mis-serve plane-cut queries (this path is reachable via the Culler plane query), so
-        // warn — once per JVM to avoid log spam. Real plane-prism traversal is deferred (no current consumer).
-        if (planeTraversalWarned.compareAndSet(false, true)) {
-            log.warn("Prism.getPlaneTraversalOrder is unsupported (Luciferase-h9r0z): plane-cut queries on Prism "
-                     + "return no nodes. Do not rely on this result. (warned once)");
+        record Near(PrismKey key, float distance) {
         }
-        return Stream.empty();
-    }
-    
-    @Override
-    protected Stream<PrismKey> getRayTraversalOrder(Ray3D ray) {
-        // Find all prisms that the ray intersects, ordered by distance
-        return spatialIndex.keySet().stream()
-            .filter(key -> PrismRayIntersector.intersectRayAABB(ray, key))
-            .map(key -> {
-                var result = PrismRayIntersector.intersectRayPrism(ray, key);
-                return new RayIntersection(key, result.tNear);
-            })
-            .filter(intersection -> intersection.t >= 0)
-            .sorted((a, b) -> Float.compare(a.t, b.t))
-            .map(intersection -> intersection.key);
+        return spatialIndex.entrySet().stream().filter(entry -> !entry.getValue().isEmpty()).map(entry -> {
+            var centroid = PrismGeometry.computeCentroid(entry.getKey());
+            var point = new Point3f(centroid[0] * worldSize, centroid[1] * worldSize, centroid[2] * worldSize);
+            return new Near(entry.getKey(), Math.abs(plane.distanceToPoint(point)));
+        }).sorted((a, b) -> Float.compare(a.distance(), b.distance())).map(Near::key);
     }
     
     /**
-     * Helper class for ray intersection sorting.
+     * The smallest occupied prism that holds the whole of the volume's bounding box, or {@code null} when no occupied
+     * prism does. A box across the diagonal of the world cube is in neither root prism, so no prism holds it.
      */
-    private static class RayIntersection {
-        final PrismKey key;
-        final float t;
-        
-        RayIntersection(PrismKey key, float t) {
-            this.key = key;
-            this.t = t;
-        }
-    }
-    
     @Override
     public SpatialIndex.SpatialNode<PrismKey, ID> enclosing(Spatial volume) {
-        // UNSUPPORTED for Prism (Luciferase-h9r0z): minimum-enclosing-prism for an arbitrary volume is not
-        // implemented (the point/level overload below IS). Returning null silently mis-serves callers, so warn once.
-        // Implementing volume enclosure is deferred (no current consumer).
-        if (enclosingVolumeWarned.compareAndSet(false, true)) {
-            log.warn("Prism.enclosing(Spatial) is unsupported (Luciferase-h9r0z): returns null. Use enclosing(point, "
-                     + "level) for point queries; do not rely on the volume overload. (warned once)");
+        var bounds = getVolumeBounds(volume);
+        if (bounds == null || bounds.minX() < 0 || bounds.minY() < 0 || bounds.minZ() < 0 || bounds.maxX() > worldSize
+        || bounds.maxY() > worldSize || bounds.maxZ() > worldSize) {
+            return null;
+        }
+        // Only a prism holding the centre, or for a flat box a point just below it, can hold the box, at each level
+        var below = Math.nextDown(worldSize);
+        var centre = new Point3f(Math.min(below, (bounds.minX() + bounds.maxX()) / 2),
+                                 Math.min(below, (bounds.minY() + bounds.maxY()) / 2),
+                                 Math.min(below, (bounds.minZ() + bounds.maxZ()) / 2));
+        var probes = holdingProbes(centre, bounds);
+        for (int level = maxDepth; level >= 0; level--) {
+            for (var probe : probes) {
+                var key = calculateSpatialIndex(probe, (byte) level);
+                var node = spatialIndex.get(key);
+                if (node != null && !node.isEmpty() && holds(key, bounds)) {
+                    return new SpatialIndex.SpatialNode<>(key, new HashSet<>(node.getEntityIds()));
+                }
+            }
         }
         return null;
+    }
+
+    /** Whether the prism, its faces included, holds the whole box. */
+    private boolean holds(PrismKey key, com.hellblazer.luciferase.lucien.VolumeBounds box) {
+        var vertices = PrismGeometry.getVertices(key);
+        for (var vertex : vertices) {
+            vertex.scale(worldSize);
+        }
+        var slack = 4 * (double) Math.ulp(worldSize);
+        // the first three vertices are the triangle at the bottom, the last three at the top
+        if (box.minZ() < vertices.get(0).z - slack || box.maxZ() > vertices.get(3).z + slack) {
+            return false;
+        }
+        for (var edge = 0; edge < 3; edge++) {
+            var from = vertices.get(edge);
+            var to = vertices.get((edge + 1) % 3);
+            var opposite = vertices.get((edge + 2) % 3);
+            double ex = to.x - from.x;
+            double ey = to.y - from.y;
+            var inward = Math.signum(ex * (opposite.y - from.y) - ey * (opposite.x - from.x));
+            var limit = -slack * Math.hypot(ex, ey);
+            for (var x : new float[] { box.minX(), box.maxX() }) {
+                for (var y : new float[] { box.minY(), box.maxY() }) {
+                    if (inward * (ex * (y - from.y) - ey * (x - from.x)) < limit) {
+                        return false;
+                    }
+                }
+            }
+        }
+        return true;
     }
     
     @Override

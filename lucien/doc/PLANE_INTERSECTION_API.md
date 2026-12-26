@@ -72,11 +72,22 @@ public List<PlaneIntersection<ID, Content>> planeIntersectNegativeSide(Plane3D p
 public List<PlaneIntersection<ID, Content>> planeIntersectWithinDistance(Plane3D plane, float maxDistance)
 ```
 
-The tolerance and distance no longer drop a box the plane crosses: `planeIntersectAll` and
-`planeIntersectWithinDistance` return it whenever they look at the entity. They look at the entities in the nodes the
-plane meets and at those marked away from their nodes, so a box that was never spanned (the default policy does not
-span) is missed when the plane misses its node (see CORE_SPATIAL_INDEX_API.md, "The limit on spanned cells"). Its
-`distanceFromPlane` is that of its nearest corner.
+Which entities are reported, each once:
+
+- A point is reported when it is within the tolerance of the plane, and always when it is within 1e-6 of it
+  (`ON_PLANE`).
+- An entity with bounds is reported when the plane crosses or touches its box, or when the whole box is within the
+  tolerance. A box the plane crosses is within any tolerance.
+- At tolerance 0 (`planeIntersectAll(plane)`) that leaves the points on the plane and the boxes it meets. Nothing off the
+  plane is reported.
+- The side queries report every entity of their side.
+
+`distanceFromPlane` of an entity whose box crosses the plane is not 0, and not the distance of the box's nearest corner:
+it is the signed distance of whichever of its two extreme corners, the farthest behind the plane and the farthest in
+front, is nearer to it.
+
+`planeIntersectWithinDistance` with a negative `maxDistance` returns nothing, a box the plane crosses included, as
+`rayIntersectWithin` and `frustumCullWithinDistance` do.
 
 Example:
 

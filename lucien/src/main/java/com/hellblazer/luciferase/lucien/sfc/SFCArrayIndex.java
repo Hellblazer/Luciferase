@@ -17,6 +17,7 @@
 package com.hellblazer.luciferase.lucien.sfc;
 
 import com.hellblazer.luciferase.geometry.MortonCurve;
+import com.hellblazer.luciferase.lucien.cull.CullGeometry;
 import com.hellblazer.luciferase.lucien.*;
 import com.hellblazer.luciferase.lucien.balancing.NoOpTreeBalancer;
 import com.hellblazer.luciferase.lucien.balancing.TreeBalancer;
@@ -26,6 +27,7 @@ import com.hellblazer.luciferase.lucien.octree.MortonKey;
 import javax.vecmath.Point3f;
 import javax.vecmath.Tuple3i;
 import java.util.*;
+import java.util.function.Consumer;
 import java.util.stream.Stream;
 
 /**
@@ -110,19 +112,7 @@ public class SFCArrayIndex<ID extends EntityID, Content> extends AbstractSpatial
         if (bounds == null) {
             return null;
         }
-
-        var level = findMinimumContainingLevel(bounds);
-        var midX = (bounds.minX() + bounds.maxX()) / 2.0f;
-        var midY = (bounds.minY() + bounds.maxY()) / 2.0f;
-        var midZ = (bounds.minZ() + bounds.maxZ()) / 2.0f;
-        var center = new Point3f(midX, midY, midZ);
-
-        var mortonIndex = new MortonKey(Constants.calculateMortonIndex(center, level), level);
-        var node = spatialIndex.get(mortonIndex);
-        if (node != null && !node.isEmpty()) {
-            return new SpatialIndex.SpatialNode<>(mortonIndex, new HashSet<>(node.getEntityIds()));
-        }
-        return null;
+        return finestOccupiedHolding(bounds, (key, box) -> cubeHolds((Spatial.Cube) getNodeBounds(key), box));
     }
 
     // ===== cells(Q) Algorithm - Core Innovation =====
@@ -264,38 +254,58 @@ public class SFCArrayIndex<ID extends EntityID, Content> extends AbstractSpatial
 
     /**
      * Find all entities in a region using the cells(Q) algorithm.
-     * This is the primary range query method for SFCArrayIndex.
+     * This is the primary range query method for SFCArrayIndex. The intervals are cells of {@code level}; an entity
+     * filed at another level, coarser or finer, is returned too.
+     *
+     * @param level the level whose cells the region is walked in
      */
     public List<ID> entitiesInRegionSFC(VolumeBounds bounds, byte level) {
         var intervals = cellsQ(bounds, level);
         var result = new ArrayList<ID>();
         var seen = new HashSet<ID>();
-
-        // An entity a direct write moved is not in the nodes around its position: test it on its own
-        for (var entityId : entityManager.entitiesAwayFromNodes()) {
-            var entityPos = entityManager.getEntityPosition(entityId);
-            if (entityPos != null && seen.add(entityId) && bounds.contains(entityPos.x, entityPos.y, entityPos.z)) {
-                result.add(entityId);
+        // Filter false positives: entity must actually intersect bounds
+        Consumer<SpatialNodeImpl<ID>> collect = node -> {
+            for (var entityId : node.getEntityIds()) {
+                if (seen.add(entityId) && reachesInto(entityId, bounds)) {
+                    result.add(entityId);
+                }
             }
-        }
+        };
 
-        for (var interval : intervals) {
-            // Use the sorted spatial index for efficient range query
-            var subMap = spatialIndex.subMap(storedKey(interval.start()), true, storedKey(interval.end()), true);
-            for (var entry : subMap.entrySet()) {
-                var node = entry.getValue();
-                if (node != null) {
-                    for (var entityId : node.getEntityIds()) {
-                        if (seen.add(entityId)) {
-                            // Filter false positives: entity must actually intersect bounds
-                            var entityPos = entityManager.getEntityPosition(entityId);
-                            if (entityPos != null && bounds.contains(entityPos.x, entityPos.y, entityPos.z)) {
-                                result.add(entityId);
-                            }
-                        }
+        lock.readLock().lock();
+        try {
+            // An entity a direct write moved is not in the nodes around its position: test it on its own
+            for (var entityId : entityManager.entitiesAwayFromNodes()) {
+                if (seen.add(entityId) && reachesInto(entityId, bounds)) {
+                    result.add(entityId);
+                }
+            }
+            // and a box may reach the region from a node outside the intervals
+            forEachNodeReaching(box -> box.getMinX() <= bounds.maxX() && box.getMaxX() >= bounds.minX()
+            && box.getMinY() <= bounds.maxY() && box.getMaxY() >= bounds.minY() && box.getMinZ() <= bounds.maxZ()
+            && box.getMaxZ() >= bounds.minZ(), (key, node) -> collect.accept(node));
+
+            for (var interval : intervals) {
+                // Use the sorted spatial index for efficient range query
+                var subMap = spatialIndex.subMap(storedKey(interval.start()), true, storedKey(interval.end()), true);
+                for (var node : subMap.values()) {
+                    collect.accept(node);
+                }
+            }
+
+            // Keys order by level first, and the intervals reach the nodes of one level: the cells of the others are
+            // looked up as the collision queries look them up
+            if (!spatialIndex.isEmpty()
+            && (spatialIndex.firstKey().getLevel() != level || spatialIndex.lastKey().getLevel() != level)) {
+                for (var key : nodesMeeting(bounds)) {
+                    var node = spatialIndex.get(key);
+                    if (node != null && key.getLevel() != level) {
+                        collect.accept(node);
                     }
                 }
             }
+        } finally {
+            lock.readLock().unlock();
         }
 
         return result;
@@ -406,13 +416,7 @@ public class SFCArrayIndex<ID extends EntityID, Content> extends AbstractSpatial
 
     @Override
     protected boolean doesRayIntersectNode(MortonKey nodeIndex, Ray3D ray) {
-        var coords = MortonCurve.decode(nodeIndex.getMortonCode());
-        var level = nodeIndex.getLevel();
-        var cellSize = Constants.lengthAtLevel(level);
-
-        return SpatialDistanceCalculator.rayIntersectsAABB(ray, coords[0], coords[1], coords[2],
-                                                           coords[0] + cellSize, coords[1] + cellSize,
-                                                           coords[2] + cellSize) >= 0;
+        return getRayNodeIntersectionDistance(nodeIndex, ray) < Float.MAX_VALUE;
     }
 
     @Override
@@ -479,26 +483,9 @@ public class SFCArrayIndex<ID extends EntityID, Content> extends AbstractSpatial
     @Override
     protected float getRayNodeIntersectionDistance(MortonKey nodeIndex, Ray3D ray) {
         var coords = MortonCurve.decode(nodeIndex.getMortonCode());
-        var level = nodeIndex.getLevel();
-        var cellSize = Constants.lengthAtLevel(level);
-
-        var distance = SpatialDistanceCalculator.rayIntersectsAABB(ray, coords[0], coords[1], coords[2],
-                                                                   coords[0] + cellSize, coords[1] + cellSize,
-                                                                   coords[2] + cellSize);
-
-        return distance >= 0 ? distance : Float.MAX_VALUE;
-    }
-
-    @Override
-    protected Stream<MortonKey> getRayTraversalOrder(Ray3D ray) {
-        // Collect and sort nodes by ray intersection distance
-        return spatialIndex.keySet().stream()
-            .filter(nodeIndex -> doesRayIntersectNode(nodeIndex, ray))
-            .filter(nodeIndex -> {
-                var distance = getRayNodeIntersectionDistance(nodeIndex, ray);
-                return distance >= 0 && distance <= ray.maxDistance();
-            })
-            .sorted(Comparator.comparing(nodeIndex -> getRayNodeIntersectionDistance(nodeIndex, ray)));
+        var cellSize = Constants.lengthAtLevel(nodeIndex.getLevel());
+        return CullGeometry.rayEntry(ray, coords[0], coords[1], coords[2], coords[0] + cellSize, coords[1] + cellSize,
+                                     coords[2] + cellSize);
     }
 
     @Override
@@ -523,7 +510,9 @@ public class SFCArrayIndex<ID extends EntityID, Content> extends AbstractSpatial
             return;
         }
 
-        var intersectingNodes = findIntersectingNodesForEntity(bounds, level);
+        // at a coarser level if the box would span too many cells
+        var cellLevel = spanningLevel(bounds, level, 1);
+        var intersectingNodes = findIntersectingNodesForEntity(bounds, cellLevel);
         if (intersectingNodes.isEmpty()) {
             // A box with no cell at all, one wholly below zero: the entity is filed where its position is
             super.insertWithSpanning(entityId, bounds, level);
@@ -535,6 +524,17 @@ public class SFCArrayIndex<ID extends EntityID, Content> extends AbstractSpatial
             node.addEntity(entityId);
             entityManager.addEntityLocation(entityId, mortonCode);
         }
+        if (cellLevel < level) {
+            // A lookup at the level asked for names no cell of these: it looks at the box instead
+            markCoarsened(entityId, level);
+        }
+    }
+
+    /** A query cube takes the cells it overlaps, and those it only touches that hold something in it. */
+    @Override
+    protected boolean isInBounding(MortonKey key, SpatialNodeImpl<ID> node, Spatial volume, VolumeBounds box) {
+        return super.isInBounding(key, node, volume, box)
+        || volume instanceof Spatial.Cube && isCubeMeeting((Spatial.Cube) getNodeBounds(key), box) && holdsAnyIn(node, box);
     }
 
     @Override

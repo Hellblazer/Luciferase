@@ -19,9 +19,14 @@ package com.hellblazer.luciferase.lucien.forest;
 import com.hellblazer.luciferase.lucien.octree.Octree;
 import com.hellblazer.luciferase.lucien.octree.MortonKey;
 import com.hellblazer.luciferase.lucien.entity.*;
+import com.hellblazer.luciferase.lucien.tetree.Tet;
 
+import javax.vecmath.Point3d;
 import javax.vecmath.Point3f;
 import java.util.concurrent.TimeUnit;
+
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 
 /**
  * Utility methods for forest tests
@@ -91,5 +96,67 @@ public class ForestTestUtil {
         }
         
         return null;
+    }
+
+    /**
+     * Take every entity but those at the kept places of the map out of the forest, and out of the map. A test does this
+     * to leave the children of a split few enough to merge: a set merges only as a whole, and only while it holds no
+     * more than half the split threshold.
+     */
+    @SuppressWarnings({ "unchecked", "rawtypes" })
+    public static void keepOnly(AdaptiveForest forest, java.util.Map<LongEntityID, ?> entities,
+                                java.util.function.IntPredicate kept) {
+        int at = 0;
+        for (var ids = entities.keySet().iterator(); ids.hasNext(); at++) {
+            var id = ids.next();
+            if (kept.test(at)) {
+                continue;
+            }
+            for (var tree : (java.util.List<TreeNode>) forest.getAllTrees()) {
+                // a split tree holds nothing and refuses writes
+                if (tree.getSpatialIndex().containsEntity(id)) {
+                    tree.getSpatialIndex().removeEntity(id);
+                    forest.trackEntityRemoval(tree.getTreeId(), id);
+                }
+            }
+            ids.remove();
+        }
+    }
+
+    /** The tree bounds of a grid tetrahedron: the one of the six of its cell's box that has its type. */
+    public static TetrahedralBounds boundsOf(Tet tet) {
+        var h = 1 << (21 - tet.l());
+        var cell = new EntityBounds(new Point3f(tet.x(), tet.y(), tet.z()),
+                                    new Point3f(tet.x() + h, tet.y() + h, tet.z() + h));
+        return TetrahedralBounds.ofBox(cell).get(tet.type());
+    }
+
+    /** Assert that the tree bounds are the grid tetrahedron {@code tet}: the same four vertices, in order. */
+    public static void assertIsTet(Tet tet, TreeBounds bounds, String message) {
+        var expected = java.util.Arrays.stream(tet.coordinates())
+                                       .map(p -> new Point3d(p.x, p.y, p.z))
+                                       .toArray(Point3d[]::new);
+        assertArrayEquals(expected, assertInstanceOf(TetrahedralBounds.class, bounds, message).vertices(), message);
+    }
+
+    /** Which of the grid tetrahedra the tree bounds are, by their vertices; it is an error if they are none of them. */
+    public static int indexOfTet(Tet[] tets, TreeBounds bounds) {
+        var vertices = assertInstanceOf(TetrahedralBounds.class, bounds).vertices();
+        for (int i = 0; i < tets.length; i++) {
+            if (java.util.Arrays.equals(boundsOf(tets[i]).vertices(), vertices)) {
+                return i;
+            }
+        }
+        throw new AssertionError(bounds + " is none of the tetrahedra");
+    }
+
+    /** The tetrahedron type of a grid tetrahedron: which axes its first two edges run along. */
+    public static int typeOf(TetrahedralBounds tetrahedron) {
+        var types = new int[][] { { -1, 1, 0 }, { 2, -1, 3 }, { 5, 4, -1 } };
+        return types[axis(tetrahedron.v0(), tetrahedron.v1())][axis(tetrahedron.v1(), tetrahedron.v2())];
+    }
+
+    private static int axis(Point3d from, Point3d to) {
+        return from.x != to.x ? 0 : from.y != to.y ? 1 : 2;
     }
 }

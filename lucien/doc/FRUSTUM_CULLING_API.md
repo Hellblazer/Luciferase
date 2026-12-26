@@ -44,8 +44,8 @@ These are on `SpatialIndex`. The return types are as declared there.
 `FrustumIntersection` is a record with `entityId()`, `content()`, `distanceFromCamera()`, `closestPoint()`,
 `visibilityType()` and `bounds()`. It is `Comparable` by distance from the camera.
 
-The ID-only method does not sort, does not use DSOC and tests points only. Use the two-argument form when you need
-distances or visibility types.
+The ID-only method does not sort and does not use DSOC. It tests the box of an entity that has bounds and the position of
+one that has none, as the two-argument form does. Use the two-argument form when you need distances or visibility types.
 
 Lookups after culling:
 

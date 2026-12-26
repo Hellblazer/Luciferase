@@ -43,7 +43,6 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import javax.vecmath.Point3f;
-import javax.vecmath.Tuple3f;
 import javax.vecmath.Vector3f;
 import java.time.Duration;
 import java.util.*;
@@ -53,6 +52,9 @@ import java.util.concurrent.ConcurrentSkipListMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.locks.ReadWriteLock;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
+import java.util.function.BiConsumer;
+import java.util.function.BiPredicate;
+import java.util.function.Predicate;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import com.hellblazer.luciferase.common.time.Clock;
@@ -234,6 +236,15 @@ implements SpatialIndex<Key, ID, Content>,
             }
             answers.invalidateAll();
         });
+        // A node keeps the union of the bounds of its entities: forget it where an entity's bounds change in place
+        this.entityManager.addBoundsListener(id -> {
+            for (var key : this.entityManager.getEntityLocations(id)) {
+                var node = this.spatialIndex.get(key);
+                if (node != null) {
+                    node.invalidateBoundsUnion();
+                }
+            }
+        });
         // RDR-008 P0+P6: wrap the now-initialized seven-field nucleus (six immutable + the mutable
         // lockingStrategy) in a single shared view for feature-object collaborators. The initial locking strategy
         // is constructed inline; configureFineGrainedLocking later mutates the volatile field inside core.
@@ -297,8 +308,23 @@ implements SpatialIndex<Key, ID, Content>,
         lock.readLock().lock();
         try {
             // Must collect results inside lock to avoid concurrent modification
-            var results = spatialRangeQuery(bounds, false).filter(
-            entry -> isNodeContainedInVolume(entry.getKey(), volume)).map(
+            var contained = spatialRangeQuery(bounds, false).filter(
+            entry -> isNodeContainedInVolume(entry.getKey(), volume));
+            if (entityManager.mayHaveBoundedEntities()) {
+                // a box inside the volume may be filed in a cell that reaches out of it: take such a node when
+                // everything it lists is inside
+                var nodes = new TreeMap<Key, SpatialNodeImpl<ID>>();
+                contained.forEach(entry -> nodes.put(entry.getKey(), entry.getValue()));
+                // the union of a node's boxes may reach out of a volume that holds each of them, so it is only asked
+                // to meet the volume; what is inside is decided entity by entity
+                forEachNodeReaching(box -> Spatial.meetsBox(volume, box), (key, node) -> {
+                    if (node.getEntityIds().stream().allMatch(id -> isEntityInside(id, volume))) {
+                        nodes.put(key, node);
+                    }
+                });
+                contained = nodes.entrySet().stream();
+            }
+            var results = contained.map(
             entry -> new SpatialIndex.SpatialNode<Key, ID>(entry.getKey(),
                                                            new HashSet<>(entry.getValue().getEntityIds()))).toList();
             return results.stream();
@@ -319,8 +345,16 @@ implements SpatialIndex<Key, ID, Content>,
         lock.readLock().lock();
         try {
             // Must collect results inside lock to avoid concurrent modification
-            var results = boundingCandidates(bounds).filter(
-            entry -> doesNodeIntersectVolume(entry.getKey(), volume)).map(
+            var meeting = boundingCandidates(bounds).filter(
+            entry -> isInBounding(entry.getKey(), entry.getValue(), volume, bounds));
+            if (entityManager.mayHaveBoundedEntities()) {
+                // and the nodes that list a box which meets the volume, whether or not the cell does
+                var nodes = new TreeMap<Key, SpatialNodeImpl<ID>>();
+                meeting.forEach(entry -> nodes.put(entry.getKey(), entry.getValue()));
+                forEachNodeReaching(box -> Spatial.meetsBox(volume, box), nodes::putIfAbsent);
+                meeting = nodes.entrySet().stream();
+            }
+            var results = meeting.map(
             entry -> new SpatialIndex.SpatialNode<Key, ID>(entry.getKey(),
                                                            new HashSet<>(entry.getValue().getEntityIds()))).toList();
             return results.stream();
@@ -606,24 +640,10 @@ implements SpatialIndex<Key, ID, Content>,
             // An entity a direct write moved is not in the nodes around its position; the filter below reads where it is
             uniqueEntities.addAll(entityManager.entitiesAwayFromNodes());
 
-            // IMPORTANT: For spanning entities, we also need to check ALL entities that have bounds
-            // This is because a spanning entity might be stored in nodes outside the query region
-            // but still have bounds that intersect with the query region
-            if (spanningPolicy.isSpanningEnabled()) {
-                // Check all entities with bounds
-                for (var entry : spatialIndex.entrySet()) {
-                    for (var entityId : entry.getValue().getEntityIds()) {
-                        if (!uniqueEntities.contains(entityId)) {
-                            var entityBounds = entityManager.getEntityBounds(entityId);
-                            if (entityBounds != null && entityBounds.intersectsCube(region.originX(), region.originY(),
-                                                                                    region.originZ(),
-                                                                                    region.extent())) {
-                                uniqueEntities.add(entityId);
-                            }
-                        }
-                    }
-                }
-            }
+            // A box may reach the region from a node whose cell does not
+            forEachNodeReaching(box -> box.intersectsCube(region.originX(), region.originY(), region.originZ(),
+                                                          region.extent()),
+                                (key, node) -> uniqueEntities.addAll(node.getEntityIds()));
 
             // Filter by exact intersection - check entity bounds vs query region
             return uniqueEntities.stream().filter(entityId -> {
@@ -1324,7 +1344,10 @@ implements SpatialIndex<Key, ID, Content>,
 
     // ===== Common Spatial Query Base =====
 
-    /** Find all entities exactly intersecting the plane. RDR-008 P4: delegates to {@link Culler}. */
+    /**
+     * Find all entities exactly intersecting the plane: the points on it and the boxes it crosses or touches.
+     * RDR-008 P4: delegates to {@link Culler}.
+     */
     public List<PlaneIntersection<ID, Content>> planeIntersectAll(Plane3D plane) {
         return culler.planeIntersectAll(plane);
     }
@@ -1711,6 +1734,11 @@ implements SpatialIndex<Key, ID, Content>,
             // Find nodes in region
             var nodesInRegion = new ArrayList<>(
             spatialRangeQuery(bounds, true).map(Map.Entry::getKey).collect(Collectors.toList()));
+            if (entityManager.mayHaveBoundedEntities()) {
+                var keys = new TreeSet<>(nodesInRegion);
+                forEachNodeReaching(box -> Spatial.meetsBox(region, box), (key, node) -> keys.add(key));
+                nodesInRegion = new ArrayList<>(keys);
+            }
 
             visitor.beginTraversal(nodesInRegion.size(), -1);
 
@@ -2144,6 +2172,11 @@ implements SpatialIndex<Key, ID, Content>,
      */
     private final class CullGeometryImpl implements CullGeometry<Key, ID, Content> {
         @Override
+        public Spatial getCellBox(Key nodeIndex) {
+            return AbstractSpatialIndex.this.getKnnCellBounds(nodeIndex);
+        }
+
+        @Override
         public Stream<Key> getFrustumTraversalOrder(Frustum3D frustum, Point3f cameraPosition) {
             return AbstractSpatialIndex.this.getFrustumTraversalOrder(frustum, cameraPosition);
         }
@@ -2169,13 +2202,8 @@ implements SpatialIndex<Key, ID, Content>,
         }
 
         @Override
-        public boolean doesRayIntersectNode(Key nodeIndex, Ray3D ray) {
-            return AbstractSpatialIndex.this.doesRayIntersectNode(nodeIndex, ray);
-        }
-
-        @Override
-        public float getRayNodeIntersectionDistance(Key nodeIndex, Ray3D ray) {
-            return AbstractSpatialIndex.this.getRayNodeIntersectionDistance(nodeIndex, ray);
+        public float getRayReachDistance(Key nodeIndex, Ray3D ray) {
+            return AbstractSpatialIndex.this.getRayReachDistance(nodeIndex, ray);
         }
 
         @Override
@@ -2619,63 +2647,19 @@ implements SpatialIndex<Key, ID, Content>,
     }
 
     /**
-     * Whether every point of {@code cube} is in {@code volume}: the containment test of the indices whose cells are
-     * cubes. Each kind of volume is convex, so a cube is in one when its eight corners are.
+     * Whether every point of {@code cube} is in {@code volume}: the containment test of the cells that are cubes. Each
+     * kind of volume is convex, so a cell is in one when its vertices are ({@link Spatial#containsPoint}).
      */
     protected static boolean isCubeContainedIn(Spatial.Cube cube, Spatial volume) {
         for (var i = 0; i < 8; i++) {
             var x = cube.originX() + ((i & 1) != 0 ? cube.extent() : 0);
             var y = cube.originY() + ((i & 2) != 0 ? cube.extent() : 0);
             var z = cube.originZ() + ((i & 4) != 0 ? cube.extent() : 0);
-            var inside = switch (volume) {
-                case Spatial.Cube other -> x >= other.originX() && y >= other.originY() && z >= other.originZ()
-                                           && x <= other.originX() + other.extent()
-                                           && y <= other.originY() + other.extent()
-                                           && z <= other.originZ() + other.extent();
-                case Spatial.Sphere sphere -> {
-                    var dx = x - sphere.centerX();
-                    var dy = y - sphere.centerY();
-                    var dz = z - sphere.centerZ();
-                    yield dx * dx + dy * dy + dz * dz <= sphere.radius() * sphere.radius();
-                }
-                // the "extent" components of an aabb are its far corner
-                case Spatial.aabb box -> x >= box.originX() && y >= box.originY() && z >= box.originZ()
-                                         && x <= box.extentX() && y <= box.extentY() && z <= box.extentZ();
-                // and those of a parallelepiped are its edge lengths, as VolumeBounds reads them
-                case Spatial.Parallelepiped box -> x >= box.originX() && y >= box.originY() && z >= box.originZ()
-                                                   && x <= box.originX() + box.extentX()
-                                                   && y <= box.originY() + box.extentY()
-                                                   && z <= box.originZ() + box.extentZ();
-                case Spatial.aabt bounds -> bounds.contains(x, y, z);
-                case Spatial.Tetrahedron tet -> isInTetrahedron(tet, x, y, z);
-                default -> false; // a volume of an unknown kind contains nothing
-            };
-            if (!inside) {
+            if (!Spatial.containsPoint(volume, x, y, z)) {
                 return false;
             }
         }
         return true;
-    }
-
-    /** Whether the point is on the inner side of each face of the tetrahedron, or on it. */
-    private static boolean isInTetrahedron(Spatial.Tetrahedron tet, float x, float y, float z) {
-        var point = new Point3f(x, y, z);
-        var whole = signedVolume(tet.a(), tet.b(), tet.c(), tet.d());
-        if (whole == 0) {
-            return false; // flat: it contains no cube
-        }
-        return whole * signedVolume(point, tet.b(), tet.c(), tet.d()) >= 0
-        && whole * signedVolume(tet.a(), point, tet.c(), tet.d()) >= 0
-        && whole * signedVolume(tet.a(), tet.b(), point, tet.d()) >= 0
-        && whole * signedVolume(tet.a(), tet.b(), tet.c(), point) >= 0;
-    }
-
-    /** Six times the volume of the tetrahedron, negative when its vertices turn the other way. */
-    private static double signedVolume(Tuple3f a, Tuple3f b, Tuple3f c, Tuple3f d) {
-        double abx = b.x - a.x, aby = b.y - a.y, abz = b.z - a.z;
-        double acx = c.x - a.x, acy = c.y - a.y, acz = c.z - a.z;
-        double adx = d.x - a.x, ady = d.y - a.y, adz = d.z - a.z;
-        return abx * (acy * adz - acz * ady) - aby * (acx * adz - acz * adx) + abz * (acx * ady - acy * adx);
     }
 
     /**
@@ -2704,11 +2688,12 @@ implements SpatialIndex<Key, ID, Content>,
     // ===== Collision Detection Implementation =====
 
     /**
-     * Test if a ray intersects with a node
+     * Whether the ray meets the node's cell grown by the point-hit radius
+     * ({@link CullGeometry#POINT_HIT_RADIUS}).
      *
      * @param nodeIndex the node's spatial index
      * @param ray       the ray to test
-     * @return true if the ray intersects the node
+     * @return true if the ray comes near the node's cell
      */
     protected abstract boolean doesRayIntersectNode(Key nodeIndex, Ray3D ray);
 
@@ -2741,18 +2726,83 @@ implements SpatialIndex<Key, ID, Content>,
     }
 
     /**
-     * Find minimum containing level for bounds
+     * The finest level, up to the index's depth, whose cells are at least as wide as the bounds in every axis: no finer
+     * cell can hold them. 0 when even the root cell is narrower.
      */
     protected byte findMinimumContainingLevel(VolumeBounds bounds) {
         var maxExtent = bounds.maxExtent();
-
-        // Find the level where cell size >= maxExtent
-        for (var level = (byte) 0; level <= maxDepth; level++) {
+        for (var level = maxDepth; level > 0; level--) {
             if (getCellSizeAtLevel(level) >= maxExtent) {
                 return level;
             }
         }
-        return maxDepth;
+        return 0;
+    }
+
+    /**
+     * The finest occupied node whose cell holds the box, for an index whose cells of one level do not overlap: from the
+     * finest level that can hold the box up to the root, only a cell at one of the box's {@link #holdingProbes} can.
+     *
+     * @param box   the bounds to hold
+     * @param holds whether the node's cell holds the whole of the box
+     * @return the node, or null when the box leaves the domain or no occupied node's cell holds it
+     */
+    protected SpatialIndex.SpatialNode<Key, ID> finestOccupiedHolding(VolumeBounds box,
+                                                                     BiPredicate<Key, VolumeBounds> holds) {
+        var size = getCellSizeAtLevel((byte) 0);
+        if (box.minX() < 0 || box.minY() < 0 || box.minZ() < 0 || box.maxX() > size || box.maxY() > size
+        || box.maxZ() > size) {
+            return null;
+        }
+        // a flat box on the far face of the domain has its centre there, which is in no cell
+        var last = Math.nextDown(size);
+        var centre = box.innerCentre();
+        centre.set(Math.min(centre.x, last), Math.min(centre.y, last), Math.min(centre.z, last));
+        var probes = holdingProbes(centre, box);
+        for (int level = findMinimumContainingLevel(box); level >= 0; level--) {
+            for (var probe : probes) {
+                var key = calculateSpatialIndex(probe, (byte) level);
+                var node = spatialIndex.get(key);
+                if (node != null && !node.isEmpty() && holds.test(key, box)) {
+                    return new SpatialIndex.SpatialNode<>(key, new HashSet<>(node.getEntityIds()));
+                }
+            }
+        }
+        return null;
+    }
+
+    /**
+     * The points at which the cells that may hold the box are looked up: its centre, and where the box is flat, the
+     * point just below the centre in each flat axis. A flat box on a face between cells is held by the cells on both
+     * sides of it, and the centre is filed in the upper one only.
+     */
+    protected static List<Point3f> holdingProbes(Point3f centre, VolumeBounds box) {
+        var probes = new ArrayList<Point3f>(8);
+        probes.add(centre);
+        var flat = new boolean[] { box.minX() == box.maxX(), box.minY() == box.maxY(), box.minZ() == box.maxZ() };
+        for (var axis = 0; axis < 3; axis++) {
+            var at = axis == 0 ? centre.x : axis == 1 ? centre.y : centre.z;
+            if (!flat[axis] || at <= 0) {
+                continue;
+            }
+            for (var i = probes.size() - 1; i >= 0; i--) {
+                var below = new Point3f(probes.get(i));
+                switch (axis) {
+                    case 0 -> below.x = Math.nextDown(at);
+                    case 1 -> below.y = Math.nextDown(at);
+                    default -> below.z = Math.nextDown(at);
+                }
+                probes.add(below);
+            }
+        }
+        return probes;
+    }
+
+    /** Whether the cube holds the whole of the box. */
+    protected static boolean cubeHolds(Spatial.Cube cube, VolumeBounds box) {
+        return box.minX() >= cube.originX() && box.minY() >= cube.originY() && box.minZ() >= cube.originZ()
+        && box.maxX() <= cube.originX() + cube.extent() && box.maxY() <= cube.originY() + cube.extent()
+        && box.maxZ() <= cube.originZ() + cube.extent();
     }
 
     /**
@@ -2925,21 +2975,71 @@ implements SpatialIndex<Key, ID, Content>,
     protected abstract Stream<Key> getPlaneTraversalOrder(Plane3D plane);
 
     /**
-     * Get the distance from ray origin to node intersection
+     * The distance at which the ray enters the node's cell grown by the point-hit radius
+     * ({@link CullGeometry#rayEntry}). Every ray query asks this of the nodes it looks at.
      *
      * @param nodeIndex the node's spatial index
      * @param ray       the ray to test
-     * @return distance to node entry point, or Float.MAX_VALUE if no intersection
+     * @return the entry distance, or Float.MAX_VALUE if the ray does not come near the cell
      */
     protected abstract float getRayNodeIntersectionDistance(Key nodeIndex, Ray3D ray);
 
     /**
-     * Get nodes that should be traversed for ray intersection, ordered by distance
+     * The occupied nodes that may hold an entity the ray hits, nearest first, each once, in one pass over the index. A
+     * node is one of them when the ray comes near its cell ({@link #getRayNodeIntersectionDistance}) or, for an index
+     * that has held a bounded entity, the union of the bounds of its entities: a box is not limited to the cell it is
+     * filed in. An index that has never held one reads no node and computes no union.
      *
      * @param ray the ray to test
-     * @return stream of node indices ordered by ray intersection distance
+     * @return stream of node indices ordered by the distance before which the ray hits nothing in them
      */
-    protected abstract Stream<Key> getRayTraversalOrder(Ray3D ray);
+    protected Stream<Key> getRayTraversalOrder(Ray3D ray) {
+        var near = new ArrayList<RayReach<Key>>();
+        if (entityManager.mayHaveBoundedEntities()) {
+            for (var entry : spatialIndex.entrySet()) {
+                addIfNear(near, entry.getKey(), rayReach(entry.getKey(), entry.getValue(), ray), ray);
+            }
+        } else {
+            for (var key : spatialIndex.keySet()) {
+                addIfNear(near, key, getRayNodeIntersectionDistance(key, ray), ray);
+            }
+        }
+        return nearestFirst(near);
+    }
+
+    /** A node and the distance before which a ray hits none of its entities. */
+    protected record RayReach<K>(K key, float distance) {
+    }
+
+    /** Add the node to those the ray comes near, when {@code distance} is within the ray's length. */
+    protected static <K> void addIfNear(List<RayReach<K>> near, K key, float distance, Ray3D ray) {
+        if (distance < Float.MAX_VALUE && distance <= ray.maxDistance()) {
+            near.add(new RayReach<>(key, distance));
+        }
+    }
+
+    /** The keys of the nodes, nearest first. */
+    protected static <K> Stream<K> nearestFirst(List<RayReach<K>> near) {
+        near.sort((a, b) -> Float.compare(a.distance(), b.distance()));
+        return near.stream().map(RayReach::key);
+    }
+
+    /** The distance before which the ray hits no entity of the node, or Float.MAX_VALUE if it hits none. */
+    protected float getRayReachDistance(Key nodeIndex, Ray3D ray) {
+        var node = entityManager.mayHaveBoundedEntities() ? spatialIndex.get(nodeIndex) : null;
+        return node == null ? getRayNodeIntersectionDistance(nodeIndex, ray) : rayReach(nodeIndex, node, ray);
+    }
+
+    /** The nearer of the ray's entry into the node's cell and into the union of the bounds of the node's entities. */
+    private float rayReach(Key nodeIndex, SpatialNodeImpl<ID> node, Ray3D ray) {
+        var cell = getRayNodeIntersectionDistance(nodeIndex, ray);
+        var union = node.boundsUnion(entityManager::getEntityBounds);
+        if (union == null) {
+            return cell;
+        }
+        return Math.min(cell, CullGeometry.rayEntry(ray, union.getMinX(), union.getMinY(), union.getMinZ(),
+                                                    union.getMaxX(), union.getMaxY(), union.getMaxZ()));
+    }
 
     /**
      * Get root nodes for traversal: the nodes with no ancestor in the index (found by walking {@code parent()}), in
@@ -3076,8 +3176,9 @@ implements SpatialIndex<Key, ID, Content>,
     /**
      * Move the spanning entities of a split node that were spanned at a deeper level into the children that hold them:
      * those their box meets, and the one that holds their position. A child that is split passes them on. One spanned at
-     * the node's own level or above stays, and so does one whose box is over the cap at the children's level. Called for
-     * a node that has been split, under the write lock.
+     * the node's own level or above stays, and so does one whose box is over the cap at the children's level, or one
+     * the children would take past the cells the spanning policy lets one entity span. Called for a node that has been
+     * split, under the write lock.
      */
     protected void spanIntoChildren(Key key, byte level, SpatialNodeImpl<ID> node) {
         if (level >= maxDepth) {
@@ -3104,7 +3205,9 @@ implements SpatialIndex<Key, ID, Content>,
             if (key.equals(here.parent())) {
                 cells.add(here);
             }
-            if (cells.isEmpty()) {
+            if (cells.isEmpty()
+            || entityManager.getEntitySpanCount(entityId) - 1 + cells.size() > spanningPolicy.getMaxSpanNodes()) {
+                // and one that would span more cells than the policy allows stays in the cell it has
                 continue;
             }
             for (var cell : cells) {
@@ -3293,6 +3396,14 @@ implements SpatialIndex<Key, ID, Content>,
     }
 
     /**
+     * Have the box of the entity, filed coarser than {@code level}, looked up by its bounds as well as in its cells.
+     * The cells cover it, so queries and the occlusion cull reach it through them.
+     */
+    protected void markCoarsened(ID entityId, byte level) {
+        entityLifecycle.markCoarsened(entityId, level);
+    }
+
+    /**
      * Whether {@link #calculateSpatialIndex} gave, for {@code position} and {@code level}, the key of a cell above the
      * level that a spanned box is not filed under; a lookup then looks at every spanned box by its bounds. Overridden
      * by {@code PyramidIndex}.
@@ -3305,9 +3416,10 @@ implements SpatialIndex<Key, ID, Content>,
      * Hook for subclasses to handle entity spanning. RDR-008 P6: the surrounding spanning-dispatch logic
      * (insertWithAdaptiveSpanning/AdvancedSpanning/BalancedSpanning/MemoryEfficientSpanning/PerformanceOptimizedSpanning)
      * moved into {@code EntityLifecycleManager}; this protected method is kept as the subclass extension point —
-     * Octree, Tetree, PyramidIndex and SFCArrayIndex override it. The default implementation, which Prism uses, falls
-     * back to a single-node insertion via the entity manager's current position; the feature
-     * object reaches it through {@code EntityLifecycleGeometryImpl.insertWithSpanning} → virtual dispatch.
+     * Octree, Tetree, PyramidIndex, SFCArrayIndex and Prism override it. The default implementation, which Prism calls
+     * for a box wholly outside its world, falls back to a single-node insertion via the entity manager's current
+     * position; the feature object reaches it through {@code EntityLifecycleGeometryImpl.insertWithSpanning} → virtual
+     * dispatch.
      */
     protected void insertWithSpanning(ID entityId, EntityBounds bounds, byte level) {
         // Default: single node insertion. Subclasses can override for spanning
@@ -3315,6 +3427,61 @@ implements SpatialIndex<Key, ID, Content>,
         if (position != null) {
             entityLifecycle.insertAtPosition(entityId, position, level);
         }
+    }
+
+    /**
+     * The level at which to file a box in the cube cells it reaches: the level asked for, or the finest coarser one at
+     * which those cells, at {@code perCube} index cells to a cube, number no more than the spanning policy lets one
+     * entity span ({@link EntitySpanningPolicy#getMaxSpanNodes()}). Only the part of the box inside the coordinates the
+     * index covers counts.
+     */
+    protected byte spanningLevel(EntityBounds bounds, byte level, int perCube) {
+        var most = spanningPolicy.getMaxSpanNodes();
+        while (level > 0) {
+            var size = Constants.lengthAtLevel(level);
+            var count = (double) perCube * cubesAlong(bounds.getMinX(), bounds.getMaxX(), size)
+            * cubesAlong(bounds.getMinY(), bounds.getMaxY(), size) * cubesAlong(bounds.getMinZ(), bounds.getMaxZ(), size);
+            if (count <= most) {
+                break;
+            }
+            level--;
+        }
+        return level;
+    }
+
+    private static int cubesAlong(float min, float max, int size) {
+        var first = Math.max(0, (int) Math.floor(min / size));
+        var last = Math.min(Constants.MAX_COORD / size, (int) Math.floor(max / size));
+        return Math.max(0, last - first + 1);
+    }
+
+    /**
+     * The cells to file a spanning box in: the cells given, with each split one replaced by the cells below it that the
+     * box meets, since a split node's part of space is asked of its children. A split cell whose children would take the
+     * entity over the spanning policy's limit holds it itself. Nothing is split for a spanning entity.
+     */
+    protected Set<Key> belowSplits(Set<Key> cells, java.util.function.Function<Key, List<Key>> childrenMeeting) {
+        var most = spanningPolicy.getMaxSpanNodes();
+        var filed = new java.util.LinkedHashSet<>(cells);
+        var toSee = new java.util.ArrayDeque<>(cells);
+        while (!toSee.isEmpty()) {
+            var key = toSee.poll();
+            var node = spatialIndex.get(key);
+            if (node == null || !node.hasChildren()) {
+                continue;
+            }
+            var below = childrenMeeting.apply(key);
+            if (below.isEmpty() || filed.size() - 1 + below.size() > most) {
+                continue;
+            }
+            filed.remove(key);
+            for (var child : below) {
+                if (filed.add(child)) {
+                    toSee.add(child);
+                }
+            }
+        }
+        return filed;
     }
 
     /**
@@ -3515,6 +3682,69 @@ implements SpatialIndex<Key, ID, Content>,
         return spatialRangeQuery(box, true);
     }
 
+    /** Whether {@link #bounding} reports the node, one of its candidates, for the volume, given the volume's box. */
+    protected boolean isInBounding(Key key, SpatialNodeImpl<ID> node, Spatial volume, VolumeBounds box) {
+        return doesNodeIntersectVolume(key, volume);
+    }
+
+    /** Whether an entity of the node reaches into the closed box: its bounds, or with none its position. */
+    protected boolean holdsAnyIn(SpatialNodeImpl<ID> node, VolumeBounds box) {
+        for (var id : node.getEntityIds()) {
+            if (reachesInto(id, box)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Whether the entity reaches into the closed box: its bounds, or with none its position. */
+    protected boolean reachesInto(ID id, VolumeBounds box) {
+        var bounds = entityManager.getEntityBounds(id);
+        if (bounds != null) {
+            return bounds.getMinX() <= box.maxX() && bounds.getMaxX() >= box.minX() && bounds.getMinY() <= box.maxY()
+            && bounds.getMaxY() >= box.minY() && bounds.getMinZ() <= box.maxZ() && bounds.getMaxZ() >= box.minZ();
+        }
+        var p = entityManager.getEntityPosition(id);
+        return p != null && p.x >= box.minX() && p.x <= box.maxX() && p.y >= box.minY() && p.y <= box.maxY()
+        && p.z >= box.minZ() && p.z <= box.maxZ();
+    }
+
+    /** Whether the whole of the entity is in the volume: its bounds, or with none its position. */
+    private boolean isEntityInside(ID id, Spatial volume) {
+        var bounds = entityManager.getEntityBounds(id);
+        if (bounds != null) {
+            return Spatial.containsBox(volume, bounds);
+        }
+        var p = entityManager.getEntityPosition(id);
+        return p != null && Spatial.containsPoint(volume, p.x, p.y, p.z);
+    }
+
+    /**
+     * Call {@code found} with every node that lists an entity whose bounds {@code meets} accepts, wherever its cell is:
+     * a box may reach out of the cells it is filed in. A node is read only when {@code meets} accepts the union of its
+     * entities' bounds, so {@code meets} must accept a box that holds an accepted box. An index that has never held a
+     * bounded entity reads no node.
+     */
+    protected void forEachNodeReaching(Predicate<EntityBounds> meets, BiConsumer<Key, SpatialNodeImpl<ID>> found) {
+        if (!entityManager.mayHaveBoundedEntities()) {
+            return;
+        }
+        for (var entry : spatialIndex.entrySet()) {
+            var node = entry.getValue();
+            var union = node.boundsUnion(entityManager::getEntityBounds);
+            if (union == null || !meets.test(union)) {
+                continue;
+            }
+            for (var id : node.getEntityIds()) {
+                var bounds = entityManager.getEntityBounds(id);
+                if (bounds != null && meets.test(bounds)) {
+                    found.accept(entry.getKey(), node);
+                    break;
+                }
+            }
+        }
+    }
+
     /** Whether the cell meets or touches the box. */
     protected static boolean isCubeMeeting(Spatial.Cube cube, VolumeBounds box) {
         return cube.originX() <= box.maxX() && cube.originX() + cube.extent() >= box.minX()
@@ -3571,10 +3801,10 @@ implements SpatialIndex<Key, ID, Content>,
      * An entity so moved stays marked until the index files it again ({@code updateEntity} or an insert under its id)
      * or it is removed; writing it where it was does not unmark it. Every marked id is paid for on each query: k-NN
      * measures its distance (once per computed answer), the range, ray, frustum and plane queries each test it,
-     * {@code findCollisions} of one entity checks it against it (and against every entity if the one asked for is a
-     * marked point), {@code findCollisionsInRegion} tests whether it is in the region and pairs those that are, and
-     * {@code findAllCollisions} checks each marked point against every entity, so its cost is the marked points times
-     * the entities. Move through the index. Writes to an {@code Entity} object are not seen at all, and a direct
+     * {@code findCollisions} of one entity checks it against it, and {@code findCollisionsInRegion} tests whether it is
+     * in the region and pairs those that are; {@code findAllCollisions} goes by positions alone, so a moved entity costs
+     * it nothing extra. Move through the index. Writes to an {@code Entity} object are not seen by the queries that go
+     * by cells, and a direct
      * {@code removeEntity} leaves the id in its nodes.
      */
     public EntityManager<Key, ID, Content> getEntityManager() {
@@ -3619,9 +3849,10 @@ implements SpatialIndex<Key, ID, Content>,
     }
 
     /**
-     * Internal method to get entity position with caching
+     * The entity's position, cached. Every query reads it for each entity it tries, so a subclass that counts the calls
+     * sees how many entities a query tries.
      */
-    private Point3f getCachedEntityPosition(ID entityId) {
+    protected Point3f getCachedEntityPosition(ID entityId) {
         var position = entityCache.getPosition(entityId);
         if (position == null) {
             var readAt = entityManager.modificationCount();

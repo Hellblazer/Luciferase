@@ -34,7 +34,7 @@ Constructors: `EntityManager(EntityIDGenerator<ID>)` and `EntityManager(EntityID
 | `EntityBounds getEntityBounds(ID)` / `setEntityBounds(ID, EntityBounds)` | bounds |
 | `CollisionShape getEntityCollisionShape(ID)` / `setEntityCollisionShape(ID, CollisionShape)` | collision shape |
 | `int getEntitySpanCount(ID)` | nodes the entity occupies |
-| `byte getSpanLevel(ID)` | level at which the spanning policy took up the box (also for a box over the cap, held in one node), -1 when it did not |
+| `byte getSpanLevel(ID)` | level at which the spanning policy took up the box (also when a box over a limit is filed coarser or held in one node), -1 when it did not |
 | `byte getFilingLevel(ID)` | level a move files the entity at: the spanned level, else the coarsest it is held at |
 | `void updateEntityPosition(ID, Point3f)` | move the entity record; refuses a position its index cannot hold |
 | `Entity<Key, Content> removeEntity(ID)` | remove and return the record |
@@ -113,6 +113,28 @@ Factory methods: `EntitySpanningPolicy.adaptive()`, `memoryOptimized()`, `perfor
 Accessors include `getStrategy()`, `isSpanningEnabled()`, `requiresBounds()` and `getMaxSpanNodes()`.
 
 The policy is given to the index at construction. Read `AbstractSpatialIndex` for the constructor that takes it.
+
+Spanning is off by default on `Octree`, `Tetree`, `SFCArrayIndex` and `PyramidIndex`: an entity with bounds is filed in
+the one cell of its position. `Prism` always spans.
+
+With spanning there are two limits on the cells of one box. For a box with N cells at the level asked for (counted from
+the box and the level: six tetrahedra to a cube on a `Tetree`, one cube each on the others):
+
+| N | the box is |
+|---|---|
+| at most `getMaxSpanNodes()` (1000 by default) | spanned in the cells of the level asked for |
+| more, and at most `Constants.MAX_SPANNING_CELLS` (1,000,000) | filed in the cells of the finest coarser level at which it has at most `getMaxSpanNodes()`, level 0 if there is none |
+| more than `Constants.MAX_SPANNING_CELLS` | held in one node, that of the entity's position, and found by its bounds (see CORE_SPATIAL_INDEX_API.md, "The limit on spanned cells") |
+
+`getSpanLevel` is the level asked for in all three. A `PyramidIndex` has several elements to a cube and goes a level
+coarser until the elements are within `getMaxSpanNodes()`. A `Prism` takes at most 16 (`Prism.MOST_PRISMS_PER_BOX`),
+fewer if the policy says so, and files coarser at any size: it has no one-node case. A node split moves a box filed
+coarser down into the children only while its cells stay within `getMaxSpanNodes()`.
+
+Region, ray, plane and frustum queries find an entity by its box in each case. `lookup` reports it from a cell it is
+filed in (on an `Octree` or a `Tetree` also from the cells below); a box filed coarser is also looked up by its bounds
+at the level asked for on `SFCArrayIndex`, `Prism` and `PyramidIndex`. k-nearest-neighbour search measures to its
+position.
 
 ## Forest entities
 

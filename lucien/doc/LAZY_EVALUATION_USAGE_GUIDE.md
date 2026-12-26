@@ -47,6 +47,13 @@ List<TetreeKey<? extends TetreeKey<?>>> valid = handle.stream()
     .toList();
 ```
 
+A handle's keys are those of the tetrahedra of its level, over the whole domain whatever the root tetrahedron given, that
+meet the bounds, or with the flag false those that lie inside them. Both tests are closed, so a tetrahedron that touches
+the bounds meets them, and at level 0 the root's key stands for the whole cube. The keys are made one at a time, depth
+first from the root tetrahedra, which is not SFC order; `first()` is the first of that order. `split` cuts the bounds
+across their longest side: with intersecting tetrahedra the parts together meet what the whole meets and a tetrahedron
+at a cut is met by both sides, and without them a tetrahedron that crosses a cut is in neither part.
+
 Other methods are `anyMatch(Predicate)`, `iterator()`, `estimateSize()`, `split(int parts)` (returns an array of handles over sub-volumes) and `getBounds()`.
 
 Several handles can be combined in one stream. Duplicates across overlapping volumes are removed with `distinct()`:
@@ -95,7 +102,7 @@ System.out.println(visitor.getStatistics());
 
 ### 5. Package-private range type
 
-`Tet.SFCRange` is a record that holds a start and end key. It has `iterator()`, `stream()`, `estimateSize()` and `isSingle()`. It is package-private, and the methods that produce it are private, so code outside the `tetree` package cannot create or receive one. Use `LazyRangeIterator` or `RangeHandle` from other packages.
+`Tet.SFCRange` is a record that holds a start and end key. It has `iterator()`, `stream()`, `estimateSize()` and `isSingle()`. It is package-private, and nothing in the tree creates one apart from its own merge and split methods. Use `LazyRangeIterator` or `RangeHandle`.
 
 ## Usage Patterns
 

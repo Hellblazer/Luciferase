@@ -355,6 +355,50 @@ class BubbleMergerCollapseTest {
     }
 
     // -----------------------------------------------------------------------
+    // A collapse never goes below the grid's base level
+    // -----------------------------------------------------------------------
+
+    /** The parent of a level 1 cell is the whole root cube, of 48 cells: eight of them cannot collapse into it. */
+    @Test
+    void collapse_levelOneCellsOfAPartition_rejected() {
+        bubbleGrid = new TetreeBubbleGrid((byte) 21);
+        bubbleGrid.createBubbles(1, new WorldBounds(0f, 1 << 20), 10L);
+        merger = new BubbleMerger(bubbleGrid, accountant, OperationTracker.NOOP, metrics);
+        assertEquals(1, bubbleGrid.getBaseLevel());
+        var anchor = bubbleGrid.getBubble(new Tet(0, 0, 0, (byte) 1, (byte) 3).tmIndex());
+
+        assertCollapseRefused(anchor.id(), 48);
+    }
+
+    /** Eight base cells under one parent cell are refused too: the leaf would be below the partition's level. */
+    @Test
+    void collapse_baseLevelCellsOfAPartition_rejected() {
+        bubbleGrid = new TetreeBubbleGrid((byte) 21);
+        var base = bubbleGrid.createBubbles(8, new WorldBounds(0f, 100f), 10L);
+        merger = new BubbleMerger(bubbleGrid, accountant, OperationTracker.NOOP, metrics);
+        var parent = new com.hellblazer.luciferase.lucien.tetree.Tetree<com.hellblazer.luciferase.lucien.entity.LongEntityID, Object>(
+        new com.hellblazer.luciferase.lucien.entity.SequentialLongIDGenerator()).locateTetrahedron(
+        new Point3f(40, 45, 50), (byte) (base - 1));
+        for (var sibling : parent.geometricSubdivide()) {
+            assertTrue(bubbleGrid.containsBubble(sibling.tmIndex()), "the whole sibling set is registered");
+        }
+        var anchor = bubbleGrid.getBubble(parent.child(0).tmIndex());
+
+        assertCollapseRefused(anchor.id(), bubbleGrid.getAllBubbles().size());
+    }
+
+    private void assertCollapseRefused(UUID anchorId, int leaves) {
+        var proposal = proposalAnchoredOn(anchorId);
+
+        var validation = proposal.validate(bubbleGrid);
+        var result = merger.executeCollapse(proposal);
+
+        assertFalse(validation.isValid(), "validation: " + validation);
+        assertFalse(result.success(), "execution: " + result.message());
+        assertEquals(leaves, bubbleGrid.getAllBubbles().size(), "no leaf changed");
+    }
+
+    // -----------------------------------------------------------------------
     // G. Move-failure mid-loop → fail-fast rollback, NO grid change, conservation restored
     // -----------------------------------------------------------------------
 

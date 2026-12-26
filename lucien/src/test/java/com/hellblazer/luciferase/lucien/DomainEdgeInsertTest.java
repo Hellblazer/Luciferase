@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 package com.hellblazer.luciferase.lucien;
 
+import com.hellblazer.luciferase.lucien.prism.Prism;
 import com.hellblazer.luciferase.lucien.entity.EntityBounds;
 import com.hellblazer.luciferase.lucien.entity.EntitySpanningPolicy;
 import com.hellblazer.luciferase.lucien.entity.LongEntityID;
@@ -143,8 +144,9 @@ class DomainEdgeInsertTest {
         assertEquals(new Point3f(0, 0, 0), index.getEntityPosition(ids.get(0)));
         var last = Math.nextDown(1.0f);
         assertEquals(new Point3f(last, last, last), index.getEntityPosition(ids.get(1)));
-        assertEquals(1, index.getEntitySpanCount(ids.get(0)));
-        assertEquals(1, index.getEntitySpanCount(ids.get(1)));
+        // both boxes reach into the world, and each is spanned over what of it is there
+        assertEquals(Prism.MOST_PRISMS_PER_BOX, index.getEntitySpanCount(ids.get(0)));
+        assertEquals(Prism.MOST_PRISMS_PER_BOX, index.getEntitySpanCount(ids.get(1)));
     }
 
     /** A pyramid index files a position outside the domain under a reserved cell, and keeps doing so. */

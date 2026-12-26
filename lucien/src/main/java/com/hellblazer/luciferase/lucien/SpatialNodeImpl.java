@@ -16,12 +16,15 @@
  */
 package com.hellblazer.luciferase.lucien;
 
+import com.hellblazer.luciferase.lucien.entity.EntityBounds;
 import com.hellblazer.luciferase.lucien.entity.EntityID;
 
+import javax.vecmath.Point3f;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.function.Function;
 
 /**
  * Implementation of SpatialNodeStorage providing common functionality for spatial index nodes. This class
@@ -49,6 +52,20 @@ public class SpatialNodeImpl<ID extends EntityID> implements SpatialNodeStorage<
     private int     splitDeclinedAtCount = 0;
     private SpatialKey<?> splitDeclinedChild = null;
     private boolean splitChildRetryUsed  = false;
+
+    // The union of the bounds of the entities listed here, computed when a query first needs it (see boundsUnion). The
+    // version changes with the list, and when the index says that the bounds of a listed entity changed.
+    private record Union(long version, EntityBounds box) {
+    }
+
+    private volatile long    unionVersion;
+    private volatile Union   union;
+    // Set by the first read of the union: until then a change has nothing to invalidate
+    private volatile boolean unionRead;
+
+    // The box of the cell the node is filed under. It holds while the node stays under that key; a node goes back to the
+    // index's pool and out again under another key, so clear() forgets it.
+    private volatile Spatial cellBox;
 
     /**
      * Create a node with default max entities (10)
@@ -96,7 +113,73 @@ public class SpatialNodeImpl<ID extends EntityID> implements SpatialNodeStorage<
             throw new IllegalArgumentException("Entity ID cannot be null");
         }
         entityIds.addIfAbsent(entityId);
+        invalidateBoundsUnion();
         return shouldSplit();
+    }
+
+    /**
+     * The union of the bounds of the entities listed here, or {@code null} when none of them has bounds. A query that
+     * goes by cells reaches an entity whose box reaches out of its cell through this box. The result is kept until the
+     * list changes or {@link #invalidateBoundsUnion} is called, so it costs the node's entities once per change and not
+     * once per query.
+     *
+     * @param boundsOf the bounds of an entity, {@code null} for one that has none
+     */
+    public EntityBounds boundsUnion(Function<ID, EntityBounds> boundsOf) {
+        // before the bounds are read: a writer that still sees false changed them before this read
+        unionRead = true;
+        var version = unionVersion;
+        var held = union;
+        if (held != null && held.version() == version) {
+            return held.box();
+        }
+        float loX = Float.MAX_VALUE, loY = Float.MAX_VALUE, loZ = Float.MAX_VALUE;
+        float hiX = -Float.MAX_VALUE, hiY = -Float.MAX_VALUE, hiZ = -Float.MAX_VALUE;
+        for (var entityId : entityIds) {
+            var bounds = boundsOf.apply(entityId);
+            if (bounds == null) {
+                continue;
+            }
+            loX = Math.min(loX, bounds.getMinX());
+            loY = Math.min(loY, bounds.getMinY());
+            loZ = Math.min(loZ, bounds.getMinZ());
+            hiX = Math.max(hiX, bounds.getMaxX());
+            hiY = Math.max(hiY, bounds.getMaxY());
+            hiZ = Math.max(hiZ, bounds.getMaxZ());
+        }
+        var box = loX > hiX ? null : new EntityBounds(new Point3f(loX, loY, loZ), new Point3f(hiX, hiY, hiZ));
+        union = new Union(version, box);
+        return box;
+    }
+
+    /**
+     * The box of the node's cell, computed the first time it is asked for. A query that looks at every node does not
+     * decode every key again.
+     *
+     * @param key     the key the node is filed under
+     * @param compute the box of a key's cell
+     */
+    public <K> Spatial cellBox(K key, Function<K, Spatial> compute) {
+        var held = cellBox;
+        if (held == null) {
+            cellBox = held = compute.apply(key);
+        }
+        return held;
+    }
+
+    /** Forget the union of the bounds: the list, or the bounds of an entity on it, changed. */
+    public void invalidateBoundsUnion() {
+        if (unionRead) {
+            advanceUnionVersion();
+        }
+    }
+
+    /**
+     * The work of an invalidation, which a node whose union has never been read is spared: an index that has never held
+     * a bounded entity reads no union.
+     */
+    protected synchronized void advanceUnionVersion() {
+        unionVersion++;
     }
 
     /**
@@ -132,11 +215,13 @@ public class SpatialNodeImpl<ID extends EntityID> implements SpatialNodeStorage<
     public void clear() {
         clearEntities();
         childrenMask = 0;
+        cellBox = null;
     }
 
     @Override
     public void clearEntities() {
         entityIds.clear();
+        invalidateBoundsUnion();
         spanning = null;
         clearDeclinedSplit();
     }
@@ -217,8 +302,11 @@ public class SpatialNodeImpl<ID extends EntityID> implements SpatialNodeStorage<
             return false;
         }
         var removed = entityIds.remove(entityId);
-        if (removed && spanning != null) {
-            spanning.remove(entityId);
+        if (removed) {
+            invalidateBoundsUnion();
+            if (spanning != null) {
+                spanning.remove(entityId);
+            }
         }
         // Removing an entity cannot make a declined split possible: the rest still share one child. But a node that
         // has shrunk to under half the declined count is a different node for the doubling rule, so start over.

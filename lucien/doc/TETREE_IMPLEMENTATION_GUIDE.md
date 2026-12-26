@@ -173,7 +173,8 @@ Files in `lucien/src/main/java/com/hellblazer/luciferase/lucien/tetree/`:
 - `TetreeFamily.java`: family and parent-child relationships.
 - `TetreeIterator.java`: traversal, with `TraversalOrder` values for depth-first pre- and post-order and other orders.
 - `TetreeNeighborFinder.java`: face, edge and vertex neighbors.
-- `TetreeSFCRayTraversal.java`: ray traversal using SFC properties.
+- `TetreeSFCRayTraversal.java`: a separate ray walk along the SFC. `Tetree`'s ray queries do not use it; they use the
+  traversal in `AbstractSpatialIndex`.
 - `TetrahedralSearchBase.java`: base class for tetrahedral search.
 - `TetreeLevelCache.java`: cached level lookup for indices.
 

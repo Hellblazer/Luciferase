@@ -1,6 +1,6 @@
 # Prism Spatial Index API Documentation
 
-**Last Updated**: 2026-12-16
+**Last Updated**: 2026-12-23
 **Status**: Current
 **Owner**: Project Maintainers
 
@@ -155,6 +155,34 @@ Frustum queries are `frustumCullVisible(Frustum3D, Point3f)`, `frustumCullInside
 `frustumCullWithinDistance`, all declared on `AbstractSpatialIndex`. Ray queries are described in
 [Ray intersection](#ray-intersection).
 
+An entity with bounds is filed in every prism its box reaches (spanning is on), at the level asked for. One entity takes
+at most 16 prisms (`Prism.MOST_PRISMS_PER_BOX`), fewer if the policy's `getMaxSpanNodes()` is lower: a box reaching more
+is filed at the finest coarser level at which it does not. Sixteen is two cells along each axis and two prisms to a
+square, so under the default policy the limit never files a box coarser than the finest level whose cells are as wide as
+it. `lookup` at a point inside the box reports it from the prisms it is filed in and, for a box filed coarser, at the
+level asked for. The other indices, with spanning on, take up to `getMaxSpanNodes()` cells, 1000 by default.
+
+The cost of this was measured on the lab host hellmini (`lab-mac-m`) on 2026-12-23, `main` at `14acc1b8`, which filed a
+box in one prism and so lost it to queries of the other prisms, and the tree that made this change, run in turn three
+times in one job. Each figure is the median of the three passes, and a pass is the median of 9 timed rounds after 3
+warm-up rounds, with Java assertions off.
+
+| Microseconds per insert, box half-widths 1 to 1001, world 65,536, level 5 | `main` | now |
+|----------------------------------------------------------------------------|-------:|----:|
+| 10,000 entities, every one boxed | 0.74 | 2.36 |
+| 100,000 entities, every one boxed | 0.63 | 2.23 |
+| 10,000 entities, one in ten boxed | 0.44 | 0.66 |
+| 100,000 entities, one in ten boxed | 0.51 | 0.68 |
+
+A query's cost goes with the number of occupied prisms, so boxes much wider than the cells asked for cost the most. With
+400 boxed entities in a world of 1, inserted at level 10 with half-widths 0.003 to 0.01 (a level 10 cell is about 0.001
+wide, so each box is filed at a coarser level, in up to 16 prisms), one `frustumCullVisible` of all of them took 0.07 ms
+on `main` and 0.59 ms now, and one `entitiesInRegion` that finds 26 of them 0.024 ms and 0.43 ms. Region and cull times
+at world 65,536 are in [Ray intersection](RAY_INTERSECTION_API.md#region-and-cull-queries).
+
+`enclosing(Spatial)` returns the smallest occupied prism that holds the whole of the volume's bounding box, or `null`. A
+box across the diagonal of the world cube is in neither root prism, so none holds it.
+
 ## Prism-specific queries
 
 These three methods take a `Triangle` for the xy region, given in normalized coordinates, and world-coordinate z bounds.
@@ -191,7 +219,21 @@ for the three side faces, `FACE_TRIANGLE_BOTTOM` (3) and `FACE_TRIANGLE_TOP` (4)
 public static IntersectionResult intersectRayPrism(Ray3D ray, PrismKey prism)
 public static boolean intersectRayAABB(Ray3D ray, PrismKey prism)
 public static float[] findEntryExitPoints(Ray3D ray, PrismKey prism)
+
+public static IntersectionResult intersectRayPrism(Ray3D ray, PrismKey prism, float worldSize)
+public static boolean intersectRayAABB(Ray3D ray, PrismKey prism, float worldSize)
+public static float[] findEntryExitPoints(Ray3D ray, PrismKey prism, float worldSize)
 ```
+
+A `PrismKey` describes a cell of the unit cube. The methods without a `worldSize` take a ray in unit cube coordinates
+and do not apply the ray's maximum distance. The methods with a `worldSize` take a ray in the coordinates of a `Prism`
+of that world size, answer distances and points in them, and report no hit for a prism entered beyond the maximum
+distance. Both are `float` tests of the prism alone: a ray in the plane of a face may go either way.
+
+`Prism`'s own ray queries do not use this class. They test each cell's box, widened by four ulps of the world size and
+by the point radius of 0.1, and in an index that has held a bounded entity the union of the boxes of each cell's
+entities; then they test the entities of the cells the ray reaches by either. A test against the triangle would be
+tighter than the entity test, which hits a point from 0.1 away, and would drop hits.
 
 `IntersectionResult` has the fields `hit`, `tNear`, `tFar`, `nearPoint`, `farPoint`, `nearFace` and `farFace`.
 `intersectRayAABB` is a cheap bounding-box test to run before `intersectRayPrism`.

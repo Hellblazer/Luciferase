@@ -74,7 +74,7 @@ public class SubdivisionPerformanceBenchmark {
 
     // Forest bounds configuration
     private static final float FOREST_MIN = 0.0f;
-    private static final float FOREST_MAX = 1024.0f; // a Tetree grid cell, which a tetrahedral split needs
+    private static final float FOREST_MAX = 1024.0f; // a Tetree grid cell
 
     // Performance validation (use -Dperformance.strict=true to enable)
     private static final boolean STRICT_MODE = Boolean.getBoolean("performance.strict");

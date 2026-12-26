@@ -5,13 +5,13 @@
  */
 package com.hellblazer.luciferase.lucien.pyramid;
 
+import com.hellblazer.luciferase.lucien.cull.CullGeometry;
 import com.hellblazer.luciferase.lucien.*;
 import com.hellblazer.luciferase.lucien.entity.*;
 import com.hellblazer.luciferase.lucien.tetree.Tet;
 import com.hellblazer.luciferase.lucien.tetree.TetreeConnectivity;
 
 import javax.vecmath.Point3f;
-import javax.vecmath.Point3i;
 import javax.vecmath.Tuple3i;
 import javax.vecmath.Vector3f;
 import java.util.ArrayList;
@@ -27,7 +27,7 @@ import java.util.stream.Stream;
  * {@link PyramidKey} as the SFC key type, mirroring the {@link com.hellblazer.luciferase.lucien.octree.Octree}
  * collaborator initialisation order.
  *
- * <p>All 17 abstract geometry hooks are implemented (phases B–E); none throw. Two query paths are
+ * <p>All 16 abstract geometry hooks are implemented (phases B–E); none throw. Two query paths are
  * intentionally conservative pending exact tet-geometry tests (Phase E; RDR-010, and Luciferase-2lo3, whose close
  * reason records that the exact pyramid query waits for a gap-free partition): {@link #findNodesIntersectingBounds}
  * is an O(n) scan, and ray/plane intersection on deep tet keys uses the enclosing pyramid's bounds as a
@@ -110,22 +110,18 @@ public class PyramidIndex<ID extends EntityID, Content> extends AbstractSpatialI
         return new SpatialIndex.SpatialNode<>(key, new java.util.HashSet<>());
     }
 
+    /**
+     * A cell is its cube here, as it is to every query of this index: the two root pyramids cover two thirds of the
+     * domain, and a position in the rest is filed by cube. So the node asked for is the one a point at the box's centre
+     * is filed in, at the finest level whose cube holds the box.
+     */
     @Override
     public SpatialIndex.SpatialNode<PyramidKey, ID> enclosing(Spatial volume) {
         var bounds = getVolumeBounds(volume);
         if (bounds == null) {
             return null;
         }
-        var level = findMinimumContainingLevel(bounds);
-        var centerPoint = new Point3f((bounds.minX() + bounds.maxX()) / 2f,
-                                      (bounds.minY() + bounds.maxY()) / 2f,
-                                      (bounds.minZ() + bounds.maxZ()) / 2f);
-        var key = calculateSpatialIndex(centerPoint, level);
-        var node = spatialIndex.get(key);
-        if (node != null && !node.isEmpty()) {
-            return new SpatialIndex.SpatialNode<>(key, new java.util.HashSet<>(node.getEntityIds()));
-        }
-        return null;
+        return finestOccupiedHolding(bounds, (key, box) -> cubeHolds((Spatial.Cube) getNodeBounds(key), box));
     }
 
     // ===== Abstract geometry methods — Phase-C spatial-index + node-bounds cluster =====
@@ -444,37 +440,51 @@ public class PyramidIndex<ID extends EntityID, Content> extends AbstractSpatialI
 
         // Element-level coverage (Luciferase-401t): descend the pyramid SFC from both roots, pruning any
         // subtree whose surrounding cube does not intersect the bounds, and collect EVERY leaf (tet child, or
-        // pyramid at `level`) whose cube intersects — not just the one element containing each cube's centre.
+        // pyramid at the level) whose cube intersects — not just the one element containing each cube's centre.
         // The per-element test is cube-conservative (sound for spanning: it may over-cover, never under-cover;
-        // over-coverage is filtered by the exact post-check in range/kNN). Entities in the uncovered third of
-        // the cube (no root pyramid owns them — see PyramidDomainCoverageTest) collect no leaf and fall back to
-        // single-node insertion below, preserving the established conservative contract.
-        var keys = new HashSet<PyramidKey>();
-        int[] coordBits = new int[level + 1];
-        int[] typeBits = new int[level + 1];
-        for (var root : new Pyramid[] { new Pyramid(0, 0, 0, (byte) 0, Pyramid.TYPE_6),
-                                        new Pyramid(0, 0, 0, (byte) 0, Pyramid.TYPE_7) }) {
-            collectSpanningLeaves(root, coordBits, typeBits, 0, level, bounds, keys);
-        }
+        // over-coverage is filtered by the exact post-check in range/kNN). A box that would span more elements than
+        // the spanning policy allows is filed at a coarser level.
+        var most = spanningPolicy.getMaxSpanNodes();
+        var roots = new Pyramid[] { new Pyramid(0, 0, 0, (byte) 0, Pyramid.TYPE_6),
+                                    new Pyramid(0, 0, 0, (byte) 0, Pyramid.TYPE_7) };
+        for (var cellLevel = spanningLevel(bounds, level, 1); cellLevel > 0; cellLevel--) {
+            var keys = new HashSet<PyramidKey>();
+            int[] coordBits = new int[cellLevel + 1];
+            int[] typeBits = new int[cellLevel + 1];
+            for (var root : roots) {
+                collectSpanningLeaves(root, coordBits, typeBits, 0, cellLevel, bounds,
+                                      Math.min(most, Constants.MAX_SPANNING_CELLS), keys);
+            }
+            if (keys.size() > Constants.MAX_SPANNING_CELLS) {
+                // The descent can yield more leaves than cube cells (several elements to a cube), so the count of the
+                // cube grid above is only a lower bound
+                insertUnspanned(entityId, bounds, level);
+                return;
+            }
+            if (keys.size() > most) {
+                continue; // several elements to a cube: a coarser level
+            }
 
-        if (keys.size() > Constants.MAX_SPANNING_CELLS) {
-            // The descent can yield more leaves than cube cells (several elements to a cube), so the count of the
-            // cube grid above is only a lower bound
-            insertUnspanned(entityId, bounds, level);
+            if (keys.isEmpty()) {
+                // Bounds lie in the uncovered third (no pyramid owner) — register conservatively at the position.
+                super.insertWithSpanning(entityId, bounds, level);
+                return;
+            }
+
+            for (var key : keys) {
+                var node = spatialIndex.computeIfAbsent(key, k -> createNode());
+                node.addEntity(entityId);
+                entityManager.addEntityLocation(entityId, key);
+            }
+            if (cellLevel < level) {
+                // A lookup at the level asked for may reach none of these: it looks at the box instead
+                markCoarsened(entityId, level);
+            }
             return;
         }
-
-        if (keys.isEmpty()) {
-            // Bounds lie in the uncovered third (no pyramid owner) — register conservatively at the position.
-            super.insertWithSpanning(entityId, bounds, level);
-            return;
-        }
-
-        for (var key : keys) {
-            var node = spatialIndex.computeIfAbsent(key, k -> createNode());
-            node.addEntity(entityId);
-            entityManager.addEntityLocation(entityId, key);
-        }
+        // Level 0: the whole domain is one cell
+        super.insertWithSpanning(entityId, bounds, (byte) 0);
+        markCoarsened(entityId, level);
     }
 
     /**
@@ -496,8 +506,8 @@ public class PyramidIndex<ID extends EntityID, Content> extends AbstractSpatialI
      * disjoint child cube contains no intersecting leaf, so pruning never drops a true overlap.
      */
     private void collectSpanningLeaves(Pyramid parent, int[] coordBits, int[] typeBits, int parentLevel,
-                                       byte targetLevel, EntityBounds bounds, Set<PyramidKey> out) {
-        if (out.size() > Constants.MAX_SPANNING_CELLS) {
+                                       byte targetLevel, EntityBounds bounds, int most, Set<PyramidKey> out) {
+        if (out.size() > most) {
             return; // cap exceeded — stop descending; the caller detects the overflow and falls back
         }
         int row = parent.type() - Pyramid.TYPE_6;
@@ -513,7 +523,8 @@ public class PyramidIndex<ID extends EntityID, Content> extends AbstractSpatialI
                 // Tet children are leaves of the pyramid SFC; pyramids terminate at targetLevel.
                 out.add(PyramidKey.fromLevels((byte) childLevel, coordBits, typeBits));
             } else {
-                collectSpanningLeaves((Pyramid) child, coordBits, typeBits, childLevel, targetLevel, bounds, out);
+                collectSpanningLeaves((Pyramid) child, coordBits, typeBits, childLevel, targetLevel, bounds, most,
+                                      out);
             }
         }
     }
@@ -606,19 +617,8 @@ public class PyramidIndex<ID extends EntityID, Content> extends AbstractSpatialI
     }
 
     /**
-     * True if the pyramid node is fully contained within {@code volume}.
-     *
-     * <p>For tet-typed leaf nodes (type 0–5), containment is tested by checking all 4 tet
-     * vertices against the volume's AABB (the tet is convex, so this is necessary and sufficient
-     * for AABB query volumes). This is strictly tighter than testing all 8 cube corners for
-     * non-AABB volumes (Sphere etc.) whose AABB proxy is smaller than the surrounding cube.
-     * For pure AABB volumes the two tests are equivalent because the 4 tet vertices span the full
-     * cube AABB (v0 = anchor, v3 = opposite cube corner). For Pyramid leaf nodes (type 6/7), the
-     * conservative 8-cube-corner test is retained (exact 14-DOP pyramid work is pending).
-     *
-     * <p><b>Proxy note</b>: for non-AABB volumes (e.g. {@link Spatial.Sphere}), containment is
-     * tested against the volume's AABB via {@link #getVolumeBounds(Spatial)}, consistent with
-     * the pre-existing conservative approximation for all shape types.
+     * Whether the node's cell is wholly in {@code volume}: the four vertices of a tet cell (types 0-5), the eight corners
+     * of the cube around a pyramid cell. Every kind of volume is convex.
      *
      * @param nodeIndex the PyramidKey identifying the node
      * @param volume    the query volume
@@ -626,218 +626,73 @@ public class PyramidIndex<ID extends EntityID, Content> extends AbstractSpatialI
      */
     @Override
     protected boolean isNodeContainedInVolume(PyramidKey nodeIndex, Spatial volume) {
-        var nodeBounds = getNodeBounds(nodeIndex);
-        if (!(nodeBounds instanceof Spatial.Cube cube)) {
-            return false;
-        }
-        var vb = getVolumeBounds(volume);
-        if (vb == null) {
-            return false;
-        }
-        // Tighten for tet-typed leaves (type 0–5). Types 6/7 are Pyramids — use cube corners.
         // INVARIANT: must never call contains12DOP/intersects12DOP on a Tet of type 6 or 7.
         var el = elementFromKey(nodeIndex);
-        if (el == null) {
-            // Key did not round-trip through elementFromKey (non-SFC key or decode failure).
-            // Fall through to cube-corner containment (conservative — may return false negative for a
-            // valid tet whose key cannot be decoded, but avoids incorrect true for invalid keys).
-            log.debug("isNodeContainedInVolume: elementFromKey returned null for key {}; using cube-corner fallback",
-                      nodeIndex);
-        }
         if (el instanceof Tet t) {
-            // Tet leaf: all 4 tet vertices must be inside the volume's AABB (tet is convex).
-            for (var vertex : t.coordinates()) {
-                if (vertex.x < vb.minX() || vertex.x > vb.maxX()
-                    || vertex.y < vb.minY() || vertex.y > vb.maxY()
-                    || vertex.z < vb.minZ() || vertex.z > vb.maxZ()) {
-                    return false;
-                }
-            }
-            return true;
+            return Tet.tetrahedronContainedInVolume(t, volume);
         }
-        // Pyramid leaf (type 6/7): all 8 cube corners must be inside the volume's AABB. Conservative by
-        // necessity, not pending work (Luciferase-2lo3 / yye5): the type-6/7 root pyramids tile only 2/3 of
-        // the cube, so points in the uncovered third are filed into a pyramid leaf by cube, not exact shape;
-        // an exact containment test would drop them. See PyramidDomainCoverageTest.
-        float minX = cube.originX();
-        float minY = cube.originY();
-        float minZ = cube.originZ();
-        float maxX = minX + cube.extent();
-        float maxY = minY + cube.extent();
-        float maxZ = minZ + cube.extent();
-        return minX >= vb.minX() && minY >= vb.minY() && minZ >= vb.minZ()
-               && maxX <= vb.maxX() && maxY <= vb.maxY() && maxZ <= vb.maxZ();
+        // A pyramid cell (type 6/7), or a key that does not decode: judged by its cube. The type-6/7 root pyramids tile
+        // only 2/3 of the cube, so positions in the third they leave are filed into a pyramid cell by cube, not by shape
+        // (Luciferase-2lo3 / yye5); a cell of which only the pyramid is in the volume may hold such an entity outside it.
+        return getNodeBounds(nodeIndex) instanceof Spatial.Cube cube && isCubeContainedIn(cube, volume);
     }
 
     // ===== Abstract geometry methods — Phase-D ray/plane traversal cluster =====
 
-    // Möller-Trumbore epsilon (matches TetrahedralGeometry.EPSILON)
-    private static final float MT_EPSILON = 1e-6f;
-
     /**
-     * Test whether {@code ray} intersects the pyramid node identified by {@code nodeIndex}.
-     *
-     * <p>The pyramid has 5 faces: f0–f3 are triangular, f4 is the quadrilateral base.
-     * <ul>
-     *   <li>f0–f3: tested individually via Möller-Trumbore ray-triangle intersection.</li>
-     *   <li>f4 (quad base): split along the <em>fixed diagonal c[0]→c[3]</em> into two triangles
-     *       (c[0],c[1],c[3]) and (c[0],c[2],c[3]).  This split is consistent with
-     *       {@link Pyramid#coordinates()} corner ordering for both TYPE-6 and TYPE-7:
-     *       c[0] is the (low-x,low-y) base corner and c[3] is the (high-x,high-y) base corner
-     *       in both types, so the diagonal is geometrically well-defined and cannot leave a gap
-     *       or produce an overlap between the two triangles.</li>
-     * </ul>
-     *
-     * <p>A naïve single-triangle test for f4 would miss a ray entering through the half of the
-     * quad not covered by that triangle (the known-hard f4 case from the bead spec).
+     * Test whether {@code ray} meets the node's cell.
+     * <p>
+     * The test is on the cell's cube, not on the pyramid or tetrahedron in it, as
+     * {@link #doesFrustumIntersectNode}: a position in the part of the domain that neither root pyramid covers is filed
+     * by cube, so the shape need not hold the entities of its cell. The cell of {@link #UNOWNED_CELL} is always met,
+     * since its cube need not hold them either.
      *
      * @param nodeIndex the PyramidKey of the node to test
      * @param ray       the query ray
-     * @return {@code true} if the ray intersects any face of the pyramid
+     * @return {@code true} if the ray meets the cell within its maximum distance
      */
     @Override
     protected boolean doesRayIntersectNode(PyramidKey nodeIndex, Ray3D ray) {
-        var pyramid = pyramidFromKey(nodeIndex);
-        if (pyramid == null) {
-            return false;
-        }
-        Point3i[] c = pyramid.coordinates();
-        // Convert to float for MT arithmetic
-        var v0 = new Point3f(c[0].x, c[0].y, c[0].z);
-        var v1 = new Point3f(c[1].x, c[1].y, c[1].z);
-        var v2 = new Point3f(c[2].x, c[2].y, c[2].z);
-        var v3 = new Point3f(c[3].x, c[3].y, c[3].z);
-        var v4 = new Point3f(c[4].x, c[4].y, c[4].z); // apex
-
-        // 4 triangular faces (f0–f3). For a TYPE-6 pyramid with base c[0..3] and apex c[4]:
-        //   f0: c[0], c[1], c[4]
-        //   f1: c[1], c[3], c[4]
-        //   f2: c[3], c[2], c[4]
-        //   f3: c[2], c[0], c[4]
-        if (rayTriangleIntersects(ray, v0, v1, v4)) return true;
-        if (rayTriangleIntersects(ray, v1, v3, v4)) return true;
-        if (rayTriangleIntersects(ray, v3, v2, v4)) return true;
-        if (rayTriangleIntersects(ray, v2, v0, v4)) return true;
-
-        // f4: quad base split along fixed diagonal c[0]→c[3].
-        // Triangle 1: (c[0], c[1], c[3])
-        // Triangle 2: (c[0], c[2], c[3])
-        // Diagonal c[0]→c[3] is the same geometric seam for both TYPE-6 and TYPE-7.
-        if (rayTriangleIntersects(ray, v0, v1, v3)) return true;
-        if (rayTriangleIntersects(ray, v0, v2, v3)) return true;
-
-        return false;
+        return getRayNodeIntersectionDistance(nodeIndex, ray) < Float.MAX_VALUE;
     }
 
     /**
-     * Return the entry parameter {@code t} along {@code ray} at which the ray first enters
-     * the pyramid node, or {@code Float.MAX_VALUE} if the ray does not intersect.
-     *
-     * <p>Scans all 6 triangle faces (including both f4 triangles from the fixed-diagonal split),
-     * and returns the minimum positive {@code t} among face hits.
+     * The distance along {@code ray} at which it enters the node's cube, 0 when it starts inside, or
+     * {@link Float#MAX_VALUE} when it does not meet it. The cell of {@link #UNOWNED_CELL} is at distance 0: its
+     * entities may be anywhere along the ray.
      *
      * @param nodeIndex the PyramidKey of the node
      * @param ray       the query ray
-     * @return minimum entry {@code t}, or {@link Float#MAX_VALUE} if no intersection
+     * @return the entry distance, or {@link Float#MAX_VALUE} if no intersection
      */
     @Override
     protected float getRayNodeIntersectionDistance(PyramidKey nodeIndex, Ray3D ray) {
-        var pyramid = pyramidFromKey(nodeIndex);
-        if (pyramid == null) {
-            return Float.MAX_VALUE;
+        if (nodeIndex.equals(UNOWNED_CELL)) {
+            return 0;
         }
-        Point3i[] c = pyramid.coordinates();
-        var v0 = new Point3f(c[0].x, c[0].y, c[0].z);
-        var v1 = new Point3f(c[1].x, c[1].y, c[1].z);
-        var v2 = new Point3f(c[2].x, c[2].y, c[2].z);
-        var v3 = new Point3f(c[3].x, c[3].y, c[3].z);
-        var v4 = new Point3f(c[4].x, c[4].y, c[4].z);
-
-        float minT = Float.MAX_VALUE;
-        float t;
-        t = rayTriangleT(ray, v0, v1, v4); if (t >= 0 && t < minT) minT = t;
-        t = rayTriangleT(ray, v1, v3, v4); if (t >= 0 && t < minT) minT = t;
-        t = rayTriangleT(ray, v3, v2, v4); if (t >= 0 && t < minT) minT = t;
-        t = rayTriangleT(ray, v2, v0, v4); if (t >= 0 && t < minT) minT = t;
-        // f4 quad base — fixed diagonal c[0]→c[3]
-        t = rayTriangleT(ray, v0, v1, v3); if (t >= 0 && t < minT) minT = t;
-        t = rayTriangleT(ray, v0, v2, v3); if (t >= 0 && t < minT) minT = t;
-
-        return minT;
+        var cube = (Spatial.Cube) getNodeBounds(nodeIndex);
+        return CullGeometry.rayEntry(ray, cube.originX(), cube.originY(), cube.originZ(),
+                                     cube.originX() + cube.extent(), cube.originY() + cube.extent(),
+                                     cube.originZ() + cube.extent());
     }
 
-    /**
-     * Stream all non-empty pyramid nodes in the spatial index ordered by ascending ray-entry
-     * parameter (front-to-back). Only nodes that the ray actually intersects are included.
-     *
-     * <p>Implementation mirrors {@code Octree.getRayTraversalOrder}: iterate all populated nodes,
-     * test ray intersection, record entry distance, sort ascending. SFC ordering (PyramidKey natural
-     * order) is used as a stable tiebreak.
-     *
-     * @param ray the query ray
-     * @return stream of {@link PyramidKey} values ordered by entry distance
-     */
+    /** The traversal every index has ({@link AbstractSpatialIndex#getRayTraversalOrder}). */
     @Override
     protected Stream<PyramidKey> getRayTraversalOrder(Ray3D ray) {
-        record NodeDist(PyramidKey key, float dist) implements Comparable<NodeDist> {
-            @Override
-            public int compareTo(NodeDist o) {
-                int c = Float.compare(dist, o.dist);
-                return c != 0 ? c : key.compareTo(o.key);
-            }
-        }
-        var entries = new ArrayList<NodeDist>();
-        for (var entry : spatialIndex.entrySet()) {
-            var node = entry.getValue();
-            if (node == null || node.isEmpty()) continue;
-            var key = entry.getKey();
-            if (doesRayIntersectNode(key, ray)) {
-                float dist = getRayNodeIntersectionDistance(key, ray);
-                if (dist <= ray.maxDistance()) {
-                    entries.add(new NodeDist(key, dist));
-                }
-            }
-        }
-        Collections.sort(entries);
-        return entries.stream().map(NodeDist::key);
+        return super.getRayTraversalOrder(ray);
     }
 
     /**
-     * Test whether the given {@code plane} intersects the pyramid node identified by {@code nodeIndex}.
-     *
-     * <p>Classifies all 5 vertices of the pyramid against the plane using the signed-distance formula
-     * {@code a*x + b*y + c*z + d}. If there exist at least one vertex with strictly positive distance
-     * and at least one with strictly negative distance, the plane intersects the pyramid interior.
-     * Vertices exactly on the plane (signed distance within {@link #MT_EPSILON}) are treated as
-     * coplanar and do not by themselves constitute a mixed-sign pair; they do not prevent detection
-     * when the remaining vertices are split.
-     *
-     * <p>This is the 5-vertex extension of the standard 4-vertex tet approach used by
-     * {@code TetrahedralGeometry.planeIntersectsTetrahedron}.
+     * Test whether {@code plane} cuts or touches the node's cube. The cube and not the shape in it, and the cell of
+     * {@link #UNOWNED_CELL} always, as {@link #doesRayIntersectNode}.
      *
      * @param nodeIndex the PyramidKey of the node to test
      * @param plane     the query plane
-     * @return {@code true} if the plane cuts through the pyramid interior
+     * @return {@code true} if the plane meets the cell
      */
     @Override
     protected boolean doesPlaneIntersectNode(PyramidKey nodeIndex, Plane3D plane) {
-        var pyramid = pyramidFromKey(nodeIndex);
-        if (pyramid == null) {
-            return false;
-        }
-        Point3i[] c = pyramid.coordinates();
-        boolean hasPositive = false;
-        boolean hasNegative = false;
-        for (var vi : c) {
-            float dist = plane.distanceToPoint(new Point3f(vi.x, vi.y, vi.z));
-            if (dist > MT_EPSILON) {
-                hasPositive = true;
-            } else if (dist < -MT_EPSILON) {
-                hasNegative = true;
-            }
-            if (hasPositive && hasNegative) return true; // early exit
-        }
-        return false;
+        return nodeIndex.equals(UNOWNED_CELL) || plane.intersectsCube((Spatial.Cube) getNodeBounds(nodeIndex));
     }
 
     /**
@@ -969,48 +824,6 @@ public class PyramidIndex<ID extends EntityID, Content> extends AbstractSpatialI
     }
 
     /**
-     * Möller-Trumbore ray-triangle intersection: returns {@code true} if the ray hits the
-     * triangle (v0, v1, v2) within (MT_EPSILON, ray.maxDistance()].
-     */
-    private static boolean rayTriangleIntersects(Ray3D ray, Point3f v0, Point3f v1, Point3f v2) {
-        return rayTriangleT(ray, v0, v1, v2) >= 0f;
-    }
-
-    /**
-     * Möller-Trumbore ray-triangle intersection: returns the parameter {@code t} at which the ray
-     * hits the triangle (v0, v1, v2), or {@code -1} if there is no intersection within
-     * (MT_EPSILON, ray.maxDistance()].
-     */
-    private static float rayTriangleT(Ray3D ray, Point3f v0, Point3f v1, Point3f v2) {
-        float e1x = v1.x - v0.x, e1y = v1.y - v0.y, e1z = v1.z - v0.z;
-        float e2x = v2.x - v0.x, e2y = v2.y - v0.y, e2z = v2.z - v0.z;
-
-        // h = direction × edge2
-        float hx = ray.direction().y * e2z - ray.direction().z * e2y;
-        float hy = ray.direction().z * e2x - ray.direction().x * e2z;
-        float hz = ray.direction().x * e2y - ray.direction().y * e2x;
-
-        float a = e1x * hx + e1y * hy + e1z * hz;
-        if (a > -MT_EPSILON && a < MT_EPSILON) return -1f; // parallel
-
-        float f = 1.0f / a;
-        float sx = ray.origin().x - v0.x, sy = ray.origin().y - v0.y, sz = ray.origin().z - v0.z;
-        float u = f * (sx * hx + sy * hy + sz * hz);
-        if (u < 0f || u > 1f) return -1f;
-
-        // q = s × edge1
-        float qx = sy * e1z - sz * e1y;
-        float qy = sz * e1x - sx * e1z;
-        float qz = sx * e1y - sy * e1x;
-        float v = f * (ray.direction().x * qx + ray.direction().y * qy + ray.direction().z * qz);
-        if (v < 0f || u + v > 1f) return -1f;
-
-        float t = f * (e2x * qx + e2y * qy + e2z * qz);
-        if (t > MT_EPSILON && t <= ray.maxDistance()) return t;
-        return -1f;
-    }
-
-    /**
      * Signed distance from the centroid of the surrounding cube of {@code key} to {@code plane}.
      * Used by {@link #getPlaneTraversalOrder}.
      */
@@ -1031,30 +844,28 @@ public class PyramidIndex<ID extends EntityID, Content> extends AbstractSpatialI
     // ===== Abstract geometry methods — Phase-E frustum/knn/collision/neighbor cluster =====
 
     /**
-     * Test whether a frustum intersects the pyramid at {@code nodeIndex}.
+     * Test whether a frustum may hold an entity filed under {@code nodeIndex}.
      *
-     * <p>Uses the standard convex-hull separating-plane test: if all five pyramid vertices
-     * lie on the outside (negative-distance) half of any single frustum plane, the pyramid
-     * and frustum are separated on that axis, so there is no intersection. Because the
-     * pyramid is convex, this sufficient (no false negatives).
+     * <p>The test is on the cell's cube, not on the pyramid or tetrahedron in it: a position in the part of the domain
+     * that neither root pyramid covers is filed by cube, so the shape need not hold the entities of its cell. The cell
+     * of {@link #UNOWNED_CELL} is always admitted, since its cube need not hold them either.
+     *
+     * <p>The inside of a {@link Frustum3D} plane is its negative side, and a cube that only touches the frustum is
+     * admitted, as a point on a face is inside it.
      */
     @Override
     protected boolean doesFrustumIntersectNode(PyramidKey nodeIndex, Frustum3D frustum) {
-        var pyramid = pyramidFromKey(nodeIndex);
-        if (pyramid == null) {
-            return false;
+        if (nodeIndex.equals(UNOWNED_CELL)) {
+            return true;
         }
-        var vertices = pyramid.coordinates();
+        var cube = (Spatial.Cube) getNodeBounds(nodeIndex);
+        float extent = cube.extent();
         for (var plane : frustum.getPlanes()) {
-            // If ALL vertices are on the outside (negative distance) of this plane, no intersection.
-            boolean allOutside = true;
-            for (var v : vertices) {
-                if (plane.distanceToPoint(new Point3f(v.x, v.y, v.z)) >= 0) {
-                    allOutside = false;
-                    break;
-                }
-            }
-            if (allOutside) {
+            // the corner furthest inside this plane; all eight are outside exactly when this one is
+            var corner = new Point3f(plane.a() > 0 ? cube.originX() : cube.originX() + extent,
+                                     plane.b() > 0 ? cube.originY() : cube.originY() + extent,
+                                     plane.c() > 0 ? cube.originZ() : cube.originZ() + extent);
+            if (plane.distanceToPoint(corner) > 0) {
                 return false;
             }
         }

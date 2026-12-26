@@ -43,7 +43,8 @@ import java.util.stream.Stream;
 public interface SpatialIndex<Key extends SpatialKey<Key>, ID extends EntityID, Content> {
 
     /**
-     * Get all nodes completely contained within a bounding volume
+     * Get all nodes completely contained within a bounding volume: the nodes whose cell lies inside it, and every node
+     * that lists an entity with bounds whose box lies inside it, when everything the node lists does.
      * <p>
      * The coordinate domain starts at 0 on each axis. For a volume that begins below it, {@code Tetree} throws
      * {@code IllegalArgumentException}; the other indices answer for the part inside the domain. The same holds for
@@ -57,7 +58,12 @@ public interface SpatialIndex<Key extends SpatialKey<Key>, ID extends EntityID, 
     // ===== Insert Operations =====
 
     /**
-     * Get all nodes that intersect with a bounding volume
+     * Get all nodes that intersect with a bounding volume: the nodes whose cell meets it, and every node that lists an
+     * entity with bounds whose box meets it, wherever that node's cell is.
+     * <p>
+     * A cell the volume only touches is reported by {@code Tetree}, {@code PyramidIndex} and {@code Prism}.
+     * {@code Octree} and {@code SFCArrayIndex} report a cell that a {@code Spatial.Cube} only touches when an entity in
+     * it reaches the cube, and not for the cell alone.
      *
      * @param volume the bounding volume
      * @return stream of nodes that intersect the volume
@@ -112,10 +118,10 @@ public interface SpatialIndex<Key extends SpatialKey<Key>, ID extends EntityID, 
     // ===== Entity Management =====
 
     /**
-     * Find the minimum enclosing node for a volume
+     * The smallest occupied node whose cell holds the whole of the volume's bounding box.
      *
      * @param volume the volume to enclose
-     * @return the minimum enclosing node, or null if not found
+     * @return the node of the finest level whose cell holds the box, or null if no occupied node's cell does
      */
     SpatialNode<Key, ID> enclosing(Spatial volume);
 
@@ -129,7 +135,8 @@ public interface SpatialIndex<Key extends SpatialKey<Key>, ID extends EntityID, 
     SpatialNode<Key, ID> enclosing(Tuple3i point, byte level);
 
     /**
-     * Find all entities within a bounding region
+     * Find all entities within a bounding region: an entity with bounds whose box meets it, and one without whose
+     * position is in it.
      *
      * @param region the bounding region
      * @return list of entity IDs in the region

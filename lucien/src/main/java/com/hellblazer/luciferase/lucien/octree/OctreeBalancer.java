@@ -204,7 +204,6 @@ public class OctreeBalancer<ID extends EntityID> implements TreeBalancer<MortonK
                 entityManager.removeEntityLocation(entityId, nodeIndex);
             }
         }
-
         octree.pruneNode(parentIndex);
 
         // Record merge operation if strategy supports it

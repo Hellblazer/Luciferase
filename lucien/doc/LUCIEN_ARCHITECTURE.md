@@ -81,7 +81,7 @@ Node storage is a single navigable map. `AbstractSpatialIndex` holds it in the f
 `AbstractSpatialIndex` holds the shared behaviour: insert, remove, update, lookup, bounded queries,
 k-nearest-neighbour search, ray, plane and frustum queries, subdivision handling, and the DSOC and ghost hooks.
 
-Each concrete index supplies 17 `protected abstract` hooks. The hooks are:
+Each concrete index supplies 16 `protected abstract` hooks. The hooks are:
 
 - `addNeighboringNodes(Key, Queue<Key>, Set<Key>)`
 - `calculateSpatialIndex(Point3f, byte)`
@@ -90,11 +90,14 @@ Each concrete index supplies 17 `protected abstract` hooks. The hooks are:
 - `estimateNodeDistance(Key, Point3f)`
 - `findNodesIntersectingBounds(VolumeBounds)`
 - `getCellSizeAtLevel(byte)`
-- `getFrustumTraversalOrder(Frustum3D, Point3f)`, `getPlaneTraversalOrder(Plane3D)`, `getRayTraversalOrder(Ray3D)`
+- `getFrustumTraversalOrder(Frustum3D, Point3f)`, `getPlaneTraversalOrder(Plane3D)`
 - `getNodeBounds(Key)` (returns `Spatial`)
 - `getRayNodeIntersectionDistance(Key, Ray3D)`
 - `isNodeContainedInVolume(Key, Spatial)`
 - `shouldContinueKNNSearch(Key, Point3f, ...)`
+
+`getRayTraversalOrder(Ray3D)` is shared: one pass over the occupied nodes, by cell and by the bounds of their entities.
+`Octree` overrides it to search from the root cell down while it holds no bounded entity.
 
 Public insert signatures, checked in `AbstractSpatialIndex.java`:
 
@@ -220,6 +223,11 @@ the world cube. Prism accepts points in the full cube `[0, worldSize)` on each a
 `PyramidNeighborDetector` finds pyramid and tet neighbours; `PyramidKeyCodec` and `PyramidContainment`
 handle encoding and containment. Only the shallow pyramid-tet boundary is used by live locate and insert.
 Deep tet cross-shape topology is infrastructure only (RDR-012 D2). The design is in RDR-010 and RDR-012.
+
+`enclosing(Spatial)` answers by cube: the node is the finest occupied one, of those a point at the centre of the
+volume's bounding box is filed in, whose cube holds the box, so an empty cell sends the search coarser. The pyramid or
+tetrahedron that key names need not hold the box, because the two root pyramids cover two thirds of the domain and the
+rest is filed by cube.
 
 ## Entity Management
 

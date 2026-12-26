@@ -15,6 +15,7 @@ import com.hellblazer.luciferase.lucien.forest.ForestLoadBalancer;
 import com.hellblazer.luciferase.lucien.forest.TreeMetadata;
 import com.hellblazer.luciferase.lucien.octree.MortonKey;
 import com.hellblazer.luciferase.lucien.octree.Octree;
+import com.hellblazer.luciferase.lucien.prism.Prism;
 import com.hellblazer.luciferase.lucien.pyramid.PyramidIndex;
 import com.hellblazer.luciferase.lucien.pyramid.PyramidKey;
 import com.hellblazer.luciferase.lucien.sfc.SFCArrayIndex;
@@ -23,6 +24,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import javax.vecmath.Point3f;
@@ -40,6 +42,9 @@ import static org.junit.jupiter.api.Assertions.*;
  * be used, inside the domain or past it. Over that it is held in one node, and the queries that go by boxes look at it
  * directly. The boxes here lie inside the domain and have some 10^16 cells at {@link #LEVEL}: a path that enumerated
  * them would run out of time or heap, and a path that completes is asserted by the number of nodes it files in.
+ * <p>
+ * Below that limit a box is spanned at the level asked for only where it has at most the spanning policy's
+ * {@link EntitySpanningPolicy#getMaxSpanNodes()} cells there; past it, it is filed in the cells of a coarser level.
  */
 @Timeout(60)
 class SpanningCapTest {
@@ -340,19 +345,22 @@ class SpanningCapTest {
         assertFalse(index.getEntityManager().entitiesAwayFromNodes().contains(ID));
     }
 
-    /** The default policy does not span, and a plane that misses the box's one node does not return it. */
+    /** The default policy does not span, and a plane that misses the box's one node still returns it: it goes by boxes. */
     @ParameterizedTest
     @EnumSource
-    void aPlaneThatMissesTheNodeOfAnUnspannedBoxDoesNotReturnIt(Kind kind) {
+    void aPlaneThatMissesTheNodeOfAnUnspannedBoxStillReturnsIt(Kind kind) {
         var index = kind.index(new EntitySpanningPolicy());
         index.insert(ID, AT, LEVEL, "a", new EntityBounds(AT, 100_000));
 
         assertTrue(index.planeIntersectAll(Plane3D.parallelToYZ(AT.x + 0.5f))
                         .stream()
                         .anyMatch(met -> ID.equals(met.entityId())), "through its node");
-        assertFalse(index.planeIntersectAll(Plane3D.parallelToYZ(AT.x + 50_000))
+        assertTrue(index.planeIntersectAll(Plane3D.parallelToYZ(AT.x + 50_000))
+                        .stream()
+                        .anyMatch(met -> ID.equals(met.entityId())), "through the box alone");
+        assertFalse(index.planeIntersectAll(Plane3D.parallelToYZ(AT.x + 100_001))
                          .stream()
-                         .anyMatch(met -> ID.equals(met.entityId())), "through the box alone");
+                         .anyMatch(met -> ID.equals(met.entityId())), "clear of the box");
     }
 
     /** Held at a level deeper than the one recorded: the policy decides at the level asked for. */
@@ -457,7 +465,8 @@ class SpanningCapTest {
         // Where z is the greatest of the three by far, so that no part of either box is between the pyramid roots
         var at = new Point3f(500_001, 600_003, 1_500_007);
         var point = new Point3f(at.x + 30_000, at.y + 10_000, at.z + 40_000);
-        var under = kind.<K>index();
+        // The box under the limit is spanned at the level asked for, more cells than the default policy gives one entity
+        var under = kind.<K>index(everyCell());
         under.insert(ID, at, heldAt, "a", new EntityBounds(at, 50_000));
         assertFalse(under.getEntityManager().entitiesAwayFromNodes().contains(ID), "fixture: in its cells");
         var over = kind.<K>index();
@@ -623,6 +632,49 @@ class SpanningCapTest {
         assertFound(index, kind, ID);
     }
 
+    /** A move files a box in the prisms it meets where it now is, as an insert does, not in the one of its position. */
+    @Test
+    void aMovedPrismBoxStaysInTheCellsOfItsBox() {
+        var from = new Point3f(0.3f, 0.1f, 0.3f);
+        var to = new Point3f(0.5f, 0.2f, 0.6f);
+        var moved = new Prism<LongEntityID, String>(new SequentialLongIDGenerator(), 1.0f, 21);
+        moved.insert(ID, from, (byte) 10, "a", around(from, 0.05f));
+        var inserted = new Prism<LongEntityID, String>(new SequentialLongIDGenerator(), 1.0f, 21);
+        inserted.insert(ID, to, (byte) 10, "a", around(to, 0.05f));
+        assertTrue(inserted.getEntitySpanCount(ID) > 1, "fixture: the box spans");
+
+        moved.updateEntity(ID, to, (byte) 10);
+
+        assertEquals(inserted.getEntityLocations(ID), moved.getEntityLocations(ID));
+    }
+
+    private static EntityBounds around(Point3f p, float radius) {
+        return new EntityBounds(new Point3f(p.x - radius, p.y - radius, p.z - radius),
+                                new Point3f(p.x + radius, p.y + radius, p.z + radius));
+    }
+
+    /** Node splits pass a box down into their children only while its cells stay within the policy's limit. */
+    @ParameterizedTest
+    @EnumSource(names = { "OCTREE", "TETREE" })
+    void nodeSplitsDoNotTakeABoxPastTheSpanLimit(Kind kind) {
+        // above the children of one cell (8 cubes, of 6 tetrahedra each for a Tetree), and far below the hundreds of
+        // cells the box takes without the limit
+        passDownUnder(kind, kind == Kind.TETREE ? 64 : 16);
+    }
+
+    private static <K extends SpatialKey<K>> void passDownUnder(Kind kind, int limit) {
+        AbstractSpatialIndex<K, LongEntityID, String> index = kind.index(spanningAtMost(limit));
+        index.insertFromRoot(ID, AT, LEVEL, "a", kind.box());
+        assertEquals(List.of(0), levels(index, ID), "fixture: one root cell in an unsplit tree");
+
+        splitAround(index, AT);
+
+        assertTrue(levels(index, ID).stream().allMatch(level -> level > 0), "passed down: " + levels(index, ID));
+        assertTrue(index.getEntitySpanCount(ID) <= limit,
+                   "limit " + limit + ", cells " + index.getEntitySpanCount(ID));
+        assertFound(index, kind, ID);
+    }
+
     @ParameterizedTest
     @EnumSource(names = { "OCTREE", "TETREE" })
     void anUnreachedCopyIsFiledAtTheLevelItIsHeld(Kind kind) {
@@ -756,5 +808,147 @@ class SpanningCapTest {
         new ForestLoadBalancer<K, LongEntityID, String>().executeMigration(
         new ForestLoadBalancer.MigrationPlan<>(0, 1, Set.of(ID), 0.5), trees, (id, out) -> out.set(AT));
         assertTrue(target.containsEntity(ID), "fixture: moved");
+    }
+
+    /** Spanning that files a box in the cells of the level asked for wherever it is under the limit on those. */
+    private static EntitySpanningPolicy everyCell() {
+        return new EntitySpanningPolicy(EntitySpanningPolicy.SpanningStrategy.SPAN_TO_OVERLAPPING, true, 0.0f,
+                                        EntitySpanningPolicy.SpanningOptimization.BALANCED,
+                                        Constants.MAX_SPANNING_CELLS, false, 0.8f);
+    }
+
+    /** A box of {@code x} by {@code y} by {@code z} unit cells. */
+    private static EntityBounds cells(int x, int y, int z) {
+        var low = new Point3f(1_000.5f, 1_000.5f, 1_000.5f);
+        return new EntityBounds(low, new Point3f(low.x + x - 1, low.y + y - 1, low.z + z - 1));
+    }
+
+    private static <K extends SpatialKey<K>> AbstractSpatialIndex<K, LongEntityID, String> holding(Kind kind,
+                                                                                                  EntityBounds box) {
+        var index = kind.<K>index();
+        index.insert(ID, box.getCenter(), LEVEL, "a", box);
+        assertEquals(LEVEL, index.getEntityManager().getSpanLevel(ID), "the level asked for is recorded");
+        assertTrue(index.lookup(box.getMin(), LEVEL).contains(ID), "a lookup in a corner of the box");
+        assertTrue(index.lookup(box.getMax(), LEVEL).contains(ID), "a lookup in the far corner");
+        return index;
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = Kind.class, names = { "OCTREE", "SFC" })
+    void aBoxOfAsManyCellsAsOneEntityMaySpanIsSpannedAtTheLevelAskedFor(Kind kind) {
+        var index = holding(kind, cells(10, 10, 10));
+
+        assertEquals(1_000, index.getEntitySpanCount(ID));
+        assertEquals(LEVEL, heldAt(index, ID));
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = Kind.class, names = { "OCTREE", "SFC" })
+    void aBoxOfOneCellMoreIsFiledInCoarserCells(Kind kind) {
+        var index = holding(kind, cells(7, 11, 13));
+
+        var nodes = index.getEntitySpanCount(ID);
+        assertTrue(nodes > 1 && nodes <= 1_000, () -> "cells: " + nodes);
+        assertTrue(levels(index, ID).stream().allMatch(level -> level < LEVEL), () -> "levels " + levels(index, ID));
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = Kind.class, names = { "OCTREE", "SFC" })
+    void aBoxOfAsManyCellsAsTheLimitIsFiledInCoarserCells(Kind kind) {
+        var index = holding(kind, cells(100, 100, 100));
+
+        var nodes = index.getEntitySpanCount(ID);
+        assertTrue(nodes > 1 && nodes <= 1_000, () -> "cells: " + nodes);
+    }
+
+    /**
+     * Every query tests each entity that is away from its nodes one by one, and the occlusion cull leaves it out of its
+     * node tests, so a box that its coarser cells cover is not one of them.
+     */
+    @ParameterizedTest
+    @EnumSource(value = Kind.class, names = { "SFC", "PYRAMID" })
+    void aBoxFiledInCoarserCellsIsNotAwayFromThem(Kind kind) {
+        // z well under x and y, so that the box is clear of the part between a pyramid index's roots
+        var low = new Point3f(1_000_000.5f, 1_000_000.5f, 5_000.5f);
+        var index = holding(kind, new EntityBounds(low, new Point3f(low.x + 6, low.y + 10, low.z + 12)));
+
+        assertTrue(levels(index, ID).stream().allMatch(level -> level < LEVEL), () -> "levels " + levels(index, ID));
+        assertFalse(index.getEntityManager().entitiesAwayFromNodes().contains(ID), "reached through its cells");
+    }
+
+    static java.util.stream.Stream<org.junit.jupiter.params.provider.Arguments> smallSpanLimits() {
+        return java.util.Arrays.stream(Kind.values())
+                               .flatMap(kind -> java.util.stream.IntStream.of(1, 4, 8)
+                                                                          .mapToObj(limit -> org.junit.jupiter.params.provider.Arguments.of(kind,
+                                                                                                                                            limit)));
+    }
+
+    /**
+     * A limit so small that the box goes up to the coarsest levels, past the last at which a Pyramid index files it in
+     * elements: a lookup at the level asked for still returns it at every point of the box.
+     */
+    @ParameterizedTest(name = "{0}, at most {1}")
+    @MethodSource("smallSpanLimits")
+    void aLookupFindsABoxFiledCoarserUnderASmallSpanLimit(Kind kind, int limit) {
+        var index = kind.index(spanningAtMost(limit));
+        // z well under x and y, clear of the part between a pyramid index's roots
+        var at = new Point3f(1 << 20, 1 << 20, 100_000);
+        var box = new EntityBounds(at, 5_000);
+        var level = (byte) 10;
+        index.insert(ID, at, level, "a", box);
+
+        assertFoundAtEveryLatticePoint(index, box, level);
+    }
+
+    /** A Prism takes at most 16 prisms, so the wider the box the coarser the level it goes up to. */
+    @ParameterizedTest
+    @ValueSource(floats = { 0.01f, 0.1f, 0.19f })
+    void aLookupFindsABoxFiledInCoarserPrisms(float radius) {
+        var index = new Prism<LongEntityID, String>(new SequentialLongIDGenerator(), 1.0f, 21);
+        var at = new Point3f(0.5f, 0.2f, 0.5f);
+        var box = new EntityBounds(at, radius);
+        index.insert(ID, at, (byte) 10, "a", box);
+
+        assertFoundAtEveryLatticePoint(index, box, (byte) 10);
+    }
+
+    private static void assertFoundAtEveryLatticePoint(AbstractSpatialIndex<?, LongEntityID, String> index,
+                                                       EntityBounds box, byte level) {
+        for (var x = 0; x <= 4; x++) {
+            for (var y = 0; y <= 4; y++) {
+                for (var z = 0; z <= 4; z++) {
+                    var point = new Point3f(box.getMinX() + (box.getMaxX() - box.getMinX()) * x / 4,
+                                            box.getMinY() + (box.getMaxY() - box.getMinY()) * y / 4,
+                                            box.getMinZ() + (box.getMaxZ() - box.getMinZ()) * z / 4);
+                    assertTrue(index.lookup(point, level).contains(ID), () -> "lookup at " + point);
+                }
+            }
+        }
+    }
+
+    private static EntitySpanningPolicy spanningAtMost(int cells) {
+        return new EntitySpanningPolicy(EntitySpanningPolicy.SpanningStrategy.SPAN_TO_OVERLAPPING, true, 0.0f,
+                                        EntitySpanningPolicy.SpanningOptimization.BALANCED, cells, false, 0.8f);
+    }
+
+    @Test
+    void aBoxFiledInCoarserPrismsIsNotAwayFromThem() {
+        var index = new Prism<LongEntityID, String>(new SequentialLongIDGenerator(), 1.0f, 21);
+        var box = new EntityBounds(new Point3f(0.5f, 0.2f, 0.5f), 0.01f);
+        index.insert(ID, new Point3f(0.5f, 0.2f, 0.5f), (byte) 10, "a", box);
+
+        assertTrue(index.getEntityLocations(ID).stream().allMatch(key -> key.getLevel() < 10), "filed coarser");
+        assertTrue(index.lookup(box.getMin(), (byte) 10).contains(ID), "a lookup at the level asked for");
+        assertFalse(index.getEntityManager().entitiesAwayFromNodes().contains(ID), "reached through its cells");
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = Kind.class, names = { "OCTREE", "SFC" })
+    void aBoxOfOneCellMoreThanTheLimitIsHeldInOneNode(Kind kind) {
+        var index = holding(kind, cells(101, 9_901, 1));
+
+        assertOneNode(index, ID);
+        assertEquals(LEVEL, heldAt(index, ID), "the node of its position, not coarser cells");
+        assertTrue(index.getEntityManager().entitiesAwayFromNodes().contains(ID), "found by its bounds");
     }
 }

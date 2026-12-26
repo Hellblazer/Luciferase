@@ -151,12 +151,23 @@ A write to one of those trees waits. What it does afterwards depends on who make
 Writes and reads that do not wait:
 
 - A write to any other tree does not wait.
-- A query does not wait, with one exception: a DSOC cull that has deferred moves to apply writes to the index. It
-  applies none to an index that takes no writes, one whose tree has gone or been split while it waited included. A query
-  made while a tree is split or merged is not a snapshot: it can see an entity in the old tree and the new one, and one
-  that goes from tree to tree can miss an entity that is moving. The queries of `Forest`, `ForestSpatialQueries` and
-  `HierarchicalForest` report each ID once, which also reports once two different entities that share an ID in
-  different trees.
+- A query does not wait, with two exceptions.
+  - The entity queries of `Forest` and `ForestSpatialQueries` (region, nearest neighbours, within a distance, ray and
+    frustum) wait while an `AdaptiveForest` hands the entities of a split or a merge over (takes them out of their old
+    trees), and hold that step off while they run. So such a query finds an entity that this hand-over is moving, in one
+    tree or the other. One made by a thread that must not wait (below) is refused with `IllegalStateException` while a
+    hand-over is running. A caller refused this way leaves the visitor or listener first and queries after it has
+    returned.
+  - A DSOC cull that has deferred moves to apply writes to the index. It applies none to an index that takes no writes,
+    one whose tree has gone or been split while it waited included.
+
+  A query made while a tree is split or merged is still not a snapshot: it can see an entity in the old tree and the new
+  one. A query that goes from tree to tree can miss an entity that is moving, and the `AdaptiveForest` hand-over is the
+  one move those queries wait for. `DynamicForestManager`'s splits, merges and `removeTree`, a `ForestEntityManager`
+  move, a `ForestLoadBalancer` migration and a `HierarchicalForest` level move do not hold them off, so they too can
+  miss an entity one of these is moving. A query made through a tree's index, or one of `HierarchicalForest`'s level
+  queries, waits for no move. The queries of `Forest`, `ForestSpatialQueries` and `HierarchicalForest` report each ID
+  once, which also reports once two different entities that share an ID in different trees.
 
 Code that the library calls while it is in the middle of something cannot wait without risking a deadlock. That is a
 listener told from inside a write, a split, a merge or a removal (`TreeAdded` in a split, `TreesMerged`, `TreeRemoved`
@@ -167,7 +178,12 @@ tree supplier. A call on a
 forest from such code that would have to wait is refused: a `ForestEntityManager` write and
 `HierarchicalForest.insertAtLevel` throw `IllegalStateException` ("a tree this write needs is in use, and this thread
 must not wait for it"), `Forest.removeTree` and `DynamicForestManager.removeTree`, `splitTree` and `mergeTrees` return
-false, and `ForestLoadBalancer` and a level move leave the entity where it is.
+false, `ForestLoadBalancer` and a level move leave the entity where it is, and an entity query of `Forest` or
+`ForestSpatialQueries` that meets a split or a merge taking entities out of their old trees throws
+`IllegalStateException` ("this thread's query must not wait for it"). With no such step running, the query is answered.
+The rule goes by what the thread holds and not by the tree it holds it on: a change listener told from inside a write
+made straight to an index, also of a tree the split or merge does not touch, has its query refused while the step runs,
+although waiting would have been safe there. `HierarchicalForest`'s level queries neither wait nor throw.
 
 What still waits, and can deadlock:
 
@@ -334,9 +350,9 @@ forest.checkAndAdapt();
 forest.whenAdaptationQuiescent().join();
 ```
 
-The `TETRAHEDRAL` strategy splits only a cube that is a Tetree grid cell. `addTree` throws for `initialBounds` that
-are not one, so `DynamicForestManager.addTree` throws for such bounds too, and `checkAndAdapt()` throws for a tree it
-finds it cannot split. See
+The `TETRAHEDRAL` strategy splits a tree with `CubicBounds` into the six tetrahedra of that box, any axis-aligned box, a
+tree with `TetrahedralBounds` into its eight Bey children, and a tree with no bounds into octants. This replaces the
+earlier rule that the strategy split only a cube that is a Tetree grid cell and refused any other. See
 [TETRAHEDRAL_HIERARCHICAL_FOREST.md](TETRAHEDRAL_HIERARCHICAL_FOREST.md).
 
 `createForestGhostLayers()` builds ghost layers for the forest's trees. See [GHOST_API.md](GHOST_API.md).

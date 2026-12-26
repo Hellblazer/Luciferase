@@ -895,7 +895,7 @@ class DynamicForestManagerMergeRuleTest {
     }
 
     private String tetrahedron(String name, int x) {
-        var bounds = new TetrahedralBounds(new Tet(x, 0, 0, (byte) 12, (byte) 0));
+        var bounds = ForestTestUtil.boundsOf(new Tet(x, 0, 0, (byte) 12, (byte) 0));
         var id = add(new Octree<>(idGenerator), name, bounds);
         // Inside the type 0 tetrahedron of the cell: x >= z >= y
         insert(id, idGenerator.generateID(), new Point3f(x + 300, 100, 200));

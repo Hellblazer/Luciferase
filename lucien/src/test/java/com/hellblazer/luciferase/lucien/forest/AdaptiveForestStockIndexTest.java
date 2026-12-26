@@ -173,7 +173,7 @@ class AdaptiveForestStockIndexTest {
         return switch (bounds) {
             case null -> "no-bounds";
             case CubicBounds cube -> "cube";
-            case TetrahedralBounds tetrahedron -> "tetrahedron-" + tetrahedron.tet().type();
+            case TetrahedralBounds tetrahedron -> "tetrahedron-" + ForestTestUtil.typeOf(tetrahedron);
         };
     }
 

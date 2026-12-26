@@ -39,8 +39,8 @@ import java.util.concurrent.locks.Lock;
  * Order: tree gates, then a {@link ForestEntityManager}'s lock, then an index's own lock. A thread that
  * {@link #mustNotWait must not wait} is one that holds the gate of any index, is inside a manager write, or holds the
  * lock of one of this forest's indexes: its manager writes, hierarchical inserts, splits, merges, removals and balancer
- * moves only try for a gate. A write made straight to an index waits for its gate whatever the thread holds, and can
- * deadlock.
+ * moves only try for a gate, and its queries are refused while a split or a merge hands entities over. A write made
+ * straight to an index waits for its gate whatever the thread holds, and can deadlock.
  * <p>
  * Several gates are taken all or none. An index that is not an {@link AbstractSpatialIndex} has no gate, and nothing
  * here holds it.
@@ -202,9 +202,13 @@ final class TreeGates implements AutoCloseable {
         if (MANAGER_WRITES.get()[0] > 0 || GatedReadWriteLock.gateHeldByThisThread()) {
             return true;
         }
-        for (var gate : gatesOf(indexes)) {
-            if (gate.indexLockHeld()) {
-                return true;
+        // every query of a forest asks this, so the gates are looked at one by one and not gathered
+        for (var index : indexes) {
+            if (index instanceof AbstractSpatialIndex<?, ?, ?> gated) {
+                var gate = GATES.gate(gated);
+                if (gate != null && gate.indexLockHeld()) {
+                    return true;
+                }
             }
         }
         return false;

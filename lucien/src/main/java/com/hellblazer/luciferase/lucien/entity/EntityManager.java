@@ -76,6 +76,7 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
 
     // Told of every counted change, so that whatever caches entity data can drop it whichever way the change came
     private final List<Consumer<ID>> changeListeners = new CopyOnWriteArrayList<>();
+    private final List<Consumer<ID>> boundsListeners = new CopyOnWriteArrayList<>();
 
     // Holds a change listener's failure back while this thread's write to the index completes
     private final ThreadLocal<Hold> holds = ThreadLocal.withInitial(Hold::new);
@@ -83,7 +84,7 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
     // Entities whose position is in none of the cells that hold them: a spanning entity is stored by its bounds. A
     // search of the cells around a point does not reach them, so it has to look at them one by one.
     private final Set<ID> awayFromNodes = ConcurrentHashMap.newKeySet();
-    // The boxes of markFoundByBounds, a part of awayFromNodes, apart so that a lookup looks at no other entity, and by
+    // The boxes of markFoundByBounds and markCoarsened, so that a lookup looks at no other entity, and by
     // where they are so that it looks at the ones near its point
     private final BoxGrid<ID> foundByBounds = new BoxGrid<>();
     // The level each spanned entity was spanned at (getSpanLevel); goes with the entity's record
@@ -161,9 +162,20 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
      */
     private volatile boolean anyBounds;
 
+    // Every entity given bounds or a collision shape, until it is removed. One whose shape was taken away stays.
+    private final Set<ID> givenBounds = ConcurrentHashMap.newKeySet();
+
     /** Whether any entity may have bounds: false only when none ever was given bounds or a collision shape. */
     public boolean mayHaveBoundedEntities() {
         return anyBounds;
+    }
+
+    /**
+     * Every entity that has bounds, and possibly some that no longer do; a live, unmodifiable view. A caller that
+     * looks for boxes looks at these and need not look at the rest.
+     */
+    public Set<ID> entitiesGivenBounds() {
+        return Collections.unmodifiableSet(givenBounds);
     }
 
     /**
@@ -183,6 +195,7 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
         synchronized (awayFromNodes) {
             entities.clear();
             awayFromNodes.clear();
+            givenBounds.clear();
             foundByBounds.clear();
             spanLevels.clear();
         }
@@ -204,16 +217,30 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
      * ends this, and so does its removal.
      */
     void markFoundByBounds(ID entityId, byte level) {
+        recordBox(entityId, level);
+        markAwayFromNodes(entityId);
+    }
+
+    /**
+     * Look up a box filed coarser than {@code level} by its bounds too: its cells cover it, so queries reach it
+     * through them and it is not away from the nodes, but a lookup at {@code level} or finer may name none of them.
+     * Ends as {@link #markFoundByBounds} does.
+     */
+    void markCoarsened(ID entityId, byte level) {
+        recordBox(entityId, level);
+        changed(entityId);
+    }
+
+    private void recordBox(ID entityId, byte level) {
         synchronized (awayFromNodes) {
             var entity = entities.get(entityId);
             if (entity != null) {
                 foundByBounds.put(entityId, level, entity.getBounds());
             }
         }
-        markAwayFromNodes(entityId);
     }
 
-    /** Whether any box is recorded with {@link #markFoundByBounds}. */
+    /** Whether any box is recorded with {@link #markFoundByBounds} or {@link #markCoarsened}. */
     boolean hasBoxesFoundByBounds() {
         return !foundByBounds.isEmpty();
     }
@@ -328,6 +355,21 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
      */
     public void addChangeListener(Consumer<ID> listener) {
         changeListeners.add(Objects.requireNonNull(listener, "listener cannot be null"));
+    }
+
+    /**
+     * Call {@code listener} after a change to the bounds or the collision shape of an entity that is already held, with
+     * the id of the entity. The index uses it to forget what its nodes hold of the old bounds. It is called on the
+     * writing thread and must not write to this manager.
+     */
+    public void addBoundsListener(Consumer<ID> listener) {
+        boundsListeners.add(Objects.requireNonNull(listener, "listener cannot be null"));
+    }
+
+    private void boundsChanged(ID entityId) {
+        for (var listener : boundsListeners) {
+            listener.accept(entityId);
+        }
     }
 
     /**
@@ -459,6 +501,7 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
         }
         if (bounds != null) {
             anyBounds = true;
+            givenBounds.add(entityId);
         }
         var listener = entityResetListener;
         if (listener != null) {
@@ -500,6 +543,7 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
             if (bounds != null) {
                 entity.setBounds(bounds);
                 rebox(entityId);
+                boundsChanged(entityId);
             }
         }
         changed(entityId);
@@ -710,6 +754,7 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
         synchronized (awayFromNodes) {
             removed = entities.remove(entityId);
             awayFromNodes.remove(entityId);
+            givenBounds.remove(entityId);
             foundByBounds.remove(entityId);
             spanLevels.remove(entityId);
         }
@@ -769,6 +814,10 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
             }
         }
         modifications.incrementAndGet();
+        // The bounds were written back above without going through setEntityBounds
+        for (var listener : boundsListeners) {
+            tellDiscarded(listener, entityId);
+        }
         for (var listener : changeListeners) {
             tellDiscarded(listener, entityId);
         }
@@ -838,8 +887,12 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
         }
         var entity = entities.get(entityId);
         if (entity != null) {
+            if (bounds != null) {
+                givenBounds.add(entityId);
+            }
             entity.setBounds(bounds);
             rebox(entityId);
+            boundsChanged(entityId);
             changed(entityId);
         }
     }
@@ -853,8 +906,12 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
         }
         var entity = entities.get(entityId);
         if (entity != null) {
+            if (shape != null) {
+                givenBounds.add(entityId);
+            }
             entity.setCollisionShape(shape);
             rebox(entityId);
+            boundsChanged(entityId);
             changed(entityId);
         }
     }
@@ -943,6 +1000,15 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
      */
     public EntityDynamics getDynamics(ID entityId) {
         return entityDynamics.get(entityId);
+    }
+
+    /** Give an entity the movement history it built up elsewhere. Nothing happens when there is no such entity. */
+    public void adoptDynamics(ID entityId, EntityDynamics dynamics) {
+        var entity = entities.get(entityId);
+        if (entity != null) {
+            entityDynamics.put(entityId, dynamics);
+            entity.setDynamics(dynamics);
+        }
     }
 
     /**

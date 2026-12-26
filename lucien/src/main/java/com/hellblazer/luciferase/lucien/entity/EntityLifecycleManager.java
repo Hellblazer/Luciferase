@@ -338,6 +338,14 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
         core.entityManager().markFoundByBounds(entityId, level);
     }
 
+    /**
+     * Have the box of the entity, filed coarser than {@code level}, looked up by its bounds as well as in its cells.
+     * The cells cover it. For the index that files it.
+     */
+    public void markCoarsened(ID entityId, byte level) {
+        core.entityManager().markCoarsened(entityId, level);
+    }
+
     /** The level of the node that {@link #lookupAt} ends at. */
     private byte reachedLevel(Key key, Point3f position, byte level) {
         var node = core.spatialIndex().get(key);
@@ -870,6 +878,7 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
                             callback.insertWithSpanning(entityId, entityBounds, level);
                             core.entityManager().setSpanLevel(entityId, level);
                             holdAtPosition(entityId, callback.calculateSpatialIndex(center, level), center);
+                            spanIntoSplitNodes(entityId);
                         } else {
                             insertAtPosition(entityId, center, level);
                         }
@@ -1132,10 +1141,23 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
      */
     private void holdAtPosition(ID entityId, Key key, Point3f position) {
         var walked = callback.keyFromRoot(position, key.getLevel());
-        hold(entityId, key);
-        if (walked.getLevel() == key.getLevel() && !walked.equals(key)) {
+        if (!heldOver(entityId, key)) {
+            hold(entityId, key);
+        }
+        if (walked.getLevel() == key.getLevel() && !walked.equals(key) && !heldOver(entityId, walked)) {
             hold(entityId, walked);
         }
+    }
+
+    /** Whether the cell at {@code key}, or one over it, holds the entity: a box filed coarser is held there. */
+    private boolean heldOver(ID entityId, Key key) {
+        var locations = core.entityManager().getEntityLocations(entityId);
+        for (var cell = key; cell != null; cell = cell.parent()) {
+            if (locations.contains(cell)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -1206,8 +1228,8 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
      * auto-balance check after insertion.
      *
      * <p>Public so that the facade's default {@code insertWithSpanning}, for an index that does not override it, can
-     * come here. Octree, SFCArrayIndex, Tetree and PyramidIndex override it; Prism does not span, so a prism files an
-     * entity with a box at its position, by way of that default.
+     * come here. Octree, SFCArrayIndex, Tetree, PyramidIndex and Prism override it; a prism comes here by way of that
+     * default for a box wholly outside its world.
      */
     public void insertAtPosition(ID entityId, Point3f position, byte level) {
         insertAtKey(entityId, callback.calculateSpatialIndex(position, level), position, level);

@@ -699,7 +699,11 @@ public class HierarchicalForest<Key extends SpatialKey<Key>, ID extends EntityID
 
     /**
      * The {@code k} entities nearest a point, over the trees of every level, nearest first. A level says nothing about
-     * how far its entities are from the query point, so each tree that may hold a nearer one is asked.
+     * how far its entities are from the query point, so each tree that may hold a nearer one is asked. The search is
+     * position-based, as an index's k-nearest-neighbour search is: an entity with bounds is measured to its position,
+     * not to its box.
+     *
+     * @throws IllegalArgumentException if k is negative
      */
     public List<ID> hierarchicalKNN(Point3f queryPoint, int k) {
         if (k < 0) {

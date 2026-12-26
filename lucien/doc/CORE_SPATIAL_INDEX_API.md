@@ -86,18 +86,32 @@ if (index.removeEntity(enemyId)) {
 
 | Method | Returns |
 | ------ | ------- |
-| `List<ID> entitiesInRegion(Spatial.Cube region)` | IDs of entities in an axis-aligned cube |
+| `List<ID> entitiesInRegion(Spatial.Cube region)` | IDs of entities in an axis-aligned cube: an entity with bounds whose box meets it, one without whose position is in it |
 | `Stream<SpatialNode<Key, ID>> bounding(Spatial volume)` | nodes that intersect the volume |
 | `Stream<SpatialNode<Key, ID>> boundedBy(Spatial volume)` | nodes wholly inside the volume |
-| `SpatialNode<Key, ID> enclosing(Spatial volume)` | smallest node containing the volume |
+| `SpatialNode<Key, ID> enclosing(Spatial volume)` | smallest occupied node whose cell holds the volume's bounding box, or `null` |
 | `SpatialNode<Key, ID> enclosing(Tuple3i point, byte level)` | node at a discrete position and level |
 | `List<ID> kNearestNeighbors(Point3f queryPoint, int k, float maxDistance)` | see [K_NEAREST_NEIGHBORS_API.md](K_NEAREST_NEIGHBORS_API.md) |
 
 `Spatial` is an interface with the records `Spatial.Cube(float originX, float originY, float originZ, float extent)` and
 `Spatial.Sphere(float centerX, float centerY, float centerZ, float radius)`.
 
-On `Octree` and `SFCArrayIndex`, `bounding` tests a cube (which a node must overlap) and a sphere exactly. Any other
-volume is tested by its bounding box, and a node that only touches the box is included.
+`bounding` returns the nodes whose cell meets the volume, and also every node that lists an entity with bounds whose box
+meets it, wherever that node's cell is: a box may reach out of the cells it is filed in. `boundedBy` returns the nodes
+whose cell lies inside the volume, and also every node that lists an entity with bounds whose box lies inside it, when
+everything the node lists does.
+
+The cell test differs between the indices. On `Octree` and `SFCArrayIndex`, a cell that a `Spatial.Cube` only touches is
+not reported for the cell alone, only when an entity in it reaches the cube; a sphere is tested exactly, and any other
+volume by its bounding box, touching included. `Tetree`, `PyramidIndex` and `Prism` report every cell the query touches:
+`Tetree` tests the tetrahedron against the volume's bounding box, `PyramidIndex` a tetrahedron the same way and a
+pyramid cell by its cube, and `Prism` the prism's bounding box.
+
+For `enclosing(Spatial)` a `PyramidIndex` cell is its cube, as it is to most of that index's queries: the two root
+pyramids cover two thirds of the domain, and a position in the rest is filed by cube. The node returned is, of those a
+point at the centre of the volume's bounding box is filed in, the finest occupied one whose cube holds the box: an empty
+cell sends the search coarser. The pyramid or tetrahedron that key names need not itself hold the box. Where the box is flat on a face, the cell below the face
+is asked too, on every index.
 
 ```java
 List<ID> room = index.entitiesInRegion(new Spatial.Cube(0, 0, 0, 10));
@@ -188,13 +202,15 @@ Under `memoryOptimized()`, and under `adaptive()` when it takes the memory-effic
 file a spanning box in the cell of its centre, and across its cells as well only when it is more than two cells wide.
 When the centre is outside the domain they file it as the spanning row above says.
 
-`Prism` does not span: it files every entity at its position (and, under the memory-efficient path, at the centre of
-its box).
+A `Prism` spans by default and takes no other policy. It files a box in at most 16 prisms
+(`Prism.MOST_PRISMS_PER_BOX`), at the level asked for or a coarser one, and a box wholly outside its world at its
+position.
 
 `updateEntity` translates the bounds with the position and files the entity again under the spanning policy, at the
 level given, as `insert` would.
 
-An entity filed in the cells of its box is also stored in the cell of its position where those do not include it (a box
+An entity filed in the cells of its box is also stored in the cell of its position where none of those is that cell or
+one over it (a box
 that does not hold the position, the centre-only filing above, a box over the cap below), so `lookup` at its position
 finds it. On a `Tetree` face that two cells share, where the walk from the root and the key of the position name
 different cells, it is stored in both. Each extra cell counts in `getEntitySpanCount`. The queries that go by boxes
@@ -210,7 +226,12 @@ path that spans: insert, update, batch insert, the forest's moves, the balancer'
 counts six tetrahedra to a cube, the others one cube each. `PyramidIndex` has several elements to a cube: a box with
 1,000,000 cubes or fewer but more elements is refused only once about that many elements have been enumerated.
 
-A box with more than that at the level asked for is not spanned: the entity is filed at its position (and at its box's
+Under this limit the spanning policy has its own: a box with more than `getMaxSpanNodes()` cells at the level asked for
+is filed in the cells of a coarser level (ENTITY_MANAGEMENT_API.md, "Spanning"). On `SFCArrayIndex` and `Prism`, which
+split no node, `lookup` returns such a box at two levels only: at the level asked for, for a point inside its bounds, and
+at the level of the cells it is filed in, for a point in one of those cells. A lookup at any finer level misses it.
+
+A box with more than `Constants.MAX_SPANNING_CELLS` cells at the level asked for is not spanned: the entity is filed at its position (and at its box's
 centre where the memory-efficient path filed it there), and a warning is logged. A node split does not move an entity
 down to a level where its box has more than the limit; the entity stays in the cells it has, is found by its box like
 the other, and the warning is logged.
@@ -218,7 +239,7 @@ the other, and the warning is logged.
 The queries that find a box over the limit far from the cells that hold it are `entitiesInRegion`,
 `findCollisionsInRegion`, `findCollisions`, `findAllCollisions`, `planeIntersectAll`, `planeIntersectWithinDistance`,
 `planeIntersectPositiveSide`, `planeIntersectNegativeSide`, `rayIntersectAll`, `rayIntersectFirst`,
-`rayIntersectWithin`, `frustumCullVisible(frustum, cameraPosition)` and `frustumCullIntersecting`.
+`rayIntersectWithin`, both forms of `frustumCullVisible` and `frustumCullIntersecting`.
 
 `lookup(point, level)` also returns it for a point inside its bounds, at the levels a box in cells answers at: a level
 whose key at the point is the key of the level the box was filed at (that level itself, and on a `PyramidIndex` any
@@ -232,8 +253,8 @@ spread thinly, 290 B for crowded ones, where the map of ids they replace took ab
 
 `bounding(volume)` answers with nodes, and a box over the limit has only the one at its position (and its centre's):
 `bounding(volume)` returns only those nodes, and `getEntitySpanCount`, `getEntityLocations` and `nodeCount` report
-them. `frustumCullVisible(frustum)` tests each entity's position and not its box, and `kNearestNeighbors` measures to
-the position, as they do for every entity.
+them. `frustumCullVisible(frustum)` tests the box of an entity that has one, and `kNearestNeighbors` measures to the
+position, as it does for every entity.
 
 A `PyramidIndex` spans a box over the leaves of its two root pyramids, and its cells miss a point of the box in two
 ways. The roots leave out the points whose z lies between x and y; a box that reaches there is looked at by its bounds
@@ -244,12 +265,9 @@ point; no box is filed under such a key, so `lookup` there tests each spanned en
 
 A forest move between `PyramidIndex` trees files the box at level 0, and a lookup at its earlier level misses it.
 
-An entity with bounds that was never spanned (a policy that does not span) is held in one node and looked at through
-it. `entitiesInRegion` and `findCollisionsInRegion` of a `Tetree` or a `PyramidIndex` do not return one whose box meets
-the region while its node does not; `planeIntersectAll` returns none whose node the plane misses, and `rayIntersectAll`
-of `Octree`, `SFCArrayIndex`, `Tetree` and `PyramidIndex` none whose node the ray misses. `Prism` never spans, whatever
-its policy: its `findCollisionsInRegion` does not return a box that reaches the region away from its node, while its
-`entitiesInRegion` and `rayIntersectAll` do.
+An entity with bounds that was never spanned (a policy that does not span) is held in one node.
+`entitiesInRegion`, `findCollisionsInRegion`, `planeIntersectAll` and `rayIntersectAll` find it by its box, also where
+the box reaches away from that node.
 
 A position written through `getEntityManager()` (`updateEntityPosition`, `createOrUpdateEntity`) is refused like one
 given to `insert`.
@@ -279,8 +297,8 @@ a node of an `Octree` or a `Tetree` that holds it splits, whether by an insert, 
 the entity moves down into the children its box meets and the child of its position, and on down while the children are
 split, as far as the level recorded and the limit above allow. This holds under every spanning policy: a box below the
 policy's threshold at the coarser level stays spanned. `SFCArrayIndex`, `Prism` and `PyramidIndex` do not do this:
-`SFCArrayIndex` has no node splits, so a forest move there files an entity it reached from a root in a level-0 cell,
-`Prism` does not span, and `PyramidIndex` has no split that keeps spanned entities.
+`SFCArrayIndex` and `Prism` split no node, so a forest move there files an entity it reached from a root in a level-0
+cell, and `PyramidIndex` has no split that keeps spanned entities.
 
 Filing the entity again changes `getEntitySpanCount`, `getEntityLocations` and `nodeCount`, and the index's change
 listeners are told of it. That includes an entity in one node: a split, a merge or a balancer pass that moves it down

@@ -1,5 +1,8 @@
 package com.hellblazer.luciferase.lucien;
 
+import com.hellblazer.luciferase.lucien.entity.EntityBounds;
+import com.hellblazer.luciferase.lucien.tetree.Tet;
+import javax.vecmath.Point3f;
 import javax.vecmath.Tuple3f;
 
 /**
@@ -72,6 +75,91 @@ public interface Spatial {
         // Helper record for decoded values
         private record DecodedMorton(float x, float y, float z, float extent) {
         }
+    }
+
+    /**
+     * Whether the volume meets the closed box. A {@code Tetrahedron}, and an {@code aabt} that is not a {@code Tet}, are
+     * judged by their bounding box, which may say yes where the volume itself does not reach.
+     */
+    static boolean meetsBox(Spatial volume, EntityBounds box) {
+        var min = box.getMin();
+        var max = box.getMax();
+        return switch (volume) {
+            case Cube cube -> cube.intersects(min.x, min.y, min.z, max.x, max.y, max.z);
+            case Sphere sphere -> sphere.intersects(min.x, min.y, min.z, max.x, max.y, max.z);
+            case aabb other -> other.intersects(min.x, min.y, min.z, max.x, max.y, max.z);
+            case Parallelepiped other -> other.intersects(min.x, min.y, min.z, max.x, max.y, max.z);
+            case Tet tet -> tet.intersects(min.x, min.y, min.z, max.x, max.y, max.z);
+            default -> {
+                var around = VolumeBounds.from(volume);
+                yield around != null && around.minX() <= max.x && around.maxX() >= min.x && around.minY() <= max.y
+                && around.maxY() >= min.y && around.minZ() <= max.z && around.maxZ() >= min.z;
+            }
+        };
+    }
+
+    /** Whether the volume holds the whole of the box: every volume here is convex, so when it holds every corner. */
+    static boolean containsBox(Spatial volume, EntityBounds box) {
+        var min = box.getMin();
+        var max = box.getMax();
+        for (var corner = 0; corner < 8; corner++) {
+            if (!containsPoint(volume, (corner & 1) == 0 ? min.x : max.x, (corner & 2) == 0 ? min.y : max.y,
+                               (corner & 4) == 0 ? min.z : max.z)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * Whether the point is in the volume or on its boundary. The arithmetic of a cube, a box, a sphere and a
+     * tetrahedron is in {@code double}; an {@link aabt} answers for itself. A volume of an unknown kind contains nothing,
+     * and so does a flat tetrahedron.
+     */
+    static boolean containsPoint(Spatial volume, float x, float y, float z) {
+        return switch (volume) {
+            case Cube cube -> x >= cube.originX() && y >= cube.originY() && z >= cube.originZ()
+                              && x <= (double) cube.originX() + cube.extent()
+                              && y <= (double) cube.originY() + cube.extent()
+                              && z <= (double) cube.originZ() + cube.extent();
+            case Sphere sphere -> {
+                double dx = (double) x - sphere.centerX();
+                double dy = (double) y - sphere.centerY();
+                double dz = (double) z - sphere.centerZ();
+                yield dx * dx + dy * dy + dz * dz <= (double) sphere.radius() * sphere.radius();
+            }
+            // the "extent" components of an aabb are its far corner
+            case aabb box -> x >= box.originX() && y >= box.originY() && z >= box.originZ() && x <= box.extentX()
+                             && y <= box.extentY() && z <= box.extentZ();
+            // and those of a parallelepiped are its edge lengths, as VolumeBounds reads them
+            case Parallelepiped box -> x >= box.originX() && y >= box.originY() && z >= box.originZ()
+                                       && x <= (double) box.originX() + box.extentX()
+                                       && y <= (double) box.originY() + box.extentY()
+                                       && z <= (double) box.originZ() + box.extentZ();
+            case aabt bounds -> bounds.contains(x, y, z);
+            case Tetrahedron tet -> inTetrahedron(tet, new Point3f(x, y, z));
+            default -> false;
+        };
+    }
+
+    /** Whether the point is on the inner side of each face of the tetrahedron, or on it. */
+    private static boolean inTetrahedron(Tetrahedron tet, Tuple3f point) {
+        var whole = signedVolume(tet.a(), tet.b(), tet.c(), tet.d());
+        if (whole == 0) {
+            return false;
+        }
+        return whole * signedVolume(point, tet.b(), tet.c(), tet.d()) >= 0
+        && whole * signedVolume(tet.a(), point, tet.c(), tet.d()) >= 0
+        && whole * signedVolume(tet.a(), tet.b(), point, tet.d()) >= 0
+        && whole * signedVolume(tet.a(), tet.b(), tet.c(), point) >= 0;
+    }
+
+    /** Six times the volume of the tetrahedron, negative when its vertices turn the other way. */
+    private static double signedVolume(Tuple3f a, Tuple3f b, Tuple3f c, Tuple3f d) {
+        double abx = (double) b.x - a.x, aby = (double) b.y - a.y, abz = (double) b.z - a.z;
+        double acx = (double) c.x - a.x, acy = (double) c.y - a.y, acz = (double) c.z - a.z;
+        double adx = (double) d.x - a.x, ady = (double) d.y - a.y, adz = (double) d.z - a.z;
+        return abx * (acy * adz - acz * ady) - aby * (acx * adz - acz * adx) + abz * (acx * ady - acy * adx);
     }
 
     record Sphere(float centerX, float centerY, float centerZ, float radius) implements Spatial {

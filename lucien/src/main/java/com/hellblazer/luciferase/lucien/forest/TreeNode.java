@@ -489,6 +489,15 @@ public class TreeNode<Key extends SpatialKey<Key>, ID extends EntityID, Content>
     }
 
     /**
+     * Add the children of a subdivision in one step: a concurrent reader sees none of them or all.
+     *
+     * @param childIds the child tree IDs
+     */
+    public void addChildTreeIds(java.util.Collection<String> childIds) {
+        childTreeIds.addAll(childIds);
+    }
+
+    /**
      * Remove a child tree ID.
      *
      * @param childId child tree ID to remove

@@ -290,7 +290,7 @@ class AABTRangeQueryTest {
 
     /**
      * Reproduce the AABB path candidate count: all 6 tet types per qualifying cell.
-     * This mirrors what {@code computeOptimizedSFCRangesAtLevel} does for a 3D-touch query
+     * This is what a range query that filters by grid cell emits for a 3D-touch query
      * at a given level — emit all 6 for any cell whose AABB overlaps the query bounds.
      */
     private Set<TetreeKey<?>> aabbCandidatesAt(Tet root, VolumeBounds bounds) {

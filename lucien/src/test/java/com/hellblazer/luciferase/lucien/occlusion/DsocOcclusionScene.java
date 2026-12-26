@@ -16,6 +16,9 @@
  */
 package com.hellblazer.luciferase.lucien.occlusion;
 
+import com.hellblazer.luciferase.lucien.pyramid.PyramidIndex;
+import com.hellblazer.luciferase.lucien.sfc.SFCArrayIndex;
+import com.hellblazer.luciferase.lucien.SmallSpanLimit;
 import com.hellblazer.luciferase.lucien.AbstractSpatialIndex;
 import com.hellblazer.luciferase.lucien.Frustum3D;
 import com.hellblazer.luciferase.lucien.entity.EntityBounds;
@@ -80,6 +83,13 @@ final class DsocOcclusionScene {
     static final Kind PRISM  = new Kind("Prism", () -> new Prism<>(new SequentialLongIDGenerator(), 1.0f, 21), 1f,
                                         (byte) 10);
     static final Kind[] KINDS = { OCTREE, TETREE, PRISM };
+    /** Under a small spanning limit, at a level whose cells are smaller than the occluders, which are filed coarser. */
+    static final Kind SFC_LIMITED     = new Kind("SFCArray, span limit",
+                                                 () -> SmallSpanLimit.apply(new SFCArrayIndex<LongEntityID, String>(
+                                                 new SequentialLongIDGenerator())), 1000f, (byte) 17);
+    static final Kind PYRAMID_LIMITED = new Kind("Pyramid, span limit",
+                                                 () -> SmallSpanLimit.apply(new PyramidIndex<LongEntityID, String>(
+                                                 new SequentialLongIDGenerator())), 1000f, (byte) 17);
 
     static final float FOVY_DEGREES = 30f;
     private static final float X0 = 0.3f, X1 = 0.7f, Y0 = 0.05f, Y1 = 0.25f;

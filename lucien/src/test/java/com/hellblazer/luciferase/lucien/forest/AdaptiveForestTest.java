@@ -16,6 +16,7 @@
  */
 package com.hellblazer.luciferase.lucien.forest;
 
+import com.hellblazer.luciferase.lucien.Spatial;
 import com.hellblazer.luciferase.lucien.entity.EntityBounds;
 import com.hellblazer.luciferase.lucien.octree.Octree;
 import com.hellblazer.luciferase.lucien.octree.MortonKey;
@@ -26,8 +27,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
 import javax.vecmath.Point3f;
-import java.lang.reflect.InvocationTargetException;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Random;
 
@@ -448,21 +449,25 @@ public class AdaptiveForestTest {
 
     /** A tree with no tree bounds cannot be cut into tetrahedra, and is not cut into anything else. */
     @Test
-    void tetrahedralSubdivisionOfATreeWithoutBoundsIsRefused() throws Exception {
-        assertSubdivisionRefused(null, "no cube bounds");
+    void tetrahedralSubdivisionOfATreeWithoutBoundsFallsBackToOctants() throws Exception {
+        assertSubdividedInto(8, null);
     }
 
-    /** Tetrahedra have no negative coordinates. */
+    /** The six tetrahedra of a box tile it whatever its sign. */
     @Test
-    void tetrahedralSubdivisionOfBoundsBelowZeroIsRefused() throws Exception {
-        assertSubdivisionRefused(new EntityBounds(new Point3f(-64, 0, 0), new Point3f(0, 64, 64)), "negative anchor");
+    void tetrahedralSubdivisionOfBoundsBelowZeroMakesSixTetrahedra() throws Exception {
+        assertSubdividedInto(6, new EntityBounds(new Point3f(-10, 0, 0), new Point3f(54, 64, 64)));
     }
 
-    /** No tetrahedral level has a cell wider than the root's, 2^21. */
+    /** And whatever its size: a box need not fit the tetrahedral grid's domain. */
     @Test
-    void tetrahedralSubdivisionOfBoundsWiderThanTheDomainIsRefused() throws Exception {
-        assertSubdivisionRefused(new EntityBounds(new Point3f(0, 0, 0), new Point3f(3_000_000, 3_000_000, 3_000_000)),
-                                 "outside the domain");
+    void tetrahedralSubdivisionOfBoundsWiderThanTheDomainMakesSixTetrahedra() throws Exception {
+        assertSubdividedInto(6, new EntityBounds(new Point3f(0, 0, 0), new Point3f(3_000_000, 64, 64)));
+    }
+
+    /** A region of side 1 around a point inside the domain. */
+    private static Spatial.Cube at(Point3f p) {
+        return new Spatial.Cube(Math.max(0, p.x - 0.5f), Math.max(0, p.y - 0.5f), Math.max(0, p.z - 0.5f), 1);
     }
 
     private static List<Integer> childEntityCounts(AdaptiveForest<MortonKey, LongEntityID, String> forest,
@@ -478,7 +483,7 @@ public class AdaptiveForestTest {
         return childEntityCounts(forest, treeId).stream().mapToInt(Integer::intValue).sum();
     }
 
-    private void assertSubdivisionRefused(EntityBounds bounds, String reason) throws Exception {
+    private void assertSubdividedInto(int children, EntityBounds bounds) throws Exception {
         var config = AdaptiveForest.AdaptationConfig.builder()
             .subdivisionStrategy(AdaptiveForest.AdaptationConfig.SubdivisionStrategy.TETRAHEDRAL)
             .build();
@@ -486,20 +491,37 @@ public class AdaptiveForestTest {
                                                                          idGenerator);
         try {
             var parent = forest.addTree(new Octree<LongEntityID, String>(idGenerator));
+            var tree = forest.getTree(parent);
             if (bounds != null) {
-                var tree = forest.getTree(parent);
                 tree.expandGlobalBounds(bounds);
                 tree.setTreeBounds(new CubicBounds(bounds));
+            }
+            // inside every box this is asked about, and inside the index's domain
+            var random = new Random(31);
+            var entities = new LinkedHashMap<LongEntityID, Point3f>();
+            for (int i = 0; i < 60; i++) {
+                var id = idGenerator.generateID();
+                var pos = new Point3f(random.nextFloat() * 50, random.nextFloat() * 60, random.nextFloat() * 60);
+                tree.getSpatialIndex().insert(id, pos, (byte) 0, "e");
+                forest.trackEntityInsertion(parent, id, pos);
+                entities.put(id, pos);
             }
             var step = AdaptiveForest.class.getDeclaredMethod("considerSubdivision", String.class);
             step.setAccessible(true);
 
-            var thrown = assertThrows(InvocationTargetException.class, () -> step.invoke(forest, parent));
+            step.invoke(forest, parent);
 
-            var refusal = assertInstanceOf(IllegalStateException.class, thrown.getCause());
-            assertTrue(refusal.getMessage().contains(reason), refusal.getMessage());
-            assertEquals(1, forest.getTreeCount(), "nothing was split");
-            assertFalse(forest.getTree(parent).isSubdivided());
+            assertEquals(1 + children, forest.getTreeCount(), "the parent and its children");
+            assertEquals(0, tree.getSpatialIndex().entityCount(), "the parent hands every entity on");
+            entities.forEach((id, pos) -> {
+                var holders = tree.getChildTreeIds()
+                                  .stream()
+                                  .map(forest::getTree)
+                                  .filter(child -> child.getSpatialIndex().containsEntity(id))
+                                  .toList();
+                assertEquals(1, holders.size(), "trees that hold the entity at " + pos);
+                assertTrue(forest.findEntitiesInRegion(at(pos)).contains(id), "a region query finds " + pos);
+            });
         } finally {
             forest.shutdown();
         }

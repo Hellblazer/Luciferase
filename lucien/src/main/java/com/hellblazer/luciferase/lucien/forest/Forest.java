@@ -34,6 +34,8 @@ import javax.vecmath.Point3f;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.locks.ReentrantReadWriteLock;
+import java.util.function.Supplier;
 import java.util.function.Consumer;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -58,12 +60,14 @@ import java.util.stream.Stream;
  *
  * <p>Thread Safety: trees can be added, removed and queried concurrently. A tree's index takes writes and reads from
  * several threads. A split, a merge or the removal of a tree holds off writes to each tree it works on: they wait until
- * it has finished, or are refused where
- * waiting could deadlock, and writes to other trees and all reads go on. An index that no tree of any forest holds any
- * more takes no more writes: they throw {@link IllegalStateException}, until a forest holds it again. So do writes made
- * straight to the index of a split tree. A read made meanwhile is not a snapshot: it can see an entity in the old tree
- * and in the new
- * one, and a read that goes from tree to tree can miss one that is moving.
+ * it has finished, or are refused where waiting could deadlock, and writes to other trees go on. Reads go on too, with
+ * one exception: the entity queries of this class and of {@link ForestSpatialQueries} wait while an
+ * {@link AdaptiveForest} hands the entities of a split or a merge over, and on a thread that must not wait are refused
+ * with {@link IllegalStateException}. An index that no tree of any forest holds any more takes no more writes: they
+ * throw {@link IllegalStateException}, until a forest holds it again. So do writes made straight to the index of a split
+ * tree. A read made meanwhile is not a snapshot: it can see an entity in the old tree and in the new one, and a read
+ * that goes from tree to tree can miss one that is moving, unless it is one of those queries and the move is that
+ * hand-over.
  *
  * @param <Key>     The spatial key type (e.g., MortonKey, TetreeKey)
  * @param <ID>      The entity ID type
@@ -108,7 +112,8 @@ public class Forest<Key extends SpatialKey<Key>, ID extends EntityID, Content> {
     }
 
     /**
-     * Copy an entity into a tree as it is held in {@code source}: content, position, bounds, level and collision shape.
+     * Copy an entity into a tree as it is held in {@code source}: content, position, bounds, level, collision shape and
+     * movement history.
      * A spanned entity takes the level it was spanned at, so that the target spans it there again once split that far.
      * An entity the source reaches from its root is filed so that the root of the target reaches it too, as
      * {@link AbstractSpatialIndex#insertFromRoot} files it. One the source holds below an unsplit or missing node was not
@@ -129,6 +134,10 @@ public class Forest<Key extends SpatialKey<Key>, ID extends EntityID, Content> {
             if (bounds != null) {
                 index.getEntityManager().setEntityBounds(entityId, bounds);
             }
+        }
+        var dynamics = source.getEntityManager().getDynamics(entityId);
+        if (dynamics != null) {
+            index.getEntityManager().adoptDynamics(entityId, dynamics);
         }
 
         // Forest queries choose trees by their bounds, so these have to reach what the tree holds
@@ -299,6 +308,13 @@ public class Forest<Key extends SpatialKey<Key>, ID extends EntityID, Content> {
     /** Tree ID generator */
     private final AtomicInteger treeIdGenerator;
     
+    /**
+     * A query of the forest holds this to read, and {@link AdaptiveForest} holds it to write while it takes the entities
+     * of a split or a merge out of their old trees, so that the query finds each of them in one tree or the other. It is
+     * held over the whole hand-over, not one entity at a time. No other move of an entity takes it.
+     */
+    final ReentrantReadWriteLock moves = new ReentrantReadWriteLock();
+
     /** Forest configuration */
     private final ForestConfig config;
     
@@ -564,21 +580,23 @@ public class Forest<Key extends SpatialKey<Key>, ID extends EntityID, Content> {
     }
     
     /**
-     * Find all entities whose position lies inside the given spatial region,
-     * aggregated across all trees in this forest.
+     * Find all entities in the given spatial region, aggregated across all trees in
+     * this forest: an entity with bounds whose box meets the region, as its tree's
+     * index answers, and an entity without whose position lies inside it.
      * <p>
      * Uses {@link com.hellblazer.luciferase.lucien.SpatialIndex#bounding(Spatial)}
      * for the node-level prune (cube, sphere, AABB, parallelepiped, tetrahedron
      * all dispatched correctly via {@code doesNodeIntersectVolume}), then
-     * post-filters each candidate entity by its actual position against the
-     * region's geometry. The previous implementation silently coerced every
+     * post-filters each candidate entity by its box, or with none its position,
+     * against the region's geometry. The previous implementation silently coerced every
      * non-cube region to {@code new Spatial.Cube(0, 0, 0, 1)} and returned
      * entities only from the unit cube at the origin regardless of the
      * caller's actual query (Luciferase-lgs).
      * <p>
-     * A tree is skipped when the region does not reach the extent of the positions written to its index
-     * ({@code EntityManager.positionExtent}), which follows every write, as the tree's global bounds need not. An
-     * entity a direct write of a tree's entity manager moved is not in the nodes around its position, so such entities
+     * A tree that has never held a box is skipped when the region does not reach the extent of the positions written
+     * to its index ({@code EntityManager.positionExtent}), which follows every write, as the tree's global bounds need
+     * not. A tree that has held one is always asked, as a box can reach past its entity's position. An entity a direct
+     * write of a tree's entity manager moved is not in the nodes around its position, so such entities
      * of each tree asked are tested too.
      * <p>
      * Results are deduplicated across trees by entity ID. Currently supports
@@ -587,24 +605,29 @@ public class Forest<Key extends SpatialKey<Key>, ID extends EntityID, Content> {
      * shapes fall back to AABB-of-region containment.
      *
      * @param region the spatial region to search
-     * @return distinct entity IDs whose positions lie inside {@code region}
+     * @return distinct entity IDs in {@code region}
      */
     public List<ID> findEntitiesInRegion(Spatial region) {
+        return betweenMoves(() -> findEntitiesInRegionBetweenMoves(region));
+    }
+
+    private List<ID> findEntitiesInRegionBetweenMoves(Spatial region) {
         var results = new ArrayList<ID>();
         var seen = new HashSet<ID>();
         var box = VolumeBounds.from(region);
         var reach = box == null ? null : reach(box.minX(), box.minY(), box.minZ(), box.maxX(), box.maxY(), box.maxZ());
 
         for (var tree : treeMap.values()) {
-            if (reach != null && !mayHoldIn(tree, reach)) {
+            var spatialIndex = tree.getSpatialIndex();
+            // The extent is of positions written; a box can reach the region from a position outside it, so a tree that
+            // has held a box is asked too
+            if (reach != null && !mayHoldIn(tree, reach) && !spatialIndex.getEntityManager().mayHaveBoundedEntities()) {
                 continue;
             }
-            var spatialIndex = tree.getSpatialIndex();
             Consumer<ID> test = id -> {
-                var position = spatialIndex.getEntityPosition(id);
                 // Seen once it is in the answer: a tree that holds the id outside the region does not hide it from one
                 // that holds it inside
-                if (position != null && regionContainsPoint(region, position) && seen.add(id)) {
+                if (isInRegion(spatialIndex, id, region) && seen.add(id)) {
                     results.add(id);
                 }
             };
@@ -614,6 +637,16 @@ public class Forest<Key extends SpatialKey<Key>, ID extends EntityID, Content> {
         }
 
         return results;
+    }
+
+    /** Whether the entity's box meets the region, or with no box its position is in it. */
+    private boolean isInRegion(AbstractSpatialIndex<Key, ID, Content> index, ID id, Spatial region) {
+        var box = index.getEntityBounds(id);
+        if (box != null) {
+            return Spatial.meetsBox(region, box);
+        }
+        var position = index.getEntityPosition(id);
+        return position != null && regionContainsPoint(region, position);
     }
 
     /**
@@ -657,13 +690,43 @@ public class Forest<Key extends SpatialKey<Key>, ID extends EntityID, Content> {
     }
     
     /**
-     * Find K nearest neighbors to a point across all trees.
+     * Run a query with no hand-over of a split or a merge running (see {@link #moves}). It waits while an
+     * {@link AdaptiveForest} takes entities out of their old trees, unless this thread {@link #mustNotWait must not
+     * wait}: the split or merge may then be waiting for it.
+     *
+     * @throws IllegalStateException if it would have to wait and must not
+     */
+    <T> T betweenMoves(Supplier<T> query) {
+        var read = moves.readLock();
+        if (mustNotWait()) {
+            // tryLock goes ahead of a hand-over that is only queued, so this fails only while one is running
+            if (!read.tryLock()) {
+                throw new IllegalStateException("a split or a merge is taking entities out of their old trees, and this "
+                                                + "thread's query must not wait for it: " + TreeGates.WHY_NOT_WAIT);
+            }
+        } else {
+            read.lock();
+        }
+        try {
+            return query.get();
+        } finally {
+            read.unlock();
+        }
+    }
+
+    /**
+     * Find K nearest neighbors to a point across all trees. The search is position-based, as an index's
+     * k-nearest-neighbour search is: an entity with bounds is measured to its position, not to its box.
      *
      * @param point the query point
      * @param k the number of neighbors to find
      * @return list of K nearest entity IDs
      */
     public List<ID> findKNearestNeighbors(Point3f point, int k) {
+        return betweenMoves(() -> findKNearestNeighborsBetweenMoves(point, k));
+    }
+
+    private List<ID> findKNearestNeighborsBetweenMoves(Point3f point, int k) {
         // Collect candidates from all trees
         var candidates = new ArrayList<EntityDistance<ID>>();
         

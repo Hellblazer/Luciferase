@@ -17,6 +17,7 @@
 package com.hellblazer.luciferase.lucien.octree;
 
 import com.hellblazer.luciferase.geometry.MortonCurve;
+import com.hellblazer.luciferase.lucien.cull.CullGeometry;
 import com.hellblazer.luciferase.lucien.*;
 import com.hellblazer.luciferase.lucien.balancing.TreeBalancer;
 import com.hellblazer.luciferase.lucien.balancing.TreeBalancingStrategy;
@@ -46,6 +47,7 @@ public class Octree<ID extends EntityID, Content> extends AbstractSpatialIndex<M
     private static final int DEFAULT_MAX_ENTITIES_PER_NODE = 10;
     private static final int NEIGHBOR_SEARCH_RADIUS        = 1; // For k-NN neighbor search
     private static final int OCTREE_CHILDREN               = 8;
+    private static final int FEW_NODES                     = 8; // a ray search tests a cell's nodes one by one
 
     /**
      * Create an octree with default configuration
@@ -101,23 +103,7 @@ public class Octree<ID extends EntityID, Content> extends AbstractSpatialIndex<M
         if (bounds == null) {
             return null;
         }
-
-        var level = findMinimumContainingLevel(bounds);
-        var midX = (bounds.minX() + bounds.maxX()) / 2.0f;
-        var midY = (bounds.minY() + bounds.maxY()) / 2.0f;
-        var midZ = (bounds.minZ() + bounds.maxZ()) / 2.0f;
-        var center = new Point3f(midX, midY, midZ);
-
-        // Start at the calculated level and search down to find entities
-        for (var searchLevel = level; searchLevel <= maxDepth; searchLevel++) {
-            var mortonIndex = new MortonKey(Constants.calculateMortonIndex(center, searchLevel), searchLevel);
-            var node = spatialIndex.get(mortonIndex);
-            if (node != null && !node.isEmpty()) {
-                return new SpatialIndex.SpatialNode<>(mortonIndex, new HashSet<>(node.getEntityIds()));
-            }
-        }
-
-        return null;
+        return finestOccupiedHolding(bounds, (key, box) -> cubeHolds((Spatial.Cube) getNodeBounds(key), box));
     }
 
     /**
@@ -213,15 +199,7 @@ public class Octree<ID extends EntityID, Content> extends AbstractSpatialIndex<M
 
     @Override
     protected boolean doesRayIntersectNode(MortonKey nodeIndex, Ray3D ray) {
-        // Get node bounds
-        var coords = MortonCurve.decode(nodeIndex.getMortonCode());
-        var level = nodeIndex.getLevel();
-        var cellSize = Constants.lengthAtLevel(level);
-
-        // Perform ray-AABB intersection test
-        return SpatialDistanceCalculator.rayIntersectsAABB(ray, coords[0], coords[1], coords[2], 
-                                                           coords[0] + cellSize, coords[1] + cellSize,
-                                                           coords[2] + cellSize) >= 0;
+        return getRayNodeIntersectionDistance(nodeIndex, ray) < Float.MAX_VALUE;
     }
 
     // ===== Plane Intersection Implementation =====
@@ -395,40 +373,71 @@ public class Octree<ID extends EntityID, Content> extends AbstractSpatialIndex<M
 
     @Override
     protected float getRayNodeIntersectionDistance(MortonKey nodeIndex, Ray3D ray) {
-        // Get node bounds
         var coords = MortonCurve.decode(nodeIndex.getMortonCode());
-        var level = nodeIndex.getLevel();
-        var cellSize = Constants.lengthAtLevel(level);
-
-        // Calculate ray-AABB intersection distance
-        var distance = SpatialDistanceCalculator.rayIntersectsAABB(ray, coords[0], coords[1], coords[2], 
-                                                                   coords[0] + cellSize, coords[1] + cellSize, 
-                                                                   coords[2] + cellSize);
-
-        return distance >= 0 ? distance : Float.MAX_VALUE;
+        return getRayCellDistance(coords[0], coords[1], coords[2], Constants.lengthAtLevel(nodeIndex.getLevel()), ray);
     }
 
+    /**
+     * The distance at which the ray enters the cube grown by the point-hit radius, or Float.MAX_VALUE. Every box a ray
+     * query of this index tests is tested here.
+     */
+    protected float getRayCellDistance(int x, int y, int z, int size, Ray3D ray) {
+        return CullGeometry.rayEntry(ray, x, y, z, x + size, y + size, z + size);
+    }
+
+    /**
+     * An index that has never held a bounded entity has every entity in or on its node's cell, so the cells are
+     * searched from the root down and a cell the ray misses is left with all the cells in it. With a box in the index
+     * every node has to be asked, since a box is not limited to its cell.
+     */
     @Override
     protected Stream<MortonKey> getRayTraversalOrder(Ray3D ray) {
-        // First approach: check all existing nodes in the spatial index
-        // This ensures we don't miss any nodes that actually contain entities
-        var nodeDistances = new ArrayList<NodeDistance>();
+        if (entityManager.mayHaveBoundedEntities()) {
+            return super.getRayTraversalOrder(ray);
+        }
+        var near = new ArrayList<RayReach<MortonKey>>();
+        var keys = spatialIndex.keySet();
+        // Keys sort by level and then by Morton code: each level present is searched on its own
+        var first = keys.ceiling(new MortonKey(0L, (byte) 0));
+        while (first != null) {
+            var level = first.getLevel();
+            searchCell(ray, level, 0, 0, 0, (byte) 0, near);
+            first = keys.ceiling(new MortonKey(0L, (byte) (level + 1)));
+        }
+        return nearestFirst(near);
+    }
 
-        for (var nodeIndex : spatialIndex.keySet()) {
-            // Check if ray intersects this node
-            if (doesRayIntersectNode(nodeIndex, ray)) {
-                var distance = getRayNodeIntersectionDistance(nodeIndex, ray);
-                if (distance >= 0 && distance <= ray.maxDistance()) {
-                    nodeDistances.add(new NodeDistance(nodeIndex, distance));
-                }
+    /**
+     * Add the nodes of one level that lie in the cell at {@code depth} anchored at (x, y, z) and that the ray comes
+     * near. A cell with few nodes in it has each of them tested; otherwise the ray's way through its eight children is
+     * followed.
+     */
+    private void searchCell(Ray3D ray, byte level, int x, int y, int z, byte depth, List<RayReach<MortonKey>> near) {
+        var code = MortonCurve.encode(x, y, z);
+        var span = 1L << (3 * (Constants.getMaxRefinementLevel() - depth));
+        // the keys of the level that are in the cell: a cell's Morton codes are one run
+        var inside = spatialIndex.keySet()
+                                 .subSet(new MortonKey(code, level), true, new MortonKey(code + span - 1, level), true);
+        var count = 0;
+        for (var each = inside.iterator(); count <= FEW_NODES && each.hasNext(); each.next()) {
+            count++;
+        }
+        if (count <= FEW_NODES) {
+            for (var key : inside) {
+                addIfNear(near, key, getRayNodeIntersectionDistance(key, ray), ray);
+            }
+            return;
+        }
+        var childDepth = (byte) (depth + 1);
+        var half = Constants.lengthAtLevel(childDepth);
+        for (var child = 0; child < 8; child++) {
+            var cx = x + (child & 1) * half;
+            var cy = y + (child >> 1 & 1) * half;
+            var cz = z + (child >> 2 & 1) * half;
+            if (getRayCellDistance(cx, cy, cz, half, ray) < Float.MAX_VALUE) {
+                searchCell(ray, level, cx, cy, cz, childDepth, near);
             }
         }
-
-        // Sort by distance to get traversal order
-        Collections.sort(nodeDistances);
-
-        // Return stream of node indices in order
-        return nodeDistances.stream().map(nd -> nd.getNodeIndex());
     }
 
     // ===== SpatialIndex Interface Implementation =====
@@ -556,8 +565,8 @@ public class Octree<ID extends EntityID, Content> extends AbstractSpatialIndex<M
             return;
         }
 
-        // Find all nodes that the entity's bounds intersect
-        var intersectingNodes = findIntersectingNodes(bounds, level);
+        // Find all nodes that the entity's bounds intersect, at a coarser level if the box would span too many
+        var intersectingNodes = findIntersectingNodes(bounds, spanningLevel(bounds, level, 1));
         if (intersectingNodes.isEmpty()) {
             // A box with no cell at all, one wholly below zero: the entity is filed where its position is
             super.insertWithSpanning(entityId, bounds, level);
@@ -577,6 +586,13 @@ public class Octree<ID extends EntityID, Content> extends AbstractSpatialIndex<M
             // Note: We don't trigger subdivision for spanning entities
             // to avoid cascading subdivisions
         }
+    }
+
+    /** A query cube takes the cells it overlaps, and those it only touches that hold something in it. */
+    @Override
+    protected boolean isInBounding(MortonKey key, SpatialNodeImpl<ID> node, Spatial volume, VolumeBounds box) {
+        return super.isInBounding(key, node, volume, box)
+        || volume instanceof Spatial.Cube && isCubeMeeting((Spatial.Cube) getNodeBounds(key), box) && holdsAnyIn(node, box);
     }
 
     @Override

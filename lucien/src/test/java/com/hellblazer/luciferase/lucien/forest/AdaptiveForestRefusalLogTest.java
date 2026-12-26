@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 package com.hellblazer.luciferase.lucien.forest;
 
-import com.hellblazer.luciferase.lucien.entity.EntityBounds;
+import com.hellblazer.luciferase.lucien.AbstractSpatialIndex;
 import com.hellblazer.luciferase.lucien.entity.LongEntityID;
 import com.hellblazer.luciferase.lucien.entity.SequentialLongIDGenerator;
 import com.hellblazer.luciferase.lucien.octree.MortonKey;
@@ -13,6 +13,7 @@ import org.junit.jupiter.api.Test;
 import javax.vecmath.Point3f;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -27,6 +28,7 @@ class AdaptiveForestRefusalLogTest {
     private       AdaptiveForest<MortonKey, LongEntityID, String> forest;
     private       LoggedErrors                                    errors;
     private       String                                          treeId;
+    private final AtomicBoolean                                   supportsThrows = new AtomicBoolean();
 
     @BeforeEach
     void setUp() {
@@ -39,7 +41,7 @@ class AdaptiveForestRefusalLogTest {
                                                     .enableAutoSubdivision(true)
                                                     .enableAutoMerging(false)
                                                     .build();
-        forest = new AdaptiveForest<>(ForestConfig.defaultConfig(), config, idGenerator, "refusal-log");
+        forest = new AdaptiveForest<>(ForestConfig.defaultConfig(), config, idGenerator, unsupporting());
         errors = new LoggedErrors();
         treeId = forest.addTree(new Octree<>(idGenerator));
     }
@@ -56,7 +58,7 @@ class AdaptiveForestRefusalLogTest {
         analyse(3);
 
         assertEquals(1, errors.messages().size(), errors.messages().toString());
-        assertTrue(errors.messages().get(0).contains("no cube bounds"), errors.messages().get(0));
+        assertTrue(errors.messages().get(0).contains("that supports it"), errors.messages().get(0));
         assertThrows(IllegalStateException.class, forest::checkAndAdapt, "the caller who asks is still told");
         assertThrows(IllegalStateException.class, forest::checkAndAdapt);
     }
@@ -65,13 +67,12 @@ class AdaptiveForestRefusalLogTest {
     void itIsLoggedAgainWhenTheReasonChanges() {
         insert(30);
 
-        forest.getTree(treeId)
-              .setTreeBounds(new CubicBounds(new EntityBounds(new Point3f(0, 0, 0), new Point3f(1000, 1000, 1000))));
+        supportsThrows.set(true);
         analyse(3);
         insert(3);
 
         assertEquals(2, errors.messages().size(), errors.messages().toString());
-        assertTrue(errors.messages().get(1).contains("not a power of two"), errors.messages().get(1));
+        assertTrue(errors.messages().get(1).contains("failed when asked"), errors.messages().get(1));
     }
 
     @Test
@@ -84,6 +85,25 @@ class AdaptiveForestRefusalLogTest {
         analyse(3);
 
         assertEquals(2, errors.messages().size(), errors.messages().toString());
+    }
+
+    /** A factory that builds nothing: the forest refuses every tree, for one of two reasons. */
+    private ForestIndexFactory<LongEntityID, String> unsupporting() {
+        return new ForestIndexFactory<>() {
+            @Override
+            public AbstractSpatialIndex<?, LongEntityID, String> create(
+            AbstractSpatialIndex<?, LongEntityID, String> source, Kind kind) {
+                throw new AssertionError("nothing is split");
+            }
+
+            @Override
+            public boolean supports(AbstractSpatialIndex<?, LongEntityID, String> source) {
+                if (supportsThrows.get()) {
+                    throw new IllegalStateException("cannot say");
+                }
+                return false;
+            }
+        };
     }
 
     private void analyse(int times) {

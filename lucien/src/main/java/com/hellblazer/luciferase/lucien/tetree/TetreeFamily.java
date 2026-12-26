@@ -72,33 +72,23 @@ public class TetreeFamily {
      *
      * @param tet1 first tetrahedron
      * @param tet2 second tetrahedron
-     * @return the lowest common ancestor, or null if they have no common ancestor
+     * @return the lowest common ancestor. Cells of different level 1 cells, of one root tree or two, meet only in
+     *         the level 0 node, the root cube, for which the type 0 tetrahedron is returned
      */
     public static Tet findCommonAncestor(Tet tet1, Tet tet2) {
-        // Build path from tet1 to root
-        Set<Tet> ancestors1 = new HashSet<>();
-        Tet current = tet1;
-        while (current.l() > 0) {
-            ancestors1.add(current);
-            current = current.parent();
+        Tet first = tet1;
+        Tet second = tet2;
+        while (first.l() > second.l()) {
+            first = first.parent();
         }
-        ancestors1.add(current); // Add root
-
-        // Traverse from tet2 to root and find first common ancestor
-        current = tet2;
-        while (current.l() > 0) {
-            if (ancestors1.contains(current)) {
-                return current;
-            }
-            current = current.parent();
+        while (second.l() > first.l()) {
+            second = second.parent();
         }
-
-        // Check root
-        if (ancestors1.contains(current)) {
-            return current;
+        while (first.l() > 0 && !first.equals(second)) {
+            first = first.parent();
+            second = second.parent();
         }
-
-        return null; // No common ancestor (shouldn't happen in valid tree)
+        return first.l() == 0 ? new Tet(0, 0, 0, (byte) 0, (byte) 0) : first;
     }
 
     /**
@@ -112,7 +102,7 @@ public class TetreeFamily {
             return -1; // Root has no parent
         }
 
-        Tet parent = child.parent();
+        Tet parent = child.familyParent();
 
         // Check all possible child indices
         for (int i = 0; i < TetreeConnectivity.CHILDREN_PER_TET; i++) {
@@ -128,7 +118,8 @@ public class TetreeFamily {
     /**
      * Get all descendants of a tetrahedron at a specific level.
      *
-     * @param ancestor    the ancestor tetrahedron
+     * @param ancestor    the ancestor tetrahedron; a level 0 one names the one level 0 node, whose descendants are
+     *                    those of all six root trees
      * @param targetLevel the target level (must be >= ancestor.l())
      * @return array of all descendants at the target level
      */
@@ -143,12 +134,20 @@ public class TetreeFamily {
 
         // Calculate number of descendants
         int levelDiff = targetLevel - ancestor.l();
-        int numDescendants = 1 << (3 * levelDiff); // 8^levelDiff
+        int perTet = 1 << (3 * levelDiff); // 8^levelDiff
+        int trees = ancestor.l() == 0 ? TetreeConnectivity.TET_TYPES : 1;
 
-        Tet[] descendants = new Tet[numDescendants];
+        Tet[] descendants = new Tet[trees * perTet];
 
         // Use recursive approach to generate all descendants
-        fillDescendants(ancestor, targetLevel, descendants, 0);
+        if (ancestor.l() == 0) {
+            int index = 0;
+            for (byte type = 0; type < trees; type++) {
+                index = fillDescendants(Tet.rootTetrahedron(type), targetLevel, descendants, index);
+            }
+        } else {
+            fillDescendants(ancestor, targetLevel, descendants, 0);
+        }
 
         return descendants;
     }
@@ -165,7 +164,7 @@ public class TetreeFamily {
             return new Tet[] { tet };
         }
 
-        Tet parent = tet.parent();
+        Tet parent = tet.familyParent();
         Tet[] siblings = new Tet[TetreeConnectivity.CHILDREN_PER_TET];
 
         // Generate all children of the parent
@@ -181,12 +180,17 @@ public class TetreeFamily {
      *
      * @param ancestor   the potential ancestor
      * @param descendant the potential descendant
-     * @return true if ancestor contains descendant in its subtree
+     * @return true if ancestor contains descendant in its subtree. Any level 0 tetrahedron names the one level 0 node,
+     *         an ancestor of every cell
      */
     public static boolean isAncestorOf(Tet ancestor, Tet descendant) {
         // Ancestor must be at a coarser level
         if (ancestor.l() >= descendant.l()) {
             return false;
+        }
+
+        if (ancestor.l() == 0) {
+            return true;
         }
 
         // Traverse up from descendant to see if we reach ancestor
@@ -224,9 +228,9 @@ public class TetreeFamily {
         }
 
         // Check if they all have the same parent
-        Tet parent0 = tets[0].parent();
+        Tet parent0 = tets[0].familyParent();
         for (int i = 1; i < tets.length; i++) {
-            Tet parent = tets[i].parent();
+            Tet parent = tets[i].familyParent();
             if (!parent.equals(parent0)) {
                 return false;
             }
@@ -269,6 +273,10 @@ public class TetreeFamily {
         // Child must be one level deeper
         if (child.l() != parent.l() + 1) {
             return false;
+        }
+
+        if (parent.l() == 0) {
+            return true; // the one level 0 node
         }
 
         // Check if child's parent equals the given parent
