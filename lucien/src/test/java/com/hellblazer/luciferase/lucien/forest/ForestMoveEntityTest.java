@@ -9,10 +9,15 @@ import com.hellblazer.luciferase.lucien.octree.MortonKey;
 import com.hellblazer.luciferase.lucien.octree.Octree;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 
 import javax.vecmath.Point3f;
+import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.Stream;
 
 import static com.hellblazer.luciferase.lucien.forest.Movers.AT;
 import static com.hellblazer.luciferase.lucien.forest.Movers.E;
@@ -132,6 +137,40 @@ class ForestMoveEntityTest {
 
         var bounds = other.getTree(seen).getGlobalBounds();
         assertTrue(bounds != null && bounds.getMaxX() >= 600, "the far end of its box: " + bounds);
+    }
+
+    /**
+     * The same for every mover, those that copy a whole tree included: each index is in a second forest from the time it
+     * is made, the ones a split makes too.
+     */
+    @ParameterizedTest
+    @MethodSource("moversWithAndWithoutABox")
+    void anotherForestGrowsItsBoundsAfterAnyMover(Movers.Way way, boolean boxed) {
+        var other = new Forest<MortonKey, LongEntityID, String>();
+        var move = new Movers(10, other::addTree).set(way);
+        if (boxed) {
+            move.source().getEntityManager().setEntityBounds(E, new EntityBounds(AT, new Point3f(600, 110, 110)));
+        }
+
+        move.move().run();
+
+        var destination = move.destination();
+        var seen = other.getAllTrees().stream().filter(tree -> tree.getSpatialIndex() == destination).findFirst();
+        var expected = boxed ? destination.getEntityBounds(E) : new EntityBounds(move.arrives(), move.arrives());
+        var bounds = seen.orElseThrow().getGlobalBounds();
+        assertTrue(bounds != null && covers(bounds, expected), "holds " + expected + ": " + bounds);
+        assertTrue(other.routeQuery(expected).anyMatch(tree -> tree == seen.get()), "a query of it is routed there");
+    }
+
+    static Stream<Arguments> moversWithAndWithoutABox() {
+        return Arrays.stream(Movers.Way.values())
+                     .flatMap(way -> Stream.of(Arguments.of(way, false), Arguments.of(way, true)));
+    }
+
+    private static boolean covers(EntityBounds outer, EntityBounds inner) {
+        return outer.getMinX() <= inner.getMinX() && outer.getMinY() <= inner.getMinY()
+        && outer.getMinZ() <= inner.getMinZ() && outer.getMaxX() >= inner.getMaxX()
+        && outer.getMaxY() >= inner.getMaxY() && outer.getMaxZ() >= inner.getMaxZ();
     }
 
     @Test

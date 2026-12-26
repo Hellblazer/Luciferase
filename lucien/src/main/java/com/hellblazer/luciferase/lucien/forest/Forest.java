@@ -133,8 +133,8 @@ public class Forest<Key extends SpatialKey<Key>, ID extends EntityID, Content> {
      * and has nothing to note. To be called once the copy is complete and its lock let go, and before the removal.
      *
      * @param position where the copy is filed
-     * @param box      the entity's box, which the bounds of the tree it went to grow to in each of those forests, or
-     *                 null for an entity with none, or where the caller has grown them
+     * @param box      the entity's box, or null for an entity with none: the bounds of the tree it went to grow in each
+     *                 of those forests to hold it, or to hold the position
      */
     @SuppressWarnings("unchecked")
     static <I extends EntityID> void depart(I entityId, SpatialIndex<?, I, ?> from, SpatialIndex<?, I, ?> to,
@@ -160,8 +160,12 @@ public class Forest<Key extends SpatialKey<Key>, ID extends EntityID, Content> {
      */
     void departed(ID entityId, String fromTreeId, String toTreeId, Point3f position, EntityBounds box) {
         var to = treeMap.get(toTreeId);
-        if (box != null && to != null) {
-            to.expandGlobalBounds(box);
+        if (to != null) {
+            if (box != null) {
+                to.expandGlobalBounds(box);
+            } else if (position != null) {
+                to.expandGlobalBounds(new EntityBounds(position, position));
+            }
         }
         departures.add(entityId, fromTreeId, toTreeId);
         try {
@@ -218,15 +222,11 @@ public class Forest<Key extends SpatialKey<Key>, ID extends EntityID, Content> {
      * now it may be the only one, so a failure is logged and not passed on to undo the split or the merge.
      */
     void release(TreeNode<Key, ID, Content> from, ID entityId, TreeNode<Key, ID, Content> to, Point3f position) {
-        release(from, entityId, to, position, null);
-    }
-
-    /** {@link #release(TreeNode, EntityID, TreeNode, Point3f)} for an entity with the box it was copied with. */
-    private void release(TreeNode<Key, ID, Content> from, ID entityId, TreeNode<Key, ID, Content> to, Point3f position,
-                         EntityBounds box) {
         var toTreeId = to.getTreeId();
         try {
-            depart(entityId, from.getSpatialIndex(), to.getSpatialIndex(), position, box);
+            // The box the copy has now: every forest of both trees grows the destination's bounds to it
+            depart(entityId, from.getSpatialIndex(), to.getSpatialIndex(), position,
+                   to.getSpatialIndex().getEntityBounds(entityId));
         } catch (Throwable e) {
             moveLog().error("Entity {} is now in tree {}, but noting its move failed", entityId, toTreeId, e);
         }
@@ -594,8 +594,8 @@ public class Forest<Key extends SpatialKey<Key>, ID extends EntityID, Content> {
                 log.warn("Entity {} stays in tree {}: tree {} already holds that ID", entityId, fromTreeId, toTreeId);
                 return false;
             }
-            var box = copyEntity(source, entityId, position, targetTree);
-            release(sourceTree, entityId, targetTree, position, box);
+            copyEntity(source, entityId, position, targetTree);
+            release(sourceTree, entityId, targetTree, position);
             return true;
         }
     }
