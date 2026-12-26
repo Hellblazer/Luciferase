@@ -74,11 +74,11 @@ import java.util.stream.Collectors;
  * before a restore and passed after {@link Outbox#restored} is counted against the new maps, which count only what they
  * apply themselves, whether or not the checkpoint covers its batch, and {@link #decide} throws until another restore.
  * <p>
- * {@link Outbox#restored} assumes that the checkpoint is newer than the node's maps. In Delos v0.5.1
+ * {@link Outbox#restored} assumes that the checkpoint is newer than the node's maps. In Delos v0.5.3
  * {@code CheckpointManagerImpl.restoreFromCheckpoint} refuses a checkpoint that is not newer than the last checkpoint
- * the node processed. But {@code CHOAM} (lines 908-911) calls {@code StateRestorer.restore()} after a checkpoint
- * restore, which resets that record from the last stored block's header, so whether the same checkpoint can be accepted
- * twice is not established. Phase 3 checks that before it relies on this.
+ * the node processed, and {@code StateRestorer.restore}, which {@code CHOAM} calls after a checkpoint restore, records
+ * the block just restored as that checkpoint. So by the source the same checkpoint is not accepted twice. No test here
+ * shows it, and phase 3 checks it before it relies on this.
  * <p>
  * The removals passed to {@link #decide} are asked about entities the node holds after the blocks' effects were carried
  * out.
@@ -94,11 +94,12 @@ import java.util.stream.Collectors;
  * Phase 3 must not queue a report without its effects or a restore without both maps, or pass an old removal request to
  * a later tick.
  * <p>
- * Two things in Delos v0.5.1 bear on this. {@code BlockDispatcher} does not call {@code beginBlock} and
+ * Two things in Delos v0.5.3 bear on this. {@code BlockDispatcher} does not call {@code beginBlock} and
  * {@code endBlock} in pairs: the genesis block gets {@code endBlock} alone, and {@code processBlock} has no
- * {@code try}/{@code finally}, so a block whose processing throws gets no {@code endBlock}. And {@code CHOAM.execute}
- * catches whatever a transaction's execution throws and logs it without the cause, so a batch that cannot be applied has
- * to be dealt with where it is applied.
+ * {@code try}/{@code finally}, so a block whose processing throws gets no {@code endBlock}. A {@code beginBlock} or
+ * {@code endBlock} that itself throws fails the member. And {@code CHOAM.execute} catches whatever a transaction's
+ * execution throws and logs it without the cause, so a batch that cannot be applied has to be dealt with where it is
+ * applied.
  * <p>
  * A node whose run is not open, before its first opening is applied or after a late opening of an older run has closed
  * it, runs nothing ({@link RunRule}) and takes up no removal: each one asked of it is refused and counted in
