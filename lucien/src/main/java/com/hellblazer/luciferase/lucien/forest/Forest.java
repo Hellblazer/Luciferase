@@ -74,15 +74,16 @@ import java.util.stream.Stream;
  * throw {@link IllegalStateException}, until a forest holds it again. So do writes made straight to the index of a split
  * tree. A read made meanwhile is not a snapshot: it can see an entity in the old tree and in the new one.
  *
- * <p>Moves between trees: whatever makes one copies the entity whole into the new tree under one hold of that index's
- * write lock, writes a departure note in every forest that holds both trees, and only then takes the entity out of the
- * old tree. The entity queries of this class, of {@link ForestSpatialQueries} and of {@link HierarchicalForest} read the
+ * <p>Moves between trees: every move the library makes, {@link #moveEntity} included, copies the entity whole into the
+ * new tree under one hold of that index's write lock, writes a departure note in every forest that holds both trees, and
+ * only then takes the entity out of the old tree. A move of the caller's own through the trees' indexes, an insert into
+ * one and a removal from another, is noted nowhere. The entity queries of this class, of {@link ForestSpatialQueries} and of {@link HierarchicalForest} read the
  * trees one at a time, then read again each tree a note says an entity they have not seen went to, until none is left.
  * So a filter query (region, distance, frustum, all ray hits) reports once an entity that is in the forest and matches
  * throughout the query, and not one that never matches; any other it may report or not. A ranked answer (nearest
  * neighbours, first hit, sorted order) can mix positions from different moments. This does not cover two writers on one
- * entity, a loop of the caller's over the trees, or an index added to the forest while a move into or out of it is
- * already under way. A query can go on as long as one entity keeps leaving every tree before it is read.
+ * entity, a loop of the caller's over the trees, a move of the caller's own, or an index added to the forest while a move
+ * into or out of it is already under way. A query can go on as long as one entity keeps leaving every tree before it is read.
  *
  * @param <Key>     The spatial key type (e.g., MortonKey, TetreeKey)
  * @param <ID>      The entity ID type
@@ -241,8 +242,8 @@ public class Forest<Key extends SpatialKey<Key>, ID extends EntityID, Content> {
     }
 
     /**
-     * A tree of the forest has been emptied: every entity manager of the forest forgets what it no longer holds. Not to
-     * be called while a manager's lock is held, since each listener takes its own.
+     * A tree of the forest has been emptied: every entity manager of the forest forgets what it no longer holds, without
+     * taking its lock.
      */
     void treeEmptied(String treeId) {
         treeRemovalListeners.forEach(listener -> listener.accept(treeId));

@@ -382,8 +382,9 @@ public class ForestLoadBalancer<Key extends SpatialKey<Key>, ID extends com.hell
      * already holds, stays in its source. It takes its bounds, movement history and collision shape with it; a target
      * that does not take all of it takes none, and the entity stays. Moves DSOC has deferred in the source are applied
      * before an entity is read from it. A forest that holds both indexes notes the move, so that its queries follow the
-     * entity and its entity managers' records do too; the method takes plain indexes, so it grows no tree's bounds, and
-     * cannot see whether a tree is split or is a child of a split.
+     * entity; its entity managers' records and an adaptive forest's density counts do too, and the bounds of the tree
+     * that takes the entity grow to hold its box. The method takes plain indexes, so it cannot see whether a tree is
+     * split or is a child of a split.
      * <p>
      * Each move waits for a split, a merge or a removal of either tree to finish, and none starts while it is under way.
      * A plan made before still names the old trees. A move out of or into a tree that has left its forest, or into a

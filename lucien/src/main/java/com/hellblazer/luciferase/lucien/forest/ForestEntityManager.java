@@ -998,7 +998,7 @@ public class ForestEntityManager<Key extends SpatialKey<Key>, ID extends EntityI
         var mayWait = mayWait();
         var emptied = new ArrayList<String>();
         var failure = writing(mayWait, () -> clearStep(emptied));
-        // The other managers, with this one's lock released: two clearing at once would wait on each other
+        // The other managers, once this write is done
         emptied.forEach(forest::treeEmptied);
 
         if (failure instanceof Error error) {
