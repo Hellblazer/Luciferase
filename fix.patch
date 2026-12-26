@@ -1,0 +1,70 @@
+diff --git a/simulation/src/main/java/com/hellblazer/luciferase/simulation/ghost/GhostLifecycleStateMachine.java b/simulation/src/main/java/com/hellblazer/luciferase/simulation/ghost/GhostLifecycleStateMachine.java
+index b56d3981..a877d469 100644
+--- a/simulation/src/main/java/com/hellblazer/luciferase/simulation/ghost/GhostLifecycleStateMachine.java
++++ b/simulation/src/main/java/com/hellblazer/luciferase/simulation/ghost/GhostLifecycleStateMachine.java
+@@ -373,10 +373,10 @@ public class GhostLifecycleStateMachine {
+      */
+     public boolean isExpired(String entityId, long currentTime) {
+         var state = states.get(entityId);
+-        if (state == null) {
+-            return false;
+-        }
++        return state != null && isExpired(state, currentTime);
++    }
+ 
++    private boolean isExpired(GhostLifecycleState state, long currentTime) {
+         long timeSinceUpdate = currentTime - state.lastUpdateAt;
+ 
+         // Handle clock skew: if time went backward, ghost is not expired
+@@ -407,9 +407,8 @@ public class GhostLifecycleStateMachine {
+         var expired = new ArrayList<String>();
+ 
+         for (var entry : states.entrySet()) {
+-            var entityId = entry.getKey();
+-            if (isExpired(entityId, currentTime)) {
+-                expired.add(entityId);
++            if (isExpired(entry.getValue(), currentTime)) {
++                expired.add(entry.getKey());
+             }
+         }
+ 
+diff --git a/simulation/src/main/java/com/hellblazer/luciferase/simulation/ghost/GhostStateManager.java b/simulation/src/main/java/com/hellblazer/luciferase/simulation/ghost/GhostStateManager.java
+index d320ffb3..160852b7 100644
+--- a/simulation/src/main/java/com/hellblazer/luciferase/simulation/ghost/GhostStateManager.java
++++ b/simulation/src/main/java/com/hellblazer/luciferase/simulation/ghost/GhostStateManager.java
+@@ -527,13 +527,11 @@ public class GhostStateManager {
+         if (bounds == null) {
+             return position;  // no bounds, nothing to clamp to
+         }
+-        // Check if already within bounds
+-        if (bounds.contains(position)) {
++        // Containment and clamping are both in RDGCS, so convert once
++        var rdgPos = bounds.toRDG(position);
++        if (bounds.contains(rdgPos)) {
+             return position;
+         }
+-
+-        // Convert to RDGCS for clamping
+-        var rdgPos = bounds.toRDG(position);
+         var rdgMin = bounds.rdgMin();
+         var rdgMax = bounds.rdgMax();
+ 
+diff --git a/simulation/src/main/java/com/hellblazer/luciferase/simulation/spatial/DeadReckoningEstimator.java b/simulation/src/main/java/com/hellblazer/luciferase/simulation/spatial/DeadReckoningEstimator.java
+index b16e75a5..e7412335 100644
+--- a/simulation/src/main/java/com/hellblazer/luciferase/simulation/spatial/DeadReckoningEstimator.java
++++ b/simulation/src/main/java/com/hellblazer/luciferase/simulation/spatial/DeadReckoningEstimator.java
+@@ -153,8 +153,12 @@ public class DeadReckoningEstimator {
+      * Advance every pending correction by one frame. Call once per simulation tick.
+      */
+     public void advanceFrame() {
+-        for (var id : tracks.keySet()) {
+-            tracks.computeIfPresent(id, (key, track) -> advance(track));
++        // Most ghosts have nothing pending, and reading that costs far less than rewriting their entry. A correction
++        // that arrives while this runs is advanced on the next frame.
++        for (var entry : tracks.entrySet()) {
++            if (entry.getValue().correction() != null) {
++                tracks.computeIfPresent(entry.getKey(), (key, track) -> advance(track));
++            }
+         }
+     }
+ 
