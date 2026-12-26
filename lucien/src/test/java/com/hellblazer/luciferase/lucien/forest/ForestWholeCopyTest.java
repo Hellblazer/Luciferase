@@ -294,10 +294,27 @@ class ForestWholeCopyTest {
                  "ADAPTIVE_PAIR_MERGE,SHAPE_AND_BOX,2,4,0,2" })
     void theListenersOfAMoveAreToldThisOften(Movers.Way way, Carries carries, int bounds, int changes,
                                              int sourceBounds, int sourceChanges) {
+        countWhatTheListenersOfAMoveAreTold(false, way, carries, bounds, changes, sourceBounds, sourceChanges);
+    }
+
+    /**
+     * The same for an entity a manager's insert filed, from the root, which the balancer's move files from the root of
+     * the tree it goes to. How an entity was filed changed what a balancer move told before it wrote its copy in one
+     * call: 1 / 3 with a box, 2 / 4 with a shape, 3 / 5 with both, against 0 / 2, 1 / 3 and 2 / 4 for one filed at a
+     * level.
+     */
+    @ParameterizedTest
+    @CsvSource({ "POINT,0,2", "BOX,0,2", "SHAPE,1,3", "SHAPE_AND_BOX,2,4" })
+    void theListenersOfABalancerMoveOfAManagedEntityAreToldThisOften(Carries carries, int bounds, int changes) {
+        countWhatTheListenersOfAMoveAreTold(true, Movers.Way.BALANCER, carries, bounds, changes, 0, 2);
+    }
+
+    private void countWhatTheListenersOfAMoveAreTold(boolean filedByAManager, Movers.Way way, Carries carries,
+                                                     int bounds, int changes, int sourceBounds, int sourceChanges) {
         var armed = new AtomicBoolean();
         var toldBounds = new ConcurrentHashMap<Object, Integer>();
         var toldChanges = new ConcurrentHashMap<Object, Integer>();
-        var move = new Movers(10, index -> {
+        var movers = new Movers(10, index -> {
             index.getEntityManager().addBoundsListener(id -> {
                 if (armed.get() && E.equals(id)) {
                     toldBounds.merge(index, 1, Integer::sum);
@@ -308,7 +325,8 @@ class ForestWholeCopyTest {
                     toldChanges.merge(index, 1, Integer::sum);
                 }
             });
-        }).set(way);
+        });
+        var move = (filedByAManager ? movers.filedByAManager() : movers).set(way);
         var source = move.source();
         if (carries == Carries.SHAPE || carries == Carries.SHAPE_AND_BOX) {
             source.setCollisionShape(E, new SphereShape(AT, 5));

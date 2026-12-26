@@ -80,6 +80,8 @@ final class Movers {
     private       boolean                            destinationFirst = false;
     /** Whether the forest of one mover, or of the forest manager's, is a hierarchy. */
     private       boolean                            hierarchical     = false;
+    /** Whether the balancer's E is filed as an entity manager's insert files it: from the root. */
+    private       boolean                            fromRoot         = false;
 
     Movers(int capacity, Consumer<Octree<LongEntityID, String>> instrument) {
         this.capacity = capacity;
@@ -106,6 +108,15 @@ final class Movers {
     /** Make the forests of the movers that do not need a particular kind of forest hierarchies. */
     Movers hierarchical() {
         hierarchical = true;
+        return this;
+    }
+
+    /**
+     * File the balancer's E through a {@link ForestEntityManager}, whose insert files from the root, not straight into
+     * the index at {@link #LEVEL}.
+     */
+    Movers filedByAManager() {
+        fromRoot = true;
         return this;
     }
 
@@ -198,16 +209,23 @@ final class Movers {
         var forest = forest();
         var source = index();
         var target = index();
-        forest.addTree(destinationFirst ? target : source);
-        forest.addTree(destinationFirst ? source : target);
-        source.insert(E, AT, LEVEL, "content");
+        var first = forest.addTree(destinationFirst ? target : source);
+        var second = forest.addTree(destinationFirst ? source : target);
+        ForestEntityManager<MortonKey, LongEntityID, String> manager = null;
+        if (fromRoot) {
+            var sourceId = destinationFirst ? second : first;
+            manager = new ForestEntityManager<>(forest, ids, to(sourceId));
+            manager.insertInto(sourceId, E, "content", AT, null);
+        } else {
+            source.insert(E, AT, LEVEL, "content");
+        }
         crowd(target, AT, LEVEL);
         var balancer = new ForestLoadBalancer<MortonKey, LongEntityID, String>();
         var plan = new ForestLoadBalancer.MigrationPlan<>(0, 1, Set.of(E), 0);
         return new Move(Way.BALANCER, forest, source, indexes,
                         () -> balancer.executeMigration(plan, Map.of(0, source, 1, target),
                                                         (id, position) -> position.set(AT), () -> {
-                                                        }), AT, p -> balancer.probe = p, null);
+                                                        }), AT, p -> balancer.probe = p, manager);
     }
 
     private Move forestMove() {
