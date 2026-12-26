@@ -182,15 +182,17 @@ other work on it, at a one-minute load average of 6 when the run started and 4 w
 boxed entities at random points. A large world is 65,536 wide with entities inserted at level 5 (a cell 2,048 wide),
 with box half-widths 1 to 100 or 1 to 1,000. A small world is 1 wide with level 10 (a cell about 0.001 wide), with
 half-widths 0.0001 to 0.0004 or 0.003 to 0.01. The other four scenes are in the large world with half-widths up to
-1,000: flat boxes (a hundredth of the width in z, from 100 up), long boxes (a hundredth in x and y), boxes whose x and y
-are within a half-width of the middle of the world (the central axis), and boxes with one coordinate within a half-width
-of the middle (the mid-planes). A region is a cube a twentieth of the world wide, a frustum 12 degrees wide, k is 10,
-and the collision queries are those of one entity and of a region. The occlusion cull's camera is 30 degrees wide and
-stands one and a half world widths in front of the world, with 12 thin slabs between it and the entities, so that there
-is something to hide. Every rule ran in every round, in rotating order; each figure is the median of three passes, each
-with queries of its own, and a pass is the median of 9 rounds after 2 warm-up rounds. Times are microseconds per
-operation. Between two runs of this test the ratio of two rules that file the boxes nearly alike moved by up to about
-20% (the shipped rule against 4, small boxes in the large world), so a difference of that size says nothing.
+1,000: flat boxes (a hundredth of the width in z, from 100 up), long boxes (a hundredth in x and y, from 100 up), boxes
+whose x and y are within a half-width of the middle of the world (the central axis), and boxes with one coordinate within
+a half-width of the middle (the mid-planes). A region is a cube a twentieth of the world wide, a frustum 12 degrees wide,
+k is 10, and the collision queries are those of one entity and of a region. The occlusion cull's camera is 30 degrees
+wide and stands one and a half world widths in front of the world, and 12 thin slabs stand among the nearer entities, so
+that there is something to hide: the slab centres are at 0.05 to 0.30 of the world in z and the entities at 0.02 to 0.98,
+so about 16% of the entities are in front of the average slab. Every rule ran in every round, in rotating order; each
+figure is the median of three passes, and a pass is the median of 9 rounds after 2 warm-up rounds. Each pass asks queries
+of its own, except the occlusion cull, which has one camera. Times are microseconds per operation. Between two runs of
+this test the ratio of two rules that file the boxes nearly alike moved by up to about 20% (the shipped rule against 4,
+small boxes in the large world), so a difference of that size in one operation says nothing.
 
 | Boxes | Operation | 4 | 8 | 16 | floor 0 | **shipped** | 2 |
 |-------|-----------|--:|--:|--:|--------:|------------:|--:|
@@ -319,30 +321,47 @@ operation. Between two runs of this test the ratio of two rules that file the bo
 | boxes on the mid-planes | boxes in the root prisms | 296 | 6 | 0 | 0 | 0 | 10,000 |
 
 Over 100 queries of each kind in each scene, the region, frustum, ray, k-nearest and entity collision queries reported
-the same entities under every rule, and so did the collisions of 10 regions. A query of a `Prism` walks every occupied
-prism, which is what the filing changes the cost of. The reads by prism answer differently: `lookup`, `enclosing`,
-`bounding` and `boundedBy` report what is filed in a prism, and a coarser prism holds more.
+the same entities under every rule, and so did the collisions of 10 regions. The region (`entitiesInRegion`, `bounding`,
+`boundedBy`), ray, plane, frustum, occlusion, k-nearest and collision queries of a `Prism` walk every occupied prism,
+which is what the filing changes the cost of. `lookup` and `enclosing` read the cells around a position, and the `findIn`
+queries test every entity. The reads by prism answer differently: `lookup`, `enclosing`, `bounding` and `boundedBy`
+report what is filed in a prism, and a coarser prism holds more.
 
-On the evenly spread, flat and long scenes the shipped rule takes 0.85 to 1.16 times what 4 with no floor takes, the
-occlusion cull hides the same, `lookup` returns the same and `bounding` and `enclosing` no more, `bounding` under half
-as much where large boxes are spread evenly. With the floor at the size level those scenes cost up to
-3.5 times as much, because the floor then stops most boxes that straddle a face, not only the ones about a face of every
-level.
+On the evenly spread, flat and long scenes the shipped rule takes 0.85 to 1.16 times what 4 with no floor takes, and a
+second run of the test gave 0.87 to 1.23. The occlusion cull hides the same, `lookup` returns the same and `bounding` and
+`enclosing` no more, `bounding` under half as much where large boxes are spread evenly. Part of that range is a real
+cost. In the small world the shipped rule occupies 7% more prisms than 4 with no floor (26,664 against 24,867 with small
+boxes, 23,215 against 21,729 with large ones), and in both runs inserts cost 6% to 9% more and region, ray and k-nearest
+queries mostly 5% to 17% more. The long boxes' collisions in a region (0.97, then 1.18) are spread. The region queries of
+small boxes in the large world cost 15% and then 11% more although the two filings differ by 13 prisms in 11,186; why is
+not known. With the floor at the size level these scenes cost up to 3.5 times as much, because the floor then stops most
+boxes that straddle a face, not only the ones about a face of every level.
 
 The central axis is only partly mended. With every box about it, the shipped rule files the boxes in 48 prisms, not 2:
 a region query takes 16 µs (219 with no floor, 3.4 at 16), a frustum cull 103 (440, 69), an insert 9.0 (33, 4.6) and the
 occlusion cull hides 49.5% (nothing, 83.9% at 16). A ray query takes 65 µs against 20 at 16, `bounding` returns 182
-entities against 15, and k-nearest queries are no faster than with no floor.
+entities against 15, and k-nearest queries are no faster than with no floor. A limit of 8 with no floor does better than
+the shipped rule here on inserts (2.2 µs), rays (51), k-nearest queries (147 against 200) and the occlusion cull (83.9%),
+and worse on region queries (24) and `bounding` (419 entities).
+
+A box far taller than it is wide is not helped at all. The size level is set by the widest axis, z included, and a prism
+key has one level for its triangle and its line, so a box cannot be made coarser on one of the two and not on the other.
+A ninth scene of the harness, not in the tables, has 10,000 boxes 2 wide in x and y and 256 tall in z about the central
+axis of a world 1,024 wide, at level 5: their size level is 2, so the floor is the root, and all of them go to the two
+root prisms, as they do at 4 or 2 with no floor. At commit `77955417e` on 2026-12-26 (same laptop, one-minute load
+falling from 20 to 7) the shipped rule, 8 with no floor and 16 with no floor took 35, 11 and 46 µs to insert, 221, 175
+and 77 on a region query, 345, 295 and 215 on a frustum cull, 199, 223 and 186 on a ray and 173, 252 and 454 on a
+k-nearest query. `bounding` returned 10,000, 5,567 and 1,392 entities, and the occlusion cull hid nothing, 71.8% and
+63.4%.
 
 What the occlusion cull hides goes with the filing because it tests an entity when its walk reaches the first prism that
 lists it, against what has been drawn so far, and walks the prisms by the distance of their centres
 ([DSOC status](DSOC_CURRENT_STATUS.md#node-order)).
 
 A limit of 2 is cheaper than the shipped rule on inserts and most queries of the evenly spread scenes, by about half at
-most.
-It was not taken: there `bounding` returns ten times as much or more at 2 as under the shipped rule, the
-occlusion cull hides about 7 points less, and boxes about the central axis go to the root prisms as they do at 4 with no
-floor.
+most. The developer's reasoning for not taking it: there `bounding` returns ten times as much or more at 2 as under the
+shipped rule, the occlusion cull hides about 7 points less (on six of the eight scenes; 49.5 points less on the central
+axis and 19.7 on the mid-planes), and boxes about the central axis go to the root prisms as they do at 4 with no floor.
 
 The cost of filing a box in every prism it reaches was first measured with a limit of 16 and no floor, on the lab host
 hellmini (`lab-mac-m`) on 2026-12-23: `main` at `14acc1b8`, which filed a box in one prism and so lost it to queries of

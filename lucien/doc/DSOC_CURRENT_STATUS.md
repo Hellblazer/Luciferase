@@ -87,20 +87,22 @@ Share of the hidden entity-frames DSOC culls, against the dense oracle (seed 0):
 | near-plane slabs (near plane 0.001, every other slab across it), camera inside | 25.6% (20 of 78) | 25.6% | 26.9% (21 of 78) |
 | moving entities, deferred moves | 67.4% | 65.8% | 63.5% |
 
-The table is what `DsocOcclusionCorrectnessTest` printed on 2026-12-25, with the scenes on a clock that advances 16 ms a
-frame (`DsocOcclusionScene.useFrameClock`), and it prints the same figures each time it is run. Before that the scenes
-read the system clock, so a moved entity's speed, and with it which entities held a temporal bounding volume, depended
-on how long the run took: the `Prism` slab count came out as 2459 or 2462 of 3757. The frame time decides it: with
-boxes filed in at most 16 prisms the slab scene culls 2459 with frames of 0, 100 or 1,000 ms and 2462 with frames of
-1, 4 or 16 ms, and at a limit of 4 it culls 2587 with all of them. `DsocOcclusionCorrectnessTest` now asserts the
-culled counts of the table and that the scenes ran on that clock. The `Prism` column moves with the prisms a box is
-filed in, here by the shipped rule of [PRISM_API.md](PRISM_API.md#the-limit-on-prisms-per-box) (at most 4, with a floor
-two levels past the box's size level). With a limit of 4 and no floor, earlier the same day, the walls row read 94.0%
-(10242 entity-frames), the moving row 4117 entity-frames against 4113 now, and the others the same; with a limit of 16
-the column read
-65.5%, 93.7%, 45.8%, 39.5%, 26.9% and 61.5%, top to bottom. The column of 2026-12-23 (68.0%, 93.8%, 46.2%, 39.3%, 25.6%
-and 63.8%) was printed by code that refiled a moved box in the one prism of its position. The paragraphs below compare
-earlier figures with each other, as measured then.
+The table is what `DsocOcclusionCorrectnessTest` printed on 2026-12-25 at commit `e3d7e7c14`, with the scenes on a clock
+that advances 16 ms a frame (`DsocOcclusionScene.useFrameClock`), and it prints the same figures each time it is run; the
+test asserts the culled counts of the table and that the scenes ran on that clock. Before that the scenes read the system
+clock, so a moved entity's speed, and with it which entities held a temporal bounding volume, depended on how long the
+run took: the `Prism` slab count came out as 2459 or 2462 of 3757.
+
+The figures of the next paragraphs, and the ones without the node test below, are asserted by `DsocFilingFiguresTest`,
+committed in `77955417e`. The frame time decides the slab count: with boxes filed in at most 16 prisms the slab scene
+culls 2459 with frames of 0, 100 or 1,000 ms and 2462 with frames of 1, 4 or 16 ms, and under the shipped rule it culls
+2587 with all of them. The `Prism` column moves with the prisms a box is filed in, here by the shipped rule of
+[PRISM_API.md](PRISM_API.md#the-limit-on-prisms-per-box) (at most 4, with a floor two levels past the box's size level).
+With a limit of 4 and no floor the walls row reads 94.0% (10242 entity-frames), the moving row 4117 entity-frames against
+4113 under the shipped rule, and the others the same; with a limit of 16 the column reads 65.5%, 93.7%, 45.8%, 39.5%,
+26.9% and 61.5%, top to bottom. The column of 2026-12-23 (68.0%, 93.8%, 46.2%, 39.3%, 25.6% and 63.8%) was printed by
+code that refiled a moved box in the one prism of its position. The paragraphs below compare earlier figures with each
+other, as measured then.
 
 ### Node order
 
@@ -108,12 +110,13 @@ The order of the walk decides how much is hidden. An entity is tested when the w
 it, against the occluders drawn by then, and the nodes are walked by the distance from the camera to the centre of their
 cell. A box filed in coarse cells is therefore tested in the order of those cells and not of the box, and may be tested
 before an occluder in front of it is drawn. That is the whole of the difference between the index types in the table and
-of what the `Prism` filing rule changes in it: a probe on 2026-12-25 (not in the tree) that tested every entity of the admitted
-nodes nearest box first gave the same count on `Octree`, `Tetree` and `Prism`, at a `Prism` limit of 4 and of 16, in all
-six scenes, with no visible entity dropped (slabs 68.5%, walls 94.4%, orbiting 46.2%, camera inside 39.5%, near plane
-26.9%, moving 63.9%). The lower `Prism` figures at 4 for the orbiting camera (43.4%, against 45.8% at 16) and the camera
-inside (35.0% against 39.5%), which the floor does not change, come from this. That order is not the one used: it hides less than the node order in the
-slab scene on `Octree` and `Tetree` (70.0% and 72.0%), and it would sort every admitted entity on every cull.
+of what the `Prism` filing rule changes in it: a walk that tests every entity of the admitted nodes nearest box first
+(`DsocController.nearestBoxFirst`, set only by `DsocFilingFiguresTest`) gives the same count on `Octree`, `Tetree` and
+`Prism`, under the shipped rule and at a limit of 16, in all six scenes, with no visible entity dropped (slabs 68.5%,
+walls 94.4%, orbiting 46.2%, camera inside 39.5%, near plane 26.9%, moving 63.9%). The lower `Prism` figures at 4 for the
+orbiting camera (43.4%, against 45.8% at 16) and the camera inside (35.0% against 39.5%), which the floor does not change,
+come from this. That order is not the one used: it hides less than the node order in the slab scene on `Octree` and
+`Tetree` (70.0% and 72.0%), and it would sort every admitted entity on every cull.
 
 Two things moved these figures since the figures at PR 412, and they are separate. The standard cull used to miss visible
 entities (below), which changed what is in the result and so the count of hidden entity-frames. And `Prism`'s walk was in
@@ -128,8 +131,7 @@ and the standard-cull misses in it below) are from the earlier scene and are not
 
 Without the node test (`withEnableNodeOcclusion(false)`) the Octree figures are 65.7% (slabs), 93.7% (walls), 44.6%
 (orbit), 39.3% (camera inside), 25.6% (near plane) and 63.6% (moving); the Tetree 67.5%, 94.3%, 45.2%, 39.0%, 25.6%
-and 63.4%. On 2026-12-25 the Octree and Tetree figures are the same and the Prism ones, by the shipped filing rule, are
-68.0%, 93.8%, 43.4%, 35.0%, 26.9% and 63.2%. Choosing the face turned to the eye rather than the nearer face by depth
+and 63.4%; and `Prism` under the shipped rule 68.0%, 93.8%, 43.4%, 35.0%, 26.9% and 63.2%. Choosing the face turned to the eye rather than the nearer face by depth
 changed nothing in the arc, walls and orbit scenes and added 4 entity-frames (14 to 18 of 76) in the earlier near-plane
 scene (near plane 0.005; not re-measured on the current one).
 
@@ -247,8 +249,8 @@ it (the entity's point when it has no bounds), on each cull: one bounds lookup p
 own because it leaves out the entities with a deferred move and those a direct write moved, which it tests where they
 are. Which nodes it walks is the standard cull's choice (`Culler.frustumAdmitsNode`), and that does keep a union: a
 node holds the union of its entities' boxes until its list or one of the boxes changes, the index hearing of every box
-written through the `EntityManager`, and keeps none while it lists an entity that no longer records the node, which only
-a direct write to the manager leaves. Every index type's standard cull and occlusion cull use it, as do its ray and
+written through the `EntityManager`, and keeps none while it lists an entity whose record no longer names the node, which
+only a direct write to the manager or to the entity's record leaves, until the manager records the node again. Every index type's standard cull and occlusion cull use it, as do its ray and
 plane queries. The test volume covers every entity of the node, so a node whose union is
 occluded holds only occluded entities. A node is never rendered as an occluder: neither its cell nor the union is solid
 (an experiment that used cell bounds dropped 126 to 201 visible entities on the first frame, and the same experiment on
