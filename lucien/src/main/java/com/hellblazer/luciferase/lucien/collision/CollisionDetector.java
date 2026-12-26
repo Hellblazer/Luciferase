@@ -455,12 +455,7 @@ public class CollisionDetector {
     }
 
     private static CollisionResult flipNormal(CollisionResult result) {
-        if (result.collides) {
-            var flippedNormal = new Vector3f(result.contactNormal);
-            flippedNormal.scale(-1);
-            return CollisionResult.collision(result.contactPoint, flippedNormal, result.penetrationDepth);
-        }
-        return result;
+        return result.collides ? result.swapped() : result;
     }
 
     private static Point3f getClosestPointOnSegment(Point3f p1, Point3f p2, Point3f point) {
@@ -617,7 +612,7 @@ public class CollisionDetector {
 
         var penetrationDepth = sphere.getRadius() - distance;
 
-        return CollisionResult.collision(closestPoint, normal, penetrationDepth);
+        return CollisionResult.collisionTowardFirst(closestPoint, normal, penetrationDepth);
     }
 
     // Mesh collision methods
@@ -645,7 +640,7 @@ public class CollisionDetector {
 
         var penetrationDepth = radiusSum - distance;
 
-        return CollisionResult.collision(contactPoint, normal, penetrationDepth);
+        return CollisionResult.collisionTowardFirst(contactPoint, normal, penetrationDepth);
     }
 
     // Helper methods
@@ -716,7 +711,7 @@ public class CollisionDetector {
 
         var penetrationDepth = sphere.getRadius() - distance;
 
-        return CollisionResult.collision(worldClosest, normal, penetrationDepth);
+        return CollisionResult.collisionTowardFirst(worldClosest, normal, penetrationDepth);
     }
 
     private static CollisionResult sphereVsSphere(SphereShape sphere1, SphereShape sphere2) {
@@ -750,7 +745,7 @@ public class CollisionDetector {
 
         var penetrationDepth = radiusSum - distance;
 
-        return CollisionResult.collision(contactPoint, normal, penetrationDepth);
+        return CollisionResult.collisionTowardFirst(contactPoint, normal, penetrationDepth);
     }
 
     static boolean triangleIntersectsBox(Point3f v0, Point3f v1, Point3f v2, BoxShape box) {
@@ -1091,10 +1086,10 @@ public class CollisionDetector {
             }
         }
         if (closest < 0) {
-            return CollisionResult.collision(new Point3f(point), new Vector3f(0, 1, 0), TRI_EPS);
+            return CollisionResult.collisionTowardFirst(new Point3f(point), new Vector3f(0, 1, 0), TRI_EPS);
         }
         var normal = new Vector3f(hull.getFaces().get(closest).normal);   // outward
-        return CollisionResult.collision(new Point3f(point), normal, Math.max(minDist, TRI_EPS));
+        return CollisionResult.collisionTowardFirst(new Point3f(point), normal, Math.max(minDist, TRI_EPS));
     }
     
     // ConvexHull collision methods
@@ -1131,7 +1126,7 @@ public class CollisionDetector {
                 var contactPoint = new Point3f();
                 contactPoint.scaleAdd(minDist, face.normal, sphereCenter);
                 
-                return CollisionResult.collision(contactPoint, normal, penetration);
+                return CollisionResult.collisionTowardFirst(contactPoint, normal, penetration);
             }
         }
         
@@ -1168,7 +1163,7 @@ public class CollisionDetector {
         }
         
         var penetration = sphere.getRadius() - closestDist;
-        return CollisionResult.collision(closestPoint, normal, penetration);
+        return CollisionResult.collisionTowardFirst(closestPoint, normal, penetration);
     }
     
     private static CollisionResult boxVsConvexHull(BoxShape box, ConvexHullShape hull) {
@@ -1228,7 +1223,7 @@ public class CollisionDetector {
         if (enter > leave) {
             return null;
         }
-        return CollisionResult.collision(contactPoint, out, capsule.getRadius() + least);
+        return CollisionResult.collisionTowardFirst(contactPoint, out, capsule.getRadius() + least);
     }
 
     private static CollisionResult capsuleVsConvexHull(CapsuleShape capsule, ConvexHullShape hull) {
@@ -1281,7 +1276,7 @@ public class CollisionDetector {
         }
         
         var penetration = capsule.getRadius() - minDist;
-        return CollisionResult.collision(closestOnHull, normal, penetration);
+        return CollisionResult.collisionTowardFirst(closestOnHull, normal, penetration);
     }
     
     private static CollisionResult meshVsConvexHull(MeshShape mesh, ConvexHullShape hull) {
@@ -1325,7 +1320,7 @@ public class CollisionDetector {
                     center.scale(1.0f / 6.0f);
                     var normal = new Vector3f();
                     var penetration = triTriPenetration(v0, v1, v2, f0, f1, f2, normal);
-                    return CollisionResult.collision(center, normal, penetration);
+                    return CollisionResult.collisionTowardFirst(center, normal, penetration);
                 }
             }
         }

@@ -3,13 +3,23 @@
  */
 package com.hellblazer.luciferase.lucien.collision.physics;
 
+import com.hellblazer.luciferase.lucien.collision.BoxShape;
+import com.hellblazer.luciferase.lucien.collision.CapsuleShape;
 import com.hellblazer.luciferase.lucien.collision.CollisionShape.CollisionResult;
+import com.hellblazer.luciferase.lucien.collision.CollisionShape;
+import com.hellblazer.luciferase.lucien.collision.ConvexHullShape;
+import com.hellblazer.luciferase.lucien.collision.MeshShape;
+import com.hellblazer.luciferase.lucien.collision.OrientedBoxShape;
+import com.hellblazer.luciferase.lucien.collision.SphereShape;
+import com.hellblazer.luciferase.lucien.collision.TriangleMeshData;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import javax.vecmath.Matrix3f;
 import javax.vecmath.Point3f;
 import javax.vecmath.Vector3f;
+import java.util.ArrayList;
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -402,4 +412,81 @@ public class ImpulseResolverTest {
         assertEquals(0f, angB.y, 1e-5f);
         assertEquals(0f, angB.z, 1e-5f);
     }
+
+    /** Two overlapping shapes, the bodies where the shapes are. */
+    private record Overlap(String name, CollisionShape first, Point3f firstAt, CollisionShape second,
+                           Point3f secondAt) {
+    }
+
+    private static List<Overlap> overlaps() {
+        var origin = new Point3f();
+        var identity = new Matrix3f();
+        identity.setIdentity();
+        var half = new Vector3f(2, 2, 2);
+        var corners = new ArrayList<Point3f>();
+        for (var x : new float[] { 0, 4 }) {
+            for (var y : new float[] { 0, 4 }) {
+                for (var z : new float[] { 0, 4 }) {
+                    corners.add(new Point3f(x, y, z));
+                }
+            }
+        }
+        var hull = new ConvexHullShape(new Point3f(10, 10, 10), corners);
+        var middle = new Point3f(12, 12, 12);
+        var inside = new Point3f(13.5f, 12, 12);
+        var outside = new Point3f(14.5f, 12, 12);
+        var mesh = new TriangleMeshData();
+        mesh.addVertex(inside);
+        mesh.addVertex(new Point3f(17, 11, 12));
+        mesh.addVertex(new Point3f(17, 13, 12));
+        mesh.addTriangle(0, 1, 2);
+        return List.of(
+        new Overlap("sphere, sphere", new SphereShape(origin, 5), origin, new SphereShape(new Point3f(8, 0, 0), 5),
+                    new Point3f(8, 0, 0)),
+        new Overlap("sphere, box", new SphereShape(outside, 1), outside, new BoxShape(middle, half), middle),
+        new Overlap("sphere, oriented box", new SphereShape(outside, 1), outside,
+                    new OrientedBoxShape(middle, half, identity), middle),
+        new Overlap("sphere, capsule", new SphereShape(inside, 1), inside,
+                    new CapsuleShape(new Point3f(12, 11, 12), new Point3f(12, 13, 12), 1), middle),
+        new Overlap("sphere outside a hull", new SphereShape(outside, 1), outside, hull, middle),
+        new Overlap("sphere inside a hull", new SphereShape(inside, 1), inside, hull, middle),
+        new Overlap("capsule inside a hull",
+                    new CapsuleShape(new Point3f(13.5f, 11.5f, 12), new Point3f(13.5f, 12.5f, 12), 0.5f), inside, hull,
+                    middle),
+        new Overlap("capsule outside a hull",
+                    new CapsuleShape(new Point3f(14.25f, 11.5f, 12), new Point3f(14.25f, 12.5f, 12), 0.5f),
+                    new Point3f(14.25f, 12, 12), hull, middle),
+        new Overlap("mesh vertex inside a hull", new MeshShape(new Point3f(), mesh), outside, hull, middle),
+        new Overlap("box, box", new BoxShape(outside, new Vector3f(1, 1, 1)), outside, new BoxShape(middle, half),
+                    middle),
+        new Overlap("box inside a hull", new BoxShape(inside, new Vector3f(0.25f, 0.25f, 0.25f)), inside, hull,
+                    middle));
+    }
+
+    /**
+     * Some pairs give the contact normal from the first shape to the second and others from the second to the first:
+     * position correction takes the bodies apart for both, whichever shape is named first.
+     */
+    @Test
+    void positionCorrectionTakesEveryPairOfShapesApart() {
+        for (var overlap : overlaps()) {
+            for (var swapped : new boolean[] { false, true }) {
+                setUp();
+                bodyA.setPosition(overlap.firstAt());
+                bodyB.setPosition(overlap.secondAt());
+                var before = overlap.firstAt().distance(overlap.secondAt());
+                var at = overlap.name() + (swapped ? ", swapped" : "");
+
+                if (swapped) {
+                    ImpulseResolver.resolveCollision(bodyB, bodyA, overlap.second().collidesWith(overlap.first()));
+                } else {
+                    ImpulseResolver.resolveCollision(bodyA, bodyB, overlap.first().collidesWith(overlap.second()));
+                }
+
+                var apart = bodyA.getPosition().distance(bodyB.getPosition());
+                assertTrue(apart > before, at + ": " + apart + " from " + before);
+            }
+        }
+    }
+
 }

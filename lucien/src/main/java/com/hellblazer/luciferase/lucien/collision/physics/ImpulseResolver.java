@@ -88,7 +88,8 @@ public class ImpulseResolver {
 
         // Position correction to resolve penetration (once, along the contact normal).
         if (collision.penetrationDepth > PENETRATION_SLOP) {
-            applyPositionCorrection(bodyA, bodyB, collision.contactNormal,
+            // Taken apart along the normal from A to B: the contact normal of some pairs of shapes points the other way
+            applyPositionCorrection(bodyA, bodyB, collision.normalFromFirst(),
                                    collision.penetrationDepth);
         }
     }
