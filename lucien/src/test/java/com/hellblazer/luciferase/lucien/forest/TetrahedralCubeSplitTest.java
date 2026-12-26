@@ -157,6 +157,9 @@ class TetrahedralCubeSplitTest {
         }
         tracked.forEach(Runnable::run);
         ForestTestUtil.awaitAdaptation(forest);
+        // the insertions' check did this: the analysis below would split them too
+        assertTrue(forest.getTree(unbounded).isSubdivided(), "no insertion split the tree without bounds");
+        assertTrue(forest.getTree(cell).isSubdivided(), "no insertion split the tree with bounds");
         forest.performDensityAnalysis();
         ForestTestUtil.awaitAdaptation(forest);
 
