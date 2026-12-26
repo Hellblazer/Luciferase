@@ -11,7 +11,6 @@ import org.junit.jupiter.api.Timeout;
 import javax.vecmath.Point3f;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 
@@ -19,15 +18,16 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * Only an {@link AdaptiveForest}'s hand-over holds a forest's queries off. A query that goes from tree to tree can miss
- * an entity that another move, {@link DynamicForestManager#removeTree} here, is taking to a tree already asked.
+ * Only an {@link AdaptiveForest}'s hand-over holds a forest's queries off. Another move,
+ * {@link DynamicForestManager#removeTree} here, does not wait for them; a query that goes from tree to tree asks again
+ * the tree an entity it has not seen was noted to move to.
  *
  * @author hal.hildebrand
  */
 @Timeout(value = 60, unit = TimeUnit.SECONDS)
 class ForestQueryDuringRemovalTest {
 
-    /** An octree that runs what it is given once, before it answers a k-nearest-neighbour query. */
+    /** An octree that runs what it is given once, as it answers a k-nearest-neighbour query. */
     private static final class HookedOctree extends Octree<LongEntityID, String> {
         private volatile Runnable before;
 
@@ -47,7 +47,7 @@ class ForestQueryDuringRemovalTest {
     }
 
     @Test
-    void aQueryCanMissAnEntityThatRemoveTreeIsMovingToATreeAlreadyAsked() {
+    void aQueryFindsAnEntityThatRemoveTreeIsMovingToATreeAlreadyAsked() {
         var ids = new SequentialLongIDGenerator();
         var forest = new Forest<MortonKey, LongEntityID, String>(ForestConfig.defaultConfig());
         var one = new HookedOctree(ids);
@@ -74,15 +74,20 @@ class ForestQueryDuringRemovalTest {
 
         var manager = new DynamicForestManager<MortonKey, LongEntityID, String>(
         forest, new ForestEntityManager<>(forest, ids), () -> new Octree<LongEntityID, String>(ids));
-        // on a thread of its own, between the query's two trees
-        // one that waited for the query would not come back
-        askedLast.before = () -> assertTrue(
-        CompletableFuture.supplyAsync(() -> manager.removeTree(askedLastId, askedFirstId))
-                         .orTimeout(10, TimeUnit.SECONDS)
-                         .join(), "removed");
+        // on a thread of its own, between the query's two trees: one that waited for the query would not come back
+        forest.queryProbe = new QueryProbe() {
+            @Override
+            public void beforeLock(String treeId) {
+                if (treeId.equals(askedLastId)) {
+                    forest.queryProbe = QueryProbe.NONE;
+                    assertTrue(CompletableFuture.supplyAsync(() -> manager.removeTree(askedLastId, askedFirstId))
+                                                .orTimeout(10, TimeUnit.SECONDS)
+                                                .join(), "removed");
+                }
+            }
+        };
 
-        assertEquals(List.of(stays), forest.findKNearestNeighbors(at, 10),
-                     "the query did not wait for the removal, and passed the entity by");
-        assertEquals(Set.of(stays, moves), Set.copyOf(forest.findKNearestNeighbors(at, 10)), "it was never lost");
+        assertEquals(List.of(stays, moves), forest.findKNearestNeighbors(at, 10),
+                     "the query did not wait for the removal, and followed the entity");
     }
 }

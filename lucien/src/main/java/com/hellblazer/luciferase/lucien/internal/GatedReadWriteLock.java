@@ -16,6 +16,9 @@
  */
 package com.hellblazer.luciferase.lucien.internal;
 
+import java.lang.ref.WeakReference;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 
@@ -91,6 +94,26 @@ public final class GatedReadWriteLock extends ReentrantReadWriteLock {
         }
     }
 
+    /** A tree of a forest that holds an index. The forest is not kept alive by the index. */
+    public static final class Holding {
+        private final WeakReference<Object> forest;
+        private final String                treeId;
+
+        private Holding(Object forest, String treeId) {
+            this.forest = new WeakReference<>(forest);
+            this.treeId = treeId;
+        }
+
+        /** The forest, or null when it has been collected. */
+        public Object forest() {
+            return forest.get();
+        }
+
+        public String treeId() {
+            return treeId;
+        }
+    }
+
     /**
      * The gate of one index, with what the forest has to know of it once it holds it. Whoever changes these holds the
      * gate's write lock, or has an index nothing else has yet, so a thread that reads them while it holds the gate sees
@@ -103,8 +126,10 @@ public final class GatedReadWriteLock extends ReentrantReadWriteLock {
         private final    WriteLock counting = new CountedWriteLock(this);
         private volatile String    retired;
         private volatile String    split;
-        /** The trees, of every forest, that hold this index. Guarded by this gate's monitor. */
+        /** How many trees, of every forest, hold this index. Guarded by this gate's monitor. */
         private          int       holders;
+        /** Which trees those are: replaced whole under this gate's monitor, read without it. */
+        private volatile List<Holding> holdings = List.of();
 
         private Gate() {
         }
@@ -119,18 +144,33 @@ public final class GatedReadWriteLock extends ReentrantReadWriteLock {
             return counting;
         }
 
-        /** A tree of a forest holds this index. The first one opens it: it takes writes. */
-        public synchronized void hold() {
+        /**
+         * The tree {@code treeId} of {@code forest} holds this index. The first tree to hold it opens it: it takes
+         * writes.
+         */
+        public synchronized void hold(Object forest, String treeId) {
             if (holders++ == 0) {
                 retired = null;
                 split = null;
             }
+            var next = new ArrayList<>(holdings);
+            next.removeIf(holding -> holding.forest() == null);
+            next.add(new Holding(forest, treeId));
+            holdings = List.copyOf(next);
         }
 
-        /** A tree that held this index has gone. With the last one gone, refuse writes, for this reason. */
-        public synchronized void release(String reason) {
+        /** That tree no longer holds this index. With the last one gone, refuse writes, for this reason. */
+        public synchronized void release(Object forest, String treeId, String reason) {
             holders--;
+            var next = new ArrayList<>(holdings);
+            next.removeIf(holding -> holding.forest() == forest && holding.treeId().equals(treeId));
+            holdings = List.copyOf(next);
             retire(reason);
+        }
+
+        /** The trees that hold this index. */
+        public List<Holding> holdings() {
+            return holdings;
         }
 
         /** Refuse writes, for this reason, if no tree holds this index. */

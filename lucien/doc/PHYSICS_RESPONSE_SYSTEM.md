@@ -60,12 +60,16 @@ contact. It does the following:
 1. Returns at once if `collision.collides` is false.
 2. Returns at once if both bodies are kinematic or have zero inverse mass.
 3. Combines the two materials with `PhysicsMaterial.combine`.
-4. Skips a contact whose bodies are already separating along the normal. A separating contact gets no impulse.
+4. Skips a contact point whose bodies are already separating: the velocity of A against B at that point, measured along
+   `collision.normalFromFirst()`, is negative. A separating contact gets no impulse. A result built by hand must name
+   its normal from A toward B.
 5. Applies the normal impulse for the combined restitution. The impulse is applied in sequence over the contact manifold,
    and the velocity is read again for each point.
 6. Applies Coulomb friction. The tangential impulse is clamped to the friction limit of the normal impulse.
 7. Corrects positions when the penetration depth exceeds the slop of 0.01. The correction is 0.8 of the excess depth,
-   split by inverse mass. Body A moves backward along the contact normal and body B moves forward.
+   split by inverse mass. Body A moves backward along `collision.normalFromFirst()` and body B moves forward along it.
+   That is the normal from A to B, which the impulse uses too: some pairs of shapes give `contactNormal` from the second
+   shape to the first.
 
 ### InertiaTensor
 

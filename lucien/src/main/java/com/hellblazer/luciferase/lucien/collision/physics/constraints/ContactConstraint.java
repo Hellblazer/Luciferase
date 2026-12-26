@@ -32,6 +32,11 @@ public class ContactConstraint implements Constraint {
     private static final float BAUMGARTE_FACTOR = 0.2f;
     private static final float SLOP = 0.01f;
     
+    /**
+     * @param normal the contact normal from {@code bodyB} toward {@code bodyA}: a positive impulse along it pushes A
+     *               away from B. For the result of testing A's shape against B's this is {@code normalFromFirst()}
+     *               turned about.
+     */
     public ContactConstraint(RigidBody bodyA, RigidBody bodyB, 
                            Point3f contactPoint, Vector3f normal, 
                            float penetrationDepth) {

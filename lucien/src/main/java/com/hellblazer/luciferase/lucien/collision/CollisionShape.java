@@ -71,6 +71,18 @@ public abstract sealed class CollisionShape
     public abstract void translate(Vector3f delta);
 
     /**
+     * Not API. Saves what {@link #translate} writes, so that it can be put back exactly: translating back by the negated
+     * delta does not give every float its old value. A forest move uses it to leave the caller's shape as it was when the
+     * move fails. A subclass whose {@code translate} writes more than {@link #position} overrides this.
+     *
+     * @return puts this shape back where it is now
+     */
+    public Runnable savePlacement() {
+        var at = new Point3f(position);
+        return () -> position.set(at);
+    }
+
+    /**
      * Return an independent deep copy of this shape (Luciferase-v2na8). The copy shares no mutable state with this
      * instance, so {@link #translate} (and other mutators) on the copy must not be observable through the original.
      * Used by continuous collision detection to test shapes at interpolated positions without corrupting the live
@@ -87,20 +99,11 @@ public abstract sealed class CollisionShape
         public final boolean  collides;
         public final Point3f  contactPoint;
         /**
-         * Direction convention: points from shape1 (A) toward shape2 (B), unit length.
-         * <p>
-         * Intended convention: points from shape1 (A) toward shape2 (B), unit length.
-         * {@code applyPositionCorrection} assumes A→B and moves A backward along the normal, B forward.
-         * <p>
-         * {@code ImpulseResolver} uses a convention-independent separating-contact guard:
-         * it computes {@code normalDotAtoB = contactNormal · (posB − posA)} to detect the actual
-         * normal orientation at runtime; separating iff {@code normalDotAtoB * velocityAlongNormal < 0}
-         * (works for both A→B and B→A normals; safe no-op for coincident centers).
-         * <p>
-         * Consumers that invert: {@code ContactConstraint} negates the normal to work in its own B→A frame.
-         * <p>
-         * Producers must therefore supply the normal pointing from the first argument shape toward the
-         * second argument shape at the collision site.
+         * Unit length, along the line that separates the shapes. Which way it points depends on the pair: box, oriented
+         * box, oriented box and capsule against one another, box, oriented box and hull against one another, and a box
+         * or an oriented box against a mesh, give it from shape1 (A) toward shape2 (B); a sphere with anything, a
+         * capsule against a hull or a mesh, a mesh against a hull or a mesh, and anything against a heightmap give it
+         * from B toward A. {@link #normalFromFirst} gives it from A toward B for all of those.
          */
         public final Vector3f contactNormal;
         public final float    penetrationDepth;
@@ -117,8 +120,17 @@ public abstract sealed class CollisionShape
                  contactPoint != null ? java.util.List.of(new Point3f(contactPoint)) : java.util.List.of());
         }
 
+        /** Whether the pair that made this gives the normal from the second shape toward the first. */
+        private final boolean normalTowardFirst;
+
         public CollisionResult(boolean collides, Point3f contactPoint, Vector3f contactNormal, float penetrationDepth,
                                java.util.List<Point3f> contactManifold) {
+            this(collides, contactPoint, contactNormal, penetrationDepth, contactManifold, false);
+        }
+
+        private CollisionResult(boolean collides, Point3f contactPoint, Vector3f contactNormal, float penetrationDepth,
+                                java.util.List<Point3f> contactManifold, boolean normalTowardFirst) {
+            this.normalTowardFirst = normalTowardFirst;
             this.collides = collides;
             this.contactPoint = contactPoint;
             this.contactNormal = contactNormal;
@@ -134,6 +146,36 @@ public abstract sealed class CollisionShape
         public static CollisionResult collision(Point3f contactPoint, Vector3f contactNormal, float penetrationDepth,
                                                 java.util.List<Point3f> contactManifold) {
             return new CollisionResult(true, contactPoint, contactNormal, penetrationDepth, contactManifold);
+        }
+
+        /** A collision whose normal is from the second shape toward the first. */
+        static CollisionResult collisionTowardFirst(Point3f contactPoint, Vector3f contactNormal,
+                                                    float penetrationDepth) {
+            return new CollisionResult(true, contactPoint, contactNormal, penetrationDepth,
+                                       java.util.List.of(new Point3f(contactPoint)), true);
+        }
+
+        /**
+         * The contact normal turned, where the pair gives it the other way, to point from shape1 toward shape2: what
+         * moves the two apart is shape1 against it and shape2 along it. A new vector; null if nothing collides.
+         */
+        public Vector3f normalFromFirst() {
+            if (contactNormal == null) {
+                return null;
+            }
+            var normal = new Vector3f(contactNormal);
+            if (normalTowardFirst) {
+                normal.negate();
+            }
+            return normal;
+        }
+
+        /** The same collision with the shapes named the other way round: the normal is turned. */
+        CollisionResult swapped() {
+            var turned = new Vector3f(contactNormal);
+            turned.negate();
+            return new CollisionResult(true, contactPoint, turned, penetrationDepth,
+                                       java.util.List.of(new Point3f(contactPoint)), normalTowardFirst);
         }
 
         public static CollisionResult noCollision() {

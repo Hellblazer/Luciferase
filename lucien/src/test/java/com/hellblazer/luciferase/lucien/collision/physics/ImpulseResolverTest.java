@@ -3,13 +3,26 @@
  */
 package com.hellblazer.luciferase.lucien.collision.physics;
 
+import com.hellblazer.luciferase.lucien.collision.BoxShape;
+import com.hellblazer.luciferase.lucien.collision.CapsuleShape;
 import com.hellblazer.luciferase.lucien.collision.CollisionShape.CollisionResult;
+import com.hellblazer.luciferase.lucien.collision.CollisionShape;
+import com.hellblazer.luciferase.lucien.collision.ConvexHullShape;
+import com.hellblazer.luciferase.lucien.collision.HeightmapShape;
+import com.hellblazer.luciferase.lucien.collision.MeshShape;
+import com.hellblazer.luciferase.lucien.collision.OrientedBoxShape;
+import com.hellblazer.luciferase.lucien.collision.SphereShape;
+import com.hellblazer.luciferase.lucien.collision.TriangleMeshData;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import javax.vecmath.Matrix3f;
 import javax.vecmath.Point3f;
 import javax.vecmath.Vector3f;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashSet;
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -132,7 +145,7 @@ public class ImpulseResolverTest {
         // z=-1 slow), so the manifold induces a change in spin about x that a single centroid contact (zero x-arm)
         // cannot.
         var inertia = InertiaTensor.sphere(10.0f, 1.0f);
-        var normal = new Vector3f(0, 1, 0);
+        var normal = new Vector3f(0, -1, 0); // from the descender to the floor under it
         var frictionless = new PhysicsMaterial(0.0f, 0.0f, 1000f);
         var manifold = java.util.List.of(new Point3f(1, 0, 1), new Point3f(1, 0, -1),
                                          new Point3f(-1, 0, -1), new Point3f(-1, 0, 1));
@@ -187,7 +200,7 @@ public class ImpulseResolverTest {
         var collision = new CollisionResult(
             true,
             new Point3f(0, 0, 0),
-            new Vector3f(0, 1, 0), // Normal pointing up
+            new Vector3f(0, -1, 0), // Normal points from A, on top, to B
             0.01f
         );
         
@@ -346,33 +359,20 @@ public class ImpulseResolverTest {
     }
 
     /**
-     * Luciferase-7wzml.7 B→A convention: when the contact normal points from B toward A
-     * (normalDotAtoB < 0 for the A→B normal), the separating-contact guard must still fire
-     * and no impulse must be applied.
-     *
-     * <p>Setup: posA=(1,0,0), posB=(-1,0,0) with normal=(1,0,0) (same A→B normal as the
-     * A→B test but positions swapped so the normal now points B→A geometrically).
-     * velA=(5,0,0), velB=(-5,0,0): both bodies fleeing along the normal direction.
-     * relVelocity = velA − velB = (10,0,0); velocityAlongNormal = 10·1 = +10 > 0 — separating.
-     * The guard {@code velocityAlongNormal > 0 → skip} must fire and leave all velocities intact.
+     * Luciferase-7wzml.7 B→A convention: a pair of spheres gives its contact normal from B toward A, and two that are
+     * already separating get no impulse all the same.
      */
     @Test
     void separatingContact_BtoANormal_noImpulseApplied() {
-        // Positions swapped vs. the A→B test: A is at +x, B is at −x.
-        // The stored normal is still (1,0,0) — it now points away from B toward A.
         bodyA.setPosition(new Point3f(1, 0, 0));
         bodyA.setLinearVelocity(new Vector3f(5, 0, 0));   // fleeing right
 
         bodyB.setPosition(new Point3f(-1, 0, 0));
         bodyB.setLinearVelocity(new Vector3f(-5, 0, 0));  // fleeing left
 
-        // relVelocity = velA − velB = (10, 0, 0); velocityAlongNormal = 10·1 = +10 > 0 → separating
-        var collision = new CollisionResult(
-            true,
-            new Point3f(0, 0, 0),
-            new Vector3f(1, 0, 0),
-            0.05f
-        );
+        var collision = new SphereShape(bodyA.getPosition(), 1.5f).collidesWith(
+        new SphereShape(bodyB.getPosition(), 1.5f));
+        assertTrue(collision.contactNormal.x > 0, "the contact normal is from B toward A");
 
         var velABefore = new Vector3f(bodyA.getLinearVelocity());
         var velBBefore = new Vector3f(bodyB.getLinearVelocity());
@@ -402,4 +402,217 @@ public class ImpulseResolverTest {
         assertEquals(0f, angB.y, 1e-5f);
         assertEquals(0f, angB.z, 1e-5f);
     }
+
+    /** Two overlapping shapes, the bodies where the shapes are. */
+    private record Overlap(String name, CollisionShape first, Point3f firstAt, CollisionShape second,
+                           Point3f secondAt) {
+    }
+
+    private static List<Overlap> overlaps() {
+        var origin = new Point3f();
+        var identity = new Matrix3f();
+        identity.setIdentity();
+        var half = new Vector3f(2, 2, 2);
+        var corners = new ArrayList<Point3f>();
+        for (var x : new float[] { 0, 4 }) {
+            for (var y : new float[] { 0, 4 }) {
+                for (var z : new float[] { 0, 4 }) {
+                    corners.add(new Point3f(x, y, z));
+                }
+            }
+        }
+        var hull = new ConvexHullShape(new Point3f(10, 10, 10), corners);
+        var middle = new Point3f(12, 12, 12);
+        var inside = new Point3f(13.5f, 12, 12);
+        var outside = new Point3f(14.5f, 12, 12);
+        var mesh = new TriangleMeshData();
+        mesh.addVertex(inside);
+        mesh.addVertex(new Point3f(17, 11, 12));
+        mesh.addVertex(new Point3f(17, 13, 12));
+        mesh.addTriangle(0, 1, 2);
+        var heights = new float[5][5];
+        for (var row : heights) {
+            Arrays.fill(row, 10);
+        }
+        var ground = new HeightmapShape(new Point3f(), heights, 5);
+        var below = new Point3f(10, 0, 10);
+        var resting = new Point3f(10, 10.5f, 10);
+        var sunk = new TriangleMeshData();
+        sunk.addVertex(new Point3f(10, 9.5f, 10));
+        sunk.addVertex(new Point3f(9, 12, 10));
+        sunk.addVertex(new Point3f(11, 12, 10));
+        sunk.addTriangle(0, 1, 2);
+        var level = new TriangleMeshData();
+        level.addVertex(new Point3f(5, 10, 5));
+        level.addVertex(new Point3f(5, 10, 20));
+        level.addVertex(new Point3f(20, 10, 5));
+        level.addTriangle(0, 1, 2);
+        var flat = new MeshShape(new Point3f(), level);
+        var under = new TriangleMeshData(); // the same ground, its corners listed the other way about
+        under.addVertex(new Point3f(5, 10, 5));
+        under.addVertex(new Point3f(20, 10, 5));
+        under.addVertex(new Point3f(5, 10, 20));
+        under.addTriangle(0, 1, 2);
+        var wound = new MeshShape(new Point3f(), under);
+        var standing = new CapsuleShape(new Point3f(10, 9.8f, 10), new Point3f(10, 12, 10), 1);
+        var unit = new Vector3f(1, 1, 1);
+        var post = new CapsuleShape(new Point3f(12, 11, 12), new Point3f(12, 13, 12), 1);
+        var block = new BoxShape(middle, half);
+        var turned = new OrientedBoxShape(middle, half, identity);
+        return List.of(
+        new Overlap("sphere, ground", new SphereShape(resting, 1), resting, ground, below),
+        new Overlap("box, ground", new BoxShape(resting, unit), resting, ground, below),
+        new Overlap("oriented box, ground", new OrientedBoxShape(resting, unit, identity), resting, ground, below),
+        new Overlap("capsule, ground",
+                    new CapsuleShape(new Point3f(9, 10.5f, 10), new Point3f(11, 10.5f, 10), 1), resting, ground, below),
+        new Overlap("hull, ground", new ConvexHullShape(new Point3f(8, 9.5f, 8), corners), resting, ground, below),
+        new Overlap("mesh, ground", new MeshShape(new Point3f(), sunk), resting, ground, below),
+        new Overlap("mesh, mesh", new MeshShape(new Point3f(), sunk.copy()), resting, flat, below),
+        new Overlap("sphere, mesh", new SphereShape(resting, 1), resting, flat, below),
+        new Overlap("sphere, mesh wound downward", new SphereShape(resting, 1), resting, wound, below),
+        new Overlap("capsule, mesh",
+                    new CapsuleShape(new Point3f(9, 10.5f, 10), new Point3f(11, 10.5f, 10), 1), resting, flat, below),
+        new Overlap("capsule, mesh wound downward",
+                    new CapsuleShape(new Point3f(9, 10.5f, 10), new Point3f(11, 10.5f, 10), 1), resting, wound,
+                    below),
+        new Overlap("capsule standing in a mesh", standing, new Point3f(10, 10.9f, 10), flat, below),
+        new Overlap("box, capsule", new BoxShape(inside, unit), inside, post, middle),
+        new Overlap("oriented box, capsule", new OrientedBoxShape(inside, unit, identity), inside, post, middle),
+        new Overlap("capsule, capsule",
+                    new CapsuleShape(new Point3f(13.5f, 11, 12), new Point3f(13.5f, 13, 12), 1), inside, post, middle),
+        new Overlap("box, oriented box", new BoxShape(outside, unit), outside, turned, middle),
+        new Overlap("oriented box, oriented box", new OrientedBoxShape(outside, unit, identity), outside, turned,
+                    middle),
+        new Overlap("box outside a hull", new BoxShape(outside, unit), outside, hull, middle),
+        new Overlap("oriented box, hull", new OrientedBoxShape(outside, unit, identity), outside, hull, middle),
+        new Overlap("hull, hull", new ConvexHullShape(new Point3f(13, 10, 10), corners), new Point3f(15, 12, 12), hull,
+                    middle),
+        new Overlap("sphere, sphere", new SphereShape(origin, 5), origin, new SphereShape(new Point3f(8, 0, 0), 5),
+                    new Point3f(8, 0, 0)),
+        new Overlap("sphere, box", new SphereShape(outside, 1), outside, new BoxShape(middle, half), middle),
+        new Overlap("sphere, oriented box", new SphereShape(outside, 1), outside,
+                    new OrientedBoxShape(middle, half, identity), middle),
+        new Overlap("sphere, capsule", new SphereShape(inside, 1), inside,
+                    new CapsuleShape(new Point3f(12, 11, 12), new Point3f(12, 13, 12), 1), middle),
+        new Overlap("sphere outside a hull", new SphereShape(outside, 1), outside, hull, middle),
+        new Overlap("sphere inside a hull", new SphereShape(inside, 1), inside, hull, middle),
+        new Overlap("capsule inside a hull",
+                    new CapsuleShape(new Point3f(13.5f, 11.5f, 12), new Point3f(13.5f, 12.5f, 12), 0.5f), inside, hull,
+                    middle),
+        new Overlap("capsule outside a hull",
+                    new CapsuleShape(new Point3f(14.25f, 11.5f, 12), new Point3f(14.25f, 12.5f, 12), 0.5f),
+                    new Point3f(14.25f, 12, 12), hull, middle),
+        new Overlap("mesh vertex inside a hull", new MeshShape(new Point3f(), mesh), outside, hull, middle),
+        new Overlap("box, mesh", new BoxShape(resting, unit), resting, flat, below),
+        new Overlap("oriented box, mesh", new OrientedBoxShape(resting, unit, identity), resting, flat, below),
+        new Overlap("box, box", new BoxShape(outside, unit), outside, block, middle),
+        new Overlap("box inside a hull", new BoxShape(inside, new Vector3f(0.25f, 0.25f, 0.25f)), inside, hull,
+                    middle));
+    }
+
+    /**
+     * Some pairs give the contact normal from the first shape to the second and others from the second to the first:
+     * position correction takes the bodies apart for both, whichever shape is named first.
+     */
+    @Test
+    void positionCorrectionTakesEveryPairOfShapesApart() {
+        var together = new ArrayList<String>();
+        for (var overlap : overlaps()) {
+            for (var swapped : new boolean[] { false, true }) {
+                setUp();
+                bodyA.setPosition(overlap.firstAt());
+                bodyB.setPosition(overlap.secondAt());
+                var before = overlap.firstAt().distance(overlap.secondAt());
+                var at = overlap.name() + (swapped ? ", swapped" : "");
+
+                if (swapped) {
+                    ImpulseResolver.resolveCollision(bodyB, bodyA, overlap.second().collidesWith(overlap.first()));
+                } else {
+                    ImpulseResolver.resolveCollision(bodyA, bodyB, overlap.first().collidesWith(overlap.second()));
+                }
+
+                var apart = bodyA.getPosition().distance(bodyB.getPosition());
+                if (!(apart > before)) {
+                    together.add(at + ": " + apart + " from " + before);
+                }
+            }
+        }
+        assertEquals(List.of(), together);
+    }
+
+    /** What the Javadoc of {@code CollisionResult.contactNormal} says, for the shapes of a pair in either order. */
+    private static boolean fromSecondToFirst(CollisionShape first, CollisionShape second) {
+        if (first instanceof SphereShape || second instanceof SphereShape || first instanceof HeightmapShape
+            || second instanceof HeightmapShape) {
+            return true;
+        }
+        if (first instanceof MeshShape || second instanceof MeshShape) {
+            var other = first instanceof MeshShape ? second : first;
+            return other instanceof CapsuleShape || other instanceof ConvexHullShape || other instanceof MeshShape;
+        }
+        return (first instanceof CapsuleShape && second instanceof ConvexHullShape)
+               || (first instanceof ConvexHullShape && second instanceof CapsuleShape);
+    }
+
+    @Test
+    void theContactNormalRunsTheWayItsJavadocSays() {
+        var seen = new HashSet<String>();
+        var wrong = new ArrayList<String>();
+        for (var overlap : overlaps()) {
+            for (var pair : new CollisionShape[][] { { overlap.first(), overlap.second() },
+                                                     { overlap.second(), overlap.first() } }) {
+                var result = pair[0].collidesWith(pair[1]);
+                assertTrue(result.collides, overlap.name());
+                var expected = result.normalFromFirst();
+                if (fromSecondToFirst(pair[0], pair[1])) {
+                    expected.negate();
+                }
+                if (!expected.epsilonEquals(result.contactNormal, 1e-6f)) {
+                    wrong.add(overlap.name() + ": " + result.contactNormal);
+                }
+                seen.add(pair[0].getClass().getSimpleName() + ", " + pair[1].getClass().getSimpleName());
+            }
+        }
+        assertEquals(List.of(), wrong);
+        assertEquals(7 * 7 - 1, seen.size(), "every ordered pair but two heightmaps, which never collide: " + seen);
+    }
+
+    @Test
+    void aBallBouncesTheSameWhereverTheFloorsBodyIs() {
+        var floor = new BoxShape(new Point3f(0, -3, 0), new Vector3f(5, 1, 5));
+        var ball = new SphereShape(new Point3f(0, -1.1f, 0), 1);
+        var speeds = new ArrayList<Float>();
+        for (var floorAt : new float[] { 0, -10 }) { // above the ball, and below it
+            setUp();
+            bodyA.setPosition(new Point3f(ball.getPosition()));
+            bodyA.setLinearVelocity(new Vector3f(0, -10, 0));
+            var ground = new RigidBody(0, new Matrix3f()); // a body of no mass stays where it is
+            ground.setPosition(new Point3f(0, floorAt, 0));
+
+            ImpulseResolver.resolveCollision(bodyA, ground, ball.collidesWith(floor));
+
+            speeds.add(bodyA.getLinearVelocity().y);
+        }
+        assertEquals(speeds.get(1), speeds.get(0), 1e-5f, "the same bounce: " + speeds);
+        assertTrue(speeds.get(0) > 0, "a bounce: " + speeds);
+    }
+
+    @Test
+    void aSphereFallingOnASlopeGetsAnImpulse() {
+        var heights = new float[30][30];
+        for (var x = 0; x < heights.length; x++) {
+            Arrays.fill(heights[x], 0.5f * x);
+        }
+        var slope = new HeightmapShape(new Point3f(), heights, 1);
+        var sphere = new SphereShape(new Point3f(10, 5.8f, 10), 1);
+        bodyA.setPosition(new Point3f(sphere.getPosition()));
+        bodyA.setLinearVelocity(new Vector3f(0, -5, 0));
+        bodyB.setPosition(new Point3f(0, 20, 10)); // where a heightmap's body is kept says nothing of the contact
+        bodyB.setKinematic(true);
+
+        ImpulseResolver.resolveCollision(bodyA, bodyB, sphere.collidesWith(slope));
+
+        assertTrue(bodyA.getLinearVelocity().y > -5, "pushed up the slope's normal: " + bodyA.getLinearVelocity());
+    }
+
 }

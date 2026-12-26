@@ -96,7 +96,7 @@ class GatedReadWriteLockTest {
             lock.gate().writeLock().unlock();
         }
 
-        lock.gate().hold();
+        lock.gate().hold(this, "tree");
         lock.writeLock().lock();
         lock.writeLock().unlock();
     }

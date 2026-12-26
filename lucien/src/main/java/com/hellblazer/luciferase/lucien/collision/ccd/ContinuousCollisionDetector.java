@@ -110,13 +110,20 @@ public class ContinuousCollisionDetector {
         float b = 2.0f * startRelativePos.dot(relativeVelocity);
         float c = startRelativePos.dot(startRelativePos) - radiusSum * radiusSum;
         
+        // Spheres that overlap at the start collide then, however they are moving
+        if (c <= 0) {
+            var apart = startRelativePos.length();
+            var normal = new Vector3f(0, 1, 0);
+            if (apart > 0) {
+                normal.scale(1 / apart, startRelativePos);
+            }
+            var contactPoint = new Point3f();
+            contactPoint.scaleAdd(-sphere1.getRadius(), normal, movingSphere1.getStartPosition());
+            return ContinuousCollisionResult.collision(0.0f, contactPoint, normal, radiusSum - apart);
+        }
+
         // No relative motion
         if (Math.abs(a) < EPSILON) {
-            if (c <= 0) {
-                // Already colliding
-                return ContinuousCollisionResult.collision(0.0f, sphere1.getPosition(), 
-                                                         new Vector3f(0, 1, 0), -c);
-            }
             return ContinuousCollisionResult.noCollision();
         }
         
