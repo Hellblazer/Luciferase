@@ -59,7 +59,7 @@ class PrismBoxLimitTimingTest {
     private static final int   PASSES = 3;
     private static final int   WARM   = 2;
     private static final int   ROUNDS = 9;
-    /** The slabs put between the camera and the entities of the occlusion scene. */
+    /** The slabs put among the nearer entities of the occlusion scene. */
     private static final int   SLABS  = 12;
 
     /** Where the boxes are and how they are shaped. */
@@ -70,6 +70,8 @@ class PrismBoxLimitTimingTest {
         FLAT,
         /** Thin in x and y: their half-widths a hundredth of the z one. */
         LONG,
+        /** Two wide in x and y and tall in z, about the central axis: the z half-width is the scene's. */
+        TALL,
         /** Cubes about the world's central axis: x and y within a half-width of the middle. */
         AXIS,
         /** Cubes about the world's mid-planes: one coordinate, taken at random, within a half-width of the middle. */
@@ -88,7 +90,8 @@ class PrismBoxLimitTimingTest {
     new Scene("flat boxes", 65_536, (byte) 5, Placement.FLAT, 100, 1000, 10_000),
     new Scene("long boxes", 65_536, (byte) 5, Placement.LONG, 100, 1000, 10_000),
     new Scene("boxes on the central axis", 65_536, (byte) 5, Placement.AXIS, 1, 1000, 10_000),
-    new Scene("boxes on the mid-planes", 65_536, (byte) 5, Placement.PLANES, 1, 1000, 10_000) };
+    new Scene("boxes on the mid-planes", 65_536, (byte) 5, Placement.PLANES, 1, 1000, 10_000),
+    new Scene("tall boxes on the central axis", 1024, (byte) 5, Placement.TALL, 128, 128, 10_000) };
 
     private static Point3f point(Random random, float world) {
         return new Point3f(world * (0.02f + 0.96f * random.nextFloat()), world * (0.02f + 0.96f * random.nextFloat()),
@@ -126,6 +129,12 @@ class PrismBoxLimitTimingTest {
                     half.x = h / 100;
                     half.y = h / 100;
                 }
+                case TALL -> {
+                    half.x = 1;
+                    half.y = 1;
+                    p.x = middle + (2 * random.nextFloat() - 1);
+                    p.y = middle + (2 * random.nextFloat() - 1);
+                }
                 case AXIS -> {
                     p.x = middle + (2 * random.nextFloat() - 1) * h;
                     p.y = middle + (2 * random.nextFloat() - 1) * h;
@@ -160,8 +169,9 @@ class PrismBoxLimitTimingTest {
     }
 
     /**
-     * The scene's entities with {@value #SLABS} thin slabs between the camera and them, which hide part of what the
-     * camera's frustum holds, and the occlusion cull of it.
+     * The scene's entities with {@value #SLABS} thin slabs among the nearer ones (slab centres at 0.05 to 0.3 of the
+     * world in z, entity centres at 0.02 to 0.98), which hide part of what the camera's frustum holds, and the
+     * occlusion cull of it.
      */
     private static DsocController<?, LongEntityID, String> occluded(Scene s, Rule rule, Camera camera) throws Exception {
         var index = build(s, rule);
@@ -175,10 +185,12 @@ class PrismBoxLimitTimingTest {
             index.insert(new LongEntityID(s.n() + i), centre, s.level(), "slab", slab);
         }
         var largest = 2 * s.maxHalf();
+        // no box of the scene is an occluder: the slabs are
+        var boxVolume = s.placement() == Placement.TALL ? 2 * 2 * largest : largest * largest * largest;
         index.enableDSOC(DSOCConfiguration.defaultConfig()
                                           .withEnabled(true)
                                           .withEnableHierarchicalOcclusion(true)
-                                          .withMinOccluderVolume(largest * largest * largest), 512, 512);
+                                          .withMinOccluderVolume(boxVolume), 512, 512);
         index.updateCamera(camera.view(), camera.projection(), camera.eye());
         index.forceZBufferActivation();
         return DsocOcclusionCorrectnessTest.controllerOf(index);

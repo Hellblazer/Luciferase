@@ -204,6 +204,13 @@ class RegionBoxOracleTest {
                 index.insert(new LongEntityID(2 + i), new Point3f((i & 1) != 0 ? near : 2000, (i & 2) != 0 ? near : 2000,
                                                                   (i & 4) != 0 ? near : 2000), level, "p");
             }
+            // Only an Octree and a Tetree split a node. The other three never move a filed box into finer cells, so
+            // the assertion below cannot fail for them; that the limit is kept is asserted for all five where a box is
+            // inserted and where one is moved
+            if (mode != Mode.LIMITED) {
+                assertEquals(index.hasNodeHierarchy(),
+                             index.nodes().anyMatch(node -> node.sfcIndex().getLevel() > level), mode + ": split");
+            }
             if (mode == Mode.LIMITED) {
                 // where a node splits, its children would take the box past the limit, so it is not moved into them
                 assertTrue(index.getEntityLocations(id).stream().allMatch(key -> key.getLevel() <= level),

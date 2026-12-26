@@ -16,6 +16,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 
 import javax.vecmath.Point3f;
+import java.util.Random;
 
 import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -68,6 +69,41 @@ class EntityShapeAndBoxTest {
         min.x += dx;
         max.x += dx;
         return new EntityBounds(min, max);
+    }
+
+    /**
+     * A box of no thickness in z, through the entity's position: after a move it still passes through the position, so a
+     * lookup there finds it. Adding the difference of the two positions to the corners left it off by a rounding.
+     */
+    @ParameterizedTest
+    @EnumSource(Index.class)
+    void aBoxOfNoThicknessStillPassesThroughThePositionAfterAMove(Index kind) {
+        var index = kind.create();
+        var random = new Random(1);
+        var lost = 0;
+        for (var i = 0; i < 500; i++) {
+            var entity = new LongEntityID(i);
+            var from = somewhere(random);
+            var half = 100 + random.nextFloat() * 5000;
+            index.insert(entity, from, kind.level, "a",
+                         new EntityBounds(new Point3f(from.x - half, from.y - half, from.z),
+                                          new Point3f(from.x + half, from.y + half, from.z)));
+            var to = somewhere(random);
+            index.updateEntity(entity, to, kind.level);
+
+            var box = index.getEntityBounds(entity);
+            assertTrue(box.getMinZ() == to.z && box.getMaxZ() == to.z, "box " + i + " at z " + box.getMinZ() + " of "
+                                                                       + to.z);
+            if (!index.lookup(to, kind.level).contains(entity)) {
+                lost++;
+            }
+        }
+        assertEquals(0, lost, "entities not found at their own position");
+    }
+
+    private static Point3f somewhere(Random random) {
+        return new Point3f(6000 + random.nextFloat() * 24_000, 6000 + random.nextFloat() * 24_000,
+                           100 + random.nextFloat() * 60_000);
     }
 
     @ParameterizedTest

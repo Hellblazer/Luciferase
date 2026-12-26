@@ -193,6 +193,8 @@ implements SpatialIndex<Key, ID, Content>,
     private final   java.util.concurrent.atomic.AtomicLong          lastBalancingTime        = new java.util.concurrent.atomic.AtomicLong(0);
     // Luciferase-7wzml.125: volatile for safe publication when setClock() swaps the implementation.
     private volatile Clock                                           clock                    = Clock.system();
+    // Whether any node has been told to stop keeping its union (SpatialNodeImpl#stopKeepingUnionFor)
+    private volatile boolean                                         aNodeHasStoppedKeepingItsUnion;
     // What the parts this index builds read time through, so that setClock reaches them (Luciferase-mt7hi).
     private final   Clock                                            indexClock               = new DelegatingClock(
     () -> clock);
@@ -249,7 +251,17 @@ implements SpatialIndex<Key, ID, Content>,
         this.entityManager.addForgottenLocationListener((id, key) -> {
             var node = this.spatialIndex.get(key);
             if (node != null && node.containsEntity(id)) {
+                aNodeHasStoppedKeepingItsUnion = true;
                 node.stopKeepingUnionFor(id);
+            }
+        });
+        this.entityManager.addRecordedLocationListener((id, key) -> {
+            // Every insert records a location: no node is looked for unless one has been told to stop
+            if (aNodeHasStoppedKeepingItsUnion) {
+                var node = this.spatialIndex.get(key);
+                if (node != null) {
+                    node.keepUnionFor(id);
+                }
             }
         });
         // RDR-008 P0+P6: wrap the now-initialized seven-field nucleus (six immutable + the mutable
@@ -1640,13 +1652,12 @@ implements SpatialIndex<Key, ID, Content>,
         try {
             try (var held = entityManager.holdListenerFailures()) {
                 var before = entityManager.getEntityBounds(entityId);
-                var fromRoot = isReachedFromRoot(entityId);
                 collisions.setCollisionShape(entityId, shape);
                 if (kept.replacesTheShapes()) {
                     entityManager.setEntityBounds(entityId, kept.given());
                 }
                 if (!Objects.equals(before, entityManager.getEntityBounds(entityId))) {
-                    entityLifecycle.refile(entityId, fromRoot);
+                    entityLifecycle.refile(entityId);
                 }
             }
         } finally {
@@ -1949,7 +1960,8 @@ implements SpatialIndex<Key, ID, Content>,
      * spanned at {@code deepest} elsewhere, given its box here, is spanned over the cells of the level the tree is split
      * to around {@code position}, {@code deepest} at most, and spanned again as those split. Anything else, given no
      * box, is inserted at level 0, which goes down through every split node, past {@code deepest} where the tree is
-     * split further, into the cell a node subdivision would pick.
+     * split further, into the cell a node subdivision would pick. An index with no node hierarchy has no walk to make,
+     * and inserts at {@code deepest}.
      *
      * @param spanned the box of an entity that was spanned at {@code deepest}, or null for one that was not
      */
@@ -1957,8 +1969,11 @@ implements SpatialIndex<Key, ID, Content>,
         lock.writeLock().lock();
         try {
             validateEntityPosition(position);
-            var level = spanned == null ? (byte) 0 : keyFromRoot(position, deepest).getLevel();
+            // With no nodes that split there is no walk to make: the entity is filed at the deepest level itself
+            var walks = hasNodeHierarchy();
+            var level = !walks ? deepest : spanned == null ? (byte) 0 : keyFromRoot(position, deepest).getLevel();
             insertArriving(entityId, position, level, deepest, content, spanned);
+            entityLifecycle.recordFiling(entityId, deepest, walks);
         } finally {
             lock.writeLock().unlock();
         }
@@ -1968,6 +1983,9 @@ implements SpatialIndex<Key, ID, Content>,
      * Insert at {@code level} an entity held at that level elsewhere. One that was spanned, given its box, stays spanned
      * here, whatever the spanning policy would make of the box: over the cells of {@code level}, recorded as spanned at
      * {@code spannedAt}.
+     *
+     * An index with no node hierarchy finds a box by the level it is filed for, so there {@code level} is taken as no
+     * coarser than {@code spannedAt} for a spanned entity.
      *
      * With {@code level} deeper than {@code spannedAt}, the spanning policy decides at {@code level}: if it spans the
      * box, {@code level} is recorded instead; if not, the entity is held in one node and {@code spannedAt} stays
@@ -1979,7 +1997,10 @@ implements SpatialIndex<Key, ID, Content>,
                              EntityBounds spanned) {
         lock.writeLock().lock();
         try {
-            insertArriving(entityId, position, level, spannedAt, content, spanned);
+            // With no nodes that split, a box is found by the level it is filed for: the one it was spanned at
+            var filed = spanned != null && !hasNodeHierarchy() && level < spannedAt ? spannedAt : level;
+            insertArriving(entityId, position, filed, spannedAt, content, spanned);
+            entityLifecycle.recordFiling(entityId, spanned != null ? (byte) Math.max(level, spannedAt) : level, false);
         } finally {
             lock.writeLock().unlock();
         }
@@ -2007,7 +2028,8 @@ implements SpatialIndex<Key, ID, Content>,
 
     /**
      * {@link #updateEntity} for a caller that keeps its entities reachable from the root: the entity is filed as
-     * {@link #insertFromRoot} files it, once it is out of its old nodes. A move that DSOC defers is applied at level 0.
+     * {@link #insertFromRoot} files it, once it is out of its old nodes. A move that DSOC defers is applied at level 0,
+     * or at {@code deepest} in an index with no node hierarchy.
      */
     public void updateEntityFromRoot(ID entityId, Point3f newPosition, byte deepest) {
         entityLifecycle.updateEntityFromRoot(entityId, newPosition, deepest);

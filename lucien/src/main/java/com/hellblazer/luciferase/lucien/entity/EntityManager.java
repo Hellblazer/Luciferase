@@ -79,6 +79,7 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
     private final List<Consumer<ID>> boundsListeners = new CopyOnWriteArrayList<>();
     // Told of each location forgotten, after which the node there may list an entity that records no such location
     private final List<BiConsumer<ID, Key>> forgottenLocationListeners = new CopyOnWriteArrayList<>();
+    private final List<BiConsumer<ID, Key>> recordedLocationListeners  = new CopyOnWriteArrayList<>();
 
     // Holds a change listener's failure back while this thread's write to the index completes
     private final ThreadLocal<Hold> holds = ThreadLocal.withInitial(Hold::new);
@@ -91,6 +92,9 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
     private final BoxGrid<ID> foundByBounds = new BoxGrid<>();
     // The level each spanned entity was spanned at (getSpanLevel); goes with the entity's record
     private final Map<ID, Byte> spanLevels = new ConcurrentHashMap<>();
+    // The level each entity was last filed at by request, and whether it is filed from the root (getInsertLevel); goes
+    // with the entity's record
+    private final Map<ID, Asked> asked = new ConcurrentHashMap<>();
 
     /** Refuses a position that the index this manager belongs to cannot hold; none for a manager on its own. */
     private final Consumer<Point3f> positionValidator;
@@ -203,6 +207,7 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
             givenBounds.clear();
             foundByBounds.clear();
             spanLevels.clear();
+            asked.clear();
         }
     }
 
@@ -311,11 +316,32 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
     }
 
     /** One entity's tie to this manager. */
-    private final class Held implements Entity.PositionOwner {
-        private final ID entityId;
+    private final class Held implements Entity.PositionOwner<Key> {
+        private final ID                   entityId;
+        private final Entity<Key, Content> record;
 
-        private Held(ID entityId) {
+        private Held(ID entityId, Entity<Key, Content> record) {
             this.entityId = entityId;
+            this.record = record;
+        }
+
+        @Override
+        public void recorded(Key location) {
+            tell(recordedLocationListeners, location);
+        }
+
+        @Override
+        public void forgot(Key location) {
+            tell(forgottenLocationListeners, location);
+        }
+
+        /** Nothing is told of a record the manager has since dropped: its id may be another entity's by now. */
+        private void tell(List<BiConsumer<ID, Key>> listeners, Key location) {
+            if (!listeners.isEmpty() && entities.get(entityId) == record) {
+                for (var listener : listeners) {
+                    listener.accept(entityId, location);
+                }
+            }
         }
 
         @Override
@@ -350,12 +376,30 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
     }
 
     /**
-     * Hear of each location this manager forgets, by {@link #removeEntityLocation}, {@link #clearEntityLocations}, a
-     * removal or {@link #clear}. The index keeps its nodes' lists itself: a node that still lists the entity after this
-     * cannot be found by it again, to be told of a change of its bounds.
+     * Hear of each location this manager forgets while its node may still list the entity: by
+     * {@link #removeEntityLocation}, {@link #clearEntityLocations}, {@link Entity#removeLocation},
+     * {@link Entity#clearLocations}, a removal or {@link #clear}. Not told of those the index forgets after taking the
+     * entity out of the nodes itself. The index keeps its nodes' lists itself: a node that still lists the entity after
+     * this cannot be found by it again, to be told of a change of its bounds.
      */
     public void addForgottenLocationListener(BiConsumer<ID, Key> listener) {
         forgottenLocationListeners.add(Objects.requireNonNull(listener, "listener cannot be null"));
+    }
+
+    /** Hear of each location this manager records of an entity it holds, after it is recorded. */
+    public void addRecordedLocationListener(BiConsumer<ID, Key> listener) {
+        recordedLocationListeners.add(Objects.requireNonNull(listener, "listener cannot be null"));
+    }
+
+    /**
+     * The index has taken the entity out of every node that lists it: forget its locations, with no node left to tell.
+     */
+    void leftNodes(ID entityId) {
+        var entity = entities.get(entityId);
+        if (entity != null) {
+            entity.leftNodes();
+            changed(entityId);
+        }
     }
 
     private void forgot(ID entityId, Set<Key> locations) {
@@ -479,9 +523,7 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
     public void clearEntityLocations(ID entityId) {
         var entity = entities.get(entityId);
         if (entity != null) {
-            var forgotten = forgottenLocationListeners.isEmpty() ? Set.<Key>of() : Set.copyOf(entity.getLocations());
             entity.clearLocations();
-            forgot(entityId, forgotten);
             changed(entityId);
         }
     }
@@ -541,7 +583,7 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
             entity = bounds != null ? new Entity<>(content, position, bounds) : new Entity<>(content, position);
             var created = entity;
             Runnable publish = () -> {
-                created.heldBy(new Held(entityId));
+                created.heldBy(new Held(entityId, created));
                 entities.put(entityId, created);
             };
             if (positionExtent == null) {
@@ -790,6 +832,7 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
             givenBounds.remove(entityId);
             foundByBounds.remove(entityId);
             spanLevels.remove(entityId);
+            asked.remove(entityId);
         }
         if (removed != null) {
             forgot(entityId, removed.getLocations());
@@ -805,7 +848,11 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
      * is away from them, the level it was spanned at and the level it is found by its bounds at, -1 for neither.
      */
     record Records<K>(Point3f position, EntityBounds bounds, Set<K> locations, boolean away, byte spanLevel,
-                      byte boundsLevel) {
+                      byte boundsLevel, Asked asked) {
+    }
+
+    /** The level an index was asked to file an entity at, and whether it files the entity from the root. */
+    record Asked(byte level, boolean fromRoot) {
     }
 
     /** The {@link Records} of an entity as they stand, or null for an id it does not hold. */
@@ -815,7 +862,7 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
             return entity == null ? null : new Records<>(entity.getPosition(), entity.getBounds(),
                                                          Set.copyOf(entity.getLocations()),
                                                          awayFromNodes.contains(entityId), getSpanLevel(entityId),
-                                                         foundByBounds.level(entityId));
+                                                         foundByBounds.level(entityId), asked.get(entityId));
         }
     }
 
@@ -847,6 +894,11 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
                     foundByBounds.put(entityId, records.boundsLevel(), records.bounds());
                 }
                 setSpanLevel(entityId, records.spanLevel());
+                if (records.asked() == null) {
+                    asked.remove(entityId);
+                } else {
+                    asked.put(entityId, records.asked());
+                }
             }
         }
         modifications.incrementAndGet();
@@ -876,7 +928,6 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
         var entity = entities.get(entityId);
         if (entity != null) {
             entity.removeLocation(spatialIndex);
-            forgot(entityId, Set.of(spatialIndex));
             changed(entityId);
         }
     }
@@ -899,6 +950,36 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
                 spanLevels.remove(entityId);
             } else if (entities.containsKey(entityId)) {
                 spanLevels.put(entityId, level);
+            }
+        }
+    }
+
+    /**
+     * The level the entity was last inserted or moved at by request, whatever cells hold it now: a box may be filed
+     * coarser, and a split passes an entity down. An entity filed again for a change of its box is filed for this level.
+     * One that no index filed by request answers with {@link #getFilingLevel}.
+     */
+    public byte getInsertLevel(ID entityId) {
+        var record = asked.get(entityId);
+        return record != null ? record.level() : getFilingLevel(entityId);
+    }
+
+    /** Give an entity moved here from another index the level it was asked for there. */
+    public void adoptInsertLevel(ID entityId, byte level) {
+        recordAsked(entityId, level, isFiledFromRoot(entityId));
+    }
+
+    /** Whether the entity is filed by the walk from the root ({@code AbstractSpatialIndex#insertFromRoot}). */
+    boolean isFiledFromRoot(ID entityId) {
+        var record = asked.get(entityId);
+        return record != null && record.fromRoot();
+    }
+
+    /** See {@link #getInsertLevel}. Nothing is recorded for an id this manager does not hold. */
+    void recordAsked(ID entityId, byte level, boolean fromRoot) {
+        synchronized (awayFromNodes) {
+            if (entities.containsKey(entityId)) {
+                asked.put(entityId, new Asked(level, fromRoot));
             }
         }
     }

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 package com.hellblazer.luciferase.lucien.entity;
 
-import javax.vecmath.Vector3f;
+import javax.vecmath.Point3f;
 
 /**
  * What a move of an entity with a collision shape keeps of the entity's box. The shape gives the entity its box, and the
@@ -24,8 +24,8 @@ public record KeptBox(EntityBounds given, boolean none) {
         return none || given != null;
     }
 
-    /** The same, for an entity moved by {@code delta}. */
-    public KeptBox movedBy(Vector3f delta) {
-        return given == null ? this : new KeptBox(given.translated(delta), false);
+    /** The same, for an entity moved from {@code from} to {@code to} ({@link EntityBounds#movedWith}). */
+    public KeptBox movedWith(Point3f from, Point3f to) {
+        return given == null ? this : new KeptBox(given.movedWith(from, to), false);
     }
 }

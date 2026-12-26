@@ -121,6 +121,7 @@ final class DsocOcclusionScene {
     private long                                       nextId       = 0;
     /** The index's clock once {@link #useFrameClock} is called; null while it reads the system's. */
     private TestClock                                  frameClock;
+    private long                                       frameMillis;
 
     /** The time a {@link #step} takes on the {@link #useFrameClock frame clock}. */
     static final long FRAME_MILLIS = 16;
@@ -334,6 +335,12 @@ final class DsocOcclusionScene {
      * cull.
      */
     DsocOcclusionScene useFrameClock() {
+        return useFrameClock(FRAME_MILLIS);
+    }
+
+    /** {@link #useFrameClock()} with frames of {@code millis}. */
+    DsocOcclusionScene useFrameClock(long millis) {
+        frameMillis = millis;
         frameClock = new TestClock(1_000L);
         index.setClock(frameClock);
         return this;
@@ -341,13 +348,13 @@ final class DsocOcclusionScene {
 
     /** Fails unless the index reads the {@link #useFrameClock frame clock} and {@code frames} steps were on it. */
     void assertOnFrameClock(int frames) {
-        assertEquals(1_000L + frames * FRAME_MILLIS, index.getClock().currentTimeMillis(), "on the frame clock");
+        assertEquals(1_000L + frames * frameMillis, index.getClock().currentTimeMillis(), "on the frame clock");
     }
 
     /** One frame of the scene: camera, frame counter, then seeded moves. Two scenes with one seed stay in step. */
     void step(int frame, int smallMoves, int occluderMoves) {
         if (frameClock != null) {
-            frameClock.advance(FRAME_MILLIS);
+            frameClock.advance(frameMillis);
         }
         setCamera(frame * 0.15f);
         applyCameraToIndex();

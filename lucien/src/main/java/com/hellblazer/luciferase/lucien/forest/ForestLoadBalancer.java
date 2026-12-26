@@ -470,10 +470,16 @@ public class ForestLoadBalancer<Key extends SpatialKey<Key>, ID extends com.hell
                                 || from.getEntityManager().getSpanLevel(entityId) >= 0)) {
                                 Forest.insertMoved(from.getEntityManager(), to, entityId, position, content, bounds,
                                                    from.isReachedFromRoot(entityId));
-                            } else if (bounds != null) {
-                                targetTree.insert(entityId, position, level, content, bounds);
                             } else {
-                                targetTree.insert(entityId, position, level, content);
+                                if (bounds != null) {
+                                    targetTree.insert(entityId, position, level, content, bounds);
+                                } else {
+                                    targetTree.insert(entityId, position, level, content);
+                                }
+                                if (sourceTree instanceof AbstractSpatialIndex<Key, ID, Content> from
+                                && targetTree instanceof AbstractSpatialIndex<Key, ID, Content> to) {
+                                    Forest.carryInsertLevel(from.getEntityManager(), to, entityId);
+                                }
                             }
                             inserted = true;
                             moved = true;

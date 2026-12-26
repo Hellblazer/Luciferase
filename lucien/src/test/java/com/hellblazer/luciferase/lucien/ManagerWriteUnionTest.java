@@ -17,9 +17,13 @@ import org.junit.jupiter.params.provider.EnumSource;
 import javax.vecmath.Point3f;
 import javax.vecmath.Vector3f;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Function;
 
 import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /**
  * A node keeps the union of its entities' boxes, and the cull, ray and plane queries go by it. A write straight to the
@@ -91,6 +95,14 @@ class ManagerWriteUnionTest {
         }
     }
 
+    private static <K extends SpatialKey<K>> void removeFromRecord(
+    AbstractSpatialIndex<K, LongEntityID, String> index, LongEntityID id) {
+        var record = index.getEntityManager().getEntity(id);
+        for (var key : index.getEntityManager().getEntityLocations(id)) {
+            record.removeLocation(key);
+        }
+    }
+
     private AbstractSpatialIndex<?, LongEntityID, String> holding(Index kind) {
         var index = kind.create();
         index.insert(id, AT, kind.level, "a", SMALL);
@@ -107,6 +119,74 @@ class ManagerWriteUnionTest {
         index.getEntityManager().setEntityBounds(id, BIG);
 
         assertFoundEverywhere(index);
+    }
+
+    /** The record {@code getEntity} hands out tells of the locations removed through it, as the manager does. */
+    @ParameterizedTest
+    @EnumSource(Index.class)
+    void aBoxSetAfterTheRecordsLocationsAreClearedIsSeen(Index kind) {
+        var index = holding(kind);
+
+        index.getEntityManager().getEntity(id).clearLocations();
+        index.getEntityManager().setEntityBounds(id, BIG);
+
+        assertFoundEverywhere(index);
+    }
+
+    @ParameterizedTest
+    @EnumSource(Index.class)
+    void aBoxSetAfterTheRecordsLocationsAreRemovedOneByOneIsSeen(Index kind) {
+        var index = holding(kind);
+
+        removeFromRecord(index, id);
+        index.getEntityManager().setEntityBounds(id, BIG);
+
+        assertFoundEverywhere(index);
+    }
+
+    @ParameterizedTest
+    @EnumSource(Index.class)
+    void theRecordsLocationSetCannotBeWritten(Index kind) {
+        var index = holding(kind);
+        var locations = index.getEntityManager().getEntity(id).getLocations();
+
+        assertThrows(UnsupportedOperationException.class, locations::clear);
+        assertFalse(locations.isEmpty());
+    }
+
+    /** A node whose location is forgotten and recorded again keeps its union again, and reads no bounds twice. */
+    @ParameterizedTest
+    @EnumSource(Index.class)
+    void aNodeKeepsItsUnionAgainOnceItIsRecordedAgain(Index kind) {
+        var index = holding(kind);
+
+        assertUnionsKeptOnceRecordedAgain(index);
+        index.getEntityManager().setEntityBounds(id, BIG);
+
+        assertFoundEverywhere(index);
+    }
+
+    private <K extends SpatialKey<K>> void assertUnionsKeptOnceRecordedAgain(AbstractSpatialIndex<K, LongEntityID, String> index) {
+        var manager = index.getEntityManager();
+        var keys = manager.getEntityLocations(id);
+        var reads = new AtomicInteger();
+        Function<LongEntityID, EntityBounds> boundsOf = entity -> {
+            reads.incrementAndGet();
+            return manager.getEntityBounds(entity);
+        };
+        for (var key : keys) {
+            manager.removeEntityLocation(id, key);
+        }
+        for (var key : keys) {
+            manager.addEntityLocation(id, key);
+        }
+        for (var key : keys) {
+            var node = index.spatialIndex.get(key);
+            node.boundsUnion(boundsOf);
+            reads.set(0);
+            node.boundsUnion(boundsOf);
+            assertEquals(0, reads.get(), "bounds read by the second union of " + key);
+        }
     }
 
     /** And when a query came between the two writes, and read the unions again. */

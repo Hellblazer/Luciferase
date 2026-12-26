@@ -157,14 +157,22 @@ public class SpatialNodeImpl<ID extends EntityID> implements SpatialNodeStorage<
 
     /**
      * A listed entity no longer records this node as a location, which only a write straight to the
-     * {@code EntityManager} does: a change of its bounds is not told to this node, so while it is listed the union is
-     * made again for every query.
+     * {@code EntityManager} or to its {@code Entity} record does: a change of its bounds is not told to this node, so
+     * while it is listed and not recorded again the union is made again for every query.
      */
     public synchronized void stopKeepingUnionFor(ID entityId) {
         if (untold == null) {
             untold = java.util.concurrent.ConcurrentHashMap.newKeySet();
         }
         untold.add(entityId);
+    }
+
+    /** The entity records this node as a location again (see {@link #stopKeepingUnionFor}). */
+    public synchronized void keepUnionFor(ID entityId) {
+        if (untold != null && untold.remove(entityId)) {
+            // its bounds may have changed while this node was not told: the union held is not to be used
+            unionVersion++;
+        }
     }
 
     /**

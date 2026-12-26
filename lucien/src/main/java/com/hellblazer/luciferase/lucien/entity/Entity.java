@@ -20,6 +20,7 @@ import com.hellblazer.luciferase.lucien.SpatialKey;
 import com.hellblazer.luciferase.lucien.collision.CollisionShape;
 
 import javax.vecmath.Point3f;
+import java.util.Collections;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -54,7 +55,7 @@ public class Entity<Key extends SpatialKey<Key>, Content> {
     private volatile CollisionShape collisionShape;
     private volatile EntityBounds   shapeBox; // the box the shape gave, to know it from one given since
     private volatile EntityDynamics dynamics; // Optional dynamics tracking
-    private          PositionOwner  owner;    // guarded by this
+    private          PositionOwner<Key> owner; // guarded by this
     private          boolean        managed;  // guarded by this: the write in progress is the owner's
 
     /**
@@ -91,14 +92,40 @@ public class Entity<Key extends SpatialKey<Key>, Content> {
      * Add a location (Morton code) where this entity exists
      */
     public void addLocation(Key sfcIndex) {
-        locations.add(sfcIndex);
+        if (locations.add(sfcIndex)) {
+            var holder = holder();
+            if (holder != null) {
+                holder.recorded(sfcIndex);
+            }
+        }
     }
 
     /**
      * Clear all locations
      */
     public void clearLocations() {
+        var holder = holder();
+        if (holder == null) {
+            locations.clear();
+            return;
+        }
+        for (var location : locations) {
+            if (locations.remove(location)) {
+                holder.forgot(location);
+            }
+        }
+    }
+
+    /**
+     * The owner's own clear, for an entity it has already taken out of every node that lists it: there is no node left
+     * to tell.
+     */
+    void leftNodes() {
         locations.clear();
+    }
+
+    private synchronized PositionOwner<Key> holder() {
+        return owner;
     }
 
     /**
@@ -123,10 +150,12 @@ public class Entity<Key extends SpatialKey<Key>, Content> {
     }
 
     /**
-     * Get the set of Morton codes where this entity is located
+     * Get the set of Morton codes where this entity is located: a view that follows the entity and cannot be written.
+     * Locations are changed through {@link #addLocation}, {@link #removeLocation} and {@link #clearLocations}, which tell
+     * the manager that holds the entity.
      */
     public Set<Key> getLocations() {
-        return locations;
+        return Collections.unmodifiableSet(locations);
     }
 
     /**
@@ -168,7 +197,12 @@ public class Entity<Key extends SpatialKey<Key>, Content> {
      * Remove a location where this entity exists
      */
     public void removeLocation(Key sfcIndex) {
-        locations.remove(sfcIndex);
+        if (locations.remove(sfcIndex)) {
+            var holder = holder();
+            if (holder != null) {
+                holder.forgot(sfcIndex);
+            }
+        }
     }
 
     /**
@@ -181,8 +215,8 @@ public class Entity<Key extends SpatialKey<Key>, Content> {
 
     /**
      * Set the collision shape for this entity. Not public, for the reason given at {@link #setBounds}. A shape gives the
-     * entity its box. Taking the shape away takes that box with it, reverting to point collision, and leaves a box the
-     * caller gave, before the shape or after it.
+     * entity its box, in place of any box given before. Taking the shape away takes that box with it, reverting to point
+     * collision; a box given after the shape was set is left.
      */
     void setCollisionShape(CollisionShape shape) {
         this.collisionShape = shape;
@@ -220,7 +254,7 @@ public class Entity<Key extends SpatialKey<Key>, Content> {
      */
     public void setPosition(Point3f newPosition) {
         Objects.requireNonNull(newPosition, "newPosition cannot be null");
-        PositionOwner told = null;
+        PositionOwner<Key> told = null;
         synchronized (this) {
             var holder = owner;
             if (holder != null) {
@@ -253,7 +287,7 @@ public class Entity<Key extends SpatialKey<Key>, Content> {
     }
 
     /** Name the manager that holds this entity, before the entity is published by it. */
-    synchronized void heldBy(PositionOwner holder) {
+    synchronized void heldBy(PositionOwner<Key> holder) {
         holder.writing(null, position, false);
         try {
             this.owner = holder;
@@ -262,8 +296,8 @@ public class Entity<Key extends SpatialKey<Key>, Content> {
         }
     }
 
-    /** What the holder of an entity is told of the writes of its position. */
-    interface PositionOwner {
+    /** What the holder of an entity is told of the writes of its position and of its locations. */
+    interface PositionOwner<Key> {
         /**
          * Before {@code to} is written over {@code from}, null for a new entity; {@code unfiled} says the entity's nodes
          * are not moved with it. {@link #wrote} follows the write.
@@ -275,6 +309,12 @@ public class Entity<Key extends SpatialKey<Key>, Content> {
 
         /** After a write that did not come from the owner. */
         void written();
+
+        /** After a location is recorded. */
+        void recorded(Key location);
+
+        /** After a location is forgotten by anything but {@link Entity#leftNodes}. */
+        void forgot(Key location);
     }
 
     /**

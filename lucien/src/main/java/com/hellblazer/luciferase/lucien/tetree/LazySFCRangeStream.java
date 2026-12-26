@@ -45,9 +45,10 @@ public class LazySFCRangeStream {
     }
 
     /**
-     * The keys of several ranges, each key once, as when the ranges are the parts of {@link RangeHandle#split}. A key
-     * is taken from its range when it is read, however the stream is read. The stream keeps the keys it has given, to
-     * know them again.
+     * The keys of several ranges, each key once, as when the ranges are the parts of {@link RangeHandle#split}. Read
+     * sequentially, a key is taken from its range when it is read. A parallel stream takes keys ahead of their use, in
+     * batches, to share them among threads: 1024 at first, more for each batch after. The stream keeps the keys it has
+     * taken, to know them again.
      *
      * @param ranges The ranges to stream
      * @return A lazy stream of TetreeKeys from all ranges

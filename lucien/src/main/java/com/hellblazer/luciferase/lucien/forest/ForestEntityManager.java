@@ -744,9 +744,12 @@ public class ForestEntityManager<Key extends SpatialKey<Key>, ID extends EntityI
         if (oldPosition != null) {
             delta.sub(newPosition, oldPosition);
         }
-        var bounds = translate(currentIndex.getEntityBounds(entityId), delta);
+        var oldBounds = currentIndex.getEntityBounds(entityId);
+        var bounds = oldBounds == null || oldPosition == null ? oldBounds
+                                                              : oldBounds.movedWith(oldPosition, newPosition);
         var shape = currentIndex.getCollisionShape(entityId);
-        var kept = currentIndex.getEntityManager().getKeptBox(entityId).movedBy(delta);
+        var keptBefore = currentIndex.getEntityManager().getKeptBox(entityId);
+        var kept = oldPosition == null ? keptBefore : keptBefore.movedWith(oldPosition, newPosition);
 
         // Into the new tree first: the old one gives the entity up only once the new one holds it. A listener failure of
         // the new tree is held until the move is made, so anything insert itself throws is a write that did not finish
@@ -797,17 +800,6 @@ public class ForestEntityManager<Key extends SpatialKey<Key>, ID extends EntityI
     private void dropStaleRecord(ID entityId, String treeId) {
         log.warn("Entity {} is no longer in tree {}: its record is dropped", entityId, treeId);
         entityLocations.remove(entityId);
-    }
-
-    private static EntityBounds translate(EntityBounds bounds, Vector3f delta) {
-        if (bounds == null) {
-            return null;
-        }
-        var min = new Point3f(bounds.getMin());
-        min.add(delta);
-        var max = new Point3f(bounds.getMax());
-        max.add(delta);
-        return new EntityBounds(min, max);
     }
 
     /**

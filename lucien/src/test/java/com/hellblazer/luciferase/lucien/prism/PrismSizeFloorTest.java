@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 package com.hellblazer.luciferase.lucien.prism;
 
+import com.hellblazer.luciferase.lucien.AbstractSpatialIndex;
 import com.hellblazer.luciferase.lucien.Frustum3D;
 import com.hellblazer.luciferase.lucien.Plane3D;
 import com.hellblazer.luciferase.lucien.Ray3D;
 import com.hellblazer.luciferase.lucien.SmallSpanLimit;
 import com.hellblazer.luciferase.lucien.Spatial;
 import com.hellblazer.luciferase.lucien.entity.EntityBounds;
+import com.hellblazer.luciferase.lucien.entity.EntitySpanningPolicy;
 import com.hellblazer.luciferase.lucien.entity.LongEntityID;
 import com.hellblazer.luciferase.lucien.entity.SequentialLongIDGenerator;
 import org.junit.jupiter.api.Test;
@@ -78,6 +80,42 @@ class PrismSizeFloorTest {
             level--;
         }
         return level - 2;
+    }
+
+    /** Give the index a spanning policy that lets one entity span {@code cells}; {@code Prism} takes no policy. */
+    private static Prism<LongEntityID, String> limitedTo(Prism<LongEntityID, String> index, int cells) {
+        var policy = new EntitySpanningPolicy(EntitySpanningPolicy.SpanningStrategy.SPAN_TO_OVERLAPPING, true, 0.0f,
+                                              EntitySpanningPolicy.SpanningOptimization.BALANCED, cells, false, 0.8f);
+        try {
+            var field = AbstractSpatialIndex.class.getDeclaredField("spanningPolicy");
+            field.setAccessible(true);
+            field.set(index, policy);
+        } catch (ReflectiveOperationException e) {
+            throw new AssertionError(e);
+        }
+        return index;
+    }
+
+    /**
+     * A box about a corner of the grid meets eight squares and twelve prisms, not sixteen: a spanning limit of twelve
+     * holds it at its floor level, and one of eleven does not.
+     */
+    @ParameterizedTest
+    @ValueSource(ints = { 11, 12, 15, 16 })
+    void theSpanningLimitIsComparedWithThePrismsTheBoxReaches(int limit) {
+        var index = limitedTo(index(1024), limit);
+        var centre = new Point3f(512, 256, 512);
+        var id = new LongEntityID(1);
+
+        index.insert(id, centre, (byte) 10, "box", new EntityBounds(centre, 1, 1, 1));
+
+        // cells 2 wide hold the box, so its floor is the level of cells 8 wide; cells 512 wide leave y uncut
+        if (limit >= 12) {
+            assertEquals(Set.of((byte) 7), levels(index, id));
+            assertEquals(12, index.getEntitySpanCount(id));
+        } else {
+            assertEquals(Set.of((byte) 1), levels(index, id));
+        }
     }
 
     @ParameterizedTest

@@ -753,13 +753,7 @@ class SpanningCapTest {
         assertTrue(entities.updatePosition(ID, AT));
 
         assertOneNode(to, ID);
-        if (kind == Kind.PYRAMID) {
-            // A forest move between PyramidIndex trees files the box in the root cell, at level 0
-            assertEquals(List.of(0), levels(to, ID));
-            assertFound(to, kind, ID, (byte) 0);
-        } else {
-            assertFound(to, kind, ID);
-        }
+        assertFound(to, kind, ID);
     }
 
     @ParameterizedTest

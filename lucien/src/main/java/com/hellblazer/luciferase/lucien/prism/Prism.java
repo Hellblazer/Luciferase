@@ -64,9 +64,11 @@ public class Prism<ID extends com.hellblazer.luciferase.lucien.entity.EntityID, 
      * The prisms a box is made coarser to fit in. A prism index always files a box in every prism it reaches, so the
      * spanning policy's limit alone (1000 by default) let a box a few cells wide take hundreds of entries. A box that
      * reaches more than this is filed at the finest coarser level at which it does not, unless that is more than
-     * {@link #LEVELS_PAST_BOX_SIZE} levels past its size level. A lower figure leaves fewer occupied prisms, and a
-     * query of this index walks them all ({@code lucien/doc/PRISM_API.md} has the figures for 2, 4, 8 and 16). The
-     * filing changes what the reads by prism ({@code lookup}, {@code enclosing}, {@code bounding}, {@code boundedBy})
+     * {@link #LEVELS_PAST_BOX_SIZE} levels past its size level. A lower figure leaves fewer occupied prisms, and the
+     * region ({@code entitiesInRegion}, {@code bounding}, {@code boundedBy}), ray, plane, frustum, occlusion, k-nearest
+     * and collision queries of this index walk every one of them ({@code lucien/doc/PRISM_API.md} has the figures for
+     * 2, 4, 8 and 16). {@code lookup} and {@code enclosing} read the cells around a position, and the {@code findIn}
+     * queries test every entity. The filing changes what the reads by prism ({@code lookup}, {@code enclosing}, {@code bounding}, {@code boundedBy})
      * answer and how much the occlusion cull hides, and not what the region, ray, frustum, plane, k-nearest, collision
      * or {@code findIn} queries report.
      */
@@ -81,10 +83,11 @@ public class Prism<ID extends com.hellblazer.luciferase.lucien.entity.EntityID, 
      * reaches more prisms two levels coarser is filed there, in at most {@link #MOST_PRISMS_AT_THE_FLOOR}. Without
      * this floor a box that crosses a face of every level on two axes, such as one about the central axis of the world,
      * goes to the root prisms. Zero levels would end that entirely but file most boxes that straddle a face at their
-     * size level, which cost up to 3.5 times as much on region queries where boxes are spread evenly. Two levels keep
-     * those scenes within 16% of no floor, inside the spread between two runs, and end it in part: with every box about the
-     * central axis a ray query takes 65 µs where a limit of 16 takes 20 ({@code lucien/doc/PRISM_API.md} has the
-     * figures).
+     * size level, which cost up to 3.5 times as much on region queries where boxes are spread evenly. Two levels cost
+     * less there, but not nothing: with small boxes in a world 1 wide they occupy 7% more prisms than no floor, and over
+     * two runs inserts cost 6% to 9% more and queries up to about 17% more. They end it in part: with every box about
+     * the central axis a ray query takes 65 µs where a limit of 16 takes 20, and a box far taller than it is wide is
+     * not helped, the widest axis setting the size level ({@code lucien/doc/PRISM_API.md} has the figures).
      */
     public static final int LEVELS_PAST_BOX_SIZE = 2;
 
@@ -431,8 +434,9 @@ public class Prism<ID extends com.hellblazer.luciferase.lucien.entity.EntityID, 
      * File a bounded entity in every prism its box reaches: at the level asked for, or the finest coarser one at which
      * the grid squares the box meets hold no more than {@link #MOST_PRISMS_PER_BOX} prisms, but no coarser than
      * {@link #LEVELS_PAST_BOX_SIZE} levels past the box's size level, where it takes what it reaches (at most
-     * {@link #MOST_PRISMS_AT_THE_FLOOR}). A spanning policy that lets one entity span fewer is obeyed at every level. A
-     * box wholly outside the world is filed at its position.
+     * {@link #MOST_PRISMS_AT_THE_FLOOR}). The prisms are estimated as two to each grid square met. A spanning policy
+     * that lets one entity span fewer is obeyed at every level, by the prisms the box reaches. A box wholly outside the
+     * world is filed at its position.
      */
     @Override
     protected void insertWithSpanning(ID entityId, EntityBounds bounds, byte level) {
@@ -446,7 +450,7 @@ public class Prism<ID extends com.hellblazer.luciferase.lucien.entity.EntityID, 
         var low = new int[3];
         var high = new int[3];
         var cellLevel = level;
-        var most = Math.min(spanningPolicy.getMaxSpanNodes(), mostPrismsPerBox);
+        var cap = spanningPolicy.getMaxSpanNodes();
         var floor = levelsPastBoxSize == Integer.MAX_VALUE ? -1
                                                            : finestLevelAsWideAs(min, max, level) - levelsPastBoxSize;
         while (true) {
@@ -455,33 +459,24 @@ public class Prism<ID extends com.hellblazer.luciferase.lucien.entity.EntityID, 
                 low[axis] = Math.max(0, (int) Math.floor((double) min[axis] / worldSize * cells));
                 high[axis] = (int) Math.min(cells - 1L, (long) Math.floor((double) max[axis] / worldSize * cells));
             }
-            // two prisms to a square of the grid
+            // two prisms to a square of the grid: the box reaches at least half of this many
             var count = 2.0 * (high[0] - low[0] + 1) * (high[1] - low[1] + 1) * (high[2] - low[2] + 1);
-            if (count <= most || cellLevel == 0
-            || cellLevel <= floor && count <= spanningPolicy.getMaxSpanNodes()) {
+            var allowed = count <= mostPrismsPerBox || cellLevel <= floor;
+            if (cellLevel == 0 || allowed && withinSpanningLimit(min, max, low, high, cellLevel, count, cap)) {
                 break;
             }
             cellLevel--;
         }
 
-        var cells = 1 << cellLevel;
-        var size = (double) worldSize / cells;
+        var size = (double) worldSize / (1 << cellLevel);
         for (var x = low[0]; x <= high[0]; x++) {
-            // the box within this column, in widths of a cell from the column's low face
-            var fromX = Math.max(0, min[0] / size - x);
-            var toX = Math.min(1, max[0] / size - x);
             for (var y = low[1]; y <= high[1]; y++) {
-                var fromY = Math.max(0, min[1] / size - y);
-                var toY = Math.min(1, max[1] / size - y);
-                // the square is halved by its diagonal from (x, y): one prism has x - y at or above the square's, the
-                // other at or below it
-                var below = toX >= fromY;
-                var above = toY >= fromX;
+                var halves = halvesReached(min, max, size, x, y);
                 for (var z = low[2]; z <= high[2]; z++) {
-                    if (below) {
+                    if ((halves & BELOW) != 0) {
                         fileIn(entityId, x + 2.0 / 3, y + 1.0 / 3, z + 0.5, size, cellLevel);
                     }
-                    if (above) {
+                    if ((halves & ABOVE) != 0) {
                         fileIn(entityId, x + 1.0 / 3, y + 2.0 / 3, z + 0.5, size, cellLevel);
                     }
                 }
@@ -491,6 +486,45 @@ public class Prism<ID extends com.hellblazer.luciferase.lucien.entity.EntityID, 
             // A lookup at the level asked for names no cell of these: it looks at the box instead
             markCoarsened(entityId, level);
         }
+    }
+
+    /** The prism of a grid square with {@code x - y} at or above the square's, and the one at or below it. */
+    private static final int BELOW = 1, ABOVE = 2;
+
+    /**
+     * Which of the two prisms of the grid square {@code (x, y)} the box reaches: {@link #BELOW}, {@link #ABOVE} or both.
+     * The square is halved by its diagonal from {@code (x, y)}.
+     */
+    private static int halvesReached(float[] min, float[] max, double size, int x, int y) {
+        // the box within this square, in widths of a cell from the square's low corner
+        var fromX = Math.max(0, min[0] / size - x);
+        var toX = Math.min(1, max[0] / size - x);
+        var fromY = Math.max(0, min[1] / size - y);
+        var toY = Math.min(1, max[1] / size - y);
+        return (toX >= fromY ? BELOW : 0) | (toY >= fromX ? ABOVE : 0);
+    }
+
+    /**
+     * Whether the box reaches at most {@code cap} prisms of the level. {@code atMost} is two to each of the grid squares
+     * it meets, of which it reaches one or both, so only a limit between the two calls for counting them.
+     */
+    private boolean withinSpanningLimit(float[] min, float[] max, int[] low, int[] high, byte level, double atMost,
+                                        int cap) {
+        if (atMost <= cap) {
+            return true;
+        }
+        if (atMost / 2 > cap) {
+            return false;
+        }
+        var size = (double) worldSize / (1 << level);
+        var layers = high[2] - low[2] + 1;
+        var reached = 0L;
+        for (var x = low[0]; x <= high[0]; x++) {
+            for (var y = low[1]; y <= high[1]; y++) {
+                reached += (long) Integer.bitCount(halvesReached(min, max, size, x, y)) * layers;
+            }
+        }
+        return reached <= cap;
     }
 
     /**

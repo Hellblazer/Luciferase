@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 package com.hellblazer.luciferase.lucien.forest;
 
+import com.hellblazer.luciferase.lucien.AbstractSpatialIndex;
 import com.hellblazer.luciferase.lucien.collision.SphereShape;
 import com.hellblazer.luciferase.lucien.entity.EntityBounds;
 import com.hellblazer.luciferase.lucien.entity.EntitySpanningPolicy;
@@ -90,31 +91,48 @@ class ForestEntityManagerMigrationTest {
         assertEquals(new Point3f(910, 902, 902), bounds.getMax());
     }
 
-    /**
-     * A box taken away after the shape stays away: an update within a tree, a migration and a copy between trees move
-     * what box the entity has, and it has none.
-     */
-    @Test
-    void aBoxTakenAwayAfterTheShapeStaysAway() {
+    /** A collision shape on an entity of the first tree, and its box then taken away. */
+    private AbstractSpatialIndex<MortonKey, LongEntityID, String> shapedWithNoBox() {
         setUp(new Forest<>(ForestConfig.defaultConfig()));
         manager.insertInto(first, id, "a", AT, null);
         var source = forest.getTree(first).getSpatialIndex();
         source.setCollisionShape(id, new SphereShape(new Point3f(AT), 5));
         source.getEntityManager().setEntityBounds(id, null);
+        return source;
+    }
+
+    /** A box taken away after the shape stays away: a move moves what box the entity has, and it has none. */
+    @Test
+    void anUpdateWithinATreeLeavesABoxTakenAwayAfterTheShapeAway() {
+        var source = shapedWithNoBox();
 
         assertTrue(manager.updatePosition(id, new Point3f(101, 100, 100)));
-        assertNull(source.getEntityBounds(id), "after an update within the tree");
 
+        assertNull(source.getEntityBounds(id));
+        assertNotNull(source.getCollisionShape(id));
+    }
+
+    @Test
+    void aMigrationLeavesABoxTakenAwayAfterTheShapeAway() {
+        shapedWithNoBox();
         migrateTo = second;
-        assertTrue(manager.updatePosition(id, FAR));
-        var target = forest.getTree(second).getSpatialIndex();
-        assertNull(target.getEntityBounds(id), "after a migration");
-        assertNotNull(target.getCollisionShape(id));
 
-        var back = forest.getTree(first);
-        forest.copyEntity(target, id, FAR, back);
-        assertNull(back.getSpatialIndex().getEntityBounds(id), "in a copy");
-        assertNotNull(back.getSpatialIndex().getCollisionShape(id));
+        assertTrue(manager.updatePosition(id, FAR));
+
+        var target = forest.getTree(second).getSpatialIndex();
+        assertNull(target.getEntityBounds(id));
+        assertNotNull(target.getCollisionShape(id));
+    }
+
+    @Test
+    void aCopyLeavesABoxTakenAwayAfterTheShapeAway() {
+        shapedWithNoBox();
+        var target = forest.getTree(second);
+
+        forest.copyEntity(forest.getTree(first).getSpatialIndex(), id, AT, target);
+
+        assertNull(target.getSpatialIndex().getEntityBounds(id));
+        assertNotNull(target.getSpatialIndex().getCollisionShape(id));
     }
 
     /** A copy between trees keeps a box given after the shape. */

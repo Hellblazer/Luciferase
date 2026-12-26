@@ -216,6 +216,15 @@ public class Forest<Key extends SpatialKey<Key>, ID extends EntityID, Content> {
         if (spanned == null && bounds != null) {
             target.getEntityManager().setEntityBounds(entityId, bounds);
         }
+        carryInsertLevel(held, target, entityId);
+    }
+
+    /** The level an entity was asked for goes with it, whatever level it is filed at where it arrives. */
+    static <K extends SpatialKey<K>, I extends EntityID, C> void carryInsertLevel(EntityManager<K, I, C> held,
+                                                                                 AbstractSpatialIndex<K, I, C> target,
+                                                                                 I entityId) {
+        target.getEntityManager()
+              .adoptInsertLevel(entityId, (byte) Math.min(held.getInsertLevel(entityId), target.getMaxDepth()));
     }
 
     /**
