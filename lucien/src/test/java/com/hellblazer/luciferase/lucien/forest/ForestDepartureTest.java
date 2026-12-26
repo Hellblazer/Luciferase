@@ -77,6 +77,36 @@ class ForestDepartureTest {
         return notes;
     }
 
+    /**
+     * An update within a tree writes the record only if it still names that tree: a balancer that takes the entity on
+     * between the index's update and the write of the record has moved the record with it.
+     */
+    @Test
+    void anUpdateWithinATreeLeavesARecordAMoveHasTakenOn() {
+        var moveOn = new AtomicBoolean();
+        var forest = new Forest<MortonKey, LongEntityID, String>();
+        var target = index();
+        var source = new Octree<LongEntityID, String>(ids, 10, (byte) 20) {
+            @Override
+            public void updateEntityFromRoot(LongEntityID entityId, Point3f newPosition, byte deepest) {
+                super.updateEntityFromRoot(entityId, newPosition, deepest);
+                if (moveOn.compareAndSet(true, false)) {
+                    elsewhere(() -> balance(this, target, new ForestLoadBalancer<>()));
+                }
+            }
+        };
+        var from = forest.addTree(source);
+        var to = forest.addTree(target);
+        var manager = new ForestEntityManager<>(forest, ids, Movers.to(from));
+        manager.insertInto(from, E, "content", AT, null);
+        moveOn.set(true);
+
+        assertTrue(manager.updatePosition(E, AT));
+
+        assertTrue(target.containsEntity(E), "the balancer took it");
+        assertEquals(to, manager.getEntityLocation(E).getTreeId(), "and the record went with it");
+    }
+
     /** U7: the forest that holds both trees notes the move; one that holds only the source has nothing to note. */
     @Test
     void theNoteGoesToTheForestThatHoldsBothTrees() {
