@@ -52,7 +52,6 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.Future;
-import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.atomic.AtomicLong;
@@ -288,7 +287,7 @@ final class ChoamCluster implements AutoCloseable {
     private final int                            bias;
     private final List<Node>                     nodes = new ArrayList<>();
     private final String                         previousHome;
-    private final Set<Long>                      threadsBefore;
+    private final long                           threadsBefore;
     /** The calls the routers' servers have not closed; closing the cluster ends them. */
     private final OpenServerCalls                openCalls = new OpenServerCalls();
     private       int                            incarnation;
@@ -308,7 +307,7 @@ final class ChoamCluster implements AutoCloseable {
         // CHOAM's Session creates a directory in the user's home
         this.previousHome = System.setProperty("user.home", workDirectory.toString());
         try {
-            this.threadsBefore = ClusterThreads.ids();
+            this.threadsBefore = ClusterThreads.mark();
             var builder = new TestClusterBuilder().identities(identities, kerl).bias(bias).pByz(P_BYZ);
             var made = routers != null ? routers : ClusterRouters.local();
             builder.routers((prefix, member) -> made.router(prefix, member, openCalls));
@@ -915,31 +914,26 @@ final class ChoamCluster implements AutoCloseable {
     }
 
     /**
-     * Wait for the cluster's Delos threads to end. Each one still alive at the deadline is reported with its whole stack
-     * and how that stack compares with the one at the first look, just after the nodes were stopped: the same stack is a
-     * call that was in flight at the stop, or one that started at once after it.
+     * Wait for the threads the cluster started to end. The wait asks only which of them are alive. If some still are when
+     * it is over, one thread dump says which are Delos's and where each is, and those are reported; see
+     * {@link ClusterThreads} for why no dump is taken before that.
      */
     private List<String> awaitThreadsEnded(long deadline) {
-        var first = ClusterThreads.delosStartedSince(threadsBefore);
-        var alive = new AtomicReference<>(first);
         var remaining = (int) Math.max(0, TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime()));
-        if (!first.isEmpty()) {
-            // each look is a thread dump, which has once crashed the JVM (see ClusterThreads): not too often
-            Utils.waitForCondition(remaining, 200, () -> {
-                alive.set(ClusterThreads.delosStartedSince(threadsBefore));
-                return alive.get().isEmpty();
-            });
+        if (Utils.waitForCondition(remaining, 10, () -> ClusterThreads.startedSince(threadsBefore).isEmpty())) {
+            return List.of();
         }
-        return alive.get().stream().map(t -> report(t, first)).toList();
+        var alive = ClusterThreads.startedSince(threadsBefore);
+        var delos = ClusterThreads.delosAmong(alive);
+        if (delos.isEmpty() && !alive.isEmpty()) {
+            log.warn("{} threads started since the cluster was built are still alive, none of them Delos's: {}",
+                     alive.size(), alive);
+        }
+        return delos.stream().map(ChoamCluster::report).toList();
     }
 
-    private static String report(ClusterThreads.Live thread, List<ClusterThreads.Live> first) {
-        var before = first.stream().filter(t -> t.id() == thread.id()).findFirst();
-        var then = before.isEmpty() ? "not alive"
-                                    : before.get().stack().equals(thread.stack()) ? "the same stack"
-                                                                                  : "another stack:" + frames(
-                                    before.get().stack());
-        return "%s%n  at the first look after the stop: %s%n  now:%s".formatted(thread, then, frames(thread.stack()));
+    private static String report(ClusterThreads.Live thread) {
+        return "%s%s".formatted(thread, frames(thread.stack()));
     }
 
     private static String frames(List<String> stack) {

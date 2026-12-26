@@ -32,6 +32,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
@@ -165,24 +166,28 @@ class ChoamClusterTest {
         var files = dir.resolve("identity");
         DiskIdentity.create(files, ChoamCluster.entropy(123)).close();
         var disk = DiskIdentity.load(files, ChoamCluster.entropy(124));
-        var before = ClusterThreads.ids();
-        List<ClusterThreads.Live> alive;
+        var before = ClusterThreads.mark();
+        List<Thread> alive;
+        int dumps;
         var callsBefore = disk.calls();
         try (disk; var cluster = ChoamCluster.builder(dir).diskMember(disk).start()) {
             assertTrue(disk.calls() > callsBefore, "the cluster calls this KERL, so a late call could reach it");
             assertTrue(cluster.submitUntilApplied(cluster.running(), cluster.nodes(), List.of(1L), WAIT),
                        cluster.states());
-            assertFalse(ClusterThreads.delosStartedSince(before).isEmpty(),
-                        "a running cluster has threads to be seen");
+            assertFalse(ClusterThreads.startedSince(before).isEmpty(), "a running cluster has threads to be seen");
+            dumps = ClusterThreads.dumps();
             cluster.close();
-            alive = ClusterThreads.delosStartedSince(before);
+            dumps = ClusterThreads.dumps() - dumps;
+            alive = ClusterThreads.startedSince(before);
         }
         // the KERL is closed now. With close() doing its job nothing is left and this does not wait; a thread left behind
         // is given the time to reach the closed KERL
-        Utils.waitForCondition(10_000, 20, () -> ClusterThreads.delosStartedSince(before).isEmpty());
+        Utils.waitForCondition(10_000, 20, () -> ClusterThreads.startedSince(before).isEmpty());
         var late = disk.usesAfterClose();
-        assertAll(() -> assertEquals(List.of(), alive, "Delos threads alive after close()"),
-                  () -> assertEquals(List.of(), late, "calls on the closed KERL"));
+        var dumped = dumps;
+        assertAll(() -> assertEquals(List.of(), alive, "threads alive after close()"),
+                  () -> assertEquals(List.of(), late, "calls on the closed KERL"),
+                  () -> assertEquals(0, dumped, "a close that succeeds takes no thread dump (ClusterThreads)"));
 
         // and a call on the closed KERL is one that is seen
         try {
@@ -201,6 +206,33 @@ class ChoamClusterTest {
              var other = DiskIdentity.create(dir.resolve("other"), ChoamCluster.entropy(126))) {
             assertEquals(first.member().getId(), again.member().getId(), "one seed");
             assertNotEquals(first.member().getId(), other.member().getId(), "two seeds");
+        }
+    }
+
+    /** Delos runs much of its work on executors, whose virtual threads are listed in containers of their own. */
+    @Test
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
+    void theHarnessSeesAVirtualThreadHoweverItWasStarted() throws Exception {
+        var mark = ClusterThreads.mark();
+        var release = new CountDownLatch(1);
+        var started = new CountDownLatch(2);
+        Runnable wait = () -> {
+            started.countDown();
+            try {
+                release.await();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        };
+        try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            executor.execute(wait);
+            var alone = Thread.ofVirtual().start(wait);
+            assertTrue(started.await(10, TimeUnit.SECONDS), "the threads did not start");
+            var seen = ClusterThreads.startedSince(mark);
+            release.countDown();
+            alone.join();
+
+            assertEquals(2, seen.size(), seen.toString());
         }
     }
 
@@ -268,15 +300,15 @@ class ChoamClusterTest {
     @Timeout(value = 60, unit = TimeUnit.SECONDS)
     void aStartThatFailsLeavesNoDelosThreadAndTheUserHomeAsItWas(@WorkDirectory Path dir) {
         var home = System.getProperty("user.home");
-        var before = ClusterThreads.ids();
+        var before = ClusterThreads.mark();
         var builder = ChoamCluster.builder(dir).absentFounder().firstStart(Duration.ofSeconds(3));
 
         var failure = assertThrows(AssertionError.class, builder::start);
 
-        var alive = ClusterThreads.delosStartedSince(before);
+        var alive = ClusterThreads.startedSince(before);
         assertAll(() -> assertTrue(failure.getMessage().startsWith("CHOAM did not become active"), failure.toString()),
                   () -> assertEquals(List.of(), List.of(failure.getSuppressed()), "closing it failed"),
-                  () -> assertEquals(List.of(), alive, "Delos threads alive after the failed start"),
+                  () -> assertEquals(List.of(), alive, "threads alive after the failed start"),
                   () -> assertEquals(home, System.getProperty("user.home")));
     }
 
@@ -285,13 +317,13 @@ class ChoamClusterTest {
     @Timeout(value = 60, unit = TimeUnit.SECONDS)
     void aClusterThatCannotBeBuiltLeavesTheUserHomeAsItWas(@WorkDirectory Path dir) throws Exception {
         var home = System.getProperty("user.home");
-        var before = ClusterThreads.ids();
+        var before = ClusterThreads.mark();
         Files.writeString(dir.resolve("node-2-2"), "a file where a directory goes");
 
         assertThrows(UncheckedIOException.class, () -> ChoamCluster.builder(dir).build());
 
-        var alive = ClusterThreads.delosStartedSince(before);
-        assertAll(() -> assertEquals(List.of(), alive, "Delos threads alive after the failed build"),
+        var alive = ClusterThreads.startedSince(before);
+        assertAll(() -> assertEquals(List.of(), alive, "threads alive after the failed build"),
                   () -> assertEquals(home, System.getProperty("user.home")));
     }
 
@@ -300,7 +332,7 @@ class ChoamClusterTest {
     @Timeout(value = 60, unit = TimeUnit.SECONDS)
     void aClusterClosedOnAnInterruptedThreadEndsAllTheSame(@WorkDirectory Path dir) throws Exception {
         var home = System.getProperty("user.home");
-        var before = ClusterThreads.ids();
+        var before = ClusterThreads.mark();
         var cluster = ChoamCluster.builder(dir).start();
         boolean interrupted;
         try {
@@ -310,9 +342,9 @@ class ChoamClusterTest {
             interrupted = Thread.interrupted();
         }
 
-        var alive = ClusterThreads.delosStartedSince(before);
+        var alive = ClusterThreads.startedSince(before);
         assertTrue(interrupted, "the interrupt was lost");
-        assertAll(() -> assertEquals(List.of(), alive, "Delos threads alive after close()"),
+        assertAll(() -> assertEquals(List.of(), alive, "threads alive after close()"),
                   () -> assertEquals(home, System.getProperty("user.home")));
     }
 
