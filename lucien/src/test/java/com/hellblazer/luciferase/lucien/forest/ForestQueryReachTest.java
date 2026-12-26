@@ -139,8 +139,7 @@ class ForestQueryReachTest {
     void aPointAnIndexRefusesIsStillRefused() {
         var forest = new Forest<TetreeKey<? extends TetreeKey<?>>, LongEntityID, String>();
         var tree = new Tetree<LongEntityID, String>(new SequentialLongIDGenerator(), 10, (byte) 20);
-        forest.addTree(tree);
-        tree.insert(new LongEntityID(1), new Point3f(900, 900, 900), (byte) 10, "content");
+        forest.addTree(tree); // holds nothing
         var queries = new ForestSpatialQueries<>(forest);
         var outside = new Point3f(-10, 5, 5);
         var away = new Ray3D(outside, new Vector3f(-1, 0, 0), 5);

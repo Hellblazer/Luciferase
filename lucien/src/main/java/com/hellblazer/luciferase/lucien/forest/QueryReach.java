@@ -28,13 +28,16 @@ final class QueryReach {
 
     /** Whether the ray may hit an entity of {@code tree}: a box, or a position within the radius a point is hit at. */
     static boolean mayMeet(TreeNode<?, ?, ?> tree, Ray3D ray) {
+        var origin = ray.origin();
+        if (!allowed(origin)) {
+            return true;
+        }
         var index = tree.getSpatialIndex().getEntityManager();
         var extent = index.positionExtent();
         if (extent == null) {
             return false; // it holds nothing
         }
-        var origin = ray.origin();
-        if (index.mayHaveBoundedEntities() || unbounded(extent) || !allowed(origin)) {
+        if (index.mayHaveBoundedEntities() || unbounded(extent)) {
             return true;
         }
         var scale = Math.max(magnitude(extent), magnitude(origin));
