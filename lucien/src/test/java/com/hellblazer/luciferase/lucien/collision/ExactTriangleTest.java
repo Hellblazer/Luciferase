@@ -116,6 +116,57 @@ class ExactTriangleTest {
         }
     }
 
+    /**
+     * Points that lie exactly on slanted triangles, their coordinates long enough that the determinant of the point and
+     * the corners rounds in double precision: only the exact arithmetic reads it as nothing.
+     */
+    @Test
+    void aPointOnASlantedTriangleIsOnIt() {
+        var random = new Random(11);
+        var direction = new Vector3f(FIRST_CAST);
+        var missed = 0;
+        var outside = 0;
+        var samples = 20_000;
+        for (var i = 0; i < samples; i++) {
+            // corners at multiples of 64 steps, so that the points 1/64 apart between them are floats too
+            var corners = new int[3][3];
+            for (var corner : corners) {
+                for (var axis = 0; axis < 3; axis++) {
+                    corner[axis] = 64 * random.nextInt(1 << 17);
+                }
+            }
+            var mesh = new TriangleMeshData();
+            for (var corner : corners) {
+                mesh.addVertex(onGrid(corner[0], corner[1], corner[2]));
+            }
+            mesh.addTriangle(0, 1, 2);
+            var u = 1 + random.nextInt(62);
+            var v = 1 + random.nextInt(63 - u);
+            var at = new int[3];
+            for (var axis = 0; axis < 3; axis++) {
+                at[axis] = corners[0][axis] + u * ((corners[1][axis] - corners[0][axis]) / 64)
+                + v * ((corners[2][axis] - corners[0][axis]) / 64);
+            }
+            var on = onGrid(at[0], at[1], at[2]);
+
+            var hit = new MeshShape(new Point3f(), mesh).intersectRay(new Ray3D(on, direction));
+            if (!hit.intersects || hit.distance != 0) {
+                missed++;
+            }
+            if (!mesh.containsPoint(on)) {
+                outside++;
+            }
+        }
+        assertEquals(0, missed, "rays of " + samples + " that did not hit the triangle they started on");
+        assertEquals(0, outside, "points of " + samples + " on their triangle read as outside");
+    }
+
+    /** A point of a grid of 2^-20, every step of which below 8 is a float. */
+    private static Point3f onGrid(int x, int y, int z) {
+        var step = 0x1p-20f;
+        return new Point3f(x * step, y * step, z * step);
+    }
+
     /** A ray past the outside of an edge misses, however near; one through the edge hits. */
     @Test
     void aSilhouetteIsExact() {
