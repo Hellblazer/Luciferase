@@ -99,6 +99,19 @@ prisms a box is filed in, at most 4 here (`Prism.MOST_PRISMS_PER_BOX`). With at 
 and 63.8%) was printed by code that refiled a moved box in the one prism of its position. The paragraphs below compare
 earlier figures with each other, as measured then.
 
+### Node order
+
+The order of the walk decides how much is hidden. An entity is tested when the walk reaches the first node that lists
+it, against the occluders drawn by then, and the nodes are walked by the distance from the camera to the centre of their
+cell. A box filed in coarse cells is therefore tested in the order of those cells and not of the box, and may be tested
+before an occluder in front of it is drawn. That is the whole of the difference between the index types in the table and
+of what the `Prism` limit changes in it: a probe on 2026-12-25 (not in the tree) that tested every entity of the admitted
+nodes nearest box first gave the same count on `Octree`, `Tetree` and `Prism`, at a `Prism` limit of 4 and of 16, in all
+six scenes, with no visible entity dropped (slabs 68.5%, walls 94.4%, orbiting 46.2%, camera inside 39.5%, near plane
+26.9%, moving 63.9%). The lower `Prism` figures at 4 for the orbiting camera (43.4%, against 45.8% at 16) and the camera
+inside (35.0% against 39.5%) come from this. That order is not the one used: it hides less than the node order in the
+slab scene on `Octree` and `Tetree` (70.0% and 72.0%), and it would sort every admitted entity on every cull.
+
 Two things moved these figures since the figures at PR 412, and they are separate. The standard cull used to miss visible
 entities (below), which changed what is in the result and so the count of hidden entity-frames. And `Prism`'s walk was in
 key order, not nearest first: the Z-buffer is built as the walk goes (an entity is culled only by occluders walked before

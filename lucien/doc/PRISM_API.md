@@ -165,52 +165,170 @@ filed in and, for a box filed coarser, at the level asked for. The other indices
 
 ### The limit on prisms per box
 
-The limit was measured on an Apple M4 Max laptop (16 cores, Java 25, assertions off) on 2026-12-25, with a load average
-from other work between 5 and 23. Each index held 10,000 boxed entities. A large world is 65,536 wide with entities
-inserted at level 5 (a cell 2,048 wide), with box half-widths 1 to 100 or 1 to 1,000. A small world is 1 wide with level
-10 (a cell about 0.001 wide), with half-widths 0.0001 to 0.0004 or 0.003 to 0.01. A region is a cube a twentieth of the
-world wide, a frustum 12 degrees wide, k is 10, and the occlusion cull sees the whole world from outside it. Every
-limit ran in every round, in rotating order; each figure is the median of three passes, and a pass is the median of 15
-rounds after 3 warm-up rounds. Times are microseconds per operation.
+The limit is measured by `PrismBoxLimitTimingTest` (`lucien/src/test/.../occlusion/`), a test tagged `performance`
+that files the same boxes at limits of 2, 4, 8 and 16:
+
+```bash
+./mvnw test -pl lucien -Dtest=PrismBoxLimitTimingTest -DenableAssertions=false
+```
+
+The figures below are of commit `c5e9e988a` on 2026-12-25, on an Apple M4 Max laptop (16 cores, Java 25, assertions
+off) with other work on it: the one-minute load average was 30 when the run started and 8 when it ended. Each index held
+10,000 boxed entities at random points. A large world is 65,536 wide with entities inserted at level 5 (a cell 2,048
+wide), with box half-widths 1 to 100 or 1 to 1,000. A small world is 1 wide with level 10 (a cell about 0.001 wide),
+with half-widths 0.0001 to 0.0004 or 0.003 to 0.01. The other four scenes are in the large world with half-widths up to
+1,000: flat boxes (a hundredth of the width in z, from 100 up), long boxes (a hundredth in x and y), boxes whose x and y
+are within a half-width of the middle of the world (the central axis), and boxes with one coordinate within a half-width
+of the middle (the mid-planes). A region is a cube a twentieth of the world wide, a frustum 12 degrees
+wide, k is 10, and the collision queries are those of one entity and of a region. The occlusion cull's camera is 30
+degrees wide and stands one and a half world widths in front of the world, with 12 thin slabs between it and the
+entities, so that there is something to hide. Every limit ran in every round, in rotating
+order; each figure is the median of three passes, each with queries of its own, and a pass is the median of 9 rounds
+after 2 warm-up rounds. Times are microseconds per operation.
 
 | Boxes | Operation | 2 | 4 | 8 | 16 |
 |-------|-----------|--:|--:|--:|---:|
-| large world, small | insert | 0.88 | 0.88 | 0.90 | 0.88 |
-| large world, small | region | 1,010 | 1,130 | 1,100 | 1,190 |
-| large world, small | frustum cull | 337 | 362 | 363 | 365 |
-| large world, small | ray | 156 | 167 | 163 | 157 |
-| large world, small | k-nearest | 195 | 211 | 207 | 202 |
-| large world, small | occlusion cull | 4,870 | 5,260 | 5,290 | 5,270 |
-| large world, large | insert | 1.12 | 1.45 | 2.01 | 2.72 |
-| large world, large | region | 746 | 1,670 | 3,010 | 4,240 |
-| large world, large | frustum cull | 374 | 627 | 970 | 1,200 |
-| large world, large | ray | 192 | 268 | 431 | 570 |
-| large world, large | k-nearest | 182 | 326 | 525 | 672 |
-| large world, large | occlusion cull | 7,560 | 11,800 | 16,400 | 20,800 |
-| small world, small | insert | 1.14 | 1.67 | 2.38 | 3.17 |
-| small world, small | region | 1,400 | 2,740 | 4,570 | 6,550 |
-| small world, small | frustum cull | 438 | 742 | 1,080 | 1,310 |
-| small world, small | ray | 470 | 788 | 1,230 | 1,530 |
-| small world, small | k-nearest | 257 | 465 | 754 | 922 |
-| small world, small | occlusion cull | 6,240 | 9,500 | 13,700 | 18,400 |
-| small world, large | insert | 1.12 | 1.74 | 2.81 | 6.36 |
-| small world, large | region | 835 | 2,260 | 4,810 | 13,100 |
-| small world, large | frustum cull | 369 | 681 | 1,190 | 2,410 |
-| small world, large | ray | 401 | 801 | 1,460 | 3,410 |
-| small world, large | k-nearest | 187 | 422 | 811 | 1,950 |
-| small world, large | occlusion cull | 6,780 | 11,800 | 19,500 | 49,900 |
+| large world, small boxes | insert | 0.84 | 0.85 | 0.84 | 0.85 |
+| large world, small boxes | region | 144 | 164 | 156 | 153 |
+| large world, small boxes | frustum cull | 220 | 236 | 227 | 226 |
+| large world, small boxes | ray | 149 | 163 | 164 | 160 |
+| large world, small boxes | k-nearest | 166 | 186 | 185 | 180 |
+| large world, small boxes | collisions of one entity | 410 | 423 | 405 | 419 |
+| large world, small boxes | collisions in a region | 593 | 565 | 503 | 533 |
+| large world, small boxes | occlusion cull | 3,679 | 3,743 | 3,731 | 3,790 |
+| large world, large boxes | insert | 1.08 | 1.41 | 1.97 | 2.67 |
+| large world, large boxes | region | 147 | 247 | 409 | 544 |
+| large world, large boxes | frustum cull | 231 | 371 | 579 | 607 |
+| large world, large boxes | ray | 172 | 284 | 455 | 544 |
+| large world, large boxes | k-nearest | 161 | 323 | 528 | 639 |
+| large world, large boxes | collisions of one entity | 406 | 483 | 623 | 709 |
+| large world, large boxes | collisions in a region | 503 | 639 | 739 | 783 |
+| large world, large boxes | occlusion cull | 3,626 | 5,302 | 7,617 | 9,898 |
+| small world, small boxes | insert | 1.09 | 1.56 | 2.24 | 2.96 |
+| small world, small boxes | region | 196 | 342 | 557 | 732 |
+| small world, small boxes | frustum cull | 260 | 414 | 609 | 720 |
+| small world, small boxes | ray | 436 | 721 | 1,130 | 1,438 |
+| small world, small boxes | k-nearest | 260 | 457 | 708 | 925 |
+| small world, small boxes | collisions of one entity | 505 | 628 | 820 | 961 |
+| small world, small boxes | collisions in a region | 520 | 675 | 911 | 1,003 |
+| small world, small boxes | occlusion cull | 4,384 | 6,129 | 8,684 | 11,314 |
+| small world, large boxes | insert | 1.09 | 1.76 | 2.75 | 6.23 |
+| small world, large boxes | region | 169 | 330 | 702 | 2,051 |
+| small world, large boxes | frustum cull | 260 | 460 | 822 | 2,200 |
+| small world, large boxes | ray | 421 | 859 | 1,596 | 4,039 |
+| small world, large boxes | k-nearest | 187 | 423 | 834 | 2,282 |
+| small world, large boxes | collisions of one entity | 490 | 681 | 1,042 | 2,095 |
+| small world, large boxes | collisions in a region | 532 | 733 | 1,062 | 2,268 |
+| small world, large boxes | occlusion cull | 3,950 | 6,623 | 10,870 | 26,180 |
+| flat boxes | insert | 1.08 | 1.48 | 1.94 | 1.96 |
+| flat boxes | region | 167 | 291 | 398 | 417 |
+| flat boxes | frustum cull | 254 | 411 | 452 | 473 |
+| flat boxes | ray | 189 | 324 | 403 | 413 |
+| flat boxes | k-nearest | 195 | 383 | 493 | 519 |
+| flat boxes | collisions of one entity | 418 | 511 | 626 | 619 |
+| flat boxes | collisions in a region | 485 | 627 | 712 | 720 |
+| flat boxes | occlusion cull | 3,980 | 5,761 | 7,748 | 7,668 |
+| long boxes | insert | 0.84 | 0.99 | 0.98 | 0.97 |
+| long boxes | region | 137 | 209 | 208 | 212 |
+| long boxes | frustum cull | 195 | 256 | 254 | 257 |
+| long boxes | ray | 133 | 204 | 201 | 203 |
+| long boxes | k-nearest | 156 | 256 | 249 | 251 |
+| long boxes | collisions of one entity | 386 | 437 | 444 | 438 |
+| long boxes | collisions in a region | 423 | 463 | 495 | 469 |
+| long boxes | occlusion cull | 3,353 | 4,315 | 4,262 | 4,287 |
+| boxes on the central axis | insert | 31.4 | 34.2 | 2.44 | 4.97 |
+| boxes on the central axis | region | 214 | 238 | 28.9 | 4.95 |
+| boxes on the central axis | frustum cull | 448 | 452 | 110 | 74.2 |
+| boxes on the central axis | ray | 202 | 223 | 50.5 | 19.1 |
+| boxes on the central axis | k-nearest | 177 | 197 | 163 | 158 |
+| boxes on the central axis | collisions of one entity | 452 | 512 | 436 | 429 |
+| boxes on the central axis | collisions in a region | 573 | 669 | 408 | 428 |
+| boxes on the central axis | occlusion cull | 3,374 | 3,461 | 3,742 | 5,148 |
+| boxes on the mid-planes | insert | 7.55 | 1.60 | 2.25 | 2.84 |
+| boxes on the mid-planes | region | 318 | 171 | 224 | 182 |
+| boxes on the mid-planes | frustum cull | 494 | 250 | 331 | 267 |
+| boxes on the mid-planes | ray | 262 | 195 | 245 | 203 |
+| boxes on the mid-planes | k-nearest | 99.3 | 198 | 288 | 235 |
+| boxes on the mid-planes | collisions of one entity | 370 | 470 | 530 | 521 |
+| boxes on the mid-planes | collisions in a region | 552 | 436 | 526 | 490 |
+| boxes on the mid-planes | occlusion cull | 3,087 | 4,632 | 6,051 | 6,425 |
 
-A query of a `Prism` walks every occupied prism, and a lower limit leaves fewer: in the small world with large boxes,
-21,729 at 4, 43,163 at 8 and 111,520 at 16. Where boxes are far smaller than a cell the limit makes no difference. Over
-200 queries of each kind in each of the four cases, the region, frustum, ray and k-nearest queries reported the same
-entities at 2, 4, 8 and 16.
+| Boxes | What | 2 | 4 | 8 | 16 |
+|-------|------|--:|--:|--:|---:|
+| large world, small boxes | share the occlusion cull hides, of 9,601 in the frustum | 38.1% | 45.3% | 50.9% | 51.2% |
+| large world, small boxes | `bounding`, entities returned | 73 | 6.2 | 5.6 | 5.6 |
+| large world, small boxes | `enclosing`, entities returned | 8.7 | 0.1 | 0 | 0 |
+| large world, small boxes | `lookup`, entities returned | 0.1 | 0.1 | 0.2 | 0.2 |
+| large world, small boxes | occupied prisms | 9,845 | 11,186 | 11,390 | 11,401 |
+| large world, small boxes | boxes in the root prisms | 47 | 0 | 0 | 0 |
+| large world, large boxes | share the occlusion cull hides, of 9,684 in the frustum | 35.2% | 42.2% | 47.8% | 48.1% |
+| large world, large boxes | `bounding`, entities returned | 627 | 66 | 17 | 12 |
+| large world, large boxes | `enclosing`, entities returned | 80 | 6.7 | 0.3 | 0 |
+| large world, large boxes | `lookup`, entities returned | 0.1 | 0.2 | 0.4 | 0.9 |
+| large world, large boxes | occupied prisms | 7,425 | 16,260 | 27,962 | 38,054 |
+| large world, large boxes | boxes in the root prisms | 437 | 15 | 0 | 0 |
+| small world, small boxes | share the occlusion cull hides, of 9,590 in the frustum | 38.2% | 45.6% | 51.2% | 51.5% |
+| small world, small boxes | `bounding`, entities returned | 25 | 1.8 | 1.6 | 1.6 |
+| small world, small boxes | `enclosing`, entities returned | 4.0 | 0 | 0 | 0 |
+| small world, small boxes | `lookup`, entities returned | 0 | 0 | 0 | 0 |
+| small world, small boxes | occupied prisms | 13,646 | 24,867 | 40,603 | 56,566 |
+| small world, small boxes | boxes in the root prisms | 16 | 0 | 0 | 0 |
+| small world, large boxes | share the occlusion cull hides, of 9,672 in the frustum | 35.5% | 42.5% | 48.1% | 48.3% |
+| small world, large boxes | `bounding`, entities returned | 547 | 43 | 10 | 5.3 |
+| small world, large boxes | `enclosing`, entities returned | 68 | 3.9 | 0.2 | 0 |
+| small world, large boxes | `lookup`, entities returned | 0.03 | 0.03 | 0.03 | 0.03 |
+| small world, large boxes | occupied prisms | 8,339 | 21,729 | 43,163 | 111,520 |
+| small world, large boxes | boxes in the root prisms | 380 | 9 | 0 | 0 |
+| flat boxes | share the occlusion cull hides, of 9,673 in the frustum | 35.2% | 42.3% | 48.0% | 48.3% |
+| flat boxes | `bounding`, entities returned | 479 | 32 | 8.5 | 8.5 |
+| flat boxes | `enclosing`, entities returned | 61 | 3.2 | 0 | 0 |
+| flat boxes | `lookup`, entities returned | 0.03 | 0.2 | 0.6 | 0.6 |
+| flat boxes | occupied prisms | 9,022 | 18,958 | 28,745 | 28,835 |
+| flat boxes | boxes in the root prisms | 326 | 3 | 0 | 0 |
+| long boxes | share the occlusion cull hides, of 9,616 in the frustum | 37.8% | 44.9% | 50.4% | 50.7% |
+| long boxes | `bounding`, entities returned | 251 | 6.9 | 6.5 | 6.5 |
+| long boxes | `enclosing`, entities returned | 29 | 0.04 | 0 | 0 |
+| long boxes | `lookup`, entities returned | 0.07 | 0.2 | 0.2 | 0.2 |
+| long boxes | occupied prisms | 7,713 | 13,768 | 13,869 | 13,869 |
+| long boxes | boxes in the root prisms | 168 | 0 | 0 | 0 |
+| boxes on the central axis | share the occlusion cull hides, of 10,000 in the frustum | 0.0% | 0.0% | 83.9% | 83.9% |
+| boxes on the central axis | `bounding`, entities returned | 10,000 | 10,000 | 419 | 15 |
+| boxes on the central axis | `enclosing`, entities returned | 8,700 | 8,700 | 136 | 0 |
+| boxes on the central axis | `lookup`, entities returned | 0.4 | 0.4 | 1.9 | 4.5 |
+| boxes on the central axis | occupied prisms | 2 | 2 | 435 | 256 |
+| boxes on the central axis | boxes in the root prisms | 10,000 | 10,000 | 165 | 0 |
+| boxes on the mid-planes | share the occlusion cull hides, of 9,895 in the frustum | 31.8% | 50.5% | 67.4% | 67.3% |
+| boxes on the mid-planes | `bounding`, entities returned | 10,000 | 560 | 57 | 17 |
+| boxes on the mid-planes | `enclosing`, entities returned | 4,475 | 86 | 6.0 | 0 |
+| boxes on the mid-planes | `lookup`, entities returned | 0.08 | 0.3 | 0.6 | 1.2 |
+| boxes on the mid-planes | occupied prisms | 2 | 8,412 | 13,022 | 11,268 |
+| boxes on the mid-planes | boxes in the root prisms | 10,000 | 296 | 6 | 0 |
 
-The reads by prism do not: `lookup`, `enclosing` and `bounding` report what is filed in a prism, and a coarser prism
-holds more. With large boxes in the large world, `bounding` of a region cube returned 615, 62, 16 and 11 entities on
-average at 2, 4, 8 and 16, and `enclosing` of it 69, 5.7, 0.2 and 0. That is why 2 is not offered, though its entity
-queries were the cheapest: it filed 437 of those 10,000 boxes in the root prisms, where 4 filed 15.
+A query of a `Prism` walks every occupied prism, and a lower limit leaves fewer. Where boxes are far smaller than a
+cell the limit makes little difference. Over 100 queries of each kind in each scene, the region, frustum, ray,
+k-nearest and entity collision queries reported the same entities at every limit, and so did the collisions of 10
+regions.
 
-The cost of filing a box in every prism it reaches was measured before the limit was lowered from 16, on the lab host
+The reads by prism do not: `lookup`, `enclosing`, `bounding` and `boundedBy` report what is filed in a prism, and a
+coarser prism holds more.
+
+2 against 4, as measured: on the uniform, flat and long scenes 2 is the cheaper on inserts and on most queries, by up
+to half where the boxes are large. There `bounding` returns 10 to 15 times as much at 2 (36 times on long boxes),
+`enclosing` more than 10 times as much, and the occlusion cull hides about 7 points less. On the mid-planes 4 takes half
+to three quarters of the time of 2 on region, frustum and ray queries and hides 19 points more. The code takes 4.
+
+A limit of 4 has one bad case. A box that crosses the middle of the world in x and in y crosses a cell face at every
+level, so it is made coarser until it is filed in the two root prisms, however small it is. With all 10,000 boxes about
+the central axis, every one of them is in those two prisms at 2 and at 4: an insert takes 13 to 14 times what it takes
+at 8, a region query about 8 times, a frustum cull 4 times, `bounding` returns everything, and the occlusion cull hides
+nothing, where at 8 it hides 84%. With boxes on the mid-planes, 4 is the cheaper of 4 and 8 on every query, and the
+occlusion cull hides 50% against 67%.
+
+What the occlusion cull hides goes with the filing because it tests an entity when its walk reaches the first prism that
+lists it, against what has been drawn so far, and walks the prisms by the distance of their centres
+([DSOC status](DSOC_CURRENT_STATUS.md#node-order)).
+
+The cost of filing a box in every prism it reaches was first measured with the limit at 16, on the lab host
 hellmini (`lab-mac-m`) on 2026-12-23: `main` at `14acc1b8`, which filed a box in one prism and so lost it to queries of
 the other prisms, and the tree that made that change, which filed a box in at most 16, run in turn three times in one
 job. Each figure is the median of the three passes, and a pass is the median of 9 timed rounds after 3 warm-up rounds,
@@ -225,9 +343,10 @@ with Java assertions off.
 
 A query's cost goes with the number of occupied prisms, so boxes much wider than the cells asked for cost the most. With
 400 boxed entities in a world of 1, inserted at level 10 with half-widths 0.003 to 0.01 (a level 10 cell is about 0.001
-wide, so each box is filed at a coarser level, in up to 16 prisms), one `frustumCullVisible` of all of them took 0.07 ms
-in one prism each and 0.59 ms in at most 16, and one `entitiesInRegion` that finds 26 of them 0.024 ms and 0.43 ms. Region and cull times
-at world 65,536 are in [Ray intersection](RAY_INTERSECTION_API.md#region-and-cull-queries).
+wide, so each box is filed at a coarser level, in up to 16 prisms at the limit of that day), one `frustumCullVisible` of all of them took 0.07 ms
+in one prism each and 0.59 ms in at most 16, and one `entitiesInRegion` that finds 26 of them 0.024 ms and 0.43 ms.
+Region and cull times at world 65,536, also at 16, are in
+[Ray intersection](RAY_INTERSECTION_API.md#region-and-cull-queries).
 
 `enclosing(Spatial)` returns the smallest occupied prism that holds the whole of the volume's bounding box, or `null`. A
 box across the diagonal of the world cube is in neither root prism, so none holds it.

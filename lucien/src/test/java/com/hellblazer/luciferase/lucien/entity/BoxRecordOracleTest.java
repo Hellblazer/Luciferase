@@ -158,10 +158,9 @@ class BoxRecordOracleTest {
                     var large = model.get(id).large();
                     var at = position(large);
                     // The update moves the box as far as it moves the position: from the box's centre it ends centred
-                    // at the new one, whatever was written directly since
-                    var shape = manager.getEntityCollisionShape(id);
-                    manager.updateEntityPosition(id, inDomain(shape != null ? shape.getPosition()
-                                                                            : manager.getEntityBounds(id).getCenter()));
+                    // at the new one, whatever was written directly since. A box written after a shape is kept, and
+                    // is the one that moves; a shape's own box is centred where the shape is
+                    manager.updateEntityPosition(id, inDomain(manager.getEntityBounds(id).getCenter()));
                     var level = filing(large);
                     index.updateEntity(id, at, level);
                     model.put(id, new Live(large, at, level));

@@ -63,11 +63,12 @@ public class Prism<ID extends com.hellblazer.luciferase.lucien.entity.EntityID, 
     /**
      * The most prisms one bounded entity is filed in. A prism index always files a box in every prism it reaches, so
      * the spanning policy's limit alone (1000 by default) let a box a few cells wide take hundreds of entries. A box
-     * that reaches more is filed at the finest coarser level at which it does not. Of 4, 8 and 16, 4 cost least on
-     * inserts and queries when measured, or the same as the others where boxes are far smaller than a cell
-     * ({@code lucien/doc/PRISM_API.md} has the figures). The limit changes what the reads by prism ({@code lookup},
-     * {@code enclosing}, {@code bounding}) answer, and not what the region, ray, frustum, k-nearest or {@code findIn}
-     * queries report.
+     * that reaches more is filed at the finest coarser level at which it does not. A lower limit leaves fewer occupied
+     * prisms, and a query of this index walks them all; a box that crosses a face every level has on two axes, such as
+     * the middle of the world, goes to the root prisms, which costs much when many do
+     * ({@code lucien/doc/PRISM_API.md} has the figures for 2, 4, 8 and 16). The limit changes what the reads by prism
+     * ({@code lookup}, {@code enclosing}, {@code bounding}, {@code boundedBy}) answer and how much the occlusion cull
+     * hides, and not what the region, ray, frustum, k-nearest, collision or {@code findIn} queries report.
      */
     public static final int MOST_PRISMS_PER_BOX = 4;
 
