@@ -81,9 +81,10 @@ public class Prism<ID extends com.hellblazer.luciferase.lucien.entity.EntityID, 
      * reaches more prisms two levels coarser is filed there, in at most {@link #MOST_PRISMS_AT_THE_FLOOR}. Without
      * this floor a box that crosses a face of every level on two axes, such as one about the central axis of the world,
      * goes to the root prisms. Zero levels would end that entirely but file most boxes that straddle a face at their
-     * size level, which cost up to 4.2 times as much on region queries where boxes are spread evenly. Two levels keep
-     * those scenes within 7% of no floor and end it in part: with every box about the central axis a ray query takes
-     * 80 µs where a limit of 16 takes 19 ({@code lucien/doc/PRISM_API.md} has the figures).
+     * size level, which cost up to 3.5 times as much on region queries where boxes are spread evenly. Two levels keep
+     * those scenes within 16% of no floor, inside the spread between two runs, and end it in part: with every box about the
+     * central axis a ray query takes 65 µs where a limit of 16 takes 20 ({@code lucien/doc/PRISM_API.md} has the
+     * figures).
      */
     public static final int LEVELS_PAST_BOX_SIZE = 2;
 

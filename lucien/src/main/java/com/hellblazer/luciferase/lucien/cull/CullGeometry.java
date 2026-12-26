@@ -52,7 +52,7 @@ extends com.hellblazer.luciferase.lucien.SpatialIndexGeometry<ID>,
 
     /**
      * The occupied nodes of that order the frustum can reach: those
-     * {@link FrustumCullProvider#frustumAdmitsNode} accepts.
+     * {@link Culler#frustumAdmitsNode} accepts.
      */
     Stream<SpatialNodeImpl<ID>> getFrustumAdmittedNodes(Frustum3D frustum, Point3f cameraPosition);
 

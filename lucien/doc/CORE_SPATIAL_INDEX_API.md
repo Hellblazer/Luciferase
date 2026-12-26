@@ -202,9 +202,10 @@ Under `memoryOptimized()`, and under `adaptive()` when it takes the memory-effic
 file a spanning box in the cell of its centre, and across its cells as well only when it is more than two cells wide.
 When the centre is outside the domain they file it as the spanning row above says.
 
-A `Prism` spans by default and takes no other policy. It files a box in at most 4 prisms
-(`Prism.MOST_PRISMS_PER_BOX`), at the level asked for or a coarser one, and a box wholly outside its world at its
-position.
+A `Prism` spans by default and takes no other policy. It files a box at the level asked for or a coarser one, in at
+most 4 prisms (`Prism.MOST_PRISMS_PER_BOX`) or, where that would make it more than two levels coarser than its own size
+asks, in at most 12 ([PRISM_API.md](PRISM_API.md#the-limit-on-prisms-per-box)), and a box wholly outside its world at
+its position.
 
 `updateEntity` translates the bounds with the position and files the entity again under the spanning policy, at the
 level given, as `insert` would.
