@@ -1126,11 +1126,10 @@ public class CollisionDetector {
             
             if (closestFace >= 0) {
                 var face = hull.getFaces().get(closestFace);
-                var normal = new Vector3f(face.normal);
-                normal.scale(-1); // Point outward from hull
+                var normal = new Vector3f(face.normal); // out of the hull, as for a centre outside it
                 var penetration = sphere.getRadius() + minDist;
                 var contactPoint = new Point3f();
-                contactPoint.scaleAdd(-minDist, face.normal, sphereCenter);
+                contactPoint.scaleAdd(minDist, face.normal, sphereCenter);
                 
                 return CollisionResult.collision(contactPoint, normal, penetration);
             }
@@ -1187,7 +1186,59 @@ public class CollisionDetector {
         return gjkEpa(obb, hull);
     }
     
+    /**
+     * A capsule whose segment meets a hull that has an inside is pushed out through the face that takes the least: by
+     * the radius and by how far the deeper end of the segment is behind that face. For a segment of no length that is
+     * what a sphere gets. Null if the segment stays outside.
+     */
+    private static CollisionResult capsuleIntoConvexHull(CapsuleShape capsule, ConvexHullShape hull) {
+        var p1 = capsule.getEndpoint1();
+        var p2 = capsule.getEndpoint2();
+        var enter = 0.0f;
+        var leave = 1.0f;
+        var least = Float.MAX_VALUE;
+        var out = new Vector3f();
+        var contactPoint = new Point3f();
+
+        for (var face : hull.getFaces()) {
+            var v0 = hull.getVertices().get(face.v0);
+            var toPoint = new Vector3f();
+            toPoint.sub(p1, v0);
+            var first = toPoint.dot(face.normal);
+            toPoint.sub(p2, v0);
+            var second = toPoint.dot(face.normal);
+
+            if (first > 0 && second > 0) {
+                return null;
+            }
+            if (first > 0) {
+                enter = Math.max(enter, first / (first - second));
+            } else if (second > 0) {
+                leave = Math.min(leave, first / (first - second));
+            }
+
+            var behind = -Math.min(first, second);
+            if (behind < least) {
+                least = behind;
+                out.set(face.normal);
+                contactPoint.scaleAdd(behind, face.normal, first < second ? p1 : p2);
+            }
+        }
+
+        if (enter > leave) {
+            return null;
+        }
+        return CollisionResult.collision(contactPoint, out, capsule.getRadius() + least);
+    }
+
     private static CollisionResult capsuleVsConvexHull(CapsuleShape capsule, ConvexHullShape hull) {
+        if (hull.getFaces().size() > 1) { // a flat triangle has no inside
+            var into = capsuleIntoConvexHull(capsule, hull);
+            if (into != null) {
+                return into;
+            }
+        }
+
         var p1 = capsule.getEndpoint1();
         var p2 = capsule.getEndpoint2();
         
@@ -1202,9 +1253,9 @@ public class CollisionDetector {
             var v2 = hull.getVertices().get(face.v2);
             
             // Find closest point on capsule line to this triangle
-            for (float t = 0; t <= 1.0f; t += 0.1f) {
+            for (var step = 0; step <= 10; step++) { // counted, so that the second end is one of them
                 var pointOnCapsule = new Point3f();
-                pointOnCapsule.interpolate(p1, p2, t);
+                pointOnCapsule.interpolate(p1, p2, step / 10f);
                 
                 var pointOnTriangle = closestPointOnTriangle(pointOnCapsule, v0, v1, v2);
                 var dist = pointOnCapsule.distance(pointOnTriangle);
@@ -1243,12 +1294,7 @@ public class CollisionDetector {
             var v0 = new Point3f();
             var v1 = new Point3f();
             var v2 = new Point3f();
-            mesh.getMeshData().getTriangleVertices(i, v0, v1, v2);
-            
-            // Add mesh position offset
-            v0.add(mesh.getPosition());
-            v1.add(mesh.getPosition());
-            v2.add(mesh.getPosition());
+            mesh.getMeshData().getTriangleVertices(i, v0, v1, v2); // in the world already
             
             // Mesh vertex embedded in the hull: real penetration is the depth to the nearest hull face, with the
             // outward face normal as the contact normal (Luciferase-p6e5g) — not a fabricated 0.1f.
