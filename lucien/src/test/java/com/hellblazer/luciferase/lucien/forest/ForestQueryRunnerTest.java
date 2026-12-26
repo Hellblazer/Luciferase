@@ -874,12 +874,95 @@ class ForestQueryRunnerTest {
     }
 
     /**
+     * Three trees asked in order: one with an entity no query here matches or ranks first, an empty one, and the one
+     * holding {@code E}, which moves into the empty one once that has been judged to hold nothing.
+     */
+    private Trees movedIntoAnEmptyTreeJustJudged() {
+        var trees = new Trees(3); // F's, D, S
+        trees.insert(0, F, new Point3f(AT.x + 30, AT.y, AT.z));
+        trees.insert(2, E, AT);
+        var move = once(() -> trees.move(E, 2, 1));
+        trees.probe(new Probe() {
+            @Override
+            public void judged(int tree, int round) {
+                if (tree == 1) {
+                    move.run();
+                }
+            }
+        });
+        return trees;
+    }
+
+    /**
+     * The departure notes are marked before a tree is judged: a tree judged to hold nothing, and moved into before its
+     * read ends, is read again.
+     */
+    @ParameterizedTest
+    @EnumSource(MidMove.Query.class)
+    void aMoveIntoAnEmptyTreeJustJudgedIsFollowed(MidMove.Query query) {
+        var trees = movedIntoAnEmptyTreeJustJudged();
+
+        var found = query.ask(trees.forest, queries, AT);
+
+        assertFalse(trees.index.get(2).containsEntity(E), "moved");
+        assertOnce(found, E);
+    }
+
+    /** The same for a nearest neighbor query with a limit, which leaves a tree unlocked by its distance. */
+    @Test
+    void aMoveIntoAnEmptyTreeJustJudgedIsFollowedWithinALimit() {
+        var trees = movedIntoAnEmptyTreeJustJudged();
+
+        var found = queries.findKNearestNeighbors(AT, 5, 5);
+
+        assertFalse(trees.index.get(2).containsEntity(E), "moved");
+        assertEquals(List.of(E), found);
+    }
+
+    /** The same for the level queries, the three trees one to a level. */
+    @ParameterizedTest
+    @ValueSource(booleans = { true, false })
+    void aLevelQueryFollowsAMoveIntoAnEmptyTreeJustJudged(boolean nearest) {
+        var forest = new HierarchicalForest<MortonKey, LongEntityID, String>(ids);
+        var index = new ArrayList<Octree<LongEntityID, String>>();
+        var trees = new ArrayList<String>();
+        for (var level = 0; level < 3; level++) {
+            var octree = new Octree<LongEntityID, String>(ids, 10, (byte) 20);
+            index.add(octree);
+            trees.add(forest.addTree(octree, TreeMetadata.builder()
+                                                         .name("l" + level)
+                                                         .treeType(TreeMetadata.TreeType.OCTREE)
+                                                         .property("hierarchyLevel", level)
+                                                         .build()));
+        }
+        index.get(0).insert(F, new Point3f(AT.x + 30, AT.y, AT.z), (byte) 10, "content");
+        index.get(2).insert(E, AT, (byte) 10, "content");
+        var move = once(() -> elsewhere(() -> assertTrue(forest.moveEntity(E, trees.get(2), trees.get(1)), "moved")));
+        forest.queryProbe = new QueryProbe() {
+            @Override
+            public void judged(String treeId) {
+                if (treeId.equals(trees.get(1))) {
+                    move.run();
+                }
+            }
+        };
+
+        var found = nearest ? forest.hierarchicalKNN(AT, 1)
+                            : forest.hierarchicalQuery(AT, 5, HierarchicalForest.QueryMode.ALL_LEVELS);
+
+        assertFalse(index.get(2).containsEntity(E), "moved");
+        assertEquals(List.of(E), found);
+    }
+
+    /**
      * T15: a tree read again that holds the entity has judged it, whether or not it matches. It matches nothing here,
-     * while its tree may still hold an answer: it is in the corner of the query's box, outside its radius.
+     * while its tree may still hold an answer: the box around that tree's two positions comes within the radius, and
+     * neither position does.
      */
     @Test
     void anEntityATreeReadAgainHoldsIsNotLookedForFurther() {
         var trees = new Trees(3); // D, E, S
+        trees.insert(0, F, new Point3f(AT.x + 60, AT.y, AT.z));
         trees.insert(2, E, new Point3f(AT.x + 40, AT.y + 40, AT.z));
         var first = once(() -> trees.move(E, 2, 0));
         var second = once(() -> trees.move(E, 0, 1));
