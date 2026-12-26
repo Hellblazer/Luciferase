@@ -523,6 +523,20 @@ public class HierarchicalForest<Key extends SpatialKey<Key>, ID extends EntityID
     }
 
     /**
+     * An entity taken out of a tree through an entity manager leaves the level that tracked it there, and its count. One
+     * a mover took away has gone to its new tree in {@link #levelDeparted} by the time it is taken out, and stays. A
+     * removal made straight from a tree's index reaches no hook, and the levels keep it.
+     */
+    @Override
+    void entityReleased(String treeId, ID entityId) {
+        var level = treeLevels.get(treeId);
+        if (level != null && levels.get(level).entityToTree.remove(entityId, treeId)) {
+            levels.get(level).entityCount.decrementAndGet();
+            entityLevels.remove(entityId, level);
+        }
+    }
+
+    /**
      * The levels follow an entity that any mover takes to another tree: within a level its tree changes, across levels
      * it leaves the one and joins the other, and the counts follow. An entity the levels do not track, or whose tree they
      * do not know, stays as it is.

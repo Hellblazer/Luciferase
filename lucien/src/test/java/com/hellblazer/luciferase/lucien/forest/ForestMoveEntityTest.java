@@ -135,6 +135,23 @@ class ForestMoveEntityTest {
     }
 
     @Test
+    void aRemovalThroughAManagerLowersItsLevelsCount() {
+        var forest = new HierarchicalForest<MortonKey, LongEntityID, String>(ids);
+        var source = index();
+        var from = forest.addTree(source, Movers.level(0));
+        forest.getTree(from).expandGlobalBounds(new EntityBounds(AT, AT));
+        var manager = new ForestEntityManager<>(forest, ids, Movers.to(from));
+        manager.insertInto(from, E, "content", AT, null);
+        forest.insertAtLevel(E, "content", AT, 0, null);
+        assertEquals(1, forest.getHierarchyStatistics().levelStats.get(0).entityCount);
+
+        assertTrue(manager.remove(E));
+
+        assertEquals(0, forest.getHierarchyStatistics().levelStats.get(0).entityCount);
+        assertEquals(-1, forest.getEntityLevel(E));
+    }
+
+    @Test
     void theLevelsFollowAMoveAcrossThem() {
         var forest = new HierarchicalForest<MortonKey, LongEntityID, String>(ids);
         var source = index();
