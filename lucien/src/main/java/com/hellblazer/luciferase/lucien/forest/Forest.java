@@ -865,13 +865,15 @@ public class Forest<Key extends SpatialKey<Key>, ID extends EntityID, Content> {
 
         var reads = new HashMap<String, Read>();
         var found = new ArrayList<T>();
+        // The ids some read has seen under its lock: those found, gathered once there is a note to hold them against,
+        // and those a tree read again was found to hold
         var seen = new HashSet<ID>();
         Consumer<Answer<T, ID>> take = answer -> {
             reads.put(answer.treeId(), answer.read());
             found.addAll(answer.part());
-            answer.part().forEach(hit -> seen.add(idOf.apply(hit)));
             seen.addAll(answer.held());
         };
+        var gathered = 0; // of the hits found, those whose ids are in seen
 
         var ask = asking.apply(List.of());
         var executor = pool.apply(trees.size());
@@ -888,7 +890,11 @@ public class Forest<Key extends SpatialKey<Key>, ID extends EntityID, Content> {
         Set<ID> open = null; // any entity
         for (var round = 1;; round++) {
             var noted = new LinkedHashMap<ID, List<DepartureLog.Note<ID>>>();
-            for (var note = cursor.next; note != null; note = note.next) {
+            var first = cursor.next;
+            for (; first != null && gathered < found.size(); gathered++) {
+                seen.add(idOf.apply(found.get(gathered)));
+            }
+            for (var note = first; note != null; note = note.next) {
                 cursor = note;
                 if (!seen.contains(note.id) && (open == null || open.contains(note.id))) {
                     noted.computeIfAbsent(note.id, id -> new ArrayList<>(1)).add(note);
