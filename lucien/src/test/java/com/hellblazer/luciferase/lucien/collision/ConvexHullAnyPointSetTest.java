@@ -16,6 +16,7 @@ import java.util.List;
 import java.util.Random;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -203,6 +204,16 @@ class ConvexHullAnyPointSetTest {
             }
         }
         assertTrue(inside > 100 && hits > 1000, "queries that meet the hull: inside " + inside + ", hit " + hits);
+    }
+
+    /** A flat hull holds nothing off its triangle, so a sphere beside its plane does not meet it. */
+    @Test
+    void aSphereAwayFromAFlatHullDoesNotMeetIt() {
+        var hull = new ConvexHullShape(new Point3f(), List.of(new Point3f(0, 0, 10), new Point3f(10, 0, 10),
+                                                              new Point3f(5, 10, 10)));
+        for (var z : new float[] { 2, 18 }) {
+            assertFalse(hull.collidesWith(new SphereShape(new Point3f(5, 5, z), 3)).collides, "a sphere at z " + z);
+        }
     }
 
     @Test
