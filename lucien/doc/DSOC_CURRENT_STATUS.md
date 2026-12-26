@@ -80,15 +80,19 @@ Share of the hidden entity-frames DSOC culls, against the dense oracle (seed 0):
 
 | Scene | Octree | Tetree | Prism |
 | ----- | -----: | -----: | ----: |
-| slabs, arc camera | 70.0% (2631 of 3757) | 72.0% | 68.0% (2556 of 3757) |
-| walls, arc camera | 94.4% (10286 of 10899) | 95.0% | 93.8% (10228 of 10899) |
-| slabs, orbiting rolling camera | 45.1% (564 of 1250) | 47.0% | 46.2% (577 of 1250) |
-| camera inside | 39.3% (157 of 400) | 39.0% (156 of 400) | 39.3% (157 of 400) |
-| near-plane slabs (near plane 0.001, every other slab across it), camera inside | 25.6% (20 of 78) | 25.6% | 25.6% (20 of 78) |
-| moving entities, deferred moves | 67.4% | 65.8% | 63.8% |
+| slabs, arc camera | 70.0% (2631 of 3757) | 72.0% | 65.5% (2462 of 3757) |
+| walls, arc camera | 94.4% (10286 of 10899) | 95.0% | 93.7% (10209 of 10899) |
+| slabs, orbiting rolling camera | 45.1% (564 of 1250) | 47.0% | 45.8% (573 of 1250) |
+| camera inside | 39.3% (157 of 400) | 39.0% (156 of 400) | 39.5% (158 of 400) |
+| near-plane slabs (near plane 0.001, every other slab across it), camera inside | 25.6% (20 of 78) | 25.6% | 26.9% (21 of 78) |
+| moving entities, deferred moves | 67.4% | 65.8% | 61.5% |
 
-The table is what `DsocOcclusionCorrectnessTest` printed on 2026-12-23. `Prism` now files a box in up to 16 prisms; the
-paragraphs below compare earlier figures with each other, as measured then.
+The table is what `DsocOcclusionCorrectnessTest` printed on 2026-12-25. The `Prism` column differs from the one of
+2026-12-23 (68.0%, 93.8%, 46.2%, 39.3%, 25.6% and 63.8%, top to bottom). Every scene moves entities, and on that date a moved box
+was refiled in the one prism of its position; it is now refiled in the prisms its box meets, as an insert files it (a
+`Prism` files a box in up to 16). With that one step put back to filing by position, the test prints the 2026-12-23 column
+again. The inserted scene is filed the same either way, and its first frame culls the same. The paragraphs below compare
+earlier figures with each other, as measured then.
 
 Two things moved these figures since the figures at PR 412, and they are separate. The standard cull used to miss visible
 entities (below), which changed what is in the result and so the count of hidden entity-frames. And `Prism`'s walk was in
@@ -103,7 +107,8 @@ and the standard-cull misses in it below) are from the earlier scene and are not
 
 Without the node test (`withEnableNodeOcclusion(false)`) the Octree figures are 65.7% (slabs), 93.7% (walls), 44.6%
 (orbit), 39.3% (camera inside), 25.6% (near plane) and 63.6% (moving); the Tetree 67.5%, 94.3%, 45.2%, 39.0%, 25.6%
-and 63.4%; the Prism figures do not change. Choosing the face turned to the eye rather than the nearer face by depth
+and 63.4%; the Prism figures did not change then. On 2026-12-25 they are the column above in five scenes and 61.1% in the
+moving one. Choosing the face turned to the eye rather than the nearer face by depth
 changed nothing in the arc, walls and orbit scenes and added 4 entity-frames (14 to 18 of 76) in the earlier near-plane
 scene (near plane 0.005; not re-measured on the current one).
 

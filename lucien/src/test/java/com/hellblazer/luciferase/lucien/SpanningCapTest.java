@@ -632,6 +632,27 @@ class SpanningCapTest {
         assertFound(index, kind, ID);
     }
 
+    /** A move files a box in the prisms it meets where it now is, as an insert does, not in the one of its position. */
+    @Test
+    void aMovedPrismBoxStaysInTheCellsOfItsBox() {
+        var from = new Point3f(0.3f, 0.1f, 0.3f);
+        var to = new Point3f(0.5f, 0.2f, 0.6f);
+        var moved = new Prism<LongEntityID, String>(new SequentialLongIDGenerator(), 1.0f, 21);
+        moved.insert(ID, from, (byte) 10, "a", around(from, 0.05f));
+        var inserted = new Prism<LongEntityID, String>(new SequentialLongIDGenerator(), 1.0f, 21);
+        inserted.insert(ID, to, (byte) 10, "a", around(to, 0.05f));
+        assertTrue(inserted.getEntitySpanCount(ID) > 1, "fixture: the box spans");
+
+        moved.updateEntity(ID, to, (byte) 10);
+
+        assertEquals(inserted.getEntityLocations(ID), moved.getEntityLocations(ID));
+    }
+
+    private static EntityBounds around(Point3f p, float radius) {
+        return new EntityBounds(new Point3f(p.x - radius, p.y - radius, p.z - radius),
+                                new Point3f(p.x + radius, p.y + radius, p.z + radius));
+    }
+
     /** Node splits pass a box down into their children only while its cells stay within the policy's limit. */
     @ParameterizedTest
     @EnumSource(names = { "OCTREE", "TETREE" })
