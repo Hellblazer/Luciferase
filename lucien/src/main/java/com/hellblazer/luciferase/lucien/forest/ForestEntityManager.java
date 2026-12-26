@@ -320,17 +320,18 @@ public class ForestEntityManager<Key extends SpatialKey<Key>, ID extends EntityI
      * A tree has been removed or emptied, and what it held went with it: an entity this manager still has in it is gone,
      * and its ID is free to insert again. A split or a merge moves its entities out before it removes a tree. An emptied
      * tree stays in the forest, and what it holds by now is still tracked.
+     * <p>
+     * Takes neither this manager's lock nor an index's, so that a tree removed from inside a write to another waits for
+     * neither. Each record is looked at and dropped in one step of the map, which every other write of that record waits
+     * for; whether the tree holds the entity is read without a lock.
      */
     private void forget(String treeId) {
-        lock.writeLock().lock();
-        try {
-            var tree = forest.getTree(treeId);
-            entityLocations.entrySet()
-                           .removeIf(entry -> entry.getValue().getTreeId().equals(treeId)
-                           && (tree == null || !tree.getSpatialIndex().containsEntity(entry.getKey())));
-        } finally {
-            lock.writeLock().unlock();
-        }
+        var tree = forest.getTree(treeId);
+        var held = tree == null ? null : tree.getSpatialIndex().getEntityManager();
+        entityLocations.keySet()
+                       .forEach(entityId -> entityLocations.computeIfPresent(entityId, (id, location) -> location
+                       .getTreeId()
+                       .equals(treeId) && (held == null || !held.containsEntity(id)) ? null : location));
     }
 
     /**

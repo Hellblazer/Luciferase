@@ -17,16 +17,19 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * A forest query takes the lock of no tree that has nothing to answer it with, so a listener that queries from inside a
- * write to one tree waits for no write to such a tree. Each case would hang if a query locked a tree before it looked
- * whether the tree can answer; the waits here are bounded, so that it fails.
+ * What a listener does from inside a write to one tree waits for no lock it need not. A forest query takes the lock of no
+ * tree that has nothing to answer it with, and a tree removed there waits for no entity manager. Each case would hang
+ * otherwise; the waits here are bounded, so that it fails.
  *
  * @author hal.hildebrand
  */
@@ -69,16 +72,18 @@ class ForestQueryLockTest {
         try {
             return future.get(10, TimeUnit.SECONDS);
         } catch (Exception e) {
-            throw new AssertionError("still waiting: a query took the lock of a tree it has nothing to ask", e);
+            throw new AssertionError("still waiting: a lock was waited for that a listener must not wait for", e);
         }
     }
 
     /**
-     * Run {@code query} from inside the next write to the index: its change listener is told with the write lock held.
+     * Run {@code query} from inside the next write of this entity to the index, once: its change listener is told with the
+     * write lock held, and more than once by one write.
      */
     private static void onNextWrite(Octree<LongEntityID, String> index, LongEntityID id, Runnable query) {
+        var run = new AtomicBoolean();
         index.getEntityManager().addChangeListener(changed -> {
-            if (changed.equals(id)) {
+            if (changed.equals(id) && run.compareAndSet(false, true)) {
                 query.run();
             }
         });
@@ -160,5 +165,36 @@ class ForestQueryLockTest {
         queries.shutdown();
 
         assertEquals(List.of(IN_A), found.get());
+    }
+
+    /**
+     * A listener inside a write to one tree removes another, while a manager's insert, which holds the manager's lock,
+     * waits to write the first: forgetting what the removed tree held waits for no lock, so neither waits for the other.
+     */
+    @Test
+    void aTreeRemovedFromAListenerDoesNotWaitForAManagerThatWaitsForTheListenersTree() throws Exception {
+        var forest = new Forest<MortonKey, LongEntityID, String>();
+        var ids = new SequentialLongIDGenerator();
+        var x = new Octree<LongEntityID, String>(ids, 10, (byte) 20);
+        var xId = forest.addTree(x);
+        var goneId = forest.addTree(new Octree<LongEntityID, String>(ids, 10, (byte) 20));
+        var manager = new ForestEntityManager<>(forest, ids, Movers.to(xId));
+        manager.insertInto(goneId, IN_A, "content", NEAR_A, null);
+        var inserter = new AtomicReference<Thread>();
+        var removed = new AtomicReference<Boolean>();
+        onNextWrite(x, NEW_A, () -> {
+            inserter.set(MidMove.start("inserter", () -> manager.insertInto(xId, NEW_B, "content", NEAR_B, null)));
+            MidMove.awaitQueued(inserter.get());
+            removed.set(forest.removeTree(goneId));
+        });
+
+        var writers = threads(1);
+        within(CompletableFuture.runAsync(() -> x.insert(NEW_A, NEAR_A, (byte) 10, "content"), writers));
+        writers.shutdown();
+        MidMove.finish(inserter.get());
+
+        assertEquals(Boolean.TRUE, removed.get());
+        assertNull(manager.getEntityLocation(IN_A), "forgotten with its tree");
+        assertNotNull(manager.getEntityLocation(NEW_B), "and the insert was made");
     }
 }
