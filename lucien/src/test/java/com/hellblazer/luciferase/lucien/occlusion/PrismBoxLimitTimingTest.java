@@ -25,8 +25,8 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * What the number of prisms one box may take costs and answers, at 2, 4, 8 and 16
- * ({@code Prism.MOST_PRISMS_PER_BOX}; the figures in {@code lucien/doc/PRISM_API.md}). It prints, for each scene, the
+ * What the number of prisms one box may take costs and answers, at 2, 4, 8 and 16, and at 4 with the prototype's floor
+ * at the box's size level (C0) and two levels past it (C2) ({@code Prism.MOST_PRISMS_PER_BOX}; the figures in {@code lucien/doc/PRISM_API.md}). It prints, for each scene, the
  * prisms the boxes are filed in, the time of each operation at each limit, the sizes of the answers that go by prism and
  * what the occlusion cull hides; and it fails if an entity query answers differently at two limits.
  * <p>
@@ -40,8 +40,14 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @Timeout(1700)
 class PrismBoxLimitTimingTest {
 
-    /** The first is the shipped limit: ratios are taken against it. */
-    private static final int[] LIMITS = { 4, 2, 8, 16 };
+    /** A limit on the prisms a box takes, alone or with the prototype's floor at the box's size. */
+    private record Rule(String name, int limit, int levelsPastBoxSize) {
+    }
+
+    /** The first is the shipped rule: ratios are taken against it. */
+    private static final int    OFF    = Integer.MAX_VALUE;
+    private static final Rule[] RULES  = { new Rule("L4", 4, OFF), new Rule("L2", 2, OFF), new Rule("L8", 8, OFF),
+                                           new Rule("L16", 16, OFF), new Rule("C0", 4, 0), new Rule("C2", 4, 2) };
     private static final int   PASSES = 3;
     private static final int   WARM   = 2;
     private static final int   ROUNDS = 9;
@@ -81,20 +87,23 @@ class PrismBoxLimitTimingTest {
                            world * (0.02f + 0.96f * random.nextFloat()));
     }
 
-    private static Prism<LongEntityID, String> empty(Scene s, int limit) {
+    private static Prism<LongEntityID, String> empty(Scene s, Rule rule) {
         var index = new Prism<LongEntityID, String>(new SequentialLongIDGenerator(), s.world(), 21);
         try {
             var field = Prism.class.getDeclaredField("mostPrismsPerBox");
             field.setAccessible(true);
-            field.setInt(index, limit);
+            field.setInt(index, rule.limit());
+            var past = Prism.class.getDeclaredField("levelsPastBoxSize");
+            past.setAccessible(true);
+            past.setInt(index, rule.levelsPastBoxSize());
         } catch (ReflectiveOperationException e) {
             throw new AssertionError(e);
         }
         return index;
     }
 
-    private static Prism<LongEntityID, String> build(Scene s, int limit) {
-        var index = empty(s, limit);
+    private static Prism<LongEntityID, String> build(Scene s, Rule rule) {
+        var index = empty(s, rule);
         var random = new Random(42);
         var middle = s.world() / 2;
         for (int i = 0; i < s.n(); i++) {
@@ -146,8 +155,8 @@ class PrismBoxLimitTimingTest {
      * The scene's entities with {@value #SLABS} thin slabs between the camera and them, which hide part of what the
      * camera's frustum holds, and the occlusion cull of it.
      */
-    private static DsocController<?, LongEntityID, String> occluded(Scene s, int limit, Camera camera) throws Exception {
-        var index = build(s, limit);
+    private static DsocController<?, LongEntityID, String> occluded(Scene s, Rule rule, Camera camera) throws Exception {
+        var index = build(s, rule);
         var random = new Random(43);
         var w = s.world();
         for (int i = 0; i < SLABS; i++) {
@@ -169,11 +178,11 @@ class PrismBoxLimitTimingTest {
 
     /** Every limit in every round, the order rotating; the median and ratio to the first limit of each. */
     private static void time(String scene, String row, int operations, List<IntToLongFunction> byLimit) {
-        var times = new double[LIMITS.length][ROUNDS];
-        var found = new long[LIMITS.length];
+        var times = new double[RULES.length][ROUNDS];
+        var found = new long[RULES.length];
         for (int r = 0; r < WARM + ROUNDS; r++) {
-            for (int j = 0; j < LIMITS.length; j++) {
-                int k = (j + r) % LIMITS.length;
+            for (int j = 0; j < RULES.length; j++) {
+                int k = (j + r) % RULES.length;
                 var start = System.nanoTime();
                 var f = byLimit.get(k).applyAsLong(r);
                 var elapsed = (System.nanoTime() - start) / 1000.0 / operations;
@@ -184,7 +193,7 @@ class PrismBoxLimitTimingTest {
             }
         }
         var line = new StringBuilder("PRISM-LIMIT TIME | " + scene + " | " + row);
-        for (int k = 0; k < LIMITS.length; k++) {
+        for (int k = 0; k < RULES.length; k++) {
             var ratios = new double[ROUNDS];
             for (int r = 0; r < ROUNDS; r++) {
                 ratios[r] = times[k][r] / times[0][r];
@@ -192,7 +201,7 @@ class PrismBoxLimitTimingTest {
             var sorted = times[k].clone();
             Arrays.sort(sorted);
             Arrays.sort(ratios);
-            line.append(String.format(" | L%d us=%.3f to4=%.2f found=%.1f", LIMITS[k], sorted[ROUNDS / 2],
+            line.append(String.format(" | %s us=%.3f to4=%.2f found=%.1f", RULES[k].name(), sorted[ROUNDS / 2],
                                       ratios[ROUNDS / 2], found[k] / (double) (ROUNDS * operations)));
         }
         System.out.println(line);
@@ -200,7 +209,7 @@ class PrismBoxLimitTimingTest {
 
     private static List<IntToLongFunction> each(java.util.function.IntFunction<IntToLongFunction> byLimit) {
         var all = new ArrayList<IntToLongFunction>();
-        for (int k = 0; k < LIMITS.length; k++) {
+        for (int k = 0; k < RULES.length; k++) {
             all.add(byLimit.apply(k));
         }
         return all;
@@ -266,31 +275,34 @@ class PrismBoxLimitTimingTest {
     @SuppressWarnings("unchecked")
     private static void measure(Scene s) throws Exception {
         System.out.println("PRISM-LIMIT SCENE | " + s);
-        Prism<LongEntityID, String>[] index = new Prism[LIMITS.length];
-        DsocController<?, LongEntityID, String>[] occlusion = new DsocController[LIMITS.length];
+        Prism<LongEntityID, String>[] index = new Prism[RULES.length];
+        DsocController<?, LongEntityID, String>[] occlusion = new DsocController[RULES.length];
         var camera = Camera.of(s.world());
-        for (int k = 0; k < LIMITS.length; k++) {
-            index[k] = build(s, LIMITS[k]);
+        for (int k = 0; k < RULES.length; k++) {
+            index[k] = build(s, RULES[k]);
             var entries = 0L;
             var coarser = 0;
             var root = 0;
+            var widest = 0;
             for (int i = 0; i < s.n(); i++) {
                 var locations = index[k].getEntityManager().getEntityLocations(new LongEntityID(i));
                 entries += locations.size();
+                widest = Math.max(widest, locations.size());
                 var level = locations.iterator().next().getLevel();
                 coarser += level < s.level() ? 1 : 0;
                 root += level == 0 ? 1 : 0;
             }
-            System.out.printf("PRISM-LIMIT SHAPE | %s | L%d prisms=%d perBox=%.2f coarser=%d root=%d%n", s.name(),
-                              LIMITS[k], index[k].nodeCount(), entries / (double) s.n(), coarser, root);
-            occlusion[k] = occluded(s, LIMITS[k], camera);
+            System.out.printf("PRISM-LIMIT SHAPE | %s | %s prisms=%d perBox=%.2f widest=%d coarser=%d root=%d%n",
+                              s.name(), RULES[k].name(), index[k].nodeCount(), entries / (double) s.n(), widest, coarser,
+                              root);
+            occlusion[k] = occluded(s, RULES[k], camera);
         }
 
         for (int pass = 1; pass <= PASSES; pass++) {
             var scene = s.name() + " | pass " + pass;
             // queries no earlier pass has asked: an index keeps the answers of its k-nearest queries
             var fresh = 100_000 * pass;
-            time(scene, "insert", s.n(), each(k -> r -> build(s, LIMITS[k]).nodeCount()));
+            time(scene, "insert", s.n(), each(k -> r -> build(s, RULES[k]).nodeCount()));
             time(scene, "region", 20, each(k -> r -> {
                 var random = new Random(2000 + r + fresh);
                 long found = 0;
@@ -357,14 +369,14 @@ class PrismBoxLimitTimingTest {
     private static void hidden(Scene s, DsocController<?, LongEntityID, String>[] occlusion, Camera camera)
     throws Exception {
         var most = 0;
-        for (int k = 0; k < LIMITS.length; k++) {
-            var plain = build(s, LIMITS[k]);
+        for (int k = 0; k < RULES.length; k++) {
+            var plain = build(s, RULES[k]);
             var holds = plain.frustumCullVisible(camera.frustum(), camera.eye()).size();
             var shown = DsocOcclusionCorrectnessTest.ids(
             occlusion[k].frustumCullVisibleWithDSOC(camera.frustum(), camera.eye()));
             shown.removeIf(id -> id.getValue() >= s.n());
-            System.out.printf("PRISM-LIMIT DSOC | %s | L%d entities=%d in-frustum=%d shown=%d hidden=%.1f%%%n",
-                              s.name(), LIMITS[k], s.n(), holds, shown.size(),
+            System.out.printf("PRISM-LIMIT DSOC | %s | %s entities=%d in-frustum=%d shown=%d hidden=%.1f%%%n",
+                              s.name(), RULES[k].name(), s.n(), holds, shown.size(),
                               100.0 * (holds - shown.size()) / Math.max(1, holds));
             most = Math.max(most, holds - shown.size());
         }
@@ -377,7 +389,7 @@ class PrismBoxLimitTimingTest {
      */
     private static void compare(Scene s, Prism<LongEntityID, String>[] index) {
         var random = new Random(77);
-        var byPrism = new long[3][LIMITS.length];
+        var byPrism = new long[3][RULES.length];
         var queries = 100;
         for (int q = 0; q < queries; q++) {
             var c = cube(random, s.world());
@@ -393,8 +405,8 @@ class PrismBoxLimitTimingTest {
             var knn = index[0].kNearestNeighbors(near, 10, Float.MAX_VALUE);
             var touching = pairs(index[0], id);
             var inRegion = q < 10 ? pairs(index[0], c) : null;
-            for (int k = 0; k < LIMITS.length; k++) {
-                var where = s.name() + " at " + LIMITS[k] + ", query " + q;
+            for (int k = 0; k < RULES.length; k++) {
+                var where = s.name() + " at " + RULES[k].name() + ", query " + q;
                 if (k > 0) {
                     assertEquals(region, values(index[k].entitiesInRegion(c).stream().toList()), where + ": region");
                     assertEquals(culled, values(index[k].frustumCullVisible(frustum, from)
@@ -420,8 +432,8 @@ class PrismBoxLimitTimingTest {
         var names = new String[] { "bounding", "enclosing", "lookup" };
         for (int j = 0; j < names.length; j++) {
             var line = new StringBuilder("PRISM-LIMIT ANSWERS | " + s.name() + " | " + names[j]);
-            for (int k = 0; k < LIMITS.length; k++) {
-                line.append(String.format(" | L%d %.2f", LIMITS[k], byPrism[j][k] / (double) queries));
+            for (int k = 0; k < RULES.length; k++) {
+                line.append(String.format(" | %s %.2f", RULES[k].name(), byPrism[j][k] / (double) queries));
             }
             System.out.println(line);
         }

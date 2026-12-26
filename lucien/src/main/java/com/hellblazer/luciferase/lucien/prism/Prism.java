@@ -74,6 +74,13 @@ public class Prism<ID extends com.hellblazer.luciferase.lucien.entity.EntityID, 
     /** {@link #MOST_PRISMS_PER_BOX}, except in a test that compares what the index answers at other limits. */
     int mostPrismsPerBox = MOST_PRISMS_PER_BOX;
 
+    /**
+     * A prototype rule, off at {@link Integer#MAX_VALUE}: make a box coarser for {@link #MOST_PRISMS_PER_BOX} at most
+     * this many levels past its size level, the finest whose cells are at least as wide as it is. There it takes the
+     * prisms it reaches: at most 16, and 14 if it is narrower than a cell, in a world whose size is a power of two.
+     */
+    int levelsPastBoxSize = Integer.MAX_VALUE;
+
     private final float worldSize;
     private final int maxLevel;
     private final PrismSubdivisionStrategy<ID, Content> subdivisionStrategy;
@@ -421,6 +428,8 @@ public class Prism<ID extends com.hellblazer.luciferase.lucien.entity.EntityID, 
         var high = new int[3];
         var cellLevel = level;
         var most = Math.min(spanningPolicy.getMaxSpanNodes(), mostPrismsPerBox);
+        var floor = levelsPastBoxSize == Integer.MAX_VALUE ? -1
+                                                           : finestLevelAsWideAs(min, max, level) - levelsPastBoxSize;
         while (true) {
             var cells = 1 << cellLevel;
             for (var axis = 0; axis < 3; axis++) {
@@ -429,7 +438,8 @@ public class Prism<ID extends com.hellblazer.luciferase.lucien.entity.EntityID, 
             }
             // two prisms to a square of the grid
             var count = 2.0 * (high[0] - low[0] + 1) * (high[1] - low[1] + 1) * (high[2] - low[2] + 1);
-            if (count <= most || cellLevel == 0) {
+            if (count <= most || cellLevel == 0
+            || cellLevel <= floor && count <= spanningPolicy.getMaxSpanNodes()) {
                 break;
             }
             cellLevel--;
@@ -462,6 +472,22 @@ public class Prism<ID extends com.hellblazer.luciferase.lucien.entity.EntityID, 
             // A lookup at the level asked for names no cell of these: it looks at the box instead
             markCoarsened(entityId, level);
         }
+    }
+
+    /**
+     * The finest level, {@code finest} or coarser, whose cells are at least as wide on each axis as the part of the box
+     * in the world: there it meets at most two squares of the grid an axis.
+     */
+    private byte finestLevelAsWideAs(float[] min, float[] max, byte finest) {
+        var widest = 0.0;
+        for (var axis = 0; axis < 3; axis++) {
+            widest = Math.max(widest, (double) Math.min(max[axis], worldSize) - Math.max(min[axis], 0));
+        }
+        var level = finest;
+        while (level > 0 && (double) worldSize / (1 << level) < widest) {
+            level--;
+        }
+        return level;
     }
 
     /** List the entity in the prism holding the point, given in cell widths from the origin. */
