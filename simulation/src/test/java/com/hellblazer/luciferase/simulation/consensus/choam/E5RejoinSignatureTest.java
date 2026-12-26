@@ -86,9 +86,10 @@ class E5RejoinSignatureTest {
     /** Epochs so long that the cluster does not leave the first one while a member is away. */
     private static final ChoamSettings LONG_EPOCHS = ChoamSettings.standard().withEpochs(2_000, 3);
     /**
-     * Short epochs, so that the others can be held a chosen number of them on, and five of them pass well within
-     * {@link #WAIT} on a slow runner too. 11 units is the shortest epoch Ethereal allows. A slow CI run did not get through
-     * five epochs of 15 units in 20 s.
+     * Short epochs, so that the others can be held a chosen number of them on. 11 units is the shortest epoch Ethereal
+     * allows. A wait for five of them has all that is left of {@link #BUDGET}, not {@link #WAIT}: it is there to catch a
+     * hang, and how fast epochs go depends on the runner's CPU. A slow CI run did not get through five epochs of 15 units
+     * in 20 s.
      */
     private static final ChoamSettings STEPPED     = ChoamSettings.standard().withEpochs(11, 60);
     /** Views that end while the test runs. */
@@ -123,9 +124,8 @@ class E5RejoinSignatureTest {
     }
 
     /** Wait until each of these members has opened the epoch, and say how long that took and where they are. */
-    private void awaitEpoch(LogWatch ethereal, List<ChoamCluster.Node> of, int epoch) {
+    private void awaitEpoch(LogWatch ethereal, List<ChoamCluster.Node> of, int epoch, Duration within) {
         var from = of.stream().map(n -> epoch(ethereal, n)).toList();
-        var within = left();
         var asked = System.nanoTime();
         var reached = Utils.waitForCondition((int) within.toMillis(), 5,
                                              () -> of.stream().allMatch(n -> epoch(ethereal, n) >= epoch));
@@ -138,8 +138,13 @@ class E5RejoinSignatureTest {
 
     /** How long the next wait may take: {@link #WAIT}, or what is left of {@link #BUDGET} if that is less. */
     private Duration left() {
-        var left = Duration.ofNanos(Math.max(0, deadline - System.nanoTime()));
+        var left = remaining();
         return left.compareTo(WAIT) < 0 ? left : WAIT;
+    }
+
+    /** All that is left of {@link #BUDGET}: the bound of a wait for five epochs, see {@link #STEPPED}. */
+    private Duration remaining() {
+        return Duration.ofNanos(Math.max(0, deadline - System.nanoTime()));
     }
 
     /** Five members: a committee of four, which decides with three of them, and one member outside it. */
@@ -176,7 +181,7 @@ class E5RejoinSignatureTest {
             assertTrue(cluster.firstDecided(survivor, left()) >= 0,
                        "control: three of the four seats do not decide: " + cluster.states());
             var others = cluster.running().stream().filter(n -> n != survivor).toList();
-            awaitEpoch(ethereal, others, stoppedIn + 5);
+            awaitEpoch(ethereal, others, stoppedIn + 5, remaining());
 
             var node = cluster.restartFromStores(victim.index(), victim.member());
             assertTrue(cluster.awaitViews(left()), "not admitted again: " + cluster.states());
@@ -288,7 +293,7 @@ class E5RejoinSignatureTest {
                          "two seats and the halted member decided: " + cluster.states());
             // two seats open no epoch by themselves: that they go on shows Ethereal counts the halted member's units
             var others = others(cluster, seats);
-            awaitEpoch(ethereal, others, stoppedIn + 6);
+            awaitEpoch(ethereal, others, stoppedIn + 6, left());
             assertNotShutDown(node, true);
         }
     }
@@ -317,7 +322,7 @@ class E5RejoinSignatureTest {
             cluster.stop(seats.second().index());
             assertTrue(cluster.awaitViews(left()), "not removed: " + cluster.states());
             // five on from anywhere the second can have stopped
-            awaitEpoch(ethereal, others, stoppedIn + 10);
+            awaitEpoch(ethereal, others, stoppedIn + 10, remaining());
             var second = cluster.restartFromStores(seats.second().index(), seats.second().member());
             assertTrue(cluster.awaitViews(left()), "not admitted again: " + cluster.states());
 
@@ -346,7 +351,7 @@ class E5RejoinSignatureTest {
         var stoppedIn = stopInAnEpoch(cluster, ethereal, seats.first());
         var others = others(cluster, seats);
         phase("first stopped in epoch " + stoppedIn);
-        awaitEpoch(ethereal, others, stoppedIn + behind);
+        awaitEpoch(ethereal, others, stoppedIn + behind, behind >= 5 ? remaining() : left());
         assertTrue(Utils.waitForCondition((int) left().toMillis(), 5, () -> inAnEpoch(ethereal, seats.second())),
                    "the second was never inside an epoch: " + cluster.states());
         seats.second().choam().stop();
