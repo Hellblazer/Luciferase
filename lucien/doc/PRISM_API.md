@@ -1,6 +1,6 @@
 # Prism Spatial Index API Documentation
 
-**Last Updated**: 2026-12-23
+**Last Updated**: 2026-12-25
 **Status**: Current
 **Owner**: Project Maintainers
 
@@ -156,18 +156,67 @@ Frustum queries are `frustumCullVisible(Frustum3D, Point3f)`, `frustumCullInside
 [Ray intersection](#ray-intersection).
 
 An entity with bounds is filed in every prism its box reaches (spanning is on), at the level asked for. One entity takes
-at most 16 prisms (`Prism.MOST_PRISMS_PER_BOX`), fewer if the policy's `getMaxSpanNodes()` is lower: a box reaching more
-is filed at the finest coarser level at which it does not. Sixteen is two cells along each axis and two prisms to a
-square, so under the default policy the limit never files a box coarser than the finest level whose cells are as wide as
-it. `lookup` at a point inside the box reports it from the prisms it is filed in and, for a box filed coarser, at the
-level asked for. The other indices, with spanning on, take up to `getMaxSpanNodes()` cells, 1000 by default.
+at most 4 prisms (`Prism.MOST_PRISMS_PER_BOX`), fewer if the policy's `getMaxSpanNodes()` is lower: a box reaching more
+is filed at the finest coarser level at which it does not. Four prisms are two squares of the grid, so a box that crosses
+cell faces on two axes is filed coarser, and one that crosses, on two axes, a face that every level has, such as the
+middle of the world, is filed in the root prisms. `lookup` at a point inside the box reports it from the prisms it is
+filed in and, for a box filed coarser, at the level asked for. The other indices, with spanning on, take up to
+`getMaxSpanNodes()` cells, 1000 by default.
 
-The cost of this was measured on the lab host hellmini (`lab-mac-m`) on 2026-12-23, `main` at `14acc1b8`, which filed a
-box in one prism and so lost it to queries of the other prisms, and the tree that made this change, run in turn three
-times in one job. Each figure is the median of the three passes, and a pass is the median of 9 timed rounds after 3
-warm-up rounds, with Java assertions off.
+### The limit on prisms per box
 
-| Microseconds per insert, box half-widths 1 to 1001, world 65,536, level 5 | `main` | now |
+The limit was measured on an Apple M4 Max laptop (16 cores, Java 25, assertions off) on 2026-12-25, with a load average
+from other work between 5 and 23. Each index held 10,000 boxed entities. A large world is 65,536 wide with entities
+inserted at level 5 (a cell 2,048 wide), with box half-widths 1 to 100 or 1 to 1,000. A small world is 1 wide with level
+10 (a cell about 0.001 wide), with half-widths 0.0001 to 0.0004 or 0.003 to 0.01. A region is a cube a twentieth of the
+world wide, a frustum 12 degrees wide, k is 10, and the occlusion cull sees the whole world from outside it. Every
+limit ran in every round, in rotating order; each figure is the median of three passes, and a pass is the median of 15
+rounds after 3 warm-up rounds. Times are microseconds per operation.
+
+| Boxes | Operation | 2 | 4 | 8 | 16 |
+|-------|-----------|--:|--:|--:|---:|
+| large world, small | insert | 0.88 | 0.88 | 0.90 | 0.88 |
+| large world, small | region | 1,010 | 1,130 | 1,100 | 1,190 |
+| large world, small | frustum cull | 337 | 362 | 363 | 365 |
+| large world, small | ray | 156 | 167 | 163 | 157 |
+| large world, small | k-nearest | 195 | 211 | 207 | 202 |
+| large world, small | occlusion cull | 4,870 | 5,260 | 5,290 | 5,270 |
+| large world, large | insert | 1.12 | 1.45 | 2.01 | 2.72 |
+| large world, large | region | 746 | 1,670 | 3,010 | 4,240 |
+| large world, large | frustum cull | 374 | 627 | 970 | 1,200 |
+| large world, large | ray | 192 | 268 | 431 | 570 |
+| large world, large | k-nearest | 182 | 326 | 525 | 672 |
+| large world, large | occlusion cull | 7,560 | 11,800 | 16,400 | 20,800 |
+| small world, small | insert | 1.14 | 1.67 | 2.38 | 3.17 |
+| small world, small | region | 1,400 | 2,740 | 4,570 | 6,550 |
+| small world, small | frustum cull | 438 | 742 | 1,080 | 1,310 |
+| small world, small | ray | 470 | 788 | 1,230 | 1,530 |
+| small world, small | k-nearest | 257 | 465 | 754 | 922 |
+| small world, small | occlusion cull | 6,240 | 9,500 | 13,700 | 18,400 |
+| small world, large | insert | 1.12 | 1.74 | 2.81 | 6.36 |
+| small world, large | region | 835 | 2,260 | 4,810 | 13,100 |
+| small world, large | frustum cull | 369 | 681 | 1,190 | 2,410 |
+| small world, large | ray | 401 | 801 | 1,460 | 3,410 |
+| small world, large | k-nearest | 187 | 422 | 811 | 1,950 |
+| small world, large | occlusion cull | 6,780 | 11,800 | 19,500 | 49,900 |
+
+A query of a `Prism` walks every occupied prism, and a lower limit leaves fewer: in the small world with large boxes,
+21,729 at 4, 43,163 at 8 and 111,520 at 16. Where boxes are far smaller than a cell the limit makes no difference. Over
+200 queries of each kind in each of the four cases, the region, frustum, ray and k-nearest queries reported the same
+entities at 2, 4, 8 and 16.
+
+The reads by prism do not: `lookup`, `enclosing` and `bounding` report what is filed in a prism, and a coarser prism
+holds more. With large boxes in the large world, `bounding` of a region cube returned 615, 62, 16 and 11 entities on
+average at 2, 4, 8 and 16, and `enclosing` of it 69, 5.7, 0.2 and 0. That is why 2 is not offered, though its entity
+queries were the cheapest: it filed 437 of those 10,000 boxes in the root prisms, where 4 filed 15.
+
+The cost of filing a box in every prism it reaches was measured before the limit was lowered from 16, on the lab host
+hellmini (`lab-mac-m`) on 2026-12-23: `main` at `14acc1b8`, which filed a box in one prism and so lost it to queries of
+the other prisms, and the tree that made that change, which filed a box in at most 16, run in turn three times in one
+job. Each figure is the median of the three passes, and a pass is the median of 9 timed rounds after 3 warm-up rounds,
+with Java assertions off.
+
+| Microseconds per insert, box half-widths 1 to 1001, world 65,536, level 5 | one prism | at most 16 |
 |----------------------------------------------------------------------------|-------:|----:|
 | 10,000 entities, every one boxed | 0.74 | 2.36 |
 | 100,000 entities, every one boxed | 0.63 | 2.23 |
@@ -177,7 +226,7 @@ warm-up rounds, with Java assertions off.
 A query's cost goes with the number of occupied prisms, so boxes much wider than the cells asked for cost the most. With
 400 boxed entities in a world of 1, inserted at level 10 with half-widths 0.003 to 0.01 (a level 10 cell is about 0.001
 wide, so each box is filed at a coarser level, in up to 16 prisms), one `frustumCullVisible` of all of them took 0.07 ms
-on `main` and 0.59 ms now, and one `entitiesInRegion` that finds 26 of them 0.024 ms and 0.43 ms. Region and cull times
+in one prism each and 0.59 ms in at most 16, and one `entitiesInRegion` that finds 26 of them 0.024 ms and 0.43 ms. Region and cull times
 at world 65,536 are in [Ray intersection](RAY_INTERSECTION_API.md#region-and-cull-queries).
 
 `enclosing(Spatial)` returns the smallest occupied prism that holds the whole of the volume's bounding box, or `null`. A
@@ -193,8 +242,11 @@ Set<ID> findInVerticalLayer(float minZ, float maxZ)
 Set<ID> findInTriangularPrism(Triangle searchTriangle, float minZ, float maxZ)
 ```
 
-`findInVerticalLayer` ignores the xy position and returns entities whose z falls in the range.
-`findInTriangularPrism` is the intersection of the two.
+`findInVerticalLayer` returns the entities that meet the layer between `minZ` and `maxZ`, whatever their x and y.
+`findInTriangularRegion` returns those that also meet the triangle, and `findInTriangularPrism` is the same query. An
+entity with bounds is tested by its box and one without by its position. The region is closed, as in `entitiesInRegion`:
+what only touches a face of it is in it. A range with `minZ` above `maxZ` holds nothing. The three test every entity, so
+their cost goes with the number of entities and their answers do not depend on the prisms a box is filed in.
 
 ## Neighbor finding
 

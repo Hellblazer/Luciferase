@@ -34,6 +34,7 @@ import com.hellblazer.luciferase.lucien.visitor.TreeVisitor;
 
 import java.util.*;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BiPredicate;
 import java.util.stream.Stream;
 import javax.vecmath.Point3f;
 import javax.vecmath.Tuple3i;
@@ -60,11 +61,16 @@ public class Prism<ID extends com.hellblazer.luciferase.lucien.entity.EntityID, 
 
     /**
      * The most prisms one bounded entity is filed in. A prism index always files a box in every prism it reaches, so
-     * the spanning policy's limit alone (1000 by default) let a box a few cells wide take hundreds of entries. 16 is
-     * two cells along each axis and two prisms to a square, so a box is never filed coarser than the finest level whose
-     * cells are as wide as it, wherever it lies on the grid.
+     * the spanning policy's limit alone (1000 by default) let a box a few cells wide take hundreds of entries. A box
+     * that reaches more is filed at the finest coarser level at which it does not. Of 4, 8 and 16, 4 cost least on
+     * inserts and queries when measured ({@code lucien/doc/PRISM_API.md} has the figures). The limit changes how widely
+     * the reads by prism ({@code lookup}, {@code enclosing}, {@code bounding}) answer, and not what the region, ray,
+     * frustum, k-nearest or {@code findIn} queries report.
      */
-    public static final int MOST_PRISMS_PER_BOX = 16;
+    public static final int MOST_PRISMS_PER_BOX = 4;
+
+    /** {@link #MOST_PRISMS_PER_BOX}, except in a test that compares what the index answers at other limits. */
+    int mostPrismsPerBox = MOST_PRISMS_PER_BOX;
 
     private final float worldSize;
     private final int maxLevel;
@@ -412,7 +418,7 @@ public class Prism<ID extends com.hellblazer.luciferase.lucien.entity.EntityID, 
         var low = new int[3];
         var high = new int[3];
         var cellLevel = level;
-        var most = Math.min(spanningPolicy.getMaxSpanNodes(), MOST_PRISMS_PER_BOX);
+        var most = Math.min(spanningPolicy.getMaxSpanNodes(), mostPrismsPerBox);
         while (true) {
             var cells = 1 << cellLevel;
             for (var axis = 0; axis < 3; axis++) {
@@ -691,144 +697,94 @@ public class Prism<ID extends com.hellblazer.luciferase.lucien.entity.EntityID, 
     }
     
     /**
-     * Find all entities within a triangular region in the XY plane.
-     * This query is optimized for the prism's triangular subdivision.
-     * 
-     * @param triangle The triangle defining the search region in XY plane
-     * @param minZ Minimum Z coordinate
-     * @param maxZ Maximum Z coordinate
-     * @return Set of entity IDs within the triangular region
+     * The entities in a triangular region of the XY plane between two heights: those whose box, or whose position for an
+     * entity without bounds, meets the region. The region is closed, as in {@link #entitiesInRegion}, so what only
+     * touches it is in it. A range with {@code minZ} above {@code maxZ} holds nothing.
+     *
+     * @param searchTriangle The triangle, in the unit square that the world is scaled to
+     * @param minZ           The lowest height, in world units
+     * @param maxZ           The greatest height, in world units
      */
     public Set<ID> findInTriangularRegion(Triangle searchTriangle, float minZ, float maxZ) {
-        Set<ID> results = new HashSet<>();
-        
-        // Normalize coordinates
-        float normMinZ = minZ / worldSize;
-        float normMaxZ = maxZ / worldSize;
-        
-        // Find all prism keys that might intersect this triangular region
-        spatialIndex.forEach((key, node) -> {
-            if (node != null && !node.getEntityIds().isEmpty()) {
-                // Check if prism's triangle intersects search triangle
-                var prismTriangle = key.getTriangle();
-                if (trianglesIntersect(prismTriangle, searchTriangle)) {
-                    // Check Z overlap
-                    var prismLine = key.getLine();
-                    float[] lineBounds = prismLine.getWorldBounds();
-                    float prismMinZ = lineBounds[0];
-                    float prismMaxZ = lineBounds[1];
-                    
-                    if (prismMinZ <= normMaxZ && prismMaxZ >= normMinZ) {
-                        // This prism intersects the search region
-                        results.addAll(node.getEntityIds());
-                    }
-                }
-            }
-        });
-        
-        return results;
+        // A side of the triangle runs along x, along y or along the diagonal, so those three directions are all that
+        // can separate it from a box: the range of x, of y and of x - y each has.
+        var minX = Double.POSITIVE_INFINITY;
+        var maxX = Double.NEGATIVE_INFINITY;
+        var minY = Double.POSITIVE_INFINITY;
+        var maxY = Double.NEGATIVE_INFINITY;
+        var minDifference = Double.POSITIVE_INFINITY;
+        var maxDifference = Double.NEGATIVE_INFINITY;
+        for (var vertex : searchTriangle.getVertices()) {
+            var x = vertex[0] * (double) worldSize;
+            var y = vertex[1] * (double) worldSize;
+            minX = Math.min(minX, x);
+            maxX = Math.max(maxX, x);
+            minY = Math.min(minY, y);
+            maxY = Math.max(maxY, y);
+            minDifference = Math.min(minDifference, x - y);
+            maxDifference = Math.max(maxDifference, x - y);
+        }
+        double[] range = { minX, maxX, minY, maxY, minDifference, maxDifference };
+        return entitiesMeeting(minZ, maxZ,
+                               (low, high) -> low.x <= range[1] && high.x >= range[0] && low.y <= range[3]
+                               && high.y >= range[2] && (double) low.x - high.y <= range[5]
+                               && (double) high.x - low.y >= range[4]);
     }
-    
+
     /**
-     * Find all entities within a specific vertical layer.
-     * This is highly optimized for the prism structure which has coarse vertical granularity.
-     * 
-     * @param minZ Minimum Z coordinate of the layer
-     * @param maxZ Maximum Z coordinate of the layer
-     * @return Set of entity IDs within the vertical layer
+     * The entities in a layer between two heights: those whose box, or whose position for an entity without bounds,
+     * meets the layer. The layer is closed, and a range with {@code minZ} above {@code maxZ} holds nothing.
+     *
+     * @param minZ The lowest height of the layer, in world units
+     * @param maxZ The greatest height of the layer, in world units
      */
     public Set<ID> findInVerticalLayer(float minZ, float maxZ) {
-        Set<ID> results = new HashSet<>();
-        
-        // Normalize Z coordinates
-        float normMinZ = minZ / worldSize;
-        float normMaxZ = maxZ / worldSize;
-        
-        // Efficiently find all prisms in this Z range
-        spatialIndex.forEach((key, node) -> {
-            if (node != null && !node.getEntityIds().isEmpty()) {
-                var line = key.getLine();
-                float[] lineBounds = line.getWorldBounds();
-                float prismMinZ = lineBounds[0];
-                float prismMaxZ = lineBounds[1];
-                
-                // Check if prism overlaps the layer
-                if (prismMinZ <= normMaxZ && prismMaxZ >= normMinZ) {
-                    results.addAll(node.getEntityIds());
-                }
-            }
-        });
-        
-        return results;
+        return entitiesMeeting(minZ, maxZ, (low, high) -> true);
     }
-    
+
     /**
-     * Find all entities within a specific vertical layer that also fall within
-     * a triangular region in the XY plane. Combines the benefits of both query types.
-     * 
-     * @param triangle The triangle defining the search region in XY plane
-     * @param minZ Minimum Z coordinate
-     * @param maxZ Maximum Z coordinate
-     * @return Set of entity IDs within the triangular prism volume
+     * The entities in the prism over a triangle between two heights: {@link #findInTriangularRegion}, under the name of
+     * the volume it searches.
      */
     public Set<ID> findInTriangularPrism(Triangle searchTriangle, float minZ, float maxZ) {
-        // This is equivalent to findInTriangularRegion but named more clearly
         return findInTriangularRegion(searchTriangle, minZ, maxZ);
     }
-    
+
     /**
-     * Check if two triangles intersect in 2D (XY plane).
-     * Uses separating axis theorem for triangle-triangle intersection.
+     * The entities whose box, or position for one without bounds, meets the heights and passes the test, which is given
+     * the box's lowest and greatest corners. It reads the entities rather than the prisms, which hold a box wherever a
+     * prism is near it, more widely the coarser it was filed, and hold none of the part of it outside the world.
      */
-    private boolean trianglesIntersect(Triangle t1, Triangle t2) {
-        // Get vertices of both triangles
-        float[][] v1 = t1.getVertices();
-        float[][] v2 = t2.getVertices();
-        
-        // First check if any vertex of t1 is inside t2
-        for (float[] vertex : v1) {
-            if (t2.contains(vertex[0], vertex[1])) {
-                return true;
-            }
+    private Set<ID> entitiesMeeting(float minZ, float maxZ, BiPredicate<Point3f, Point3f> meets) {
+        var results = new HashSet<ID>();
+        if (!(minZ <= maxZ)) {
+            return results;
         }
-        
-        // Check if any vertex of t2 is inside t1
-        for (float[] vertex : v2) {
-            if (t1.contains(vertex[0], vertex[1])) {
-                return true;
-            }
-        }
-        
-        // Check edge-edge intersections
-        for (int i = 0; i < 3; i++) {
-            for (int j = 0; j < 3; j++) {
-                if (edgesIntersect(
-                    v1[i][0], v1[i][1], v1[(i + 1) % 3][0], v1[(i + 1) % 3][1],
-                    v2[j][0], v2[j][1], v2[(j + 1) % 3][0], v2[(j + 1) % 3][1])) {
-                    return true;
+        lock.readLock().lock();
+        try {
+            for (var id : entityManager.getAllEntityIds()) {
+                var entity = entityManager.getEntity(id);
+                if (entity == null) {
+                    continue;
+                }
+                var bounds = entity.getBounds();
+                Point3f low;
+                Point3f high;
+                if (bounds == null) {
+                    low = entity.getPosition();
+                    high = low;
+                } else {
+                    low = new Point3f(bounds.getMinX(), bounds.getMinY(), bounds.getMinZ());
+                    high = new Point3f(bounds.getMaxX(), bounds.getMaxY(), bounds.getMaxZ());
+                }
+                if (low.z <= maxZ && high.z >= minZ && meets.test(low, high)) {
+                    results.add(id);
                 }
             }
+        } finally {
+            lock.readLock().unlock();
         }
-        
-        return false;
+        return results;
     }
-    
-    /**
-     * Check if two line segments intersect.
-     */
-    private boolean edgesIntersect(float x1, float y1, float x2, float y2,
-                                  float x3, float y3, float x4, float y4) {
-        float denom = (x1 - x2) * (y3 - y4) - (y1 - y2) * (x3 - x4);
-        if (Math.abs(denom) < 1e-10) {
-            return false; // Lines are parallel
-        }
-        
-        float t = ((x1 - x3) * (y3 - y4) - (y1 - y3) * (x3 - x4)) / denom;
-        float u = -((x1 - x2) * (y1 - y3) - (y1 - y2) * (x1 - x3)) / denom;
-        
-        return t >= 0 && t <= 1 && u >= 0 && u <= 1;
-    }
-    
-    
-    
+
 }

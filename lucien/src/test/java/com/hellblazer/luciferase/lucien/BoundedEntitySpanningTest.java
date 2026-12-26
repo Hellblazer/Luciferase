@@ -38,7 +38,7 @@ class BoundedEntitySpanningTest {
     private static final float WORLD = 1 << 16;
 
     /** The most prisms one box is filed in. */
-    private static final int MOST_PRISMS = 16;
+    private static final int MOST_PRISMS = 4;
 
     enum Index {
         OCTREE(10), TETREE(10), SFC_ARRAY(10), PYRAMID(10), PRISM(5);
@@ -288,8 +288,9 @@ class BoundedEntitySpanningTest {
 
     /**
      * The prisms that list a box are the ones it reaches: every prism it shares a volume with, and none it does not
-     * touch, at the finest level, up to the one asked for, at which the grid squares the box meets hold no more than 16
-     * prisms. The oracle separates each prism from the box along the box's axes and the triangle's edge normals.
+     * touch, at the finest level, up to the one asked for, at which the grid squares the box meets hold no more than
+     * {@link #MOST_PRISMS} prisms. The oracle separates each prism from the box along the box's axes and the triangle's
+     * edge normals.
      */
     @Test
     void aBoxIsListedInThePrismsItReaches() {
@@ -304,6 +305,7 @@ class BoundedEntitySpanningTest {
         }
 
         var wrong = new ArrayList<String>();
+        var asAsked = 0;
         for (int i = 0; i < 40; i++) {
             var index = new Prism<LongEntityID, String>(new SequentialLongIDGenerator(), world, 21);
             var min = new float[3];
@@ -311,9 +313,9 @@ class BoundedEntitySpanningTest {
             for (int axis = 0; axis < 3; axis++) {
                 // half of them with faces on the faces of cells
                 var from = random.nextFloat() * world * 0.6f;
-                // every other pair small enough to stay at the level asked for
+                // every other pair small, so that some stay at the level asked for
                 var extent = i % 4 < 2 ? size * 2 + random.nextFloat() * world * 0.35f
-                                       : size * (0.1f + 0.8f * random.nextFloat());
+                                       : size * (0.05f + 0.35f * random.nextFloat());
                 if (i % 2 == 0) {
                     from = size * (int) (from / size);
                     extent = size * (int) (extent / size);
@@ -328,6 +330,7 @@ class BoundedEntitySpanningTest {
             var listed = new HashSet<PrismKey>();
             index.nodes().filter(node -> node.entityIds().contains(id)).forEach(node -> listed.add(node.sfcIndex()));
             var expected = filingLevel(world, level, min, max);
+            asAsked += expected == level ? 1 : 0;
             var keys = cellsAtLevel.get(expected);
             if (!keys.containsAll(listed)) {
                 wrong.add("box " + i + ": listed outside level " + expected);
@@ -341,23 +344,26 @@ class BoundedEntitySpanningTest {
             }
         }
         assertEquals(List.of(), wrong);
+        assertTrue(asAsked > 5 && asAsked < 35, "boxes filed at the level asked for: " + asAsked);
 
         // a box reaching out of the world is listed in the cells inside it
         var index = new Prism<LongEntityID, String>(new SequentialLongIDGenerator(), world, 21);
         var everywhere = new EntityBounds(new Point3f(-50, -50, -50), new Point3f(50, 50, 50));
         for (var asked : new byte[] { 2, 12 }) {
-            // 128 prisms at level 2 and more at level 12 reach it: it is listed in the 16 of level 1
+            // 128 prisms at level 2 and 16 at level 1 reach it: it is listed in the 2 of level 0
             var id = new LongEntityID(100 + asked);
             index.insert(id, new Point3f(1, 1, 1), asked, "box", everywhere);
-            assertEquals(cellsAtLevel.get(1).size(), index.getEntitySpanCount(id), "every cell of level 1");
+            assertEquals(cellsAtLevel.get(0).size(), index.getEntitySpanCount(id), "every cell of level 0");
             assertTrue(index.bounding(new Spatial.Cube(15, 15, 15, 0.5f))
                             .anyMatch(node -> node.entityIds().contains(id)), "the far corner lists it");
         }
     }
 
-    /** Boxes a few hundredths of the world wide, filed far below them, take at most 16 prisms each. */
+    /**
+     * Boxes a few hundredths of the world wide, filed far below them, take at most {@link #MOST_PRISMS} prisms each.
+     */
     @Test
-    void aPrismBoxSpansNoMoreThanSixteenPrisms() {
+    void aPrismBoxSpansNoMoreThanFourPrisms() {
         var index = new Prism<LongEntityID, String>(new SequentialLongIDGenerator(), 1, 21);
         var random = new Random(0x5eed);
         var widest = 0;
@@ -444,7 +450,10 @@ class BoundedEntitySpanningTest {
         && b.getMinY() <= a.getMaxY() && a.getMinZ() <= b.getMaxZ() && b.getMinZ() <= a.getMaxZ();
     }
 
-    /** The finest level up to the one asked for at which the grid squares the box meets hold no more than 16 prisms. */
+    /**
+     * The finest level up to the one asked for at which the grid squares the box meets hold no more than
+     * {@link #MOST_PRISMS} prisms.
+     */
     private static byte filingLevel(float world, byte asked, float[] min, float[] max) {
         for (byte at = asked; at > 0; at--) {
             var size = world / (1 << at);

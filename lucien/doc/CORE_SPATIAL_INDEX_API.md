@@ -1,6 +1,6 @@
 # Core spatial index API
 
-**Last Updated**: 2026-12-16
+**Last Updated**: 2026-12-25
 **Status**: Current
 **Owner**: Project Maintainers
 
@@ -202,7 +202,7 @@ Under `memoryOptimized()`, and under `adaptive()` when it takes the memory-effic
 file a spanning box in the cell of its centre, and across its cells as well only when it is more than two cells wide.
 When the centre is outside the domain they file it as the spanning row above says.
 
-A `Prism` spans by default and takes no other policy. It files a box in at most 16 prisms
+A `Prism` spans by default and takes no other policy. It files a box in at most 4 prisms
 (`Prism.MOST_PRISMS_PER_BOX`), at the level asked for or a coarser one, and a box wholly outside its world at its
 position.
 
