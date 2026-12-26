@@ -144,7 +144,7 @@ class OutcomeMeasurementTest {
                     var from = height(survivor);
                     var start = System.nanoTime();
                     if (joins) {
-                        cluster.rejoin(silent.index(), newcomer, false);
+                        cluster.rejoin(silent.index(), newcomer);
                     }
 
                     var last = from;
@@ -282,7 +282,7 @@ class OutcomeMeasurementTest {
                 reloaded = DiskIdentity.load(files, ChoamCluster.entropy(161 + trial));
                 var fourth = same ? reloaded.member() : cluster.newIdentity();
                 var id = fourth.getId();
-                var node = cluster.rejoin(gone, fourth, false);
+                var node = cluster.rejoin(gone, fourth);
                 var admitted = Utils.waitForCondition(45_000, 100, () -> ChoamCluster.members(survivor.view()
                                                                                                       .getContext())
                                                                                      .contains(id));
@@ -344,7 +344,7 @@ class OutcomeMeasurementTest {
                 assertTrue(cluster.submitUntilApplied(List.of(survivor), cluster.nodes(), warm, WAIT), cluster.states());
                 cluster.stop(victim.index());
                 cluster.awaitViews(WAIT);
-                var node = cluster.restart(victim.index(), victim.member(), false);
+                var node = cluster.restart(victim.index(), victim.member());
                 var seen = Utils.waitForCondition((int) WAIT.toMillis(), 20,
                                                   () -> !creator.containing("failed signature verification").isEmpty());
                 var pid = "";

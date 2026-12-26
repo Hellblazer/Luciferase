@@ -7,7 +7,9 @@
  */
 package com.hellblazer.luciferase.simulation.consensus.choam;
 
+import com.hellblazer.delos.archipelago.Router;
 import com.hellblazer.delos.choam.CHOAM;
+import com.hellblazer.delos.choam.Founding;
 import com.hellblazer.delos.choam.Parameters;
 import com.hellblazer.delos.choam.Parameters.BootstrapParameters;
 import com.hellblazer.delos.choam.Parameters.ProducerParameters;
@@ -69,8 +71,10 @@ import java.util.stream.IntStream;
  * {@link #restartFromStores} keeps both. A measurement whose conditions were declared on an in-memory block store asks
  * for one with {@link Builder#inMemoryBlockStores()}; Delos then keeps the keys in memory too.
  * <p>
- * The genesis block is empty: {@code Parameters}' default genesis data gives the same bytes on every founder, which Delos
- * 0.5.2 requires.
+ * The founders of the group are named before it starts (Delos ADR-0020): {@link Founding} is worked out once, when the
+ * cluster is set up, and every node is given that one. There are as many founders as a committee has seats, the first in
+ * the order of the members' ids, so the first committee is the founders. A member past them, as the fifth of five, is no
+ * founder and takes the genesis from them. The genesis block is empty, {@code Parameters}' default genesis data.
  * <p>
  * Each node's view change listener hands CHOAM a change only while its members are still the members of the node's
  * view, because Fireflies delivers changes on their own threads and in no fixed order.
@@ -81,18 +85,17 @@ import java.util.stream.IntStream;
  * awaited, and gossip and much else runs on virtual threads that nothing keeps a handle to. So the harness reaches the
  * scheduler by reflection and reads the threads from the JDK's thread dump.
  * <p>
- * The founders of a new chain start together (Delos-ohau). On Delos 0.5.2 a new chain never becomes active if one of
- * its founders comes up long after the others: of four, a last one 3 s late was still taken in and one 6 s or more late
- * never, at a 10 ms gossip interval, as the Delos session measured it. So {@link Builder#build} does all the setup of
- * every member and {@link #startChoam} then starts them one right after another, and whatever starts a new chain waits
- * {@link #FIRST_START} for it. A first start that hangs fails the test, with the state of every node; nothing here
- * starts it again. A member that joins or restarts once the chain exists is not affected.
+ * A founder that never starts leaves the group unformed, as all founders have to be there until each of their joins is
+ * fixed. Founders may start seconds apart (Delos 0.5.3; on 0.5.2 they could not, Delos-ohau). {@link Builder#build} does
+ * all the setup of every member and {@link #startChoam} then starts them one right after another, and whatever starts a
+ * new chain waits {@link #FIRST_START} for it. A first start that hangs fails the test, with the state of every node;
+ * nothing here starts it again.
  * <p>
  * A factory that throws closes what it made ({@link #startOrClose}), so that a failed start leaves no thread behind and
  * {@code user.home} as it was.
  * <p>
- * The contexts use bias 3, which gives four rings and so a committee of four with a majority of three. The builder's
- * own default of bias 2 gives three rings and a committee of three, below the four that genesis needs.
+ * The contexts use bias 3, which gives four rings and so a committee of four with a majority of three. A first view of
+ * bias 3 needs at least four members, and every member has to use the same bias.
  *
  * @author hal.hildebrand
  */
@@ -115,8 +118,9 @@ final class ChoamCluster implements AutoCloseable {
      * in 0.5.2), so the same rounds pass in less time. A measurement keeps the default.
      */
     static final Duration QUICK_VIEWS = Duration.ofMillis(5);
-    private static final Duration ENDS_WITHIN  = Duration.ofSeconds(10);
-    private static final Digest   GENESIS_VIEW = DigestAlgorithm.DEFAULT.getOrigin().prefix("phase-1".hashCode());
+    private static final Duration ENDS_WITHIN = Duration.ofSeconds(10);
+    /** Tells the founding of these clusters from another one by the same members. */
+    private static final Digest   NONCE       = DigestAlgorithm.DEFAULT.getOrigin().prefix("phase-1".hashCode());
 
     /** One CHOAM node: a member, its Fireflies view, its CHOAM instance and its ledger. */
     final class Node {
@@ -130,8 +134,7 @@ final class ChoamCluster implements AutoCloseable {
         private final List<ViewChange>           applied  = new CopyOnWriteArrayList<>();
         private volatile boolean                 stopped;
 
-        private Node(int index, ControlledIdentifierMember member, View view, boolean generateGenesis,
-                     boolean keepStores) {
+        private Node(int index, ControlledIdentifierMember member, View view, boolean keepStores) {
             this.index = index;
             this.member = member;
             this.view = view;
@@ -142,11 +145,11 @@ final class ChoamCluster implements AutoCloseable {
                 throw new UncheckedIOException(e);
             }
             this.ledger = new LedgerExecutor(directory);
-            this.choam = createChoam(member, generateGenesis, keepStores);
+            this.choam = createChoam(member, keepStores);
             view.register("choam-" + member.getId(), this::feed);
         }
 
-        private CHOAM createChoam(ControlledIdentifierMember member, boolean generateGenesis, boolean keepStores) {
+        private CHOAM createChoam(ControlledIdentifierMember member, boolean keepStores) {
             DynamicContext<Member> context = DynamicContext.<Member>newBuilder()
                                                            .setId(view.getContext().getId())
                                                            .setBias(bias)
@@ -154,8 +157,10 @@ final class ChoamCluster implements AutoCloseable {
                                                            .setCardinality(cardinality)
                                                            .build();
             var params = Parameters.newBuilder()
-                                   .setGenerateGenesis(generateGenesis)
-                                   .setGenesisViewId(GENESIS_VIEW)
+                                   .setFounding(founding)
+                                   // a founder that keeps nothing would forget what it signed: allowed here, for the
+                                   // measurements declared on an in-memory block store
+                                   .setFoundWithoutStore(!blocksOnDisk)
                                    .setGossipDuration(settings.gossip())
                                    .setBootstrap(BootstrapParameters.newBuilder()
                                                                     .setGossipDuration(Duration.ofMillis(10))
@@ -274,6 +279,8 @@ final class ChoamCluster implements AutoCloseable {
     private final Path                           workDirectory;
     private final ChoamSettings                  settings;
     private final int                            cardinality;
+    /** The founding of the group, worked out once and given to every member. */
+    private final Founding                       founding;
     private final boolean                        feedViews;
     private final boolean                        blocksOnDisk;
     private       Duration                       viewGossip = DEFAULT_VIEWS;
@@ -282,27 +289,28 @@ final class ChoamCluster implements AutoCloseable {
     private final List<Node>                     nodes = new ArrayList<>();
     private final String                         previousHome;
     private final Set<Long>                      threadsBefore;
+    /** The calls the default routers' servers have not closed; closing the cluster ends them. */
+    private final OpenServerCalls                openCalls = new OpenServerCalls();
     private       int                            incarnation;
     private final AtomicLong                     probes = new AtomicLong(1L << 40);
     private final Map<Long, Integer>             submissions = new ConcurrentHashMap<>();
 
     private ChoamCluster(Path workDirectory, ChoamSettings settings, List<ControlledIdentifierMember> identities,
                          KERL.AppendKERL kerl, TestClusterBuilder.RouterFactory routers, boolean feedViews, int bias,
-                         boolean blocksOnDisk) {
+                         boolean blocksOnDisk, List<Digest> absent) {
         this.bias = bias;
         this.blocksOnDisk = blocksOnDisk;
         this.workDirectory = workDirectory;
         this.settings = settings;
         this.cardinality = identities.size();
+        this.founding = founding(identities, absent);
         this.feedViews = feedViews;
         // CHOAM's Session creates a directory in the user's home
         this.previousHome = System.setProperty("user.home", workDirectory.toString());
         try {
             this.threadsBefore = ClusterThreads.ids();
             var builder = new TestClusterBuilder().identities(identities, kerl).bias(bias).pByz(P_BYZ);
-            if (routers != null) {
-                builder.routers(routers);
-            }
+            builder.routers(routers != null ? routers : openCalls.routers());
             this.fireflies = builder.build();
         } catch (Throwable failure) {
             restoreHome();
@@ -311,11 +319,37 @@ final class ChoamCluster implements AutoCloseable {
         try {
             IntStream.range(0, cardinality)
                      .forEach(
-                     i -> nodes.add(new Node(i, fireflies.member(i), fireflies.getViews().get(i), true, false)));
+                     i -> nodes.add(new Node(i, fireflies.member(i), fireflies.getViews().get(i), false)));
         } catch (Throwable failure) {
             closeAfter(this, failure);
             throw failure;
         }
+    }
+
+    /**
+     * As many founders as a committee has seats, one for each ring of a context. The absent ones, which are no member of
+     * the cluster, take the places of the last of them.
+     */
+    private Founding founding(List<ControlledIdentifierMember> identities, List<Digest> absent) {
+        var seats = DynamicContext.<Member>newBuilder()
+                                  .setBias(bias)
+                                  .setpByz(P_BYZ)
+                                  .setCardinality(cardinality)
+                                  .build()
+                                  .getRingCount();
+        var founders = new ArrayList<>(identities.stream()
+                                                 .map(ControlledIdentifierMember::getId)
+                                                 .sorted()
+                                                 .limit(seats - absent.size())
+                                                 .toList());
+        founders.addAll(absent);
+        var genesisData = Founding.settings(DigestAlgorithm.DEFAULT, settings.checkpointDelta(), List.of());
+        return new Founding(founders, genesisData, NONCE);
+    }
+
+    /** The founding every node was given. */
+    Founding founding() {
+        return founding;
     }
 
     /** What a factory does with the thing it made before it hands it out. */
@@ -353,6 +387,7 @@ final class ChoamCluster implements AutoCloseable {
         private       boolean                          feedViews = true;
         private       int                              bias      = BIAS;
         private       boolean                          blocksOnDisk = true;
+        private       boolean                          absentFounder;
         private       Duration                         firstStart = FIRST_START;
         private       Duration                         viewGossip = DEFAULT_VIEWS;
 
@@ -384,6 +419,15 @@ final class ChoamCluster implements AutoCloseable {
         /** The bias of the views' contexts and of CHOAM's. */
         Builder bias(int bias) {
             this.bias = bias;
+            return this;
+        }
+
+        /**
+         * Name, in place of one member, a founder that never starts, so that the group is never formed. For a test of a
+         * start that fails.
+         */
+        Builder absentFounder() {
+            this.absentFounder = true;
             return this;
         }
 
@@ -425,8 +469,11 @@ final class ChoamCluster implements AutoCloseable {
             while (identities.size() < members) {
                 identities.add(new ControlledIdentifierMember(stereotomy.newIdentifier()));
             }
+            // its identifier is made in the KERL, and no node is ever started for it
+            var absent = absentFounder ? List.of(new ControlledIdentifierMember(stereotomy.newIdentifier()).getId())
+                                       : List.<Digest>of();
             var cluster = new ChoamCluster(workDirectory, settings, identities, kerl, routers, feedViews, bias,
-                                           blocksOnDisk);
+                                           blocksOnDisk, absent);
             cluster.spares = stereotomy;
             cluster.viewGossip = viewGossip;
             return cluster;
@@ -480,6 +527,11 @@ final class ChoamCluster implements AutoCloseable {
         return nodes.get(index);
     }
 
+    /** The router the member at the index runs its view and CHOAM on. */
+    Router communications(int index) {
+        return fireflies.communications(index);
+    }
+
     /** The node of the member with this digest. */
     Node nodeOf(Digest member) {
         return nodes.stream().filter(n -> n.member.getId().equals(member)).findFirst().orElseThrow();
@@ -505,24 +557,23 @@ final class ChoamCluster implements AutoCloseable {
 
     /**
      * Start a stopped node again with empty stores and an empty ledger. The new node's view joins, its CHOAM is given the
-     * first view, and then CHOAM starts.
+     * first view, and then CHOAM starts. It is given the founding, as every member is.
      *
-     * @param index           the stopped node
-     * @param member          its identity, or a new one that takes its place
-     * @param generateGenesis as a deployment would set it on a restart; true makes the node wait for a new genesis
+     * @param index  the stopped node
+     * @param member its identity, or a new one that takes its place
      */
-    Node restart(int index, ControlledIdentifierMember member, boolean generateGenesis) throws InterruptedException {
-        return restart(index, member, generateGenesis, n -> {
+    Node restart(int index, ControlledIdentifierMember member) throws InterruptedException {
+        return restart(index, member, n -> {
         });
     }
 
     /**
-     * As {@link #restart(int, ControlledIdentifierMember, boolean)}, running an action on the new node after it has
-     * joined the view and before its CHOAM starts.
+     * As {@link #restart(int, ControlledIdentifierMember)}, running an action on the new node after it has joined the
+     * view and before its CHOAM starts.
      */
-    Node restart(int index, ControlledIdentifierMember member, boolean generateGenesis, Consumer<Node> beforeStart)
+    Node restart(int index, ControlledIdentifierMember member, Consumer<Node> beforeStart)
     throws InterruptedException {
-        return start(rejoin(index, member, generateGenesis), beforeStart);
+        return start(rejoin(index, member), beforeStart);
     }
 
     /**
@@ -533,7 +584,7 @@ final class ChoamCluster implements AutoCloseable {
         if (!blocksOnDisk || !Files.exists(blockStore(member.getId()))) {
             throw new IllegalStateException("No block store to restart from for: " + member.getId());
         }
-        return start(rejoin(index, member, false, true), n -> {
+        return start(rejoin(index, member, true), n -> {
         });
     }
 
@@ -549,11 +600,11 @@ final class ChoamCluster implements AutoCloseable {
      * Join the view again with a stopped node's place, with empty stores, without starting CHOAM and without waiting for
      * the join to succeed. Until {@code node.choam().start()} the member is in the view and its CHOAM answers nothing.
      */
-    Node rejoin(int index, ControlledIdentifierMember member, boolean generateGenesis) throws InterruptedException {
-        return rejoin(index, member, generateGenesis, false);
+    Node rejoin(int index, ControlledIdentifierMember member) throws InterruptedException {
+        return rejoin(index, member, false);
     }
 
-    private Node rejoin(int index, ControlledIdentifierMember member, boolean generateGenesis, boolean keepStores)
+    private Node rejoin(int index, ControlledIdentifierMember member, boolean keepStores)
     throws InterruptedException {
         var stopped = nodes.get(index);
         require(stopped.stopped, "Only a stopped node can join again: " + stopped.member.getId());
@@ -562,7 +613,7 @@ final class ChoamCluster implements AutoCloseable {
         require(running.isEmpty(), "Not terminated " + ENDS_WITHIN + " after the node was stopped: " + running);
         closeBlockStore(stopped);
         var view = fireflies.replaceMember(index, member);
-        var node = new Node(index, member, view, generateGenesis, keepStores);
+        var node = new Node(index, member, view, keepStores);
         nodes.set(index, node);
         fireflies.join(index, viewGossip);
         return node;
@@ -748,8 +799,9 @@ final class ChoamCluster implements AutoCloseable {
      * identity on disk is closed only after this. An interrupt that is pending, as after a test's timeout, does not cut
      * the waiting short; it is pending again on return.
      *
-     * @throws IllegalStateException naming the schedulers and threads that are still running after ten seconds, the
-     *                               block stores then being left open; or naming a block store that cannot be closed
+     * @throws IllegalStateException naming the schedulers and threads that are still running after ten seconds, with
+     *                               the threads' whole stacks, the block stores then being left open; or naming a block
+     *                               store that cannot be closed
      */
     @Override
     public void close() {
@@ -761,13 +813,17 @@ final class ChoamCluster implements AutoCloseable {
         try {
             nodes.forEach(n -> n.choam.stop());
             fireflies.close();
+            // a router closes gracefully, which lets a call that no server answers run to its deadline
+            var ended = openCalls.end();
             var deadline = System.nanoTime() + ENDS_WITHIN.toNanos();
             var running = new ArrayList<String>();
             nodes.forEach(n -> running.addAll(awaitSchedulers(n, deadline)));
-            awaitThreadsEnded(deadline).forEach(t -> running.add(t.toString()));
+            running.addAll(awaitThreadsEnded(deadline));
             if (!running.isEmpty()) {
-                throw new IllegalStateException("Still running %s after every node was stopped, block stores left open:%n%s".formatted(
-                ENDS_WITHIN, String.join(System.lineSeparator(), running)));
+                var message = "Still running %s after every node was stopped, block stores left open; server calls "
+                + "ended by the close: %s%n%s";
+                throw new IllegalStateException(message.formatted(ENDS_WITHIN, ended,
+                                                                  String.join(System.lineSeparator(), running)));
             }
             closeBlockStores();
         } finally {
@@ -836,17 +892,35 @@ final class ChoamCluster implements AutoCloseable {
         }
     }
 
-    /** Wait for the cluster's Delos threads to end; those still alive at the deadline. */
-    private List<ClusterThreads.Live> awaitThreadsEnded(long deadline) {
-        var alive = new AtomicReference<>(ClusterThreads.delosStartedSince(threadsBefore));
+    /**
+     * Wait for the cluster's Delos threads to end. Each one still alive at the deadline is reported with its whole stack
+     * and how that stack compares with the one at the first look, just after the nodes were stopped: the same stack is a
+     * call that was in flight at the stop, or one that started at once after it.
+     */
+    private List<String> awaitThreadsEnded(long deadline) {
+        var first = ClusterThreads.delosStartedSince(threadsBefore);
+        var alive = new AtomicReference<>(first);
         var remaining = (int) Math.max(0, TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime()));
-        if (!alive.get().isEmpty()) {
+        if (!first.isEmpty()) {
             // each look is a thread dump, which has once crashed the JVM (see ClusterThreads): not too often
             Utils.waitForCondition(remaining, 200, () -> {
                 alive.set(ClusterThreads.delosStartedSince(threadsBefore));
                 return alive.get().isEmpty();
             });
         }
-        return alive.get();
+        return alive.get().stream().map(t -> report(t, first)).toList();
+    }
+
+    private static String report(ClusterThreads.Live thread, List<ClusterThreads.Live> first) {
+        var before = first.stream().filter(t -> t.id() == thread.id()).findFirst();
+        var then = before.isEmpty() ? "not alive"
+                                    : before.get().stack().equals(thread.stack()) ? "the same stack"
+                                                                                  : "another stack:" + frames(
+                                    before.get().stack());
+        return "%s%n  at the first look after the stop: %s%n  now:%s".formatted(thread, then, frames(thread.stack()));
+    }
+
+    private static String frames(List<String> stack) {
+        return stack.stream().map(f -> System.lineSeparator() + "    " + f).collect(Collectors.joining());
     }
 }

@@ -7,8 +7,18 @@
  */
 package com.hellblazer.luciferase.simulation.consensus.choam;
 
+import com.hellblazer.delos.archipelago.RouterImpl.CommonCommunications;
+import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
+import com.hellblazer.delos.ethereal.memberships.comm.Gossiper;
+import com.hellblazer.delos.ethereal.memberships.comm.GossiperClient;
+import com.hellblazer.delos.ethereal.memberships.comm.GossiperServer;
+import com.hellblazer.delos.ethereal.memberships.comm.GossiperService;
+import com.hellblazer.delos.ethereal.proto.ContextUpdate;
+import com.hellblazer.delos.ethereal.proto.Gossip;
+import com.hellblazer.delos.ethereal.proto.Update;
 import com.hellblazer.delos.utils.Utils;
+import io.grpc.Status;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
@@ -18,6 +28,9 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 
@@ -59,16 +72,19 @@ class ChoamClusterTest {
     }
 
     /**
-     * Bias 2, the default of Delos's contexts and of {@code TestClusterBuilder}, gives four members a committee of three,
-     * and the group never produces its genesis block. The cluster above, on bias 3, is active in a few seconds.
+     * All founders have to be there until each of their joins is fixed (Delos ADR-0020), so a group one of whose four
+     * founders never starts has no genesis block, although the three that run are a quorum of them. The cluster above,
+     * with all four, is active in a few seconds.
      */
     @Test
     @Timeout(value = 60, unit = TimeUnit.SECONDS)
-    void fourMembersOnBiasTwoFormNoGroup(@WorkDirectory Path dir) throws Exception {
-        try (var cluster = ChoamCluster.builder(dir).bias(2).build()) {
+    void aGroupWithAFounderThatNeverStartsIsNotFormed(@WorkDirectory Path dir) throws Exception {
+        try (var cluster = ChoamCluster.builder(dir).absentFounder().build()) {
             cluster.startViews();
-            var context = cluster.node(0).view().getContext();
-            assertEquals(3, context.bftSubset(context.getId()).size(), "the committee");
+            var founders = cluster.founding().founders();
+            var here = cluster.nodes().stream().map(n -> n.member().getId()).filter(founders::contains).count();
+            assertEquals(4, founders.size(), "the founders");
+            assertEquals(3, here, "the founders that are members");
 
             cluster.startChoam();
 
@@ -151,13 +167,60 @@ class ChoamClusterTest {
         }
     }
 
-    /** Bias 2 never forms a group, so the start fails; the wait for it is cut short. */
+    /**
+     * A handler that throws {@code RejectedExecutionException} leaves its call open: Delos neither completes nor fails
+     * it. The caller waits for the call's deadline, 10 s, which is as long as closing a cluster waits for its threads,
+     * so closing has to end the call.
+     */
+    @Test
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
+    void closingAClusterEndsACallItsServerNeverAnswers(@WorkDirectory Path dir) throws Exception {
+        var served = new CountDownLatch(1);
+        var silent = new GossiperService() {
+            @Override
+            public Update gossip(Gossip request, Digest from) {
+                served.countDown();
+                throw new RejectedExecutionException("left unanswered");
+            }
+
+            @Override
+            public void update(ContextUpdate request, Digest from) {
+            }
+        };
+        var context = DigestAlgorithm.DEFAULT.digest("a call that is never answered");
+        var answer = new CompletableFuture<Status.Code>();
+        try (var cluster = ChoamCluster.builder(dir).build()) {
+            var links = new ArrayList<CommonCommunications<Gossiper, GossiperService>>();
+            for (int i = 0; i < 2; i++) {
+                var router = cluster.communications(i);
+                var member = cluster.node(i).member();
+                links.add(router.create(member, context, silent, "silent",
+                                        r -> new GossiperServer(router.getClientIdentityProvider(), null, r),
+                                        GossiperClient.getCreate(null), Gossiper.getLocalLoopback(member)));
+            }
+            var to = cluster.node(1).member();
+            Thread.ofVirtual().start(() -> {
+                try {
+                    links.get(0).connect(to).gossip(Gossip.getDefaultInstance());
+                    answer.complete(Status.Code.OK);
+                } catch (Throwable t) {
+                    answer.complete(Status.fromThrowable(t).getCode());
+                }
+            });
+            assertTrue(served.await(10, TimeUnit.SECONDS), "the call did not reach the server");
+        }
+
+        assertEquals(Status.Code.UNAVAILABLE, answer.get(30, TimeUnit.SECONDS),
+                     "DEADLINE_EXCEEDED: the call ran on to its deadline");
+    }
+
+    /** A founder that never starts leaves no group, so the start fails; the wait for it is cut short. */
     @Test
     @Timeout(value = 60, unit = TimeUnit.SECONDS)
     void aStartThatFailsLeavesNoDelosThreadAndTheUserHomeAsItWas(@WorkDirectory Path dir) {
         var home = System.getProperty("user.home");
         var before = ClusterThreads.ids();
-        var builder = ChoamCluster.builder(dir).bias(2).firstStart(Duration.ofSeconds(3));
+        var builder = ChoamCluster.builder(dir).absentFounder().firstStart(Duration.ofSeconds(3));
 
         var failure = assertThrows(AssertionError.class, builder::start);
 

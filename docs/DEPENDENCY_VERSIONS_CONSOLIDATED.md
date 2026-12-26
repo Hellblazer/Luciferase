@@ -1,6 +1,6 @@
 # Dependency Versions - Consolidated Guide
 
-**Last Updated**: 2026-12-24
+**Last Updated**: 2026-12-26
 **Status**: Active
 **Owner**: Project Maintainers
 
@@ -34,7 +34,7 @@ Root `pom.xml` `<properties>`:
 | `protobuf.version` | 4.28.3 |
 | `javafx.version` | `${java.target.version}` (25) |
 | `prime-mover.version` | 1.0.6 |
-| `delos.version` | 0.5.1 |
+| `delos.version` | 0.5.3 |
 | `jmh.version` | 1.37 |
 | `lwjgl.version` | 3.3.6 |
 | `gpu-support.version` | 1.0.11 |
@@ -97,9 +97,9 @@ See `docs/PRIMEMOVER_1_0_6_UPGRADE.md`.
 
 | Artifact | Version property |
 |----------|------------------|
-| `fireflies` | `delos.version` (0.5.1) |
-| `memberships` | `delos.version` (0.5.1) |
-| `grpc`, `cryptography`, `stereotomy` (`com.hellblazer.delos`) | `delos.version` (0.5.1) |
+| `fireflies` | `delos.version` (0.5.3) |
+| `memberships` | `delos.version` (0.5.3) |
+| `grpc`, `cryptography`, `stereotomy` (`com.hellblazer.delos`) | `delos.version` (0.5.3) |
 
 ### gRPC and Protobuf
 
@@ -204,3 +204,4 @@ To add a dependency, put its version in the root `<dependencyManagement>` (using
 - 2026-12-24: `gpu-support.version` raised to 1.0.10. No other row was compared again.
 - 2026-12-25: `gpu-support.version` raised to 1.0.11 (`setFloat3Arg` passes 16 bytes). No other row was compared again.
 - The enforcer result and build status were not re-run for this revision.
+- 2026-12-26: `delos.version` raised to 0.5.3; the Delos rows said 0.5.1, one release behind the pom before this change. No other row was compared again.

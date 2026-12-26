@@ -31,8 +31,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * <p>
  * "Caught up" is that its state holds a transaction submitted after it started, its ledger equals every other member's,
  * with no transaction applied more often than it was submitted, and its {@code currentHeight()} is at least the others'
- * from before that transaction. From Delos 0.5.2 the first block after genesis is always a checkpoint, and a joiner
- * restores the newest checkpoint that enough members hold.
+ * from before that transaction. From Delos 0.5.2 the first block after genesis is always a checkpoint. On Delos 0.5.3 a
+ * joiner goes on from the genesis while there is no later checkpoint, and otherwise restores the newest checkpoint that
+ * enough members hold (Delos ADR-0020, "Taking the genesis"). That the restorer is called is shown by
+ * {@link #aMemberThatAnchorsOnACheckpointBlockCatchesUp}.
  *
  * @author hal.hildebrand
  */
@@ -43,12 +45,14 @@ class A4RejoinTest {
                                                                     .withCheckpointDelta(1);
 
     /**
-     * A member that was away from the start, with a checkpoint delta that the test never reaches. On Delos 0.5.1 no
-     * checkpoint existed for it and the restorer was not called. On 0.5.2 block 1 is a checkpoint, and it restores it.
+     * A member that was away from the start, with a checkpoint delta that the test never reaches, so that block 1 is the
+     * only checkpoint. It goes on from the genesis and replays the blocks, and restores nothing (Delos ADR-0020, "Taking
+     * the genesis", lines 46-52: "A member goes on from the genesis itself only while no block after it can be gone").
+     * On Delos 0.5.2 it restored the checkpoint at block 1.
      */
     @Test
     @Timeout(value = 60, unit = TimeUnit.SECONDS)
-    void aMemberAwayFromTheStartRestoresTheCheckpointAtBlockOneAndCatchesUp(@WorkDirectory Path dir) throws Exception {
+    void aMemberAwayFromTheStartGoesOnFromTheGenesisAndCatchesUp(@WorkDirectory Path dir) throws Exception {
         try (var scenario = RejoinScenario.absentFromTheStart(dir, ChoamSettings.standard())) {
             scenario.load(8);
 
@@ -56,7 +60,7 @@ class A4RejoinTest {
 
             assertEquals(scenario.id(), node.member().getId(), "the same member digest, read from disk");
             assertCaughtUp(scenario, node);
-            assertEquals(List.of(1L), node.ledger().restoredHeights(), "the checkpoints it restored");
+            assertEquals(List.of(), node.ledger().restoredHeights(), "the checkpoints it restored");
         }
     }
 
