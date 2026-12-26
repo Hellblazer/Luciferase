@@ -1286,9 +1286,10 @@ implements SpatialIndex<Key, ID, Content>,
      * call {@link #bounding}, {@link #rayIntersectAll}, {@link #rayIntersectFirst},
      * {@link #frustumCullVisible(Frustum3D)}, {@link #getEntityBounds}, {@link #getEntityPosition} and
      * {@link #containsEntity}, as it does this one; which of them depends on the query. An override of any of the eight
-     * runs under that lock. It must not write to this index, from the calling thread, which would wait for its own read
-     * lock, nor wait for another thread that reads or writes this index: a writer queued behind the query holds that
-     * thread back, and the query would not return. The index's own searches do neither.
+     * runs under that lock, so this is its contract: a search that writes the index, or waits on a thread that does, is
+     * unsupported under a forest query. From the calling thread a write waits for that thread's own read lock. Waiting
+     * on another thread that reads or writes this index is unsupported too: a writer queued behind the query holds that
+     * thread back. Either way the query does not return. The index's own searches do neither.
      */
     public List<ID> kNearestNeighbors(Point3f queryPoint, int k, float maxDistance) {
         lock.readLock().lock();

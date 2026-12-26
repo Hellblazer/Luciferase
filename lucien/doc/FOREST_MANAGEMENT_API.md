@@ -237,8 +237,9 @@ query with a negative coordinate in its origin or point is passed to every tree,
 does.
 
 A subclass of an index runs under that read lock where it overrides `kNearestNeighbors`, `bounding`, `rayIntersectAll`,
-`rayIntersectFirst`, `frustumCullVisible(Frustum3D)`, `getEntityBounds`, `getEntityPosition` or `containsEntity`. Such an
-override must not write to its index, nor wait for another thread that reads or writes it: the query would not return.
+`rayIntersectFirst`, `frustumCullVisible(Frustum3D)`, `getEntityBounds`, `getEntityPosition` or `containsEntity`. A search
+that writes the index, or waits on a thread that does, is unsupported under a forest query: the query would not return.
+An override that waits on a thread that only reads the index is unsupported too, as a queued writer holds that reader back.
 
 What this does not cover:
 
