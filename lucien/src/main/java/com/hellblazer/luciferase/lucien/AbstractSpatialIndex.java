@@ -1977,13 +1977,25 @@ implements SpatialIndex<Key, ID, Content>,
      * @param spanned the box of an entity that was spanned at {@code deepest}, or null for one that was not
      */
     public void insertFromRoot(ID entityId, Point3f position, byte deepest, Content content, EntityBounds spanned) {
+        insertFromRoot(entityId, position, deepest, content, spanned, spanned);
+    }
+
+    /**
+     * {@link #insertFromRoot(EntityID, Point3f, byte, Object, EntityBounds)} for an entity that brings a box apart from
+     * the one it is filed by: {@code box} is recorded with it, and filing goes by {@code spanned} alone. No bounds
+     * listener is told of {@code box}, as for a new entity.
+     * <p>
+     * <b>Not API.</b> This method is public for the forest, and may change or go in any release.
+     */
+    public void insertFromRoot(ID entityId, Point3f position, byte deepest, Content content, EntityBounds spanned,
+                               EntityBounds box) {
         lock.writeLock().lock();
         try {
             validateEntityPosition(position);
             // With no nodes that split there is no walk to make: the entity is filed at the deepest level itself
             var walks = hasNodeHierarchy();
             var level = !walks ? deepest : spanned == null ? (byte) 0 : keyFromRoot(position, deepest).getLevel();
-            insertArriving(entityId, position, level, deepest, content, spanned);
+            insertArriving(entityId, position, level, deepest, content, spanned, box);
             entityLifecycle.recordFiling(entityId, deepest, walks);
         } finally {
             lock.writeLock().unlock();
@@ -2006,25 +2018,43 @@ implements SpatialIndex<Key, ID, Content>,
      */
     public void insertAsHeld(ID entityId, Point3f position, byte level, byte spannedAt, Content content,
                              EntityBounds spanned) {
+        insertAsHeld(entityId, position, level, spannedAt, content, spanned, spanned);
+    }
+
+    /**
+     * {@link #insertAsHeld(EntityID, Point3f, byte, byte, Object, EntityBounds)} for an entity that brings a box apart
+     * from the one it is filed by, as for
+     * {@link #insertFromRoot(EntityID, Point3f, byte, Object, EntityBounds, EntityBounds)}.
+     * <p>
+     * <b>Not API.</b> This method is public for the forest, and may change or go in any release.
+     */
+    public void insertAsHeld(ID entityId, Point3f position, byte level, byte spannedAt, Content content,
+                             EntityBounds spanned, EntityBounds box) {
         lock.writeLock().lock();
         try {
             // With no nodes that split, a box is found by the level it is filed for: the one it was spanned at
             var filed = spanned != null && !hasNodeHierarchy() && level < spannedAt ? spannedAt : level;
-            insertArriving(entityId, position, filed, spannedAt, content, spanned);
+            insertArriving(entityId, position, filed, spannedAt, content, spanned, box);
             entityLifecycle.recordFiling(entityId, spanned != null ? (byte) Math.max(level, spannedAt) : level, false);
         } finally {
             lock.writeLock().unlock();
         }
     }
 
-    /** Insert at {@code level}, and as spanned at {@code spannedAt} elsewhere when given a box. Holds the write lock. */
+    /**
+     * Insert at {@code level}, as spanned at {@code spannedAt} elsewhere when given a spanned box, and with {@code box}
+     * recorded. Holds the write lock.
+     */
     private void insertArriving(ID entityId, Point3f position, byte level, byte spannedAt, Content content,
-                                EntityBounds spanned) {
+                                EntityBounds spanned, EntityBounds box) {
         var held = entityManager.holdListenerFailures();
         Throwable thrown = null;
         try {
             if (spanned != null) {
                 entityLifecycle.arrivingSpan(entityId, spannedAt);
+            }
+            if (box != spanned) {
+                entityLifecycle.arrivingBox(entityId, box);
             }
             // Through insert, so that what a subclass does about an insert it also does about this one
             insert(entityId, position, level, content, spanned);
@@ -2033,6 +2063,7 @@ implements SpatialIndex<Key, ID, Content>,
             throw e;
         } finally {
             entityLifecycle.clearArrivingSpan();
+            entityLifecycle.clearArrivingBox();
             held.closeAfter(thrown);
         }
     }

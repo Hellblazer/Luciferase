@@ -549,9 +549,12 @@ public class ForestEntityManager<Key extends SpatialKey<Key>, ID extends EntityI
      * spanned at, or of the level the tree is split to around the new position where that is coarser; in a tree not split
      * at all it is held in the root node, and the tree spans it again as it splits
      * ({@link com.hellblazer.luciferase.lucien.entity.EntityManager#getSpanLevel}). A migration puts the entity into the
-     * new tree before it takes it out of the old one, so a tree that does not take it leaves it where it was, and the
-     * method throws. It takes the collision shape along and moves shape and bounds by as much as the position, as an
-     * update within a tree does. When a change listener of either index fails, the index finishes its write: the method
+     * new tree before it takes it out of the old one, so a tree that does not take it, its collision shape included,
+     * leaves it where it was, and the method throws: the record, the position and the entity in the old tree are as
+     * they were, and the caller's shape object has not moved. It takes the box, the movement history and the collision
+     * shape along and moves shape and bounds by as much as the position, as an update within a tree does. The caller's
+     * shape object ends in the new tree; while the move runs, the old tree holds a copy of it, so a listener or a lookup
+     * there meets the copy. When a change listener of either index fails, the index finishes its write: the method
      * throws, and the entity is tracked where it then is.
      *
      * @param entityId    the entity ID
@@ -740,42 +743,63 @@ public class ForestEntityManager<Key extends SpatialKey<Key>, ID extends EntityI
             throw new IllegalStateException("Entity " + entityId + " stays in tree " + from.getTreeId() + ": tree "
                                             + to.getTreeId() + " already holds that ID");
         }
-        var content = currentIndex.getEntity(entityId);
         var oldPosition = currentIndex.getEntityPosition(entityId);
         var delta = new Vector3f();
         if (oldPosition != null) {
             delta.sub(newPosition, oldPosition);
         }
-        var oldBounds = currentIndex.getEntityBounds(entityId);
-        var bounds = oldBounds == null || oldPosition == null ? oldBounds
-                                                              : oldBounds.movedWith(oldPosition, newPosition);
-        var shape = currentIndex.getCollisionShape(entityId);
-        var keptBefore = currentIndex.getEntityManager().getKeptBox(entityId);
-        var kept = oldPosition == null ? keptBefore : keptBefore.movedWith(oldPosition, newPosition);
+        // All that moves with the entity, read before the new tree is locked
+        var read = EntityCopy.of(currentIndex, entityId, oldPosition);
+        var copy = read.movedTo(newPosition).reachedFromRoot();
+        var shape = read.shape();
 
         // Into the new tree first: the old one gives the entity up only once the new one holds it. A listener failure of
-        // the new tree is held until the move is made, so anything insert itself throws is a write that did not finish
+        // either tree is held until the move is made, so anything else that throws is a write that did not finish
+        var sourceHeld = currentIndex.getEntityManager().holdListenerFailures();
         var held = newIndex.getEntityManager().holdListenerFailures();
         Throwable thrown = null;
         try {
-            var inserted = false;
+            // The caller's shape object goes to the new tree and is moved there. The old tree is given a copy of it
+            // first, so that nothing there reads the object while it moves
+            var swapped = false;
+            var translated = new boolean[1];
+            var copied = false;
             try {
-                Forest.insertMoved(currentIndex.getEntityManager(), newIndex, entityId, newPosition, content, bounds,
-                                   true);
-                inserted = true;
+                if (shape != null) {
+                    currentIndex.setCollisionShape(entityId, shape.copy(), read.kept());
+                    swapped = true;
+                }
+                copy.into(newIndex, () -> copy.fileInto(newIndex), () -> {
+                    if (shape != null) {
+                        // The new tree takes a copy at the new position first: a tree that refuses the shape does so
+                        // before the caller's object is touched. Setting a shape gives the entity the shape's box, and
+                        // its box may have been written since
+                        var there = shape.copy();
+                        there.translate(delta);
+                        newIndex.setCollisionShape(entityId, there, copy.kept());
+                        shape.translate(delta);
+                        translated[0] = true;
+                        newIndex.setCollisionShape(entityId, shape, copy.kept());
+                    }
+                    newIndex.getEntityManager().recordDynamicsSample(entityId, newPosition);
+                }, forest.probe);
+                copied = true;
             } finally {
-                if (!inserted) {
-                    Forest.takeBack(newIndex, entityId);
+                if (!copied && swapped) {
+                    if (translated[0]) {
+                        // The new tree took the shape and then failed on the caller's object: the old one keeps its
+                        // copy, and the object goes back
+                        var back = new Vector3f(delta);
+                        back.negate();
+                        shape.translate(back);
+                    } else {
+                        currentIndex.setCollisionShape(entityId, shape, read.kept());
+                    }
                 }
             }
+            forest.probe.copied();
             entityLocations.put(entityId, new TreeLocation(to.getTreeId(), newPosition));
             try {
-                // The shape moves only once the entity has: the old tree shares it until then
-                if (shape != null) {
-                    shape.translate(delta);
-                    // Setting a shape gives the entity the shape's box, and its box may have been written since
-                    newIndex.setCollisionShape(entityId, shape, kept);
-                }
                 to.expandGlobalBounds(new EntityBounds(newPosition, newPosition));
                 var reached = newIndex.getEntityBounds(entityId);
                 if (reached != null) {
@@ -793,7 +817,14 @@ public class ForestEntityManager<Key extends SpatialKey<Key>, ID extends EntityI
             thrown = e;
             throw e;
         } finally {
-            held.closeAfter(thrown);
+            try {
+                held.closeAfter(thrown);
+            } catch (Throwable e) {
+                thrown = e;
+                throw e;
+            } finally {
+                sourceHeld.closeAfter(thrown);
+            }
         }
         return true;
     }

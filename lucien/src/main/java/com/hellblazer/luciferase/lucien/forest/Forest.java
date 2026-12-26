@@ -98,6 +98,9 @@ public class Forest<Key extends SpatialKey<Key>, ID extends EntityID, Content> {
         void moved(ID entityId, String fromTreeId, String toTreeId);
     }
 
+    /** Where a test looks at, or stops, a move of this forest ({@link MoveProbe}). */
+    volatile MoveProbe probe = MoveProbe.NONE;
+
     void addEntityMoveListener(EntityMoveListener<ID> listener) {
         entityMoveListeners.add(listener);
     }
@@ -113,29 +116,19 @@ public class Forest<Key extends SpatialKey<Key>, ID extends EntityID, Content> {
 
     /**
      * Copy an entity into a tree as it is held in {@code source}: content, position, bounds, level, collision shape and
-     * movement history.
+     * movement history, all read before the tree is locked and written under one hold of its write lock
+     * ({@link EntityCopy}).
      * A spanned entity takes the level it was spanned at, so that the target spans it there again once split that far.
      * An entity the source reaches from its root is filed so that the root of the target reaches it too, as
      * {@link AbstractSpatialIndex#insertFromRoot} files it. One the source holds below an unsplit or missing node was not
      * reached there, and is copied at the level it is held. The source keeps it, so that a split or a merge that fails
-     * has lost nothing.
+     * has lost nothing. A copy that throws is taken out of the target before the target is let go.
      */
     void copyEntity(AbstractSpatialIndex<Key, ID, Content> source, ID entityId, Point3f position,
                             TreeNode<Key, ID, Content> target) {
-        var index = target.getSpatialIndex();
-        var content = source.getEntity(entityId);
-        var bounds = source.getEntityBounds(entityId);
-        insertMoved(source.getEntityManager(), index, entityId, position, content, bounds,
-                    source.isReachedFromRoot(entityId));
-        var shape = source.getCollisionShape(entityId);
-        if (shape != null) {
-            // Setting a shape gives the entity the shape's box, and the source's may have been written since
-            index.setCollisionShape(entityId, shape, source.getEntityManager().getKeptBox(entityId));
-        }
-        var dynamics = source.getEntityManager().getDynamics(entityId);
-        if (dynamics != null) {
-            index.getEntityManager().adoptDynamics(entityId, dynamics);
-        }
+        var copy = EntityCopy.of(source, entityId, position);
+        copy.into(target.getSpatialIndex(), probe);
+        var bounds = copy.bounds();
 
         // Forest queries choose trees by their bounds, so these have to reach what the tree holds
         if (bounds != null) {
@@ -186,45 +179,6 @@ public class Forest<Key extends SpatialKey<Key>, ID extends EntityID, Content> {
                 log.warn("Entity {} could not be taken out of the tree that did not take it", entityId, e);
             }
         }
-    }
-
-    /**
-     * File in {@code target} an entity that {@code held} has, spanned if it was spanned there: from the root, no deeper
-     * than the level it is filed at there, or else at the coarsest level it is held at. The level it was spanned at goes
-     * with it, so a later split of the target, or a later move from the root, spans it that far again where its box has
-     * few enough cells ({@link com.hellblazer.luciferase.lucien.Constants#MAX_SPANNING_CELLS}).
-     */
-    static <K extends SpatialKey<K>, I extends EntityID, C> void insertMoved(EntityManager<K, I, C> held,
-                                                                            AbstractSpatialIndex<K, I, C> target,
-                                                                            I entityId, Point3f position, C content,
-                                                                            EntityBounds bounds, boolean fromRoot) {
-        var filing = (byte) Math.min(held.getFilingLevel(entityId), target.getMaxDepth());
-        // Only what was spanned: bounds given to an insert could spread over several nodes an entity held in one
-        var spanned = held.getSpanLevel(entityId) >= 0 ? bounds : null;
-        if (fromRoot) {
-            // The walk from the root stops where the target is not split, at the filing level at the deepest
-            target.insertFromRoot(entityId, position, filing, content, spanned);
-        } else {
-            // At the level it is held, not the one it was spanned at, which no walk would bound here
-            var heldAt = (byte) Math.min(held.getEntityLocations(entityId)
-                                             .stream()
-                                             .mapToInt(SpatialKey::getLevel)
-                                             .min()
-                                             .orElse(0), target.getMaxDepth());
-            target.insertAsHeld(entityId, position, heldAt, filing, content, spanned);
-        }
-        if (spanned == null && bounds != null) {
-            target.getEntityManager().setEntityBounds(entityId, bounds);
-        }
-        carryInsertLevel(held, target, entityId);
-    }
-
-    /** The level an entity was asked for goes with it, whatever level it is filed at where it arrives. */
-    static <K extends SpatialKey<K>, I extends EntityID, C> void carryInsertLevel(EntityManager<K, I, C> held,
-                                                                                 AbstractSpatialIndex<K, I, C> target,
-                                                                                 I entityId) {
-        target.getEntityManager()
-              .adoptInsertLevel(entityId, (byte) Math.min(held.getInsertLevel(entityId), target.getMaxDepth()));
     }
 
     /**

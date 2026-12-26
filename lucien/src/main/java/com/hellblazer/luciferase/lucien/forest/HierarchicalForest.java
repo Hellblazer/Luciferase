@@ -547,16 +547,10 @@ public class HierarchicalForest<Key extends SpatialKey<Key>, ID extends EntityID
                              targetTreeId);
                     return;
                 }
-                // Into the target first: a tree that does not take the entity leaves it where it was
-                var inserted = false;
-                try {
-                    target.insert(entityId, position, (byte)0, content);
-                    inserted = true;
-                } finally {
-                    if (!inserted) {
-                        Forest.takeBack(target, entityId);
-                    }
-                }
+                // Into the target first, with its box, shape and history: a tree that does not take the entity leaves
+                // it where it was
+                copyEntity(source, entityId, position, targetTree);
+                probe.copied();
                 try {
                     source.removeEntity(entityId);
                 } finally {

@@ -27,6 +27,7 @@ import java.util.Collection;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.Lock;
+import java.util.concurrent.locks.ReadWriteLock;
 
 /**
  * The write gates of some of a forest's trees, held until closed. A gate is internal to the library: every write to an
@@ -279,6 +280,11 @@ final class TreeGates implements AutoCloseable {
             held.get(i).unlock();
         }
         held.clear();
+    }
+
+    /** The index's own lock. */
+    static ReadWriteLock lockOf(AbstractSpatialIndex<?, ?, ?> index) {
+        return GATES.lock(index);
     }
 
     private static List<GatedReadWriteLock.Gate> gatesOf(Collection<? extends SpatialIndex<?, ?, ?>> indexes) {
