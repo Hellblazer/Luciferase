@@ -1,5 +1,6 @@
 package com.hellblazer.luciferase.lucien.forest;
 
+import com.hellblazer.luciferase.lucien.entity.EntityBounds;
 import com.hellblazer.luciferase.lucien.entity.LongEntityID;
 import com.hellblazer.luciferase.lucien.entity.SequentialLongIDGenerator;
 import com.hellblazer.luciferase.lucien.octree.MortonKey;
@@ -105,6 +106,38 @@ class ForestDepartureTest {
 
         assertTrue(target.containsEntity(E), "the balancer took it");
         assertEquals(to, manager.getEntityLocation(E).getTreeId(), "and the record went with it");
+    }
+
+    /**
+     * A tree's level is known before the tree is published: an entity moved into it as soon as a mover can see it takes
+     * its level records with it. The move is made while the forest, having published the tree, reads its count.
+     */
+    @Test
+    void anEntityMovedIntoATreeBeingAddedTakesItsLevelWithIt() {
+        var moveIn = new AtomicBoolean();
+        var forest = new HierarchicalForest<MortonKey, LongEntityID, String>(ids);
+        var source = index();
+        var sourceId = forest.addTree(source, Movers.level(0));
+        forest.getTree(sourceId).expandGlobalBounds(new EntityBounds(AT, AT));
+        forest.insertAtLevel(E, "content", AT, 0, null);
+        assertTrue(source.containsEntity(E), "tracked at the first level, in the source");
+        var target = new Octree<LongEntityID, String>(ids, 10, (byte) 20) {
+            @Override
+            public int entityCount() {
+                if (moveIn.compareAndSet(true, false)) {
+                    var into = this;
+                    elsewhere(() -> balance(source, into, new ForestLoadBalancer<>()));
+                }
+                return super.entityCount();
+            }
+        };
+        moveIn.set(true);
+
+        forest.addTree(target, Movers.level(1));
+
+        assertTrue(target.containsEntity(E), "moved as the tree was added");
+        var levels = forest.getHierarchyStatistics().levelStats;
+        assertEquals(List.of(0, 1), List.of(levels.get(0).entityCount, levels.get(1).entityCount));
     }
 
     /** U7: the forest that holds both trees notes the move; one that holds only the source has nothing to note. */

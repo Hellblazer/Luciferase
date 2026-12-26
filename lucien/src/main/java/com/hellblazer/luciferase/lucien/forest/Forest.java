@@ -457,6 +457,7 @@ public class Forest<Key extends SpatialKey<Key>, ID extends EntityID, Content> {
             }
             // An index that left a forest takes writes again once a tree holds it
             TreeGates.hold(spatialIndex, this, treeId);
+            treePublishing(treeId, metadata);
             treeMap.put(treeId, treeNode);
         }
         
@@ -470,6 +471,13 @@ public class Forest<Key extends SpatialKey<Key>, ID extends EntityID, Content> {
         return treeId;
     }
     
+    /**
+     * A tree is about to be published. What a subclass records about a tree for a move into it or out of it is recorded
+     * here, since a mover can take an entity into the tree as soon as it can be seen.
+     */
+    void treePublishing(String treeId, TreeMetadata metadata) {
+    }
+
     /**
      * Add a tree without metadata.
      *

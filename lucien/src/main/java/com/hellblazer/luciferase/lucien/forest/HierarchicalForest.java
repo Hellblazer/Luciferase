@@ -243,17 +243,8 @@ public class HierarchicalForest<Key extends SpatialKey<Key>, ID extends EntityID
     public String addTree(AbstractSpatialIndex<Key, ID, Content> spatialIndex, TreeMetadata metadata) {
         var treeId = super.addTree(spatialIndex, metadata);
         
-        // Determine level for this tree
-        int level = 0;
-        if (metadata != null) {
-            var levelProp = metadata.getProperty("hierarchyLevel", Integer.class);
-            if (levelProp != null) {
-                level = Math.min(levelProp, hierarchyConfig.maxLevels - 1);
-            }
-        }
-        
-        // Track tree level
-        treeLevels.put(treeId, level);
+        // The level was recorded before the tree could be seen; its level lists it once it can be chosen
+        int level = treeLevels.get(treeId);
         levels.get(level).treeIds.add(treeId);
         
         log.debug("Added tree {} at hierarchy level {}", treeId, level);
@@ -261,6 +252,18 @@ public class HierarchicalForest<Key extends SpatialKey<Key>, ID extends EntityID
         return treeId;
     }
     
+    @Override
+    void treePublishing(String treeId, TreeMetadata metadata) {
+        int level = 0;
+        if (metadata != null) {
+            var levelProp = metadata.getProperty("hierarchyLevel", Integer.class);
+            if (levelProp != null) {
+                level = Math.min(levelProp, hierarchyConfig.maxLevels - 1);
+            }
+        }
+        treeLevels.put(treeId, level);
+    }
+
     @Override
     public boolean removeTree(String treeId) {
         if (!super.removeTree(treeId)) {
