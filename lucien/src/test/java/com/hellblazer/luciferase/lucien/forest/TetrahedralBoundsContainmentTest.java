@@ -11,6 +11,7 @@ import org.junit.jupiter.params.provider.MethodSource;
 
 import javax.vecmath.Point3d;
 import javax.vecmath.Point3f;
+import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Random;
@@ -115,6 +116,27 @@ class TetrahedralBoundsContainmentTest {
                 }
             }
             level = level.stream().flatMap(t -> t.subdivide().stream()).toList();
+        }
+    }
+
+    /**
+     * Low corners at -2^29 give offsets that use all of a double, so that the products deciding between two shares
+     * round to one value: only what was rounded off each tells them apart.
+     */
+    @Test
+    void tellsApartTwoSharesWhoseProductsRoundToOneDouble() {
+        float low = -0x1p29f, x = 1.25f, y = x + Math.ulp(x), highX = 1.5f, highY = highX + Math.ulp(highX);
+        var box = box(low, low, 0, highX, highY, 1);
+        // the fixture: y is the further along its axis, and the doubles cannot say so
+        assertEquals(((double) x - low) * ((double) highY - low), ((double) y - low) * ((double) highX - low));
+        assertTrue(new BigDecimal((double) y - low).multiply(new BigDecimal((double) highX - low))
+                                                   .compareTo(new BigDecimal((double) x - low)
+                                                   .multiply(new BigDecimal((double) highY - low))) > 0);
+        var six = TetrahedralBounds.ofBox(box);
+        for (int type = 0; type < 6; type++) {
+            // type 2 steps along y, then x, then z
+            assertEquals(type == 2, six.get(type).containsPoint(x, y, 0.5f), "type " + type);
+            assertEquals(type == 2, new ExactTetrahedronOracle(six.get(type)).containsPoint(x, y, 0.5f), "oracle");
         }
     }
 

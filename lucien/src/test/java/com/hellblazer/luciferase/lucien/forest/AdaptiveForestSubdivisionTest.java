@@ -2,6 +2,7 @@
 package com.hellblazer.luciferase.lucien.forest;
 
 import com.hellblazer.luciferase.lucien.AbstractSpatialIndex;
+import com.hellblazer.luciferase.lucien.Spatial;
 import com.hellblazer.luciferase.lucien.entity.EntityBounds;
 import com.hellblazer.luciferase.lucien.entity.LongEntityID;
 import com.hellblazer.luciferase.lucien.entity.SequentialLongIDGenerator;
@@ -310,6 +311,55 @@ class AdaptiveForestSubdivisionTest {
             assertEquals(0, child.getSpatialIndex().entityCount(), "and hands every one of them on");
         }
         assertEquals(List.of(), notFindable(binary, entities));
+    }
+
+    /**
+     * A box whose midpoint along x is rounded, from just over 500 down to 500: a child need not lie in its parent, and
+     * an entity on that plane, which its parent holds, may be in none of the children. No entity is lost to it, and each
+     * query finds each.
+     */
+    @Test
+    void aSplitOfABoxWithRoundedMidpointsLosesNoEntity() {
+        var forest = forest(config(AdaptiveForest.AdaptationConfig.SubdivisionStrategy.TETRAHEDRAL, 10));
+        var box = new EntityBounds(new Point3f(1e-30f, 0, 0), new Point3f(1000, 1000, 1000));
+        var root = tree(forest, box);
+        var entities = fill(forest, root, box, 150, new Random(19));
+        // on and beside the planes through the midpoints
+        for (var x : new float[] { 250, 500, 750 }) {
+            for (var y : new float[] { 250, 500, 750 }) {
+                for (var z : new float[] { 250, 500, 750 }) {
+                    var id = ids.generateID();
+                    var p = new Point3f(x, y, z);
+                    root.getSpatialIndex().insert(id, p, (byte) 0, "e");
+                    forest.trackEntityInsertion(root.getTreeId(), id, p);
+                    entities.put(id, p);
+                }
+            }
+        }
+
+        for (int pass = 0; pass < 3; pass++) {
+            forest.checkAndAdapt();
+        }
+
+        var leaves = forest.getAllTrees().stream().filter(t -> !t.isSubdivided()).toList();
+        var queries = new ForestSpatialQueries<>(forest);
+        var outside = new int[1];
+        entities.forEach((id, p) -> {
+            var holders = leaves.stream().filter(t -> t.getSpatialIndex().containsEntity(id)).toList();
+            assertEquals(1, holders.size(), "trees that hold the entity at " + p);
+            var holder = holders.getFirst();
+            if (!((TetrahedralBounds) holder.getTreeBounds()).containsPoint(p.x, p.y, p.z)) {
+                outside[0]++;
+            }
+            assertTrue(holder.getSpatialIndex().lookup(p, (byte) 0).contains(id), "lookup at " + p);
+            assertTrue(forest.findEntitiesInRegion(new Spatial.Cube(p.x, p.y, p.z, 0.001f)).contains(id),
+                       "region at " + p);
+            assertTrue(forest.findKNearestNeighbors(p, 1).contains(id), "nearest at " + p);
+            assertTrue(queries.findEntitiesWithinDistance(p, 0.001f).contains(id), "distance at " + p);
+        });
+        assertEquals(177, entities.size());
+        assertTrue(leaves.stream().anyMatch(t -> t.getHierarchyLevel() > 1), "fixture: split twice");
+        assertTrue(outside[0] > 0, "fixture: rounding leaves an entity outside the bounds of the tree that holds it");
     }
 
     /** A tree that has handed its entities on counts none, and later checks do not split it again. */
