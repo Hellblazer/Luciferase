@@ -78,6 +78,8 @@ final class Movers {
     private       Point3f                            to               = TO;
     /** Whether the tree E goes to is listed before the one it starts in. */
     private       boolean                            destinationFirst = false;
+    /** Whether the forest of one mover, or of the forest manager's, is a hierarchy. */
+    private       boolean                            hierarchical     = false;
 
     Movers(int capacity, Consumer<Octree<LongEntityID, String>> instrument) {
         this.capacity = capacity;
@@ -99,6 +101,16 @@ final class Movers {
     Movers destinationFirst() {
         destinationFirst = true;
         return this;
+    }
+
+    /** Make the forests of the movers that do not need a particular kind of forest hierarchies. */
+    Movers hierarchical() {
+        hierarchical = true;
+        return this;
+    }
+
+    private Forest<MortonKey, LongEntityID, String> forest() {
+        return hierarchical ? new HierarchicalForest<>(ids) : new Forest<>();
     }
 
     private Octree<LongEntityID, String> index() {
@@ -164,7 +176,7 @@ final class Movers {
     }
 
     private Move managerUpdate() {
-        var forest = new Forest<MortonKey, LongEntityID, String>();
+        var forest = forest();
         var source = index();
         var target = index();
         var first = forest.addTree(destinationFirst ? target : source);
@@ -182,7 +194,7 @@ final class Movers {
     }
 
     private Move balancer() {
-        var forest = new Forest<MortonKey, LongEntityID, String>();
+        var forest = forest();
         var source = index();
         var target = index();
         forest.addTree(destinationFirst ? target : source);
@@ -216,7 +228,7 @@ final class Movers {
     }
 
     private Move forestManager(Way way) {
-        var forest = new Forest<MortonKey, LongEntityID, String>();
+        var forest = forest();
         var source = index();
         Octree<LongEntityID, String> target = way == Way.MANAGER_SPLIT ? null : index();
         String targetId = null;

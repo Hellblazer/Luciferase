@@ -157,6 +157,10 @@ public class Forest<Key extends SpatialKey<Key>, ID extends EntityID, Content> {
         }
     }
 
+    /** What a tree made to take the entities of {@code source} takes from it; a plain forest's trees take nothing. */
+    void inheritProperties(TreeNode<Key, ID, Content> source, TreeMetadata.Builder metadata) {
+    }
+
     /** The levels of a {@link HierarchicalForest} follow a move; a plain forest has none. */
     void levelDeparted(ID entityId, String fromTreeId, String toTreeId) {
     }

@@ -32,7 +32,10 @@ import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Consumer;
+import java.util.function.Function;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /**
  * A hierarchical forest that manages trees at multiple levels of detail.
@@ -505,6 +508,15 @@ public class HierarchicalForest<Key extends SpatialKey<Key>, ID extends EntityID
         }
     }
 
+    /** A tree made to take the entities of a split tree is of that tree's level. */
+    @Override
+    void inheritProperties(TreeNode<Key, ID, Content> source, TreeMetadata.Builder metadata) {
+        var level = treeLevels.get(source.getTreeId());
+        if (level != null) {
+            metadata.property("hierarchyLevel", level);
+        }
+    }
+
     /**
      * The levels follow an entity that any mover takes to another tree: within a level its tree changes, across levels
      * it leaves the one and joins the other, and the counts follow. An entity the levels do not track, or whose tree they
@@ -589,23 +601,30 @@ public class HierarchicalForest<Key extends SpatialKey<Key>, ID extends EntityID
      */
     public List<ID> hierarchicalQuery(Point3f queryPoint, float queryRadius,
                                      QueryMode mode) {
-        // Determine which levels to query based on mode
-        List<Integer> levelsToQuery = selectQueryLevels(queryPoint, queryRadius, mode);
-        
-        var results = new ArrayList<ID>();
-        var seen = new HashSet<ID>();
-        
-        // Query each selected level
-        for (int level : levelsToQuery) {
-            var levelResults = queryLevel(level, queryPoint, queryRadius);
-            for (var id : levelResults) {
-                if (seen.add(id)) {
-                    results.add(id);
-                }
+        var reach = reach(queryPoint, queryRadius);
+        var chosen = new LinkedHashSet<Integer>();
+        var found = askTrees(() -> {
+            // chosen once the departure notes are marked, so that no move is read against other levels than these
+            chosen.addAll(selectQueryLevels(queryPoint, queryRadius, mode));
+            return treesOf(chosen.stream().map(levels::get));
+        }, treeId -> {
+            var level = treeLevels.get(treeId);
+            return level == null || chosen.contains(level);
+        }, sofar -> (tree, searched) -> {
+            // Only a tree with a position the query may reach is searched
+            if (!mayHoldIn(tree, reach)) {
+                return List.<ID>of();
             }
-        }
-        
-        return results;
+            var within = tree.getSpatialIndex().kNearestNeighbors(queryPoint, Integer.MAX_VALUE, queryRadius);
+            searched.run();
+            return within;
+        }, Function.identity(), trees -> null);
+        return found.stream().distinct().collect(Collectors.toCollection(ArrayList::new));
+    }
+
+    /** The trees of these levels, level by level. */
+    private List<TreeNode<Key, ID, Content>> treesOf(Stream<HierarchyLevel<Key, ID, Content>> levelData) {
+        return levelData.flatMap(level -> level.treeIds.stream()).map(this::getTree).filter(Objects::nonNull).toList();
     }
     
     /**
@@ -694,25 +713,6 @@ public class HierarchicalForest<Key extends SpatialKey<Key>, ID extends EntityID
     }
     
     /**
-     * Query entities at a specific level
-     */
-    private List<ID> queryLevel(int level, Point3f center, float radius) {
-        var levelData = levels.get(level);
-        var results = new ArrayList<ID>();
-        var reach = reach(center, radius);
-
-        // Query each tree at this level that has a position the query may reach
-        for (var treeId : levelData.treeIds) {
-            var tree = getTree(treeId);
-            if (tree != null && mayHoldIn(tree, reach)) {
-                results.addAll(tree.getSpatialIndex().kNearestNeighbors(center, Integer.MAX_VALUE, radius));
-            }
-        }
-
-        return results;
-    }
-
-    /**
      * The {@code k} entities nearest a point, over the trees of every level, nearest first. A level says nothing about
      * how far its entities are from the query point, so each tree that may hold a nearer one is asked. The search is
      * position-based, as an index's k-nearest-neighbour search is: an entity with bounds is measured to its position,
@@ -728,48 +728,43 @@ public class HierarchicalForest<Key extends SpatialKey<Key>, ID extends EntityID
             return new ArrayList<>();
         }
         // The nearest found so far, the farthest of them first
-        var nearest = new PriorityQueue<Candidate<ID>>(Comparator.<Candidate<ID>>comparingDouble(Candidate::distance)
-                                                                 .reversed());
-        // The candidate in nearest for each id, so that two entities that share an id answer as the nearer
-        var kept = new HashMap<ID, Candidate<ID>>();
-
-        for (var levelData : levels) {
-            for (var treeId : levelData.treeIds) {
-                var tree = getTree(treeId);
-                if (tree == null
-                || (nearest.size() == k && !mayHoldIn(tree, reach(queryPoint, nearest.peek().distance())))) {
-                    continue;
+        var nearest = new PriorityQueue<Neighbor<ID>>(Comparator.<Neighbor<ID>>comparingDouble(Neighbor::distance)
+                                                                .reversed());
+        // The entry in nearest for each id, so that two entities that share an id answer as the nearer
+        var kept = new HashMap<ID, Neighbor<ID>>();
+        Consumer<Neighbor<ID>> offer = found -> {
+            var held = kept.get(found.entityId());
+            if (held != null) {
+                if (held.distance() <= found.distance()) {
+                    return;
                 }
-                var spatialIndex = tree.getSpatialIndex();
-                for (var id : spatialIndex.kNearestNeighbors(queryPoint, k, Float.MAX_VALUE)) {
-                    var position = spatialIndex.getEntityPosition(id);
-                    if (position == null) {
-                        continue;
-                    }
-                    var found = new Candidate<>(id, queryPoint.distance(position));
-                    var held = kept.get(id);
-                    if (held != null) {
-                        if (held.distance() <= found.distance()) {
-                            continue;
-                        }
-                        nearest.remove(held);
-                    }
-                    kept.put(id, found);
-                    nearest.add(found);
-                    if (nearest.size() > k) {
-                        kept.remove(nearest.poll().id());
-                    }
-                }
+                nearest.remove(held);
             }
-        }
+            kept.put(found.entityId(), found);
+            nearest.add(found);
+            if (nearest.size() > k) {
+                kept.remove(nearest.poll().entityId());
+            }
+        };
+
+        this.<Neighbor<ID>>askTrees(() -> treesOf(levels.stream()), treeId -> true, sofar -> {
+            // a tree read again need be searched no farther than the farthest of k found already
+            var within = nearest.size() == k ? Math.nextUp((float) nearest.peek().distance()) : Float.MAX_VALUE;
+            return (tree, searched) -> {
+                if (nearest.size() == k
+                && !mayHoldIn(tree, reach(queryPoint, (float) nearest.peek().distance()))) {
+                    return List.of();
+                }
+                var found = neighborsIn(tree, queryPoint, k, within, Float.MAX_VALUE, searched);
+                found.forEach(offer);
+                return found;
+            };
+        }, Neighbor::entityId, trees -> null);
 
         return nearest.stream()
-                      .sorted(Comparator.comparingDouble(Candidate::distance))
-                      .map(Candidate::id)
+                      .sorted(Comparator.comparingDouble(Neighbor<ID>::distance))
+                      .map(Neighbor::entityId)
                       .collect(Collectors.toList());
-    }
-
-    private record Candidate<ID>(ID id, float distance) {
     }
 
     /**

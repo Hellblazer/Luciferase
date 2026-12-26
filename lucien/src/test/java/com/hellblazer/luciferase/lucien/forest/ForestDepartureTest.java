@@ -323,6 +323,29 @@ class ForestDepartureTest {
         assertEquals(tree, manager.getEntityLocation(E).getTreeId());
     }
 
+    /** U18: a split's pieces are of the split tree's level, and the level records follow the entity into one. */
+    @Test
+    void theLevelsFollowASplit() {
+        var hierarchy = new Hierarchy();
+        var manager = new ForestEntityManager<>(hierarchy.forest, ids, Movers.to(hierarchy.start));
+        hierarchy.insert(manager);
+        for (var point : Movers.spread(0, 0, 0, SIDE)) {
+            hierarchy.a.insert(new LongEntityID(2000 + hierarchy.a.entityCount()), point, (byte) 10, "c");
+        }
+        hierarchy.forest.getTree(hierarchy.start)
+                        .expandGlobalBounds(new com.hellblazer.luciferase.lucien.entity.EntityBounds(
+                        new Point3f(0, 0, 0), new Point3f(SIDE, SIDE, SIDE)));
+        var dynamic = new DynamicForestManager<>(hierarchy.forest, manager, this::index);
+
+        assertTrue(dynamic.splitTree(hierarchy.forest.getTree(hierarchy.start)), "split");
+
+        var piece = hierarchy.treeOf(0);
+        assertFalse(hierarchy.start.equals(piece), "the entity is recorded in a piece");
+        assertTrue(hierarchy.forest.getTree(piece).getSpatialIndex().containsEntity(E));
+        hierarchy.assertAt(0, piece);
+        assertEquals(piece, manager.getEntityLocation(E).getTreeId());
+    }
+
     /**
      * A hierarchy with two trees of the first level and one of the second, and an entity that both the levels and an
      * entity manager track, in the first.

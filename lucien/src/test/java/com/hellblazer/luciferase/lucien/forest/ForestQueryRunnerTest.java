@@ -399,6 +399,138 @@ class ForestQueryRunnerTest {
         assertOnce(found, E);
     }
 
+    /** The queries of a hierarchy, each aimed at an entity at {@link Movers#AT}. */
+    enum LevelQuery {
+        CURRENT_LOD, ALL_LEVELS, PROGRESSIVE, ADAPTIVE, NEAREST;
+
+        List<LongEntityID> ask(HierarchicalForest<MortonKey, LongEntityID, String> forest) {
+            return this == NEAREST ? forest.hierarchicalKNN(AT, 1) : forest.hierarchicalQuery(AT, 1,
+                                                                                               HierarchicalForest.QueryMode.valueOf(
+                                                                                               name()));
+        }
+    }
+
+    static Stream<Arguments> moversAndLevelQueries() {
+        return Arrays.stream(Movers.Way.values())
+                     .filter(way -> !way.takesMoves())
+                     .flatMap(way -> Arrays.stream(LevelQuery.values())
+                                           // the entity leaves its level, so only a query of every level holds it
+                                           .filter(query -> way != Movers.Way.LEVEL_CHANGE
+                                           || query == LevelQuery.ALL_LEVELS || query == LevelQuery.NEAREST)
+                                           .map(query -> Arguments.of(way, query)));
+    }
+
+    /** T1 for a hierarchy's queries. */
+    @ParameterizedTest
+    @MethodSource("moversAndLevelQueries")
+    void aLevelQueryFollowsAMoveMadeBeforeTheSourceIsRead(Movers.Way way, LevelQuery query) {
+        var set = new Movers().stayingPut().hierarchical().set(way);
+        var forest = (HierarchicalForest<MortonKey, LongEntityID, String>) set.forest();
+        var source = treeOf(forest, set.source());
+        var move = once(() -> elsewhere(set.move()));
+        forest.queryProbe = new QueryProbe() {
+            @Override
+            public void beforeLock(String treeId) {
+                if (treeId.equals(source)) {
+                    move.run();
+                }
+            }
+        };
+        // the entity is in the level that the viewer's distance to it asks for
+        forest.updateViewerPosition(AT);
+
+        var found = query.ask(forest);
+
+        assertFalse(set.source().containsEntity(E), "the entity moved during the query");
+        assertOnce(found, E);
+    }
+
+    /** A hierarchy of one level below the first, its viewer in that level's range of distances from {@link Movers#AT}. */
+    private HierarchicalForest<MortonKey, LongEntityID, String> secondLevel(List<Octree<LongEntityID, String>> trees,
+                                                                            int count) {
+        var forest = new HierarchicalForest<MortonKey, LongEntityID, String>(ids);
+        forest.updateViewerPosition(new Point3f(AT.x + 300, AT.y, AT.z));
+        for (var i = 0; i < count; i++) {
+            var tree = new Octree<LongEntityID, String>(ids, 10, (byte) 20);
+            trees.add(tree);
+            forest.addTree(tree, Movers.level(1));
+        }
+        return forest;
+    }
+
+    /** U10: the pieces of a split tree are of its level, so a query of that level finds what went into them. */
+    @ParameterizedTest
+    @EnumSource(value = Movers.Way.class, names = { "MANAGER_SPLIT" })
+    void aQueryOfALevelFindsWhatASplitOfItsTreeMoved(Movers.Way way) {
+        for (var during : new boolean[] { false, true }) {
+            var indexes = new ArrayList<Octree<LongEntityID, String>>();
+            var forest = secondLevel(indexes, 1);
+            var source = indexes.getFirst();
+            source.insert(E, AT, (byte) 15, "content");
+            for (var point : Movers.spread(0, 0, 0, Movers.SIDE)) {
+                source.insert(new LongEntityID(ids.generateID().getValue() + 100_000), point, (byte) 15, "c");
+            }
+            var dynamic = new DynamicForestManager<>(forest, new ForestEntityManager<>(forest, ids),
+                                                     () -> new Octree<LongEntityID, String>(ids, 10, (byte) 20));
+            var tree = forest.getAllTrees().getFirst();
+            tree.expandGlobalBounds(new com.hellblazer.luciferase.lucien.entity.EntityBounds(
+            new Point3f(0, 0, 0), new Point3f(Movers.SIDE, Movers.SIDE, Movers.SIDE)));
+            var split = once(() -> elsewhere(() -> assertTrue(dynamic.splitTree(tree), "split")));
+            if (during) {
+                forest.queryProbe = new QueryProbe() {
+                    @Override
+                    public void listed() {
+                        split.run();
+                    }
+                };
+            } else {
+                split.run();
+            }
+
+            var found = LevelQuery.CURRENT_LOD.ask(forest);
+
+            assertFalse(source.containsEntity(E), "split");
+            assertOnce(found, E);
+        }
+    }
+
+    /** T7 for a level: the tree the entity went to is removed, and its level forgotten, before the query looks. */
+    @Test
+    void aLevelQueryFollowsOnFromATreeWhoseLevelIsForgotten() {
+        var indexes = new ArrayList<Octree<LongEntityID, String>>();
+        var forest = secondLevel(indexes, 3); // E, D, S in the order a level query asks them
+        var treeIds = indexes.stream().map(index -> treeOf(forest, index)).toList();
+        indexes.get(2).insert(E, AT, (byte) 15, "content");
+        var dynamic = new DynamicForestManager<>(forest, new ForestEntityManager<>(forest, ids),
+                                                 () -> new Octree<LongEntityID, String>(ids));
+        var move = once(() -> elsewhere(() -> {
+            var plan = new ForestLoadBalancer.MigrationPlan<>(0, 1, Set.of(E), 0);
+            new ForestLoadBalancer<MortonKey, LongEntityID, String>().executeMigration(
+            plan, Map.of(0, indexes.get(2), 1, indexes.get(1)), (id, position) -> position.set(AT), () -> {
+            });
+        }));
+        var remove = once(() -> elsewhere(
+        () -> assertTrue(dynamic.removeTree(treeIds.get(1), treeIds.get(0)), "removed")));
+        forest.queryProbe = new QueryProbe() {
+            @Override
+            public void beforeLock(String treeId) {
+                if (treeId.equals(treeIds.get(2))) {
+                    move.run();
+                }
+            }
+
+            @Override
+            public void walked(int round) {
+                remove.run();
+            }
+        };
+
+        var found = LevelQuery.CURRENT_LOD.ask(forest);
+
+        assertTrue(indexes.get(0).containsEntity(E), "both moves were made");
+        assertOnce(found, E);
+    }
+
     /** T7: the tree the entity went to is removed before it is read again. */
     @Test
     void anEntityWhoseNewTreeIsRemovedIsFollowedOn() {
