@@ -308,6 +308,53 @@ class ForestQueryRunnerTest {
         assertOnce(found, E);
     }
 
+    /**
+     * T2 for the other movers of one entity, the manager's update and the change of level: each has noted the move by
+     * the time it has taken the entity out.
+     */
+    @ParameterizedTest
+    @EnumSource(value = Movers.Way.class, names = { "MANAGER_UPDATE", "LEVEL_CHANGE" })
+    void aMoverOfOneEntityWritesItsNoteBeforeItTakesItOut(Movers.Way way) throws Exception {
+        // the destination is listed first, so it has been read when the source is about to be
+        var set = new Movers().stayingPut().destinationFirst().set(way);
+        var sourceId = set.forest()
+                          .getAllTrees()
+                          .stream()
+                          .filter(tree -> tree.getSpatialIndex() == set.source())
+                          .findFirst()
+                          .orElseThrow()
+                          .getTreeId();
+        var removed = new CountDownLatch(1);
+        var resume = new CountDownLatch(1);
+        set.probe().accept(new MoveProbe() {
+            @Override
+            public void removed() {
+                removed.countDown();
+                await(resume);
+            }
+        });
+        var mover = new AtomicReference<Thread>();
+        var move = once(() -> {
+            mover.set(MidMove.start("mover", set.move()));
+            await(removed);
+        });
+        set.forest().queryProbe = new QueryProbe() {
+            @Override
+            public void beforeLock(String treeId) {
+                if (treeId.equals(sourceId)) {
+                    move.run();
+                }
+            }
+        };
+        queries = MidMove.oneThread(set.forest());
+
+        var found = queries.findEntitiesWithinDistance(AT, 50);
+        resume.countDown();
+        MidMove.finish(mover.get());
+
+        assertOnce(found, E);
+    }
+
     /** T3: the query reads the destination while the mover stands at the note, then the source once the mover is done. */
     @Test
     void theNoteIsWrittenOnceTheCopyIsMade() throws Exception {
