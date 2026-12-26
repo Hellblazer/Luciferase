@@ -58,6 +58,9 @@ at a cut is met by both sides, and without them a tetrahedron that crosses a cut
 
 Other methods are `anyMatch(Predicate)`, `iterator()`, `estimateSize()`, `split(int parts)` (returns an array of handles over sub-volumes) and `getBounds()`.
 
+`estimateSize()` does not walk the range. It is six for each cell of the level that the closed bounds meet, and one at
+level 0, so it is never less than `count()`; `Long.MAX_VALUE` stands for that many or more.
+
 Several handles can be combined in one stream. Duplicates across overlapping volumes are removed with `distinct()`:
 
 ```java

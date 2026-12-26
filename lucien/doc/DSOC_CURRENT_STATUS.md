@@ -180,7 +180,9 @@ as "now", made after it, was 20% to 40% slower at 50,000 entities on every index
 11.22 ms; Tetree points, 40 degrees: 31.34, then 35.82 ms). A difference between two separate runs of under about 40% is
 therefore not established by this table. What holds inside one run is the comparison between populations.
 
-Where the entities have boxes, the union test reads the bounds of every entity in a rejected node. Boxed over points at
+In these runs the union test read the bounds of every entity in a rejected node on every cull. It now takes the union the
+node keeps, which reads them again only after the node's list or one of its boxes changes; the figures below have not
+been measured again. Boxed over points at
 50,000 entities and 3 degrees, in the same run: Octree 1.01 before, 1.33 and 1.26 in the two runs of the new code; Tetree
 1.01 before, 1.28 and 1.21. So a narrow frustum on a boxed Octree or Tetree costs 20% to 30% more at 50,000 entities;
 at 10,000 entities, and with the wider frustums, the differences are inside the spread.
