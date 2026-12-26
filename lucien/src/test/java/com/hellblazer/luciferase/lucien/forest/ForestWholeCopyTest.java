@@ -164,9 +164,9 @@ class ForestWholeCopyTest {
     }
 
     @ParameterizedTest
-    @CsvSource({ "MANAGER_UPDATE,false", "BALANCER,false", "LEVEL_CHANGE,false", "REMOVE_TREE,false",
+    @CsvSource({ "MANAGER_UPDATE,false", "BALANCER,false", "FOREST_MOVE,false", "LEVEL_CHANGE,false", "REMOVE_TREE,false",
                  "MANAGER_SPLIT,false", "MANAGER_MERGE,false", "ADAPTIVE_SPLIT,false", "ADAPTIVE_SIBLING_MERGE,false",
-                 "ADAPTIVE_PAIR_MERGE,false", "MANAGER_UPDATE,true", "BALANCER,true", "LEVEL_CHANGE,true",
+                 "ADAPTIVE_PAIR_MERGE,false", "MANAGER_UPDATE,true", "BALANCER,true", "FOREST_MOVE,true", "LEVEL_CHANGE,true",
                  "REMOVE_TREE,true", "MANAGER_SPLIT,true", "MANAGER_MERGE,true", "ADAPTIVE_SPLIT,true",
                  "ADAPTIVE_SIBLING_MERGE,true", "ADAPTIVE_PAIR_MERGE,true" })
     void theBoxGoesInWithTheCopyAndNoBoundsListenerIsTold(Movers.Way way, boolean culledInside) {
@@ -278,7 +278,9 @@ class ForestWholeCopyTest {
     @ParameterizedTest
     @CsvSource({ "MANAGER_UPDATE,POINT,0,2,0,2", "MANAGER_UPDATE,BOX,0,2,0,2", "MANAGER_UPDATE,SHAPE,1,3,1,3",
                  "MANAGER_UPDATE,SHAPE_AND_BOX,2,4,2,4", "BALANCER,POINT,0,2,0,2", "BALANCER,BOX,0,2,0,2",
-                 "BALANCER,SHAPE,1,3,0,2", "BALANCER,SHAPE_AND_BOX,2,4,0,2", "LEVEL_CHANGE,POINT,0,2,0,2",
+                 "BALANCER,SHAPE,1,3,0,2", "BALANCER,SHAPE_AND_BOX,2,4,0,2", "FOREST_MOVE,POINT,0,2,0,2",
+                 "FOREST_MOVE,BOX,0,2,0,2", "FOREST_MOVE,SHAPE,1,3,0,2", "FOREST_MOVE,SHAPE_AND_BOX,2,4,0,2",
+                 "LEVEL_CHANGE,POINT,0,2,0,2",
                  "LEVEL_CHANGE,BOX,0,2,0,2", "LEVEL_CHANGE,SHAPE,1,3,0,2", "LEVEL_CHANGE,SHAPE_AND_BOX,2,4,0,2",
                  "REMOVE_TREE,POINT,0,2,0,2", "REMOVE_TREE,BOX,0,2,0,2", "REMOVE_TREE,SHAPE,1,3,0,2",
                  "REMOVE_TREE,SHAPE_AND_BOX,2,4,0,2", "MANAGER_SPLIT,POINT,0,2,0,2", "MANAGER_SPLIT,BOX,0,2,0,2",
@@ -351,7 +353,8 @@ class ForestWholeCopyTest {
     }
 
     @ParameterizedTest
-    @EnumSource(value = Movers.Way.class, names = { "MANAGER_UPDATE", "BALANCER", "LEVEL_CHANGE" })
+    @EnumSource(value = Movers.Way.class, names = { "MANAGER_UPDATE", "BALANCER", "FOREST_MOVE",
+                                                    "LEVEL_CHANGE" })
     void aMoveOfOneEntityPassesEachStepOnce(Movers.Way way) {
         var move = new Movers().set(way);
         var steps = new ArrayList<String>();

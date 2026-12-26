@@ -21,8 +21,8 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * Every mover of an entity between the trees of a forest, each set up so that one call moves {@link #E}: the three that
- * move one entity (the manager's update, the balancer, the change of level), the forest manager's removal, split and
+ * Every mover of an entity between the trees of a forest, each set up so that one call moves {@link #E}: the four that
+ * move one entity (the manager's update, the balancer, the forest's move, the change of level), the forest manager's removal, split and
  * merge, and the adaptive forest's split, sibling merge and pairwise merge.
  *
  * @author hal.hildebrand
@@ -39,7 +39,7 @@ final class Movers {
     static final Point3f      TO    = new Point3f(300, 300, 300);
 
     enum Way {
-        MANAGER_UPDATE, BALANCER, LEVEL_CHANGE, REMOVE_TREE, MANAGER_SPLIT, MANAGER_MERGE, ADAPTIVE_SPLIT,
+        MANAGER_UPDATE, BALANCER, FOREST_MOVE, LEVEL_CHANGE, REMOVE_TREE, MANAGER_SPLIT, MANAGER_MERGE, ADAPTIVE_SPLIT,
         ADAPTIVE_SIBLING_MERGE, ADAPTIVE_PAIR_MERGE;
 
         /** An AdaptiveForest mover holds the forest's hand over lock, so no forest query runs inside it. */
@@ -168,6 +168,7 @@ final class Movers {
         return switch (way) {
             case MANAGER_UPDATE -> managerUpdate();
             case BALANCER -> balancer();
+            case FOREST_MOVE -> forestMove();
             case LEVEL_CHANGE -> levelChange();
             case REMOVE_TREE, MANAGER_MERGE, MANAGER_SPLIT -> forestManager(way);
             case ADAPTIVE_SPLIT, ADAPTIVE_SIBLING_MERGE -> adaptiveSplit(way);
@@ -207,6 +208,23 @@ final class Movers {
                         () -> balancer.executeMigration(plan, Map.of(0, source, 1, target),
                                                         (id, position) -> position.set(AT), () -> {
                                                         }), AT, p -> balancer.probe = p, null);
+    }
+
+    private Move forestMove() {
+        var forest = forest();
+        var source = index();
+        var target = index();
+        var first = forest.addTree(destinationFirst ? target : source);
+        var second = forest.addTree(destinationFirst ? source : target);
+        var sourceId = destinationFirst ? second : first;
+        var targetId = destinationFirst ? first : second;
+        var manager = new ForestEntityManager<>(forest, ids, to(sourceId));
+        manager.insertInto(sourceId, E, "content", AT, null);
+        source.updateEntity(E, AT, LEVEL);
+        crowd(target, AT, LEVEL);
+        return new Move(Way.FOREST_MOVE, forest, source, indexes,
+                        () -> assertTrue(forest.moveEntity(E, sourceId, targetId), "moved"), AT,
+                        p -> forest.probe = p, manager);
     }
 
     private Move levelChange() {

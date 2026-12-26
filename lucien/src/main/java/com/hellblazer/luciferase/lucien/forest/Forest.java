@@ -523,6 +523,69 @@ public class Forest<Key extends SpatialKey<Key>, ID extends EntityID, Content> {
     }
 
     /**
+     * Move an entity from one of this forest's trees to another, with all it carries: content, position, bounds, level,
+     * collision shape and movement history. It is copied whole into the destination under one hold of that index's write
+     * lock, the move is noted in every forest that holds both trees, and only then is it taken out of the source, so
+     * that a query of the forest made meanwhile finds it once. This is how a caller moves an entity between trees: an
+     * insert into one tree's index and a removal from another's is noted nowhere, and a query can miss the entity while
+     * they are made.
+     * <p>
+     * The entity keeps its position; update it afterwards to move it in space. A move DSOC has deferred in the source is
+     * applied first. The destination's bounds grow to hold the entity, and the records of the forest's entity managers
+     * and the levels of a hierarchy follow it. A destination that does not take all of the entity takes none: the
+     * failure, a change listener's included, comes out of this method and the entity stays in the source.
+     * <p>
+     * The call waits while either tree is being split, merged or removed.
+     *
+     * @param entityId   the entity to move
+     * @param fromTreeId the tree that holds it
+     * @param toTreeId   the tree to move it to
+     * @return true if it was moved; false, with nothing changed, if the forest does not hold both trees or they are one,
+     *         the source does not hold the entity, the destination already holds the ID or takes no writes, as a split
+     *         tree does not, or this thread must not wait for a tree: it is inside a write to a tree (a listener), a
+     *         split, a merge or an entity manager's write, or holds the lock of one of the forest's indexes
+     */
+    public boolean moveEntity(ID entityId, String fromTreeId, String toTreeId) {
+        Objects.requireNonNull(entityId, "entityId cannot be null");
+        var sourceTree = treeMap.get(fromTreeId);
+        var targetTree = treeMap.get(toTreeId);
+        if (sourceTree == null || targetTree == null || sourceTree == targetTree) {
+            log.warn("Entity {} is not moved from tree {} to tree {}: the forest does not hold two such trees",
+                     entityId, fromTreeId, toTreeId);
+            return false;
+        }
+        if (mustNotWait()) {
+            log.warn("Entity {} is not moved from tree {} to tree {}: this thread must not wait for a tree: {}",
+                     entityId, fromTreeId, toTreeId, TreeGates.WHY_NOT_WAIT);
+            return false;
+        }
+        var source = sourceTree.getSpatialIndex();
+        var target = targetTree.getSpatialIndex();
+        try (var gates = TreeGates.shared(List.of(source, target), true)) {
+            // A removal, a merge or a split may have taken a tree of the move from the forest while this waited for it
+            if (treeMap.get(fromTreeId) != sourceTree || treeMap.get(toTreeId) != targetTree
+            || TreeGates.closedTo(target) != null) {
+                log.warn("Entity {} is not moved from tree {} to tree {}: a tree of the move is gone or split",
+                         entityId, fromTreeId, toTreeId);
+                return false;
+            }
+            // A move DSOC has deferred is pending in the source's index, and would be dropped with the entity
+            source.applyDeferredMoves();
+            var position = source.getEntityPosition(entityId);
+            if (position == null) {
+                return false;
+            }
+            if (target.containsEntity(entityId)) {
+                log.warn("Entity {} stays in tree {}: tree {} already holds that ID", entityId, fromTreeId, toTreeId);
+                return false;
+            }
+            copyEntity(source, entityId, position, targetTree);
+            release(sourceTree, entityId, targetTree, position);
+            return true;
+        }
+    }
+
+    /**
      * Whether this thread is inside a write to a tree, a split or a merge, of this forest or another, is inside a manager
      * write, or holds the lock of one of this forest's indexes, as a traversal of it does. Such a thread must not wait
      * for a tree: whoever holds it may be waiting for this thread.

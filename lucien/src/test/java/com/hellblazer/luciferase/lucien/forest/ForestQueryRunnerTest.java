@@ -313,7 +313,7 @@ class ForestQueryRunnerTest {
      * the time it has taken the entity out.
      */
     @ParameterizedTest
-    @EnumSource(value = Movers.Way.class, names = { "MANAGER_UPDATE", "LEVEL_CHANGE" })
+    @EnumSource(value = Movers.Way.class, names = { "MANAGER_UPDATE", "FOREST_MOVE", "LEVEL_CHANGE" })
     void aMoverOfOneEntityWritesItsNoteBeforeItTakesItOut(Movers.Way way) throws Exception {
         // the destination is listed first, so it has been read when the source is about to be
         var set = new Movers().stayingPut().destinationFirst().set(way);

@@ -27,6 +27,7 @@ import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * A move DSOC has deferred is applied before a forest's movers read the entity from its index, so it is not lost with
@@ -203,6 +204,20 @@ class DsocForestMoveTest {
         // 300 from the stored position is in the second level's range of distances
         var stored = source.getEntityPosition(setup.e);
         forest.updateViewerPosition(new Point3f(stored.x + 300, stored.y, stored.z));
+
+        assertEquals(destination, target.getEntityPosition(setup.e));
+    }
+
+    @Test
+    void aForestMoveKeepsADeferredMove() throws Exception {
+        var setup = new DsocDeferredMoveTest.Setup(DsocOcclusionScene.OCTREE, true);
+        var forest = new Forest<MortonKey, LongEntityID, String>();
+        var target = new Octree<LongEntityID, String>(new SequentialLongIDGenerator());
+        var from = forest.addTree(index(setup));
+        var to = forest.addTree(target);
+        var destination = deferAMove(setup);
+
+        assertTrue(forest.moveEntity(setup.e, from, to));
 
         assertEquals(destination, target.getEntityPosition(setup.e));
     }
