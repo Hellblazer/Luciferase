@@ -768,6 +768,10 @@ public class ForestEntityManager<Key extends SpatialKey<Key>, ID extends EntityI
                 if (shape != null) {
                     shape.translate(delta);
                     newIndex.setCollisionShape(entityId, shape);
+                    // Setting a shape gives the entity the shape's box, and it may have been given other bounds since
+                    if (bounds != null) {
+                        newIndex.getEntityManager().setEntityBounds(entityId, bounds);
+                    }
                 }
                 to.expandGlobalBounds(new EntityBounds(newPosition, newPosition));
                 var reached = newIndex.getEntityBounds(entityId);

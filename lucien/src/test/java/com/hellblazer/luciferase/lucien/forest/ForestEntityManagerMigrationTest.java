@@ -51,6 +51,28 @@ class ForestEntityManagerMigrationTest {
         assertReaches(second, new Point3f(903, 903, 903));
     }
 
+    /**
+     * A box given after the shape is not the shape's own. A migration keeps it, translated, as the other movers between
+     * trees do; an update within a tree replaces it with the shape's box.
+     */
+    @Test
+    void aMigrationKeepsABoxGivenAfterTheShape() {
+        setUp(new Forest<>(ForestConfig.defaultConfig()));
+        manager.insertInto(first, id, "a", AT, null);
+        var source = forest.getTree(first).getSpatialIndex();
+        source.setCollisionShape(id, new SphereShape(new Point3f(AT), 5));
+        source.getEntityManager()
+              .setEntityBounds(id, new EntityBounds(new Point3f(98, 98, 98), new Point3f(110, 102, 102)));
+        migrateTo = second;
+
+        assertTrue(manager.updatePosition(id, FAR));
+
+        var bounds = forest.getTree(second).getSpatialIndex().getEntityBounds(id);
+        assertEquals(new Point3f(898, 898, 898), bounds.getMin());
+        assertEquals(new Point3f(910, 902, 902), bounds.getMax());
+        assertReaches(second, new Point3f(910, 902, 902));
+    }
+
     @Test
     void aMigrationTranslatesTheBounds() {
         setUp(new Forest<>(ForestConfig.defaultConfig()));
