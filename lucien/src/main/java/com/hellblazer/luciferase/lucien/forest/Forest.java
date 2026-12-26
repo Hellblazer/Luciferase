@@ -60,12 +60,14 @@ import java.util.stream.Stream;
  *
  * <p>Thread Safety: trees can be added, removed and queried concurrently. A tree's index takes writes and reads from
  * several threads. A split, a merge or the removal of a tree holds off writes to each tree it works on: they wait until
- * it has finished, or are refused where
- * waiting could deadlock, and writes to other trees and all reads go on. An index that no tree of any forest holds any
- * more takes no more writes: they throw {@link IllegalStateException}, until a forest holds it again. So do writes made
- * straight to the index of a split tree. A read made meanwhile is not a snapshot: it can see an entity in the old tree
- * and in the new
- * one, and a read that goes from tree to tree can miss one that is moving.
+ * it has finished, or are refused where waiting could deadlock, and writes to other trees go on. Reads go on too, with
+ * one exception: the entity queries of this class and of {@link ForestSpatialQueries} wait while an
+ * {@link AdaptiveForest} hands the entities of a split or a merge over, and on a thread that must not wait are refused
+ * with {@link IllegalStateException}. An index that no tree of any forest holds any more takes no more writes: they
+ * throw {@link IllegalStateException}, until a forest holds it again. So do writes made straight to the index of a split
+ * tree. A read made meanwhile is not a snapshot: it can see an entity in the old tree and in the new one, and a read
+ * that goes from tree to tree can miss one that is moving, unless it is one of those queries and the move is that
+ * hand-over.
  *
  * @param <Key>     The spatial key type (e.g., MortonKey, TetreeKey)
  * @param <ID>      The entity ID type
@@ -307,9 +309,9 @@ public class Forest<Key extends SpatialKey<Key>, ID extends EntityID, Content> {
     private final AtomicInteger treeIdGenerator;
     
     /**
-     * A query of the forest holds this to read, and a move of an entity from one tree to another holds it to write, so
-     * that the query finds the entity in one of the two. It is held for one entity at a time: queries run between the
-     * moves of a split.
+     * A query of the forest holds this to read, and {@link AdaptiveForest} holds it to write while it takes the entities
+     * of a split or a merge out of their old trees, so that the query finds each of them in one tree or the other. It is
+     * held over the whole hand-over, not one entity at a time. No other move of an entity takes it.
      */
     final ReentrantReadWriteLock moves = new ReentrantReadWriteLock();
 
@@ -688,8 +690,8 @@ public class Forest<Key extends SpatialKey<Key>, ID extends EntityID, Content> {
     }
     
     /**
-     * Run a query with no entity between two trees. It waits while a split or a merge takes entities out of their old
-     * trees, unless this thread {@link #mustNotWait must not wait}: the split or merge may then be waiting for it.
+     * Run a query with no hand-over of a split or a merge running (see {@link #moves}). It waits while an
+     * {@link AdaptiveForest} takes entities out of their old trees, unless this thread {@link #mustNotWait must not wait}: the split or merge may then be waiting for it.
      *
      * @throws IllegalStateException if it would have to wait and must not
      */
