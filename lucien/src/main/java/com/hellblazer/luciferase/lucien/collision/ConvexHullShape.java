@@ -54,6 +54,20 @@ public final class ConvexHullShape extends CollisionShape {
         this.faces = buildConvexHull(this.vertices);
         this.cachedBounds = computeBounds();
     }
+
+    /**
+     * The vertices where they are, in the world, and the faces as they are: a hull built again from vertices taken back
+     * to the origin and out again would round differently.
+     */
+    private ConvexHullShape(ConvexHullShape original) {
+        super(original.position);
+        this.vertices = new ArrayList<>(original.vertices.size());
+        for (var vertex : original.vertices) {
+            this.vertices.add(new Point3f(vertex));
+        }
+        this.faces = new ArrayList<>(original.faces);
+        this.cachedBounds = original.cachedBounds;
+    }
     
     @Override
     public CollisionResult collidesWith(CollisionShape other) {
@@ -92,7 +106,7 @@ public final class ConvexHullShape extends CollisionShape {
             var face = faces.get(i);
             var t = rayIntersectsFace(ray, face);
             
-            if (t >= 0 && t < maxT) {
+            if (t >= 0 && t <= maxT) {
                 maxT = t;
                 closestFace = i;
             }
@@ -118,17 +132,22 @@ public final class ConvexHullShape extends CollisionShape {
     }
 
     @Override
+    public Runnable savePlacement() {
+        var placed = super.savePlacement();
+        var corners = vertices.stream().map(Point3f::new).toList();
+        var box = cachedBounds;
+        return () -> {
+            placed.run();
+            for (var i = 0; i < corners.size(); i++) {
+                vertices.get(i).set(corners.get(i));
+            }
+            cachedBounds = box;
+        };
+    }
+
+    @Override
     public ConvexHullShape copy() {
-        // Deep-copy the vertices: translate() mutates every vertex in place, so a shared list would corrupt the
-        // original (Luciferase-v2na8). The constructor re-adds position to its input, so back-transform the stored
-        // world-space vertices to local first to avoid double-applying the offset. The hull faces are recomputed.
-        var verticesCopy = new ArrayList<Point3f>(vertices.size());
-        for (var vertex : vertices) {
-            var local = new Point3f(vertex);
-            local.sub(position);
-            verticesCopy.add(local);
-        }
-        return new ConvexHullShape(new Point3f(position), verticesCopy);
+        return new ConvexHullShape(this);
     }
     
     /**
@@ -215,60 +234,9 @@ public final class ConvexHullShape extends CollisionShape {
     }
     
     private float rayIntersectsFace(Ray3D ray, HullFace face) {
-        // Ray-plane intersection
-        var denom = ray.direction().dot(face.normal);
-        
-        if (Math.abs(denom) < 1e-6f) {
-            return -1; // Ray parallel to face
-        }
-        
-        var v0 = vertices.get(face.v0);
-        var toPlane = new Vector3f();
-        toPlane.sub(v0, ray.origin());
-        
-        var t = toPlane.dot(face.normal) / denom;
-        
-        if (t < 0) {
-            return -1; // Behind ray origin
-        }
-        
-        // Check if intersection point is inside face
-        var point = ray.pointAt(t);
-        if (isPointInsideFace(point, face)) {
-            return t;
-        }
-        
-        return -1;
-    }
-    
-    private boolean isPointInsideFace(Point3f point, HullFace face) {
-        // Check if point lies within the triangle using barycentric coordinates
-        var v0 = vertices.get(face.v0);
-        var v1 = vertices.get(face.v1);
-        var v2 = vertices.get(face.v2);
-        
-        // Compute vectors
-        var v0v1 = new Vector3f();
-        v0v1.sub(v1, v0);
-        var v0v2 = new Vector3f();
-        v0v2.sub(v2, v0);
-        var v0p = new Vector3f();
-        v0p.sub(point, v0);
-        
-        // Compute dot products
-        float dot00 = v0v1.dot(v0v1);
-        float dot01 = v0v1.dot(v0v2);
-        float dot02 = v0v1.dot(v0p);
-        float dot11 = v0v2.dot(v0v2);
-        float dot12 = v0v2.dot(v0p);
-        
-        // Compute barycentric coordinates
-        float invDenom = 1 / (dot00 * dot11 - dot01 * dot01);
-        float u = (dot11 * dot02 - dot01 * dot12) * invDenom;
-        float v = (dot00 * dot12 - dot01 * dot02) * invDenom;
-        
-        // Check if point is in triangle
-        return (u >= 0) && (v >= 0) && (u + v <= 1);
+        var hit = RayClip.triangle(ray.origin(), ray.direction(), vertices.get(face.v0), vertices.get(face.v1),
+                                   vertices.get(face.v2));
+        return hit == null || hit[0] < 0 ? -1 : (float) hit[0];
     }
     
     /**

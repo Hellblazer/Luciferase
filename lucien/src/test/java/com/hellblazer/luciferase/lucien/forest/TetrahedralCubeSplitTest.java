@@ -143,8 +143,19 @@ class TetrahedralCubeSplitTest {
         var unbounded = addTree(null);
         var cell = addTree(box(0, 0, 0, 1024, 1024, 1024));
 
-        fill(unbounded);
-        fill(cell);
+        // Both indexes are filled before the forest hears of any of it: the split a crowded tree's insertions ask for runs
+        // on another thread, and from then on that tree's index refuses the writes still to be made to it
+        var tracked = new ArrayList<Runnable>();
+        for (var treeId : List.of(unbounded, cell)) {
+            var tree = forest.getTree(treeId).getSpatialIndex();
+            for (int i = 0; i < 10; i++) {
+                var point = new Point3f(10 + i, 10 + i, 10 + i);
+                var id = idGenerator.generateID();
+                tree.insert(id, point, (byte) 10, "at " + point);
+                tracked.add(() -> forest.trackEntityInsertion(treeId, id, point));
+            }
+        }
+        tracked.forEach(Runnable::run);
         ForestTestUtil.awaitAdaptation(forest);
         forest.performDensityAnalysis();
         ForestTestUtil.awaitAdaptation(forest);

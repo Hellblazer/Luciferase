@@ -306,32 +306,32 @@ public class ForestEntityManager<Key extends SpatialKey<Key>, ID extends EntityI
         log.info("Created ForestEntityManager with {} strategy", assignmentStrategy.getClass().getSimpleName());
     }
 
-    /** The forest moved an entity: a split or a merge took it from the tree this manager had it in. */
-    private void relocate(ID entityId, String fromTreeId, String toTreeId) {
-        lock.writeLock().lock();
-        try {
-            entityLocations.computeIfPresent(entityId, (id, location) -> location.getTreeId().equals(fromTreeId)
-            ? new TreeLocation(toTreeId, location.getPosition()) : location);
-        } finally {
-            lock.writeLock().unlock();
-        }
+    /**
+     * An entity moved: a mover took it from one tree of the forest to another, and filed it at {@code position}. Only a
+     * record that names the tree it left follows. Takes no lock, so that the mover never waits for this manager: a write
+     * of this manager removes and rewrites a record only as it read it, and looks again when the record has changed.
+     */
+    private void relocate(ID entityId, String fromTreeId, String toTreeId, Point3f position) {
+        entityLocations.computeIfPresent(entityId, (id, location) -> location.getTreeId().equals(fromTreeId)
+        ? new TreeLocation(toTreeId, position == null ? location.getPosition() : position) : location);
     }
     
     /**
      * A tree has been removed or emptied, and what it held went with it: an entity this manager still has in it is gone,
      * and its ID is free to insert again. A split or a merge moves its entities out before it removes a tree. An emptied
      * tree stays in the forest, and what it holds by now is still tracked.
+     * <p>
+     * Takes neither this manager's lock nor an index's, so that a tree removed from inside a write to another waits for
+     * neither. Each record is looked at and dropped in one step of the map, which every other write of that record waits
+     * for; whether the tree holds the entity is read without a lock.
      */
     private void forget(String treeId) {
-        lock.writeLock().lock();
-        try {
-            var tree = forest.getTree(treeId);
-            entityLocations.entrySet()
-                           .removeIf(entry -> entry.getValue().getTreeId().equals(treeId)
-                           && (tree == null || !tree.getSpatialIndex().containsEntity(entry.getKey())));
-        } finally {
-            lock.writeLock().unlock();
-        }
+        var tree = forest.getTree(treeId);
+        var held = tree == null ? null : tree.getSpatialIndex().getEntityManager();
+        entityLocations.keySet()
+                       .forEach(entityId -> entityLocations.computeIfPresent(entityId, (id, location) -> location
+                       .getTreeId()
+                       .equals(treeId) && (held == null || !held.containsEntity(id)) ? null : location));
     }
 
     /**
@@ -483,7 +483,8 @@ public class ForestEntityManager<Key extends SpatialKey<Key>, ID extends EntityI
     }
     
     /**
-     * Remove an entity from the forest.
+     * Remove an entity from the forest. The record follows an entity that another move takes to another tree; a removal
+     * that finds its record changed under it looks again.
      *
      * @param entityId the entity ID to remove
      * @return true if the entity was removed, false if not found
@@ -502,10 +503,14 @@ public class ForestEntityManager<Key extends SpatialKey<Key>, ID extends EntityI
             log.debug("Entity {} not found in forest", entityId);
             return Step.done(false);
         }
+        forest.probe.recorded();
 
         var treeNode = forest.getTree(location.getTreeId());
         if (treeNode == null) {
-            entityLocations.remove(entityId);
+            // a move that finished since the record was read has taken it to another tree
+            if (!entityLocations.remove(entityId, location)) {
+                return Step.again();
+            }
             log.warn("Tree {} not found for entity {}", location.getTreeId(), entityId);
             return Step.done(false);
         }
@@ -523,7 +528,9 @@ public class ForestEntityManager<Key extends SpatialKey<Key>, ID extends EntityI
                          location.getTreeId());
                 return Step.done(false);
             }
-            entityLocations.remove(entityId);
+            if (!entityLocations.remove(entityId, location)) {
+                return Step.again();
+            }
             boolean removed;
             try {
                 // A record of an entity a split tree no longer holds is stale: it goes, and nothing is written
@@ -549,9 +556,12 @@ public class ForestEntityManager<Key extends SpatialKey<Key>, ID extends EntityI
      * spanned at, or of the level the tree is split to around the new position where that is coarser; in a tree not split
      * at all it is held in the root node, and the tree spans it again as it splits
      * ({@link com.hellblazer.luciferase.lucien.entity.EntityManager#getSpanLevel}). A migration puts the entity into the
-     * new tree before it takes it out of the old one, so a tree that does not take it leaves it where it was, and the
-     * method throws. It takes the collision shape along and moves shape and bounds by as much as the position, as an
-     * update within a tree does. When a change listener of either index fails, the index finishes its write: the method
+     * new tree before it takes it out of the old one, so a tree that does not take it, its collision shape included,
+     * leaves it where it was, and the method throws: the record, the position and the entity in the old tree are as
+     * they were, and the caller's shape object has not moved. It takes the box, the movement history and the collision
+     * shape along and moves shape and bounds by as much as the position, as an update within a tree does. The caller's
+     * shape object ends in the new tree; while the move runs, the old tree holds a copy of it, so a listener or a lookup
+     * there meets the copy. When a change listener of either index fails, the index finishes its write: the method
      * throws, and the entity is tracked where it then is.
      *
      * @param entityId    the entity ID
@@ -574,6 +584,7 @@ public class ForestEntityManager<Key extends SpatialKey<Key>, ID extends EntityI
             log.debug("Entity {} not found in forest", entityId);
             return Step.done(false);
         }
+        forest.probe.recorded();
 
         var currentTreeId = location.getTreeId();
         var currentTree = forest.getTree(currentTreeId);
@@ -613,7 +624,11 @@ public class ForestEntityManager<Key extends SpatialKey<Key>, ID extends EntityI
                     if (forest.getTree(newTreeId) != newTree || !forest.leafFor(chosen, newPosition).equals(newTreeId)) {
                         return Step.again();
                     }
-                    if (!migrate(entityId, currentTree, newTree, newPosition)) {
+                    var migration = migrate(entityId, location, currentTree, newTree, newPosition);
+                    if (migration == Migration.RECORD_CHANGED) {
+                        return Step.again();
+                    }
+                    if (migration == Migration.DROPPED) {
                         return Step.done(false);
                     }
                 }
@@ -624,8 +639,7 @@ public class ForestEntityManager<Key extends SpatialKey<Key>, ID extends EntityI
                 // Update position within current tree
                 var spatialIndex = currentTree.getSpatialIndex();
                 if (!spatialIndex.containsEntity(entityId)) {
-                    dropStaleRecord(entityId, currentTreeId);
-                    return Step.done(false);
+                    return dropStaleRecord(entityId, location) ? Step.done(false) : Step.again();
                 }
                 // The level asked for, not that of the cells it is in: a box or a pyramid index's tetrahedron can be in
                 // coarser ones, and each move would go on from them
@@ -638,7 +652,10 @@ public class ForestEntityManager<Key extends SpatialKey<Key>, ID extends EntityI
                 } finally {
                     // Update location tracking, also when the index moved the entity and then threw
                     if (updated || newPosition.equals(spatialIndex.getEntityPosition(entityId))) {
-                        entityLocations.put(entityId, new TreeLocation(currentTreeId, newPosition));
+                        // unless a move has since taken the record to another tree
+                        entityLocations.computeIfPresent(entityId,
+                                                         (id, seen) -> seen.getTreeId().equals(currentTreeId)
+                                                         ? new TreeLocation(currentTreeId, newPosition) : seen);
                         forest.entityRepositioned(currentTreeId, entityId, newPosition);
                     }
                 }
@@ -720,62 +737,77 @@ public class ForestEntityManager<Key extends SpatialKey<Key>, ID extends EntityI
         }
     }
     
+    /** What came of a move to another tree. */
+    private enum Migration {
+        MOVED,
+        /** The tree the record names no longer holds the entity: the record is dropped. */
+        DROPPED,
+        /** The same, but the record has changed since it was read: look again. */
+        RECORD_CHANGED
+    }
+
     /**
      * Move an entity to another tree at a new position. The caller holds the write lock.
      *
-     * @return false, having dropped the stale record, when the tree the record names no longer holds the entity
+     * @param location the record of the entity, as read
      */
-    private boolean migrate(ID entityId, TreeNode<Key, ID, Content> from, TreeNode<Key, ID, Content> to,
-                         Point3f newPosition) {
+    private Migration migrate(ID entityId, TreeLocation location, TreeNode<Key, ID, Content> from,
+                              TreeNode<Key, ID, Content> to, Point3f newPosition) {
         var currentIndex = from.getSpatialIndex();
         var newIndex = to.getSpatialIndex();
         // A record of an entity its tree no longer holds: there is nothing to move, and an insert would file one with
         // no content
         if (!currentIndex.containsEntity(entityId)) {
-            dropStaleRecord(entityId, from.getTreeId());
-            return false;
+            return dropStaleRecord(entityId, location) ? Migration.DROPPED : Migration.RECORD_CHANGED;
         }
         // An insert would keep the entity the new tree holds under this ID, and the move would then drop this one
         if (newIndex.containsEntity(entityId)) {
             throw new IllegalStateException("Entity " + entityId + " stays in tree " + from.getTreeId() + ": tree "
                                             + to.getTreeId() + " already holds that ID");
         }
-        var content = currentIndex.getEntity(entityId);
         var oldPosition = currentIndex.getEntityPosition(entityId);
         var delta = new Vector3f();
         if (oldPosition != null) {
             delta.sub(newPosition, oldPosition);
         }
-        var oldBounds = currentIndex.getEntityBounds(entityId);
-        var bounds = oldBounds == null || oldPosition == null ? oldBounds
-                                                              : oldBounds.movedWith(oldPosition, newPosition);
-        var shape = currentIndex.getCollisionShape(entityId);
-        var keptBefore = currentIndex.getEntityManager().getKeptBox(entityId);
-        var kept = oldPosition == null ? keptBefore : keptBefore.movedWith(oldPosition, newPosition);
+        // All that moves with the entity, read before the new tree is locked
+        var read = EntityCopy.of(currentIndex, entityId, oldPosition);
+        var copy = read.movedTo(newPosition).reachedFromRoot();
+        var shape = read.shape();
 
         // Into the new tree first: the old one gives the entity up only once the new one holds it. A listener failure of
-        // the new tree is held until the move is made, so anything insert itself throws is a write that did not finish
+        // either tree is held until the move is made, so anything else that throws is a write that did not finish
+        var sourceHeld = currentIndex.getEntityManager().holdListenerFailures();
         var held = newIndex.getEntityManager().holdListenerFailures();
         Throwable thrown = null;
         try {
-            var inserted = false;
+            // The caller's shape object goes to the new tree and is moved there. The old tree is given a copy of it
+            // first, so that nothing there reads the object while it moves. A tree that refuses the moved shape leaves
+            // the object as it was: where it is was saved first
+            var putBack = shape == null ? null : shape.savePlacement();
+            var swapped = false;
+            var copied = false;
             try {
-                Forest.insertMoved(currentIndex.getEntityManager(), newIndex, entityId, newPosition, content, bounds,
-                                   true);
-                inserted = true;
+                if (shape != null) {
+                    currentIndex.setCollisionShape(entityId, shape.copy(), read.kept());
+                    swapped = true;
+                }
+                copy.into(newIndex, () -> copy.fileInto(newIndex), () -> {
+                    if (shape != null) {
+                        shape.translate(delta);
+                        newIndex.setCollisionShape(entityId, shape, copy.kept());
+                    }
+                    newIndex.getEntityManager().recordDynamicsSample(entityId, newPosition);
+                }, forest.probe);
+                copied = true;
             } finally {
-                if (!inserted) {
-                    Forest.takeBack(newIndex, entityId);
+                if (!copied && swapped) {
+                    putBack.run();
+                    currentIndex.setCollisionShape(entityId, shape, read.kept());
                 }
             }
-            entityLocations.put(entityId, new TreeLocation(to.getTreeId(), newPosition));
+            forest.probe.copied();
             try {
-                // The shape moves only once the entity has: the old tree shares it until then
-                if (shape != null) {
-                    shape.translate(delta);
-                    // Setting a shape gives the entity the shape's box, and its box may have been written since
-                    newIndex.setCollisionShape(entityId, shape, kept);
-                }
                 to.expandGlobalBounds(new EntityBounds(newPosition, newPosition));
                 var reached = newIndex.getEntityBounds(entityId);
                 if (reached != null) {
@@ -784,7 +816,11 @@ public class ForestEntityManager<Key extends SpatialKey<Key>, ID extends EntityI
                 forest.entityCopied(to.getTreeId(), entityId, newPosition);
             } finally {
                 try {
+                    // notes the move, and takes the records of every manager along
+                    Forest.depart(entityId, currentIndex, newIndex, newPosition, copy.bounds());
+                    forest.probe.noted();
                     currentIndex.removeEntity(entityId);
+                    forest.probe.removed();
                 } finally {
                     forest.entityReleased(from.getTreeId(), entityId);
                 }
@@ -793,15 +829,30 @@ public class ForestEntityManager<Key extends SpatialKey<Key>, ID extends EntityI
             thrown = e;
             throw e;
         } finally {
-            held.closeAfter(thrown);
+            try {
+                held.closeAfter(thrown);
+            } catch (Throwable e) {
+                thrown = e;
+                throw e;
+            } finally {
+                sourceHeld.closeAfter(thrown);
+            }
         }
-        return true;
+        return Migration.MOVED;
     }
 
-    /** A record of an entity its tree no longer holds is dropped. The caller holds the write lock. */
-    private void dropStaleRecord(ID entityId, String treeId) {
-        log.warn("Entity {} is no longer in tree {}: its record is dropped", entityId, treeId);
-        entityLocations.remove(entityId);
+    /**
+     * A record of an entity its tree no longer holds is dropped, if it is still as it was read. The caller holds the
+     * write lock.
+     *
+     * @return whether it was dropped
+     */
+    private boolean dropStaleRecord(ID entityId, TreeLocation seen) {
+        if (!entityLocations.remove(entityId, seen)) {
+            return false;
+        }
+        log.warn("Entity {} is no longer in tree {}: its record is dropped", entityId, seen.getTreeId());
+        return true;
     }
 
     /**
@@ -889,17 +940,21 @@ public class ForestEntityManager<Key extends SpatialKey<Key>, ID extends EntityI
     public Content getEntityContent(ID entityId) {
         lock.readLock().lock();
         try {
-            var location = entityLocations.get(entityId);
-            if (location == null) {
-                return null;
+            while (true) {
+                var location = entityLocations.get(entityId);
+                if (location == null) {
+                    return null;
+                }
+                forest.probe.recorded();
+
+                var tree = forest.getTree(location.getTreeId());
+                var content = tree == null ? null : tree.getSpatialIndex().getEntity(entityId);
+                // A move changes the record before it takes the entity out of the tree the record named: with the same
+                // record still there, the tree does not hold it because nothing does
+                if (content != null || entityLocations.get(entityId) == location) {
+                    return content;
+                }
             }
-            
-            var tree = forest.getTree(location.getTreeId());
-            if (tree == null) {
-                return null;
-            }
-            
-            return tree.getSpatialIndex().getEntity(entityId);
         } finally {
             lock.readLock().unlock();
         }
@@ -943,7 +998,7 @@ public class ForestEntityManager<Key extends SpatialKey<Key>, ID extends EntityI
         var mayWait = mayWait();
         var emptied = new ArrayList<String>();
         var failure = writing(mayWait, () -> clearStep(emptied));
-        // The other managers, with this one's lock released: two clearing at once would wait on each other
+        // The other managers, once this write is done
         emptied.forEach(forest::treeEmptied);
 
         if (failure instanceof Error error) {

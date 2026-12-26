@@ -110,8 +110,9 @@ and a five-argument form also takes the seed of the `K_MEANS` strategy (default 
 entity positions and that seed. Two further forms take a `ForestIndexFactory` as the last argument (below).
 
 A split or a merge moves every entity the source index holds, whether or not it was tracked, with its content, position,
-bounds, level and collision shape; `ForestEntityManager` follows the move. A move that DSOC has deferred is applied
-first. Velocity history (dynamics) is not carried.
+bounds, level, collision shape and movement history; `ForestEntityManager` follows the move. A move that DSOC has
+deferred is applied first. Every other move between trees takes the same with it ([How an entity moves between
+trees](#how-an-entity-moves-between-trees)).
 
 `ForestEntityManager.insert`, `insertInto` and `updatePosition` never put an entity into a split tree: they go to the leaf below it
 whose bounds contain the position, or failing that the nearest. When a tree is removed, the manager forgets the entities
@@ -161,13 +162,85 @@ Writes and reads that do not wait:
   - A DSOC cull that has deferred moves to apply writes to the index. It applies none to an index that takes no writes,
     one whose tree has gone or been split while it waited included.
 
-  A query made while a tree is split or merged is still not a snapshot: it can see an entity in the old tree and the new
-  one. A query that goes from tree to tree can miss an entity that is moving, and the `AdaptiveForest` hand-over is the
-  one move those queries wait for. `DynamicForestManager`'s splits, merges and `removeTree`, a `ForestEntityManager`
-  move, a `ForestLoadBalancer` migration and a `HierarchicalForest` level move do not hold them off, so they too can
-  miss an entity one of these is moving. A query made through a tree's index, or one of `HierarchicalForest`'s level
-  queries, waits for no move. The queries of `Forest`, `ForestSpatialQueries` and `HierarchicalForest` report each ID
-  once, which also reports once two different entities that share an ID in different trees.
+  `DynamicForestManager`'s splits, merges and `removeTree`, a `ForestEntityManager` move, a `ForestLoadBalancer`
+  migration and a `HierarchicalForest` level move do not hold queries off; a query follows them ([Queries while entities
+  move](#queries-while-entities-move)). A query made through a tree's index, or one of `HierarchicalForest`'s level
+  queries, waits for no hand-over. The queries of `Forest`, `ForestSpatialQueries` and `HierarchicalForest` report each
+  ID once, which also reports once two different entities that share an ID in different trees.
+
+### How an entity moves between trees
+
+Every move the library makes between the trees of a forest is made in this order: the entity is copied whole into the
+new tree under one hold of that index's write lock, a departure note is written, and only then is it taken out of the old
+tree. The movers are the entity manager's `updatePosition`, `ForestLoadBalancer`, `HierarchicalForest`'s level changes,
+the splits, merges and removals of `AdaptiveForest` and `DynamicForestManager`, and `Forest.moveEntity(id, from, to)`,
+which is how a caller moves an entity from one tree to another. An insert into one tree's index and a removal from
+another's, made by the caller, is noted nowhere: a query can miss the entity while it is made, and nothing that follows a
+move follows it. `moveEntity` answers false, having changed nothing, if the forest does not hold both trees, the source
+does not hold the entity, the destination already holds the ID or is split, or the calling thread must not wait for a tree
+(it is inside a write to a tree, a split, a merge or a manager write, or holds the lock of one of the forest's indexes).
+
+The copy takes the content, position, box, level, movement history and collision shape. The box goes in with the entry,
+so no bounds listener of the new index is told of it; the shape is set after it, once. A copy that fails, its shape
+included, is taken back before the lock is let go, and the entity stays where it was; no other thread sees half a copy.
+While `updatePosition` moves an entity with a shape, the old tree holds a copy of the shape, so that nothing there reads
+the caller's object while it moves. The object ends in the new tree, and after a refused move it is where it was.
+
+The calls the listeners of the two indexes get for one move of an entity:
+
+| The entity carries | new tree: bounds / change | old tree: bounds / change |
+|---|---|---|
+| a position, or a position and a box | 0 / 2 | 0 / 2 |
+| a shape | 1 / 3 | 0 / 2 (`updatePosition`: 1 / 3) |
+| a shape and a box written after it | 2 / 4 | 0 / 2 (`updatePosition`: 2 / 4) |
+
+When the note is written, every forest that holds both trees records the move under its own tree IDs: its
+`ForestEntityManager`s' records follow, and so do the levels and counts of a `HierarchicalForest` and the density counts
+of an `AdaptiveForest`. The bounds of the tree that took the entity grow to hold its box, which is what `routeQuery` and
+a hierarchy's choice of a tree go by.
+
+### Queries while entities move
+
+The entity queries of `Forest`, `ForestSpatialQueries` and `HierarchicalForest` read the trees one at a time, then read
+the departure notes written while they ran, and read again each tree that an entity they have not seen may have gone to,
+until none is left. Each tree is read under its index's read lock, from the search to the last look at what it found.
+
+- Filter queries (region, distance, frustum, all ray hits, `hierarchicalQuery` with its levels fixed): an entity that is
+  in the forest and matches throughout the query is reported once; one that never matches is not reported; any other may
+  be either. For level queries read "in the chosen levels".
+- Ranked answers (k-nearest neighbours, first hit, sorted order) mix positions from different moments. With k = 2: e at
+  distance 5 and f at 3 are read in one tree; f moves far off and g moves near before g's tree is read; the answer is f
+  and g, and e is left out although it was among the nearest two at every instant. Updates within a tree do the same.
+  Moves that change no position do not disturb a ranking.
+- A caller that needs one instant holds its own lock over its writes and its query, as the simulation does.
+
+A query that meets a move costs one more read of the tree the entity went to, and that read waits if the tree is being
+written. A query holds a tree's read lock over its search and the reads that follow, so writes to the tree wait longer
+than for the search alone, and it holds its place against an `AdaptiveForest` hand-over until its last read, so a
+hand-over waits longer too. A tree that cannot hold an answer is neither locked nor searched. The queries of `Forest` list
+the trees once, when they begin.
+
+A subclass of an index runs under that read lock where it overrides `kNearestNeighbors`, `bounding`, `rayIntersectAll`,
+`rayIntersectFirst`, `frustumCullVisible(Frustum3D)`, `getEntityBounds`, `getEntityPosition` or `containsEntity`. Such an
+override must not write to its index, nor wait for another thread that reads or writes it: the query would not return.
+
+What this does not cover:
+
+- Two writers on one entity: a balancer move or a level change beside a managed insert, update or removal of the same
+  entity, or two moves of it at once. An update can be lost, a removal undone, and an entity left in two trees, with
+  records and level maps naming the wrong one.
+- A move of your own through the trees' indexes is not noted. Use `moveEntity`.
+- A level query can miss an entity that two movers move at once out of one tree, one of them into a tree outside the
+  query's levels.
+- The hand-over lock of `AdaptiveForest` stays, with its wait and its refusal.
+- An index added to a forest while a move into it or out of it is already under way: a query running then can miss that
+  one entity.
+- `clear()` beside a balancer move or a level change can leave an entity, or a record of one that is gone.
+- Counts: `getTotalEntityCount` and the like can count a moving entity twice; a level's count is not lowered when an
+  entity is removed straight from a tree's index.
+- A loop of your own over `getAllTrees()` or `routeQuery` can miss a moving entity.
+- A query can go on as long as one entity keeps leaving every tree before it is read.
+- A merge across levels moves entities to the target's level, where a query of their old level no longer finds them.
 
 Code that the library calls while it is in the middle of something cannot wait without risking a deadlock. That is a
 listener told from inside a write, a split, a merge or a removal (`TreeAdded` in a split, `TreesMerged`, `TreeRemoved`
@@ -178,7 +251,8 @@ tree supplier. A call on a
 forest from such code that would have to wait is refused: a `ForestEntityManager` write and
 `HierarchicalForest.insertAtLevel` throw `IllegalStateException` ("a tree this write needs is in use, and this thread
 must not wait for it"), `Forest.removeTree` and `DynamicForestManager.removeTree`, `splitTree` and `mergeTrees` return
-false, `ForestLoadBalancer` and a level move leave the entity where it is, and an entity query of `Forest` or
+false, `ForestLoadBalancer` and a level move leave the entity where it is, `Forest.moveEntity` returns false (whether or
+not it would have had to wait), and an entity query of `Forest` or
 `ForestSpatialQueries` that meets a split or a merge taking entities out of their old trees throws
 `IllegalStateException` ("this thread's query must not wait for it"). With no such step running, the query is answered.
 The rule goes by what the thread holds and not by the tree it holds it on: a change listener told from inside a write

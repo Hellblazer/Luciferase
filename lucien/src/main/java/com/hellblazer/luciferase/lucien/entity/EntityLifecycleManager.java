@@ -100,6 +100,10 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
     // write lock
     private ID                                                arriving;
     private byte                                              arrivingLevel;
+    // The entity whose next insert brings a box apart from the one it is filed by (see arrivingBox); guarded by the
+    // write lock
+    private ID                                                boxed;
+    private EntityBounds                                      arrivingBox;
 
     /**
      * Construct the entity-lifecycle manager. References are stored only — the constructor does not invoke any
@@ -416,8 +420,13 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
 
     /** The writes of an insert whose input has been accepted; {@code key} is that of {@code position} at {@code level}. */
     private void file(ID entityId, Point3f position, Key key, byte level, Content content, EntityBounds bounds) {
-        // Create or update entity
-        core.entityManager().fileEntity(entityId, content, position, bounds);
+        // Create or update entity, with the box it brings: recorded before any node lists the entity, so that a node
+        // takes its union with it
+        var box = entityId.equals(boxed) ? arrivingBox : bounds;
+        if (entityId.equals(boxed)) {
+            boxed = null;
+        }
+        core.entityManager().fileEntity(entityId, content, position, box);
         // An insert forgets the level an entity under this ID was spanned at before; one that arrives spanned
         // brings its own
         var arrived = entityId.equals(arriving);
@@ -1265,6 +1274,22 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
     /** See {@link #arrivingSpan}. */
     public void clearArrivingSpan() {
         arriving = null;
+    }
+
+    /**
+     * The next insert of {@code entityId} brings {@code box}, which is recorded with the entity. What the entity is filed
+     * by is still the box the insert is given. To be called under the write lock, and cleared by
+     * {@link #clearArrivingBox} before it is released.
+     */
+    public void arrivingBox(ID entityId, EntityBounds box) {
+        boxed = entityId;
+        arrivingBox = box;
+    }
+
+    /** See {@link #arrivingBox}. */
+    public void clearArrivingBox() {
+        boxed = null;
+        arrivingBox = null;
     }
 
     /**

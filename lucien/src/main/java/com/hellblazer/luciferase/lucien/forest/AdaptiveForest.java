@@ -591,6 +591,17 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
         trackEntityRemoval(treeId, entityId);
     }
 
+    /**
+     * The density counts follow a move by its note as well: a balancer, or another forest's mover, calls none of the hooks
+     * above. After this forest's own movers, which do, there is nothing left to change. No lock is taken.
+     */
+    @Override
+    void departed(ID entityId, String fromTreeId, String toTreeId, Point3f position, EntityBounds box) {
+        super.departed(entityId, fromTreeId, toTreeId, position, box);
+        trackEntityRemoval(fromTreeId, entityId);
+        recordEntity(toTreeId, entityId, position);
+    }
+
     /** A move within a tree changes where a counted entity is, not the count: one that is not counted stays so. */
     @Override
     void entityRepositioned(String treeId, ID entityId, Point3f position) {
@@ -1205,9 +1216,9 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
         densityRegions.get(parentId).splitChildren = null;
         handingOver(() -> {
             for (var child : children) {
-                for (var entityId : child.getSpatialIndex().getEntitiesWithPositions().keySet()) {
-                    release(child, entityId, parentId);
-                    duringHandOver.accept(entityId);
+                for (var entry : child.getSpatialIndex().getEntitiesWithPositions().entrySet()) {
+                    release(child, entry.getKey(), parent, entry.getValue());
+                    duringHandOver.accept(entry.getKey());
                 }
             }
         });
@@ -1316,10 +1327,11 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
      * Take out of the parent the entities its children now hold. This is the last step of a split.
      */
     private void handOver(TreeNode<Key, ID, Content> parent, List<TreeNode<Key, ID, Content>> children) {
-        for (var entityId : parent.getSpatialIndex().getEntitiesWithPositions().keySet()) {
+        for (var entry : parent.getSpatialIndex().getEntitiesWithPositions().entrySet()) {
+            var entityId = entry.getKey();
             for (var child : children) {
                 if (child.getSpatialIndex().containsEntity(entityId)) {
-                    release(parent, entityId, child.getTreeId());
+                    release(parent, entityId, child, entry.getValue());
                     duringHandOver.accept(entityId);
                     break;
                 }
@@ -2402,9 +2414,9 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
         // The merge is committed: from here it is not undone, whatever fails
         handingOver(() -> {
             for (var source : sources) {
-                for (var entityId : source.getSpatialIndex().getEntitiesWithPositions().keySet()) {
-                    release(source, entityId, mergedId);
-                    duringHandOver.accept(entityId);
+                for (var entry : source.getSpatialIndex().getEntitiesWithPositions().entrySet()) {
+                    release(source, entry.getKey(), mergedTree, entry.getValue());
+                    duringHandOver.accept(entry.getKey());
                 }
             }
         });

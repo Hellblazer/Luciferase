@@ -56,9 +56,17 @@ public final class GateAccess {
         return INSTANCE;
     }
 
+    /**
+     * The index's own lock. A copy made into an index is made under one hold of its write lock, and a forest query reads
+     * a tree under one hold of its read lock.
+     */
+    public ReadWriteLock lock(AbstractSpatialIndex<?, ?, ?> index) {
+        return (ReadWriteLock) INDEX_LOCK.get(index);
+    }
+
     /** The gate in front of the writes to this index. */
     public GatedReadWriteLock.Gate gate(AbstractSpatialIndex<?, ?, ?> index) {
-        return gate((ReadWriteLock) INDEX_LOCK.get(index));
+        return gate(lock(index));
     }
 
     /** The gate in front of this lock's write lock, or null when the lock has none. */

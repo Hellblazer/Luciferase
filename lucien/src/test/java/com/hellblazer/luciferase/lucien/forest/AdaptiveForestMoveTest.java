@@ -15,16 +15,20 @@ import com.hellblazer.luciferase.lucien.visitor.TreeVisitor;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 
 import javax.vecmath.Point3f;
 import javax.vecmath.Vector3f;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Random;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
@@ -115,6 +119,98 @@ class AdaptiveForestMoveTest {
         }
     }
 
+    /** The hand overs that take a forest's trees back: a set of children into their parent, and two trees into one. */
+    private enum Merge {
+        SIBLINGS, PAIR
+    }
+
+    @ParameterizedTest
+    @CsvSource({ "SIBLINGS, FOREST_REGION", "SIBLINGS, FOREST_NEAREST", "SIBLINGS, REGION", "SIBLINGS, NEAREST",
+                 "SIBLINGS, WITHIN_DISTANCE", "SIBLINGS, RAY", "SIBLINGS, FRUSTUM", "SIBLINGS, FRUSTUM_SORTED",
+                 "PAIR, FOREST_REGION", "PAIR, FOREST_NEAREST", "PAIR, REGION", "PAIR, NEAREST",
+                 "PAIR, WITHIN_DISTANCE", "PAIR, RAY", "PAIR, FRUSTUM", "PAIR, FRUSTUM_SORTED" })
+    void aQueryMadeDuringAMergeFindsTheEntityOnce(Merge merge, Query query) throws Exception {
+        var forest = forest(true);
+        var queries = new ForestSpatialQueries<>(forest, ForestSpatialQueries.QueryConfig.defaultConfig()
+                                                                                         .withMinTreesForParallel(1000)
+                                                                                         .withMinKForParallel(1000));
+        try {
+            var index = new Octree<LongEntityID, String>(new SequentialLongIDGenerator());
+            var root = root(forest, index);
+            var positions = merge == Merge.SIBLINGS ? thinnedChildren(forest, index, root)
+                                                    : twoNeighbours(forest, root);
+            var moved = new AtomicReference<LongEntityID>();
+            var found = new AtomicReference<List<LongEntityID>>();
+            var asking = new AtomicReference<Thread>();
+            var waited = new AtomicBoolean();
+            forest.duringHandOver = id -> {
+                if (asking.get() != null) {
+                    return;
+                }
+                moved.set(id);
+                var thread = new Thread(() -> found.set(query.ask(forest, queries, positions.get(id))));
+                asking.set(thread);
+                thread.start();
+                awaitDoneOrWaiting(thread);
+                waited.set(thread.isAlive());
+            };
+
+            forest.performDensityAnalysis();
+
+            assertNotNull(asking.get(), "an entity moved");
+            assertTrue(waited.get(), "the query waited for the hand over");
+            asking.get().join(TimeUnit.SECONDS.toMillis(10));
+            assertNotNull(found.get(), "the query answered");
+            assertEquals(1, Collections.frequency(found.get(), moved.get()), "times " + moved.get() + " is in "
+            + found.get());
+        } finally {
+            queries.shutdown();
+            forest.shutdown();
+        }
+    }
+
+    /** A split root whose children hold four entities between them, few enough for the set to be taken back. */
+    private static Map<LongEntityID, Point3f> thinnedChildren(AdaptiveForest<MortonKey, LongEntityID, String> forest,
+                                                              Octree<LongEntityID, String> index,
+                                                              TreeNode<MortonKey, LongEntityID, String> root) {
+        var positions = fill(forest, index, root);
+        forest.checkAndAdapt();
+        assertFalse(root.isLeaf(), "fixture: the root split");
+        var kept = new HashMap<LongEntityID, Point3f>();
+        for (var child : forest.getLeaves()) {
+            for (var id : List.copyOf(child.getSpatialIndex().getEntitiesWithPositions().keySet())) {
+                if (kept.size() < 4) {
+                    kept.put(id, positions.get((int) id.getValue()));
+                } else {
+                    child.getSpatialIndex().removeEntity(id);
+                    forest.trackEntityRemoval(child.getTreeId(), id);
+                }
+            }
+        }
+        return kept;
+    }
+
+    /**
+     * Two trees that are neighbours, as the boxes round their entities touch, and hold together at most half the split
+     * threshold.
+     */
+    private static Map<LongEntityID, Point3f> twoNeighbours(AdaptiveForest<MortonKey, LongEntityID, String> forest,
+                                                            TreeNode<MortonKey, LongEntityID, String> root) {
+        var next = forest.getTree(forest.addTree(new Octree<LongEntityID, String>(new SequentialLongIDGenerator()),
+                                                 metadata("next", SIDE)));
+        var across = new float[] { 1000, SIDE - 0.5f, SIDE + 0.5f, 1100 };
+        var positions = new HashMap<LongEntityID, Point3f>();
+        for (var i = 0; i < across.length; i++) {
+            var tree = i < 2 ? root : next;
+            var position = new Point3f(across[i], 100, 100);
+            var id = new LongEntityID(i);
+            tree.getSpatialIndex().insert(id, position, (byte) 10, "e");
+            forest.trackEntityInsertion(tree.getTreeId(), id, position);
+            positions.put(id, position);
+        }
+        return positions;
+    }
+
     /**
      * An entity given a box after its collision shape keeps that box, and the tree it goes to grows to the box, so that
      * a query at the far end of the box is routed there.
@@ -164,6 +260,11 @@ class AdaptiveForestMoveTest {
 
     /** A forest whose adaptations run on the calling thread. */
     private static AdaptiveForest<MortonKey, LongEntityID, String> forest() throws ReflectiveOperationException {
+        return forest(false);
+    }
+
+    private static AdaptiveForest<MortonKey, LongEntityID, String> forest(boolean merging)
+    throws ReflectiveOperationException {
         var config = AdaptiveForest.AdaptationConfig.builder()
                                                     .subdivisionStrategy(
                                                     AdaptiveForest.AdaptationConfig.SubdivisionStrategy.OCTANT)
@@ -172,7 +273,7 @@ class AdaptiveForestMoveTest {
                                                     .densityThreshold(Float.MAX_VALUE)
                                                     .minTreeVolume(1.0f)
                                                     .enableAutoSubdivision(false)
-                                                    .enableAutoMerging(false)
+                                                    .enableAutoMerging(merging)
                                                     .build();
         var forest = new AdaptiveForest<MortonKey, LongEntityID, String>(ForestConfig.defaultConfig(), config,
                                                                         new SequentialLongIDGenerator(), "move");
@@ -190,13 +291,17 @@ class AdaptiveForestMoveTest {
 
     private static TreeNode<MortonKey, LongEntityID, String> root(
     AdaptiveForest<MortonKey, LongEntityID, String> forest, Octree<LongEntityID, String> index) {
-        var metadata = TreeMetadata.builder()
-                                   .name("root")
-                                   .treeType(TreeMetadata.TreeType.OCTREE)
-                                   .property("initialBounds", new CubicBounds(
-                                   new EntityBounds(new Point3f(0, 0, 0), new Point3f(SIDE, SIDE, SIDE))))
-                                   .build();
-        return forest.getTree(forest.addTree(index, metadata));
+        return forest.getTree(forest.addTree(index, metadata("root", 0)));
+    }
+
+    /** A cubic tree of side {@link #SIDE} that starts at {@code x} on the x axis. */
+    private static TreeMetadata metadata(String name, float x) {
+        return TreeMetadata.builder()
+                           .name(name)
+                           .treeType(TreeMetadata.TreeType.OCTREE)
+                           .property("initialBounds", new CubicBounds(
+                           new EntityBounds(new Point3f(x, 0, 0), new Point3f(x + SIDE, SIDE, SIDE))))
+                           .build();
     }
 
     /** Thirty points, ids 0 to 29: enough for the root to split. */
@@ -285,8 +390,8 @@ class AdaptiveForestMoveTest {
     }
 
     /**
-     * A change listener told from inside a managed write holds the manager's lock, which the hand-over of a split takes
-     * to record each move: its query is refused too.
+     * A change listener told from inside a managed write holds the manager's lock, and its thread must not wait: its
+     * query is refused while a hand-over runs.
      */
     @Test
     void aQueryFromAListenerInsideAManagedWriteDuringAHandOverIsRefused() throws Exception {
@@ -303,13 +408,21 @@ class AdaptiveForestMoveTest {
                                                            .build());
             var split = new Thread(() -> forest.checkAndAdapt());
             var answer = new AtomicReference<Object>();
+            var handingOver = new CountDownLatch(1);
+            var asked = new CountDownLatch(1);
+            forest.duringHandOver = id -> {
+                handingOver.countDown();
+                await(asked);
+            };
             other.getEntityManager().addChangeListener(changed -> {
                 split.start();
-                awaitHandOver(forest);
+                await(handingOver);
                 try {
                     answer.set(forest.findKNearestNeighbors(positions.get(0), 1));
                 } catch (Throwable e) {
                     answer.set(e);
+                } finally {
+                    asked.countDown();
                 }
             });
             var write = new Thread(() -> manager.insertInto(otherId, new LongEntityID(5000), "other",
@@ -346,6 +459,14 @@ class AdaptiveForestMoveTest {
         while (!forest.moves.isWriteLocked()) {
             assertTrue(System.nanoTime() < deadline, "the split never began to hand over");
             Thread.onSpinWait();
+        }
+    }
+
+    private static void await(CountDownLatch latch) {
+        try {
+            assertTrue(latch.await(10, TimeUnit.SECONDS), "the other thread never got there");
+        } catch (InterruptedException e) {
+            throw new AssertionError(e);
         }
     }
 }

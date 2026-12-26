@@ -1,0 +1,169 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+package com.hellblazer.luciferase.lucien.forest;
+
+import com.hellblazer.luciferase.lucien.Spatial;
+import com.hellblazer.luciferase.lucien.entity.EntityBounds;
+import com.hellblazer.luciferase.lucien.entity.LongEntityID;
+import com.hellblazer.luciferase.lucien.entity.SequentialLongIDGenerator;
+import com.hellblazer.luciferase.lucien.octree.MortonKey;
+import com.hellblazer.luciferase.lucien.octree.Octree;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+
+import javax.vecmath.Point3f;
+import java.util.List;
+import java.util.concurrent.atomic.AtomicReference;
+
+import static com.hellblazer.luciferase.lucien.forest.Movers.AT;
+import static com.hellblazer.luciferase.lucien.forest.Movers.E;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * {@link Forest#moveEntity}, the move a caller makes between two trees. That it moves an entity whole and that a query
+ * made meanwhile finds it once is pinned with the other movers ({@link Movers}); here, what it refuses and what follows
+ * it.
+ *
+ * @author hal.hildebrand
+ */
+@Timeout(60)
+class ForestMoveEntityTest {
+
+    private final SequentialLongIDGenerator ids = new SequentialLongIDGenerator();
+
+    private Octree<LongEntityID, String> index() {
+        return new Octree<>(ids, 10, (byte) 20);
+    }
+
+    @Test
+    void aMoveTheForestCannotMakeChangesNothing() {
+        var forest = new Forest<MortonKey, LongEntityID, String>();
+        var source = index();
+        var target = index();
+        var from = forest.addTree(source);
+        var to = forest.addTree(target);
+        source.insert(E, AT, (byte) 10, "content");
+        var taken = new LongEntityID(7);
+        source.insert(taken, AT, (byte) 10, "one");
+        target.insert(taken, AT, (byte) 10, "another");
+        var cursor = forest.departures.tail();
+
+        assertFalse(forest.moveEntity(E, from, "no such tree"));
+        assertFalse(forest.moveEntity(E, "no such tree", to));
+        assertFalse(forest.moveEntity(E, from, from), "one tree");
+        assertFalse(forest.moveEntity(E, to, from), "the source does not hold it");
+        assertFalse(forest.moveEntity(taken, from, to), "the destination holds the ID");
+
+        assertTrue(source.containsEntity(E));
+        assertEquals("one", source.getEntity(taken));
+        assertEquals("another", target.getEntity(taken));
+        assertEquals(cursor, forest.departures.tail(), "nothing is noted");
+    }
+
+    @Test
+    void aSplitTreeTakesNoMove() {
+        var forest = new Forest<MortonKey, LongEntityID, String>();
+        var source = index();
+        var target = index();
+        var from = forest.addTree(source);
+        var to = forest.addTree(target);
+        source.insert(E, AT, (byte) 10, "content");
+        TreeGates.split(target, "it has been split");
+
+        assertFalse(forest.moveEntity(E, from, to));
+
+        assertTrue(source.containsEntity(E));
+        assertFalse(target.containsEntity(E));
+    }
+
+    /** A thread inside a write to a tree must not wait for one, so the move is refused there. */
+    @Test
+    void aMoveFromInsideAWriteIsRefused() {
+        var forest = new Forest<MortonKey, LongEntityID, String>();
+        var source = index();
+        var target = index();
+        var other = index();
+        var from = forest.addTree(source);
+        var to = forest.addTree(target);
+        forest.addTree(other);
+        source.insert(E, AT, (byte) 10, "content");
+        var inside = new AtomicReference<Boolean>();
+        other.getEntityManager()
+             .addChangeListener(id -> inside.compareAndSet(null, forest.moveEntity(E, from, to)));
+
+        other.insert(new LongEntityID(8), AT, (byte) 10, "written");
+
+        assertEquals(Boolean.FALSE, inside.get());
+        assertTrue(source.containsEntity(E));
+        assertFalse(target.containsEntity(E));
+    }
+
+    @Test
+    void theDestinationGrowsToHoldWhatItTakes() {
+        var forest = new Forest<MortonKey, LongEntityID, String>();
+        var source = index();
+        var target = index();
+        var from = forest.addTree(source);
+        var to = forest.addTree(target);
+        source.insert(E, AT, (byte) 10, "content", new EntityBounds(AT, new Point3f(600, 110, 110)));
+
+        assertTrue(forest.moveEntity(E, from, to));
+
+        var bounds = forest.getTree(to).getGlobalBounds();
+        assertTrue(bounds.getMaxX() >= 600, "the far end of its box: " + bounds);
+        assertEquals(List.of(E), forest.findEntitiesInRegion(new Spatial.Cube(598, 99, 99, 4)));
+    }
+
+    /** Every forest that holds both trees grows the bounds of the one the entity went to. */
+    @Test
+    void anotherForestOfTheTreesGrowsItsBoundsToo() {
+        var forest = new Forest<MortonKey, LongEntityID, String>();
+        var other = new Forest<MortonKey, LongEntityID, String>();
+        var source = index();
+        var target = index();
+        var from = forest.addTree(source);
+        var to = forest.addTree(target);
+        other.addTree(source);
+        var seen = other.addTree(target);
+        source.insert(E, AT, (byte) 10, "content", new EntityBounds(AT, new Point3f(600, 110, 110)));
+
+        assertTrue(forest.moveEntity(E, from, to));
+
+        var bounds = other.getTree(seen).getGlobalBounds();
+        assertTrue(bounds != null && bounds.getMaxX() >= 600, "the far end of its box: " + bounds);
+    }
+
+    @Test
+    void aRemovalThroughAManagerLowersItsLevelsCount() {
+        var forest = new HierarchicalForest<MortonKey, LongEntityID, String>(ids);
+        var source = index();
+        var from = forest.addTree(source, Movers.level(0));
+        forest.getTree(from).expandGlobalBounds(new EntityBounds(AT, AT));
+        var manager = new ForestEntityManager<>(forest, ids, Movers.to(from));
+        manager.insertInto(from, E, "content", AT, null);
+        forest.insertAtLevel(E, "content", AT, 0, null);
+        assertEquals(1, forest.getHierarchyStatistics().levelStats.get(0).entityCount);
+
+        assertTrue(manager.remove(E));
+
+        assertEquals(0, forest.getHierarchyStatistics().levelStats.get(0).entityCount);
+        assertEquals(-1, forest.getEntityLevel(E));
+    }
+
+    @Test
+    void theLevelsFollowAMoveAcrossThem() {
+        var forest = new HierarchicalForest<MortonKey, LongEntityID, String>(ids);
+        var source = index();
+        var target = index();
+        var from = forest.addTree(source, Movers.level(0));
+        var to = forest.addTree(target, Movers.level(1));
+        forest.getTree(from).expandGlobalBounds(new EntityBounds(AT, AT));
+        forest.insertAtLevel(E, "content", AT, 0, null);
+
+        assertTrue(forest.moveEntity(E, from, to));
+
+        var levels = forest.getHierarchyStatistics().levelStats;
+        assertEquals(List.of(0, 1), List.of(levels.get(0).entityCount, levels.get(1).entityCount));
+    }
+}

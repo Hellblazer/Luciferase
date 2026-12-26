@@ -71,6 +71,18 @@ public abstract sealed class CollisionShape
     public abstract void translate(Vector3f delta);
 
     /**
+     * Not API. Saves what {@link #translate} writes, so that it can be put back exactly: translating back by the negated
+     * delta does not give every float its old value. A forest move uses it to leave the caller's shape as it was when the
+     * move fails. A subclass whose {@code translate} writes more than {@link #position} overrides this.
+     *
+     * @return puts this shape back where it is now
+     */
+    public Runnable savePlacement() {
+        var at = new Point3f(position);
+        return () -> position.set(at);
+    }
+
+    /**
      * Return an independent deep copy of this shape (Luciferase-v2na8). The copy shares no mutable state with this
      * instance, so {@link #translate} (and other mutators) on the copy must not be observable through the original.
      * Used by continuous collision detection to test shapes at interpolated positions without corrupting the live

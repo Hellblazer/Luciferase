@@ -103,28 +103,21 @@ public final class HeightmapShape extends CollisionShape {
     
     @Override
     public RayIntersectionResult intersectRay(Ray3D ray) {
-        // Use DDA or similar algorithm to traverse the heightmap
-        var tMin = 0.0f;
-        var tMax = ray.maxDistance();
-        
-        // First intersect with bounding box
-        if (!rayIntersectsAABB(ray, cachedBounds, tMin, tMax)) {
+        var bounds = RayClip.box(ray, cachedBounds.getMin(), cachedBounds.getMax());
+        if (bounds == null || bounds[1] < 0) {
             return RayIntersectionResult.noIntersection();
         }
-        
-        // Start at ray entry point
-        var entryPoint = ray.pointAt(tMin);
-        var exitPoint = ray.pointAt(tMax);
-        
-        // Convert to grid coordinates
-        int startX = worldToGridX(entryPoint.x);
-        int startZ = worldToGridZ(entryPoint.z);
-        int endX = worldToGridX(exitPoint.x);
-        int endZ = worldToGridZ(exitPoint.z);
-        
-        // Traverse grid cells
-        var result = traverseGrid(ray, startX, startZ, endX, endZ);
-        
+        // Only over the grid: outside it there is no terrain, whatever the heights clamped to its edge would say
+        var min = cachedBounds.getMin();
+        var max = cachedBounds.getMax();
+        var footprint = RayClip.box(ray, new Point3f(min.x, -Float.MAX_VALUE, min.z),
+                                    new Point3f(max.x, Float.MAX_VALUE, max.z));
+        var from = Math.max(0, footprint[0]);
+        // no further than the box: a ray that rises out of it, or runs off its side, has nothing left to meet
+        var to = Math.min(Math.min(footprint[1], bounds[1] + stepSize()), ray.maxDistance());
+
+        var result = from <= to ? march(ray, from, to) : null;
+
         return result != null ? result : RayIntersectionResult.noIntersection();
     }
     
@@ -132,6 +125,16 @@ public final class HeightmapShape extends CollisionShape {
     public void translate(Vector3f delta) {
         position.add(delta);
         cachedBounds = computeBounds();
+    }
+
+    @Override
+    public Runnable savePlacement() {
+        var placed = super.savePlacement();
+        var box = cachedBounds;
+        return () -> {
+            placed.run();
+            cachedBounds = box;
+        };
     }
 
     @Override
@@ -196,8 +199,8 @@ public final class HeightmapShape extends CollisionShape {
         
         // Get heights of the quad
         float h00 = heights[gridX][gridZ];
-        float h10 = heights[gridX + 1][gridZ];
-        float h01 = heights[gridX][gridZ + 1];
+        float h10 = heights[Math.min(width - 1, gridX + 1)][gridZ];
+        float h01 = heights[gridX][Math.min(depth - 1, gridZ + 1)];
         
         // Calculate normal using cross product
         var v1 = new Vector3f(cellSize, h10 - h00, 0);
@@ -233,33 +236,28 @@ public final class HeightmapShape extends CollisionShape {
     }
     
     
-    private int worldToGridX(float worldX) {
-        return (int)((worldX - position.x) / cellSize);
+    private float stepSize() {
+        return cellSize * 0.01f; // Very small steps for accuracy
     }
-    
-    private int worldToGridZ(float worldZ) {
-        return (int)((worldZ - position.z) / cellSize);
-    }
-    
-    private RayIntersectionResult traverseGrid(Ray3D ray, int startX, int startZ, int endX, int endZ) {
-        // Simple grid traversal - check each cell the ray passes through
-        // This is a simplified version - a production implementation would use DDA
+
+    /** Step along the ray until it is under the terrain. A production implementation would use DDA. */
+    private RayIntersectionResult march(Ray3D ray, double from, double to) {
+        // counted, not accumulated: far along a ray a step is less than the float it would be added to
+        var steps = (long) Math.ceil((to - from) / stepSize());
+        var previous = (float) from;
         
-        float stepSize = cellSize * 0.01f; // Very small steps for accuracy
-        float t = 0;
-        float prevHeight = Float.MAX_VALUE;
-        
-        while (t <= ray.maxDistance()) {
+        for (long i = 0; i <= steps; i++) {
+            var t = (float) Math.min(to, from + i * (double) stepSize());
             var point = ray.pointAt(t);
             float terrainHeight = getHeightAtPosition(point.x, point.z);
             
             // Check if ray crossed the terrain surface
             if (point.y <= terrainHeight) {
                 // Use binary search to refine the intersection point
-                float tMin = Math.max(0, t - stepSize);
+                float tMin = previous;
                 float tMax = t;
                 
-                for (int i = 0; i < 10; i++) {
+                for (int refine = 0; refine < 10; refine++) {
                     float tMid = (tMin + tMax) / 2;
                     var midPoint = ray.pointAt(tMid);
                     float midHeight = getHeightAtPosition(midPoint.x, midPoint.z);
@@ -276,38 +274,9 @@ public final class HeightmapShape extends CollisionShape {
                 return RayIntersectionResult.intersection(tMax, finalPoint, normal);
             }
             
-            prevHeight = terrainHeight;
-            t += stepSize;
+            previous = t;
         }
         
         return null;
-    }
-    
-    private boolean rayIntersectsAABB(Ray3D ray, EntityBounds bounds, float tMin, float tMax) {
-        var invDir = new Vector3f(
-            1.0f / ray.direction().x,
-            1.0f / ray.direction().y,
-            1.0f / ray.direction().z
-        );
-        
-        float t1 = (bounds.getMin().x - ray.origin().x) * invDir.x;
-        float t2 = (bounds.getMax().x - ray.origin().x) * invDir.x;
-        
-        tMin = Math.max(tMin, Math.min(t1, t2));
-        tMax = Math.min(tMax, Math.max(t1, t2));
-        
-        t1 = (bounds.getMin().y - ray.origin().y) * invDir.y;
-        t2 = (bounds.getMax().y - ray.origin().y) * invDir.y;
-        
-        tMin = Math.max(tMin, Math.min(t1, t2));
-        tMax = Math.min(tMax, Math.max(t1, t2));
-        
-        t1 = (bounds.getMin().z - ray.origin().z) * invDir.z;
-        t2 = (bounds.getMax().z - ray.origin().z) * invDir.z;
-        
-        tMin = Math.max(tMin, Math.min(t1, t2));
-        tMax = Math.min(tMax, Math.max(t1, t2));
-        
-        return tMax >= tMin && tMax >= 0;
     }
 }

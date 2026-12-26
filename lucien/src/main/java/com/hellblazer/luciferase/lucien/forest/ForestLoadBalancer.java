@@ -4,10 +4,7 @@ import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.lucien.AbstractSpatialIndex;
 import com.hellblazer.luciferase.lucien.SpatialIndex;
 import com.hellblazer.luciferase.lucien.SpatialKey;
-import com.hellblazer.luciferase.lucien.collision.CollisionShape;
-import com.hellblazer.luciferase.lucien.entity.EntityBounds;
 import com.hellblazer.luciferase.lucien.entity.EntityManager;
-import com.hellblazer.luciferase.lucien.entity.KeptBox;
 import com.hellblazer.luciferase.lucien.internal.DelegatingClock;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -217,6 +214,8 @@ public class ForestLoadBalancer<Key extends SpatialKey<Key>, ID extends com.hell
     private final Map<Integer, TreeLoadMetrics> treeMetrics = new ConcurrentHashMap<>();
     private final LoadBalancerConfig config;
     private final ReadWriteLock lock = new ReentrantReadWriteLock();
+    /** Where a test looks at, or stops, a move of this balancer ({@link MoveProbe}). */
+    volatile MoveProbe probe = MoveProbe.NONE;
     private volatile Clock clock = Clock.system();
     private final Clock metricsClock = new DelegatingClock(() -> clock);
 
@@ -380,8 +379,12 @@ public class ForestLoadBalancer<Key extends SpatialKey<Key>, ID extends com.hell
      * across the migration. A spanned entity takes the level it was spanned at with it.
      *
      * <p>Each entity goes into the target before it leaves its source, so one the target refuses, or whose ID the target
-     * already holds, stays in its source. An entity takes its bounds and collision shape with it. The method takes plain
-     * indexes, so it cannot see whether a tree is split or is a child of a split.
+     * already holds, stays in its source. It takes its bounds, movement history and collision shape with it; a target
+     * that does not take all of it takes none, and the entity stays. Moves DSOC has deferred in the source are applied
+     * before an entity is read from it. A forest that holds both indexes notes the move, so that its queries follow the
+     * entity; its entity managers' records and an adaptive forest's density counts do too, and the bounds of the tree
+     * that takes the entity grow to hold its box. The method takes plain indexes, so it cannot see whether a tree is
+     * split or is a child of a split.
      * <p>
      * Each move waits for a split, a merge or a removal of either tree to finish, and none starts while it is under way.
      * A plan made before still names the old trees. A move out of or into a tree that has left its forest, or into a
@@ -431,22 +434,15 @@ public class ForestLoadBalancer<Key extends SpatialKey<Key>, ID extends com.hell
                     if (content == null) {
                         continue;
                     }
+                    // A move DSOC has deferred is pending in the source's index, and would be dropped with the entity
+                    if (sourceTree instanceof AbstractSpatialIndex<Key, ID, Content> source) {
+                        source.applyDeferredMoves();
+                    }
                     var position = new Point3f();
                     entityPositionProvider.accept(entityId, position);
 
-                    // Preserve the entity's refinement level across the migration (Luciferase-fhc9): a hardcoded 0
-                    // would coarsen every migrated entity
-                    var level = (byte) sourceTree.getEntityLocations(entityId)
-                                                 .stream()
-                                                 .mapToInt(SpatialKey::getLevel)
-                                                 .min()
-                                                 .orElse(0);
-                    // Carry the entity's bounds so a spanning entity stays spanning in the target (otherwise the
-                    // 4-arg insert silently re-creates it as a point entity, shrinking its footprint).
-                    var bounds = sourceTree.getEntityBounds(entityId);
-                    var shape = sourceTree.getCollisionShape(entityId);
-                    var kept = sourceTree instanceof AbstractSpatialIndex<Key, ID, Content> source
-                               ? source.getEntityManager().getKeptBox(entityId) : KeptBox.SHAPES;
+                    // All that moves with the entity, read before the target is locked
+                    var copy = EntityCopy.of(sourceTree, entityId, position);
 
                     // An insert would keep the entity the target holds under this ID, and this one would be lost
                     if (targetTree.containsEntity(entityId)) {
@@ -454,50 +450,22 @@ public class ForestLoadBalancer<Key extends SpatialKey<Key>, ID extends com.hell
                                  plan.getSourceTreeId(), plan.getTargetTreeId());
                         continue;
                     }
-                    // Into the target first: a tree that does not take the entity leaves it in its source. A listener
-                    // failure of the target is held until the move is made, so anything insert itself throws is a write
-                    // that did not finish
+                    // Into the target first: a tree that does not take the entity, its shape and history included,
+                    // leaves it in its source. A listener failure of the target is held until the move is made, so
+                    // anything else that throws is a write that did not finish
                     var held = holdListenerFailures(targetTree);
                     Throwable thrown = null;
                     try {
-                        var inserted = false;
+                        copyInto(targetTree, copy);
+                        moved = true;
+                        probe.copied();
                         try {
-                            // An entity the source reaches from its root is filed so that the target's root reaches
-                            // it too, and a spanned one takes the level it was spanned at with it
-                            if (sourceTree instanceof AbstractSpatialIndex<Key, ID, Content> from
-                            && targetTree instanceof AbstractSpatialIndex<Key, ID, Content> to
-                            && (from.isReachedFromRoot(entityId)
-                                || from.getEntityManager().getSpanLevel(entityId) >= 0)) {
-                                Forest.insertMoved(from.getEntityManager(), to, entityId, position, content, bounds,
-                                                   from.isReachedFromRoot(entityId));
-                            } else {
-                                if (bounds != null) {
-                                    targetTree.insert(entityId, position, level, content, bounds);
-                                } else {
-                                    targetTree.insert(entityId, position, level, content);
-                                }
-                                if (sourceTree instanceof AbstractSpatialIndex<Key, ID, Content> from
-                                && targetTree instanceof AbstractSpatialIndex<Key, ID, Content> to) {
-                                    Forest.carryInsertLevel(from.getEntityManager(), to, entityId);
-                                }
-                            }
-                            inserted = true;
-                            moved = true;
+                            Forest.depart(entityId, sourceTree, targetTree, position, copy.bounds());
+                            probe.noted();
+                            sourceTree.removeEntity(entityId);
+                            probe.removed();
                         } finally {
-                            if (!inserted) {
-                                Forest.takeBack(targetTree, entityId);
-                            }
-                        }
-                        try {
-                            if (shape != null) {
-                                carryShape(targetTree, entityId, shape, kept);
-                            }
-                        } finally {
-                            try {
-                                sourceTree.removeEntity(entityId);
-                            } finally {
-                                migratedCount++;
-                            }
+                            migratedCount++;
                         }
                     } catch (Throwable e) {
                         thrown = e;
@@ -534,12 +502,45 @@ public class ForestLoadBalancer<Key extends SpatialKey<Key>, ID extends com.hell
                                                                                   .holdListenerFailures() : null;
     }
 
-    /** Give the moved entity its collision shape, and what it keeps of its box. */
-    private void carryShape(SpatialIndex<Key, ID, Content> target, ID entityId, CollisionShape shape, KeptBox kept) {
+    /**
+     * Copy an entity into the target under one hold of its write lock, taking the copy back if it fails. An index of a
+     * kind that has no lock of the library's takes its writes one by one.
+     */
+    private void copyInto(SpatialIndex<Key, ID, Content> target, EntityCopy<ID, Content> copy) {
+        var shape = copy.shape();
+        var level = (byte) copy.heldAt();
+        Runnable insert = () -> {
+            // Preserve the entity's refinement level across the migration (Luciferase-fhc9): a hardcoded 0 would
+            // coarsen every migrated entity. Its bounds go too, so that a spanning entity stays spanning in the target
+            // (the 4-arg insert would re-create it as a point entity, shrinking its footprint)
+            if (copy.bounds() != null) {
+                target.insert(copy.id(), copy.position(), level, copy.content(), copy.bounds());
+            } else {
+                target.insert(copy.id(), copy.position(), level, copy.content());
+            }
+        };
         if (target instanceof AbstractSpatialIndex<Key, ID, Content> index) {
-            index.setCollisionShape(entityId, shape, kept);
-        } else {
-            target.setCollisionShape(entityId, shape);
+            // An entity the source reaches from its root is filed so that the target's root reaches it too, and a
+            // spanned one takes the level it was spanned at with it
+            var fromRoot = copy.fromRoot() || copy.spanLevel() >= 0;
+            copy.into(index, fromRoot ? () -> copy.fileInto(index) : insert, () -> {
+                if (shape != null) {
+                    index.setCollisionShape(copy.id(), shape, copy.kept());
+                }
+            }, probe);
+            return;
+        }
+        var copied = false;
+        try {
+            insert.run();
+            if (shape != null) {
+                target.setCollisionShape(copy.id(), shape);
+            }
+            copied = true;
+        } finally {
+            if (!copied) {
+                Forest.takeBack(target, copy.id());
+            }
         }
     }
 

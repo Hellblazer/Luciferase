@@ -32,7 +32,10 @@ import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Consumer;
+import java.util.function.Function;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /**
  * A hierarchical forest that manages trees at multiple levels of detail.
@@ -169,8 +172,10 @@ public class HierarchicalForest<Key extends SpatialKey<Key>, ID extends EntityID
         }
         
         void addEntity(ID entityId, String treeId) {
-            entityToTree.put(entityId, treeId);
-            entityCount.incrementAndGet();
+            // an id the level has already counts once
+            if (entityToTree.put(entityId, treeId) == null) {
+                entityCount.incrementAndGet();
+            }
         }
         
         void removeEntity(ID entityId) {
@@ -238,17 +243,8 @@ public class HierarchicalForest<Key extends SpatialKey<Key>, ID extends EntityID
     public String addTree(AbstractSpatialIndex<Key, ID, Content> spatialIndex, TreeMetadata metadata) {
         var treeId = super.addTree(spatialIndex, metadata);
         
-        // Determine level for this tree
-        int level = 0;
-        if (metadata != null) {
-            var levelProp = metadata.getProperty("hierarchyLevel", Integer.class);
-            if (levelProp != null) {
-                level = Math.min(levelProp, hierarchyConfig.maxLevels - 1);
-            }
-        }
-        
-        // Track tree level
-        treeLevels.put(treeId, level);
+        // The level was recorded before the tree could be seen; its level lists it once it can be chosen
+        int level = treeLevels.get(treeId);
         levels.get(level).treeIds.add(treeId);
         
         log.debug("Added tree {} at hierarchy level {}", treeId, level);
@@ -256,6 +252,18 @@ public class HierarchicalForest<Key extends SpatialKey<Key>, ID extends EntityID
         return treeId;
     }
     
+    @Override
+    void treePublishing(String treeId, TreeMetadata metadata) {
+        int level = 0;
+        if (metadata != null) {
+            var levelProp = metadata.getProperty("hierarchyLevel", Integer.class);
+            if (levelProp != null) {
+                level = Math.min(levelProp, hierarchyConfig.maxLevels - 1);
+            }
+        }
+        treeLevels.put(treeId, level);
+    }
+
     @Override
     public boolean removeTree(String treeId) {
         if (!super.removeTree(treeId)) {
@@ -399,7 +407,9 @@ public class HierarchicalForest<Key extends SpatialKey<Key>, ID extends EntityID
     /**
      * Update viewer position for LOD calculations. With distance-based levels, entities move to the level their distance
      * now asks for. One level move of an entity runs at a time: an update made while another is moving an entity skips
-     * it, without waiting; the skipped move is made up at the next update, and not before.
+     * it, without waiting; the skipped move is made up at the next update, and not before. A move takes the entity's box,
+     * movement history, collision shape and filing level with it, after applying any move DSOC has deferred; a tree that
+     * does not take all of it takes none, the failure comes out of this method, and the entity stays at its level.
      */
     public void updateViewerPosition(Point3f position) {
         this.viewerPosition = new Point3f(position);
@@ -503,6 +513,50 @@ public class HierarchicalForest<Key extends SpatialKey<Key>, ID extends EntityID
         }
     }
 
+    /** A tree made to take the entities of a split tree is of that tree's level. */
+    @Override
+    void inheritProperties(TreeNode<Key, ID, Content> source, TreeMetadata.Builder metadata) {
+        var level = treeLevels.get(source.getTreeId());
+        if (level != null) {
+            metadata.property("hierarchyLevel", level);
+        }
+    }
+
+    /**
+     * An entity taken out of a tree through an entity manager leaves the level that tracked it there, and its count. One
+     * a mover took away has gone to its new tree in {@link #levelDeparted} by the time it is taken out, and stays. A
+     * removal made straight from a tree's index reaches no hook, and the levels keep it.
+     */
+    @Override
+    void entityReleased(String treeId, ID entityId) {
+        var level = treeLevels.get(treeId);
+        if (level != null && levels.get(level).entityToTree.remove(entityId, treeId)) {
+            levels.get(level).entityCount.decrementAndGet();
+            entityLevels.remove(entityId, level);
+        }
+    }
+
+    /**
+     * The levels follow an entity that any mover takes to another tree: within a level its tree changes, across levels
+     * it leaves the one and joins the other, and the counts follow. An entity the levels do not track, or whose tree they
+     * do not know, stays as it is.
+     */
+    @Override
+    void levelDeparted(ID entityId, String fromTreeId, String toTreeId) {
+        var from = treeLevels.get(fromTreeId);
+        var to = treeLevels.get(toTreeId);
+        if (from == null || to == null) {
+            return;
+        }
+        if (from.equals(to)) {
+            levels.get(from).entityToTree.replace(entityId, fromTreeId, toTreeId);
+        } else if (levels.get(from).entityToTree.remove(entityId, fromTreeId)) {
+            levels.get(from).entityCount.decrementAndGet();
+            levels.get(to).addEntity(entityId, toTreeId);
+            entityLevels.replace(entityId, from, to);
+        }
+    }
+
     /** The move of an entity this thread has claimed in {@link #moving}. */
     private void moveClaimed(ID entityId, int fromLevel, int toLevel) {
         log.debug("Moving entity {} from level {} to level {}", entityId, fromLevel, toLevel);
@@ -537,60 +591,62 @@ public class HierarchicalForest<Key extends SpatialKey<Key>, ID extends EntityID
                 if (getTree(sourceTreeId) != sourceTree || getTree(targetTreeId) != targetTree) {
                     continue;
                 }
+                // A move DSOC has deferred is pending in the source's index, and would be dropped with the entity
+                source.applyDeferredMoves();
                 var content = source.getEntity(entityId);
                 var position = source.getEntityPosition(entityId);
                 if (content == null || position == null) {
                     return;
+                }
+                // The tree was chosen by where the entity was before the deferred move was applied: choose again
+                if (!position.equals(at) && !targetTreeId.equals(chooseTree(toLevel, position))) {
+                    continue;
                 }
                 if (target.containsEntity(entityId)) {
                     log.warn("Entity {} stays at level {}: tree {} already holds that ID", entityId, fromLevel,
                              targetTreeId);
                     return;
                 }
-                // Into the target first: a tree that does not take the entity leaves it where it was
-                var inserted = false;
-                try {
-                    target.insert(entityId, position, (byte)0, content);
-                    inserted = true;
-                } finally {
-                    if (!inserted) {
-                        Forest.takeBack(target, entityId);
-                    }
-                }
-                try {
-                    source.removeEntity(entityId);
-                } finally {
-                    fromLevelData.removeEntity(entityId);
-                    toLevelData.addEntity(entityId, targetTreeId);
-                    entityLevels.put(entityId, toLevel);
-                }
+                // Into the target first, with its box, shape and history: a tree that does not take the entity leaves
+                // it where it was
+                var box = copyEntity(source, entityId, position, targetTree);
+                // notes the move, and takes the level records along
+                depart(entityId, source, target, position, box);
+                probe.noted();
+                source.removeEntity(entityId);
+                probe.removed();
                 return;
             }
         }
     }
     
     /**
-     * Perform hierarchical query that searches appropriate levels
+     * Perform hierarchical query that searches appropriate levels. The levels are chosen when the query begins, and an
+     * entity that moves between trees while it runs is followed among them ({@link Forest}). It waits for no hand-over.
      */
     public List<ID> hierarchicalQuery(Point3f queryPoint, float queryRadius,
                                      QueryMode mode) {
-        // Determine which levels to query based on mode
-        List<Integer> levelsToQuery = selectQueryLevels(queryPoint, queryRadius, mode);
-        
-        var results = new ArrayList<ID>();
-        var seen = new HashSet<ID>();
-        
-        // Query each selected level
-        for (int level : levelsToQuery) {
-            var levelResults = queryLevel(level, queryPoint, queryRadius);
-            for (var id : levelResults) {
-                if (seen.add(id)) {
-                    results.add(id);
-                }
-            }
-        }
-        
-        return results;
+        var reach = reach(queryPoint, queryRadius);
+        var chosen = new LinkedHashSet<Integer>();
+        var found = askTrees(() -> {
+            // chosen once the departure notes are marked, so that no move is read against other levels than these
+            chosen.addAll(selectQueryLevels(queryPoint, queryRadius, mode));
+            return treesOf(chosen.stream().map(levels::get));
+        }, treeId -> {
+            var level = treeLevels.get(treeId);
+            return level == null || chosen.contains(level);
+        }, tree -> mayHoldIn(tree, reach), // only a tree with a position the query may reach is searched
+        sofar -> (tree, searched) -> {
+            var within = tree.getSpatialIndex().kNearestNeighbors(queryPoint, Integer.MAX_VALUE, queryRadius);
+            searched.run();
+            return within;
+        }, Function.identity(), trees -> null);
+        return found.stream().distinct().collect(Collectors.toCollection(ArrayList::new));
+    }
+
+    /** The trees of these levels, level by level. */
+    private List<TreeNode<Key, ID, Content>> treesOf(Stream<HierarchyLevel<Key, ID, Content>> levelData) {
+        return levelData.flatMap(level -> level.treeIds.stream()).map(this::getTree).filter(Objects::nonNull).toList();
     }
     
     /**
@@ -679,29 +735,11 @@ public class HierarchicalForest<Key extends SpatialKey<Key>, ID extends EntityID
     }
     
     /**
-     * Query entities at a specific level
-     */
-    private List<ID> queryLevel(int level, Point3f center, float radius) {
-        var levelData = levels.get(level);
-        var results = new ArrayList<ID>();
-        var reach = reach(center, radius);
-
-        // Query each tree at this level that has a position the query may reach
-        for (var treeId : levelData.treeIds) {
-            var tree = getTree(treeId);
-            if (tree != null && mayHoldIn(tree, reach)) {
-                results.addAll(tree.getSpatialIndex().kNearestNeighbors(center, Integer.MAX_VALUE, radius));
-            }
-        }
-
-        return results;
-    }
-
-    /**
      * The {@code k} entities nearest a point, over the trees of every level, nearest first. A level says nothing about
      * how far its entities are from the query point, so each tree that may hold a nearer one is asked. The search is
      * position-based, as an index's k-nearest-neighbour search is: an entity with bounds is measured to its position,
-     * not to its box.
+     * not to its box. An entity that is moving between trees is followed, and the answer can mix positions from
+     * different moments ({@link Forest}).
      *
      * @throws IllegalArgumentException if k is negative
      */
@@ -713,48 +751,43 @@ public class HierarchicalForest<Key extends SpatialKey<Key>, ID extends EntityID
             return new ArrayList<>();
         }
         // The nearest found so far, the farthest of them first
-        var nearest = new PriorityQueue<Candidate<ID>>(Comparator.<Candidate<ID>>comparingDouble(Candidate::distance)
-                                                                 .reversed());
-        // The candidate in nearest for each id, so that two entities that share an id answer as the nearer
-        var kept = new HashMap<ID, Candidate<ID>>();
-
-        for (var levelData : levels) {
-            for (var treeId : levelData.treeIds) {
-                var tree = getTree(treeId);
-                if (tree == null
-                || (nearest.size() == k && !mayHoldIn(tree, reach(queryPoint, nearest.peek().distance())))) {
-                    continue;
+        var nearest = new PriorityQueue<Neighbor<ID>>(Comparator.<Neighbor<ID>>comparingDouble(Neighbor::distance)
+                                                                .reversed());
+        // The entry in nearest for each id, so that two entities that share an id answer as the nearer
+        var kept = new HashMap<ID, Neighbor<ID>>();
+        Consumer<Neighbor<ID>> offer = found -> {
+            var held = kept.get(found.entityId());
+            if (held != null) {
+                if (held.distance() <= found.distance()) {
+                    return;
                 }
-                var spatialIndex = tree.getSpatialIndex();
-                for (var id : spatialIndex.kNearestNeighbors(queryPoint, k, Float.MAX_VALUE)) {
-                    var position = spatialIndex.getEntityPosition(id);
-                    if (position == null) {
-                        continue;
-                    }
-                    var found = new Candidate<>(id, queryPoint.distance(position));
-                    var held = kept.get(id);
-                    if (held != null) {
-                        if (held.distance() <= found.distance()) {
-                            continue;
-                        }
-                        nearest.remove(held);
-                    }
-                    kept.put(id, found);
-                    nearest.add(found);
-                    if (nearest.size() > k) {
-                        kept.remove(nearest.poll().id());
-                    }
-                }
+                nearest.remove(held);
             }
-        }
+            kept.put(found.entityId(), found);
+            nearest.add(found);
+            if (nearest.size() > k) {
+                kept.remove(nearest.poll().entityId());
+            }
+        };
+
+        // once k are found, only a tree with a position nearer than the k-th is searched
+        this.<Neighbor<ID>>askTrees(() -> treesOf(levels.stream()), treeId -> true,
+                                    tree -> nearest.size() < k
+                                    || mayHoldIn(tree, reach(queryPoint, (float) nearest.peek().distance())),
+                                    sofar -> {
+            // a tree read again need be searched no farther than the farthest of k found already
+            var within = nearest.size() == k ? Math.nextUp((float) nearest.peek().distance()) : Float.MAX_VALUE;
+            return (tree, searched) -> {
+                var found = neighborsIn(tree, queryPoint, k, within, Float.MAX_VALUE, searched);
+                found.forEach(offer);
+                return found;
+            };
+        }, Neighbor::entityId, trees -> null);
 
         return nearest.stream()
-                      .sorted(Comparator.comparingDouble(Candidate::distance))
-                      .map(Candidate::id)
+                      .sorted(Comparator.comparingDouble(Neighbor<ID>::distance))
+                      .map(Neighbor::entityId)
                       .collect(Collectors.toList());
-    }
-
-    private record Candidate<ID>(ID id, float distance) {
     }
 
     /**

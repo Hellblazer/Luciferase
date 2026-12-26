@@ -495,20 +495,23 @@ public class DynamicForestManager<Key extends SpatialKey<Key>, ID extends Entity
      */
     public String addTree(TreeMetadata.TreeType treeType, String name, EntityBounds bounds) {
         return addTree(createTree(treeType), treeType, name, bounds,
-                       bounds == null ? null : new CubicBounds(bounds));
+                       bounds == null ? null : new CubicBounds(bounds), null);
     }
 
+    /** @param source the tree whose entities the new one is to take, or null */
     private String addTree(AbstractSpatialIndex<Key, ID, Content> tree, TreeMetadata.TreeType treeType, String name,
-                           EntityBounds bounds, CubicBounds treeBounds) {
+                           EntityBounds bounds, CubicBounds treeBounds, TreeNode<Key, ID, Content> source) {
         var metadata = TreeMetadata.builder()
             .name(name != null ? name : "dynamic_tree")
             .treeType(treeType)
             .clock(clock)
             .property("dynamic", true)
-            .property("initialBounds", treeBounds)
-            .build();
+            .property("initialBounds", treeBounds);
+        if (source != null) {
+            forest.inheritProperties(source, metadata);
+        }
         
-        var treeId = forest.addTree(tree, metadata);
+        var treeId = forest.addTree(tree, metadata.build());
         
         if (bounds != null) {
             var treeNode = forest.getTree(treeId);
@@ -931,7 +934,7 @@ public class DynamicForestManager<Key extends SpatialKey<Key>, ID extends Entity
             for (var i = 0; i < splits.size(); i++) {
                 var split = splits.get(i);
                 var newTreeId = addTree(indexes.get(i), treeType, split.getName(), split.getBounds(),
-                                        split.getBounds() == null ? null : new CubicBounds(split.getBounds()));
+                                        split.getBounds() == null ? null : new CubicBounds(split.getBounds()), tree);
                 newTreeIds.add(newTreeId);
                 
                 // Set up neighbor relationships
@@ -1196,7 +1199,8 @@ public class DynamicForestManager<Key extends SpatialKey<Key>, ID extends Entity
         for (var entityId : moved) {
             var holder = branch.stream().filter(tree -> tree.getSpatialIndex().containsEntity(entityId)).findFirst();
             if (holder.isPresent()) {
-                forest.release(target, entityId, holder.get().getTreeId());
+                forest.release(target, entityId, holder.get(),
+                               holder.get().getSpatialIndex().getEntityPosition(entityId));
                 takenBack++;
             }
         }
@@ -1364,7 +1368,7 @@ public class DynamicForestManager<Key extends SpatialKey<Key>, ID extends Entity
                                        + targetTree.getTreeId() + " has left the forest");
             return false;
         }
-        forest.release(sourceTree, entityId, targetTree.getTreeId());
+        forest.release(sourceTree, entityId, targetTree, position);
         return true;
     }
     
