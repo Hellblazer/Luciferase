@@ -7,6 +7,7 @@
  */
 package com.hellblazer.luciferase.simulation.consensus.choam;
 
+import com.hellblazer.delos.archipelago.Router;
 import com.hellblazer.delos.choam.CHOAM;
 import com.hellblazer.delos.choam.Founding;
 import com.hellblazer.delos.choam.Parameters;
@@ -288,6 +289,8 @@ final class ChoamCluster implements AutoCloseable {
     private final List<Node>                     nodes = new ArrayList<>();
     private final String                         previousHome;
     private final Set<Long>                      threadsBefore;
+    /** The calls the default routers' servers have not closed; closing the cluster ends them. */
+    private final OpenServerCalls                openCalls = new OpenServerCalls();
     private       int                            incarnation;
     private final AtomicLong                     probes = new AtomicLong(1L << 40);
     private final Map<Long, Integer>             submissions = new ConcurrentHashMap<>();
@@ -307,9 +310,7 @@ final class ChoamCluster implements AutoCloseable {
         try {
             this.threadsBefore = ClusterThreads.ids();
             var builder = new TestClusterBuilder().identities(identities, kerl).bias(bias).pByz(P_BYZ);
-            if (routers != null) {
-                builder.routers(routers);
-            }
+            builder.routers(routers != null ? routers : openCalls.routers());
             this.fireflies = builder.build();
         } catch (Throwable failure) {
             restoreHome();
@@ -524,6 +525,11 @@ final class ChoamCluster implements AutoCloseable {
 
     Node node(int index) {
         return nodes.get(index);
+    }
+
+    /** The router the member at the index runs its view and CHOAM on. */
+    Router communications(int index) {
+        return fireflies.communications(index);
     }
 
     /** The node of the member with this digest. */
@@ -793,8 +799,9 @@ final class ChoamCluster implements AutoCloseable {
      * identity on disk is closed only after this. An interrupt that is pending, as after a test's timeout, does not cut
      * the waiting short; it is pending again on return.
      *
-     * @throws IllegalStateException naming the schedulers and threads that are still running after ten seconds, the
-     *                               block stores then being left open; or naming a block store that cannot be closed
+     * @throws IllegalStateException naming the schedulers and threads that are still running after ten seconds, with
+     *                               the threads' whole stacks, the block stores then being left open; or naming a block
+     *                               store that cannot be closed
      */
     @Override
     public void close() {
@@ -806,13 +813,17 @@ final class ChoamCluster implements AutoCloseable {
         try {
             nodes.forEach(n -> n.choam.stop());
             fireflies.close();
+            // a router closes gracefully, which lets a call that no server answers run to its deadline
+            var ended = openCalls.end();
             var deadline = System.nanoTime() + ENDS_WITHIN.toNanos();
             var running = new ArrayList<String>();
             nodes.forEach(n -> running.addAll(awaitSchedulers(n, deadline)));
-            awaitThreadsEnded(deadline).forEach(t -> running.add(t.toString()));
+            running.addAll(awaitThreadsEnded(deadline));
             if (!running.isEmpty()) {
-                throw new IllegalStateException("Still running %s after every node was stopped, block stores left open:%n%s".formatted(
-                ENDS_WITHIN, String.join(System.lineSeparator(), running)));
+                var message = "Still running %s after every node was stopped, block stores left open; server calls "
+                + "ended by the close: %s%n%s";
+                throw new IllegalStateException(message.formatted(ENDS_WITHIN, ended,
+                                                                  String.join(System.lineSeparator(), running)));
             }
             closeBlockStores();
         } finally {
@@ -881,17 +892,35 @@ final class ChoamCluster implements AutoCloseable {
         }
     }
 
-    /** Wait for the cluster's Delos threads to end; those still alive at the deadline. */
-    private List<ClusterThreads.Live> awaitThreadsEnded(long deadline) {
-        var alive = new AtomicReference<>(ClusterThreads.delosStartedSince(threadsBefore));
+    /**
+     * Wait for the cluster's Delos threads to end. Each one still alive at the deadline is reported with its whole stack
+     * and how that stack compares with the one at the first look, just after the nodes were stopped: the same stack is a
+     * call that was in flight at the stop, or one that started at once after it.
+     */
+    private List<String> awaitThreadsEnded(long deadline) {
+        var first = ClusterThreads.delosStartedSince(threadsBefore);
+        var alive = new AtomicReference<>(first);
         var remaining = (int) Math.max(0, TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime()));
-        if (!alive.get().isEmpty()) {
+        if (!first.isEmpty()) {
             // each look is a thread dump, which has once crashed the JVM (see ClusterThreads): not too often
             Utils.waitForCondition(remaining, 200, () -> {
                 alive.set(ClusterThreads.delosStartedSince(threadsBefore));
                 return alive.get().isEmpty();
             });
         }
-        return alive.get();
+        return alive.get().stream().map(t -> report(t, first)).toList();
+    }
+
+    private static String report(ClusterThreads.Live thread, List<ClusterThreads.Live> first) {
+        var before = first.stream().filter(t -> t.id() == thread.id()).findFirst();
+        var then = before.isEmpty() ? "not alive"
+                                    : before.get().stack().equals(thread.stack()) ? "the same stack"
+                                                                                  : "another stack:" + frames(
+                                    before.get().stack());
+        return "%s%n  at the first look after the stop: %s%n  now:%s".formatted(thread, then, frames(thread.stack()));
+    }
+
+    private static String frames(List<String> stack) {
+        return stack.stream().map(f -> System.lineSeparator() + "    " + f).collect(Collectors.joining());
     }
 }
