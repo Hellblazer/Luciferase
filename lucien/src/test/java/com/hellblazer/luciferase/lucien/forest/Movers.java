@@ -74,6 +74,10 @@ final class Movers {
     private final Consumer<Octree<LongEntityID, String>> instrument;
     private final int                                capacity;
     private       long                               companions = 10_000;
+    /** Where the manager's update takes E. */
+    private       Point3f                            to               = TO;
+    /** Whether the tree E goes to is listed before the one it starts in. */
+    private       boolean                            destinationFirst = false;
 
     Movers(int capacity, Consumer<Octree<LongEntityID, String>> instrument) {
         this.capacity = capacity;
@@ -83,6 +87,18 @@ final class Movers {
     Movers() {
         this(10, index -> {
         });
+    }
+
+    /** The manager's update takes E to another tree and leaves it where it is, as every other mover does. */
+    Movers stayingPut() {
+        to = AT;
+        return this;
+    }
+
+    /** List the tree E goes to before the tree it starts in. */
+    Movers destinationFirst() {
+        destinationFirst = true;
+        return this;
     }
 
     private Octree<LongEntityID, String> index() {
@@ -114,7 +130,7 @@ final class Movers {
      */
     private void splitFromTheRootDownTo(Octree<LongEntityID, String> index, Point3f at) {
         var prefill = new ArrayList<Point3f>();
-        prefill.add(new Point3f(at.x - 200, at.y, at.z));
+        prefill.add(new Point3f(at.x / 3, at.y, at.z));
         for (var k = 6; k <= DEPTH; k++) {
             prefill.add(new Point3f(at.x + (1 << k), at.y, at.z));
         }
@@ -151,22 +167,26 @@ final class Movers {
         var forest = new Forest<MortonKey, LongEntityID, String>();
         var source = index();
         var target = index();
-        var sourceId = forest.addTree(source);
-        var targetId = forest.addTree(target);
+        var first = forest.addTree(destinationFirst ? target : source);
+        var second = forest.addTree(destinationFirst ? source : target);
+        var sourceId = destinationFirst ? second : first;
+        var targetId = destinationFirst ? first : second;
         var manager = new ForestEntityManager<>(forest, ids, to(targetId));
         manager.insertInto(sourceId, E, "content", AT, null);
         source.updateEntity(E, AT, LEVEL);
-        splitFromTheRootDownTo(target, TO);
+        splitFromTheRootDownTo(target, to);
+        var arrives = to;
         return new Move(Way.MANAGER_UPDATE, forest, source, indexes,
-                        () -> assertTrue(manager.updatePosition(E, TO), "moved"), TO, p -> forest.probe = p, manager);
+                        () -> assertTrue(manager.updatePosition(E, arrives), "moved"), arrives, p -> forest.probe = p,
+                        manager);
     }
 
     private Move balancer() {
         var forest = new Forest<MortonKey, LongEntityID, String>();
         var source = index();
         var target = index();
-        forest.addTree(source);
-        forest.addTree(target);
+        forest.addTree(destinationFirst ? target : source);
+        forest.addTree(destinationFirst ? source : target);
         source.insert(E, AT, LEVEL, "content");
         crowd(target, AT, LEVEL);
         var balancer = new ForestLoadBalancer<MortonKey, LongEntityID, String>();
@@ -181,8 +201,9 @@ final class Movers {
         var forest = new HierarchicalForest<MortonKey, LongEntityID, String>(ids);
         var source = index();
         var target = index();
-        var sourceId = forest.addTree(source, level(0));
-        var targetId = forest.addTree(target, level(1));
+        // trees are asked in the order of their names
+        var sourceId = forest.addTree(source, level(0, destinationFirst ? "second" : "first"));
+        var targetId = forest.addTree(target, level(1, destinationFirst ? "first" : "second"));
         // a level takes its entities into the tree whose bounds hold them, and makes one where none does
         forest.getTree(sourceId).expandGlobalBounds(new EntityBounds(new Point3f(0, 0, 0), AT));
         forest.getTree(targetId).expandGlobalBounds(new EntityBounds(new Point3f(0, 0, 0), AT));
@@ -197,12 +218,14 @@ final class Movers {
     private Move forestManager(Way way) {
         var forest = new Forest<MortonKey, LongEntityID, String>();
         var source = index();
-        var sourceId = forest.addTree(source);
-        Octree<LongEntityID, String> target = null;
+        Octree<LongEntityID, String> target = way == Way.MANAGER_SPLIT ? null : index();
         String targetId = null;
-        if (way != Way.MANAGER_SPLIT) {
-            target = index();
+        if (target != null && destinationFirst) {
             targetId = forest.addTree(target);
+        }
+        var sourceId = forest.addTree(source);
+        if (target != null) {
+            targetId = destinationFirst ? targetId : forest.addTree(target);
             crowd(target, AT, LEVEL);
         }
         var manager = new ForestEntityManager<>(forest, ids, to(sourceId));
@@ -363,8 +386,12 @@ final class Movers {
     }
 
     static TreeMetadata level(int level) {
+        return level(level, "level" + level);
+    }
+
+    private static TreeMetadata level(int level, String name) {
         return TreeMetadata.builder()
-                           .name("level" + level)
+                           .name(name)
                            .treeType(TreeMetadata.TreeType.OCTREE)
                            .property("hierarchyLevel", level)
                            .build();

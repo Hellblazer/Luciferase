@@ -32,11 +32,18 @@ import org.slf4j.LoggerFactory;
 
 import javax.vecmath.Point3f;
 import java.util.*;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Executor;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
-import java.util.function.Supplier;
+import java.util.function.BiFunction;
 import java.util.function.Consumer;
+import java.util.function.Function;
+import java.util.function.IntFunction;
+import java.util.function.Predicate;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -103,6 +110,9 @@ public class Forest<Key extends SpatialKey<Key>, ID extends EntityID, Content> {
 
     /** Where a test looks at, or stops, a move of this forest ({@link MoveProbe}). */
     volatile MoveProbe probe = MoveProbe.NONE;
+
+    /** Where a test looks at a query of this forest ({@link QueryProbe}). */
+    volatile QueryProbe queryProbe = QueryProbe.NONE;
 
     void addEntityMoveListener(EntityMoveListener<ID> listener) {
         entityMoveListeners.add(listener);
@@ -615,35 +625,37 @@ public class Forest<Key extends SpatialKey<Key>, ID extends EntityID, Content> {
      * @return distinct entity IDs in {@code region}
      */
     public List<ID> findEntitiesInRegion(Spatial region) {
-        return betweenMoves(() -> findEntitiesInRegionBetweenMoves(region));
+        return betweenMoves(() -> {
+            var box = VolumeBounds.from(region);
+            var reach = box == null ? null : reach(box.minX(), box.minY(), box.minZ(), box.maxX(), box.maxY(),
+                                                   box.maxZ());
+            var found = askTrees(treeMap::values, treeId -> true,
+                                 sofar -> (tree, searched) -> inRegion(tree, region, reach, searched),
+                                 Function.identity(), trees -> null);
+            return found.stream().distinct().collect(Collectors.toCollection(ArrayList::new));
+        });
     }
 
-    private List<ID> findEntitiesInRegionBetweenMoves(Spatial region) {
-        var results = new ArrayList<ID>();
-        var seen = new HashSet<ID>();
-        var box = VolumeBounds.from(region);
-        var reach = box == null ? null : reach(box.minX(), box.minY(), box.minZ(), box.maxX(), box.maxY(), box.maxZ());
-
-        for (var tree : treeMap.values()) {
-            var spatialIndex = tree.getSpatialIndex();
-            // The extent is of positions written; a box can reach the region from a position outside it, so a tree that
-            // has held a box is asked too
-            if (reach != null && !mayHoldIn(tree, reach) && !spatialIndex.getEntityManager().mayHaveBoundedEntities()) {
-                continue;
-            }
-            Consumer<ID> test = id -> {
-                // Seen once it is in the answer: a tree that holds the id outside the region does not hide it from one
-                // that holds it inside
-                if (isInRegion(spatialIndex, id, region) && seen.add(id)) {
-                    results.add(id);
-                }
-            };
-
-            spatialIndex.getEntityManager().entitiesAwayFromNodes().forEach(test);
-            spatialIndex.bounding(region).forEach(node -> node.entityIds().forEach(test));
+    /** One tree's part of a region query. */
+    private List<ID> inRegion(TreeNode<Key, ID, Content> tree, Spatial region, EntityBounds reach, Runnable searched) {
+        var spatialIndex = tree.getSpatialIndex();
+        // The extent is of positions written; a box can reach the region from a position outside it, so a tree that has
+        // held a box is asked too
+        if (reach != null && !mayHoldIn(tree, reach) && !spatialIndex.getEntityManager().mayHaveBoundedEntities()) {
+            return List.of();
         }
+        var results = new LinkedHashSet<ID>();
+        // An id is in the answer once a tree holds it inside the region: one that holds it outside does not hide it
+        Consumer<ID> test = id -> {
+            if (isInRegion(spatialIndex, id, region)) {
+                results.add(id);
+            }
+        };
 
-        return results;
+        spatialIndex.getEntityManager().entitiesAwayFromNodes().forEach(test);
+        spatialIndex.bounding(region).forEach(node -> node.entityIds().forEach(test));
+        searched.run();
+        return new ArrayList<>(results);
     }
 
     /** Whether the entity's box meets the region, or with no box its position is in it. */
@@ -730,37 +742,223 @@ public class Forest<Key extends SpatialKey<Key>, ID extends EntityID, Content> {
      * @return list of K nearest entity IDs
      */
     public List<ID> findKNearestNeighbors(Point3f point, int k) {
-        return betweenMoves(() -> findKNearestNeighborsBetweenMoves(point, k));
+        return betweenMoves(() -> {
+            var found = this.<Neighbor<ID>>askTrees(treeMap::values, treeId -> true, sofar -> {
+                var bound = searchBound(sofar, k, Float.MAX_VALUE);
+                return (tree, searched) -> neighborsIn(tree, point, k, bound, Float.MAX_VALUE, searched);
+            }, Neighbor::entityId, trees -> null);
+            return nearest(found, k);
+        });
     }
 
-    private List<ID> findKNearestNeighborsBetweenMoves(Point3f point, int k) {
-        // Collect candidates from all trees
-        var candidates = new ArrayList<EntityDistance<ID>>();
-        
-        for (var tree : treeMap.values()) {
-            var spatialIndex = tree.getSpatialIndex();
-            var neighbors = spatialIndex.kNearestNeighbors(point, k, Float.MAX_VALUE);
-            
-            // Convert to EntityDistance objects for global sorting
-            for (var entityId : neighbors) {
-                var position = spatialIndex.getEntityPosition(entityId);
-                if (position != null) {
-                    var distance = point.distance(position);
-                    candidates.add(new EntityDistance<>(entityId, distance));
+    /** An entity one tree answered a distance query with, and how far its position is. */
+    record Neighbor<ID>(ID entityId, double distance) {
+    }
+
+    /**
+     * One tree's part of a k-nearest-neighbour search.
+     *
+     * @param within   how far the tree is searched
+     * @param limit    how far an entity may be and be in the answer
+     * @param searched run when the tree has been searched, before the positions are read
+     */
+    static <I extends EntityID> List<Neighbor<I>> neighborsIn(TreeNode<?, I, ?> tree, Point3f point, int k,
+                                                              float within, float limit, Runnable searched) {
+        var spatialIndex = tree.getSpatialIndex();
+        var found = new ArrayList<Neighbor<I>>();
+        var nearby = spatialIndex.kNearestNeighbors(point, k, within);
+        searched.run();
+        for (var entityId : nearby) {
+            var position = spatialIndex.getEntityPosition(entityId);
+            if (position != null) {
+                var distance = point.distance(position);
+                if (distance <= limit) {
+                    found.add(new Neighbor<>(entityId, distance));
                 }
             }
         }
-        
-        // Sort globally and return top K
-        return candidates.stream()
-            .sorted(Comparator.comparingDouble(EntityDistance::distance))
-            .map(EntityDistance::entityId)
-            // A split or a merge holds an entity in two trees while it moves it
-            .distinct()
-            .limit(k)
-            .collect(Collectors.toList());
+        return found;
     }
-    
+
+    /**
+     * How far a tree read again need be searched: once k entities are found, nothing farther than the k-th nearest of
+     * them can enter the answer.
+     */
+    static <I> float searchBound(List<Neighbor<I>> found, int k, float limit) {
+        if (k <= 0 || found.size() < k) {
+            return limit;
+        }
+        var nearest = nearest(found, k);
+        if (nearest.size() < k) {
+            return limit;
+        }
+        var kth = nearest.getLast();
+        var distance = found.stream()
+                            .filter(neighbor -> neighbor.entityId().equals(kth))
+                            .mapToDouble(Neighbor::distance)
+                            .min()
+                            .orElseThrow();
+        return Math.min(limit, Math.nextUp((float) distance));
+    }
+
+    /**
+     * The k nearest of what the trees answered, each entity once: two trees can answer with one entity while it moves.
+     */
+    static <I> List<I> nearest(List<Neighbor<I>> found, int k) {
+        return found.stream()
+                    .sorted(Comparator.comparingDouble(Neighbor<I>::distance))
+                    .map(Neighbor<I>::entityId)
+                    .distinct()
+                    .limit(k)
+                    .collect(Collectors.toList());
+    }
+
+    /** The notes written when a read of a tree began and when it had ended. */
+    private record Read(long start, long end) {
+    }
+
+    /** What one read of a tree found: its part of the answer, and which of the ids looked for the tree holds. */
+    private record Answer<T, I>(String treeId, List<T> part, List<I> held, Read read) {
+    }
+
+    /**
+     * Ask the trees of this forest, one at a time or several at once, and ask again those that an entity not yet seen may
+     * have moved to while the query ran. A mover copies an entity into its destination, writes a departure note
+     * ({@link DepartureLog}), and only then takes it out of its source, so an entity that a read of its source no longer
+     * finds has a note naming where it went. An entity is seen once a read that held a tree's read lock found the tree
+     * holding it: that tree's search has judged it, whether the answer has it or not. Each further round is for entities
+     * no read has seen, so different entities moving steadily cannot prolong a query; one that leaves every tree before
+     * it is read can.
+     *
+     * @param list    the trees, listed once, after the notes are marked
+     * @param inScope whether a tree a note names is one this query reads
+     * @param asking  how to ask a tree, given what has been found so far; it runs what it is handed once it has searched
+     *                the tree
+     * @param idOf    the entity of one hit
+     * @param pool    where to make the first reads for this many trees, or null for this thread
+     * @return the hits of every read; an entity can be in them more than once
+     * @throws RuntimeException if a tree's query fails: it is thrown as the tree threw it, with no partial answer
+     */
+    <T> List<T> askTrees(Supplier<? extends Collection<TreeNode<Key, ID, Content>>> list, Predicate<String> inScope,
+                         Function<List<T>, BiFunction<TreeNode<Key, ID, Content>, Runnable, List<T>>> asking,
+                         Function<T, ID> idOf,
+                         IntFunction<Executor> pool) {
+        var probes = queryProbe;
+        var cursor = departures.tail(); // before the trees are listed
+        var trees = List.copyOf(list.get());
+        probes.listed();
+
+        var reads = new HashMap<String, Read>();
+        var found = new ArrayList<T>();
+        var seen = new HashSet<ID>();
+        Consumer<Answer<T, ID>> take = answer -> {
+            reads.put(answer.treeId(), answer.read());
+            found.addAll(answer.part());
+            answer.part().forEach(hit -> seen.add(idOf.apply(hit)));
+            seen.addAll(answer.held());
+        };
+
+        var ask = asking.apply(List.of());
+        var executor = pool.apply(trees.size());
+        if (executor == null) {
+            trees.forEach(tree -> take.accept(readTree(tree, ask, Set.of(), probes)));
+        } else {
+            var futures = trees.stream()
+                               .map(tree -> CompletableFuture.supplyAsync(() -> readTree(tree, ask, Set.of(), probes),
+                                                                          executor))
+                               .toList();
+            futures.forEach(future -> take.accept(joined(future)));
+        }
+
+        Set<ID> open = null; // any entity
+        for (var round = 1;; round++) {
+            var noted = new LinkedHashMap<ID, List<DepartureLog.Note<ID>>>();
+            for (var note = cursor.next; note != null; note = note.next) {
+                cursor = note;
+                if (!seen.contains(note.id) && (open == null || open.contains(note.id))) {
+                    noted.computeIfAbsent(note.id, id -> new ArrayList<>(1)).add(note);
+                }
+            }
+            probes.walked(round);
+
+            open = new LinkedHashSet<>();
+            var again = new LinkedHashSet<String>();
+            for (var departed : noted.entrySet()) {
+                // Settled: every tree it left was read to the end before it was noted to be leaving
+                if (departed.getValue().stream().allMatch(note -> {
+                    var read = reads.get(note.from);
+                    return read != null && read.end() < note.seq;
+                })) {
+                    continue;
+                }
+                open.add(departed.getKey());
+                for (var note : departed.getValue()) {
+                    var read = reads.get(note.to);
+                    if (inScope.test(note.to) && (read == null || read.start() < note.seq)) {
+                        again.add(note.to);
+                    }
+                }
+            }
+            probes.scanned(round);
+            if (again.isEmpty()) {
+                return found;
+            }
+
+            var next = asking.apply(Collections.unmodifiableList(found));
+            for (var treeId : again) {
+                var tree = treeMap.get(treeId);
+                if (tree == null) {
+                    // gone from the forest: counted as read, and what left it has a note
+                    var start = departures.tail().seq;
+                    reads.put(treeId, new Read(start, departures.tail().seq));
+                    continue;
+                }
+                take.accept(readTree(tree, next, open, probes));
+            }
+        }
+    }
+
+    /**
+     * One read of one tree, under its index's read lock from the search to the last look at what it found, so that
+     * nothing it lists is taken away in between.
+     */
+    private <T> Answer<T, ID> readTree(TreeNode<Key, ID, Content> tree,
+                                       BiFunction<TreeNode<Key, ID, Content>, Runnable, List<T>> ask, Set<ID> open,
+                                       QueryProbe probes) {
+        var treeId = tree.getTreeId();
+        var index = tree.getSpatialIndex();
+        var start = departures.tail().seq;
+        probes.beforeLock(treeId);
+        List<T> part;
+        List<ID> held;
+        var lock = TreeGates.lockOf(index).readLock();
+        lock.lock();
+        try {
+            part = ask.apply(tree, () -> probes.searched(treeId));
+            held = open.isEmpty() ? List.of() : open.stream().filter(index::containsEntity).toList();
+        } finally {
+            lock.unlock();
+        }
+        probes.afterUnlock(treeId);
+        return new Answer<>(treeId, part, held, new Read(start, departures.tail().seq));
+    }
+
+    /**
+     * The answer of one tree's part of a parallel query. A failure is thrown as the tree threw it, so that the query does
+     * not answer from the other trees alone. The wait ignores interrupts and leaves the interrupt status set.
+     */
+    private static <T> T joined(CompletableFuture<T> future) {
+        try {
+            return future.join();
+        } catch (CompletionException e) {
+            switch (e.getCause()) {
+                case RuntimeException cause -> throw cause;
+                case Error cause -> throw cause;
+                default -> throw e;
+            }
+        }
+    }
+
     /**
      * Route a query to the trees whose global bounds it overlaps, and to those whose entities it may reach: an entity
      * written through a tree's index does not grow the global bounds, but it does grow the extent of the positions

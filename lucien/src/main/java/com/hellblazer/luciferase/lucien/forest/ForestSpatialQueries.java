@@ -26,7 +26,7 @@ import javax.vecmath.Point3f;
 import javax.vecmath.Vector3f;
 import java.util.*;
 import java.util.concurrent.*;
-import java.util.stream.Collectors;
+import java.util.function.Function;
 
 /**
  * Provides spatial query operations across multiple trees in a forest.
@@ -113,21 +113,16 @@ public class ForestSpatialQueries<Key extends SpatialKey<Key>, ID extends Entity
         if (k <= 0) {
             return Collections.emptyList();
         }
-        
-        var trees = forest.getAllTrees();
-        if (trees.isEmpty()) {
-            return Collections.emptyList();
-        }
-        
-        // For small forests or few neighbors, use sequential processing
-        if (trees.size() <= config.getMinTreesForParallel() || k <= config.getMinKForParallel()) {
-            return findKNearestNeighborsSequential(queryPoint, k, maxDistance);
-        }
-        
-        // Use parallel processing for large queries
-        return findKNearestNeighborsParallel(queryPoint, k, maxDistance);
+
+        var found = forest.<Forest.Neighbor<ID>>askTrees(forest::getAllTrees, treeId -> true, sofar -> {
+            var bound = Forest.searchBound(sofar, k, maxDistance);
+            return (tree, searched) -> Forest.neighborsIn(tree, queryPoint, k, bound, maxDistance, searched);
+        }, Forest.Neighbor::entityId,
+        // several trees and many neighbors are asked for at once
+        trees -> trees > config.getMinTreesForParallel() && k > config.getMinKForParallel() ? queryExecutor : null);
+        return Forest.nearest(found, k);
     }
-    
+
     /**
      * Find all entities within a specified distance from a point. The distance is to an entity's position, as in an
      * index's k-nearest-neighbour search: an entity with bounds is not found by the nearness of its box.
@@ -142,21 +137,14 @@ public class ForestSpatialQueries<Key extends SpatialKey<Key>, ID extends Entity
     }
 
     private List<ID> findEntitiesWithinDistanceBetweenMoves(Point3f center, float radius) {
-        var trees = forest.getAllTrees();
-        if (trees.isEmpty()) {
-            return Collections.emptyList();
-        }
-
         // A tree is left out only when its turn comes: one that was empty when the query began may hold an entity that
         // has moved into it since
         var reach = Forest.reach(center, radius);
-
-        // Use parallel processing if enough trees
-        if (trees.size() >= config.getMinTreesForParallel()) {
-            return findEntitiesWithinDistanceParallel(center, radius, reach, trees);
-        } else {
-            return findEntitiesWithinDistanceSequential(center, radius, reach, trees);
-        }
+        var found = forest.<ID>askTrees(forest::getAllTrees, treeId -> true,
+                                        sofar -> (tree, searched) -> withinDistance(tree, center, radius, reach,
+                                                                              searched),
+                                        Function.identity(), this::pool);
+        return new ArrayList<>(new HashSet<>(found));
     }
     
     /**
@@ -171,17 +159,16 @@ public class ForestSpatialQueries<Key extends SpatialKey<Key>, ID extends Entity
     }
 
     private List<SpatialIndex.RayIntersection<ID, Content>> rayIntersectAllBetweenMoves(Ray3D ray) {
-        var trees = forest.getAllTrees();
-        if (trees.isEmpty()) {
-            return Collections.emptyList();
-        }
-        
-        // Use parallel processing for multiple trees
-        if (trees.size() >= config.getMinTreesForParallel()) {
-            return rayIntersectAllParallel(ray, trees);
-        } else {
-            return rayIntersectAllSequential(ray, trees);
-        }
+        var found = forest.<SpatialIndex.RayIntersection<ID, Content>>askTrees(forest::getAllTrees, treeId -> true,
+                                                                                sofar -> (tree, searched) -> {
+                                                                                    var hits = tree.getSpatialIndex()
+                                                                                                   .rayIntersectAll(ray);
+                                                                                    searched.run();
+                                                                                    return hits;
+                                                                                },
+                                                                                SpatialIndex.RayIntersection::entityId,
+                                                                                this::pool);
+        return firstHits(new ArrayList<>(found));
     }
     
     /**
@@ -196,27 +183,17 @@ public class ForestSpatialQueries<Key extends SpatialKey<Key>, ID extends Entity
     }
 
     private Optional<SpatialIndex.RayIntersection<ID, Content>> rayIntersectFirstBetweenMoves(Ray3D ray) {
-        var trees = forest.getAllTrees();
-        if (trees.isEmpty()) {
-            return Optional.empty();
-        }
-        
-        // For first intersection, we can use early termination
-        SpatialIndex.RayIntersection<ID, Content> closest = null;
-        var closestDistance = Float.MAX_VALUE;
-        
-        for (var tree : trees) {
-            var intersection = tree.getSpatialIndex().rayIntersectFirst(ray);
-            if (intersection.isPresent()) {
-                var hit = intersection.get();
-                if (hit.distance() < closestDistance) {
-                    closest = hit;
-                    closestDistance = hit.distance();
-                }
-            }
-        }
-        
-        return Optional.ofNullable(closest);
+        var found = forest.<SpatialIndex.RayIntersection<ID, Content>>askTrees(forest::getAllTrees, treeId -> true,
+                                                                                sofar -> (tree, searched) -> {
+                                                                                    var hit = tree.getSpatialIndex()
+                                                                                                  .rayIntersectFirst(ray);
+                                                                                    searched.run();
+                                                                                    return hit.stream().toList();
+                                                                                },
+                                                                                SpatialIndex.RayIntersection::entityId,
+                                                                                trees -> null);
+        return found.stream()
+                    .min(Comparator.comparingDouble(SpatialIndex.RayIntersection<ID, Content>::distance));
     }
     
     /**
@@ -231,17 +208,14 @@ public class ForestSpatialQueries<Key extends SpatialKey<Key>, ID extends Entity
     }
 
     private List<ID> frustumCullVisibleBetweenMoves(Frustum3D frustum) {
-        var trees = forest.getAllTrees();
-        if (trees.isEmpty()) {
-            return Collections.emptyList();
-        }
-        
-        // Use parallel processing for multiple trees
-        if (trees.size() >= config.getMinTreesForParallel()) {
-            return frustumCullVisibleParallel(frustum, trees);
-        } else {
-            return frustumCullVisibleSequential(frustum, trees);
-        }
+        var found = forest.<ID>askTrees(forest::getAllTrees, treeId -> true,
+                                        sofar -> (tree, searched) -> {
+                                            var visible = tree.getSpatialIndex().frustumCullVisible(frustum);
+                                            searched.run();
+                                            return visible;
+                                        },
+                                        Function.identity(), this::pool);
+        return new ArrayList<>(new HashSet<>(found));
     }
     
     /**
@@ -257,59 +231,20 @@ public class ForestSpatialQueries<Key extends SpatialKey<Key>, ID extends Entity
     }
 
     private List<ID> frustumCullVisibleSortedBetweenMoves(Frustum3D frustum, Point3f cameraPosition) {
-        var trees = forest.getAllTrees();
-        if (trees.isEmpty()) {
-            return Collections.emptyList();
-        }
-        
-        // Collect all visible entities with distances
-        var visibleWithDistance = new ArrayList<EntityDistance<ID>>();
-        
-        if (trees.size() >= config.getMinTreesForParallel()) {
-            // Parallel collection
-            var futures = new ArrayList<CompletableFuture<List<EntityDistance<ID>>>>();
-            
-            for (var tree : trees) {
-                var future = CompletableFuture.<List<EntityDistance<ID>>>supplyAsync(() -> {
-                    var localVisible = new ArrayList<EntityDistance<ID>>();
-                    var spatialIndex = tree.getSpatialIndex();
-                    var visible = spatialIndex.frustumCullVisible(frustum);
-                    
-                    for (var entityId : visible) {
-                        var position = spatialIndex.getEntityPosition(entityId);
-                        if (position != null) {
-                            var distance = cameraPosition.distance(position);
-                            localVisible.add(new EntityDistance<>(entityId, distance));
-                        }
-                    }
-                    
-                    return localVisible;
-                }, queryExecutor);
-                
-                futures.add(future);
-            }
-            
-            // Collect results
-            for (var future : futures) {
-                visibleWithDistance.addAll(joined(future));
-            }
-        } else {
-            // Sequential collection
-            for (var tree : trees) {
-                var spatialIndex = tree.getSpatialIndex();
-                var visible = spatialIndex.frustumCullVisible(frustum);
-                
-                for (var entityId : visible) {
-                    var position = spatialIndex.getEntityPosition(entityId);
-                    if (position != null) {
-                        var distance = cameraPosition.distance(position);
-                        visibleWithDistance.add(new EntityDistance<>(entityId, distance));
-                    }
+        var found = forest.<Forest.Neighbor<ID>>askTrees(forest::getAllTrees, treeId -> true, sofar -> (tree, searched) -> {
+            var spatialIndex = tree.getSpatialIndex();
+            var visible = new ArrayList<Forest.Neighbor<ID>>();
+            var culled = spatialIndex.frustumCullVisible(frustum);
+            searched.run();
+            for (var entityId : culled) {
+                var position = spatialIndex.getEntityPosition(entityId);
+                if (position != null) {
+                    visible.add(new Forest.Neighbor<>(entityId, cameraPosition.distance(position)));
                 }
             }
-        }
-        
-        return nearest(visibleWithDistance, Integer.MAX_VALUE);
+            return visible;
+        }, Forest.Neighbor::entityId, this::pool);
+        return Forest.nearest(found, Integer.MAX_VALUE);
     }
     
     /**
@@ -341,165 +276,28 @@ public class ForestSpatialQueries<Key extends SpatialKey<Key>, ID extends Entity
     }
     
     // Private helper methods
-    
-    private List<ID> findKNearestNeighborsSequential(Point3f queryPoint, int k, float maxDistance) {
-        var candidates = new ArrayList<EntityDistance<ID>>();
-        
-        for (var tree : forest.getAllTrees()) {
-            var spatialIndex = tree.getSpatialIndex();
-            var neighbors = spatialIndex.kNearestNeighbors(queryPoint, k, maxDistance);
-            
-            for (var entityId : neighbors) {
-                var position = spatialIndex.getEntityPosition(entityId);
-                if (position != null) {
-                    var distance = queryPoint.distance(position);
-                    if (distance <= maxDistance) {
-                        candidates.add(new EntityDistance<>(entityId, distance));
-                    }
-                }
+
+    /** Where the first reads of a query of this many trees are made. */
+    private Executor pool(int trees) {
+        return trees >= config.getMinTreesForParallel() ? queryExecutor : null;
+    }
+
+    private List<ID> withinDistance(TreeNode<Key, ID, Content> tree, Point3f center, float radius, EntityBounds reach,
+                                    Runnable searched) {
+        if (!Forest.mayHoldIn(tree, reach)) {
+            return List.of();
+        }
+        var spatialIndex = tree.getSpatialIndex();
+        var results = new ArrayList<ID>();
+        var nearby = spatialIndex.kNearestNeighbors(center, Integer.MAX_VALUE, radius);
+        searched.run();
+        for (var entityId : nearby) {
+            var position = spatialIndex.getEntityPosition(entityId);
+            if (position != null && center.distance(position) <= radius) {
+                results.add(entityId);
             }
         }
-
-        return nearest(candidates, k);
-    }
-
-    private List<ID> findKNearestNeighborsParallel(Point3f queryPoint, int k, float maxDistance) {
-        var trees = forest.getAllTrees();
-        var futures = new ArrayList<CompletableFuture<List<EntityDistance<ID>>>>();
-        
-        // Submit parallel tasks
-        for (var tree : trees) {
-            var future = CompletableFuture.<List<EntityDistance<ID>>>supplyAsync(() -> {
-                var localCandidates = new ArrayList<EntityDistance<ID>>();
-                var spatialIndex = tree.getSpatialIndex();
-                var neighbors = spatialIndex.kNearestNeighbors(queryPoint, k, maxDistance);
-                
-                for (var entityId : neighbors) {
-                    var position = spatialIndex.getEntityPosition(entityId);
-                    if (position != null) {
-                        var distance = queryPoint.distance(position);
-                        if (distance <= maxDistance) {
-                            localCandidates.add(new EntityDistance<>(entityId, distance));
-                        }
-                    }
-                }
-                
-                return localCandidates;
-            }, queryExecutor);
-            
-            futures.add(future);
-        }
-        
-        // Collect all candidates
-        var allCandidates = new ArrayList<EntityDistance<ID>>();
-
-        for (var future : futures) {
-            allCandidates.addAll(joined(future));
-        }
-
-        return nearest(allCandidates, k);
-    }
-
-    /**
-     * The k nearest of what the trees answered, each entity once: a split or a merge holds an entity in two trees while
-     * it moves it.
-     */
-    private List<ID> nearest(List<EntityDistance<ID>> candidates, int k) {
-        candidates.sort(Comparator.comparingDouble(EntityDistance<ID>::distance));
-        return candidates.stream()
-                         .map(EntityDistance<ID>::entityId)
-                         .distinct()
-                         .limit(k)
-                         .collect(Collectors.toList());
-    }
-
-    private List<ID> findEntitiesWithinDistanceSequential(Point3f center, float radius, EntityBounds reach,
-                                                          List<TreeNode<Key, ID, Content>> trees) {
-        var results = new HashSet<ID>();
-        
-        for (var tree : trees) {
-            if (!Forest.mayHoldIn(tree, reach)) {
-                continue;
-            }
-            var spatialIndex = tree.getSpatialIndex();
-            var candidates = spatialIndex.kNearestNeighbors(center, Integer.MAX_VALUE, radius);
-            
-            for (var entityId : candidates) {
-                var position = spatialIndex.getEntityPosition(entityId);
-                if (position != null && center.distance(position) <= radius) {
-                    results.add(entityId);
-                }
-            }
-        }
-        
-        return new ArrayList<>(results);
-    }
-    
-    private List<ID> findEntitiesWithinDistanceParallel(Point3f center, float radius, EntityBounds reach,
-                                                        List<TreeNode<Key, ID, Content>> trees) {
-        var futures = new ArrayList<CompletableFuture<Set<ID>>>();
-        
-        for (var tree : trees) {
-            var future = CompletableFuture.<Set<ID>>supplyAsync(() -> {
-                var localResults = new HashSet<ID>();
-                if (!Forest.mayHoldIn(tree, reach)) {
-                    return localResults;
-                }
-                var spatialIndex = tree.getSpatialIndex();
-                var candidates = spatialIndex.kNearestNeighbors(center, Integer.MAX_VALUE, radius);
-                
-                for (var entityId : candidates) {
-                    var position = spatialIndex.getEntityPosition(entityId);
-                    if (position != null && center.distance(position) <= radius) {
-                        localResults.add(entityId);
-                    }
-                }
-                
-                return localResults;
-            }, queryExecutor);
-            
-            futures.add(future);
-        }
-        
-        // Collect results
-        var results = new HashSet<ID>();
-        for (var future : futures) {
-            results.addAll(joined(future));
-        }
-        
-        return new ArrayList<>(results);
-    }
-    
-    private List<SpatialIndex.RayIntersection<ID, Content>> rayIntersectAllSequential(
-            Ray3D ray, List<TreeNode<Key, ID, Content>> trees) {
-        var intersections = new ArrayList<SpatialIndex.RayIntersection<ID, Content>>();
-        
-        for (var tree : trees) {
-            var treeIntersections = tree.getSpatialIndex().rayIntersectAll(ray);
-            intersections.addAll(treeIntersections);
-        }
-        
-        return firstHits(intersections);
-    }
-    
-    private List<SpatialIndex.RayIntersection<ID, Content>> rayIntersectAllParallel(
-            Ray3D ray, List<TreeNode<Key, ID, Content>> trees) {
-        var futures = new ArrayList<CompletableFuture<List<SpatialIndex.RayIntersection<ID, Content>>>>();
-        
-        for (var tree : trees) {
-            var future = CompletableFuture.supplyAsync(() -> 
-                tree.getSpatialIndex().rayIntersectAll(ray), queryExecutor);
-            futures.add(future);
-        }
-        
-        // Collect all intersections
-        var allIntersections = new ArrayList<SpatialIndex.RayIntersection<ID, Content>>();
-        
-        for (var future : futures) {
-            allIntersections.addAll(joined(future));
-        }
-        
-        return firstHits(allIntersections);
+        return results;
     }
 
     /** The intersections nearest first, the nearest one of each entity ({@link Forest}: an id names one entity). */
@@ -509,58 +307,6 @@ public class ForestSpatialQueries<Key extends SpatialKey<Key>, ID extends Entity
         var seen = new HashSet<ID>();
         intersections.removeIf(hit -> !seen.add(hit.entityId()));
         return intersections;
-    }
-    
-    private List<ID> frustumCullVisibleSequential(Frustum3D frustum, List<TreeNode<Key, ID, Content>> trees) {
-        var visibleEntities = new HashSet<ID>();
-        
-        for (var tree : trees) {
-            var treeVisible = tree.getSpatialIndex().frustumCullVisible(frustum);
-            visibleEntities.addAll(treeVisible);
-        }
-        
-        return new ArrayList<>(visibleEntities);
-    }
-    
-    private List<ID> frustumCullVisibleParallel(Frustum3D frustum, List<TreeNode<Key, ID, Content>> trees) {
-        var futures = new ArrayList<CompletableFuture<List<ID>>>();
-        
-        for (var tree : trees) {
-            var future = CompletableFuture.supplyAsync(() -> 
-                tree.getSpatialIndex().frustumCullVisible(frustum), queryExecutor);
-            futures.add(future);
-        }
-        
-        // Collect results
-        var visibleEntities = new HashSet<ID>();
-        
-        for (var future : futures) {
-            visibleEntities.addAll(joined(future));
-        }
-        
-        return new ArrayList<>(visibleEntities);
-    }
-    
-    /**
-     * The answer of one tree's part of a parallel query. A failure is thrown as the tree threw it, so that the query does
-     * not answer from the other trees alone. The wait ignores interrupts and leaves the interrupt status set.
-     */
-    private static <T> T joined(CompletableFuture<T> future) {
-        try {
-            return future.join();
-        } catch (CompletionException e) {
-            switch (e.getCause()) {
-                case RuntimeException cause -> throw cause;
-                case Error cause -> throw cause;
-                default -> throw e;
-            }
-        }
-    }
-
-    /**
-     * Helper class for entity distance tracking.
-     */
-    private record EntityDistance<ID>(ID entityId, double distance) {
     }
     
     /**
