@@ -26,6 +26,7 @@ import java.util.Map;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 
 /**
  * A move DSOC has deferred is applied before a forest's movers read the entity from its index, so it is not lost with
@@ -204,6 +205,41 @@ class DsocForestMoveTest {
         forest.updateViewerPosition(new Point3f(stored.x + 300, stored.y, stored.z));
 
         assertEquals(destination, target.getEntityPosition(setup.e));
+    }
+
+    /** The tree a change of level takes the entity to is chosen by where it is, a move DSOC deferred applied. */
+    @Test
+    void aChangeOfLevelChoosesTheTreeByWhereADeferredMoveTakesTheEntity() throws Exception {
+        var setup = new DsocDeferredMoveTest.Setup(DsocOcclusionScene.OCTREE, true);
+        var forest = new HierarchicalForest<MortonKey, LongEntityID, String>(new SequentialLongIDGenerator());
+        var source = index(setup);
+        var stale = new Octree<LongEntityID, String>(new SequentialLongIDGenerator());
+        var near = new Octree<LongEntityID, String>(new SequentialLongIDGenerator());
+        var sourceId = forest.addTree(source, level("source", 0));
+        var staleId = forest.addTree(stale, level("stale", 1));
+        var nearId = forest.addTree(near, level("near", 1));
+        var scale = setup.scene.kind.scale();
+        forest.getTree(sourceId).expandGlobalBounds(
+        new EntityBounds(new Point3f(0, 0, 0), new Point3f(scale, scale, scale)));
+        var at = source.getEntityPosition(setup.e);
+        forest.updateViewerPosition(at);
+        forest.insertAtLevel(setup.e, source.getEntity(setup.e), at, 0, null);
+        var destination = deferAMove(setup);
+        var stored = source.getEntityPosition(setup.e);
+        // the level's two trees: one holds where the index has the entity, the other where its deferred move puts it
+        var reach = 0.05f * scale;
+        forest.getTree(staleId).expandGlobalBounds(around(stored, reach));
+        forest.getTree(nearId).expandGlobalBounds(around(destination, reach));
+
+        forest.updateViewerPosition(new Point3f(stored.x + 300, stored.y, stored.z));
+
+        assertEquals(destination, near.getEntityPosition(setup.e), "in the tree that holds where it is");
+        assertFalse(stale.containsEntity(setup.e));
+    }
+
+    private static EntityBounds around(Point3f at, float reach) {
+        return new EntityBounds(new Point3f(at.x - reach, at.y - reach, at.z - reach),
+                                new Point3f(at.x + reach, at.y + reach, at.z + reach));
     }
 
     private static TreeMetadata level(String name, int level) {

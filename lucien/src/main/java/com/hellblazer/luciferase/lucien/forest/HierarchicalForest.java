@@ -581,6 +581,10 @@ public class HierarchicalForest<Key extends SpatialKey<Key>, ID extends EntityID
                 if (content == null || position == null) {
                     return;
                 }
+                // The tree was chosen by where the entity was before the deferred move was applied: choose again
+                if (!position.equals(at) && !targetTreeId.equals(chooseTree(toLevel, position))) {
+                    continue;
+                }
                 if (target.containsEntity(entityId)) {
                     log.warn("Entity {} stays at level {}: tree {} already holds that ID", entityId, fromLevel,
                              targetTreeId);
@@ -589,7 +593,6 @@ public class HierarchicalForest<Key extends SpatialKey<Key>, ID extends EntityID
                 // Into the target first, with its box, shape and history: a tree that does not take the entity leaves
                 // it where it was
                 copyEntity(source, entityId, position, targetTree);
-                probe.copied();
                 // notes the move, and takes the level records along
                 depart(entityId, source, target, position);
                 probe.noted();

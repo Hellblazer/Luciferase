@@ -350,6 +350,33 @@ class ForestWholeCopyTest {
         }
     }
 
+    @ParameterizedTest
+    @EnumSource(value = Movers.Way.class, names = { "MANAGER_UPDATE", "BALANCER", "LEVEL_CHANGE" })
+    void aMoveOfOneEntityPassesEachStepOnce(Movers.Way way) {
+        var move = new Movers().set(way);
+        var steps = new ArrayList<String>();
+        move.probe().accept(new MoveProbe() {
+            @Override
+            public void copied() {
+                steps.add("copied");
+            }
+
+            @Override
+            public void noted() {
+                steps.add("noted");
+            }
+
+            @Override
+            public void removed() {
+                steps.add("removed");
+            }
+        });
+
+        move.move().run();
+
+        assertEquals(List.of("copied", "noted", "removed"), steps);
+    }
+
     /** A tree that does not take the shape of one entity. */
     private static final class Refusing extends Octree<LongEntityID, String> {
         private final LongEntityID refused;
