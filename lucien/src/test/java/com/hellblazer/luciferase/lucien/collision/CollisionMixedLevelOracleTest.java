@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 package com.hellblazer.luciferase.lucien.collision;
 
+import com.hellblazer.luciferase.lucien.SmallSpanLimit;
 import com.hellblazer.luciferase.lucien.AbstractSpatialIndex;
 import com.hellblazer.luciferase.lucien.Spatial;
 import com.hellblazer.luciferase.lucien.SpatialIndex.CollisionPair;
@@ -67,9 +68,20 @@ class CollisionMixedLevelOracleTest {
     @ParameterizedTest
     @EnumSource(Index.class)
     void everyCollidingPairIsFoundOnce(Index kind) {
-        for (int seed = 0; seed < 4; seed++) {
-            var index = kind.create();
+        for (int pass = 0; pass < 8; pass++) {
+            // each seed as the index comes, and with boxes filed in coarser cells under a small spanning limit
+            var seed = pass / 2;
+            var limited = pass % 2 == 1;
+            var index = limited ? SmallSpanLimit.apply(kind.create()) : kind.create();
             var items = fill(kind, index, new Random(seed));
+            if (limited) {
+                // the levels are at least 4 for seven entities in eight, and a wide box takes more than the limit there
+                assertTrue(items.entrySet()
+                                .stream()
+                                .anyMatch(item -> item.getValue().bounds != null
+                                && SmallSpanLimit.filedCoarser(index, item.getKey(), (byte) 4)),
+                           "a box filed coarser");
+            }
             var expected = new HashSet<Set<LongEntityID>>();
             var ids = new ArrayList<>(items.keySet());
             for (int i = 0; i < ids.size(); i++) {

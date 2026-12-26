@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 package com.hellblazer.luciferase.lucien.cull;
 
+import com.hellblazer.luciferase.lucien.SmallSpanLimit;
 import com.hellblazer.luciferase.lucien.AbstractSpatialIndex;
 import com.hellblazer.luciferase.lucien.Plane3D;
 import com.hellblazer.luciferase.lucien.PlaneIntersection;
@@ -72,7 +73,8 @@ class PlaneEntityOracleTest {
     @ParameterizedTest
     @EnumSource(Index.class)
     void planeQueriesReportWhatAScanOfTheEntitiesReports(Index kind) {
-        checkPlanes(kind, (byte) kind.level);
+        checkPlanes(kind, (byte) kind.level, false);
+        checkPlanes(kind, (byte) kind.level, true);
     }
 
     /**
@@ -82,7 +84,8 @@ class PlaneEntityOracleTest {
     @ParameterizedTest
     @EnumSource(Index.class)
     void planeQueriesOfADeeplySplitTreeReportTheSame(Index kind) {
-        checkPlanes(kind, (byte) (kind.level - 3));
+        // no box is filed coarser in cells this wide, so the small spanning limit has no variant here
+        checkPlanes(kind, (byte) (kind.level - 3), false);
     }
 
     /** No entity is within a negative distance, a box the plane crosses included. */
@@ -102,9 +105,10 @@ class PlaneEntityOracleTest {
         assertEquals(List.of(), index.planeIntersectWithinDistance(plane, -1));
     }
 
-    private void checkPlanes(Index kind, byte coarsest) {
+    /** With {@code limited}, a small spanning limit files the boxes in coarser cells. */
+    private void checkPlanes(Index kind, byte coarsest, boolean limited) {
         var random = new Random(0x5eed);
-        var index = kind.create();
+        var index = limited ? SmallSpanLimit.apply(kind.create()) : kind.create();
         var positions = new HashMap<LongEntityID, Point3f>();
         var boxes = new HashMap<LongEntityID, EntityBounds>();
         for (int i = 0; i < 400; i++) {
@@ -121,7 +125,12 @@ class PlaneEntityOracleTest {
             positions.put(id, p);
             index.insert(id, p, (byte) (coarsest + random.nextInt(3)), "e" + i, bounds);
         }
-        if (coarsest < kind.level && (kind == Index.OCTREE || kind == Index.TETREE)) {
+        if (limited) {
+            assertTrue(boxes.keySet()
+                            .stream()
+                            .anyMatch(id -> SmallSpanLimit.filedCoarser(index, id, coarsest)), "a box filed coarser");
+        }
+        if (!limited && coarsest < kind.level && (kind == Index.OCTREE || kind == Index.TETREE)) {
             assertTrue(index.nodes().anyMatch(node -> node.sfcIndex().getLevel() > coarsest + 2), "split deep");
         }
 
@@ -148,7 +157,8 @@ class PlaneEntityOracleTest {
             check(wrong, i + " positive", index.planeIntersectPositiveSide(plane), reach, r -> r.low > 1);
             check(wrong, i + " negative", index.planeIntersectNegativeSide(plane), reach, r -> r.high < -1);
         }
-        assertEquals(List.of(), wrong.stream().limit(12).toList(), wrong.size() + " queries differ");
+        assertEquals(List.of(), wrong.stream().limit(12).toList(),
+                     (limited ? "limited: " : "") + wrong.size() + " queries differ");
     }
 
     /**

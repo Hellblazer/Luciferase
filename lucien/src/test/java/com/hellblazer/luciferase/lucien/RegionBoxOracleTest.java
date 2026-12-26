@@ -55,6 +55,11 @@ class RegionBoxOracleTest {
             return create(spanning, 100);
         }
 
+        private AbstractSpatialIndex<?, LongEntityID, String> create(Mode mode, int perNode) {
+            var index = create(mode != Mode.DEFAULT, perNode);
+            return mode == Mode.LIMITED ? SmallSpanLimit.apply(index) : index;
+        }
+
         private AbstractSpatialIndex<?, LongEntityID, String> create(boolean spanning, int perNode) {
             var ids = new SequentialLongIDGenerator();
             var policy = spanning ? EntitySpanningPolicy.withSpanning() : new EntitySpanningPolicy();
@@ -67,6 +72,11 @@ class RegionBoxOracleTest {
                 case PRISM -> new Prism<LongEntityID, String>(ids, 65_536, 21);
             };
         }
+    }
+
+    /** Spanning off, spanning on, and spanning under a small limit, which files boxes in coarser cells. */
+    private enum Mode {
+        DEFAULT, SPANNING, LIMITED
     }
 
     /** What an entity occupies: its box, or the point where it is. */
@@ -100,11 +110,14 @@ class RegionBoxOracleTest {
     @EnumSource(Index.class)
     void regionQueriesFindABoxWhereverItReaches(Index kind) {
         var missed = new TreeSet<String>();
-        for (var spanning : new boolean[] { false, true }) {
+        for (var mode : Mode.values()) {
             var random = new Random(0x8e9 + kind.ordinal());
-            var index = kind.create(spanning);
+            var index = kind.create(mode, 100);
             var extents = fill(index, kind.level, random, 2);
-            check(index, extents, kind.level, random, (spanning ? "spanning " : "default ") + ": ", missed);
+            if (mode == Mode.LIMITED) {
+                assertFiledCoarser(index, extents, kind.level);
+            }
+            check(index, extents, kind.level, random, mode + ": ", missed);
         }
         assertEquals(Set.of(), missed);
     }
@@ -151,9 +164,8 @@ class RegionBoxOracleTest {
     void aResizedOrMovedBoxIsFoundWhereItNowReaches(Index kind) {
         var u = kind == Index.PRISM ? 1024f : 2048f;
         var missed = new TreeSet<String>();
-        for (var spanning : new boolean[] { false, true }) {
-            var mode = spanning ? "spanning " : "default ";
-            var index = kind.create(spanning, 8);
+        for (var mode : Mode.values()) {
+            var index = kind.create(mode, 8);
             var id = new LongEntityID(1);
             index.insert(id, new Point3f(10 * u, 10 * u, 10 * u), (byte) 8, "box",
                          new EntityBounds(new Point3f(9 * u, 9 * u, 9 * u), new Point3f(11 * u, 11 * u, 11 * u)));
@@ -161,10 +173,10 @@ class RegionBoxOracleTest {
             index.getEntityManager()
                  .setEntityBounds(id, new EntityBounds(new Point3f(2 * u, 2 * u, 2 * u),
                                                        new Point3f(18 * u, 18 * u, 18 * u)));
-            findsAtItsFarCorner(index, id, mode + "resized", missed);
+            findsAtItsFarCorner(index, id, mode + " resized", missed);
 
             index.updateEntity(id, new Point3f(30 * u, 30 * u, 10 * u), (byte) 8);
-            findsAtItsFarCorner(index, id, mode + "moved", missed);
+            findsAtItsFarCorner(index, id, mode + " moved", missed);
         }
         assertEquals(Set.of(), missed);
     }
@@ -174,8 +186,8 @@ class RegionBoxOracleTest {
     @EnumSource(Index.class)
     void aBoxInASplitNodeIsFoundAtItsFarSide(Index kind) {
         var missed = new TreeSet<String>();
-        for (var spanning : new boolean[] { false, true }) {
-            var index = kind.create(spanning, 3);
+        for (var mode : Mode.values()) {
+            var index = kind.create(mode, 3);
             // a level 4 cell is 131072 wide, so the box is within one; the prism's world is 65536
             var far = kind == Index.PRISM ? 30_000f : 100_000f;
             var near = kind == Index.PRISM ? 2000f : 80_000f;
@@ -187,7 +199,7 @@ class RegionBoxOracleTest {
                 index.insert(new LongEntityID(2 + i), new Point3f((i & 1) != 0 ? near : 2000, (i & 2) != 0 ? near : 2000,
                                                                   (i & 4) != 0 ? near : 2000), level, "p");
             }
-            findsAtItsFarCorner(index, id, spanning ? "spanning" : "default", missed);
+            findsAtItsFarCorner(index, id, mode.toString(), missed);
         }
         assertEquals(Set.of(), missed);
     }
@@ -199,6 +211,10 @@ class RegionBoxOracleTest {
         var random = new Random(0xf7 + kind.ordinal());
         var index = kind.create(false);
         assertFrustumsFindBoxes(index, fill(index, kind.level, random, 2));
+        var limited = kind.create(Mode.LIMITED, 100);
+        var extents = fill(limited, kind.level, random, 2);
+        assertFiledCoarser(limited, extents, kind.level);
+        assertFrustumsFindBoxes(limited, extents);
     }
 
     /**
@@ -212,17 +228,26 @@ class RegionBoxOracleTest {
         // cells 65536 wide, whose children the entities straddle; a split that would move them all to one is declined
         var level = (byte) (kind == Index.PRISM ? 1 : 5);
         var missed = new TreeSet<String>();
-        for (var spanning : new boolean[] { false, true }) {
+        // no box is filed coarser in cells this wide, so the small spanning limit has no variant here
+        for (var mode : new Mode[] { Mode.DEFAULT, Mode.SPANNING }) {
             var random = new Random(0xdee9 + kind.ordinal());
-            var index = kind.create(spanning, 3);
+            var index = kind.create(mode, 3);
             var extents = fill(index, level, random, 2);
             if (kind == Index.OCTREE || kind == Index.TETREE) {
                 assertTrue(index.nodes().anyMatch(node -> node.sfcIndex().getLevel() > level + 2), "split deep");
             }
-            check(index, extents, level, random, (spanning ? "spanning " : "default ") + ": ", missed);
+            check(index, extents, level, random, mode + ": ", missed);
             assertFrustumsFindBoxes(index, extents);
         }
         assertEquals(Set.of(), missed);
+    }
+
+    private static void assertFiledCoarser(AbstractSpatialIndex<?, LongEntityID, String> index,
+                                           Map<LongEntityID, Extent> extents, byte level) {
+        assertTrue(extents.entrySet()
+                          .stream()
+                          .anyMatch(e -> e.getValue().boxed && SmallSpanLimit.filedCoarser(index, e.getKey(), level)),
+                   "a box filed coarser");
     }
 
     private static void assertFrustumsFindBoxes(AbstractSpatialIndex<?, LongEntityID, String> index,

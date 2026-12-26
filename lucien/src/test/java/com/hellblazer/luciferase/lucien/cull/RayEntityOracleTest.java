@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 package com.hellblazer.luciferase.lucien.cull;
 
+import com.hellblazer.luciferase.lucien.SmallSpanLimit;
 import com.hellblazer.luciferase.lucien.AbstractSpatialIndex;
 import com.hellblazer.luciferase.lucien.Ray3D;
 import com.hellblazer.luciferase.lucien.SpatialIndex.RayIntersection;
@@ -70,11 +71,21 @@ class RayEntityOracleTest {
     @ParameterizedTest
     @EnumSource(Index.class)
     void rayQueriesReportWhatAScanOfTheEntitiesReports(Index kind) {
-        for (int seed = 0; seed < 3; seed++) {
+        for (int pass = 0; pass < 6; pass++) {
+            // each seed as the index comes, and with boxes filed in coarser cells under a small spanning limit
+            var seed = pass / 2;
+            var limited = pass % 2 == 1;
             var random = new Random(seed);
-            var index = kind.create();
+            var index = limited ? SmallSpanLimit.apply(kind.create()) : kind.create();
             var items = fill(kind, index, random);
-            if (kind == Index.OCTREE || kind == Index.TETREE) {
+            if (limited) {
+                assertTrue(items.entrySet()
+                                .stream()
+                                .anyMatch(item -> SmallSpanLimit.filedCoarser(index, item.getKey(),
+                                                                              item.getValue().level)),
+                           "a box filed coarser");
+            }
+            if (!limited && (kind == Index.OCTREE || kind == Index.TETREE)) {
                 // the rays go through split trees: a split has moved entities below the level they were filed at
                 assertTrue(items.entrySet()
                                 .stream()
@@ -119,7 +130,7 @@ class RayEntityOracleTest {
                 }
             }
             assertTrue(hits > 500, "the rays hit: " + hits);
-            var run = "seed " + seed + ", of " + hits + " hits";
+            var run = (limited ? "limited, " : "") + "seed " + seed + ", of " + hits + " hits";
             assertEquals(List.of(), head(missed), () -> run + ": rayIntersectAll missed " + missed.size());
             assertEquals(List.of(), head(missedWithin),
                          () -> run + ": rayIntersectWithin missed " + missedWithin.size());
