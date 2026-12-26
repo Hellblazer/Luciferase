@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 package com.hellblazer.luciferase.lucien.pyramid;
 
+import com.hellblazer.luciferase.lucien.entity.EntityBounds;
+import com.hellblazer.luciferase.lucien.SmallSpanLimit;
 import com.hellblazer.luciferase.lucien.Constants;
 import com.hellblazer.luciferase.lucien.Spatial;
 import com.hellblazer.luciferase.lucien.entity.LongEntityID;
@@ -31,16 +33,39 @@ class PyramidEnclosingOracleTest {
 
     @Test
     void theFinestOccupiedCellThatHoldsTheBoxIsFound() {
+        // as the index comes, and with boxes among the entities under a small spanning limit
+        check(false);
+        check(true);
+    }
+
+    /** With {@code limited}, every third entity is a box three cells of its level wide, filed in coarser ones. */
+    private static void check(boolean limited) {
         var index = new PyramidIndex<LongEntityID, String>(new SequentialLongIDGenerator());
+        if (limited) {
+            SmallSpanLimit.apply(index);
+        }
         var random = new Random(0xe9c105L);
         var span = (float) (1 << 20);
         var levels = new byte[] { 2, 4, 6, 8, 10 };
         var positions = new ArrayList<Point3f>();
+        var coarser = 0;
         for (int i = 0; i < 1500; i++) {
             var p = new Point3f(random.nextFloat() * span, random.nextFloat() * span, random.nextFloat() * span);
             positions.add(p);
-            index.insert(new LongEntityID(i), p, levels[random.nextInt(levels.length)], "e" + i);
+            var level = levels[random.nextInt(levels.length)];
+            var id = new LongEntityID(i);
+            if (limited && i % 3 == 0) {
+                var half = 1.5f * Constants.lengthAtLevel(level);
+                index.insert(id, p, level, "e" + i,
+                             new EntityBounds(new Point3f(Math.max(0, p.x - half), Math.max(0, p.y - half),
+                                                          Math.max(0, p.z - half)),
+                                              new Point3f(p.x + half, p.y + half, p.z + half)));
+                coarser += SmallSpanLimit.filedCoarser(index, id, level) ? 1 : 0;
+            } else {
+                index.insert(id, p, level, "e" + i);
+            }
         }
+        assertTrue(!limited || coarser > 100, "boxes filed coarser: " + coarser);
         var nodes = index.nodes().toList();
 
         var wrong = new ArrayList<String>();
@@ -89,7 +114,7 @@ class PyramidEnclosingOracleTest {
                 foundOutside++;
             }
         }
-        assertEquals(List.of(), wrong.stream().limit(5).toList(), wrong.size() + " boxes differ");
+        assertEquals(List.of(), wrong.stream().limit(5).toList(), (limited ? "limited: " : "") + wrong.size() + " boxes differ");
         assertTrue(found > 500, "boxes with an enclosing node: " + found);
         assertTrue(foundOutside > 100, "boxes found in the third outside the root pyramids: " + foundOutside);
         assertTrue(foundLevels.size() >= 4, "levels found: " + foundLevels);
