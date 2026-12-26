@@ -351,11 +351,14 @@ public class MeshBVH {
         return sqDist <= radius * radius;
     }
     
+    /** How much the box filter is grown by, as a part of the box's longest side. */
+    private static final float BOX_MARGIN = 1e-5f;
+
     /** A filter over the triangles in the box, so a little generous: a hit on an edge may sit just outside it. */
     private boolean rayIntersectsAABB(Ray3D ray, EntityBounds bounds, float tMin, float tMax) {
         var min = new Point3f(bounds.getMin());
         var max = new Point3f(bounds.getMax());
-        var margin = (float) RayClip.EDGE * Math.max(Math.max(max.x - min.x, max.y - min.y), max.z - min.z);
+        var margin = BOX_MARGIN * Math.max(Math.max(max.x - min.x, max.y - min.y), max.z - min.z);
         var out = new Point3f(margin, margin, margin);
         min.sub(out);
         max.add(out);
@@ -370,11 +373,12 @@ public class MeshBVH {
         meshData.getTriangleVertices(triangleIndex, v0, v1, v2);
         
         var hit = RayClip.triangle(ray.origin(), ray.direction(), v0, v1, v2);
-        if (hit == null || hit[0] <= 1e-6) {
+        // a ray that starts on the triangle hits it at nothing, as it does a box or a hull
+        if (hit == null || hit.t() < 0) {
             return null;
         }
         
-        var t = (float) hit[0];
+        var t = (float) hit.t();
         var intersectionPoint = new Point3f(ray.direction());
         intersectionPoint.scale(t);
         intersectionPoint.add(ray.origin());

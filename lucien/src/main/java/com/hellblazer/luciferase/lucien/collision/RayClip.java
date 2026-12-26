@@ -31,11 +31,7 @@ import javax.vecmath.Vector3f;
  */
 final class RayClip {
 
-    /** How far outside a triangle, in its barycentric coordinates, still counts as its edge. */
-    static final double EDGE = 1e-5;
-
-    /** The sine below which a ray lies in a triangle's plane rather than crossing it. */
-    private static final double COPLANAR = 1e-9;
+    private static final Point3f ZERO = new Point3f();
 
     private RayClip() {
     }
@@ -97,33 +93,33 @@ final class RayClip {
     }
 
     /**
-     * Where the ray's line crosses a triangle, edges included: the distance and the two barycentric coordinates, or null
-     * if it does not cross it. A line in the triangle's own plane does not cross it.
+     * Where a ray's line meets a triangle.
+     *
+     * @param t      the distance along the ray: 0 exactly when the origin is on the triangle
+     * @param u      the barycentric coordinate of the triangle's second corner
+     * @param v      that of its third
+     * @param onEdge the line runs through an edge or a corner
      */
-    static double[] triangle(Point3f origin, Vector3f direction, Point3f v0, Point3f v1, Point3f v2) {
-        var edge1 = new Vector3d(v1);
-        edge1.sub(new Vector3d(v0));
-        var edge2 = new Vector3d(v2);
-        edge2.sub(new Vector3d(v0));
-        var along = new Vector3d(direction);
-        var h = new Vector3d();
-        h.cross(along, edge2);
-        var determinant = edge1.dot(h);
-        var normal = new Vector3d();
-        normal.cross(edge1, edge2);
-        // the determinant grows with the triangle, so it is judged against the triangle's own size
-        if (Math.abs(determinant) <= COPLANAR * normal.length() * along.length()) {
+    record Crossing(double t, double u, double v, boolean onEdge) {
+    }
+
+    /**
+     * Where the ray's line crosses a triangle, edges and corners included and nothing outside them, or null if it does
+     * not. A line in the triangle's own plane does not cross it. Decided from the three determinants of the direction and
+     * two corners seen from the origin, whose signs are exact: two triangles that share an edge agree on which side of it
+     * a line passes, so no line slips between them.
+     */
+    static Crossing triangle(Point3f origin, Vector3f direction, Point3f v0, Point3f v1, Point3f v2) {
+        var e0 = Determinant.of(direction, ZERO, v1, origin, v2, origin);
+        var e1 = Determinant.of(direction, ZERO, v2, origin, v0, origin);
+        var e2 = Determinant.of(direction, ZERO, v0, origin, v1, origin);
+        var sum = e0 + e1 + e2;
+        var oneSide = e0 >= 0 && e1 >= 0 && e2 >= 0 || e0 <= 0 && e1 <= 0 && e2 <= 0;
+        if (!oneSide || sum == 0) {
             return null;
         }
-        var s = new Vector3d(origin);
-        s.sub(new Vector3d(v0));
-        var u = s.dot(h) / determinant;
-        var q = new Vector3d();
-        q.cross(s, edge1);
-        var v = along.dot(q) / determinant;
-        if (u < -EDGE || v < -EDGE || u + v > 1 + EDGE) {
-            return null;
-        }
-        return new double[] { edge2.dot(q) / determinant, u, v };
+        var above = Determinant.of(v1, v0, v2, v0, origin, v0);
+        var t = above == 0 ? 0 : -above / sum; // never a negative nothing
+        return new Crossing(t, e1 / sum, e2 / sum, e0 == 0 || e1 == 0 || e2 == 0);
     }
 }

@@ -188,8 +188,9 @@ public class TriangleMeshData {
                                                         new Vector3f(-0.3019f, -0.4483f, -0.8413f));
 
     /**
-     * Test if a point is inside the mesh (for closed meshes). Casts a ray and counts the triangles it crosses. A ray
-     * through an edge or a corner would be counted by each triangle there, so such a cast is given up for another.
+     * Test if a point is inside the mesh (for closed meshes), its surface included. Casts a ray and counts the triangles
+     * it crosses. A ray through an edge or a corner would be counted by each triangle there, so such a cast is given up
+     * for another.
      */
     public boolean containsPoint(Point3f point) {
         var intersections = 0;
@@ -199,10 +200,13 @@ public class TriangleMeshData {
             for (var triangle : triangles) {
                 var hit = RayClip.triangle(point, cast, vertices.get(triangle.v0), vertices.get(triangle.v1),
                                            vertices.get(triangle.v2));
-                if (hit == null || hit[0] <= 1e-6) {
+                if (hit == null || hit.t() < 0) {
                     continue;
                 }
-                if (Math.min(Math.min(hit[1], hit[2]), 1 - hit[1] - hit[2]) <= RayClip.EDGE) {
+                if (hit.t() == 0) {
+                    return true; // on the surface
+                }
+                if (hit.onEdge()) {
                     clean = false;
                 }
                 intersections++;

@@ -236,7 +236,7 @@ public final class ConvexHullShape extends CollisionShape {
     private float rayIntersectsFace(Ray3D ray, HullFace face) {
         var hit = RayClip.triangle(ray.origin(), ray.direction(), vertices.get(face.v0), vertices.get(face.v1),
                                    vertices.get(face.v2));
-        return hit == null || hit[0] < 0 ? -1 : (float) hit[0];
+        return hit == null || hit.t() < 0 ? -1 : (float) hit.t();
     }
     
     /**

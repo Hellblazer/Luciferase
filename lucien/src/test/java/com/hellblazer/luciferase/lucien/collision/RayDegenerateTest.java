@@ -331,9 +331,9 @@ class RayDegenerateTest {
         assertNoRaySlipsBetweenTriangles(new MeshShape(at, mesh), at);
     }
 
-    /** The containment test counts what a ray along x crosses, and here that ray runs through a shared edge. */
+    /** Points of a lattice about a box, off its surface: each is inside or outside as its coordinates say. */
     @Test
-    void meshHoldsThePointWhoseRayRunsThroughASharedEdge() {
+    void meshHoldsTheLatticePointsInsideItAndNoOthers() {
         var mesh = new TriangleMeshData();
         for (var x : new float[] { 1, 3 }) {
             for (var y : new float[] { 1, 3 }) {
