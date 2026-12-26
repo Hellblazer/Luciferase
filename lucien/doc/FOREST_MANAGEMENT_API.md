@@ -242,9 +242,11 @@ An override that waits on a thread that only reads the index is unsupported too,
 
 What this does not cover:
 
-- Two writers on one entity: a balancer move or a level change beside a managed insert, update or removal of the same
-  entity, or two moves of it at once. An update can be lost, a removal undone, and an entity left in two trees, with
-  records and level maps naming the wrong one.
+- Two writers on one entity: a balancer move, a level change or `moveEntity` beside a managed insert, update or removal
+  of the same entity, or two moves of it at once. An update can be lost, a removal undone, and an entity left in two
+  trees, with records and level maps naming the wrong one. A removal that lands before a move has read the entity stops
+  the move, and nothing is copied. One that lands while the entity is being copied is lost: the removal and the move both
+  report success, the entity is left in the destination, and a manager that removed it no longer tracks it.
 - A move of your own through the trees' indexes is not noted. Use `moveEntity`.
 - A level query can miss an entity that two movers move at once out of one tree, one of them into a tree outside the
   query's levels.

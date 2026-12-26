@@ -48,21 +48,29 @@ record EntityCopy<ID extends EntityID, Content>(ID id, Content content, Point3f 
                                                 int filingLevel, int spanLevel, int insertLevel, int heldAt,
                                                 boolean fromRoot) {
 
-    /** Read {@code id} from {@code source}, to be filed at {@code position}. */
+    /**
+     * Read {@code id} from {@code source}, to be filed at {@code position}, or null if the source no longer holds it once
+     * it has been read: another writer removed it, and what was read of it may be empty. A removal that lands later, while
+     * the copy is made, is not seen.
+     */
     static <Key extends SpatialKey<Key>, ID extends EntityID, Content> EntityCopy<ID, Content> of(
     SpatialIndex<Key, ID, Content> source, ID id, Point3f position) {
         var content = source.getEntity(id);
         var bounds = source.getEntityBounds(id);
         var shape = source.getCollisionShape(id);
         var heldAt = source.getEntityLocations(id).stream().mapToInt(SpatialKey::getLevel).min().orElse(0);
-        if (!(source instanceof AbstractSpatialIndex<Key, ID, Content> index)) {
-            return new EntityCopy<>(id, content, position, bounds, shape, KeptBox.SHAPES, null, heldAt, -1, -1, heldAt,
+        EntityCopy<ID, Content> copy;
+        if (source instanceof AbstractSpatialIndex<Key, ID, Content> index) {
+            var held = index.getEntityManager();
+            copy = new EntityCopy<>(id, content, position, bounds, shape, held.getKeptBox(id), held.getDynamics(id),
+                                    held.getFilingLevel(id), held.getSpanLevel(id), held.getInsertLevel(id), heldAt,
+                                    index.isReachedFromRoot(id));
+        } else {
+            copy = new EntityCopy<>(id, content, position, bounds, shape, KeptBox.SHAPES, null, heldAt, -1, -1, heldAt,
                                     false);
         }
-        var held = index.getEntityManager();
-        return new EntityCopy<>(id, content, position, bounds, shape, held.getKeptBox(id), held.getDynamics(id),
-                                held.getFilingLevel(id), held.getSpanLevel(id), held.getInsertLevel(id), heldAt,
-                                index.isReachedFromRoot(id));
+        // asked after every read: an entity removed before this may have left any of them empty
+        return source.containsEntity(id) ? copy : null;
     }
 
     /** This copy filed at {@code to}: the box, and the box kept from before a shape, move with it. */

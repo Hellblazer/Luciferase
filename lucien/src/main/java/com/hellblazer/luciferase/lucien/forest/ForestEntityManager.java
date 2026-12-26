@@ -783,6 +783,10 @@ public class ForestEntityManager<Key extends SpatialKey<Key>, ID extends EntityI
         }
         // All that moves with the entity, read before the new tree is locked
         var read = EntityCopy.of(currentIndex, entityId, oldPosition);
+        if (read == null) {
+            // removed by another writer while it was read: as for a record of an entity its tree no longer holds
+            return dropStaleRecord(entityId, location) ? Migration.DROPPED : Migration.RECORD_CHANGED;
+        }
         var copy = read.movedTo(newPosition).reachedFromRoot();
         var shape = read.shape();
 

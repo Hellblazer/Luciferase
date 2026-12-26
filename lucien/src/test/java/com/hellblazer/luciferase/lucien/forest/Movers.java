@@ -82,6 +82,10 @@ final class Movers {
     private       boolean                            hierarchical     = false;
     /** Whether the balancer's E is filed as an entity manager's insert files it: from the root. */
     private       boolean                            fromRoot         = false;
+    /** Whether another writer takes E out of its source as a mover begins to copy it. */
+    private       boolean                            removedAsCopied  = false;
+    private       boolean                            armed            = false;
+    private       boolean                            removed          = false;
 
     Movers(int capacity, Consumer<Octree<LongEntityID, String>> instrument) {
         this.capacity = capacity;
@@ -120,15 +124,52 @@ final class Movers {
         return this;
     }
 
+    /**
+     * Once {@link #arm armed}, E is removed from the index it is being copied from, after the mover has decided to move
+     * it and before the copy has read its content. The manager's update and the forest's move then answer false.
+     */
+    Movers removingAsItIsCopied() {
+        removedAsCopied = true;
+        return this;
+    }
+
+    void arm() {
+        armed = true;
+    }
+
+    /** Whether the removal has happened. */
+    boolean removed() {
+        return removed;
+    }
+
     private Forest<MortonKey, LongEntityID, String> forest() {
         return hierarchical ? new HierarchicalForest<>(ids) : new Forest<>();
     }
 
     private Octree<LongEntityID, String> index() {
-        var index = new Octree<LongEntityID, String>(ids, capacity, DEPTH);
+        var index = removedAsCopied ? removing() : new Octree<LongEntityID, String>(ids, capacity, DEPTH);
         instrument.accept(index);
         indexes.add(index);
         return index;
+    }
+
+    private Octree<LongEntityID, String> removing() {
+        return new Octree<LongEntityID, String>(ids, capacity, DEPTH) {
+            @Override
+            public String getEntity(LongEntityID id) {
+                if (armed && !removed && id.equals(E) && readByACopy()) {
+                    removed = true;
+                    assertTrue(removeEntity(E), "removed");
+                }
+                return super.getEntity(id);
+            }
+        };
+    }
+
+    private static boolean readByACopy() {
+        return StackWalker.getInstance(StackWalker.Option.RETAIN_CLASS_REFERENCE)
+                          .walk(frames -> frames.anyMatch(
+                          frame -> frame.getDeclaringClass() == EntityCopy.class && frame.getMethodName().equals("of")));
     }
 
     /**
@@ -201,7 +242,8 @@ final class Movers {
         splitFromTheRootDownTo(target, to);
         var arrives = to;
         return new Move(Way.MANAGER_UPDATE, forest, source, indexes,
-                        () -> assertTrue(manager.updatePosition(E, arrives), "moved"), arrives, p -> forest.probe = p,
+                        () -> assertEquals(!removedAsCopied, manager.updatePosition(E, arrives), "moved"), arrives,
+                        p -> forest.probe = p,
                         manager);
     }
 
@@ -241,7 +283,7 @@ final class Movers {
         source.updateEntity(E, AT, LEVEL);
         crowd(target, AT, LEVEL);
         return new Move(Way.FOREST_MOVE, forest, source, indexes,
-                        () -> assertTrue(forest.moveEntity(E, sourceId, targetId), "moved"), AT,
+                        () -> assertEquals(!removedAsCopied, forest.moveEntity(E, sourceId, targetId), "moved"), AT,
                         p -> forest.probe = p, manager);
     }
 

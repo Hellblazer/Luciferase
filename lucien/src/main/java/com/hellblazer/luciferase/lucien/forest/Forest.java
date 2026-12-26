@@ -199,10 +199,17 @@ public class Forest<Key extends SpatialKey<Key>, ID extends EntityID, Content> {
      * {@link AbstractSpatialIndex#insertFromRoot} files it. One the source holds below an unsplit or missing node was not
      * reached there, and is copied at the level it is held. The source keeps it, so that a split or a merge that fails
      * has lost nothing. A copy that throws is taken out of the target before the target is let go.
+     *
+     * @return the copy made, or null, with nothing written, if the source no longer held the entity once it had been read
      */
-    EntityBounds copyEntity(AbstractSpatialIndex<Key, ID, Content> source, ID entityId, Point3f position,
-                            TreeNode<Key, ID, Content> target) {
+    EntityCopy<ID, Content> copyEntity(AbstractSpatialIndex<Key, ID, Content> source, ID entityId, Point3f position,
+                                       TreeNode<Key, ID, Content> target) {
         var copy = EntityCopy.of(source, entityId, position);
+        if (copy == null) {
+            moveLog().warn("Entity {} is not copied into tree {}: it was removed from its tree while it was read",
+                           entityId, target.getTreeId());
+            return null;
+        }
         copy.into(target.getSpatialIndex(), probe);
         probe.copied();
         var bounds = copy.bounds();
@@ -214,7 +221,7 @@ public class Forest<Key extends SpatialKey<Key>, ID extends EntityID, Content> {
             target.expandGlobalBounds(new EntityBounds(position, position));
         }
         entityCopied(target.getTreeId(), entityId, position);
-        return bounds;
+        return copy;
     }
 
     /**
@@ -223,10 +230,16 @@ public class Forest<Key extends SpatialKey<Key>, ID extends EntityID, Content> {
      */
     void release(TreeNode<Key, ID, Content> from, ID entityId, TreeNode<Key, ID, Content> to, Point3f position) {
         var toTreeId = to.getTreeId();
+        // The box the copy has now: every forest of both trees grows the destination's bounds to it. Read on its own, so
+        // that a tree that cannot say it does not keep the move from being noted
+        EntityBounds box = null;
         try {
-            // The box the copy has now: every forest of both trees grows the destination's bounds to it
-            depart(entityId, from.getSpatialIndex(), to.getSpatialIndex(), position,
-                   to.getSpatialIndex().getEntityBounds(entityId));
+            box = to.getSpatialIndex().getEntityBounds(entityId);
+        } catch (Throwable e) {
+            moveLog().error("Entity {} is now in tree {}, but its box there could not be read", entityId, toTreeId, e);
+        }
+        try {
+            depart(entityId, from.getSpatialIndex(), to.getSpatialIndex(), position, box);
         } catch (Throwable e) {
             moveLog().error("Entity {} is now in tree {}, but noting its move failed", entityId, toTreeId, e);
         }
@@ -558,9 +571,12 @@ public class Forest<Key extends SpatialKey<Key>, ID extends EntityID, Content> {
      * @return true if it was moved; false, with nothing changed, if the forest does not hold both trees or they are one,
      *         the source does not hold the entity, the destination already holds the ID or takes no writes, as a split
      *         tree does not, or this thread must not wait for a tree: it is inside a write to a tree (a listener), a
-     *         split, a merge or an entity manager's write, or holds the lock of one of the forest's indexes. One case
-     *         differs: if another writer removes the entity from the source while this call runs, the call returns false
-     *         after it has applied the source's deferred moves
+     *         split, a merge or an entity manager's write, or holds the lock of one of the forest's indexes. Another
+     *         writer may remove the entity from the source while this call runs, and the two are not excluded. If the
+     *         removal lands before this call has read the entity, the call returns false after it has applied the source's
+     *         deferred moves, and nothing is copied. If it lands later, while the entity is being copied, the removal and
+     *         this call both report success, the entity is left in the destination, and a manager that removed it no
+     *         longer tracks it
      */
     public boolean moveEntity(ID entityId, String fromTreeId, String toTreeId) {
         Objects.requireNonNull(entityId, "entityId cannot be null");
@@ -597,10 +613,9 @@ public class Forest<Key extends SpatialKey<Key>, ID extends EntityID, Content> {
             // A move DSOC has deferred is pending in the source's index, and would be dropped with the entity
             source.applyDeferredMoves();
             var position = source.getEntityPosition(entityId);
-            if (position == null) {
+            if (position == null || copyEntity(source, entityId, position, targetTree) == null) {
                 return false; // removed while the call ran
             }
-            copyEntity(source, entityId, position, targetTree);
             release(sourceTree, entityId, targetTree, position);
             return true;
         }

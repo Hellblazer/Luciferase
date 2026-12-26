@@ -443,6 +443,9 @@ public class ForestLoadBalancer<Key extends SpatialKey<Key>, ID extends com.hell
 
                     // All that moves with the entity, read before the target is locked
                     var copy = EntityCopy.of(sourceTree, entityId, position);
+                    if (copy == null) {
+                        continue; // removed by another writer while it was read
+                    }
 
                     // An insert would keep the entity the target holds under this ID, and this one would be lost
                     if (targetTree.containsEntity(entityId)) {

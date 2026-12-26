@@ -11,11 +11,13 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.MethodSource;
 
 import javax.vecmath.Point3f;
 import java.util.Arrays;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Stream;
 
@@ -64,6 +66,75 @@ class ForestMoveEntityTest {
         assertEquals("one", source.getEntity(taken));
         assertEquals("another", target.getEntity(taken));
         assertEquals(cursor, forest.departures.tail(), "nothing is noted");
+    }
+
+    /**
+     * Another writer takes the entity out of its source after a mover has decided to move it and before the copy has read
+     * it: nothing is copied, so no tree is given an entity with no content.
+     */
+    @ParameterizedTest
+    @EnumSource(Movers.Way.class)
+    void anEntityRemovedBeforeItIsReadIsNotCopied(Movers.Way way) {
+        var movers = new Movers().removingAsItIsCopied();
+        var move = movers.set(way);
+        movers.arm();
+
+        move.move().run();
+
+        assertTrue(movers.removed(), way + ": the removal happened");
+        assertEquals(List.of(), move.indexes().stream().filter(index -> index.containsEntity(E)).toList(),
+                     way + ": no tree holds it");
+    }
+
+    /** The same, with the removal as soon as the move has read where the entity is. */
+    @Test
+    void aRemovalAfterThePositionIsReadRefusesTheMove() {
+        var armed = new AtomicBoolean();
+        var source = new Octree<LongEntityID, String>(ids, 10, (byte) 20) {
+            @Override
+            public Point3f getEntityPosition(LongEntityID id) {
+                var position = super.getEntityPosition(id);
+                if (id.equals(E) && armed.getAndSet(false)) {
+                    assertTrue(removeEntity(E), "removed");
+                }
+                return position;
+            }
+        };
+        var target = index();
+        var forest = new Forest<MortonKey, LongEntityID, String>();
+        var from = forest.addTree(source);
+        var to = forest.addTree(target);
+        source.insert(E, AT, (byte) 10, "content");
+        var cursor = forest.departures.tail();
+        armed.set(true);
+
+        assertFalse(forest.moveEntity(E, from, to));
+
+        assertFalse(armed.get(), "the removal happened");
+        assertFalse(target.containsEntity(E), "nothing is copied");
+        assertEquals(cursor, forest.departures.tail(), "nothing is noted");
+    }
+
+    /** A destination that fails to say the box of what it has just taken: the move is noted all the same. */
+    @Test
+    void aMoveIsNotedThoughTheDestinationCannotSayTheBoxOfWhatItTook() {
+        var source = index();
+        var target = new Octree<LongEntityID, String>(ids, 10, (byte) 20) {
+            @Override
+            public EntityBounds getEntityBounds(LongEntityID id) {
+                throw new IllegalStateException("no box");
+            }
+        };
+        var forest = new Forest<MortonKey, LongEntityID, String>();
+        var from = forest.addTree(source);
+        var to = forest.addTree(target);
+        var manager = new ForestEntityManager<>(forest, ids, Movers.to(from));
+        manager.insertInto(from, E, "content", AT, null);
+
+        assertTrue(forest.moveEntity(E, from, to));
+
+        assertEquals(to, manager.getEntityLocation(E).getTreeId(), "the manager follows the noted move");
+        assertFalse(source.containsEntity(E));
     }
 
     /**

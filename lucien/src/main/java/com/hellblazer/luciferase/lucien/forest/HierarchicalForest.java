@@ -615,9 +615,12 @@ public class HierarchicalForest<Key extends SpatialKey<Key>, ID extends EntityID
                 }
                 // Into the target first, with its box, shape and history: a tree that does not take the entity leaves
                 // it where it was
-                var box = copyEntity(source, entityId, position, targetTree);
+                var copy = copyEntity(source, entityId, position, targetTree);
+                if (copy == null) {
+                    return; // removed by another writer while it was read
+                }
                 // notes the move, and takes the level records along
-                depart(entityId, source, target, position, box);
+                depart(entityId, source, target, position, copy.bounds());
                 probe.noted();
                 source.removeEntity(entityId);
                 probe.removed();
