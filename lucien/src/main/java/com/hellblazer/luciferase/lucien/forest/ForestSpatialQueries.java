@@ -103,7 +103,8 @@ public class ForestSpatialQueries<Key extends SpatialKey<Key>, ID extends Entity
      *
      * @param queryPoint the query point
      * @param k the number of neighbors to find
-     * @param maxDistance maximum distance to search (use Float.MAX_VALUE for unlimited)
+     * @param maxDistance maximum distance to search (use Float.MAX_VALUE for unlimited). With a limit, a tree with no
+     *                    position that near is not locked; with none, every tree is read
      * @return list of K nearest entity IDs sorted by distance
      * @throws RuntimeException if a tree's query fails: it is thrown as the tree threw it, with no partial answer
      */
@@ -116,7 +117,8 @@ public class ForestSpatialQueries<Key extends SpatialKey<Key>, ID extends Entity
             return Collections.emptyList();
         }
 
-        var found = forest.<Forest.Neighbor<ID>>askTrees(forest::getAllTrees, treeId -> true, tree -> true, sofar -> {
+        var found = forest.<Forest.Neighbor<ID>>askTrees(forest::getAllTrees, treeId -> true,
+        tree -> QueryReach.mayBeWithin(tree, queryPoint, maxDistance), sofar -> {
             var bound = Forest.searchBound(sofar, k, maxDistance);
             return (tree, searched) -> Forest.neighborsIn(tree, queryPoint, k, bound, maxDistance, searched);
         }, Forest.Neighbor::entityId,
@@ -149,7 +151,8 @@ public class ForestSpatialQueries<Key extends SpatialKey<Key>, ID extends Entity
     }
     
     /**
-     * Find all entities intersected by a ray across the forest.
+     * Find all entities intersected by a ray across the forest. A tree that has never held a box, and has no position
+     * the ray comes near within its length, is not locked.
      *
      * @param ray the ray to test
      * @return list of ray intersections sorted by distance along the ray
@@ -161,7 +164,7 @@ public class ForestSpatialQueries<Key extends SpatialKey<Key>, ID extends Entity
 
     private List<SpatialIndex.RayIntersection<ID, Content>> rayIntersectAllBetweenMoves(Ray3D ray) {
         var found = forest.<SpatialIndex.RayIntersection<ID, Content>>askTrees(
-        forest::getAllTrees, treeId -> true, tree -> true, sofar -> (tree, searched) -> {
+        forest::getAllTrees, treeId -> true, tree -> QueryReach.mayMeet(tree, ray), sofar -> (tree, searched) -> {
             var hits = tree.getSpatialIndex().rayIntersectAll(ray);
             searched.run();
             return hits;
@@ -170,7 +173,8 @@ public class ForestSpatialQueries<Key extends SpatialKey<Key>, ID extends Entity
     }
     
     /**
-     * Find the first entity intersected by a ray across the forest.
+     * Find the first entity intersected by a ray across the forest. Trees are left out as for
+     * {@link #rayIntersectAll}.
      *
      * @param ray the ray to test
      * @return the first intersection, or empty if no intersection
@@ -182,7 +186,7 @@ public class ForestSpatialQueries<Key extends SpatialKey<Key>, ID extends Entity
 
     private Optional<SpatialIndex.RayIntersection<ID, Content>> rayIntersectFirstBetweenMoves(Ray3D ray) {
         var found = forest.<SpatialIndex.RayIntersection<ID, Content>>askTrees(
-        forest::getAllTrees, treeId -> true, tree -> true, sofar -> (tree, searched) -> {
+        forest::getAllTrees, treeId -> true, tree -> QueryReach.mayMeet(tree, ray), sofar -> (tree, searched) -> {
             var hit = tree.getSpatialIndex().rayIntersectFirst(ray);
             searched.run();
             return hit.stream().toList();
@@ -192,7 +196,8 @@ public class ForestSpatialQueries<Key extends SpatialKey<Key>, ID extends Entity
     }
     
     /**
-     * Find all entities visible within a view frustum across the forest.
+     * Find all entities visible within a view frustum across the forest. A tree that has never held a box, and whose
+     * positions all lie beyond one of the frustum's planes, is not locked.
      *
      * @param frustum the view frustum
      * @return list of entity IDs that are potentially visible
@@ -203,7 +208,7 @@ public class ForestSpatialQueries<Key extends SpatialKey<Key>, ID extends Entity
     }
 
     private List<ID> frustumCullVisibleBetweenMoves(Frustum3D frustum) {
-        var found = forest.<ID>askTrees(forest::getAllTrees, treeId -> true, tree -> true,
+        var found = forest.<ID>askTrees(forest::getAllTrees, treeId -> true, tree -> QueryReach.mayMeet(tree, frustum),
                                         sofar -> (tree, searched) -> {
                                             var visible = tree.getSpatialIndex().frustumCullVisible(frustum);
                                             searched.run();
@@ -214,7 +219,8 @@ public class ForestSpatialQueries<Key extends SpatialKey<Key>, ID extends Entity
     }
     
     /**
-     * Find all entities visible within a frustum, sorted by distance from camera.
+     * Find all entities visible within a frustum, sorted by distance from camera. Trees are left out as for
+     * {@link #frustumCullVisible}.
      *
      * @param frustum the view frustum
      * @param cameraPosition the camera position for distance sorting
@@ -227,7 +233,8 @@ public class ForestSpatialQueries<Key extends SpatialKey<Key>, ID extends Entity
 
     private List<ID> frustumCullVisibleSortedBetweenMoves(Frustum3D frustum, Point3f cameraPosition) {
         var found = forest.<Forest.Neighbor<ID>>askTrees(
-        forest::getAllTrees, treeId -> true, tree -> true, sofar -> (tree, searched) -> {
+        forest::getAllTrees, treeId -> true, tree -> QueryReach.mayMeet(tree, frustum),
+        sofar -> (tree, searched) -> {
             var spatialIndex = tree.getSpatialIndex();
             var visible = new ArrayList<Forest.Neighbor<ID>>();
             var culled = spatialIndex.frustumCullVisible(frustum);

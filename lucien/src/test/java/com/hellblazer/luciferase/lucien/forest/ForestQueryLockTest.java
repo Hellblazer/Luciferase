@@ -1,6 +1,9 @@
 package com.hellblazer.luciferase.lucien.forest;
 
+import com.hellblazer.luciferase.lucien.Frustum3D;
+import com.hellblazer.luciferase.lucien.Ray3D;
 import com.hellblazer.luciferase.lucien.Spatial;
+import com.hellblazer.luciferase.lucien.entity.EntityBounds;
 import com.hellblazer.luciferase.lucien.entity.LongEntityID;
 import com.hellblazer.luciferase.lucien.entity.SequentialLongIDGenerator;
 import com.hellblazer.luciferase.lucien.octree.MortonKey;
@@ -11,6 +14,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 
 import javax.vecmath.Point3f;
+import javax.vecmath.Vector3f;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
@@ -27,9 +31,10 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * What a listener does from inside a write to one tree waits for no lock it need not. A forest query takes the lock of no
- * tree that has nothing to answer it with, and a tree removed there waits for no entity manager. Each case would hang
- * otherwise; the waits here are bounded, so that it fails.
+ * What a listener does from inside a write to one tree waits for no lock it need not. A region, within-distance,
+ * hierarchical, ray or frustum query, and a k-nearest-neighbour search with a distance limit, take the lock of no tree
+ * they can rule out without it; a tree removed there waits for no entity manager. Each case would hang otherwise; the
+ * waits here are bounded, so that it fails.
  *
  * @author hal.hildebrand
  */
@@ -57,6 +62,95 @@ class ForestQueryLockTest {
             case HIERARCHICAL_NEAREST -> ((HierarchicalForest<MortonKey, LongEntityID, String>) forest).hierarchicalKNN(
             at, 1);
         };
+    }
+
+    /** The queries that skip a tree their shape or distance limit cannot reach. */
+    enum Reaching {
+        NEAREST_WITHIN, RAY, RAY_FIRST, FRUSTUM, FRUSTUM_SORTED
+    }
+
+    /** Ask from {@link #NEAR_A} along x, no farther than 200. */
+    private static List<LongEntityID> ask(Reaching query, ForestSpatialQueries<MortonKey, LongEntityID, String> queries) {
+        var eye = new Point3f(10, 100, 100);
+        var ray = new Ray3D(eye, new Vector3f(1, 0, 0), 200);
+        var frustum = Frustum3D.createPerspective(eye, NEAR_A, new Vector3f(0, 1, 0), (float) Math.toRadians(20), 1, 1,
+                                                  200);
+        return switch (query) {
+            case NEAREST_WITHIN -> queries.findKNearestNeighbors(NEAR_A, 5, 50);
+            case RAY -> queries.rayIntersectAll(ray).stream().map(hit -> hit.entityId()).toList();
+            case RAY_FIRST -> queries.rayIntersectFirst(ray).stream().map(hit -> hit.entityId()).toList();
+            case FRUSTUM -> queries.frustumCullVisible(frustum);
+            case FRUSTUM_SORTED -> queries.frustumCullVisibleSorted(frustum, eye);
+        };
+    }
+
+    /**
+     * A write is held inside a tree whose only positions are beyond the query: the query answers from the other tree
+     * without waiting for it.
+     */
+    @ParameterizedTest
+    @EnumSource(Reaching.class)
+    void aQueryDoesNotWaitForATreeItCannotReach(Reaching query) throws Exception {
+        var forest = new Forest<MortonKey, LongEntityID, String>();
+        var ids = new SequentialLongIDGenerator();
+        var near = new Octree<LongEntityID, String>(ids, 10, (byte) 20);
+        var far = new Octree<LongEntityID, String>(ids, 10, (byte) 20);
+        forest.addTree(near);
+        forest.addTree(far);
+        near.insert(IN_A, NEAR_A, (byte) 10, "content");
+        far.insert(IN_B, new Point3f(900, 100, 100), (byte) 10, "content");
+        var queries = new ForestSpatialQueries<>(forest);
+        var writing = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        onNextWrite(far, NEW_B, () -> {
+            writing.countDown();
+            try {
+                release.await(20, TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                throw new AssertionError(e);
+            }
+        });
+        var threads = threads(2);
+        var writer = CompletableFuture.runAsync(
+        () -> far.insert(NEW_B, new Point3f(901, 100, 100), (byte) 10, "content"), threads);
+        try {
+            assertTrue(writing.await(10, TimeUnit.SECONDS), "the write is under way");
+            assertEquals(List.of(IN_A), within(CompletableFuture.supplyAsync(() -> ask(query, queries), threads)));
+        } finally {
+            release.countDown();
+        }
+        within(writer);
+        threads.shutdown();
+        queries.shutdown();
+    }
+
+    /** A box reaches the ray or the frustum from a position beyond it: its tree is read. */
+    @ParameterizedTest
+    @EnumSource(value = Reaching.class, mode = EnumSource.Mode.EXCLUDE, names = "NEAREST_WITHIN")
+    void aBoxThatReachesInFromATreeBeyondTheQueryIsFound(Reaching query) {
+        var forest = new Forest<MortonKey, LongEntityID, String>();
+        var ids = new SequentialLongIDGenerator();
+        var far = new Octree<LongEntityID, String>(ids, 10, (byte) 20);
+        forest.addTree(far);
+        far.insert(IN_B, new Point3f(900, 100, 100), (byte) 10, "content",
+                   new EntityBounds(new Point3f(150, 90, 90), new Point3f(910, 110, 110)));
+        var queries = new ForestSpatialQueries<>(forest);
+
+        assertEquals(List.of(IN_B), ask(query, queries));
+        queries.shutdown();
+    }
+
+    /** A position exactly as far as the limit is in the answer of a k-nearest-neighbour search. */
+    @Test
+    void aPositionAtTheDistanceLimitIsFound() {
+        var forest = new Forest<MortonKey, LongEntityID, String>();
+        var far = new Octree<LongEntityID, String>(new SequentialLongIDGenerator(), 10, (byte) 20);
+        forest.addTree(far);
+        far.insert(IN_B, new Point3f(150, 100, 100), (byte) 10, "content");
+        var queries = new ForestSpatialQueries<>(forest);
+
+        assertEquals(List.of(IN_B), ask(Reaching.NEAREST_WITHIN, queries));
+        queries.shutdown();
     }
 
     /** A thread for a task that may hang, which must not hold up the end of the run. */

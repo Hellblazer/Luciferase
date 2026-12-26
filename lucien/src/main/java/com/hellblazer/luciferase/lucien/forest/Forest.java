@@ -837,6 +837,7 @@ public class Forest<Key extends SpatialKey<Key>, ID extends EntityID, Content> {
      * Find K nearest neighbors to a point across all trees. The search is position-based, as an index's
      * k-nearest-neighbour search is: an entity with bounds is measured to its position, not to its box. An entity that is
      * moving between trees is followed, and the answer can mix positions from different moments (see the class comment).
+     * With no distance limit, every tree is read, under its read lock.
      *
      * @param point the query point
      * @param k the number of neighbors to find
@@ -927,8 +928,8 @@ public class Forest<Key extends SpatialKey<Key>, ID extends EntityID, Content> {
      * have moved to while the query ran. A mover copies an entity into its destination, writes a departure note
      * ({@link DepartureLog}), and only then takes it out of its source, so an entity that a read of its source no longer
      * finds has a note naming where it went. An entity is seen once a read that held a tree's read lock found the tree
-     * holding it: that tree's search has judged it, whether the answer has it or not. A tree that cannot hold an answer
-     * is not locked, and judges what it holds without saying which ({@link #readTree}). Each further round is for
+     * holding it: that tree's search has judged it, whether the answer has it or not. A tree {@code mayAnswer} rules
+     * out is not locked, and judges what it holds without saying which ({@link #readTree}). Each further round is for
      * entities no read has seen, so different entities moving steadily cannot prolong a query; one that leaves every
      * tree before it is read can.
      *
@@ -1033,9 +1034,11 @@ public class Forest<Key extends SpatialKey<Key>, ID extends EntityID, Content> {
      * One read of one tree, under its index's read lock from the search to the last look at what it found, so that
      * nothing it lists is taken away in between.
      * <p>
-     * A tree that cannot hold an answer is neither locked nor searched: a query waits for no write to a tree it has
-     * nothing to ask. {@code mayAnswer} reads only what is read without a lock, the extent of the positions written to
-     * the tree's index and whether it has ever held a box, and both cover a write before the write can be seen. The
+     * A tree {@code mayAnswer} rules out is neither locked nor searched: the query waits for no write to it. The region,
+     * within-distance, ray and frustum queries, a k-nearest-neighbour search with a distance limit and the hierarchical
+     * queries rule trees out; {@link #findKNearestNeighbors} and a search with no limit read every tree.
+     * {@code mayAnswer} reads only what is read without a lock, the extent of the positions written to the tree's index
+     * and whether it has ever held a box, and both cover a write before the write can be seen. The
      * read's start is marked before the tree is judged, which makes this as sound as a read under the lock. An entity
      * in the tree from that mark to the end mark is judged by it, its position or its box being covered already. One
      * that arrives later has its copy written here, which grows the extent, before the note of its move is written, so

@@ -217,8 +217,24 @@ until none is left. Each tree is read under its index's read lock, from the sear
 A query that meets a move costs one more read of the tree the entity went to, and that read waits if the tree is being
 written. A query holds a tree's read lock over its search and the reads that follow, so writes to the tree wait longer
 than for the search alone, and it holds its place against an `AdaptiveForest` hand-over until its last read, so a
-hand-over waits longer too. A tree that cannot hold an answer is neither locked nor searched. The queries of `Forest` list
-the trees once, when they begin.
+hand-over waits longer too. The queries of `Forest` list the trees once, when they begin.
+
+Which trees a query locks depends on the query. A tree left out is neither locked nor searched.
+
+| Query | A tree is left out when |
+|---|---|
+| region (`findEntitiesInRegion`) | it has never held a box and no position of it can be in the region |
+| ray (`rayIntersectAll`, `rayIntersectFirst`) | it has never held a box and the ray, within its length, comes near none of its positions |
+| frustum (`frustumCullVisible`, sorted or not) | it has never held a box and its positions all lie beyond one plane |
+| `findEntitiesWithinDistance` | no position of it is that near |
+| `ForestSpatialQueries.findKNearestNeighbors` with a limit | no position of it is within the limit |
+| `hierarchicalQuery`, `hierarchicalKNN` | no position of it is in reach (for the search, once k are found) |
+| `Forest.findKNearestNeighbors`, and a search with no limit | never: every tree is read |
+
+"Its positions" means the box around the positions written to the tree's index, which a write grows before the entity
+can be seen; the tree's global bounds are not used, as a write through the index does not grow them. A ray or k-nearest
+query with a negative coordinate in its origin or point is passed to every tree, so that an index that refuses it still
+does.
 
 A subclass of an index runs under that read lock where it overrides `kNearestNeighbors`, `bounding`, `rayIntersectAll`,
 `rayIntersectFirst`, `frustumCullVisible(Frustum3D)`, `getEntityBounds`, `getEntityPosition` or `containsEntity`. Such an
