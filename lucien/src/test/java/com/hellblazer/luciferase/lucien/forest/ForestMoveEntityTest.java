@@ -137,6 +137,35 @@ class ForestMoveEntityTest {
         assertFalse(source.containsEntity(E));
     }
 
+    /** A tree can be moved into as soon as it can be seen: an adaptive forest counts what arrives from then on. */
+    @Test
+    void anEntityMovedIntoATreeBeingAddedIsCounted() {
+        var forest = new AdaptiveForest<MortonKey, LongEntityID, String>(ids);
+        var source = index();
+        var from = forest.addTree(source);
+        source.insert(E, AT, (byte) 10, "content");
+        forest.trackEntityInsertion(from, E, AT);
+        var moved = new AtomicBoolean();
+        var target = new Octree<LongEntityID, String>(ids, 10, (byte) 20) {
+            /** Read as the forest counts what the tree it has just published holds. */
+            @Override
+            public int entityCount() {
+                for (var tree : forest.getAllTrees()) {
+                    if (tree.getSpatialIndex() == this && moved.compareAndSet(false, true)) {
+                        assertTrue(forest.moveEntity(E, from, tree.getTreeId()), "moved");
+                    }
+                }
+                return super.entityCount();
+            }
+        };
+
+        var to = forest.addTree(target);
+
+        assertTrue(moved.get(), "the move ran while the tree was being added");
+        assertEquals(1, forest.trackedEntityCount(to), "counted where it went");
+        assertEquals(0, forest.trackedEntityCount(from), "not where it was");
+    }
+
     /**
      * The destination is removed while the move waits for it: a second forest still holds the index, so it takes writes,
      * and only the move's own look at the forest's trees keeps a copy out of the removed one.

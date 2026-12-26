@@ -456,50 +456,45 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
      */
     private String addTreeInternal(AbstractSpatialIndex<Key, ID, Content> spatialIndex, TreeMetadata metadata,
                                    Extent merged) {
-        var treeId = super.addTree(spatialIndex, metadata);
+        // Recorded before the tree can be seen: a move into it from then on is counted
+        return super.addTree(spatialIndex, metadata, treeNode -> trackDensity(treeNode, metadata, merged));
+    }
 
-        // Initialize density tracking for the new tree
-        var treeNode = getTree(treeId);
-        if (treeNode != null) {
-            Extent extent = merged;
-            var declared = merged != null;
+    /** Give a tree that is about to be published its bounds, and the region its density is counted in. */
+    private void trackDensity(TreeNode<Key, ID, Content> treeNode, TreeMetadata metadata, Extent merged) {
+        var treeId = treeNode.getTreeId();
+        Extent extent = merged;
+        var declared = merged != null;
 
-            // Check if bounds were provided in metadata
-            if (metadata != null) {
-                var treeBounds = metadata.getProperty("initialBounds", TreeBounds.class);
-                if (treeBounds != null) {
-                    var box = treeBounds.toAABB();
-                    treeNode.expandGlobalBounds(box);
-                    treeNode.setTreeBounds(treeBounds);
-                    extent = new Extent(box, treeBounds.volume());
-                    declared = true;
-                    log.debug("Tree {} initialized with metadata bounds: {}", treeId, box);
-                }
+        // Check if bounds were provided in metadata
+        if (metadata != null) {
+            var treeBounds = metadata.getProperty("initialBounds", TreeBounds.class);
+            if (treeBounds != null) {
+                var box = treeBounds.toAABB();
+                treeNode.expandGlobalBounds(box);
+                treeNode.setTreeBounds(treeBounds);
+                extent = new Extent(box, treeBounds.volume());
+                declared = true;
+                log.debug("Tree {} initialized with metadata bounds: {}", treeId, box);
             }
-            if (merged != null) {
-                treeNode.expandGlobalBounds(merged.box());
-            }
-
-            // Fall back to getting existing bounds or creating default
-            if (extent == null) {
-                var box = treeNode.getGlobalBounds();
-                if (box == null) {
-                    // Initialize with a default bounds
-                    box = new EntityBounds(
-                        new Point3f(0, 0, 0),
-                        new Point3f(100, 100, 100)
-                    );
-                    // Initialize bounds by expanding from empty
-                    treeNode.expandGlobalBounds(box);
-                }
-                extent = new Extent(box, calculateVolume(box));
-            }
-
-            var region = new DensityRegion<ID>(treeId, extent, declared, clock());
-            densityRegions.put(treeId, region);
+        }
+        if (merged != null) {
+            treeNode.expandGlobalBounds(merged.box());
         }
 
-        return treeId;
+        // Fall back to getting existing bounds or creating default
+        if (extent == null) {
+            var box = treeNode.getGlobalBounds();
+            if (box == null) {
+                // Initialize with a default bounds
+                box = new EntityBounds(new Point3f(0, 0, 0), new Point3f(100, 100, 100));
+                // Initialize bounds by expanding from empty
+                treeNode.expandGlobalBounds(box);
+            }
+            extent = new Extent(box, calculateVolume(box));
+        }
+
+        densityRegions.put(treeId, new DensityRegion<ID>(treeId, extent, declared, clock()));
     }
 
     @Override

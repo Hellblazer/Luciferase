@@ -467,6 +467,16 @@ public class Forest<Key extends SpatialKey<Key>, ID extends EntityID, Content> {
      * @return the ID assigned to the new tree
      */
     public String addTree(AbstractSpatialIndex<Key, ID, Content> spatialIndex, TreeMetadata metadata) {
+        return addTree(spatialIndex, metadata, tree -> {
+        });
+    }
+
+    /**
+     * {@link #addTree(AbstractSpatialIndex, TreeMetadata)}, with what a subclass records of the tree's node before the
+     * tree can be seen, as {@link #treePublishing} does for what needs the ID alone.
+     */
+    String addTree(AbstractSpatialIndex<Key, ID, Content> spatialIndex, TreeMetadata metadata,
+                   Consumer<TreeNode<Key, ID, Content>> unpublished) {
         var treeId = generateTreeId(metadata);
         var treeNode = new TreeNode<>(treeId, spatialIndex, forestClock);
         
@@ -486,6 +496,7 @@ public class Forest<Key extends SpatialKey<Key>, ID extends EntityID, Content> {
             // An index that left a forest takes writes again once a tree holds it
             TreeGates.hold(spatialIndex, this, treeId);
             treePublishing(treeId, metadata);
+            unpublished.accept(treeNode);
             treeMap.put(treeId, treeNode);
         }
         
