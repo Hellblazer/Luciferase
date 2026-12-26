@@ -68,8 +68,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * failure future and {@code active()} at its end: no failure has been reported. {@code active()} is false for a member
  * that is still synchronizing, which is not a shutdown, and true for one that is too far behind to count.
  * <p>
- * The methods run cheapest first and the ones that wait for epochs last. In CI this class starts while the other test
- * JVMs warm up, and the same five epochs took 16 s then and 4 s some minutes later (run 51973422512).
+ * The methods run in a fixed order. The last four are the scenes with the short, stepped epochs: two and four epochs
+ * behind, then the two in which a member halts. The others come before them, and the third of those waits five epochs
+ * too. In CI the other test JVMs load the runner while this class runs, and the same five epochs took 16 s in one method
+ * and 4 s under two minutes later (run 51973422512).
  *
  * @author hal.hildebrand
  */

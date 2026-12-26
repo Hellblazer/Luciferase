@@ -246,12 +246,22 @@ class ChoamClusterTest {
         var cluster = ChoamCluster.builder(dir).build();
         try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
             executor.execute(() -> parkInDelos(release));
+            // as new as the other and alive as long, but not in Delos's code: not to be reported
+            var bystander = Thread.ofVirtual().name("not-in-delos").start(() -> {
+                try {
+                    release.await();
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            });
             try {
                 var failure = assertThrows(IllegalStateException.class, cluster::close);
 
                 assertTrue(failure.getMessage().contains(PARKED_IN), failure.getMessage());
+                assertFalse(failure.getMessage().contains(bystander.getName()), failure.getMessage());
             } finally {
                 release.countDown();
+                bystander.join();
             }
         } finally {
             cluster.closeBlockStores();
@@ -267,10 +277,10 @@ class ChoamClusterTest {
     void aCloseNamesAPlatformThreadInDelosCodeThoughItIsOlderThanTheCluster(@WorkDirectory Path dir) throws Exception {
         var release = new CountDownLatch(1);
         try (var pool = Executors.newSingleThreadExecutor(r -> new Thread(r, "older-than-the-cluster"))) {
-            pool.submit(() -> {
-            }).get(10, TimeUnit.SECONDS);
+            var older = pool.submit(Thread::currentThread).get(10, TimeUnit.SECONDS);
             var cluster = ChoamCluster.builder(dir).build();
             pool.execute(() -> parkInDelos(release));
+            awaitParkedInDelos(older);
             try {
                 var failure = assertThrows(IllegalStateException.class, cluster::close);
 
@@ -283,25 +293,35 @@ class ChoamClusterTest {
         }
     }
 
-    /** Another cluster's leftover, or another test's, is not this one's to wait for. */
+    /**
+     * Another cluster's leftovers, or another test's, are not this one's to wait for: a virtual thread older than the
+     * cluster, and a platform thread that was in Delos's code when the cluster was built.
+     */
     @Test
     @Timeout(value = 60, unit = TimeUnit.SECONDS)
-    void aPlatformThreadInDelosCodeSinceBeforeTheClusterIsNotWaitedFor(@WorkDirectory Path dir) throws Exception {
+    void threadsInDelosCodeSinceBeforeTheClusterAreNotWaitedFor(@WorkDirectory Path dir) throws Exception {
         var release = new CountDownLatch(1);
-        var leftover = Thread.ofPlatform().name("leftover").start(() -> parkInDelos(release));
+        var virtual = Thread.ofVirtual().name("left-over-virtual").start(() -> parkInDelos(release));
+        var platform = Thread.ofPlatform().name("left-over-platform").start(() -> parkInDelos(release));
         try {
-            assertTrue(Utils.waitForCondition(10_000, 5, () -> Arrays.stream(leftover.getStackTrace())
-                                                                     .anyMatch(f -> f.toString().contains(PARKED_IN))),
-                       "the thread did not get into Delos code");
+            awaitParkedInDelos(virtual);
+            awaitParkedInDelos(platform);
             var cluster = ChoamCluster.builder(dir).build();
 
             cluster.close();
 
-            assertTrue(leftover.isAlive(), "it was still there when the cluster closed");
+            assertTrue(virtual.isAlive() && platform.isAlive(), "they were still there when the cluster closed");
         } finally {
             release.countDown();
-            leftover.join();
+            virtual.join();
+            platform.join();
         }
+    }
+
+    private static void awaitParkedInDelos(Thread thread) {
+        assertTrue(Utils.waitForCondition(10_000, 5, () -> Arrays.stream(thread.getStackTrace())
+                                                                 .anyMatch(f -> f.toString().contains(PARKED_IN))),
+                   thread.getName() + " did not get into Delos code");
     }
 
     /** A Delos method that waits, to stand for Delos work that has not ended. */

@@ -42,7 +42,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * {@link #aMemberAwayWhileALaterCheckpointIsMadeRestoresItAndCatchesUp}.
  *
  * <p>
- * The method with the longest wait runs last: in CI this class starts while the other test JVMs warm up.
+ * The method with the longest wait runs last. In CI the other test JVMs load the runner while this class runs.
  *
  * @author hal.hildebrand
  */

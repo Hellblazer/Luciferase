@@ -12,9 +12,14 @@ import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 /**
- * The threads a cluster started. Delos starts its virtual threads without names and keeps no handle to most of them, so
- * they are asked of the JDK's thread containers, which list every live thread. Which threads are in Delos's code is read
- * from each one's {@link Thread#getStackTrace}.
+ * The threads still at work for a cluster: the virtual threads made since it was built, and the platform threads in
+ * Delos's code, which may be older than it is (a pool's thread). Two are not seen: a platform thread that was in Delos's
+ * code when the cluster was built, even if it goes on to run this cluster's work, and a task queued for a pool and not
+ * yet on a thread.
+ * <p>
+ * Delos starts its virtual threads without names and keeps no handle to most of them, so they are asked of the JDK's
+ * thread containers, which list every live thread. Which threads are in Delos's code is read from each one's
+ * {@link Thread#getStackTrace}.
  * <p>
  * No thread dump is taken. {@code HotSpotDiagnosticMXBean.dumpThreads} can kill a JDK 25 JVM: a virtual thread which
  * unmounts while its snapshot is being taken leaves HotSpot reading the state of a carrier that is null (SIGSEGV in

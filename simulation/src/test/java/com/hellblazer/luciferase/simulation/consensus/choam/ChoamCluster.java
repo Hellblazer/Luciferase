@@ -917,8 +917,11 @@ final class ChoamCluster implements AutoCloseable {
     }
 
     /**
-     * Wait for the threads the cluster started to end, and for the platform threads to be out of Delos's code (see
-     * {@link ClusterThreads#startedSince}). Those still in it when the wait is over are reported, with their stacks.
+     * Wait for the virtual threads made since the cluster was built to end, and for the platform threads to be out of
+     * Delos's code, older ones than the cluster among them. A platform thread that was in Delos's code when the cluster
+     * was built is left out, and a task queued for a pool and not yet on a thread is not seen (see
+     * {@link ClusterThreads#startedSince}). The threads still in Delos's code when the wait is over are reported, with
+     * their stacks.
      */
     private List<String> awaitThreadsEnded(long deadline) {
         var remaining = (int) Math.max(0, TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime()));
@@ -928,7 +931,7 @@ final class ChoamCluster implements AutoCloseable {
         var alive = ClusterThreads.startedSince(threadsBefore);
         var delos = ClusterThreads.delosAmong(alive);
         if (delos.isEmpty() && !alive.isEmpty()) {
-            log.warn("{} threads started since the cluster was built are still alive, none of them Delos's: {}",
+            log.warn("{} threads made since the cluster was built are still alive, none of them in Delos's code: {}",
                      alive.size(), alive);
         }
         return delos.stream().map(ChoamCluster::report).toList();
