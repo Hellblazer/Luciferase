@@ -87,11 +87,11 @@ class ForestQueryBenchmarkTest {
             }
             System.out.println("BENCHMARK quiet " + ask.getKey() + ": " + best / 1000.0 + " us/query");
         }
-        for (var i = 0; i < 20; i++) {
+        for (var i = 0; i < 1000; i++) {
             assertEquals(TREES * EACH, forest.findEntitiesInRegion(whole).size());
         }
         var best = Long.MAX_VALUE;
-        for (var round = 0; round < 20; round++) {
+        for (var round = 0; round < 200; round++) {
             var start = System.nanoTime();
             var found = forest.findEntitiesInRegion(whole);
             best = Math.min(best, System.nanoTime() - start);
