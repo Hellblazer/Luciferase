@@ -9,7 +9,10 @@ package com.hellblazer.luciferase.simulation.consensus.choam;
 
 import com.hellblazer.delos.utils.Utils;
 import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.MethodOrderer;
+import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.TestMethodOrder;
 import org.junit.jupiter.api.Timeout;
 
 import java.io.IOException;
@@ -38,8 +41,12 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * enough members hold (Delos ADR-0020, "Taking the genesis"). That it chooses that checkpoint by itself is shown by
  * {@link #aMemberAwayWhileALaterCheckpointIsMadeRestoresItAndCatchesUp}.
  *
+ * <p>
+ * The method with the longest wait runs last. In CI the other test JVMs load the runner while this class runs.
+ *
  * @author hal.hildebrand
  */
+@TestMethodOrder(MethodOrderer.OrderAnnotation.class)
 class A4RejoinTest {
 
     /**
@@ -72,6 +79,7 @@ class A4RejoinTest {
      * On Delos 0.5.2 it restored the checkpoint at block 1.
      */
     @Test
+    @Order(1)
     @Timeout(value = 60, unit = TimeUnit.SECONDS)
     void aMemberAwayFromTheStartGoesOnFromTheGenesisAndCatchesUp(@WorkDirectory Path dir) throws Exception {
         try (var scenario = RejoinScenario.absentFromTheStart(dir, ChoamSettings.standard())) {
@@ -91,6 +99,7 @@ class A4RejoinTest {
      * the genesis, restores a later checkpoint and goes on from there.
      */
     @Test
+    @Order(3)
     @Timeout(value = 60, unit = TimeUnit.SECONDS)
     void aMemberAwayWhileALaterCheckpointIsMadeRestoresItAndCatchesUp(@WorkDirectory Path dir) throws Exception {
         try (var restored = new LogWatch("com.hellblazer.delos.choam.CHOAM");
@@ -119,6 +128,7 @@ class A4RejoinTest {
      * block gossip holds, and does not hold the checkpoint before it. Block 1 is the first of the two.
      */
     @Test
+    @Order(2)
     @Timeout(value = 60, unit = TimeUnit.SECONDS)
     void aMemberThatAnchorsOnACheckpointBlockCatchesUp(@WorkDirectory Path dir) throws Exception {
         try (var restored = new LogWatch("com.hellblazer.delos.choam.CHOAM");

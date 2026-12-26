@@ -29,8 +29,10 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
@@ -50,6 +52,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * @author hal.hildebrand
  */
 class ChoamClusterTest {
+
+    private static final String PARKED_IN = "com.hellblazer.delos.utils.Utils.waitForCondition";
 
     private static final Duration WAIT = Duration.ofSeconds(30);
 
@@ -168,26 +172,21 @@ class ChoamClusterTest {
         var disk = DiskIdentity.load(files, ChoamCluster.entropy(124));
         var before = ClusterThreads.mark();
         List<Thread> alive;
-        int dumps;
         var callsBefore = disk.calls();
         try (disk; var cluster = ChoamCluster.builder(dir).diskMember(disk).start()) {
             assertTrue(disk.calls() > callsBefore, "the cluster calls this KERL, so a late call could reach it");
             assertTrue(cluster.submitUntilApplied(cluster.running(), cluster.nodes(), List.of(1L), WAIT),
                        cluster.states());
             assertFalse(ClusterThreads.startedSince(before).isEmpty(), "a running cluster has threads to be seen");
-            dumps = ClusterThreads.dumps();
             cluster.close();
-            dumps = ClusterThreads.dumps() - dumps;
             alive = ClusterThreads.startedSince(before);
         }
         // the KERL is closed now. With close() doing its job nothing is left and this does not wait; a thread left behind
         // is given the time to reach the closed KERL
         Utils.waitForCondition(10_000, 20, () -> ClusterThreads.startedSince(before).isEmpty());
         var late = disk.usesAfterClose();
-        var dumped = dumps;
         assertAll(() -> assertEquals(List.of(), alive, "threads alive after close()"),
-                  () -> assertEquals(List.of(), late, "calls on the closed KERL"),
-                  () -> assertEquals(0, dumped, "a close that succeeds takes no thread dump (ClusterThreads)"));
+                  () -> assertEquals(List.of(), late, "calls on the closed KERL"));
 
         // and a call on the closed KERL is one that is seen
         try {
@@ -216,7 +215,9 @@ class ChoamClusterTest {
         var mark = ClusterThreads.mark();
         var release = new CountDownLatch(1);
         var started = new CountDownLatch(2);
+        var waiting = ConcurrentHashMap.<Thread>newKeySet();
         Runnable wait = () -> {
+            waiting.add(Thread.currentThread());
             started.countDown();
             try {
                 release.await();
@@ -232,8 +233,100 @@ class ChoamClusterTest {
             release.countDown();
             alone.join();
 
-            assertEquals(2, seen.size(), seen.toString());
+            assertEquals(2, waiting.size());
+            assertTrue(seen.containsAll(waiting), "started " + waiting + ", seen " + seen);
         }
+    }
+
+    /** Close waits for these, then reports them: a thread of Delos's can still write to a block store it closes. */
+    @Test
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
+    void aCloseNamesAVirtualThreadStillInDelosCode(@WorkDirectory Path dir) throws Exception {
+        var release = new CountDownLatch(1);
+        var cluster = ChoamCluster.builder(dir).build();
+        try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            executor.execute(() -> parkInDelos(release));
+            // as new as the other and alive as long, but not in Delos's code: not to be reported
+            var bystander = Thread.ofVirtual().name("not-in-delos").start(() -> {
+                try {
+                    release.await();
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            });
+            try {
+                var failure = assertThrows(IllegalStateException.class, cluster::close);
+
+                assertTrue(failure.getMessage().contains(PARKED_IN), failure.getMessage());
+                assertFalse(failure.getMessage().contains(bystander.getName()), failure.getMessage());
+            } finally {
+                release.countDown();
+                bystander.join();
+            }
+        } finally {
+            cluster.closeBlockStores();
+        }
+    }
+
+    /**
+     * Delos also runs on platform threads: the common pool's, gRPC's, its gossip scheduler's. A pool's threads are older
+     * than the cluster when an earlier cluster of the same JVM used them, as this one is.
+     */
+    @Test
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
+    void aCloseNamesAPlatformThreadInDelosCodeThoughItIsOlderThanTheCluster(@WorkDirectory Path dir) throws Exception {
+        var release = new CountDownLatch(1);
+        try (var pool = Executors.newSingleThreadExecutor(r -> new Thread(r, "older-than-the-cluster"))) {
+            var older = pool.submit(Thread::currentThread).get(10, TimeUnit.SECONDS);
+            var cluster = ChoamCluster.builder(dir).build();
+            pool.execute(() -> parkInDelos(release));
+            awaitParkedInDelos(older);
+            try {
+                var failure = assertThrows(IllegalStateException.class, cluster::close);
+
+                assertTrue(failure.getMessage().contains("\"older-than-the-cluster\" " ), failure.getMessage());
+                assertTrue(failure.getMessage().contains(PARKED_IN), failure.getMessage());
+            } finally {
+                release.countDown();
+                cluster.closeBlockStores();
+            }
+        }
+    }
+
+    /**
+     * Another cluster's leftovers, or another test's, are not this one's to wait for: a virtual thread older than the
+     * cluster, and a platform thread that was in Delos's code when the cluster was built.
+     */
+    @Test
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
+    void threadsInDelosCodeSinceBeforeTheClusterAreNotWaitedFor(@WorkDirectory Path dir) throws Exception {
+        var release = new CountDownLatch(1);
+        var virtual = Thread.ofVirtual().name("left-over-virtual").start(() -> parkInDelos(release));
+        var platform = Thread.ofPlatform().name("left-over-platform").start(() -> parkInDelos(release));
+        try {
+            awaitParkedInDelos(virtual);
+            awaitParkedInDelos(platform);
+            var cluster = ChoamCluster.builder(dir).build();
+
+            cluster.close();
+
+            assertTrue(virtual.isAlive() && platform.isAlive(), "they were still there when the cluster closed");
+        } finally {
+            release.countDown();
+            virtual.join();
+            platform.join();
+        }
+    }
+
+    private static void awaitParkedInDelos(Thread thread) {
+        assertTrue(Utils.waitForCondition(10_000, 5, () -> Arrays.stream(thread.getStackTrace())
+                                                                 .anyMatch(f -> f.toString().contains(PARKED_IN))),
+                   thread.getName() + " did not get into Delos code");
+    }
+
+    /** A Delos method that waits, to stand for Delos work that has not ended. */
+    private static void parkInDelos(CountDownLatch release) {
+        Utils.waitForCondition(60_000, 10, () -> release.getCount() == 0);
     }
 
     /** The router factories a cluster is built with. */
@@ -295,10 +388,14 @@ class ChoamClusterTest {
                      "DEADLINE_EXCEEDED: the call ran on to its deadline");
     }
 
-    /** A founder that never starts leaves no group, so the start fails; the wait for it is cut short. */
+    /**
+     * A founder that never starts leaves no group, so the start fails; the wait for it is cut short. This shows that a
+     * failed start closes what it started. It does not show that the close waits for threads: here they have ended by the
+     * time the nodes are stopped. {@link #aClusterClosedOnAnInterruptedThreadWaitsForItsThreads} shows the wait.
+     */
     @Test
     @Timeout(value = 60, unit = TimeUnit.SECONDS)
-    void aStartThatFailsLeavesNoDelosThreadAndTheUserHomeAsItWas(@WorkDirectory Path dir) {
+    void aStartThatFailsClosesWhatItStartedAndRestoresTheUserHome(@WorkDirectory Path dir) {
         var home = System.getProperty("user.home");
         var before = ClusterThreads.mark();
         var builder = ChoamCluster.builder(dir).absentFounder().firstStart(Duration.ofSeconds(3));
@@ -327,25 +424,46 @@ class ChoamClusterTest {
                   () -> assertEquals(home, System.getProperty("user.home")));
     }
 
-    /** As after a test's timeout, which interrupts the thread that then closes the cluster. */
+    /**
+     * As after a test's timeout, which interrupts the thread that then closes the cluster. A Delos thread is held until
+     * the close is waiting for the threads, so a close that does not wait leaves it running.
+     */
     @Test
     @Timeout(value = 60, unit = TimeUnit.SECONDS)
-    void aClusterClosedOnAnInterruptedThreadEndsAllTheSame(@WorkDirectory Path dir) throws Exception {
+    void aClusterClosedOnAnInterruptedThreadWaitsForItsThreads(@WorkDirectory Path dir) throws Exception {
         var home = System.getProperty("user.home");
         var before = ClusterThreads.mark();
         var cluster = ChoamCluster.builder(dir).start();
+        var release = new CountDownLatch(1);
+        var held = Thread.ofVirtual().start(() -> parkInDelos(release));
+        var closing = Thread.currentThread();
+        // by the name of the method that waits: were it renamed, the thread would stay held and the test would fail
+        var releaser = Thread.ofPlatform().start(() -> {
+            if (Utils.waitForCondition(30_000, 1, () -> Arrays.stream(closing.getStackTrace())
+                                                              .anyMatch(f -> f.getMethodName()
+                                                                              .equals("awaitThreadsEnded")))) {
+                release.countDown();
+            }
+        });
         boolean interrupted;
         try {
-            Thread.currentThread().interrupt();
-            cluster.close();
-        } finally {
-            interrupted = Thread.interrupted();
-        }
+            try {
+                Thread.currentThread().interrupt();
+                cluster.close();
+            } finally {
+                interrupted = Thread.interrupted();
+            }
 
-        var alive = ClusterThreads.startedSince(before);
-        assertTrue(interrupted, "the interrupt was lost");
-        assertAll(() -> assertEquals(List.of(), alive, "threads alive after close()"),
-                  () -> assertEquals(home, System.getProperty("user.home")));
+            var alive = ClusterThreads.startedSince(before);
+            assertTrue(interrupted, "the interrupt was lost");
+            assertAll(() -> assertFalse(held.isAlive(), "the held thread is still running"),
+                      () -> assertEquals(List.of(), alive, "threads alive after close()"),
+                      () -> assertEquals(home, System.getProperty("user.home")));
+        } finally {
+            release.countDown();
+            held.join();
+            releaser.join();
+        }
     }
 
     @Test
