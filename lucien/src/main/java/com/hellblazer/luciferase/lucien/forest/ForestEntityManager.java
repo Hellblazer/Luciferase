@@ -369,8 +369,7 @@ public class ForestEntityManager<Key extends SpatialKey<Key>, ID extends EntityI
         // The strategy is asked once, and again only when the tree it chose has gone since
         return writing(mayWait, () -> {
             // Check if entity already exists
-            if (entityLocations.containsKey(entityId)) {
-                log.warn("Entity {} already exists in tree {}", entityId, entityLocations.get(entityId).getTreeId());
+            if (tracked(entityId)) {
                 return Step.done(null);
             }
 
@@ -413,6 +412,19 @@ public class ForestEntityManager<Key extends SpatialKey<Key>, ID extends EntityI
     }
 
     /**
+     * Whether the ID is tracked already, which it logs. The record is read once: a removal of its tree drops it without
+     * this manager's lock ({@link #forget}).
+     */
+    private boolean tracked(ID entityId) {
+        var location = entityLocations.get(entityId);
+        if (location == null) {
+            return false;
+        }
+        log.warn("Entity {} already exists in tree {}", entityId, location.getTreeId());
+        return true;
+    }
+
+    /**
      * One attempt at an insert by tree name. The caller holds the write lock.
      *
      * @param missed for an insert whose tree the strategy chose, the trees found gone so far; null for an insert by
@@ -421,8 +433,7 @@ public class ForestEntityManager<Key extends SpatialKey<Key>, ID extends EntityI
     private Step<String> insertStep(String namedTreeId, ID entityId, Content content, Point3f position,
                                     EntityBounds bounds, Set<String> missed) {
         var treeId = forest.leafFor(namedTreeId, position);
-        if (entityLocations.containsKey(entityId)) {
-            log.warn("Entity {} already exists in tree {}", entityId, entityLocations.get(entityId).getTreeId());
+        if (tracked(entityId)) {
             return Step.done(null);
         }
 

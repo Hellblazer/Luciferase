@@ -243,9 +243,15 @@ public class HierarchicalForest<Key extends SpatialKey<Key>, ID extends EntityID
     public String addTree(AbstractSpatialIndex<Key, ID, Content> spatialIndex, TreeMetadata metadata) {
         var treeId = super.addTree(spatialIndex, metadata);
         
-        // The level was recorded before the tree could be seen; its level lists it once it can be chosen
-        int level = treeLevels.get(treeId);
-        levels.get(level).treeIds.add(treeId);
+        // The level was recorded before the tree could be seen; its level lists it once it can be chosen. It can be
+        // gone already: a removal drops the record and then the listing, so the record is looked at again once listed
+        var level = treeLevels.get(treeId);
+        if (level != null) {
+            levels.get(level).treeIds.add(treeId);
+            if (!treeLevels.containsKey(treeId)) {
+                levels.get(level).treeIds.remove(treeId);
+            }
+        }
         
         log.debug("Added tree {} at hierarchy level {}", treeId, level);
         

@@ -648,17 +648,15 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
     }
     
     /**
-     * Track entity movement for density analysis
+     * Track entity movement for density analysis. Within one tree, the position of a counted entity changes; one that is
+     * not counted stays so.
      */
     public void trackEntityMovement(String oldTreeId, String newTreeId, ID entityId, Point3f newPosition) {
         if (!oldTreeId.equals(newTreeId)) {
             trackEntityRemoval(oldTreeId, entityId);
             trackEntityInsertion(newTreeId, entityId, newPosition);
         } else {
-            var region = densityRegions.get(oldTreeId);
-            if (region != null) {
-                region.entityPositions.put(entityId, newPosition);
-            }
+            entityRepositioned(oldTreeId, entityId, newPosition);
         }
     }
     
