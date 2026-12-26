@@ -430,6 +430,10 @@ public class ForestLoadBalancer<Key extends SpatialKey<Key>, ID extends com.hell
                     if (content == null) {
                         continue;
                     }
+                    // A move DSOC has deferred is pending in the source's index, and would be dropped with the entity
+                    if (sourceTree instanceof AbstractSpatialIndex<Key, ID, Content> source) {
+                        source.applyDeferredMoves();
+                    }
                     var position = new Point3f();
                     entityPositionProvider.accept(entityId, position);
 

@@ -11,6 +11,8 @@ import com.hellblazer.luciferase.lucien.forest.DynamicForestManager;
 import com.hellblazer.luciferase.lucien.forest.Forest;
 import com.hellblazer.luciferase.lucien.forest.ForestEntityManager;
 import com.hellblazer.luciferase.lucien.forest.ForestConfig;
+import com.hellblazer.luciferase.lucien.forest.ForestLoadBalancer;
+import com.hellblazer.luciferase.lucien.forest.HierarchicalForest;
 import com.hellblazer.luciferase.lucien.forest.ForestTestUtil;
 import com.hellblazer.luciferase.lucien.forest.TreeMetadata;
 import com.hellblazer.luciferase.lucien.forest.TreeNode;
@@ -20,11 +22,14 @@ import org.junit.jupiter.api.Test;
 
 import javax.vecmath.Point3f;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
- * A move DSOC has deferred is applied before a split or a merge reads the index, so it is not lost with that index.
+ * A move DSOC has deferred is applied before a forest's movers read the entity from its index, so it is not lost with
+ * that index.
  */
 class DsocForestMoveTest {
 
@@ -156,6 +161,57 @@ class DsocForestMoveTest {
         } finally {
             manager.shutdown();
         }
+    }
+
+    @Test
+    void aBalancerMoveKeepsADeferredMove() throws Exception {
+        var setup = new DsocDeferredMoveTest.Setup(DsocOcclusionScene.OCTREE, true);
+        var forest = new Forest<MortonKey, LongEntityID, String>(ForestConfig.defaultConfig());
+        var source = index(setup);
+        var target = new Octree<LongEntityID, String>(new SequentialLongIDGenerator());
+        forest.addTree(source, metadata("source"));
+        forest.addTree(target, metadata("target"));
+        var destination = deferAMove(setup);
+
+        var balancer = new ForestLoadBalancer<MortonKey, LongEntityID, String>();
+        balancer.executeMigration(new ForestLoadBalancer.MigrationPlan<>(0, 1, Set.of(setup.e), 0),
+                                  Map.of(0, source, 1, target),
+                                  (id, position) -> position.set(source.getEntityPosition(id)));
+
+        assertEquals(destination, target.getEntityPosition(setup.e));
+    }
+
+    @Test
+    void aChangeOfLevelKeepsADeferredMove() throws Exception {
+        var setup = new DsocDeferredMoveTest.Setup(DsocOcclusionScene.OCTREE, true);
+        var forest = new HierarchicalForest<MortonKey, LongEntityID, String>(new SequentialLongIDGenerator());
+        var source = index(setup);
+        var target = new Octree<LongEntityID, String>(new SequentialLongIDGenerator());
+        var sourceId = forest.addTree(source, level("source", 0));
+        var targetId = forest.addTree(target, level("target", 1));
+        var scale = setup.scene.kind.scale();
+        var cube = new EntityBounds(new Point3f(0, 0, 0), new Point3f(scale, scale, scale));
+        forest.getTree(sourceId).expandGlobalBounds(cube);
+        forest.getTree(targetId).expandGlobalBounds(cube);
+        // the levels track the entity, where it is
+        var at = source.getEntityPosition(setup.e);
+        forest.updateViewerPosition(at);
+        forest.insertAtLevel(setup.e, source.getEntity(setup.e), at, 0, null);
+        var destination = deferAMove(setup);
+
+        // 300 from the stored position is in the second level's range of distances
+        var stored = source.getEntityPosition(setup.e);
+        forest.updateViewerPosition(new Point3f(stored.x + 300, stored.y, stored.z));
+
+        assertEquals(destination, target.getEntityPosition(setup.e));
+    }
+
+    private static TreeMetadata level(String name, int level) {
+        return TreeMetadata.builder()
+                           .name(name)
+                           .treeType(TreeMetadata.TreeType.OCTREE)
+                           .property("hierarchyLevel", level)
+                           .build();
     }
 
     private static DynamicForestManager<MortonKey, LongEntityID, String> manager(

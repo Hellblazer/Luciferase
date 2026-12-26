@@ -572,6 +572,8 @@ public class HierarchicalForest<Key extends SpatialKey<Key>, ID extends EntityID
                 if (getTree(sourceTreeId) != sourceTree || getTree(targetTreeId) != targetTree) {
                     continue;
                 }
+                // A move DSOC has deferred is pending in the source's index, and would be dropped with the entity
+                source.applyDeferredMoves();
                 var content = source.getEntity(entityId);
                 var position = source.getEntityPosition(entityId);
                 if (content == null || position == null) {
