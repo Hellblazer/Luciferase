@@ -1,5 +1,6 @@
 package com.hellblazer.luciferase.lucien.forest;
 
+import com.hellblazer.luciferase.lucien.Spatial;
 import com.hellblazer.luciferase.lucien.entity.EntityBounds;
 import com.hellblazer.luciferase.lucien.entity.LongEntityID;
 import com.hellblazer.luciferase.lucien.entity.SequentialLongIDGenerator;
@@ -12,6 +13,7 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 
 import javax.vecmath.Point3f;
+import java.lang.ref.WeakReference;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -138,6 +140,24 @@ class ForestDepartureTest {
         assertTrue(target.containsEntity(E), "moved as the tree was added");
         var levels = forest.getHierarchyStatistics().levelStats;
         assertEquals(List.of(0, 1), List.of(levels.get(0).entityCount, levels.get(1).entityCount));
+    }
+
+    /** A query holds the note it began with only while it runs: the log itself links to nothing but its tail. */
+    @Test
+    void aNoteNoRunningQueryHoldsIsNotKept() {
+        var forest = new Forest<MortonKey, LongEntityID, String>();
+        var tree = index();
+        forest.addTree(tree);
+        tree.insert(E, AT, (byte) 10, "content");
+        forest.departures.add(E, "a", "b");
+        var early = new WeakReference<>(forest.departures.tail());
+        assertEquals(List.of(E), forest.findEntitiesInRegion(new Spatial.Cube(0, 0, 0, SIDE)),
+                     "a query that began at that note");
+        forest.departures.add(E, "b", "a");
+
+        System.gc();
+
+        assertNull(early.get());
     }
 
     /** U7: the forest that holds both trees notes the move; one that holds only the source has nothing to note. */

@@ -25,6 +25,11 @@ package com.hellblazer.luciferase.lucien.forest;
  * The notes are a linked list, and the log keeps only its tail. A query holds the note that was the tail when it began,
  * and so every later one, until it returns; nothing is trimmed, and a note no query holds is garbage. Writing a note
  * takes the log's monitor, which is a leaf: nothing is called under it. Reading takes no lock.
+ * <p>
+ * What bounds its memory: the notes link forward only, so what can be reached is the tail and, for each query still
+ * running, the notes from the one it began with to the tail. With no query running that is one note. A running query
+ * keeps a note (the entity's id and the two tree names) for every move made since it began, so the log grows with the
+ * moves made during the longest query, and a query that never returns keeps every later one.
  *
  * @author hal.hildebrand
  */
