@@ -230,38 +230,35 @@ public class CollisionDetector {
     }
 
     private static CollisionResult capsuleVsMesh(CapsuleShape capsule, MeshShape mesh) {
-        float searchRadius = capsule.getRadius() + capsule.getHalfHeight();
-        var triangles = mesh.getBVH().getTrianglesIntersectingSphere(capsule.getPosition(), searchRadius);
+        return ballVsMesh(capsule.getEndpoint1(), capsule.getEndpoint2(), capsule.getRadius(), capsule.getPosition(),
+                          capsule.getRadius() + capsule.getHalfHeight(), mesh);
+    }
 
-        if (triangles.isEmpty()) {
-            return CollisionResult.noCollision();
-        }
-
-        for (var triIndex : triangles) {
+    /**
+     * A sphere, or a capsule, against the triangles of a mesh that its bounding ball reaches; the deepest answers. The
+     * normal runs from the mesh to the shape whichever way the corners of the triangle are listed.
+     */
+    private static CollisionResult ballVsMesh(Point3f a, Point3f b, float radius, Point3f center, float reach,
+                                              MeshShape mesh) {
+        TriangleContact deepest = null;
+        for (var triIndex : mesh.getBVH().getTrianglesIntersectingSphere(center, reach)) {
             var v0 = new Point3f();
             var v1 = new Point3f();
             var v2 = new Point3f();
             mesh.getMeshData().getTriangleVertices(triIndex, v0, v1, v2);
 
-            if (triangleIntersectsCapsule(v0, v1, v2, capsule)) {
-                var center = new Point3f(v0);
-                center.add(v1);
-                center.add(v2);
-                center.scale(1.0f / 3.0f);
-
-                var edge1 = new Vector3f();
-                edge1.sub(v1, v0);
-                var edge2 = new Vector3f();
-                edge2.sub(v2, v0);
-                var normal = new Vector3f();
-                normal.cross(edge1, edge2);
-                normal.normalize();
-
-                return CollisionResult.collision(center, normal, 0.1f);
+            var contact = TriangleContact.ball(a, b, radius, v0, v1, v2);
+            if (contact != null && (deepest == null || contact.depth() > deepest.depth())) {
+                deepest = contact;
             }
         }
+        return towardFirst(deepest);
+    }
 
-        return CollisionResult.noCollision();
+    private static CollisionResult towardFirst(TriangleContact contact) {
+        return contact == null ? CollisionResult.noCollision()
+                               : CollisionResult.collisionTowardFirst(contact.point(), contact.normal(),
+                                                                      contact.depth());
     }
 
     private static Point3f closestPointOnTriangle(Point3f p, Point3f a, Point3f b, Point3f c) {
@@ -646,47 +643,8 @@ public class CollisionDetector {
     // Helper methods
 
     private static CollisionResult sphereVsMesh(SphereShape sphere, MeshShape mesh) {
-        var triangles = mesh.getBVH().getTrianglesIntersectingSphere(sphere.getPosition(), sphere.getRadius());
-
-        if (triangles.isEmpty()) {
-            return CollisionResult.noCollision();
-        }
-
-        var closestPoint = new Point3f();
-        var closestNormal = new Vector3f();
-        float minDistance = Float.MAX_VALUE;
-        boolean found = false;
-
-        for (var triIndex : triangles) {
-            var v0 = new Point3f();
-            var v1 = new Point3f();
-            var v2 = new Point3f();
-            mesh.getMeshData().getTriangleVertices(triIndex, v0, v1, v2);
-
-            var point = closestPointOnTriangle(sphere.getPosition(), v0, v1, v2);
-            var dist = point.distance(sphere.getPosition());
-
-            if (dist <= sphere.getRadius() && dist < minDistance) {
-                minDistance = dist;
-                closestPoint.set(point);
-
-                var edge1 = new Vector3f();
-                edge1.sub(v1, v0);
-                var edge2 = new Vector3f();
-                edge2.sub(v2, v0);
-                closestNormal.cross(edge1, edge2);
-                closestNormal.normalize();
-
-                found = true;
-            }
-        }
-
-        if (found) {
-            float penetration = sphere.getRadius() - minDistance;
-            return CollisionResult.collision(closestPoint, closestNormal, penetration);
-        }
-
-        return CollisionResult.noCollision();
+        return ballVsMesh(sphere.getPosition(), sphere.getPosition(), sphere.getRadius(), sphere.getPosition(),
+                          sphere.getRadius(), mesh);
     }
 
     private static CollisionResult sphereVsOrientedBox(SphereShape sphere, OrientedBoxShape obb) {
@@ -759,16 +717,6 @@ public class CollisionDetector {
         var u1 = new Point3f(v1.x - c.x, v1.y - c.y, v1.z - c.z);
         var u2 = new Point3f(v2.x - c.x, v2.y - c.y, v2.z - c.z);
         return triangleBoxSAT(u0, u1, u2, box.getHalfExtents()); // box axes are world axes — MTV already in world
-    }
-
-    private static boolean triangleIntersectsCapsule(Point3f v0, Point3f v1, Point3f v2, CapsuleShape capsule) {
-        var capsuleTop = new Point3f(capsule.getPosition());
-        capsuleTop.y += capsule.getHalfHeight();
-        var capsuleBottom = new Point3f(capsule.getPosition());
-        capsuleBottom.y -= capsule.getHalfHeight();
-
-        var closest = closestPointOnTriangle(capsule.getPosition(), v0, v1, v2);
-        return closest.distance(capsule.getPosition()) <= capsule.getRadius();
     }
 
     // Package-private for direct unit testing of orientation-correct triangle-vs-OBB SAT (Luciferase-bsibi).
@@ -1066,31 +1014,6 @@ public class CollisionDetector {
         return Math.max(depth, TRI_EPS);
     }
 
-    /**
-     * A point inside a convex hull is pushed out along the nearest face: the penetration depth is the distance to
-     * that face and the contact normal is the face's outward normal (Luciferase-p6e5g). Geometry-derived, replacing
-     * the fabricated 0.1f; mirrors the inside-hull handling already used by sphereVsConvexHull.
-     */
-    private static CollisionResult hullInteriorPush(Point3f point, ConvexHullShape hull) {
-        int closest = -1;
-        float minDist = Float.MAX_VALUE;
-        for (int i = 0; i < hull.getFaces().size(); i++) {
-            var face = hull.getFaces().get(i);
-            var fv0 = hull.getVertices().get(face.v0);
-            var toPoint = new Vector3f();
-            toPoint.sub(point, fv0);
-            float dist = Math.abs(toPoint.dot(face.normal));
-            if (dist < minDist) {
-                minDist = dist;
-                closest = i;
-            }
-        }
-        if (closest < 0) {
-            return CollisionResult.collisionTowardFirst(new Point3f(point), new Vector3f(0, 1, 0), TRI_EPS);
-        }
-        var normal = new Vector3f(hull.getFaces().get(closest).normal);   // outward
-        return CollisionResult.collisionTowardFirst(new Point3f(point), normal, Math.max(minDist, TRI_EPS));
-    }
     
     // ConvexHull collision methods
     
@@ -1283,51 +1206,43 @@ public class CollisionDetector {
         if (!CollisionShape.boundsIntersect(mesh.getAABB(), hull.getAABB())) {
             return CollisionResult.noCollision();
         }
-        
-        // Check mesh triangles against hull
+
+        var faces = hull.getFaces();
+        var verts = hull.getVertices();
+        TriangleContact deepest = null;
         for (int i = 0; i < mesh.getMeshData().getTriangleCount(); i++) {
             var v0 = new Point3f();
             var v1 = new Point3f();
             var v2 = new Point3f();
             mesh.getMeshData().getTriangleVertices(i, v0, v1, v2); // in the world already
-            
-            // Mesh vertex embedded in the hull: real penetration is the depth to the nearest hull face, with the
-            // outward face normal as the contact normal (Luciferase-p6e5g) — not a fabricated 0.1f.
-            for (var meshVertex : new Point3f[] { v0, v1, v2 }) {
-                if (hull.containsPoint(meshVertex)) {
-                    return hullInteriorPush(meshVertex, hull);
-                }
+
+            // A triangle meets the hull when it has a corner inside or it crosses a face: the hull's faces are
+            // triangles, so a triangle-triangle test against each finds a slice with no corner inside
+            // (Luciferase-p6e5g).
+            var meets = hull.containsPoint(v0) || hull.containsPoint(v1) || hull.containsPoint(v2);
+            for (var j = 0; !meets && j < faces.size(); j++) {
+                var face = faces.get(j);
+                meets = trianglesIntersect(v0, v1, v2, verts.get(face.v0), verts.get(face.v1), verts.get(face.v2));
+            }
+            if (!meets) {
+                continue;
             }
 
-            // Surface crossing with no embedded mesh vertex: the mesh triangle slices through the hull boundary
-            // (a mesh edge crossing a hull face, or a hull edge piercing the mesh triangle). The hull is stored as
-            // triangular faces (HullFace), so a real triangle-triangle test of the mesh triangle against each hull
-            // face catches every such crossing — closing the edge-penetration false-negative that a vertex-only
-            // test misses (Luciferase-p6e5g). Penetration/normal are derived from the crossed hull face's plane.
-            var faces = hull.getFaces();
-            var verts = hull.getVertices();
-            for (var face : faces) {
-                var f0 = verts.get(face.v0);
-                var f1 = verts.get(face.v1);
-                var f2 = verts.get(face.v2);
-                if (trianglesIntersect(v0, v1, v2, f0, f1, f2)) {
-                    var center = new Point3f(v0);
-                    center.add(v1);
-                    center.add(v2);
-                    center.add(f0);
-                    center.add(f1);
-                    center.add(f2);
-                    center.scale(1.0f / 6.0f);
-                    var normal = new Vector3f();
-                    var penetration = triTriPenetration(v0, v1, v2, f0, f1, f2, normal);
-                    return CollisionResult.collisionTowardFirst(center, normal, penetration);
-                }
+            // How far it has to move is measured against the whole hull: the plane of one face, or the nearest face
+            // to one corner, can point into the hull or leave the rest of the triangle in it.
+            var contact = TriangleContact.outOfHull(v0, v1, v2, hull);
+            if (deepest == null || contact.depth() > deepest.depth()) {
+                deepest = contact;
             }
         }
 
-        return CollisionResult.noCollision();
+        if (deepest == null) {
+            return CollisionResult.noCollision();
+        }
+        return CollisionResult.collisionTowardFirst(deepest.point(), deepest.normal(),
+                                                    Math.max(deepest.depth(), TRI_EPS));
     }
-    
+
     private static CollisionResult convexHullVsConvexHull(ConvexHullShape hull1, ConvexHullShape hull2) {
         if (!CollisionShape.boundsIntersect(hull1.getAABB(), hull2.getAABB())) {
             return CollisionResult.noCollision();
