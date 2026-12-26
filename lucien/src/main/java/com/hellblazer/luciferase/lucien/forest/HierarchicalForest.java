@@ -16,6 +16,7 @@
  */
 package com.hellblazer.luciferase.lucien.forest;
 
+import com.hellblazer.luciferase.lucien.MoveGate;
 import com.hellblazer.luciferase.lucien.AbstractSpatialIndex;
 import com.hellblazer.luciferase.lucien.SpatialKey;
 import com.hellblazer.luciferase.lucien.entity.EntityBounds;
@@ -537,34 +538,41 @@ public class HierarchicalForest<Key extends SpatialKey<Key>, ID extends EntityID
                 if (getTree(sourceTreeId) != sourceTree || getTree(targetTreeId) != targetTree) {
                     continue;
                 }
-                var content = source.getEntity(entityId);
-                var position = source.getEntityPosition(entityId);
-                if (content == null || position == null) {
-                    return;
-                }
-                if (target.containsEntity(entityId)) {
-                    log.warn("Entity {} stays at level {}: tree {} already holds that ID", entityId, fromLevel,
-                             targetTreeId);
-                    return;
-                }
-                // Into the target first: a tree that does not take the entity leaves it where it was
-                var inserted = false;
-                try {
-                    target.insert(entityId, position, (byte)0, content);
-                    inserted = true;
-                } finally {
-                    if (!inserted) {
-                        Forest.takeBack(target, entityId);
+                // No query of the forest runs while the entity is in one tree and not yet out of the other
+                try (var hold = MoveGate.hold(List.of(source, target))) {
+                    if (hold == null) {
+                        log.warn("Entity {} stays at level {}: {}", entityId, fromLevel, MoveGate.WHY_REFUSED);
+                        return;
                     }
+                    var position = source.getEntityPosition(entityId);
+                    if (source.getEntity(entityId) == null || position == null) {
+                        return;
+                    }
+                    if (target.containsEntity(entityId)) {
+                        log.warn("Entity {} stays at level {}: tree {} already holds that ID", entityId, fromLevel,
+                                 targetTreeId);
+                        return;
+                    }
+                    // Into the target first, with its box, shape and movement history: a tree that does not take the
+                    // entity leaves it where it was
+                    var inserted = false;
+                    try {
+                        copyEntity(source, entityId, position, targetTree);
+                        inserted = true;
+                    } finally {
+                        if (!inserted) {
+                            Forest.takeBack(target, entityId);
+                        }
+                    }
+                    try {
+                        source.removeEntity(entityId);
+                    } finally {
+                        fromLevelData.removeEntity(entityId);
+                        toLevelData.addEntity(entityId, targetTreeId);
+                        entityLevels.put(entityId, toLevel);
+                    }
+                    return;
                 }
-                try {
-                    source.removeEntity(entityId);
-                } finally {
-                    fromLevelData.removeEntity(entityId);
-                    toLevelData.addEntity(entityId, targetTreeId);
-                    entityLevels.put(entityId, toLevel);
-                }
-                return;
             }
         }
     }
@@ -574,6 +582,10 @@ public class HierarchicalForest<Key extends SpatialKey<Key>, ID extends EntityID
      */
     public List<ID> hierarchicalQuery(Point3f queryPoint, float queryRadius,
                                      QueryMode mode) {
+        return betweenMoves(() -> hierarchicalQueryBetweenMoves(queryPoint, queryRadius, mode));
+    }
+
+    private List<ID> hierarchicalQueryBetweenMoves(Point3f queryPoint, float queryRadius, QueryMode mode) {
         // Determine which levels to query based on mode
         List<Integer> levelsToQuery = selectQueryLevels(queryPoint, queryRadius, mode);
         
@@ -706,6 +718,10 @@ public class HierarchicalForest<Key extends SpatialKey<Key>, ID extends EntityID
      * @throws IllegalArgumentException if k is negative
      */
     public List<ID> hierarchicalKNN(Point3f queryPoint, int k) {
+        return betweenMoves(() -> hierarchicalKNNBetweenMoves(queryPoint, k));
+    }
+
+    private List<ID> hierarchicalKNNBetweenMoves(Point3f queryPoint, int k) {
         if (k < 0) {
             throw new IllegalArgumentException("k must not be negative: " + k);
         }

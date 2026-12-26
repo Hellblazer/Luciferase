@@ -120,7 +120,7 @@ public class ForestSpatialQueries<Key extends SpatialKey<Key>, ID extends Entity
         }
         
         // For small forests or few neighbors, use sequential processing
-        if (trees.size() <= config.getMinTreesForParallel() || k <= config.getMinKForParallel()) {
+        if (trees.size() <= config.getMinTreesForParallel() || k <= config.getMinKForParallel() || !mayFanOut()) {
             return findKNearestNeighborsSequential(queryPoint, k, maxDistance);
         }
         
@@ -152,7 +152,7 @@ public class ForestSpatialQueries<Key extends SpatialKey<Key>, ID extends Entity
         var reach = Forest.reach(center, radius);
 
         // Use parallel processing if enough trees
-        if (trees.size() >= config.getMinTreesForParallel()) {
+        if (trees.size() >= config.getMinTreesForParallel() && mayFanOut()) {
             return findEntitiesWithinDistanceParallel(center, radius, reach, trees);
         } else {
             return findEntitiesWithinDistanceSequential(center, radius, reach, trees);
@@ -177,7 +177,7 @@ public class ForestSpatialQueries<Key extends SpatialKey<Key>, ID extends Entity
         }
         
         // Use parallel processing for multiple trees
-        if (trees.size() >= config.getMinTreesForParallel()) {
+        if (trees.size() >= config.getMinTreesForParallel() && mayFanOut()) {
             return rayIntersectAllParallel(ray, trees);
         } else {
             return rayIntersectAllSequential(ray, trees);
@@ -237,7 +237,7 @@ public class ForestSpatialQueries<Key extends SpatialKey<Key>, ID extends Entity
         }
         
         // Use parallel processing for multiple trees
-        if (trees.size() >= config.getMinTreesForParallel()) {
+        if (trees.size() >= config.getMinTreesForParallel() && mayFanOut()) {
             return frustumCullVisibleParallel(frustum, trees);
         } else {
             return frustumCullVisibleSequential(frustum, trees);
@@ -265,7 +265,7 @@ public class ForestSpatialQueries<Key extends SpatialKey<Key>, ID extends Entity
         // Collect all visible entities with distances
         var visibleWithDistance = new ArrayList<EntityDistance<ID>>();
         
-        if (trees.size() >= config.getMinTreesForParallel()) {
+        if (trees.size() >= config.getMinTreesForParallel() && mayFanOut()) {
             // Parallel collection
             var futures = new ArrayList<CompletableFuture<List<EntityDistance<ID>>>>();
             
@@ -323,6 +323,15 @@ public class ForestSpatialQueries<Key extends SpatialKey<Key>, ID extends Entity
         return forest.findEntitiesInRegion(region);
     }
     
+    /**
+     * Whether a query may hand trees to other threads. Not when the calling thread holds the lock of a tree, as a
+     * traversal visitor does: another thread does not share that lock, and would wait behind a writer queued for the
+     * tree, which waits for this one.
+     */
+    private boolean mayFanOut() {
+        return !forest.moves.callerHoldsAnIndex();
+    }
+
     /**
      * Shutdown the query executor.
      * Call this when done with queries to release resources.

@@ -16,6 +16,7 @@
  */
 package com.hellblazer.luciferase.lucien.forest;
 
+import com.hellblazer.luciferase.lucien.MoveGate;
 import com.hellblazer.luciferase.lucien.SpatialIndex;
 import com.hellblazer.luciferase.lucien.SpatialKey;
 import com.hellblazer.luciferase.lucien.entity.Entity;
@@ -564,11 +565,12 @@ public class ForestEntityManager<Key extends SpatialKey<Key>, ID extends EntityI
     public boolean updatePosition(ID entityId, Point3f newPosition) {
         var mayWait = mayWait();
         var missed = new HashSet<String>();
-        return writing(mayWait, () -> updateStep(entityId, newPosition, missed));
+        var attempt = new long[] { MoveGate.FIRST_WAIT };
+        return writing(mayWait, () -> updateStep(entityId, newPosition, missed, attempt));
     }
 
     /** One attempt at an update. The caller holds the write lock. */
-    private Step<Boolean> updateStep(ID entityId, Point3f newPosition, Set<String> missed) {
+    private Step<Boolean> updateStep(ID entityId, Point3f newPosition, Set<String> missed, long[] attempt) {
         var location = entityLocations.get(entityId);
         if (location == null) {
             log.debug("Entity {} not found in forest", entityId);
@@ -613,8 +615,17 @@ public class ForestEntityManager<Key extends SpatialKey<Key>, ID extends EntityI
                     if (forest.getTree(newTreeId) != newTree || !forest.leafFor(chosen, newPosition).equals(newTreeId)) {
                         return Step.again();
                     }
-                    if (!migrate(entityId, currentTree, newTree, newPosition)) {
-                        return Step.done(false);
+                    // No query of a forest runs while the entity is in one tree and not yet out of the other
+                    var ends = List.of(currentTree.getSpatialIndex(), newTree.getSpatialIndex());
+                    try (var hold = MoveGate.tryHold(ends, attempt[0])) {
+                        if (hold == null) {
+                            var waited = attempt[0];
+                            attempt[0] = MoveGate.longer(waited);
+                            return Step.awaitMove(ends, waited);
+                        }
+                        if (!migrate(entityId, currentTree, newTree, newPosition)) {
+                            return Step.done(false);
+                        }
                     }
                 }
 
@@ -667,7 +678,8 @@ public class ForestEntityManager<Key extends SpatialKey<Key>, ID extends EntityI
 
     /**
      * Run a write under the write lock. A step that finds a tree it needs held by a split or a merge is run again, from
-     * the start, once that is over; the wait is made with the lock released, which the split or merge needs.
+     * the start, once that is over; the wait is made with the lock released, which the split or merge needs. So is the
+     * wait of a move for the queries and traversals in progress.
      */
     private <T> T writing(boolean mayWait, Supplier<Step<T>> write) {
         while (true) {
@@ -684,6 +696,16 @@ public class ForestEntityManager<Key extends SpatialKey<Key>, ID extends EntityI
             if (step.done) {
                 return step.result;
             }
+            if (step.moving != null) {
+                if (!mayWait || MoveGate.mustNotWait(step.moving)) {
+                    throw new IllegalStateException("a move of an entity is held off, and this thread must not wait "
+                                                    + "for it: " + MoveGate.WHY_REFUSED);
+                }
+                // Wait for the move's locks with nothing else held, and let them go: the next attempt takes them again
+                try (var free = MoveGate.tryHold(step.moving, step.movingWait)) {
+                    continue;
+                }
+            }
             if (step.busy != null) {
                 if (!mayWait || forest.mustNotWait()) {
                     throw new IllegalStateException("a tree this write needs is in use, and this thread must not wait "
@@ -698,23 +720,31 @@ public class ForestEntityManager<Key extends SpatialKey<Key>, ID extends EntityI
         }
     }
 
-    /** What one attempt at a write came to: its result, a tree to wait for, or neither, to try again at once. */
-    private record Step<T>(boolean done, T result, SpatialIndex<?, ?, ?> busy, boolean alone) {
+    /**
+     * What one attempt at a write came to: its result, a tree to wait for, the trees of a move to wait for and how long
+     * to, or none of these, to try again at once.
+     */
+    private record Step<T>(boolean done, T result, SpatialIndex<?, ?, ?> busy, boolean alone,
+                           List<? extends SpatialIndex<?, ?, ?>> moving, long movingWait) {
         private static <T> Step<T> done(T result) {
-            return new Step<>(true, result, null, false);
+            return new Step<>(true, result, null, false, null, 0);
         }
 
         private static <T> Step<T> await(SpatialIndex<?, ?, ?> busy) {
-            return new Step<>(false, null, busy, false);
+            return new Step<>(false, null, busy, false, null, 0);
         }
 
         /** Wait until the gate is free to be held exclusively. */
         private static <T> Step<T> awaitAlone(SpatialIndex<?, ?, ?> busy) {
-            return new Step<>(false, null, busy, true);
+            return new Step<>(false, null, busy, true, null, 0);
+        }
+
+        private static <T> Step<T> awaitMove(List<? extends SpatialIndex<?, ?, ?>> moving, long movingWait) {
+            return new Step<>(false, null, null, false, moving, movingWait);
         }
 
         private static <T> Step<T> again() {
-            return new Step<>(false, null, null, false);
+            return new Step<>(false, null, null, false, null, 0);
         }
     }
     
@@ -768,7 +798,12 @@ public class ForestEntityManager<Key extends SpatialKey<Key>, ID extends EntityI
                 if (shape != null) {
                     shape.translate(delta);
                     newIndex.setCollisionShape(entityId, shape);
+                    // A box given after the shape is not the shape's own: the entity keeps the one it had
+                    if (bounds != null) {
+                        newIndex.getEntityManager().setEntityBounds(entityId, bounds);
+                    }
                 }
+                Relocation.carryDynamics(currentIndex, newIndex, entityId);
                 to.expandGlobalBounds(new EntityBounds(newPosition, newPosition));
                 var reached = newIndex.getEntityBounds(entityId);
                 if (reached != null) {

@@ -20,6 +20,7 @@ import com.hellblazer.luciferase.common.concurrent.FailureLog;
 import com.hellblazer.luciferase.common.concurrent.PeriodicTask;
 import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.lucien.AbstractSpatialIndex;
+import com.hellblazer.luciferase.lucien.MoveGate;
 import com.hellblazer.luciferase.lucien.SpatialKey;
 import com.hellblazer.luciferase.lucien.entity.EntityBounds;
 import com.hellblazer.luciferase.lucien.entity.EntityID;
@@ -943,6 +944,10 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
         }
 
         // No other thread writes to the tree, or to the trees made from it, until the split is over
+        if (MoveGate.mustNotWait(List.of(treeNode.getSpatialIndex()))) {
+            log.warn("Tree {} is not subdivided: {}", treeId, MoveGate.WHY_REFUSED);
+            return;
+        }
         try (var gates = TreeGates.exclusive(List.of(treeNode.getSpatialIndex()), !mustNotWait())) {
             // This thread is writing to the tree, or the tree went while this waited: the next analysis looks again
             if (gates == null || getTree(treeId) != treeNode) {
@@ -1008,7 +1013,7 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
         if (region != null) {
             region.splitChildren = subdivided.childIds();
         }
-        handingOver(() -> handOver(parent, children));
+        handOver(parent, children);
         reportedSplitRefusals.remove(parent.getTreeId());
         subdivisionCount.incrementAndGet();
 
@@ -1103,6 +1108,11 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
                     var indexes = new ArrayList<AbstractSpatialIndex<Key, ID, Content>>(children.size() + 1);
                     indexes.add(parent.getSpatialIndex());
                     children.forEach(child -> indexes.add(child.getSpatialIndex()));
+                    if (MoveGate.mustNotWait(indexes)) {
+                        log.warn("Tree {} does not take back its children: {}", parent.getTreeId(),
+                                 MoveGate.WHY_REFUSED);
+                        continue;
+                    }
                     try (var gates = TreeGates.exclusive(indexes, !mustNotWait())) {
                         // What was seen may have changed while this waited for the trees
                         if (gates != null && getTree(parent.getTreeId()) == parent
@@ -1203,14 +1213,7 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
         childIds.forEach(parent::removeChildTreeId);
         parent.clearSubdivided();
         densityRegions.get(parentId).splitChildren = null;
-        handingOver(() -> {
-            for (var child : children) {
-                for (var entityId : child.getSpatialIndex().getEntitiesWithPositions().keySet()) {
-                    release(child, entityId, parentId);
-                    duringHandOver.accept(entityId);
-                }
-            }
-        });
+        handingOver(leaving(children), parentId);
         mergeCount.incrementAndGet();
 
         try {
@@ -1298,17 +1301,40 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
         removed.forEach(id -> emitEvent(new ForestEvent.TreeRemoved(clock().currentTimeMillis(), forestId, id)));
     }
 
+    /** An entity a split or a merge has copied on, the tree it is to leave and the tree that has its copy. */
+    private record Leaving<Key extends SpatialKey<Key>, ID extends EntityID, Content>(
+    TreeNode<Key, ID, Content> from, ID entityId, String toTreeId) {
+    }
+
+    /** Every entity of these trees, each to leave its tree. */
+    private List<Leaving<Key, ID, Content>> leaving(List<TreeNode<Key, ID, Content>> trees) {
+        var leaving = new ArrayList<Leaving<Key, ID, Content>>();
+        for (var tree : trees) {
+            for (var entityId : tree.getSpatialIndex().getEntitiesWithPositions().keySet()) {
+                leaving.add(new Leaving<>(tree, entityId, null));
+            }
+        }
+        return leaving;
+    }
+
     /**
      * Run the last step of a split or a merge, which takes out of their old trees the entities that have been copied on,
      * with no query of the forest running. A query that began before the new trees were filled could otherwise have
-     * passed them by and then find the old ones empty.
+     * passed them by and then find the old ones empty. The entity managers are told first, outside the hold.
+     *
+     * @param toTreeId the tree the entities have gone to, or null where each record names its own
      */
-    private void handingOver(Runnable release) {
-        moves.writeLock().lock();
-        try {
-            release.run();
-        } finally {
-            moves.writeLock().unlock();
+    private void handingOver(List<Leaving<Key, ID, Content>> leaving, String toTreeId) {
+        for (var each : leaving) {
+            announceMove(each.from(), each.entityId(), toTreeId != null ? toTreeId : each.toTreeId());
+        }
+        var sources = leaving.stream().map(each -> each.from().getSpatialIndex()).distinct().toList();
+        // A split or a merge refuses a thread that must not wait before it changes anything, so this one waits
+        try (var hold = Objects.requireNonNull(MoveGate.hold(sources), MoveGate.WHY_REFUSED)) {
+            for (var each : leaving) {
+                release(each.from(), each.entityId(), toTreeId != null ? toTreeId : each.toTreeId());
+                duringHandOver.accept(each.entityId());
+            }
         }
     }
 
@@ -1316,15 +1342,16 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
      * Take out of the parent the entities its children now hold. This is the last step of a split.
      */
     private void handOver(TreeNode<Key, ID, Content> parent, List<TreeNode<Key, ID, Content>> children) {
+        var leaving = new ArrayList<Leaving<Key, ID, Content>>();
         for (var entityId : parent.getSpatialIndex().getEntitiesWithPositions().keySet()) {
             for (var child : children) {
                 if (child.getSpatialIndex().containsEntity(entityId)) {
-                    release(parent, entityId, child.getTreeId());
-                    duringHandOver.accept(entityId);
+                    leaving.add(new Leaving<>(parent, entityId, child.getTreeId()));
                     break;
                 }
             }
         }
+        handingOver(leaving, null);
     }
 
     /**
@@ -2314,8 +2341,12 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
      */
     @SuppressWarnings("unchecked")
     private boolean mergeTrees(TreeNode<Key, ID, Content> tree1, TreeNode<Key, ID, Content> tree2) {
-        try (var gates = TreeGates.exclusive(List.of(tree1.getSpatialIndex(), tree2.getSpatialIndex()),
-                                             !mustNotWait())) {
+        var indexes = List.of(tree1.getSpatialIndex(), tree2.getSpatialIndex());
+        if (MoveGate.mustNotWait(indexes)) {
+            log.warn("Trees {} and {} are not merged: {}", tree1.getTreeId(), tree2.getTreeId(), MoveGate.WHY_REFUSED);
+            return false;
+        }
+        try (var gates = TreeGates.exclusive(indexes, !mustNotWait())) {
             if (gates == null) {
                 return false;
             }
@@ -2400,14 +2431,7 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
             }
         }
         // The merge is committed: from here it is not undone, whatever fails
-        handingOver(() -> {
-            for (var source : sources) {
-                for (var entityId : source.getSpatialIndex().getEntitiesWithPositions().keySet()) {
-                    release(source, entityId, mergedId);
-                    duringHandOver.accept(entityId);
-                }
-            }
-        });
+        handingOver(leaving(sources), mergedId);
         mergeCount.incrementAndGet();
 
         // Announce the merge (RDR-010 Luciferase-l4p0): the merged tree was created via addTreeInternal

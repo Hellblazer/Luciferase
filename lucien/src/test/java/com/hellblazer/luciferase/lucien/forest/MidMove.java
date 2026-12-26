@@ -129,6 +129,23 @@ final class MidMove {
         }
     }
 
+    /** Wait until the thread is queued for a lock, parked or in a timed wait for it. */
+    static void awaitQueued(Thread thread) {
+        var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while (true) {
+            var state = thread.getState();
+            if (state == Thread.State.WAITING || state == Thread.State.TIMED_WAITING) {
+                for (var frame : thread.getStackTrace()) {
+                    if (frame.getClassName().startsWith("java.util.concurrent.locks.AbstractQueued")) {
+                        return;
+                    }
+                }
+            }
+            assertTrue(thread.isAlive() && System.nanoTime() < deadline, thread.getName() + " did not wait for a lock");
+            Thread.onSpinWait();
+        }
+    }
+
     /** Wait for the threads; if any is still running after 60 seconds, fail with the stacks of all threads. */
     static void finish(Thread... threads) throws InterruptedException {
         var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60);
