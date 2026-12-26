@@ -518,7 +518,7 @@ public class CollisionDetector {
 
                     var normal = new Vector3f();
                     var penetration = triTriPenetration(v0, v1, v2, ov0, ov1, ov2, normal);
-                    return CollisionResult.collision(center, normal, penetration);
+                    return CollisionResult.collisionTowardFirst(center, normal, penetration);
                 }
             }
         }

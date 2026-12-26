@@ -100,9 +100,10 @@ public abstract sealed class CollisionShape
         public final Point3f  contactPoint;
         /**
          * Unit length, along the line that separates the shapes. Which way it points depends on the pair: box, oriented
-         * box, capsule and hull against one another give it from shape1 (A) toward shape2 (B); a sphere with anything
-         * but a mesh, a capsule or a mesh against a hull, and anything against a heightmap give it from B toward A.
-         * {@link #normalFromFirst} gives it from A toward B for all of those.
+         * box, capsule and hull against one another, and a box against a mesh, give it from shape1 (A) toward shape2
+         * (B); a sphere with anything but a mesh, a capsule or a mesh against a hull, a mesh against a mesh, and
+         * anything against a heightmap give it from B toward A. {@link #normalFromFirst} gives it from A toward B for
+         * all of those.
          */
         public final Vector3f contactNormal;
         public final float    penetrationDepth;
@@ -156,9 +157,9 @@ public abstract sealed class CollisionShape
 
         /**
          * The contact normal turned, where the pair gives it the other way, to point from shape1 toward shape2: what
-         * moves the two apart is shape1 against it and shape2 along it. A new vector; null if nothing collides. A mesh
-         * against anything but a hull or a heightmap gives the normal of one of its triangles, on whichever side its
-         * corners were listed, and that is returned as it is.
+         * moves the two apart is shape1 against it and shape2 along it. A new vector; null if nothing collides. A sphere
+         * or a capsule against a mesh gives the normal of one of its triangles, on whichever side its corners were
+         * listed, and that is returned as it is.
          */
         public Vector3f normalFromFirst() {
             if (contactNormal == null) {

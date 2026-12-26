@@ -454,6 +454,12 @@ public class ImpulseResolverTest {
         sunk.addVertex(new Point3f(9, 12, 10));
         sunk.addVertex(new Point3f(11, 12, 10));
         sunk.addTriangle(0, 1, 2);
+        var level = new TriangleMeshData();
+        level.addVertex(new Point3f(5, 10, 5));
+        level.addVertex(new Point3f(5, 10, 20));
+        level.addVertex(new Point3f(20, 10, 5));
+        level.addTriangle(0, 1, 2);
+        var flat = new MeshShape(new Point3f(), level);
         var unit = new Vector3f(1, 1, 1);
         var post = new CapsuleShape(new Point3f(12, 11, 12), new Point3f(12, 13, 12), 1);
         var block = new BoxShape(middle, half);
@@ -466,6 +472,7 @@ public class ImpulseResolverTest {
                     new CapsuleShape(new Point3f(9, 10.5f, 10), new Point3f(11, 10.5f, 10), 1), resting, ground, below),
         new Overlap("hull, ground", new ConvexHullShape(new Point3f(8, 9.5f, 8), corners), resting, ground, below),
         new Overlap("mesh, ground", new MeshShape(new Point3f(), sunk), resting, ground, below),
+        new Overlap("mesh, mesh", new MeshShape(new Point3f(), sunk.copy()), resting, flat, below),
         new Overlap("box, capsule", new BoxShape(inside, unit), inside, post, middle),
         new Overlap("oriented box, capsule", new OrientedBoxShape(inside, unit, identity), inside, post, middle),
         new Overlap("capsule, capsule",
