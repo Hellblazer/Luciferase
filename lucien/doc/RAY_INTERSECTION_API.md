@@ -182,7 +182,8 @@ Read the table with these in mind.
 - With one in ten boxed, `entitiesInRegion` takes 1.2 to 1.6 times `main`'s time at 10,000 entities on all five
   indices. At 100,000 it takes 1.3 times on `Tetree`, 1.1 on `SFCArrayIndex` and `PyramidIndex`, and less than `main`
   on `Octree` and `Prism`. `bounding` takes up to 1.8 times (`SFCArrayIndex` at 10,000; `Prism` 1.5), and a `Prism` cull
-  at 100,000 takes 1.5 times, where a box is now filed in several prisms.
+  at 100,000 takes 1.5 times, where a box is now filed in several prisms. A `Prism` filed a box in at most 16 when this
+  was measured; it takes at most 4 now (see [PRISM_API.md](PRISM_API.md#the-limit-on-prisms-per-box)).
 - The three passes of a row differ by less than 2 times in most rows and by up to 6 times in a few. `bounding` on
   `Octree` with point entities falls into two groups, near 190 and near 400 µs, on `main` as well as here, so its two
   figures without boxes do not show a difference between the trees.

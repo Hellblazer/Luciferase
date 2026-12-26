@@ -244,10 +244,9 @@ class RegionBoxOracleTest {
 
     private static void assertFiledCoarser(AbstractSpatialIndex<?, LongEntityID, String> index,
                                            Map<LongEntityID, Extent> extents, byte level) {
-        assertTrue(extents.entrySet()
-                          .stream()
-                          .anyMatch(e -> e.getValue().boxed && SmallSpanLimit.filedCoarser(index, e.getKey(), level)),
-                   "a box filed coarser");
+        var boxes = extents.keySet().stream().filter(id -> extents.get(id).boxed).toList();
+        assertTrue(SmallSpanLimit.spansWithin(index, boxes), "the boxes are spanned within the limit");
+        assertTrue(boxes.stream().anyMatch(id -> SmallSpanLimit.filedCoarser(index, id, level)), "a box filed coarser");
     }
 
     private static void assertFrustumsFindBoxes(AbstractSpatialIndex<?, LongEntityID, String> index,

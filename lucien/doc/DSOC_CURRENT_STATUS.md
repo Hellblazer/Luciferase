@@ -1,6 +1,6 @@
 # DSOC (dynamic scene occlusion culling): measured status
 
-**Last Updated**: 2026-12-23
+**Last Updated**: 2026-12-25
 **Status**: Current (Luciferase-8znoq.71; cull shares re-read under Luciferase-yzrg0)
 
 This replaces the July 2025 status page, whose "2.0x speedup", "1.5x to 4x improvement by scene size" and "TBV
@@ -80,18 +80,20 @@ Share of the hidden entity-frames DSOC culls, against the dense oracle (seed 0):
 
 | Scene | Octree | Tetree | Prism |
 | ----- | -----: | -----: | ----: |
-| slabs, arc camera | 70.0% (2631 of 3757) | 72.0% | 65.5% (2462 of 3757) |
-| walls, arc camera | 94.4% (10286 of 10899) | 95.0% | 93.7% (10209 of 10899) |
-| slabs, orbiting rolling camera | 45.1% (564 of 1250) | 47.0% | 45.8% (573 of 1250) |
-| camera inside | 39.3% (157 of 400) | 39.0% (156 of 400) | 39.5% (158 of 400) |
+| slabs, arc camera | 70.0% (2631 of 3757) | 72.0% | 68.9% (2587 of 3757) |
+| walls, arc camera | 94.4% (10286 of 10899) | 95.0% | 94.0% (10242 of 10899) |
+| slabs, orbiting rolling camera | 45.1% (564 of 1250) | 47.0% | 43.4% (543 of 1250) |
+| camera inside | 39.3% (157 of 400) | 39.0% (156 of 400) | 35.0% (140 of 400) |
 | near-plane slabs (near plane 0.001, every other slab across it), camera inside | 25.6% (20 of 78) | 25.6% | 26.9% (21 of 78) |
-| moving entities, deferred moves | 67.4% | 65.8% | 61.5% |
+| moving entities, deferred moves | 67.4% | 65.8% | 63.5% |
 
-The table is what `DsocOcclusionCorrectnessTest` printed on 2026-12-25. The `Prism` column differs from the one of
-2026-12-23 (68.0%, 93.8%, 46.2%, 39.3%, 25.6% and 63.8%, top to bottom). Every scene moves entities, and on that date a moved box
-was refiled in the one prism of its position; it is now refiled in the prisms its box meets, as an insert files it (a
-`Prism` files a box in up to 16). With that one step put back to filing by position, the test prints the 2026-12-23 column
-again. The inserted scene is filed the same either way, and its first frame culls the same. The paragraphs below compare
+The table is what `DsocOcclusionCorrectnessTest` printed on 2026-12-25, with the scenes on a clock that advances 16 ms a
+frame (`DsocOcclusionScene.useFrameClock`), and it prints the same figures each time it is run. Before that the scenes
+read the system clock, so a moved entity's speed, and with it which entities held a temporal bounding volume, depended
+on how long the run took: the `Prism` slab count came out as 2459 or 2462 of 3757. The `Prism` column moves with the
+prisms a box is filed in, at most 4 here (`Prism.MOST_PRISMS_PER_BOX`). With at most 16, earlier the same day, it read
+65.5%, 93.7%, 45.8%, 39.5%, 26.9% and 61.5%, top to bottom. The column of 2026-12-23 (68.0%, 93.8%, 46.2%, 39.3%, 25.6%
+and 63.8%) was printed by code that refiled a moved box in the one prism of its position. The paragraphs below compare
 earlier figures with each other, as measured then.
 
 Two things moved these figures since the figures at PR 412, and they are separate. The standard cull used to miss visible
@@ -107,8 +109,8 @@ and the standard-cull misses in it below) are from the earlier scene and are not
 
 Without the node test (`withEnableNodeOcclusion(false)`) the Octree figures are 65.7% (slabs), 93.7% (walls), 44.6%
 (orbit), 39.3% (camera inside), 25.6% (near plane) and 63.6% (moving); the Tetree 67.5%, 94.3%, 45.2%, 39.0%, 25.6%
-and 63.4%; the Prism figures did not change then. On 2026-12-25 they are the column above in five scenes and 61.1% in the
-moving one. Choosing the face turned to the eye rather than the nearer face by depth
+and 63.4%. On 2026-12-25 the Octree and Tetree figures are the same and the Prism ones are 68.2%, 93.8%, 43.4%, 35.0%,
+26.9% and 63.3%. Choosing the face turned to the eye rather than the nearer face by depth
 changed nothing in the arc, walls and orbit scenes and added 4 entity-frames (14 to 18 of 76) in the earlier near-plane
 scene (near plane 0.005; not re-measured on the current one).
 
@@ -276,6 +278,8 @@ directly. The Z-buffer here is 512 x 512. Break-even is the time per entity take
 | walls | Octree | 50,000 | 48 | 18.869 | 16.877 | 1.08 [0.99..1.15] | 1.01 [0.88..1.16] | 50048 to 6265 | -0.05 us |
 | walls | Tetree | 50,000 | 48 | 36.700 | 33.689 | 1.10 [1.04..1.12] | 1.01 [0.95..1.10] | 50048 to 6211 | -0.07 us |
 | walls | Prism | 10,000 | 48 | 2.624 | 4.835 | 0.54 [0.48..0.58] | 0.51 [0.47..0.55] | 10048 to 1303 | +0.25 us |
+
+The `Prism` rows are from before a `Prism` filed a box in every prism the box reaches, and have not been measured since.
 
 The other 67 rows are in the output of the test. Below 10,000 entities the safety valve switches DSOC off within a few
 hundred frames and the shipped path is the standard cull (ratio 1.00; 15 of the 81 rows were auto-disabled at the end of
