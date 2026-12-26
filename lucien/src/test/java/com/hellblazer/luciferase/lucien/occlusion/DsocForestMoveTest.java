@@ -222,6 +222,24 @@ class DsocForestMoveTest {
         assertEquals(destination, target.getEntityPosition(setup.e));
     }
 
+    /** A move that is refused applies no deferred move: it changes nothing. */
+    @Test
+    void aRefusedForestMoveLeavesADeferredMovePending() throws Exception {
+        var setup = new DsocDeferredMoveTest.Setup(DsocOcclusionScene.OCTREE, true);
+        var forest = new Forest<MortonKey, LongEntityID, String>();
+        var target = new Octree<LongEntityID, String>(new SequentialLongIDGenerator());
+        var from = forest.addTree(index(setup));
+        var to = forest.addTree(target);
+        target.insert(setup.e, new Point3f(1, 1, 1), (byte) 10, "another");
+        deferAMove(setup);
+        var stored = setup.index.getEntityPosition(setup.e);
+
+        assertFalse(forest.moveEntity(setup.e, from, to), "the destination holds the ID");
+
+        assertEquals(1, setup.controller.deferredMoveCount(), "the move is still pending");
+        assertEquals(stored, setup.index.getEntityPosition(setup.e));
+    }
+
     /** The tree a change of level takes the entity to is chosen by where it is, a move DSOC deferred applied. */
     @Test
     void aChangeOfLevelChoosesTheTreeByWhereADeferredMoveTakesTheEntity() throws Exception {

@@ -558,7 +558,9 @@ public class Forest<Key extends SpatialKey<Key>, ID extends EntityID, Content> {
      * @return true if it was moved; false, with nothing changed, if the forest does not hold both trees or they are one,
      *         the source does not hold the entity, the destination already holds the ID or takes no writes, as a split
      *         tree does not, or this thread must not wait for a tree: it is inside a write to a tree (a listener), a
-     *         split, a merge or an entity manager's write, or holds the lock of one of the forest's indexes
+     *         split, a merge or an entity manager's write, or holds the lock of one of the forest's indexes. One case
+     *         differs: if another writer removes the entity from the source while this call runs, the call returns false
+     *         after it has applied the source's deferred moves
      */
     public boolean moveEntity(ID entityId, String fromTreeId, String toTreeId) {
         Objects.requireNonNull(entityId, "entityId cannot be null");
@@ -584,15 +586,19 @@ public class Forest<Key extends SpatialKey<Key>, ID extends EntityID, Content> {
                          entityId, fromTreeId, toTreeId);
                 return false;
             }
-            // A move DSOC has deferred is pending in the source's index, and would be dropped with the entity
-            source.applyDeferredMoves();
-            var position = source.getEntityPosition(entityId);
-            if (position == null) {
+            // Every refusal comes before anything is written, the deferred moves included
+            if (!source.containsEntity(entityId)) {
                 return false;
             }
             if (target.containsEntity(entityId)) {
                 log.warn("Entity {} stays in tree {}: tree {} already holds that ID", entityId, fromTreeId, toTreeId);
                 return false;
+            }
+            // A move DSOC has deferred is pending in the source's index, and would be dropped with the entity
+            source.applyDeferredMoves();
+            var position = source.getEntityPosition(entityId);
+            if (position == null) {
+                return false; // removed while the call ran
             }
             copyEntity(source, entityId, position, targetTree);
             release(sourceTree, entityId, targetTree, position);

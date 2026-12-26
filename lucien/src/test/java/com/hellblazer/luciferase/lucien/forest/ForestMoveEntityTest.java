@@ -66,6 +66,39 @@ class ForestMoveEntityTest {
         assertEquals(cursor, forest.departures.tail(), "nothing is noted");
     }
 
+    /**
+     * The destination is removed while the move waits for it: a second forest still holds the index, so it takes writes,
+     * and only the move's own look at the forest's trees keeps a copy out of the removed one.
+     */
+    @Test
+    void aDestinationRemovedWhileTheMoveWaitsTakesNoCopy() throws Exception {
+        var forest = new Forest<MortonKey, LongEntityID, String>();
+        var source = index();
+        var target = index();
+        var from = forest.addTree(source);
+        var to = forest.addTree(target);
+        new Forest<MortonKey, LongEntityID, String>().addTree(target);
+        source.insert(E, AT, (byte) 10, "content");
+        var moved = new AtomicReference<Boolean>();
+        var cursor = forest.departures.tail();
+        var gate = ForestLockFixture.gate(target).writeLock();
+        Thread mover;
+        gate.lock();
+        try {
+            mover = MidMove.start("mover", () -> moved.set(forest.moveEntity(E, from, to)));
+            MidMove.awaitQueued(mover);
+            assertTrue(forest.removeTree(to), "removed while the move waits");
+        } finally {
+            gate.unlock();
+        }
+        MidMove.finish(mover);
+
+        assertEquals(Boolean.FALSE, moved.get());
+        assertTrue(source.containsEntity(E));
+        assertFalse(target.containsEntity(E), "no copy in the removed tree");
+        assertEquals(cursor, forest.departures.tail(), "nothing is noted");
+    }
+
     @Test
     void aSplitTreeTakesNoMove() {
         var forest = new Forest<MortonKey, LongEntityID, String>();

@@ -21,6 +21,7 @@ import java.util.Set;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static com.hellblazer.luciferase.lucien.forest.Movers.AT;
@@ -112,13 +113,28 @@ class ForestDepartureTest {
 
     /**
      * A tree's level is known before the tree is published: an entity moved into it as soon as a mover can see it takes
-     * its level records with it. The move is made while the forest, having published the tree, reads its count.
+     * its level records with it. The mover looks for the tree where the level is about to be recorded, and moves there if
+     * it can already see it, and otherwise while the forest, having published the tree, reads its count.
      */
     @Test
     void anEntityMovedIntoATreeBeingAddedTakesItsLevelWithIt() {
         var moveIn = new AtomicBoolean();
-        var forest = new HierarchicalForest<MortonKey, LongEntityID, String>(ids);
         var source = index();
+        var into = new AtomicReference<Octree<LongEntityID, String>>();
+        Runnable move = () -> {
+            if (moveIn.compareAndSet(true, false)) {
+                elsewhere(() -> balance(source, into.get(), new ForestLoadBalancer<>()));
+            }
+        };
+        var forest = new HierarchicalForest<MortonKey, LongEntityID, String>(ids) {
+            @Override
+            void treePublishing(String treeId, TreeMetadata metadata) {
+                if (getTree(treeId) != null) {
+                    move.run(); // published already: the mover is ahead of the level record
+                }
+                super.treePublishing(treeId, metadata);
+            }
+        };
         var sourceId = forest.addTree(source, Movers.level(0));
         forest.getTree(sourceId).expandGlobalBounds(new EntityBounds(AT, AT));
         forest.insertAtLevel(E, "content", AT, 0, null);
@@ -126,13 +142,11 @@ class ForestDepartureTest {
         var target = new Octree<LongEntityID, String>(ids, 10, (byte) 20) {
             @Override
             public int entityCount() {
-                if (moveIn.compareAndSet(true, false)) {
-                    var into = this;
-                    elsewhere(() -> balance(source, into, new ForestLoadBalancer<>()));
-                }
+                move.run();
                 return super.entityCount();
             }
         };
+        into.set(target);
         moveIn.set(true);
 
         forest.addTree(target, Movers.level(1));
