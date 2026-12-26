@@ -28,7 +28,7 @@
         <protobuf.version>4.28.3</protobuf.version>
         <javafx.version>${java.target.version}</javafx.version>
         <prime-mover.version>1.0.6</prime-mover.version>
-        <delos.version>0.5.2</delos.version>
+        <delos.version>0.5.3</delos.version>
         <jmh.version>1.37</jmh.version>
         <lwjgl.version>3.3.6</lwjgl.version>
         <!-- Default LWJGL natives - will be overridden by profiles -->
@@ -37,6 +37,8 @@
         <javalin.version>6.3.0</javalin.version>
         <graalvm.polyglot.version>25.0.3</graalvm.polyglot.version>
         <test.forks>15</test.forks>
+        <!-- What a module adds to the arguments of its test JVMs. -->
+        <surefire.extra.argLine/>
         <!-- One version for surefire and failsafe (simulation). -->
         <surefire.plugin.version>3.7.0</surefire.plugin.version>
         <!-- failsafe 3.6.0 stopped honouring -DskipTests (SUREFIRE-823); simulation binds
@@ -776,7 +778,7 @@
                     <configuration>
                         <forkCount>${test.forks}</forkCount>
                         <useModulePath>false</useModulePath>
-                        <argLine>-Djava.awt.headless=true --enable-preview --add-modules jdk.incubator.vector --enable-native-access=ALL-UNNAMED</argLine>
+                        <argLine>-Djava.awt.headless=true --enable-preview --add-modules jdk.incubator.vector --enable-native-access=ALL-UNNAMED ${surefire.extra.argLine}</argLine>
                         <environmentVariables>
                             <CI>${env.CI}</CI>
                         </environmentVariables>

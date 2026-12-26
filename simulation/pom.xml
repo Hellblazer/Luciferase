@@ -22,6 +22,9 @@
              merge such a value: a literal here overrides -Dtest.forks for this module
              (Luciferase-8znoq.90). -->
         <simulation.forkCount>${test.forks}</simulation.forkCount>
+        <!-- consensus/choam's ClusterThreads lists a cluster's virtual threads from the JDK's thread
+             containers, so that waiting for them to end needs no thread dump (JDK-8364314). -->
+        <surefire.extra.argLine>--add-exports java.base/jdk.internal.vm=ALL-UNNAMED</surefire.extra.argLine>
     </properties>
 
     <dependencies>
