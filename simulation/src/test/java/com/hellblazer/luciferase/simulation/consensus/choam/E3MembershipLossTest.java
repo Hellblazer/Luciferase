@@ -110,9 +110,9 @@ class E3MembershipLossTest {
      * a quorum of the founders has certified it or more than t members report it, and goes on from it, there being no
      * later checkpoint (Delos ADR-0020, "Taking the genesis"). Each block it replays is checked against the
      * certifications of the committee of its view, so it does not matter how few hand it over, and two survivors cannot
-     * add a block: the returned members end at the survivors' height, as clients with no seat. The Delos session
-     * confirmed this as intended (2026-12-26, from the ADR and the code). After a later checkpoint a returned member
-     * would join from that instead, so the test asserts that there is none. On 0.5.2 the returned members got no log.
+     * add a block: the returned members end at the survivors' height, as clients with no seat. Delos intends this
+     * (ADR-0020 and the code). After a later checkpoint a returned member would join from that instead, so the test
+     * asserts that there is none. On 0.5.2 the returned members got no log.
      */
     @Test
     @Timeout(value = 60, unit = TimeUnit.SECONDS)
