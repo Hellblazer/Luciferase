@@ -1117,12 +1117,14 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
     }
 
     /**
-     * Record a move at {@code level}. A move from the root keeps the level asked for before: {@code level} is then the
-     * deepest the walk may go, taken from where the entity is filed.
+     * Record a move at {@code level}. A move that walks from the root keeps the level asked for before: {@code level} is
+     * then only the deepest the walk may go. With no nodes that split there is no walk, and a move from the root is a
+     * move at {@code level}.
      */
     private void recordMove(ID entityId, byte level, boolean fromRoot) {
         var manager = core.entityManager();
-        manager.recordAsked(entityId, fromRoot ? manager.getInsertLevel(entityId) : level, fromRoot);
+        var walks = fromRoot && callback.hasNodeHierarchy();
+        manager.recordAsked(entityId, walks ? manager.getInsertLevel(entityId) : level, fromRoot);
     }
 
     /**

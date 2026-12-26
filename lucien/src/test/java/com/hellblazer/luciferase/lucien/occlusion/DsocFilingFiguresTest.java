@@ -11,6 +11,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -55,7 +56,7 @@ class DsocFilingFiguresTest {
     /** Hidden entity-frames DSOC culls, of those the dense oracle finds hidden. */
     private record Culled(int culled, int hidden) {
         String percent() {
-            return String.format("%.1f%%", 100.0 * culled / hidden);
+            return String.format(Locale.ROOT, "%.1f%%", 100.0 * culled / hidden);
         }
     }
 

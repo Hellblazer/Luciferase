@@ -753,6 +753,13 @@ class SpanningCapTest {
         assertTrue(entities.updatePosition(ID, AT));
 
         assertOneNode(to, ID);
+        if (kind == Kind.PYRAMID) {
+            // No node of this index splits, so the move within the tree is at the level asked for: a walk from the
+            // root would end at level 0 and file the box there
+            var asked = (int) to.calculateSpatialIndex(AT, LEVEL).getLevel();
+            assertTrue(asked > 0, "fixture: the position's cell at that level is below the root");
+            assertEquals(List.of(asked), levels(to, ID), "held where the level asked for files the position");
+        }
         assertFound(to, kind, ID);
     }
 

@@ -65,12 +65,13 @@ public class Prism<ID extends com.hellblazer.luciferase.lucien.entity.EntityID, 
      * spanning policy's limit alone (1000 by default) let a box a few cells wide take hundreds of entries. A box that
      * reaches more than this is filed at the finest coarser level at which it does not, unless that is more than
      * {@link #LEVELS_PAST_BOX_SIZE} levels past its size level. A lower figure leaves fewer occupied prisms, and the
-     * region ({@code entitiesInRegion}, {@code bounding}, {@code boundedBy}), ray, plane, frustum, occlusion, k-nearest
-     * and collision queries of this index walk every one of them ({@code lucien/doc/PRISM_API.md} has the figures for
-     * 2, 4, 8 and 16). {@code lookup} and {@code enclosing} read the cells around a position, and the {@code findIn}
-     * queries test every entity. The filing changes what the reads by prism ({@code lookup}, {@code enclosing}, {@code bounding}, {@code boundedBy})
-     * answer and how much the occlusion cull hides, and not what the region, ray, frustum, plane, k-nearest, collision
-     * or {@code findIn} queries report.
+     * region ({@code entitiesInRegion}, {@code bounding}, {@code boundedBy}), ray, plane, frustum, occlusion and
+     * k-nearest queries of this index, and its collision queries of one entity or of a region, walk every one of them
+     * ({@code lucien/doc/PRISM_API.md} has the figures for 2, 4, 8 and 16). {@code lookup} and {@code enclosing} read the
+     * cells around a position, and {@code findAllCollisions}, like the {@code findIn} queries, goes over every entity.
+     * The filing changes what the reads by prism ({@code lookup}, {@code enclosing}, {@code bounding},
+     * {@code boundedBy}) answer and how much the occlusion cull hides, and not what the region, ray, frustum, plane,
+     * k-nearest, collision or {@code findIn} queries report.
      */
     public static final int MOST_PRISMS_PER_BOX = 4;
 
@@ -100,6 +101,12 @@ public class Prism<ID extends com.hellblazer.luciferase.lucien.entity.EntityID, 
 
     /** {@link #LEVELS_PAST_BOX_SIZE}, except in a test; {@link Integer#MAX_VALUE} for no floor. */
     int levelsPastBoxSize = LEVELS_PAST_BOX_SIZE;
+
+    /**
+     * False, except in a test that measures the rule not shipped: the size level is then set by the x and y widths
+     * alone, and the floor stops only a box that reaches at most {@link #MOST_PRISMS_AT_THE_FLOOR} prisms there.
+     */
+    boolean sizeLevelFromFootprint;
 
     private final float worldSize;
     private final int maxLevel;
@@ -461,8 +468,11 @@ public class Prism<ID extends com.hellblazer.luciferase.lucien.entity.EntityID, 
             }
             // two prisms to a square of the grid: the box reaches at least half of this many
             var count = 2.0 * (high[0] - low[0] + 1) * (high[1] - low[1] + 1) * (high[2] - low[2] + 1);
-            var allowed = count <= mostPrismsPerBox || cellLevel <= floor;
-            if (cellLevel == 0 || allowed && withinSpanningLimit(min, max, low, high, cellLevel, count, cap)) {
+            var fits = count <= mostPrismsPerBox;
+            // With the size level of the footprint a tall box meets many layers at the floor, so the bound is counted
+            var atMost = sizeLevelFromFootprint && !fits ? Math.min(cap, MOST_PRISMS_AT_THE_FLOOR) : cap;
+            var allowed = fits || cellLevel <= floor;
+            if (cellLevel == 0 || allowed && withinSpanningLimit(min, max, low, high, cellLevel, count, atMost)) {
                 break;
             }
             cellLevel--;
@@ -533,7 +543,7 @@ public class Prism<ID extends com.hellblazer.luciferase.lucien.entity.EntityID, 
      */
     private byte finestLevelAsWideAs(float[] min, float[] max, byte finest) {
         var widest = 0.0;
-        for (var axis = 0; axis < 3; axis++) {
+        for (var axis = 0; axis < (sizeLevelFromFootprint ? 2 : 3); axis++) {
             widest = Math.max(widest, (double) Math.min(max[axis], worldSize) - Math.max(min[axis], 0));
         }
         var level = finest;

@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 package com.hellblazer.luciferase.lucien;
 
+import com.hellblazer.luciferase.lucien.collision.BoxShape;
 import com.hellblazer.luciferase.lucien.entity.EntityBounds;
+import com.hellblazer.luciferase.lucien.entity.EntityData;
 import com.hellblazer.luciferase.lucien.entity.EntitySpanningPolicy;
 import com.hellblazer.luciferase.lucien.entity.LongEntityID;
 import com.hellblazer.luciferase.lucien.entity.SequentialLongIDGenerator;
@@ -187,6 +189,85 @@ class ManagerWriteUnionTest {
             node.boundsUnion(boundsOf);
             assertEquals(0, reads.get(), "bounds read by the second union of " + key);
         }
+    }
+
+    /** A union read while a location was missing was made with the box of then: recording it again drops that union. */
+    @ParameterizedTest
+    @EnumSource(Index.class)
+    void aBoxChangedWhileALocationWasMissingIsSeenOnceItIsRecordedAgain(Index kind) {
+        removedQueriedChangedAndRecorded(holding(kind));
+    }
+
+    private <K extends SpatialKey<K>> void removedQueriedChangedAndRecorded(
+    AbstractSpatialIndex<K, LongEntityID, String> index) {
+        var manager = index.getEntityManager();
+        var keys = List.copyOf(manager.getEntityLocations(id));
+        keys.forEach(key -> manager.removeEntityLocation(id, key));
+        Found.in(index);
+        manager.setEntityBounds(id, BIG);
+
+        keys.forEach(key -> manager.addEntityLocation(id, key));
+
+        assertFoundEverywhere(index);
+    }
+
+    /** A record the manager has dropped tells nothing: its id is another entity's by now. */
+    @ParameterizedTest
+    @EnumSource(Index.class)
+    void aWriteThroughADroppedRecordDoesNotSpeakForTheEntityMadeAgain(Index kind) {
+        writtenThroughADroppedRecord(holding(kind));
+    }
+
+    private <K extends SpatialKey<K>> void writtenThroughADroppedRecord(
+    AbstractSpatialIndex<K, LongEntityID, String> index) {
+        var manager = index.getEntityManager();
+        var dropped = manager.getEntity(id);
+        var keys = List.copyOf(manager.getEntityLocations(id));
+        manager.removeEntity(id);
+        manager.createOrUpdateEntity(id, "a", AT, SMALL);
+        Found.in(index);
+
+        keys.forEach(dropped::removeLocation);
+        keys.forEach(dropped::addLocation);
+        Found.in(index);
+        manager.setEntityBounds(id, BIG);
+
+        assertFoundEverywhere(index);
+    }
+
+    /**
+     * Every insert records a location, so the index hears of records only once a location has been removed with its node
+     * still listing the entity: not from its own moves and removals, nor from a write it takes back.
+     */
+    @ParameterizedTest
+    @EnumSource(Index.class)
+    void theIndexHearsOfRecordsOnlyAfterALocationIsRemovedFromUnderItsNode(Index kind) throws Exception {
+        var index = holding(kind);
+        var manager = index.getEntityManager();
+        var listeners = manager.getClass().getDeclaredField("recordedLocationListeners");
+        listeners.setAccessible(true);
+        var other = new LongEntityID(2);
+        index.insert(other, AT, kind.level, "b", SMALL);
+        index.updateEntity(id, new Point3f(3000, 3000, 3000), kind.level);
+        index.setCollisionShape(id, new BoxShape(new Point3f(3000, 3000, 3000), 10, 10, 10));
+        index.removeEntity(other);
+        // a write taken back, which had moved an entity the index held
+        var held = index.getEntityLocations(id);
+        assertThrows(RuntimeException.class,
+                     () -> movedThenRefused(index, new Point3f(7000, 7000, 7000), kind.level));
+        assertEquals(held, index.getEntityLocations(id), "put back where it was");
+        assertEquals(List.of(), listeners.get(manager), "no location has been removed from under a node");
+
+        removeFromRecord(index, id);
+        assertEquals(1, ((List<?>) listeners.get(manager)).size(), "heard of from the first such removal");
+        removeFromRecord(index, id);
+        assertEquals(1, ((List<?>) listeners.get(manager)).size(), "once");
+    }
+
+    private <K extends SpatialKey<K>> void movedThenRefused(AbstractSpatialIndex<K, LongEntityID, String> index,
+                                                            Point3f to, byte level) {
+        index.insertAllOrNothing(List.of(new EntityData<>(id, to, level, "a", null),
+                                         new EntityData<>(new LongEntityID(9), null, level, "c", null)));
     }
 
     /** And when a query came between the two writes, and read the unions again. */

@@ -322,10 +322,11 @@ small boxes in the large world), so a difference of that size in one operation s
 
 Over 100 queries of each kind in each scene, the region, frustum, ray, k-nearest and entity collision queries reported
 the same entities under every rule, and so did the collisions of 10 regions. The region (`entitiesInRegion`, `bounding`,
-`boundedBy`), ray, plane, frustum, occlusion, k-nearest and collision queries of a `Prism` walk every occupied prism,
-which is what the filing changes the cost of. `lookup` and `enclosing` read the cells around a position, and the `findIn`
-queries test every entity. The reads by prism answer differently: `lookup`, `enclosing`, `bounding` and `boundedBy`
-report what is filed in a prism, and a coarser prism holds more.
+`boundedBy`), ray, plane, frustum, occlusion and k-nearest queries of a `Prism`, and its collision queries of one
+entity or of a region, walk every occupied prism, which is what the filing changes the cost of. `lookup` and `enclosing`
+read the cells around a position, and `findAllCollisions`, like the `findIn` queries, goes over every entity. The reads
+by prism answer differently: `lookup`, `enclosing`, `bounding` and `boundedBy` report what is filed in a prism, and a
+coarser prism holds more.
 
 On the evenly spread, flat and long scenes the shipped rule takes 0.85 to 1.16 times what 4 with no floor takes, and a
 second run of the test gave 0.87 to 1.23. The occlusion cull hides the same, `lookup` returns the same and `bounding` and

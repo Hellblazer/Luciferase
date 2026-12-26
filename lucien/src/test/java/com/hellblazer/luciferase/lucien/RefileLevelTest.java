@@ -168,6 +168,66 @@ class RefileLevelTest {
                    "filed at the level moved at: " + index.getEntityLocations(id));
     }
 
+    /**
+     * Without nodes that split there is no walk from the root: a move from the root is a move at the level given, and
+     * that is the level a later change of the box files for.
+     */
+    @ParameterizedTest
+    @EnumSource(value = Index.class, names = { "SFC_ARRAY", "PYRAMID", "PRISM" })
+    void aMoveFromTheRootWithNoNodeHierarchyIsAMoveAtTheLevelGiven(Index kind) {
+        var index = kind.create();
+        index.insert(id, kind.at, kind.level, "a");
+        var finer = (byte) (kind.level + 2);
+
+        index.updateEntityFromRoot(id, kind.at, finer);
+        index.setCollisionShape(id, small(kind));
+
+        assertTrue(index.lookup(kind.at, finer).contains(id), "found at its position at the level moved at");
+        assertEquals(finer, index.getEntityManager().getInsertLevel(id), "the level asked");
+    }
+
+    /** The level asked for is not the level held at, once a split has passed a point down. */
+    @Test
+    void aReshapeKeepsTheLevelAskedOfAPointASplitPassedDown() {
+        var index = new Octree<LongEntityID, String>(new SequentialLongIDGenerator(), 1, (byte) 21,
+                                                     EntitySpanningPolicy.withSpanning());
+        var at = Index.OCTREE.at;
+        index.insert(id, at, (byte) 10, "a");
+        index.insert(new LongEntityID(2), new Point3f(at.x - 700, at.y, at.z), (byte) 10, "b");
+        index.insert(new LongEntityID(3), new Point3f(at.x - 700, at.y - 600, at.z), (byte) 10, "c");
+        assertTrue(index.getEntityManager().getFilingLevel(id) > 10, "passed down: " + index.getEntityLocations(id));
+
+        index.setCollisionShape(id, small(Index.OCTREE));
+
+        assertEquals((byte) 10, index.getEntityManager().getInsertLevel(id), "the level asked");
+    }
+
+    /** A pyramid key of a level can be a tetrahedron of a shallower one: the cell held does not say the level asked. */
+    @Test
+    void aReshapeFilesAPyramidPointInAShallowerTetrahedronForTheLevelAsked() {
+        var random = new Random(495);
+        var shallower = 0;
+        for (var i = 0; i < 100; i++) {
+            var at = new Point3f(1000 + random.nextFloat() * 500_000, 1000 + random.nextFloat() * 500_000,
+                                 1000 + random.nextFloat() * 500_000);
+            var index = Index.PYRAMID.create();
+            index.insert(id, at, (byte) 10, "a");
+            if (index.getEntityManager().getFilingLevel(id) == 10) {
+                continue;
+            }
+            shallower++;
+            var shape = new BoxShape(new Point3f(at), 40, 40, 40);
+            var fresh = Index.PYRAMID.create();
+            fresh.insert(id, at, (byte) 10, "a", shape.getAABB());
+
+            index.setCollisionShape(id, shape);
+
+            assertEquals(fresh.getEntityLocations(id), index.getEntityLocations(id), "cells for " + at);
+            assertEquals((byte) 10, index.getEntityManager().getInsertLevel(id), "the level asked for " + at);
+        }
+        assertTrue(shallower > 0, "some positions are in a shallower tetrahedron");
+    }
+
     @Test
     void aPrismBoxAtTheRootReshapedSmallIsFoundAtItsOwnPosition() {
         var prism = new Prism<LongEntityID, String>(new SequentialLongIDGenerator(), 1024, 21);

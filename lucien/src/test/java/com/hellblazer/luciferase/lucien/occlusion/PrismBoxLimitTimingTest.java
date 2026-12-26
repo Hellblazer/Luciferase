@@ -46,16 +46,21 @@ class PrismBoxLimitTimingTest {
      * A limit on the prisms a box takes, and how many levels past the box's size level it may make the box coarser to
      * keep it: {@link #OFF} for no such floor.
      */
-    private record Rule(String name, int limit, int levelsPastBoxSize) {
+    private record Rule(String name, int limit, int levelsPastBoxSize, boolean fromFootprint) {
+        private Rule(String name, int limit, int levelsPastBoxSize) {
+            this(name, limit, levelsPastBoxSize, false);
+        }
     }
 
     private static final int    OFF    = Integer.MAX_VALUE;
     /**
      * The first is the shipped rule, 4 with a floor two levels past the size level (C2): ratios are taken against it.
-     * C0 has the floor at the size level, and the L rules are a limit alone.
+     * C0 has the floor at the size level, and the L rules are a limit alone. F2 is a rule measured and not shipped: C2
+     * with the size level set by the x and y widths, and the floor stopping only at 12 prisms or fewer.
      */
     private static final Rule[] RULES  = { new Rule("C2", 4, 2), new Rule("L4", 4, OFF), new Rule("L2", 2, OFF),
-                                           new Rule("L8", 8, OFF), new Rule("L16", 16, OFF), new Rule("C0", 4, 0) };
+                                           new Rule("L8", 8, OFF), new Rule("L16", 16, OFF), new Rule("C0", 4, 0),
+                                           new Rule("F2", 4, 2, true) };
     private static final int   PASSES = 3;
     private static final int   WARM   = 2;
     private static final int   ROUNDS = 9;
@@ -72,6 +77,8 @@ class PrismBoxLimitTimingTest {
         LONG,
         /** Two wide in x and y and tall in z, about the central axis: the z half-width is the scene's. */
         TALL,
+        /** As {@link #TALL}, centres uniform in the world. */
+        TALL_UNIFORM,
         /** Cubes about the world's central axis: x and y within a half-width of the middle. */
         AXIS,
         /** Cubes about the world's mid-planes: one coordinate, taken at random, within a half-width of the middle. */
@@ -91,7 +98,8 @@ class PrismBoxLimitTimingTest {
     new Scene("long boxes", 65_536, (byte) 5, Placement.LONG, 100, 1000, 10_000),
     new Scene("boxes on the central axis", 65_536, (byte) 5, Placement.AXIS, 1, 1000, 10_000),
     new Scene("boxes on the mid-planes", 65_536, (byte) 5, Placement.PLANES, 1, 1000, 10_000),
-    new Scene("tall boxes on the central axis", 1024, (byte) 5, Placement.TALL, 128, 128, 10_000) };
+    new Scene("tall boxes on the central axis", 1024, (byte) 5, Placement.TALL, 128, 128, 10_000),
+    new Scene("tall boxes spread evenly", 1024, (byte) 5, Placement.TALL_UNIFORM, 128, 128, 10_000) };
 
     private static Point3f point(Random random, float world) {
         return new Point3f(world * (0.02f + 0.96f * random.nextFloat()), world * (0.02f + 0.96f * random.nextFloat()),
@@ -107,6 +115,9 @@ class PrismBoxLimitTimingTest {
             var past = Prism.class.getDeclaredField("levelsPastBoxSize");
             past.setAccessible(true);
             past.setInt(index, rule.levelsPastBoxSize());
+            var footprint = Prism.class.getDeclaredField("sizeLevelFromFootprint");
+            footprint.setAccessible(true);
+            footprint.setBoolean(index, rule.fromFootprint());
         } catch (ReflectiveOperationException e) {
             throw new AssertionError(e);
         }
@@ -134,6 +145,10 @@ class PrismBoxLimitTimingTest {
                     half.y = 1;
                     p.x = middle + (2 * random.nextFloat() - 1);
                     p.y = middle + (2 * random.nextFloat() - 1);
+                }
+                case TALL_UNIFORM -> {
+                    half.x = 1;
+                    half.y = 1;
                 }
                 case AXIS -> {
                     p.x = middle + (2 * random.nextFloat() - 1) * h;
@@ -186,7 +201,8 @@ class PrismBoxLimitTimingTest {
         }
         var largest = 2 * s.maxHalf();
         // no box of the scene is an occluder: the slabs are
-        var boxVolume = s.placement() == Placement.TALL ? 2 * 2 * largest : largest * largest * largest;
+        var tall = s.placement() == Placement.TALL || s.placement() == Placement.TALL_UNIFORM;
+        var boxVolume = tall ? 2 * 2 * largest : largest * largest * largest;
         index.enableDSOC(DSOCConfiguration.defaultConfig()
                                           .withEnabled(true)
                                           .withEnableHierarchicalOcclusion(true)
@@ -277,6 +293,32 @@ class PrismBoxLimitTimingTest {
 
     private static String pair(LongEntityID a, LongEntityID b) {
         return Math.min(a.getValue(), b.getValue()) + "-" + Math.max(a.getValue(), b.getValue());
+    }
+
+    /** Where no box is much taller than it is wide, the rule not shipped files as the shipped one does. */
+    @Test
+    void theFootprintRuleFilesBoxesNotTallerThanWideAlike() {
+        for (var s : SCENES) {
+            var shipped = build(s, RULES[0]);
+            var other = build(s, RULES[RULES.length - 1]);
+            var differ = 0;
+            var entries = 0L;
+            var otherEntries = 0L;
+            for (int i = 0; i < s.n(); i++) {
+                var id = new LongEntityID(i);
+                var cells = shipped.getEntityLocations(id);
+                var otherCells = other.getEntityLocations(id);
+                differ += cells.equals(otherCells) ? 0 : 1;
+                entries += cells.size();
+                otherEntries += otherCells.size();
+            }
+            System.out.printf("PRISM-LIMIT FOOTPRINT | %s | boxes filed differently=%d of %d | listings %d and %d%n",
+                              s.name(), differ, s.n(), entries, otherEntries);
+            if (s.placement() == Placement.UNIFORM || s.placement() == Placement.AXIS
+            || s.placement() == Placement.PLANES || s.placement() == Placement.FLAT) {
+                assertEquals(0, differ, s.name());
+            }
+        }
     }
 
     @Test

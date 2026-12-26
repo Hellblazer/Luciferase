@@ -55,7 +55,7 @@ public class Entity<Key extends SpatialKey<Key>, Content> {
     private volatile CollisionShape collisionShape;
     private volatile EntityBounds   shapeBox; // the box the shape gave, to know it from one given since
     private volatile EntityDynamics dynamics; // Optional dynamics tracking
-    private          PositionOwner<Key> owner; // guarded by this
+    private volatile PositionOwner<Key> owner; // written under this
     private          boolean        managed;  // guarded by this: the write in progress is the owner's
 
     /**
@@ -93,7 +93,7 @@ public class Entity<Key extends SpatialKey<Key>, Content> {
      */
     public void addLocation(Key sfcIndex) {
         if (locations.add(sfcIndex)) {
-            var holder = holder();
+            var holder = owner;
             if (holder != null) {
                 holder.recorded(sfcIndex);
             }
@@ -104,7 +104,7 @@ public class Entity<Key extends SpatialKey<Key>, Content> {
      * Clear all locations
      */
     public void clearLocations() {
-        var holder = holder();
+        var holder = owner;
         if (holder == null) {
             locations.clear();
             return;
@@ -122,10 +122,6 @@ public class Entity<Key extends SpatialKey<Key>, Content> {
      */
     void leftNodes() {
         locations.clear();
-    }
-
-    private synchronized PositionOwner<Key> holder() {
-        return owner;
     }
 
     /**
@@ -198,7 +194,7 @@ public class Entity<Key extends SpatialKey<Key>, Content> {
      */
     public void removeLocation(Key sfcIndex) {
         if (locations.remove(sfcIndex)) {
-            var holder = holder();
+            var holder = owner;
             if (holder != null) {
                 holder.forgot(sfcIndex);
             }

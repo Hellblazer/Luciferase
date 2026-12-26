@@ -130,10 +130,13 @@ public class SpatialNodeImpl<ID extends EntityID> implements SpatialNodeStorage<
     public EntityBounds boundsUnion(Function<ID, EntityBounds> boundsOf) {
         // before the bounds are read: a writer that still sees false changed them before this read
         unionRead = true;
+        // whether an entity is untold of before the version: keepUnionFor moves the version before it takes the entity
+        // off, so a read that no longer finds it there finds the union held out of date
+        var unknown = untold;
+        var orphaned = unknown != null && !unknown.isEmpty();
         var version = unionVersion;
         var held = union;
-        var unknown = untold;
-        if (held != null && held.version() == version && (unknown == null || unknown.isEmpty())) {
+        if (held != null && held.version() == version && !orphaned) {
             return held.box();
         }
         float loX = Float.MAX_VALUE, loY = Float.MAX_VALUE, loZ = Float.MAX_VALUE;
@@ -169,9 +172,11 @@ public class SpatialNodeImpl<ID extends EntityID> implements SpatialNodeStorage<
 
     /** The entity records this node as a location again (see {@link #stopKeepingUnionFor}). */
     public synchronized void keepUnionFor(ID entityId) {
-        if (untold != null && untold.remove(entityId)) {
-            // its bounds may have changed while this node was not told: the union held is not to be used
+        if (untold != null && untold.contains(entityId)) {
+            // its bounds may have changed while this node was not told: the union held is not to be used, and the
+            // version says so before the entity is off the list (see boundsUnion)
             unionVersion++;
+            untold.remove(entityId);
         }
     }
 

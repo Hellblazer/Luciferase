@@ -93,8 +93,8 @@ test asserts the culled counts of the table and that the scenes ran on that cloc
 clock, so a moved entity's speed, and with it which entities held a temporal bounding volume, depended on how long the
 run took: the `Prism` slab count came out as 2459 or 2462 of 3757.
 
-The figures of the next paragraphs, and the ones without the node test below, are asserted by `DsocFilingFiguresTest`,
-committed in `77955417e`. The frame time decides the slab count: with boxes filed in at most 16 prisms the slab scene
+The figures of the next paragraphs, apart from the column of 2026-12-23, and the ones without the node test below are
+asserted by `DsocFilingFiguresTest`, committed in `77955417e`. The frame time decides the slab count: with boxes filed in at most 16 prisms the slab scene
 culls 2459 with frames of 0, 100 or 1,000 ms and 2462 with frames of 1, 4 or 16 ms, and under the shipped rule it culls
 2587 with all of them. The `Prism` column moves with the prisms a box is filed in, here by the shipped rule of
 [PRISM_API.md](PRISM_API.md#the-limit-on-prisms-per-box) (at most 4, with a floor two levels past the box's size level).

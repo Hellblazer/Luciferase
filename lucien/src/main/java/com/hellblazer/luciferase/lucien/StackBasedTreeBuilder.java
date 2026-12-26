@@ -52,6 +52,8 @@ public class StackBasedTreeBuilder<Key extends SpatialKey<Key>, ID extends Entit
     private              ProgressListener progressListener;
     private              int              maxDepthReached   = 0;
     private              Consumer<ID>     onNewId;
+    // The start level of the build in progress: what every entity it stores was asked for
+    private              byte             askedLevel;
 
     public StackBasedTreeBuilder(BuildConfig config) {
         this(config, Clock.system());
@@ -107,6 +109,7 @@ public class StackBasedTreeBuilder<Key extends SpatialKey<Key>, ID extends Entit
     public BuildResult buildTree(StackBuilderHost<Key, ID, Content> index, List<Point3f> positions,
                                  List<Content> contents, byte startLevel, Consumer<ID> onNewId) {
         this.onNewId = Objects.requireNonNull(onNewId, "onNewId cannot be null");
+        this.askedLevel = startLevel;
         var startTime = clock.currentTimeMillis();
         var phaseTimes = new HashMap<String, Long>();
 
@@ -168,6 +171,19 @@ public class StackBasedTreeBuilder<Key extends SpatialKey<Key>, ID extends Entit
     }
 
     /**
+     * Record an entity a node of the build lists: its content and position, the node, and the level it was asked for,
+     * which is the start level of the build whatever level the node is at.
+     */
+    private void record(StackBuilderHost<Key, ID, Content> index, ID id,
+                        BulkOperationProcessor.SfcEntity<Key, Content> entity, Key nodeIndex) {
+        var manager = index.getEntityManager();
+        manager.createOrUpdateEntity(id, entity.content, entity.position, null);
+        manager.addEntityLocation(id, nodeIndex);
+        manager.adoptInsertLevel(id, askedLevel);
+        entitiesProcessed.incrementAndGet();
+    }
+
+    /**
      * Build tree bottom-up: create all leaf nodes first, then merge upwards
      */
     private void buildBottomUp(StackBuilderHost<Key, ID, Content> index,
@@ -209,9 +225,7 @@ public class StackBasedTreeBuilder<Key extends SpatialKey<Key>, ID extends Entit
                     insertedIds.set(entity.originalIndex, id); // ids in input order
                 }
                 node.addEntity(id);
-                index.getEntityManager().createOrUpdateEntity(id, entity.content, entity.position, null);
-                index.getEntityManager().addEntityLocation(id, nodeIndex);
-                entitiesProcessed.incrementAndGet();
+                record(index, id, entity, nodeIndex);
             }
 
             // Keys are automatically sorted in ConcurrentSkipListMap
@@ -356,9 +370,7 @@ public class StackBasedTreeBuilder<Key extends SpatialKey<Key>, ID extends Entit
                 insertedIds.set(entity.originalIndex, id); // ids in input order
             }
             node.addEntity(id);
-            index.getEntityManager().createOrUpdateEntity(id, entity.content, entity.position, null);
-            index.getEntityManager().addEntityLocation(id, nodeIndex);
-            entitiesProcessed.incrementAndGet();
+            record(index, id, entity, nodeIndex);
         }
 
         // Keys are automatically sorted in ConcurrentSkipListMap
@@ -478,13 +490,7 @@ public class StackBasedTreeBuilder<Key extends SpatialKey<Key>, ID extends Entit
             // Add to node
             node.addEntity(id);
 
-            // Create or update entity with content and position
-            index.getEntityManager().createOrUpdateEntity(id, entity.content, entity.position, null);
-
-            // Add entity location
-            index.getEntityManager().addEntityLocation(id, frame.nodeIndex);
-
-            entitiesProcessed.incrementAndGet();
+            record(index, id, entity, frame.nodeIndex);
         }
 
         // No need to add to sorted indices - already added when node was created

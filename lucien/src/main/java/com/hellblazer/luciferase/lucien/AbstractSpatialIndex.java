@@ -193,8 +193,9 @@ implements SpatialIndex<Key, ID, Content>,
     private final   java.util.concurrent.atomic.AtomicLong          lastBalancingTime        = new java.util.concurrent.atomic.AtomicLong(0);
     // Luciferase-7wzml.125: volatile for safe publication when setClock() swaps the implementation.
     private volatile Clock                                           clock                    = Clock.system();
-    // Whether any node has been told to stop keeping its union (SpatialNodeImpl#stopKeepingUnionFor)
-    private volatile boolean                                         aNodeHasStoppedKeepingItsUnion;
+    // Whether this index listens for locations recorded: from the first node told to stop keeping its union
+    // (SpatialNodeImpl#stopKeepingUnionFor). Guarded by this
+    private boolean                                                  hearingOfRecordedLocations;
     // What the parts this index builds read time through, so that setClock reaches them (Luciferase-mt7hi).
     private final   Clock                                            indexClock               = new DelegatingClock(
     () -> clock);
@@ -251,17 +252,9 @@ implements SpatialIndex<Key, ID, Content>,
         this.entityManager.addForgottenLocationListener((id, key) -> {
             var node = this.spatialIndex.get(key);
             if (node != null && node.containsEntity(id)) {
-                aNodeHasStoppedKeepingItsUnion = true;
+                // Listened for before the node is told to stop, so that no record made after that goes unheard
+                hearOfRecordedLocations();
                 node.stopKeepingUnionFor(id);
-            }
-        });
-        this.entityManager.addRecordedLocationListener((id, key) -> {
-            // Every insert records a location: no node is looked for unless one has been told to stop
-            if (aNodeHasStoppedKeepingItsUnion) {
-                var node = this.spatialIndex.get(key);
-                if (node != null) {
-                    node.keepUnionFor(id);
-                }
             }
         });
         // RDR-008 P0+P6: wrap the now-initialized seven-field nucleus (six immutable + the mutable
@@ -313,6 +306,24 @@ implements SpatialIndex<Key, ID, Content>,
         // second `this` is the façade back-reference the ghost subsystem (GhostBoundaryDetector +
         // DistributedGhostManager) needs in their ctors.
         this.ghost = new GhostCoordinator<>(core, knn, this, indexClock);
+    }
+
+    /**
+     * Listen for locations recorded, so that a node told to stop keeping its union keeps it again once the location is
+     * back. Every insert records locations and few indexes ever lose one from under a node, so none is listened for
+     * before that.
+     */
+    private synchronized void hearOfRecordedLocations() {
+        if (hearingOfRecordedLocations) {
+            return;
+        }
+        hearingOfRecordedLocations = true;
+        entityManager.addRecordedLocationListener((id, key) -> {
+            var node = spatialIndex.get(key);
+            if (node != null) {
+                node.keepUnionFor(id);
+            }
+        });
     }
 
     @Override

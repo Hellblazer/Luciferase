@@ -627,7 +627,9 @@ public class ForestEntityManager<Key extends SpatialKey<Key>, ID extends EntityI
                     dropStaleRecord(entityId, currentTreeId);
                     return Step.done(false);
                 }
-                var level = (byte) Math.min(spatialIndex.getEntityManager().getFilingLevel(entityId),
+                // The level asked for, not that of the cells it is in: a box or a pyramid index's tetrahedron can be in
+                // coarser ones, and each move would go on from them
+                var level = (byte) Math.min(spatialIndex.getEntityManager().getInsertLevel(entityId),
                                             spatialIndex.getMaxDepth());
                 var updated = false;
                 try {

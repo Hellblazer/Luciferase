@@ -879,7 +879,9 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
             entity.writeManaged(records.position());
         }
         entity.setBounds(records.bounds());
-        entity.clearLocations();
+        // Quietly: the index has listed the entity in the nodes of records.locations() and no others, so no node is left
+        // to hear of a location forgotten
+        entity.leftNodes();
         records.locations().forEach(entity::addLocation);
         synchronized (awayFromNodes) {
             if (entities.containsKey(entityId)) {
@@ -964,7 +966,10 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
         return record != null ? record.level() : getFilingLevel(entityId);
     }
 
-    /** Give an entity moved here from another index the level it was asked for there. */
+    /**
+     * Give an entity stored here by other than this index's own insert the level it was asked for: one moved here from
+     * another index, or one a tree build stored.
+     */
     public void adoptInsertLevel(ID entityId, byte level) {
         recordAsked(entityId, level, isFiledFromRoot(entityId));
     }
