@@ -716,22 +716,23 @@ public class Forest<Key extends SpatialKey<Key>, ID extends EntityID, Content> {
                                                    box.maxZ());
             // The extent is of positions written; a box can reach the region from a position outside it, so a tree that
             // has held a box is asked too
-            var found = askTrees(treeMap::values, treeId -> true,
-                                 tree -> reach == null || mayHoldIn(tree, reach)
-                                 || tree.getSpatialIndex().getEntityManager().mayHaveBoundedEntities(),
-                                 sofar -> (tree, searched) -> inRegion(tree, region, searched),
-                                 Function.identity(), trees -> null);
-            return found.stream().distinct().collect(Collectors.toCollection(ArrayList::new));
+            var seen = new HashSet<ID>(); // the answer so far: the trees are read one after another, on this thread
+            return askTrees(treeMap::values, treeId -> true,
+                            tree -> reach == null || mayHoldIn(tree, reach)
+                            || tree.getSpatialIndex().getEntityManager().mayHaveBoundedEntities(),
+                            sofar -> (tree, searched) -> inRegion(tree, region, seen, searched),
+                            Function.identity(), trees -> null);
         });
     }
 
-    /** One tree's part of a region query. */
-    private List<ID> inRegion(TreeNode<Key, ID, Content> tree, Spatial region, Runnable searched) {
+    /** One tree's part of a region query: what it holds in the region and no tree read before it did. */
+    private List<ID> inRegion(TreeNode<Key, ID, Content> tree, Spatial region, Set<ID> seen, Runnable searched) {
         var spatialIndex = tree.getSpatialIndex();
-        var results = new LinkedHashSet<ID>();
-        // An id is in the answer once a tree holds it inside the region: one that holds it outside does not hide it
+        var results = new ArrayList<ID>();
+        // Seen once it is in the answer: a tree that holds the id outside the region does not hide it from one that holds
+        // it inside
         Consumer<ID> test = id -> {
-            if (isInRegion(spatialIndex, id, region)) {
+            if (isInRegion(spatialIndex, id, region) && seen.add(id)) {
                 results.add(id);
             }
         };
@@ -739,7 +740,7 @@ public class Forest<Key extends SpatialKey<Key>, ID extends EntityID, Content> {
         spatialIndex.getEntityManager().entitiesAwayFromNodes().forEach(test);
         spatialIndex.bounding(region).forEach(node -> node.entityIds().forEach(test));
         searched.run();
-        return new ArrayList<>(results);
+        return results;
     }
 
     /** Whether the entity's box meets the region, or with no box its position is in it. */
