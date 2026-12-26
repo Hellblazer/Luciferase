@@ -420,4 +420,33 @@ class ForestDepartureTest {
 
         assertTrue(once.get(), "the split ran inside the write");
     }
+
+    /**
+     * U19: the balancer takes the entity to another tree between the manager's read of the record and its write, and an
+     * update of the position would have stayed within its tree. The write looks again.
+     */
+    @ParameterizedTest
+    @EnumSource(Write.class)
+    void aWriteWhoseEntityTheBalancerTookLooksAgain(Write write) {
+        var forest = new Forest<MortonKey, LongEntityID, String>();
+        var source = index();
+        var target = index();
+        var from = forest.addTree(source);
+        forest.addTree(target);
+        var manager = new ForestEntityManager<>(forest, ids);
+        manager.insertInto(from, E, "content", AT, null);
+        var once = new AtomicBoolean();
+        forest.probe = new MoveProbe() {
+            @Override
+            public void recorded() {
+                if (once.compareAndSet(false, true)) {
+                    elsewhere(() -> balance(source, target, new ForestLoadBalancer<>()));
+                }
+            }
+        };
+
+        write(write, manager, List.of(source, target));
+
+        assertTrue(once.get(), "the balancer ran inside the write");
+    }
 }
