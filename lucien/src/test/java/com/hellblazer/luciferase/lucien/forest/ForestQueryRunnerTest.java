@@ -776,6 +776,43 @@ class ForestQueryRunnerTest {
         assertEquals(List.of(2, 1, 1), List.of(trees.readsOf(0), trees.readsOf(1), trees.readsOf(2)));
     }
 
+    /** An entity the query has found is not looked for, wherever a note says it has gone. */
+    @Test
+    void anEntityAlreadyFoundIsNotLookedFor() throws Exception {
+        var trees = new Trees(2);
+        trees.insert(1, E, AT);
+        var noted = new CountDownLatch(1);
+        var resume = new CountDownLatch(1);
+        var balancer = new ForestLoadBalancer<MortonKey, LongEntityID, String>();
+        balancer.probe = new MoveProbe() {
+            @Override
+            public void noted() {
+                noted.countDown();
+                await(resume);
+            }
+        };
+        var mover = new AtomicReference<Thread>();
+        var move = once(() -> {
+            mover.set(MidMove.start("mover", () -> trees.balance(E, 1, 0, balancer)));
+            await(noted);
+        });
+        trees.probe(new Probe() {
+            @Override
+            public void beforeLock(int tree, int round) {
+                if (tree == 1) {
+                    move.run();
+                }
+            }
+        });
+
+        var found = trees.near();
+        resume.countDown();
+        MidMove.finish(mover.get());
+
+        assertOnce(found, E);
+        assertEquals(1, trees.readsOf(0), "the tree it went to is not read again");
+    }
+
     /** T16: finding one entity says nothing about another. */
     @Test
     void oneEntityFoundDoesNotEndTheSearchForAnother() {
