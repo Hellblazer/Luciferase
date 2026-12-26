@@ -140,6 +140,11 @@ of half-width 1 to 1001. Each ray starts at a random point moved to z = 0 and po
 | 10,000, one in ten boxed | 115 | 103 | 656 | 265 | 173 | 185 |
 | 100,000, one in ten boxed | 342 | 443 | 4607 | 2233 | 2217 | 1336 |
 
+The `Prism` columns of this table and of the next were measured when a `Prism` filed a box in at most 16 prisms (rows
+without boxes are not affected by that limit). It files a box by another rule now (a limit of 4 with a floor, see
+[PRISM_API.md](PRISM_API.md#the-limit-on-prisms-per-box), which has what the rule changes, measured on 2026-12-25), and
+these columns have not been taken again.
+
 The `Tetree` columns were measured before `Tetree` descended, and no ray figure above has been taken again since. On a
 laptop on 2026-12-25, with 100,000 points in a cube of side 1000 filed at level 15 (23,704 nodes) and 1000 random rays,
 `rayIntersectAll` took 1.28 to 1.54 ms a ray testing every node and 0.17 to 0.19 ms descending (two passes of one run).
@@ -182,7 +187,9 @@ Read the table with these in mind.
 - With one in ten boxed, `entitiesInRegion` takes 1.2 to 1.6 times `main`'s time at 10,000 entities on all five
   indices. At 100,000 it takes 1.3 times on `Tetree`, 1.1 on `SFCArrayIndex` and `PyramidIndex`, and less than `main`
   on `Octree` and `Prism`. `bounding` takes up to 1.8 times (`SFCArrayIndex` at 10,000; `Prism` 1.5), and a `Prism` cull
-  at 100,000 takes 1.5 times, where a box is now filed in several prisms.
+  at 100,000 takes 1.5 times, where a box is now filed in several prisms. A `Prism` filed a box in at most 16 when this
+  was measured; it takes at most 4, or 12 at its floor, now (see
+  [PRISM_API.md](PRISM_API.md#the-limit-on-prisms-per-box)).
 - The three passes of a row differ by less than 2 times in most rows and by up to 6 times in a few. `bounding` on
   `Octree` with point entities falls into two groups, near 190 and near 400 µs, on `main` as well as here, so its two
   figures without boxes do not show a difference between the trees.

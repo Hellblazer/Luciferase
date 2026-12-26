@@ -138,6 +138,22 @@ public class EntityBounds {
     }
 
     /**
+     * The box an entity moved from {@code from} to {@code to} takes with it: each corner as far from {@code to} as it was
+     * from {@code from}. A box that held {@code from} holds {@code to}, and a face through {@code from} passes through
+     * {@code to}. Adding the difference of the two positions to the corners instead can leave such a face off the
+     * position by a rounding, and a box of no thickness then does not hold its own entity.
+     */
+    public EntityBounds movedWith(Point3f from, Point3f to) {
+        var min = getMin();
+        min.sub(from);
+        min.add(to);
+        var max = getMax();
+        max.sub(from);
+        max.add(to);
+        return new EntityBounds(min, max);
+    }
+
+    /**
      * Value equality by {@code (min, max)} (Luciferase-tzcv). {@code EntityBounds} is an immutable value type;
      * {@link Point3f} (javax.vecmath) compares by component, so two bounds with the same corners are equal.
      */

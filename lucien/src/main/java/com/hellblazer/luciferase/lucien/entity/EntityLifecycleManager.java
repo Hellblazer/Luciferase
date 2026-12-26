@@ -422,6 +422,7 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
         // brings its own
         var arrived = entityId.equals(arriving);
         core.entityManager().setSpanLevel(entityId, arrived ? arrivingLevel : (byte) -1);
+        core.entityManager().recordAsked(entityId, level, false);
         if (arrived) {
             arriving = null;
         }
@@ -815,7 +816,7 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
         core.entityManager()
             .restoreEntity(entityId, new EntityManager.Records<>(records.position(), records.bounds(), locations,
                                                                  records.away(), records.spanLevel(),
-                                                                 records.boundsLevel()));
+                                                                 records.boundsLevel(), records.asked()));
         // and a spanned one goes on into the children of a node split meanwhile. A listener that throws here does not
         // stop the rest of the undo
         try (var held = core.entityManager().holdListenerFailures()) {
@@ -868,6 +869,7 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
                         var entityId = core.entityManager().generateEntityId();
                         insertedIds.add(entityId);
                         core.entityManager().fileEntity(entityId, content, center, entityBounds);
+                        core.entityManager().recordAsked(entityId, level, false);
 
                         // Handle spanning if configured
                         var entitySize = Math.max(entityBounds.getMaxX() - entityBounds.getMinX(),
@@ -940,6 +942,7 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
                 callback.cleanupEmptyNode(spatialIndex, node);
             }
         }
+        core.entityManager().leftNodes(entityId);
         core.entityCache().remove(entityId);
         if (core.entityManager().containsEntity(entityId)) {
             core.spatialVersion().incrementAndGet();
@@ -995,10 +998,15 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
             try (var held = core.entityManager().holdListenerFailures()) {
                 callback.validateEntityPosition(newPosition);
 
+                // The walk from the root is a matter of an index with nodes that split: elsewhere a move from the root
+                // is a move at the level given
+                var walks = fromRoot && callback.hasNodeHierarchy();
+
                 // RDR-008 P1: DSOC may defer this move behind a still-valid temporal bounding volume. Read the
                 // controller via the host at each call so a concurrent enableDSOC publication is observed.
                 var dsoc = host.dsocController();
-                if (fresh && dsoc != null && dsoc.tryDeferUpdate(entityId, newPosition, fromRoot ? (byte) 0 : level)) {
+                if (fresh && dsoc != null && dsoc.tryDeferUpdate(entityId, newPosition, walks ? (byte) 0 : level)) {
+                    recordMove(entityId, level, fromRoot);
                     return; // Skip normal update
                 }
 
@@ -1010,6 +1018,10 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
 
                 // Before anything is written, so that a refused update leaves the entity where it was
                 var key = callback.calculateSpatialIndex(newPosition, level);
+                // Read before the entity leaves its nodes, which an entity with no record yet answers by
+                if (fresh) {
+                    recordMove(entityId, level, fromRoot);
+                }
 
                 // Calculate movement delta
                 var delta = new Vector3f();
@@ -1024,20 +1036,21 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
                 // Update collision shape position if present
                 var shape = core.entityManager().getEntityCollisionShape(entityId);
                 if (shape != null) {
+                    var kept = core.entityManager().getKeptBox(entityId);
                     shape.translate(delta);
                     // Update bounds from the translated collision shape
                     core.entityManager().setEntityCollisionShape(entityId, shape);
+                    // A box written after the shape is not the shape's: it moves as any box does, and none stays none
+                    if (kept.replacesTheShapes()) {
+                        core.entityManager()
+                            .setEntityBounds(entityId, kept.movedWith(oldPosition, newPosition).given());
+                    }
                 } else {
                     // Update entity bounds if no collision shape
                     var oldBounds = core.entityManager().getEntityBounds(entityId);
                     if (oldBounds != null) {
-                        // Translate the bounds
-                        var newMin = new Point3f(oldBounds.getMinX() + delta.x, oldBounds.getMinY() + delta.y,
-                                                 oldBounds.getMinZ() + delta.z);
-                        var newMax = new Point3f(oldBounds.getMaxX() + delta.x, oldBounds.getMaxY() + delta.y,
-                                                 oldBounds.getMaxZ() + delta.z);
-                        var newBounds = new EntityBounds(newMin, newMax);
-                        core.entityManager().setEntityBounds(entityId, newBounds);
+                        core.entityManager()
+                            .setEntityBounds(entityId, oldBounds.movedWith(oldPosition, newPosition));
                     }
                 }
 
@@ -1048,26 +1061,16 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
                 }
 
                 // Remove from all current locations
-                var oldLocations = core.entityManager().getEntityLocations(entityId);
-                for (var spatialIndex : oldLocations) {
-                    var node = core.spatialIndex().get(spatialIndex);
-                    if (node != null) {
-                        node.removeEntity(entityId);
-
-                        // Remove empty nodes
-                        callback.cleanupEmptyNode(spatialIndex, node);
-                    }
-                }
-                core.entityManager().clearEntityLocations(entityId);
+                leaveNodes(entityId);
 
                 // Re-insert at the new position, spanning as an insert does. The way from the root is read here, with
                 // the entity out of the tree: taking it out may have removed the split nodes above it
-                if (fromRoot) {
+                if (walks) {
                     key = callback.keyFromRoot(newPosition, level);
                 }
                 // At the level asked for: a PyramidIndex key for it can be a tet of a shallower level
                 place(entityId, key, newPosition, core.entityManager().getEntityBounds(entityId),
-                      fromRoot ? key.getLevel() : level);
+                      walks ? key.getLevel() : level);
 
                 core.spatialVersion().incrementAndGet();
 
@@ -1079,6 +1082,71 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
         } finally {
             core.lock().writeLock().unlock();
         }
+    }
+
+    /**
+     * File again, where it stands, an entity whose box has changed: out of its nodes, then in as a move there would file
+     * it, for the level it was asked for ({@code EntityManager#getInsertLevel}), from the root if it was filed from the
+     * root. Where it sits now does not come into it. One in no node is left so. The caller holds the write lock and the
+     * manager's listener failures.
+     */
+    public void refile(ID entityId) {
+        var manager = core.entityManager();
+        var position = manager.getEntityPosition(entityId);
+        if (position == null || manager.getEntityLocations(entityId).isEmpty()) {
+            return;
+        }
+        // Read, and kept, before the entity leaves its nodes: an entity no index filed by request answers by its cells
+        var level = (byte) Math.min(manager.getInsertLevel(entityId), host.maxDepth());
+        var fromRoot = manager.isFiledFromRoot(entityId);
+        manager.recordAsked(entityId, level, fromRoot);
+        var walks = fromRoot && callback.hasNodeHierarchy();
+        var key = callback.calculateSpatialIndex(position, level);
+        var bounds = manager.getEntityBounds(entityId);
+        core.entityCache().remove(entityId);
+        manager.filingAgain(entityId);
+        leaveNodes(entityId);
+        if (bounds == null) {
+            manager.setSpanLevel(entityId, (byte) -1);
+        }
+        if (walks) {
+            key = callback.keyFromRoot(position, level);
+        }
+        place(entityId, key, position, bounds, walks ? key.getLevel() : level);
+        core.spatialVersion().incrementAndGet();
+    }
+
+    /**
+     * Record a move at {@code level}. A move that walks from the root keeps the level asked for before: {@code level} is
+     * then only the deepest the walk may go. With no nodes that split there is no walk, and a move from the root is a
+     * move at {@code level}.
+     */
+    private void recordMove(ID entityId, byte level, boolean fromRoot) {
+        var manager = core.entityManager();
+        var walks = fromRoot && callback.hasNodeHierarchy();
+        manager.recordAsked(entityId, walks ? manager.getInsertLevel(entityId) : level, fromRoot);
+    }
+
+    /**
+     * Record the level an entity was asked for, and whether it is filed from the root, for a caller that inserted it at
+     * another: {@code AbstractSpatialIndex#insertFromRoot} and {@code insertAsHeld}.
+     */
+    public void recordFiling(ID entityId, byte level, boolean fromRoot) {
+        core.entityManager().recordAsked(entityId, level, fromRoot);
+    }
+
+    /** Take a held entity out of every node that lists it. */
+    private void leaveNodes(ID entityId) {
+        for (var spatialIndex : core.entityManager().getEntityLocations(entityId)) {
+            var node = core.spatialIndex().get(spatialIndex);
+            if (node != null) {
+                node.removeEntity(entityId);
+
+                // Remove empty nodes
+                callback.cleanupEmptyNode(spatialIndex, node);
+            }
+        }
+        core.entityManager().leftNodes(entityId);
     }
 
     /** Parallel batch update via the {@link ParallelBulkOperations} executor. */
@@ -1428,6 +1496,7 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
             try (var held = core.entityManager().holdListenerFailures()) {
                 var entityId = ids.get(entity.originalIndex);
                 core.entityManager().fileEntity(entityId, entity.content, entity.position, null);
+                core.entityManager().recordAsked(entityId, level, false);
                 insertAtKey(entityId, entity.sfcIndex, entity.position, level);
             }
         }

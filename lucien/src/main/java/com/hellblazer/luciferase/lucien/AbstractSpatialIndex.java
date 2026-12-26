@@ -193,6 +193,9 @@ implements SpatialIndex<Key, ID, Content>,
     private final   java.util.concurrent.atomic.AtomicLong          lastBalancingTime        = new java.util.concurrent.atomic.AtomicLong(0);
     // Luciferase-7wzml.125: volatile for safe publication when setClock() swaps the implementation.
     private volatile Clock                                           clock                    = Clock.system();
+    // Whether this index listens for locations recorded: from the first node told to stop keeping its union
+    // (SpatialNodeImpl#stopKeepingUnionFor). Guarded by this
+    private boolean                                                  hearingOfRecordedLocations;
     // What the parts this index builds read time through, so that setClock reaches them (Luciferase-mt7hi).
     private final   Clock                                            indexClock               = new DelegatingClock(
     () -> clock);
@@ -245,6 +248,15 @@ implements SpatialIndex<Key, ID, Content>,
                 }
             }
         });
+        // A node listing an entity that no longer records it as a location is not told of the entity's bounds again
+        this.entityManager.addForgottenLocationListener((id, key) -> {
+            var node = this.spatialIndex.get(key);
+            if (node != null && node.containsEntity(id)) {
+                // Listened for before the node is told to stop, so that no record made after that goes unheard
+                hearOfRecordedLocations();
+                node.stopKeepingUnionFor(id);
+            }
+        });
         // RDR-008 P0+P6: wrap the now-initialized seven-field nucleus (six immutable + the mutable
         // lockingStrategy) in a single shared view for feature-object collaborators. The initial locking strategy
         // is constructed inline; configureFineGrainedLocking later mutates the volatile field inside core.
@@ -294,6 +306,24 @@ implements SpatialIndex<Key, ID, Content>,
         // second `this` is the façade back-reference the ghost subsystem (GhostBoundaryDetector +
         // DistributedGhostManager) needs in their ctors.
         this.ghost = new GhostCoordinator<>(core, knn, this, indexClock);
+    }
+
+    /**
+     * Listen for locations recorded, so that a node told to stop keeping its union keeps it again once the location is
+     * back. Every insert records locations and few indexes ever lose one from under a node, so none is listened for
+     * before that.
+     */
+    private synchronized void hearOfRecordedLocations() {
+        if (hearingOfRecordedLocations) {
+            return;
+        }
+        hearingOfRecordedLocations = true;
+        entityManager.addRecordedLocationListener((id, key) -> {
+            var node = spatialIndex.get(key);
+            if (node != null) {
+                node.keepUnionFor(id);
+            }
+        });
     }
 
     @Override
@@ -1620,7 +1650,30 @@ implements SpatialIndex<Key, ID, Content>,
 
     @Override
     public void setCollisionShape(ID entityId, CollisionShape shape) {
-        collisions.setCollisionShape(entityId, shape);
+        setCollisionShape(entityId, shape, KeptBox.SHAPES);
+    }
+
+    /**
+     * {@link #setCollisionShape(EntityID, CollisionShape)} for an entity that brings what it keeps of its box from
+     * before ({@link com.hellblazer.luciferase.lucien.entity.EntityManager#getKeptBox}): the shape's box, another in its
+     * place, or none. When the entity's box changes, the entity is filed again, by what it then has.
+     */
+    public void setCollisionShape(ID entityId, CollisionShape shape, KeptBox kept) {
+        lock.writeLock().lock();
+        try {
+            try (var held = entityManager.holdListenerFailures()) {
+                var before = entityManager.getEntityBounds(entityId);
+                collisions.setCollisionShape(entityId, shape);
+                if (kept.replacesTheShapes()) {
+                    entityManager.setEntityBounds(entityId, kept.given());
+                }
+                if (!Objects.equals(before, entityManager.getEntityBounds(entityId))) {
+                    entityLifecycle.refile(entityId);
+                }
+            }
+        } finally {
+            lock.writeLock().unlock();
+        }
     }
 
     /**
@@ -1918,7 +1971,8 @@ implements SpatialIndex<Key, ID, Content>,
      * spanned at {@code deepest} elsewhere, given its box here, is spanned over the cells of the level the tree is split
      * to around {@code position}, {@code deepest} at most, and spanned again as those split. Anything else, given no
      * box, is inserted at level 0, which goes down through every split node, past {@code deepest} where the tree is
-     * split further, into the cell a node subdivision would pick.
+     * split further, into the cell a node subdivision would pick. An index with no node hierarchy has no walk to make,
+     * and inserts at {@code deepest}.
      *
      * @param spanned the box of an entity that was spanned at {@code deepest}, or null for one that was not
      */
@@ -1926,8 +1980,11 @@ implements SpatialIndex<Key, ID, Content>,
         lock.writeLock().lock();
         try {
             validateEntityPosition(position);
-            var level = spanned == null ? (byte) 0 : keyFromRoot(position, deepest).getLevel();
+            // With no nodes that split there is no walk to make: the entity is filed at the deepest level itself
+            var walks = hasNodeHierarchy();
+            var level = !walks ? deepest : spanned == null ? (byte) 0 : keyFromRoot(position, deepest).getLevel();
             insertArriving(entityId, position, level, deepest, content, spanned);
+            entityLifecycle.recordFiling(entityId, deepest, walks);
         } finally {
             lock.writeLock().unlock();
         }
@@ -1937,6 +1994,9 @@ implements SpatialIndex<Key, ID, Content>,
      * Insert at {@code level} an entity held at that level elsewhere. One that was spanned, given its box, stays spanned
      * here, whatever the spanning policy would make of the box: over the cells of {@code level}, recorded as spanned at
      * {@code spannedAt}.
+     *
+     * An index with no node hierarchy finds a box by the level it is filed for, so there {@code level} is taken as no
+     * coarser than {@code spannedAt} for a spanned entity.
      *
      * With {@code level} deeper than {@code spannedAt}, the spanning policy decides at {@code level}: if it spans the
      * box, {@code level} is recorded instead; if not, the entity is held in one node and {@code spannedAt} stays
@@ -1948,7 +2008,10 @@ implements SpatialIndex<Key, ID, Content>,
                              EntityBounds spanned) {
         lock.writeLock().lock();
         try {
-            insertArriving(entityId, position, level, spannedAt, content, spanned);
+            // With no nodes that split, a box is found by the level it is filed for: the one it was spanned at
+            var filed = spanned != null && !hasNodeHierarchy() && level < spannedAt ? spannedAt : level;
+            insertArriving(entityId, position, filed, spannedAt, content, spanned);
+            entityLifecycle.recordFiling(entityId, spanned != null ? (byte) Math.max(level, spannedAt) : level, false);
         } finally {
             lock.writeLock().unlock();
         }
@@ -1976,7 +2039,8 @@ implements SpatialIndex<Key, ID, Content>,
 
     /**
      * {@link #updateEntity} for a caller that keeps its entities reachable from the root: the entity is filed as
-     * {@link #insertFromRoot} files it, once it is out of its old nodes. A move that DSOC defers is applied at level 0.
+     * {@link #insertFromRoot} files it, once it is out of its old nodes. A move that DSOC defers is applied at level 0,
+     * or at {@code deepest} in an index with no node hierarchy.
      */
     public void updateEntityFromRoot(ID entityId, Point3f newPosition, byte deepest) {
         entityLifecycle.updateEntityFromRoot(entityId, newPosition, deepest);
@@ -2129,7 +2193,7 @@ implements SpatialIndex<Key, ID, Content>,
      * standard non-DSOC cull fallback into the {@code Culler} feature object, exposed to DSOC through a separate
      * {@code FrustumCullProvider} seam.
      *
-     * <p>NOTE: {@link CullGeometryImpl} mirrors three method signatures defined here — {@code getFrustumTraversalOrder},
+     * <p>NOTE: {@link CullGeometryImpl} mirrors three method signatures defined here — {@code getFrustumAdmittedNodes},
      * {@code doesFrustumIntersectNode}, {@code getCachedEntityPosition}; {@link KnnGeometryImpl},
      * {@link CollisionGeometryImpl}, and {@link CullGeometryImpl} additionally share {@code getCachedEntityPosition}.
      * Each cluster's sub-interface is intentionally independent (cluster-scoped) so they cannot share a base type
@@ -2138,8 +2202,8 @@ implements SpatialIndex<Key, ID, Content>,
      */
     private final class FrustumGeometryImpl implements FrustumGeometry<Key, ID, Content> {
         @Override
-        public Stream<Key> getFrustumTraversalOrder(Frustum3D frustum, Point3f cameraPosition) {
-            return AbstractSpatialIndex.this.getFrustumTraversalOrder(frustum, cameraPosition);
+        public Stream<SpatialNodeImpl<ID>> getFrustumAdmittedNodes(Frustum3D frustum, Point3f cameraPosition) {
+            return AbstractSpatialIndex.this.getFrustumAdmittedNodes(frustum, cameraPosition);
         }
 
         @Override
@@ -2164,7 +2228,7 @@ implements SpatialIndex<Key, ID, Content>,
      * spanning-policy flag. Private inner class preserves the underlying methods' original visibility.
      *
      * <p>NOTE: this class duplicates method signatures with sibling inner classes — three with
-     * {@link FrustumGeometryImpl} ({@code getFrustumTraversalOrder}, {@code doesFrustumIntersectNode},
+     * {@link FrustumGeometryImpl} ({@code getFrustumAdmittedNodes}, {@code doesFrustumIntersectNode},
      * {@code getCachedEntityPosition}) and one with {@link CollisionGeometryImpl}
      * ({@code getCachedEntityBounds}). Each cluster's sub-interface is intentionally independent (P3 refinement)
      * and cannot share a base type without crossing package boundaries. Update every mirroring inner class if any
@@ -2179,6 +2243,11 @@ implements SpatialIndex<Key, ID, Content>,
         @Override
         public Stream<Key> getFrustumTraversalOrder(Frustum3D frustum, Point3f cameraPosition) {
             return AbstractSpatialIndex.this.getFrustumTraversalOrder(frustum, cameraPosition);
+        }
+
+        @Override
+        public Stream<SpatialNodeImpl<ID>> getFrustumAdmittedNodes(Frustum3D frustum, Point3f cameraPosition) {
+            return AbstractSpatialIndex.this.getFrustumAdmittedNodes(frustum, cameraPosition);
         }
 
         @Override
@@ -2955,6 +3024,19 @@ implements SpatialIndex<Key, ID, Content>,
      * @return stream of node indices ordered by distance from camera
      */
     protected abstract Stream<Key> getFrustumTraversalOrder(Frustum3D frustum, Point3f cameraPosition);
+
+    /**
+     * The occupied nodes of {@link #getFrustumTraversalOrder} the frustum can reach. An index that has tested them while
+     * ordering them overrides this, so that the cull neither looks each one up nor tests it again.
+     */
+    protected Stream<SpatialNodeImpl<ID>> getFrustumAdmittedNodes(Frustum3D frustum, Point3f cameraPosition) {
+        return getFrustumTraversalOrder(frustum, cameraPosition).<SpatialNodeImpl<ID>>mapMulti((key, found) -> {
+            var node = spatialIndex.get(key);
+            if (node != null && !node.isEmpty() && culler.frustumAdmitsNode(key, node, frustum)) {
+                found.accept(node);
+            }
+        });
+    }
 
     /** The box k-NN may prune the node by, {@code null} for none: see {@code KnnGeometry#getKnnCellBounds}. */
     protected Spatial getKnnCellBounds(Key nodeIndex) {

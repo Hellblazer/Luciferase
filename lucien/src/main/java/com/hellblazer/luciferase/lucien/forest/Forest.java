@@ -129,11 +129,8 @@ public class Forest<Key extends SpatialKey<Key>, ID extends EntityID, Content> {
                     source.isReachedFromRoot(entityId));
         var shape = source.getCollisionShape(entityId);
         if (shape != null) {
-            index.setCollisionShape(entityId, shape);
-            // Setting a shape gives the entity the shape's box, and the source may have been given other bounds since
-            if (bounds != null) {
-                index.getEntityManager().setEntityBounds(entityId, bounds);
-            }
+            // Setting a shape gives the entity the shape's box, and the source's may have been written since
+            index.setCollisionShape(entityId, shape, source.getEntityManager().getKeptBox(entityId));
         }
         var dynamics = source.getEntityManager().getDynamics(entityId);
         if (dynamics != null) {
@@ -219,6 +216,15 @@ public class Forest<Key extends SpatialKey<Key>, ID extends EntityID, Content> {
         if (spanned == null && bounds != null) {
             target.getEntityManager().setEntityBounds(entityId, bounds);
         }
+        carryInsertLevel(held, target, entityId);
+    }
+
+    /** The level an entity was asked for goes with it, whatever level it is filed at where it arrives. */
+    static <K extends SpatialKey<K>, I extends EntityID, C> void carryInsertLevel(EntityManager<K, I, C> held,
+                                                                                 AbstractSpatialIndex<K, I, C> target,
+                                                                                 I entityId) {
+        target.getEntityManager()
+              .adoptInsertLevel(entityId, (byte) Math.min(held.getInsertLevel(entityId), target.getMaxDepth()));
     }
 
     /**

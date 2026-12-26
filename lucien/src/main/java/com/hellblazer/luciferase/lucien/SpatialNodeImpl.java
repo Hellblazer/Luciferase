@@ -62,6 +62,8 @@ public class SpatialNodeImpl<ID extends EntityID> implements SpatialNodeStorage<
     private volatile Union   union;
     // Set by the first read of the union: until then a change has nothing to invalidate
     private volatile boolean unionRead;
+    // Listed entities that record no location here (see stopKeepingUnionFor); null while there has been none
+    private volatile java.util.Set<ID> untold;
 
     // The box of the cell the node is filed under. It holds while the node stays under that key; a node goes back to the
     // index's pool and out again under another key, so clear() forgets it.
@@ -128,9 +130,13 @@ public class SpatialNodeImpl<ID extends EntityID> implements SpatialNodeStorage<
     public EntityBounds boundsUnion(Function<ID, EntityBounds> boundsOf) {
         // before the bounds are read: a writer that still sees false changed them before this read
         unionRead = true;
+        // whether an entity is untold of before the version: keepUnionFor moves the version before it takes the entity
+        // off, so a read that no longer finds it there finds the union held out of date
+        var unknown = untold;
+        var orphaned = unknown != null && !unknown.isEmpty();
         var version = unionVersion;
         var held = union;
-        if (held != null && held.version() == version) {
+        if (held != null && held.version() == version && !orphaned) {
             return held.box();
         }
         float loX = Float.MAX_VALUE, loY = Float.MAX_VALUE, loZ = Float.MAX_VALUE;
@@ -150,6 +156,28 @@ public class SpatialNodeImpl<ID extends EntityID> implements SpatialNodeStorage<
         var box = loX > hiX ? null : new EntityBounds(new Point3f(loX, loY, loZ), new Point3f(hiX, hiY, hiZ));
         union = new Union(version, box);
         return box;
+    }
+
+    /**
+     * A listed entity no longer records this node as a location, which only a write straight to the
+     * {@code EntityManager} or to its {@code Entity} record does: a change of its bounds is not told to this node, so
+     * while it is listed and not recorded again the union is made again for every query.
+     */
+    public synchronized void stopKeepingUnionFor(ID entityId) {
+        if (untold == null) {
+            untold = java.util.concurrent.ConcurrentHashMap.newKeySet();
+        }
+        untold.add(entityId);
+    }
+
+    /** The entity records this node as a location again (see {@link #stopKeepingUnionFor}). */
+    public synchronized void keepUnionFor(ID entityId) {
+        if (untold != null && untold.contains(entityId)) {
+            // its bounds may have changed while this node was not told: the union held is not to be used, and the
+            // version says so before the entity is off the list (see boundsUnion)
+            unionVersion++;
+            untold.remove(entityId);
+        }
     }
 
     /**
@@ -222,6 +250,7 @@ public class SpatialNodeImpl<ID extends EntityID> implements SpatialNodeStorage<
     public void clearEntities() {
         entityIds.clear();
         invalidateBoundsUnion();
+        untold = null;
         spanning = null;
         clearDeclinedSplit();
     }
@@ -303,6 +332,10 @@ public class SpatialNodeImpl<ID extends EntityID> implements SpatialNodeStorage<
         }
         var removed = entityIds.remove(entityId);
         if (removed) {
+            var unknown = untold;
+            if (unknown != null) {
+                unknown.remove(entityId);
+            }
             invalidateBoundsUnion();
             if (spanning != null) {
                 spanning.remove(entityId);

@@ -138,6 +138,12 @@ public final class DsocController<Key extends SpatialKey<Key>, ID extends Entity
     private final java.util.concurrent.atomic.AtomicLong shadowStandardTotalTime = new java.util.concurrent.atomic.AtomicLong();
     private volatile boolean autoDisabled       = false;
 
+    /**
+     * False, except in a test that measures what the order of the walk changes: the cull then tests every entity of the
+     * admitted nodes nearest box first, with no node test.
+     */
+    boolean nearestBoxFirst;
+
     private volatile Clock clock = Clock.system();
 
     // Injectable time source so the auto-disable path is deterministically testable (Luciferase-cvtaa). Defaults to
@@ -837,7 +843,7 @@ public final class DsocController<Key extends SpatialKey<Key>, ID extends Entity
                 frame = occlusionCuller.openFrame(camera.view(), camera.projection(), frustum, nanoTimeSource);
                 waited[0] = frame.waitedNanos(); // timed on nanoTimeSource, which measureDsocFrame times the cull on
 
-                var frustumNodes = callback.getFrustumTraversalOrder(frustum, cameraPosition).collect(Collectors.toList());
+                var frustumNodes = callback.getFrustumAdmittedNodes(frustum, cameraPosition).collect(Collectors.toList());
                 final boolean anyDeferred = !deferredMoves.isEmpty();
                 // Per-node scratch: the entities of the node that are tested individually, with what was read for
                 // the node's test volume.
@@ -846,15 +852,8 @@ public final class DsocController<Key extends SpatialKey<Key>, ID extends Entity
                 var positions = new ArrayList<Point3f>();
 
                 var away = core.entityManager().entitiesAwayFromNodes();
-                for (Key nodeIndex : frustumNodes) {
-                    var node = core.spatialIndex().get(nodeIndex);
-                    if (node == null || node.isEmpty()) {
-                        continue;
-                    }
-                    if (!cullProvider.frustumAdmitsNode(nodeIndex, node.getEntityIds(), frustum)) {
-                        continue;
-                    }
-
+                var toOrder = nearestBoxFirst ? new ArrayList<ID>() : null;
+                for (var node : frustumNodes) {
                     ids.clear();
                     explicitBounds.clear();
                     positions.clear();
@@ -894,6 +893,10 @@ public final class DsocController<Key extends SpatialKey<Key>, ID extends Entity
                     if (ids.isEmpty()) {
                         continue;
                     }
+                    if (toOrder != null) {
+                        toOrder.addAll(ids);
+                        continue;
+                    }
 
                     var testVolume = new EntityBounds(new Point3f(loX, loY, loZ), new Point3f(hiX, hiY, hiZ));
                     if (frame.isNodeOccluded(testVolume)) {
@@ -922,6 +925,10 @@ public final class DsocController<Key extends SpatialKey<Key>, ID extends Entity
                         testEntity(frame, entityId, content, positions.get(i), explicitBounds.get(i), frustum,
                                    cameraPosition, intersections);
                     }
+                }
+
+                if (toOrder != null) {
+                    testNearestBoxFirst(frame, toOrder, frustum, cameraPosition, intersections, visitedEntities);
                 }
 
                 // Entities a direct write moved are not in the nodes around their positions
@@ -956,6 +963,27 @@ public final class DsocController<Key extends SpatialKey<Key>, ID extends Entity
             }
         } finally {
             core.lock().readLock().unlock();
+        }
+    }
+
+    /** See {@link #nearestBoxFirst}. */
+    private void testNearestBoxFirst(HierarchicalOcclusionCuller<Key, ID, Content>.Frame frame, List<ID> ids,
+                                     Frustum3D frustum, Point3f cameraPosition,
+                                     List<FrustumIntersection<ID, Content>> out, Set<ID> visited) {
+        ids.sort(Comparator.comparingDouble(id -> {
+            var bounds = core.entityManager().getEntityBounds(id);
+            var box = bounds != null ? bounds : EntityBounds.point(callback.getCachedEntityPosition(id));
+            var dx = cameraPosition.x - Math.max(box.getMinX(), Math.min(cameraPosition.x, box.getMaxX()));
+            var dy = cameraPosition.y - Math.max(box.getMinY(), Math.min(cameraPosition.y, box.getMaxY()));
+            var dz = cameraPosition.z - Math.max(box.getMinZ(), Math.min(cameraPosition.z, box.getMaxZ()));
+            return dx * dx + dy * dy + dz * dz;
+        }));
+        for (var id : ids) {
+            var content = core.entityManager().getEntityContent(id);
+            if (content != null && visited.add(id)) {
+                testEntity(frame, id, content, callback.getCachedEntityPosition(id),
+                           core.entityManager().getEntityBounds(id), frustum, cameraPosition, out);
+            }
         }
     }
 

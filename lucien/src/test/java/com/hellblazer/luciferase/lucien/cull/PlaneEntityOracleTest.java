@@ -126,6 +126,7 @@ class PlaneEntityOracleTest {
             index.insert(id, p, (byte) (coarsest + random.nextInt(3)), "e" + i, bounds);
         }
         if (limited) {
+            assertTrue(SmallSpanLimit.spansWithin(index, boxes.keySet()), "the boxes are spanned within the limit");
             assertTrue(boxes.keySet()
                             .stream()
                             .anyMatch(id -> SmallSpanLimit.filedCoarser(index, id, coarsest)), "a box filed coarser");

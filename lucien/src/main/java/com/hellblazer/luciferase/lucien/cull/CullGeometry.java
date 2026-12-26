@@ -20,6 +20,7 @@ import com.hellblazer.luciferase.lucien.Frustum3D;
 import com.hellblazer.luciferase.lucien.Plane3D;
 import com.hellblazer.luciferase.lucien.Ray3D;
 import com.hellblazer.luciferase.lucien.SpatialKey;
+import com.hellblazer.luciferase.lucien.SpatialNodeImpl;
 import com.hellblazer.luciferase.lucien.entity.EntityBounds;
 import com.hellblazer.luciferase.lucien.entity.EntityID;
 
@@ -48,6 +49,12 @@ extends com.hellblazer.luciferase.lucien.SpatialIndexGeometry<ID>,
 
     /** Spatial keys of nodes potentially intersecting the frustum, in front-to-back traversal order. */
     Stream<Key> getFrustumTraversalOrder(Frustum3D frustum, Point3f cameraPosition);
+
+    /**
+     * The occupied nodes of that order the frustum can reach: those
+     * {@link Culler#frustumAdmitsNode} accepts.
+     */
+    Stream<SpatialNodeImpl<ID>> getFrustumAdmittedNodes(Frustum3D frustum, Point3f cameraPosition);
 
     /** Whether the frustum intersects the node at the given key (subclass-specific geometry test). */
     boolean doesFrustumIntersectNode(Key nodeIndex, Frustum3D frustum);

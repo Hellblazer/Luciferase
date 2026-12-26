@@ -176,6 +176,11 @@ class RegionBoxOracleTest {
             findsAtItsFarCorner(index, id, mode + " resized", missed);
 
             index.updateEntity(id, new Point3f(30 * u, 30 * u, 10 * u), (byte) 8);
+            if (mode == Mode.LIMITED) {
+                // filed again by the box it was resized to, which the limit puts in coarser cells
+                assertTrue(SmallSpanLimit.spansWithin(index, List.of(id)), "the moved box is within the limit");
+                assertTrue(SmallSpanLimit.filedCoarser(index, id, (byte) 8), "the moved box is filed coarser");
+            }
             findsAtItsFarCorner(index, id, mode + " moved", missed);
         }
         assertEquals(Set.of(), missed);
@@ -198,6 +203,18 @@ class RegionBoxOracleTest {
             for (int i = 0; i < 7; i++) {
                 index.insert(new LongEntityID(2 + i), new Point3f((i & 1) != 0 ? near : 2000, (i & 2) != 0 ? near : 2000,
                                                                   (i & 4) != 0 ? near : 2000), level, "p");
+            }
+            // Only an Octree and a Tetree split a node. The other three never move a filed box into finer cells, so
+            // the assertion below cannot fail for them; that the limit is kept is asserted for all five where a box is
+            // inserted and where one is moved
+            if (mode != Mode.LIMITED) {
+                assertEquals(index.hasNodeHierarchy(),
+                             index.nodes().anyMatch(node -> node.sfcIndex().getLevel() > level), mode + ": split");
+            }
+            if (mode == Mode.LIMITED) {
+                // where a node splits, its children would take the box past the limit, so it is not moved into them
+                assertTrue(index.getEntityLocations(id).stream().allMatch(key -> key.getLevel() <= level),
+                           "the box is in no cell finer than it was asked for: " + index.getEntityLocations(id));
             }
             findsAtItsFarCorner(index, id, mode.toString(), missed);
         }
@@ -244,10 +261,9 @@ class RegionBoxOracleTest {
 
     private static void assertFiledCoarser(AbstractSpatialIndex<?, LongEntityID, String> index,
                                            Map<LongEntityID, Extent> extents, byte level) {
-        assertTrue(extents.entrySet()
-                          .stream()
-                          .anyMatch(e -> e.getValue().boxed && SmallSpanLimit.filedCoarser(index, e.getKey(), level)),
-                   "a box filed coarser");
+        var boxes = extents.keySet().stream().filter(id -> extents.get(id).boxed).toList();
+        assertTrue(SmallSpanLimit.spansWithin(index, boxes), "the boxes are spanned within the limit");
+        assertTrue(boxes.stream().anyMatch(id -> SmallSpanLimit.filedCoarser(index, id, level)), "a box filed coarser");
     }
 
     private static void assertFrustumsFindBoxes(AbstractSpatialIndex<?, LongEntityID, String> index,

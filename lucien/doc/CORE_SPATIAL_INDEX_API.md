@@ -1,6 +1,6 @@
 # Core spatial index API
 
-**Last Updated**: 2026-12-16
+**Last Updated**: 2026-12-25
 **Status**: Current
 **Owner**: Project Maintainers
 
@@ -202,9 +202,10 @@ Under `memoryOptimized()`, and under `adaptive()` when it takes the memory-effic
 file a spanning box in the cell of its centre, and across its cells as well only when it is more than two cells wide.
 When the centre is outside the domain they file it as the spanning row above says.
 
-A `Prism` spans by default and takes no other policy. It files a box in at most 16 prisms
-(`Prism.MOST_PRISMS_PER_BOX`), at the level asked for or a coarser one, and a box wholly outside its world at its
-position.
+A `Prism` spans by default and takes no other policy. It files a box at the level asked for or a coarser one, in at
+most 4 prisms (`Prism.MOST_PRISMS_PER_BOX`) or, where that would make it more than two levels coarser than its own size
+asks, in at most 12 ([PRISM_API.md](PRISM_API.md#the-limit-on-prisms-per-box)), and a box wholly outside its world at
+its position.
 
 `updateEntity` translates the bounds with the position and files the entity again under the spanning policy, at the
 level given, as `insert` would.
@@ -326,6 +327,11 @@ CollisionShape getCollisionShape(ID entityId)
 Shape constructors: `SphereShape(Point3f center, float radius)`, `BoxShape(Point3f center, Vector3f halfExtents)` (or
 the four-float form), `CapsuleShape(Point3f endpoint1, Point3f endpoint2, float radius)`, and
 `MeshShape(Point3f position, TriangleMeshData meshData)`. See [COLLISION_DETECTION_API.md](COLLISION_DETECTION_API.md).
+
+A shape gives the entity its box, in place of any it had, and an entity whose box changes by it is filed again, by the
+new box. A box written after the shape (`EntityManager.setEntityBounds`) stands and moves with the entity; one set to
+null stays null through a move, within an index and between the trees of a forest. A null shape removes the shape and
+the box the shape gave, not a box the caller wrote.
 
 ```java
 index.setCollisionShape(ballId, new SphereShape(ballCenter, 2.5f));

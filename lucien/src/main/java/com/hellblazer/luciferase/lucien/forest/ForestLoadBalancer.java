@@ -7,6 +7,7 @@ import com.hellblazer.luciferase.lucien.SpatialKey;
 import com.hellblazer.luciferase.lucien.collision.CollisionShape;
 import com.hellblazer.luciferase.lucien.entity.EntityBounds;
 import com.hellblazer.luciferase.lucien.entity.EntityManager;
+import com.hellblazer.luciferase.lucien.entity.KeptBox;
 import com.hellblazer.luciferase.lucien.internal.DelegatingClock;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -444,6 +445,8 @@ public class ForestLoadBalancer<Key extends SpatialKey<Key>, ID extends com.hell
                     // 4-arg insert silently re-creates it as a point entity, shrinking its footprint).
                     var bounds = sourceTree.getEntityBounds(entityId);
                     var shape = sourceTree.getCollisionShape(entityId);
+                    var kept = sourceTree instanceof AbstractSpatialIndex<Key, ID, Content> source
+                               ? source.getEntityManager().getKeptBox(entityId) : KeptBox.SHAPES;
 
                     // An insert would keep the entity the target holds under this ID, and this one would be lost
                     if (targetTree.containsEntity(entityId)) {
@@ -467,10 +470,16 @@ public class ForestLoadBalancer<Key extends SpatialKey<Key>, ID extends com.hell
                                 || from.getEntityManager().getSpanLevel(entityId) >= 0)) {
                                 Forest.insertMoved(from.getEntityManager(), to, entityId, position, content, bounds,
                                                    from.isReachedFromRoot(entityId));
-                            } else if (bounds != null) {
-                                targetTree.insert(entityId, position, level, content, bounds);
                             } else {
-                                targetTree.insert(entityId, position, level, content);
+                                if (bounds != null) {
+                                    targetTree.insert(entityId, position, level, content, bounds);
+                                } else {
+                                    targetTree.insert(entityId, position, level, content);
+                                }
+                                if (sourceTree instanceof AbstractSpatialIndex<Key, ID, Content> from
+                                && targetTree instanceof AbstractSpatialIndex<Key, ID, Content> to) {
+                                    Forest.carryInsertLevel(from.getEntityManager(), to, entityId);
+                                }
                             }
                             inserted = true;
                             moved = true;
@@ -481,7 +490,7 @@ public class ForestLoadBalancer<Key extends SpatialKey<Key>, ID extends com.hell
                         }
                         try {
                             if (shape != null) {
-                                carryShape(targetTree, entityId, shape, bounds);
+                                carryShape(targetTree, entityId, shape, kept);
                             }
                         } finally {
                             try {
@@ -525,12 +534,12 @@ public class ForestLoadBalancer<Key extends SpatialKey<Key>, ID extends com.hell
                                                                                   .holdListenerFailures() : null;
     }
 
-    /** Give the moved entity its collision shape, and keep the bounds it had if they are not the shape's box. */
-    private void carryShape(SpatialIndex<Key, ID, Content> target, ID entityId, CollisionShape shape,
-                            EntityBounds bounds) {
-        target.setCollisionShape(entityId, shape);
-        if (bounds != null && target instanceof AbstractSpatialIndex<Key, ID, Content> index) {
-            index.getEntityManager().setEntityBounds(entityId, bounds);
+    /** Give the moved entity its collision shape, and what it keeps of its box. */
+    private void carryShape(SpatialIndex<Key, ID, Content> target, ID entityId, CollisionShape shape, KeptBox kept) {
+        if (target instanceof AbstractSpatialIndex<Key, ID, Content> index) {
+            index.setCollisionShape(entityId, shape, kept);
+        } else {
+            target.setCollisionShape(entityId, shape);
         }
     }
 
