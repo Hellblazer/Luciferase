@@ -363,6 +363,12 @@ implements SpatialIndex<Key, ID, Content>,
         }
     }
 
+    /**
+     * {@inheritDoc}
+     * <p>
+     * A forest query calls this with the index's read lock held: see {@link #kNearestNeighbors} for what an override
+     * must not do.
+     */
     @Override
     public Stream<SpatialIndex.SpatialNode<Key, ID>> bounding(Spatial volume) {
         validateSpatialConstraints(volume);
@@ -603,6 +609,9 @@ implements SpatialIndex<Key, ID, Content>,
     /**
      * Check if an entity exists in the spatial index. RDR-008 P6: delegates to
      * {@link com.hellblazer.luciferase.lucien.entity.EntityLifecycleManager}.
+     * <p>
+     * A forest query calls this with the index's read lock held: see {@link #kNearestNeighbors} for what an override
+     * must not do.
      */
     @Override
     public boolean containsEntity(ID entityId) {
@@ -896,6 +905,9 @@ implements SpatialIndex<Key, ID, Content>,
      * single-arg form was always non-DSOC, and DSOC culling requires a camera position and {@code Content} retrieval
      * that the ID-only contract deliberately excludes. For DSOC-aware culling use
      * {@link #frustumCullVisible(Frustum3D, Point3f)}.
+     * <p>
+     * A forest query calls this with the index's read lock held: see {@link #kNearestNeighbors} for what an override
+     * must not do.
      */
     @Override
     public List<ID> frustumCullVisible(Frustum3D frustum) {
@@ -1022,13 +1034,23 @@ implements SpatialIndex<Key, ID, Content>,
         return entityLifecycle.getEntity(entityId);
     }
 
-    /** Cached + read-locked bounds lookup. RDR-008 P6: delegates to {@code EntityLifecycleManager}. */
+    /**
+     * Cached + read-locked bounds lookup. RDR-008 P6: delegates to {@code EntityLifecycleManager}.
+     * <p>
+     * A forest query calls this with the index's read lock held: see {@link #kNearestNeighbors} for what an override
+     * must not do.
+     */
     @Override
     public EntityBounds getEntityBounds(ID entityId) {
         return entityLifecycle.getEntityBounds(entityId);
     }
 
-    /** Cached + read-locked position lookup. RDR-008 P6: delegates to {@code EntityLifecycleManager}. */
+    /**
+     * Cached + read-locked position lookup. RDR-008 P6: delegates to {@code EntityLifecycleManager}.
+     * <p>
+     * A forest query calls this with the index's read lock held: see {@link #kNearestNeighbors} for what an override
+     * must not do.
+     */
     @Override
     public Point3f getEntityPosition(ID entityId) {
         return entityLifecycle.getEntityPosition(entityId);
@@ -1259,6 +1281,14 @@ implements SpatialIndex<Key, ID, Content>,
      * insert/remove and batch) take {@code lock.writeLock()}, so without this outer read guard a concurrent kNN
      * could observe torn/partial state mid-write. Range queries ({@link #entitiesInRegion}) and collision already
      * take this read lock — kNN was the outlier. The lock is reentrant, so KnnSearcher's nested reads are fine.
+     * <p>
+     * A forest query calls this while it holds the index's read lock, over its whole read of the tree, and so does it
+     * call {@link #bounding}, {@link #rayIntersectAll}, {@link #rayIntersectFirst},
+     * {@link #frustumCullVisible(Frustum3D)}, {@link #getEntityBounds}, {@link #getEntityPosition} and
+     * {@link #containsEntity}, as it does this one; which of them depends on the query. An override of any of the eight
+     * runs under that lock. It must not write to this index, from the calling thread, which would wait for its own read
+     * lock, nor wait for another thread that reads or writes this index: a writer queued behind the query holds that
+     * thread back, and the query would not return. The index's own searches do neither.
      */
     public List<ID> kNearestNeighbors(Point3f queryPoint, int k, float maxDistance) {
         lock.readLock().lock();
@@ -1527,6 +1557,12 @@ implements SpatialIndex<Key, ID, Content>,
         }
     }
 
+    /**
+     * {@inheritDoc}
+     * <p>
+     * A forest query calls this with the index's read lock held: see {@link #kNearestNeighbors} for what an override
+     * must not do.
+     */
     @Override
     public List<RayIntersection<ID, Content>> rayIntersectAll(Ray3D ray) {
         validateSpatialConstraints(ray.origin());
@@ -1535,6 +1571,12 @@ implements SpatialIndex<Key, ID, Content>,
 
     // ===== Ray Intersection Abstract Methods =====
 
+    /**
+     * {@inheritDoc}
+     * <p>
+     * A forest query calls this with the index's read lock held: see {@link #kNearestNeighbors} for what an override
+     * must not do.
+     */
     @Override
     public Optional<RayIntersection<ID, Content>> rayIntersectFirst(Ray3D ray) {
         validateSpatialConstraints(ray.origin());
