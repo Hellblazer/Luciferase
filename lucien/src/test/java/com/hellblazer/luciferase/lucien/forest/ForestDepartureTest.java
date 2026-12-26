@@ -160,6 +160,27 @@ class ForestDepartureTest {
         assertNull(early.get());
     }
 
+    /** A balancer tells no forest's hooks of its move; an adaptive forest's density counts follow by the note. */
+    @Test
+    void anAdaptiveForestsCountsFollowAMoveItDidNotMake() {
+        var source = index();
+        var target = index();
+        var forest = new AdaptiveForest<MortonKey, LongEntityID, String>(ids);
+        try {
+            var from = forest.addTree(source);
+            var to = forest.addTree(target);
+            source.insert(E, AT, (byte) 10, "content");
+            forest.trackEntityInsertion(from, E, AT);
+
+            balance(source, target, new ForestLoadBalancer<>());
+
+            assertEquals(List.of(0, 1),
+                         List.of(forest.trackedEntityCount(from), forest.trackedEntityCount(to)));
+        } finally {
+            forest.shutdown();
+        }
+    }
+
     /** U7: the forest that holds both trees notes the move; one that holds only the source has nothing to note. */
     @Test
     void theNoteGoesToTheForestThatHoldsBothTrees() {

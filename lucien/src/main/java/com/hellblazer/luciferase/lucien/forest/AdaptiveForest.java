@@ -591,6 +591,17 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
         trackEntityRemoval(treeId, entityId);
     }
 
+    /**
+     * The density counts follow a move by its note as well: a balancer, or another forest's mover, calls none of the hooks
+     * above. After this forest's own movers, which do, there is nothing left to change. No lock is taken.
+     */
+    @Override
+    void departed(ID entityId, String fromTreeId, String toTreeId, Point3f position, EntityBounds box) {
+        super.departed(entityId, fromTreeId, toTreeId, position, box);
+        trackEntityRemoval(fromTreeId, entityId);
+        recordEntity(toTreeId, entityId, position);
+    }
+
     /** A move within a tree changes where a counted entity is, not the count: one that is not counted stays so. */
     @Override
     void entityRepositioned(String treeId, ID entityId, Point3f position) {
