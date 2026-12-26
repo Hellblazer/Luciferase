@@ -20,13 +20,17 @@ import com.hellblazer.luciferase.lucien.Ray3D;
 import com.hellblazer.luciferase.lucien.entity.EntityBounds;
 
 import javax.vecmath.Point3f;
+import javax.vecmath.Vector3d;
 import javax.vecmath.Vector3f;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.stream.IntStream;
 
 /**
- * Convex hull collision shape defined by a set of vertices.
- * Uses GJK algorithm support functions for collision detection.
+ * The convex hull of a set of points, given in any order. Three points that are not in a line make a flat triangle;
+ * four or more must enclose a volume. Points inside the hull are kept among the vertices, and no face names them unless
+ * they were on the hull when they were taken.
  *
  * @author hal.hildebrand
  */
@@ -37,7 +41,10 @@ public final class ConvexHullShape extends CollisionShape {
     private EntityBounds cachedBounds;
     
     /**
-     * Create a convex hull from a set of vertices
+     * The convex hull of the vertices, each offset by the position.
+     *
+     * @throws IllegalArgumentException if they enclose no volume (three: if they are in a line), there are fewer than
+     *                                  three, or a coordinate is not finite
      */
     public ConvexHullShape(Point3f position, List<Point3f> vertices) {
         super(position);
@@ -50,7 +57,6 @@ public final class ConvexHullShape extends CollisionShape {
             this.vertices.add(worldVertex);
         }
         
-        // Build convex hull faces (simplified - assumes vertices form a convex shape)
         this.faces = buildConvexHull(this.vertices);
         this.cachedBounds = computeBounds();
     }
@@ -150,6 +156,22 @@ public final class ConvexHullShape extends CollisionShape {
         return new ConvexHullShape(this);
     }
     
+    /** Whether the point is in the hull, its surface included. A flat triangle holds only the points on it. */
+    public boolean containsPoint(Point3f point) {
+        if (faces.size() == 1) {
+            var face = faces.getFirst();
+            var crossing = RayClip.triangle(point, face.normal, vertices.get(face.v0), vertices.get(face.v1),
+                                            vertices.get(face.v2));
+            return crossing != null && crossing.t() == 0;
+        }
+        for (var face : faces) {
+            if (above(vertices, face.v0, face.v1, face.v2, point) > 0) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     /**
      * Get the vertices of the convex hull
      */
@@ -192,45 +214,107 @@ public final class ConvexHullShape extends CollisionShape {
         return new EntityBounds(min, max);
     }
     
-    private List<HullFace> buildConvexHull(List<Point3f> vertices) {
-        var faces = new ArrayList<HullFace>();
-        
-        // For a box (8 vertices), create the 12 triangular faces (2 per box face)
-        if (vertices.size() == 8) {
-            // Assume vertices are ordered as a box:
-            // 0: (-x, -y, -z), 1: (+x, -y, -z), 2: (+x, +y, -z), 3: (-x, +y, -z)
-            // 4: (-x, -y, +z), 5: (+x, -y, +z), 6: (+x, +y, +z), 7: (-x, +y, +z)
-            
-            // Bottom face (y = -y) - normal points down
-            faces.add(new HullFace(0, 4, 5, vertices));
-            faces.add(new HullFace(0, 5, 1, vertices));
-            // Top face (y = +y) - normal points up
-            faces.add(new HullFace(2, 6, 7, vertices));
-            faces.add(new HullFace(2, 7, 3, vertices));
-            // Front face (z = -z) - normal points forward
-            faces.add(new HullFace(0, 1, 2, vertices));
-            faces.add(new HullFace(0, 2, 3, vertices));
-            // Back face (z = +z) - normal points backward
-            faces.add(new HullFace(5, 4, 7, vertices));
-            faces.add(new HullFace(5, 7, 6, vertices));
-            // Left face (x = -x) - normal points left
-            faces.add(new HullFace(4, 0, 3, vertices));
-            faces.add(new HullFace(4, 3, 7, vertices));
-            // Right face (x = +x) - normal points right
-            faces.add(new HullFace(1, 5, 6, vertices));
-            faces.add(new HullFace(1, 6, 2, vertices));
-        } else if (vertices.size() >= 4) {
-            // For other cases, create a simple tetrahedron
-            faces.add(new HullFace(0, 2, 1, vertices));
-            faces.add(new HullFace(0, 1, 3, vertices));
-            faces.add(new HullFace(0, 3, 2, vertices));
-            faces.add(new HullFace(1, 2, 3, vertices));
-        } else if (vertices.size() == 3) {
-            // Single triangle
-            faces.add(new HullFace(0, 1, 2, vertices));
+    /** Positive if the point is on the side of the face its corners go anticlockwise from, exactly. */
+    private static double above(List<Point3f> points, int v0, int v1, int v2, Point3f point) {
+        var corner = points.get(v0);
+        return Determinant.of(points.get(v1), corner, points.get(v2), corner, point, corner);
+    }
+
+    private static boolean inLine(Point3f a, Point3f b, Point3f c) {
+        var origin = new Point3f();
+        for (var axis : new Vector3f[] { new Vector3f(1, 0, 0), new Vector3f(0, 1, 0), new Vector3f(0, 0, 1) }) {
+            if (Determinant.of(axis, origin, b, a, c, a) != 0) {
+                return false;
+            }
         }
-        
-        return faces;
+        return true;
+    }
+
+    /**
+     * The hull's faces, as triangles whose corners go anticlockwise seen from outside: a tetrahedron of four of the
+     * points, then each other point in turn. The faces a point is above are replaced by the triangles from it to the
+     * edges around them.
+     */
+    private static List<HullFace> buildConvexHull(List<Point3f> points) {
+        for (var point : points) {
+            if (!Float.isFinite(point.x) || !Float.isFinite(point.y) || !Float.isFinite(point.z)) {
+                throw new IllegalArgumentException("A hull's points must be finite: " + point);
+            }
+        }
+        var all = IntStream.range(0, points.size());
+        var b = all.filter(i -> !points.get(i).equals(points.get(0))).findFirst().orElse(-1);
+        var c = b < 0 ? -1 : IntStream.range(0, points.size())
+                                      .filter(i -> !inLine(points.get(0), points.get(b), points.get(i)))
+                                      .findFirst()
+                                      .orElse(-1);
+        if (c < 0) {
+            throw new IllegalArgumentException("A hull needs three points that are not in a line: " + points);
+        }
+        if (points.size() == 3) {
+            return new ArrayList<>(List.of(face(points, 0, 1, 2)));
+        }
+        var d = IntStream.range(0, points.size())
+                         .filter(i -> above(points, 0, b, c, points.get(i)) != 0)
+                         .findFirst()
+                         .orElse(-1);
+        if (d < 0) {
+            throw new IllegalArgumentException("A hull of " + points.size() + " points needs one off their plane: "
+                                               + points);
+        }
+        // turn the first triangle so that the fourth point is below it
+        var under = above(points, 0, b, c, points.get(d)) < 0;
+        var second = under ? b : c;
+        var third = under ? c : b;
+        var faces = new ArrayList<int[]>();
+        faces.add(new int[] { 0, second, third });
+        faces.add(new int[] { second, 0, d });
+        faces.add(new int[] { third, second, d });
+        faces.add(new int[] { 0, third, d });
+        for (var i = 0; i < points.size(); i++) {
+            var point = points.get(i);
+            var seen = new ArrayList<int[]>();
+            for (var face : faces) {
+                if (above(points, face[0], face[1], face[2], point) > 0) {
+                    seen.add(face);
+                }
+            }
+            if (seen.isEmpty()) {
+                continue;
+            }
+            faces.removeAll(seen);
+            var edges = new HashSet<List<Integer>>();
+            for (var face : seen) {
+                for (var corner = 0; corner < 3; corner++) {
+                    edges.add(List.of(face[corner], face[(corner + 1) % 3]));
+                }
+            }
+            for (var face : seen) {
+                for (var corner = 0; corner < 3; corner++) {
+                    var from = face[corner];
+                    var to = face[(corner + 1) % 3];
+                    if (!edges.contains(List.of(to, from))) {
+                        faces.add(new int[] { from, to, i });
+                    }
+                }
+            }
+        }
+        var hull = new ArrayList<HullFace>(faces.size());
+        for (var face : faces) {
+            hull.add(face(points, face[0], face[1], face[2]));
+        }
+        return hull;
+    }
+
+    /** A face with the normal its corners' order gives it, worked out in double so that a sliver keeps one. */
+    private static HullFace face(List<Point3f> points, int v0, int v1, int v2) {
+        var edge1 = new Vector3d(points.get(v1));
+        edge1.sub(new Vector3d(points.get(v0)));
+        var edge2 = new Vector3d(points.get(v2));
+        edge2.sub(new Vector3d(points.get(v0)));
+        var normal = new Vector3d();
+        normal.cross(edge1, edge2);
+        normal.normalize();
+        return new HullFace(v0, v1, v2, new Vector3f(normal));
     }
     
     private float rayIntersectsFace(Ray3D ray, HullFace face) {
@@ -245,6 +329,13 @@ public final class ConvexHullShape extends CollisionShape {
     public static class HullFace {
         public final int v0, v1, v2;
         public final Vector3f normal;
+
+        private HullFace(int v0, int v1, int v2, Vector3f normal) {
+            this.v0 = v0;
+            this.v1 = v1;
+            this.v2 = v2;
+            this.normal = normal;
+        }
         
         public HullFace(int v0, int v1, int v2, List<Point3f> vertices) {
             this.v0 = v0;

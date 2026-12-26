@@ -1102,7 +1102,7 @@ public class CollisionDetector {
     private static CollisionResult sphereVsConvexHull(SphereShape sphere, ConvexHullShape hull) {
         // First check if sphere center is inside hull
         var sphereCenter = sphere.getPosition();
-        boolean isInside = isPointInsideConvexHull(sphereCenter, hull);
+        boolean isInside = hull.containsPoint(sphereCenter);
         
         if (isInside) {
             // Find closest face and push sphere out
@@ -1253,7 +1253,7 @@ public class CollisionDetector {
             // Mesh vertex embedded in the hull: real penetration is the depth to the nearest hull face, with the
             // outward face normal as the contact normal (Luciferase-p6e5g) — not a fabricated 0.1f.
             for (var meshVertex : new Point3f[] { v0, v1, v2 }) {
-                if (isPointInsideConvexHull(meshVertex, hull)) {
+                if (hull.containsPoint(meshVertex)) {
                     return hullInteriorPush(meshVertex, hull);
                 }
             }
@@ -1293,20 +1293,6 @@ public class CollisionDetector {
         }
         // GJK intersection + EPA depth/normal via support functions (Luciferase-i1mlg).
         return gjkEpa(hull1, hull2);
-    }
-    
-    private static boolean isPointInsideConvexHull(Point3f point, ConvexHullShape hull) {
-        // Simple test - check if point is on correct side of all faces
-        for (var face : hull.getFaces()) {
-            var v0 = hull.getVertices().get(face.v0);
-            var toPoint = new Vector3f();
-            toPoint.sub(point, v0);
-            
-            if (toPoint.dot(face.normal) > 0) {
-                return false; // Outside this face
-            }
-        }
-        return true;
     }
     
     // Heightmap collision methods
