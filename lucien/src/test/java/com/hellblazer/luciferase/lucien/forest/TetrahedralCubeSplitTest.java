@@ -259,14 +259,31 @@ class TetrahedralCubeSplitTest {
     }
 
     private void insert(String treeId, Point3f point) {
-        var id = idGenerator.generateID();
-        forest.getTree(treeId).getSpatialIndex().insert(id, point, (byte) 10, "at " + point);
-        forest.trackEntityInsertion(treeId, id, point);
+        forest.trackEntityInsertion(treeId, store(treeId, point), point);
     }
 
+    /** Put an entity into the tree's index, without the forest counting it. */
+    private LongEntityID store(String treeId, Point3f point) {
+        var id = idGenerator.generateID();
+        forest.getTree(treeId).getSpatialIndex().insert(id, point, (byte) 10, "at " + point);
+        return id;
+    }
+
+    /**
+     * Ten entities, every one in the tree's index before the forest counts any. A count can start a check, and a check
+     * can split the tree, whose index then takes no more writes. Each count waits for the check it started, so where one
+     * starts a split, the split comes before the next count.
+     */
     private void fill(String treeId) {
+        var points = new ArrayList<Point3f>();
+        var ids = new ArrayList<LongEntityID>();
         for (int i = 0; i < 10; i++) {
-            insert(treeId, new Point3f(10 + i, 10 + i, 10 + i));
+            points.add(new Point3f(10 + i, 10 + i, 10 + i));
+            ids.add(store(treeId, points.get(i)));
+        }
+        for (int i = 0; i < 10; i++) {
+            forest.trackEntityInsertion(treeId, ids.get(i), points.get(i));
+            ForestTestUtil.awaitAdaptation(forest);
         }
     }
 
