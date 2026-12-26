@@ -199,7 +199,7 @@ final class RejoinScenario implements AutoCloseable {
     ChoamCluster.Node restart(Anchor anchor) throws InterruptedException {
         phase("restart asked");
         reloaded = DiskIdentity.load(identityFiles, ChoamCluster.entropy(102));
-        var node = cluster.restart(index, reloaded.member(), false, n -> queue(n, anchor));
+        var node = cluster.restart(index, reloaded.member(), n -> queue(n, anchor));
         phase("member started");
         return node;
     }

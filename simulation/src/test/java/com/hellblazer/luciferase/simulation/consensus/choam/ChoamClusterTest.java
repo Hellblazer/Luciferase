@@ -59,16 +59,19 @@ class ChoamClusterTest {
     }
 
     /**
-     * Bias 2, the default of Delos's contexts and of {@code TestClusterBuilder}, gives four members a committee of three,
-     * and the group never produces its genesis block. The cluster above, on bias 3, is active in a few seconds.
+     * All founders have to be there until each of their joins is fixed (Delos ADR-0020), so a group one of whose four
+     * founders never starts has no genesis block, although the three that run are a quorum of them. The cluster above,
+     * with all four, is active in a few seconds.
      */
     @Test
     @Timeout(value = 60, unit = TimeUnit.SECONDS)
-    void fourMembersOnBiasTwoFormNoGroup(@WorkDirectory Path dir) throws Exception {
-        try (var cluster = ChoamCluster.builder(dir).bias(2).build()) {
+    void aGroupWithAFounderThatNeverStartsIsNotFormed(@WorkDirectory Path dir) throws Exception {
+        try (var cluster = ChoamCluster.builder(dir).absentFounder().build()) {
             cluster.startViews();
-            var context = cluster.node(0).view().getContext();
-            assertEquals(3, context.bftSubset(context.getId()).size(), "the committee");
+            var founders = cluster.founding().founders();
+            var here = cluster.nodes().stream().map(n -> n.member().getId()).filter(founders::contains).count();
+            assertEquals(4, founders.size(), "the founders");
+            assertEquals(3, here, "the founders that are members");
 
             cluster.startChoam();
 
@@ -151,13 +154,13 @@ class ChoamClusterTest {
         }
     }
 
-    /** Bias 2 never forms a group, so the start fails; the wait for it is cut short. */
+    /** A founder that never starts leaves no group, so the start fails; the wait for it is cut short. */
     @Test
     @Timeout(value = 60, unit = TimeUnit.SECONDS)
     void aStartThatFailsLeavesNoDelosThreadAndTheUserHomeAsItWas(@WorkDirectory Path dir) {
         var home = System.getProperty("user.home");
         var before = ClusterThreads.ids();
-        var builder = ChoamCluster.builder(dir).bias(2).firstStart(Duration.ofSeconds(3));
+        var builder = ChoamCluster.builder(dir).absentFounder().firstStart(Duration.ofSeconds(3));
 
         var failure = assertThrows(AssertionError.class, builder::start);
 

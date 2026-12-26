@@ -28,7 +28,7 @@
         <protobuf.version>4.28.3</protobuf.version>
         <javafx.version>${java.target.version}</javafx.version>
         <prime-mover.version>1.0.6</prime-mover.version>
-        <delos.version>0.5.2</delos.version>
+        <delos.version>0.5.3</delos.version>
         <jmh.version>1.37</jmh.version>
         <lwjgl.version>3.3.6</lwjgl.version>
         <!-- Default LWJGL natives - will be overridden by profiles -->

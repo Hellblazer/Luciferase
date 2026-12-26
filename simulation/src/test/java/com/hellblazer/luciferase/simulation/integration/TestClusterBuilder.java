@@ -70,7 +70,8 @@ import java.util.stream.IntStream;
  */
 public class TestClusterBuilder {
 
-    private static final int    DEFAULT_BIAS  = 2;
+    /** Equal on every member; a first view of bias 3 needs at least four of them. */
+    private static final int    DEFAULT_BIAS  = 3;
     private static final double DEFAULT_P_BYZ = 0.1;
 
     /**
