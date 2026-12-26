@@ -156,6 +156,75 @@ class RangeHandleTest {
         assertTrue(expectedInAll > 200, "tetrahedra expected over all boxes: " + expectedInAll);
     }
 
+    /**
+     * A cell that meets the box has one to six tetrahedra that do, so an estimate of six to a cell is at least what the
+     * scan counts and at most six times it, flat boxes and boxes across a cell's face included.
+     */
+    @ParameterizedTest
+    @ValueSource(ints = { 0, 700_000 })
+    void theEstimateFollowsTheCount(int base) {
+        var random = new Random(base + 7);
+        var flat = 0;
+        var wrong = new ArrayList<String>();
+        for (var box : boxes(base)) {
+            var low = new float[] { box.minX(), box.minY(), box.minZ() };
+            var high = new float[] { box.maxX(), box.maxY(), box.maxZ() };
+            var axis = random.nextInt(3);
+            high[axis] = low[axis]; // a sheet
+            for (var each : List.of(box, new VolumeBounds(low[0], low[1], low[2], high[0], high[1], high[2]),
+                                    new VolumeBounds(low[0], low[1], low[2], low[0], low[1], low[2]))) {
+                var count = scan(each, true).size();
+                flat += each != box && count > 0 ? 1 : 0;
+                var estimate = new RangeHandle(ROOT, each, true, LEVEL).estimateSize();
+                if (estimate < count || estimate > 6L * count) {
+                    wrong.add(each + " estimated " + estimate + " of " + count);
+                }
+                var inside = new RangeHandle(ROOT, each, false, LEVEL);
+                if (inside.estimateSize() < scan(each, false).size()) {
+                    wrong.add(each + " inside estimated " + inside.estimateSize());
+                }
+            }
+        }
+        assertTrue(flat > 100, "flat boxes that meet tetrahedra: " + flat);
+        assertEquals(List.of(), wrong.stream().limit(5).toList(), wrong.size() + " estimates");
+    }
+
+    @Test
+    void theEstimateAtTheEdgesOfTheDomain() {
+        float top = Constants.lengthAtLevel((byte) 0);
+        var all = new VolumeBounds(0, 0, 0, top, top, top);
+        var outside = new VolumeBounds(-20, -20, -20, -10, -10, -10);
+        var beyond = new VolumeBounds(top + 10, 0, 0, top + 20, 10, 10);
+        var corner = new VolumeBounds(top, top, top, top, top, top);
+
+        assertEquals(1, new RangeHandle(ROOT, all, true, (byte) 0).estimateSize());
+        assertEquals(0, new RangeHandle(ROOT, outside, true, LEVEL).estimateSize());
+        assertEquals(0, new RangeHandle(ROOT, beyond, true, LEVEL).estimateSize());
+        assertEquals(6, new RangeHandle(ROOT, corner, true, LEVEL).estimateSize());
+        assertEquals(6L << 30, new RangeHandle(ROOT, all, true, (byte) 10).estimateSize());
+        assertEquals(Long.MAX_VALUE, new RangeHandle(ROOT, all, true, (byte) 21).estimateSize());
+
+        for (var low : new float[] { -Float.MAX_VALUE, Float.NEGATIVE_INFINITY }) {
+            var unbounded = new VolumeBounds(low, low, low, top, top, top);
+            assertEquals(1, new RangeHandle(ROOT, unbounded, true, (byte) 0).estimateSize(), "from " + low);
+            assertEquals(6 * 512, new RangeHandle(ROOT, unbounded, true, (byte) 3).estimateSize(), "from " + low);
+        }
+    }
+
+    /**
+     * A bound too large for a long must not wrap: a box that reaches far past the domain on the low side, to infinity
+     * included, holds every tetrahedron, and the estimate is never less than the count.
+     */
+    @ParameterizedTest
+    @ValueSource(floats = { 1e25f, Float.MAX_VALUE, Float.POSITIVE_INFINITY })
+    void theEstimateOfAHugeBoxIsNotLessThanTheCount(float reach) {
+        var huge = new VolumeBounds(-reach, -reach, -reach, reach, reach, reach);
+        var handle = new RangeHandle(ROOT, huge, true, (byte) 3);
+
+        assertEquals(6 * 512, handle.count(), "the whole domain at level 3");
+        assertEquals(6 * 512, handle.estimateSize());
+    }
+
     /** Level 0 is the root, which stands for the whole cube. */
     @Test
     void atLevelZeroTheRootStandsForTheCube() {

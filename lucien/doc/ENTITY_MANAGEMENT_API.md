@@ -1,6 +1,6 @@
 # Entity management API
 
-**Last Updated**: 2026-12-16
+**Last Updated**: 2026-12-25
 **Status**: Current
 **Owner**: Project Maintainers
 
@@ -127,8 +127,10 @@ the box and the level: six tetrahedra to a cube on a `Tetree`, one cube each on 
 | more than `Constants.MAX_SPANNING_CELLS` | held in one node, that of the entity's position, and found by its bounds (see CORE_SPATIAL_INDEX_API.md, "The limit on spanned cells") |
 
 `getSpanLevel` is the level asked for in all three. A `PyramidIndex` has several elements to a cube and goes a level
-coarser until the elements are within `getMaxSpanNodes()`. A `Prism` takes at most 16 (`Prism.MOST_PRISMS_PER_BOX`),
-fewer if the policy says so, and files coarser at any size: it has no one-node case. A node split moves a box filed
+coarser until the elements are within `getMaxSpanNodes()`. A `Prism` takes at most 4 (`Prism.MOST_PRISMS_PER_BOX`), or
+at most 12 at the floor two levels past the box's size level
+([PRISM_API.md](PRISM_API.md#the-limit-on-prisms-per-box)), fewer if the policy says so, and files coarser at any size:
+it has no one-node case. A node split moves a box filed
 coarser down into the children only while its cells stay within `getMaxSpanNodes()`.
 
 Region, ray, plane and frustum queries find an entity by its box in each case. `lookup` reports it from a cell it is

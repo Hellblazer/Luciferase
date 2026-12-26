@@ -627,7 +627,9 @@ public class ForestEntityManager<Key extends SpatialKey<Key>, ID extends EntityI
                     dropStaleRecord(entityId, currentTreeId);
                     return Step.done(false);
                 }
-                var level = (byte) Math.min(spatialIndex.getEntityManager().getFilingLevel(entityId),
+                // The level asked for, not that of the cells it is in: a box or a pyramid index's tetrahedron can be in
+                // coarser ones, and each move would go on from them
+                var level = (byte) Math.min(spatialIndex.getEntityManager().getInsertLevel(entityId),
                                             spatialIndex.getMaxDepth());
                 var updated = false;
                 try {
@@ -744,8 +746,12 @@ public class ForestEntityManager<Key extends SpatialKey<Key>, ID extends EntityI
         if (oldPosition != null) {
             delta.sub(newPosition, oldPosition);
         }
-        var bounds = translate(currentIndex.getEntityBounds(entityId), delta);
+        var oldBounds = currentIndex.getEntityBounds(entityId);
+        var bounds = oldBounds == null || oldPosition == null ? oldBounds
+                                                              : oldBounds.movedWith(oldPosition, newPosition);
         var shape = currentIndex.getCollisionShape(entityId);
+        var keptBefore = currentIndex.getEntityManager().getKeptBox(entityId);
+        var kept = oldPosition == null ? keptBefore : keptBefore.movedWith(oldPosition, newPosition);
 
         // Into the new tree first: the old one gives the entity up only once the new one holds it. A listener failure of
         // the new tree is held until the move is made, so anything insert itself throws is a write that did not finish
@@ -767,7 +773,8 @@ public class ForestEntityManager<Key extends SpatialKey<Key>, ID extends EntityI
                 // The shape moves only once the entity has: the old tree shares it until then
                 if (shape != null) {
                     shape.translate(delta);
-                    newIndex.setCollisionShape(entityId, shape);
+                    // Setting a shape gives the entity the shape's box, and its box may have been written since
+                    newIndex.setCollisionShape(entityId, shape, kept);
                 }
                 to.expandGlobalBounds(new EntityBounds(newPosition, newPosition));
                 var reached = newIndex.getEntityBounds(entityId);
@@ -795,17 +802,6 @@ public class ForestEntityManager<Key extends SpatialKey<Key>, ID extends EntityI
     private void dropStaleRecord(ID entityId, String treeId) {
         log.warn("Entity {} is no longer in tree {}: its record is dropped", entityId, treeId);
         entityLocations.remove(entityId);
-    }
-
-    private static EntityBounds translate(EntityBounds bounds, Vector3f delta) {
-        if (bounds == null) {
-            return null;
-        }
-        var min = new Point3f(bounds.getMin());
-        min.add(delta);
-        var max = new Point3f(bounds.getMax());
-        max.add(delta);
-        return new EntityBounds(min, max);
     }
 
     /**

@@ -2517,7 +2517,8 @@ public class Tet implements Spatial.aabt, HybridElement {
          * @return A stream that generates keys on demand
          */
         Stream<TetreeKey<? extends TetreeKey<?>>> stream() {
-            return LazySFCRangeStream.stream(this);
+            return StreamSupport.stream(
+            Spliterators.spliteratorUnknownSize(iterator(), Spliterator.ORDERED | Spliterator.NONNULL), false);
         }
     }
 }

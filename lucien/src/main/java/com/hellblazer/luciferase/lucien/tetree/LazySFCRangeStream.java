@@ -16,204 +16,106 @@
  */
 package com.hellblazer.luciferase.lucien.tetree;
 
-import com.hellblazer.luciferase.geometry.MortonCurve;
-
+import java.util.HashSet;
+import java.util.Iterator;
+import java.util.Set;
 import java.util.Spliterator;
+import java.util.Spliterators;
 import java.util.function.Consumer;
 import java.util.stream.Stream;
 import java.util.stream.StreamSupport;
 
 /**
- * Provides lazy Stream-based evaluation of SFC ranges using Java Spliterators.
- * This enables efficient functional operations on large spatial ranges without
- * materializing all keys in memory.
+ * Lazy streams of the keys of spatial ranges: each key is made when it is read. {@link #stream} holds only the walk of
+ * its range, so its memory does not grow with the range. {@link #streamMultiple} also keeps every key it has given, to
+ * give each once, so its memory grows with the number of keys read.
  *
  * @author hal.hildebrand
  */
 public class LazySFCRangeStream {
     
     /**
-     * Create a lazy stream of TetreeKeys for the given range.
+     * The keys of a range, one at a time: those of {@link RangeHandle#stream()}.
      *
-     * @param range The SFC range to stream
+     * @param range The range to stream
      * @return A lazy stream of TetreeKeys
      */
-    public static Stream<TetreeKey<? extends TetreeKey<?>>> stream(Tet.SFCRange range) {
-        // Convert TetreeKey range boundaries to Tet objects for iteration
-        var startTet = Tet.tetrahedron(range.start());
-        var endTet = Tet.tetrahedron(range.end());
-        
-        // Create spliterator with known characteristics
-        var spliterator = new TetreeRangeSpliterator(startTet, endTet);
-        
-        // Create stream with parallel support
-        return StreamSupport.stream(spliterator, true);
+    public static Stream<TetreeKey<? extends TetreeKey<?>>> stream(RangeHandle range) {
+        return range.stream();
     }
-    
+
     /**
-     * Create a lazy stream from multiple SFC ranges.
+     * The keys of several ranges, each key once, as when the ranges are the parts of {@link RangeHandle#split}. Read
+     * sequentially, a key is taken from its range when it is read. A parallel stream takes keys ahead of their use, in
+     * batches, to share them among threads: 1024 at first, more for each batch after. The stream keeps the keys it has
+     * taken, to know them again.
      *
-     * @param ranges The SFC ranges to stream
+     * @param ranges The ranges to stream
      * @return A lazy stream of TetreeKeys from all ranges
      */
-    public static Stream<TetreeKey<? extends TetreeKey<?>>> streamMultiple(Stream<Tet.SFCRange> ranges) {
-        return ranges.flatMap(LazySFCRangeStream::stream);
+    public static Stream<TetreeKey<? extends TetreeKey<?>>> streamMultiple(Stream<RangeHandle> ranges) {
+        return StreamSupport.stream(new JoinedRanges(ranges.iterator()), ranges.isParallel()).onClose(ranges::close);
     }
-    
+
     /**
-     * Spliterator implementation for efficient stream operations on TetreeKey ranges.
+     * The ranges one after another, each key once. A spliterator of its own, because a stream of {@code flatMap}ped
+     * streams holds a whole range at once when it is read one element at a time.
      */
-    private static class TetreeRangeSpliterator implements Spliterator<TetreeKey<? extends TetreeKey<?>>> {
-        
-        private final LazyRangeIterator iterator;
-        private final long estimatedSize;
-        
-        TetreeRangeSpliterator(Tet startTet, Tet endTet) {
-            this.iterator = new LazyRangeIterator(startTet, endTet);
-            this.estimatedSize = iterator.estimateSize();
+    private static final class JoinedRanges extends Spliterators.AbstractSpliterator<TetreeKey<? extends TetreeKey<?>>> {
+
+        private final Iterator<RangeHandle>                         ranges;
+        private final Set<TetreeKey<? extends TetreeKey<?>>>        given = new HashSet<>();
+        private       Spliterator<TetreeKey<? extends TetreeKey<?>>> current;
+        private       TetreeKey<? extends TetreeKey<?>>             taken;
+
+        private JoinedRanges(Iterator<RangeHandle> ranges) {
+            super(Long.MAX_VALUE, Spliterator.ORDERED | Spliterator.DISTINCT | Spliterator.NONNULL);
+            this.ranges = ranges;
         }
-        
+
         @Override
         public boolean tryAdvance(Consumer<? super TetreeKey<? extends TetreeKey<?>>> action) {
-            if (iterator.hasNext()) {
-                action.accept(iterator.next());
-                return true;
+            while (true) {
+                if (current == null) {
+                    if (!ranges.hasNext()) {
+                        return false;
+                    }
+                    current = stream(ranges.next()).spliterator();
+                }
+                if (!current.tryAdvance(key -> taken = key)) {
+                    current = null;
+                } else if (given.add(taken)) {
+                    action.accept(taken);
+                    return true;
+                }
             }
-            return false;
-        }
-        
-        @Override
-        public Spliterator<TetreeKey<? extends TetreeKey<?>>> trySplit() {
-            // For now, don't support splitting - could be enhanced later
-            // to split ranges for better parallel performance
-            return null;
-        }
-        
-        @Override
-        public long estimateSize() {
-            return estimatedSize;
-        }
-        
-        @Override
-        public int characteristics() {
-            return ORDERED | SIZED | SUBSIZED | NONNULL | IMMUTABLE;
         }
     }
     
     /**
-     * Enhanced spliterator that supports splitting for parallel operations.
+     * The keys of {@link LazyRangeIterator} as a spliterator that splits off batches for parallel use.
      */
-    public static class ParallelTetreeRangeSpliterator implements Spliterator<TetreeKey<? extends TetreeKey<?>>> {
-        
-        private Tet currentStart;
-        private final Tet end;
-        private final byte level;
-        private long remainingEstimate;
-        
+    public static class ParallelTetreeRangeSpliterator
+    extends Spliterators.AbstractSpliterator<TetreeKey<? extends TetreeKey<?>>> {
+
+        private final LazyRangeIterator keys;
+
         public ParallelTetreeRangeSpliterator(Tet start, Tet end) {
-            this.currentStart = start;
-            this.end = end;
-            this.level = start.l;
-            this.remainingEstimate = estimateRange(start, end);
+            this(new LazyRangeIterator(start, end));
         }
-        
+
+        private ParallelTetreeRangeSpliterator(LazyRangeIterator keys) {
+            super(keys.estimateSize(), Spliterator.ORDERED | Spliterator.DISTINCT | Spliterator.NONNULL);
+            this.keys = keys;
+        }
+
         @Override
         public boolean tryAdvance(Consumer<? super TetreeKey<? extends TetreeKey<?>>> action) {
-            if (currentStart != null && shouldContinue()) {
-                action.accept(currentStart.tmIndex());
-                currentStart = nextTet(currentStart);
-                remainingEstimate--;
-                return true;
+            if (!keys.hasNext()) {
+                return false;
             }
-            return false;
-        }
-        
-        @Override
-        public Spliterator<TetreeKey<? extends TetreeKey<?>>> trySplit() {
-            if (remainingEstimate <= 1) {
-                return null;
-            }
-            
-            // Find midpoint for splitting
-            Tet mid = findMidpoint(currentStart, end);
-            if (mid == null || mid.equals(currentStart)) {
-                return null;
-            }
-            
-            // Create new spliterator for first half
-            var firstHalf = new ParallelTetreeRangeSpliterator(currentStart, mid);
-            
-            // Update this spliterator to second half
-            currentStart = nextTet(mid);
-            remainingEstimate = estimateRange(currentStart, end);
-            
-            return firstHalf;
-        }
-        
-        @Override
-        public long estimateSize() {
-            return remainingEstimate;
-        }
-        
-        @Override
-        public int characteristics() {
-            return ORDERED | SIZED | SUBSIZED | NONNULL | IMMUTABLE | CONCURRENT;
-        }
-        
-        private boolean shouldContinue() {
-            return currentStart != null && 
-                   currentStart.tmIndex().compareTo(end.tmIndex()) <= 0;
-        }
-        
-        private Tet nextTet(Tet current) {
-            if (current.type < 5) {
-                return new Tet(current.x, current.y, current.z, current.l, (byte)(current.type + 1));
-            }
-            
-            int cellSize = current.length();
-            int maxCoord = (1 << MortonCurve.MAX_REFINEMENT_LEVEL);
-            
-            if (current.x + cellSize < maxCoord) {
-                return new Tet(current.x + cellSize, current.y, current.z, current.l, (byte)0);
-            }
-            
-            if (current.y + cellSize < maxCoord) {
-                return new Tet(0, current.y + cellSize, current.z, current.l, (byte)0);
-            }
-            
-            if (current.z + cellSize < maxCoord) {
-                return new Tet(0, 0, current.z + cellSize, current.l, (byte)0);
-            }
-            
-            return null;
-        }
-        
-        private Tet findMidpoint(Tet start, Tet end) {
-            // Simple midpoint calculation based on grid coordinates
-            int midX = (start.x + end.x) / 2;
-            int midY = (start.y + end.y) / 2;
-            int midZ = (start.z + end.z) / 2;
-            
-            // Align to grid
-            int cellSize = start.length();
-            midX = (midX / cellSize) * cellSize;
-            midY = (midY / cellSize) * cellSize;
-            midZ = (midZ / cellSize) * cellSize;
-            
-            // Use type 3 as midpoint type (middle of 0-5 range)
-            return new Tet(midX, midY, midZ, level, (byte)3);
-        }
-        
-        private long estimateRange(Tet start, Tet end) {
-            if (start == null || end == null) {
-                return 0;
-            }
-            
-            int cellSize = start.length();
-            long cells = ((long)(end.x - start.x) / cellSize + 1) *
-                        ((long)(end.y - start.y) / cellSize + 1) *
-                        ((long)(end.z - start.z) / cellSize + 1);
-            return cells * 6; // 6 tetrahedra per cell
+            action.accept(keys.next());
+            return true;
         }
     }
 }

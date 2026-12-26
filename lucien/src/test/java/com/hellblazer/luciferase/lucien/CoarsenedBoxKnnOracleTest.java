@@ -62,6 +62,7 @@ class CoarsenedBoxKnnOracleTest {
         var index = kind.create();
         var positions = new LinkedHashMap<LongEntityID, Point3f>();
         var coarser = 0;
+        var boxes = new ArrayList<LongEntityID>();
         for (int i = 0; i < 400; i++) {
             var id = new LongEntityID(i);
             var p = new Point3f(1000 + random.nextFloat() * kind.span, 1000 + random.nextFloat() * kind.span,
@@ -73,10 +74,12 @@ class CoarsenedBoxKnnOracleTest {
                              new EntityBounds(new Point3f(p.x - half, p.y - half, p.z - half),
                                               new Point3f(p.x + half, p.y + half, p.z + half)));
                 coarser += SmallSpanLimit.filedCoarser(index, id, kind.level) ? 1 : 0;
+                boxes.add(id);
             } else {
                 index.insert(id, p, kind.level, "point");
             }
         }
+        assertTrue(SmallSpanLimit.spansWithin(index, boxes), "the boxes are spanned within the limit");
         assertTrue(coarser > 100, "boxes filed coarser: " + coarser);
 
         for (int query = 0; query < 60; query++) {

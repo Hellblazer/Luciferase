@@ -754,12 +754,13 @@ class SpanningCapTest {
 
         assertOneNode(to, ID);
         if (kind == Kind.PYRAMID) {
-            // A forest move between PyramidIndex trees files the box in the root cell, at level 0
-            assertEquals(List.of(0), levels(to, ID));
-            assertFound(to, kind, ID, (byte) 0);
-        } else {
-            assertFound(to, kind, ID);
+            // No node of this index splits, so the move within the tree is at the level asked for: a walk from the
+            // root would end at level 0 and file the box there
+            var asked = (int) to.calculateSpatialIndex(AT, LEVEL).getLevel();
+            assertTrue(asked > 0, "fixture: the position's cell at that level is below the root");
+            assertEquals(List.of(asked), levels(to, ID), "held where the level asked for files the position");
         }
+        assertFound(to, kind, ID);
     }
 
     @ParameterizedTest
@@ -900,7 +901,7 @@ class SpanningCapTest {
         assertFoundAtEveryLatticePoint(index, box, level);
     }
 
-    /** A Prism takes at most 16 prisms, so the wider the box the coarser the level it goes up to. */
+    /** A Prism makes a box coarser to keep it in few prisms, so the wider the box the coarser the level it goes up to. */
     @ParameterizedTest
     @ValueSource(floats = { 0.01f, 0.1f, 0.19f })
     void aLookupFindsABoxFiledInCoarserPrisms(float radius) {

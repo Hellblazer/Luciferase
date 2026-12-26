@@ -105,6 +105,7 @@ class EnclosingOracleTest {
         var random = new Random(0xe9c105L);
         var positions = new ArrayList<Point3f>();
         var coarser = 0;
+        var boxes = new ArrayList<LongEntityID>();
         for (int i = 0; i < 1500; i++) {
             var p = new Point3f(random.nextFloat() * span, random.nextFloat() * span, random.nextFloat() * span);
             positions.add(p);
@@ -117,10 +118,12 @@ class EnclosingOracleTest {
                                                           Math.max(0, p.z - half)),
                                               new Point3f(p.x + half, p.y + half, p.z + half)));
                 coarser += SmallSpanLimit.filedCoarser(index, id, level) ? 1 : 0;
+                boxes.add(id);
             } else {
                 index.insert(id, p, level, "e" + i);
             }
         }
+        assertTrue(!limited || SmallSpanLimit.spansWithin(index, boxes), "the boxes are spanned within the limit");
         assertTrue(!limited || coarser > 100, "boxes filed coarser: " + coarser);
         var nodes = index.nodes().toList();
 

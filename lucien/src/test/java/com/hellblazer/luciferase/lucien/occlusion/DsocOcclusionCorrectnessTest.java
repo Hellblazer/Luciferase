@@ -27,6 +27,7 @@ import org.junit.jupiter.params.provider.MethodSource;
 
 import javax.vecmath.Point3f;
 import java.lang.reflect.Field;
+import java.util.Map;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -81,6 +82,19 @@ class DsocOcclusionCorrectnessTest {
     static final Scenario MOVING = new Scenario("moving entities, deferred moves", DsocOcclusionScene.Profile.SLABS,
                                                 DsocOcclusionScene.Rig.ARC, 300, 12, 40, 120, 10, true);
     static final Scenario[] SCENARIOS = { SLABS, WALLS, ORBIT, INSIDE, NEAR, MOVING };
+
+    /**
+     * The hidden entity-frames DSOC culls in seed 0 of each scene, in the order of {@link #SCENARIOS}: the figures of
+     * {@code lucien/doc/DSOC_CURRENT_STATUS.md}. The scenes are seeded and on the frame clock, so a change here is a
+     * change in what DSOC or the index does, and the figures there are to be taken again.
+     */
+    private static final Map<String, int[]> CULLED = Map.of("Octree", new int[] { 2631, 10286, 564, 157, 20, 4368 },
+                                                            "Tetree", new int[] { 2705, 10350, 588, 156, 20, 4266 },
+                                                            "Prism", new int[] { 2587, 10237, 543, 140, 21, 4113 },
+                                                            "SFCArray, span limit",
+                                                            new int[] { 2550, 10183, 553, 133, 17, 4113 },
+                                                            "Pyramid, span limit",
+                                                            new int[] { 1453, 6771, 213, 98, 12, 2534 });
 
     static Stream<DsocOcclusionScene.Kind> kinds() {
         return Stream.of(DsocOcclusionScene.KINDS);
@@ -171,13 +185,10 @@ class DsocOcclusionCorrectnessTest {
         long nodesTested = 0, nodesOccluded = 0;
         for (int seed = 0; seed < sc.seeds(); seed++) {
             long s = 20_261_220L + 7919L * seed;
-            var scene = new DsocOcclusionScene(kind, sc.small(), sc.occluders(), s, sc.profile(), sc.rig());
-            var plain = new DsocOcclusionScene(kind, sc.small(), sc.occluders(), s, sc.profile(), sc.rig());
-            if (kind == DsocOcclusionScene.SFC_LIMITED || kind == DsocOcclusionScene.PYRAMID_LIMITED) {
-                assertTrue(scene.occluderIds.stream()
-                                            .anyMatch(id -> SmallSpanLimit.filedCoarser(scene.index, id, kind.level())),
-                           kind + " / " + sc + ": an occluder filed coarser");
-            }
+            // the frame clock, so that the culled counts this prints are the same in every run
+            var scene = new DsocOcclusionScene(kind, sc.small(), sc.occluders(), s, sc.profile(), sc.rig()).useFrameClock();
+            var plain = new DsocOcclusionScene(kind, sc.small(), sc.occluders(), s, sc.profile(), sc.rig()).useFrameClock();
+            assertLimitTookEffect(scene, sc.toString());
             scene.index.enableDSOC(sc.defer() ? scene.configWithDeferral() : scene.config(), 512, 512);
             scene.index.forceZBufferActivation();
             var controller = controllerOf(scene.index);
@@ -242,6 +253,8 @@ class DsocOcclusionCorrectnessTest {
                     total += truth.inFrustum().size();
                 }
             }
+            scene.assertOnFrameClock(sc.frames());
+            plain.assertOnFrameClock(sc.frames());
             var stats = scene.index.getDSOCStatistics();
             nodesTested += ((Number) stats.getOrDefault("nodesTested", 0L)).longValue();
             nodesOccluded += ((Number) stats.getOrDefault("nodesOccluded", 0L)).longValue();
@@ -252,7 +265,8 @@ class DsocOcclusionCorrectnessTest {
                           total, standardMisses);
         assertTrue(hiddenDense > 0, kind + " / " + sc + ": the scene hides some entities");
         assertTrue(visibleTotal > 0, kind + " / " + sc + ": the scene shows some entities");
-        assertTrue(culled > 0, kind + " / " + sc + ": DSOC culls at least one entity the oracle calls hidden");
+        assertEquals(CULLED.get(kind.name())[List.of(SCENARIOS).indexOf(sc)], culled,
+                     kind + " / " + sc + ": hidden entity-frames culled by DSOC");
         // The node test ran on every scene, so the 0-drop result above covers it; on the walls scene it culls whole nodes.
         assertTrue(nodesTested > 0, kind + " / " + sc + ": nodes were tested: " + nodesTested);
         if (sc == WALLS) {
@@ -308,6 +322,7 @@ class DsocOcclusionCorrectnessTest {
             var sc = MOVING;
             var scene = new DsocOcclusionScene(kind, sc.small(), sc.occluders(), s, sc.profile(), sc.rig());
             var plain = new DsocOcclusionScene(kind, sc.small(), sc.occluders(), s, sc.profile(), sc.rig());
+            assertLimitTookEffect(scene, "shipped");
             scene.index.enableDSOC(scene.configWithDeferral(), 512, 512);
             var controller = controllerOf(scene.index);
             for (int frame = 0; frame < sc.frames(); frame++) {
@@ -336,6 +351,18 @@ class DsocOcclusionCorrectnessTest {
         }
         assertTrue(culled > 0, kind + ": the shipped cull culled some hidden entities: " + culled);
         assertTrue(deferredSeen > 0, kind + ": the shipped cull deferred some moves");
+    }
+
+    /** On the kinds with a small spanning limit, the scene's occluders are filed as that limit leaves them. */
+    private static void assertLimitTookEffect(DsocOcclusionScene scene, String where) {
+        var kind = scene.kind;
+        if (kind == DsocOcclusionScene.SFC_LIMITED || kind == DsocOcclusionScene.PYRAMID_LIMITED) {
+            assertTrue(SmallSpanLimit.spansWithin(scene.index, scene.occluderIds),
+                       kind + " / " + where + ": the occluders are spanned within the limit");
+            assertTrue(scene.occluderIds.stream()
+                                        .anyMatch(id -> SmallSpanLimit.filedCoarser(scene.index, id, kind.level())),
+                       kind + " / " + where + ": an occluder filed coarser");
+        }
     }
 
     /** The camera-inside scene really has what it is for: boxes across the eye plane and across the near plane. */

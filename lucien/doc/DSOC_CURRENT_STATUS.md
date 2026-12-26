@@ -1,6 +1,6 @@
 # DSOC (dynamic scene occlusion culling): measured status
 
-**Last Updated**: 2026-12-23
+**Last Updated**: 2026-12-25
 **Status**: Current (Luciferase-8znoq.71; cull shares re-read under Luciferase-yzrg0)
 
 This replaces the July 2025 status page, whose "2.0x speedup", "1.5x to 4x improvement by scene size" and "TBV
@@ -80,19 +80,43 @@ Share of the hidden entity-frames DSOC culls, against the dense oracle (seed 0):
 
 | Scene | Octree | Tetree | Prism |
 | ----- | -----: | -----: | ----: |
-| slabs, arc camera | 70.0% (2631 of 3757) | 72.0% | 65.5% (2462 of 3757) |
-| walls, arc camera | 94.4% (10286 of 10899) | 95.0% | 93.7% (10209 of 10899) |
-| slabs, orbiting rolling camera | 45.1% (564 of 1250) | 47.0% | 45.8% (573 of 1250) |
-| camera inside | 39.3% (157 of 400) | 39.0% (156 of 400) | 39.5% (158 of 400) |
+| slabs, arc camera | 70.0% (2631 of 3757) | 72.0% | 68.9% (2587 of 3757) |
+| walls, arc camera | 94.4% (10286 of 10899) | 95.0% | 93.9% (10237 of 10899) |
+| slabs, orbiting rolling camera | 45.1% (564 of 1250) | 47.0% | 43.4% (543 of 1250) |
+| camera inside | 39.3% (157 of 400) | 39.0% (156 of 400) | 35.0% (140 of 400) |
 | near-plane slabs (near plane 0.001, every other slab across it), camera inside | 25.6% (20 of 78) | 25.6% | 26.9% (21 of 78) |
-| moving entities, deferred moves | 67.4% | 65.8% | 61.5% |
+| moving entities, deferred moves | 67.4% | 65.8% | 63.5% |
 
-The table is what `DsocOcclusionCorrectnessTest` printed on 2026-12-25. The `Prism` column differs from the one of
-2026-12-23 (68.0%, 93.8%, 46.2%, 39.3%, 25.6% and 63.8%, top to bottom). Every scene moves entities, and on that date a moved box
-was refiled in the one prism of its position; it is now refiled in the prisms its box meets, as an insert files it (a
-`Prism` files a box in up to 16). With that one step put back to filing by position, the test prints the 2026-12-23 column
-again. The inserted scene is filed the same either way, and its first frame culls the same. The paragraphs below compare
-earlier figures with each other, as measured then.
+The table is what `DsocOcclusionCorrectnessTest` printed on 2026-12-25 at commit `e3d7e7c14`, with the scenes on a clock
+that advances 16 ms a frame (`DsocOcclusionScene.useFrameClock`), and it prints the same figures each time it is run; the
+test asserts the culled counts of the table and that the scenes ran on that clock. Before that the scenes read the system
+clock, so a moved entity's speed, and with it which entities held a temporal bounding volume, depended on how long the
+run took: the `Prism` slab count came out as 2459 or 2462 of 3757.
+
+The figures of the next paragraphs, apart from the column of 2026-12-23, and the ones without the node test below are
+asserted by `DsocFilingFiguresTest`, committed in `77955417e`. The frame time decides the slab count: with boxes filed in at most 16 prisms the slab scene
+culls 2459 with frames of 0, 100 or 1,000 ms and 2462 with frames of 1, 4 or 16 ms, and under the shipped rule it culls
+2587 with all of them. The `Prism` column moves with the prisms a box is filed in, here by the shipped rule of
+[PRISM_API.md](PRISM_API.md#the-limit-on-prisms-per-box) (at most 4, with a floor two levels past the box's size level).
+With a limit of 4 and no floor the walls row reads 94.0% (10242 entity-frames), the moving row 4117 entity-frames against
+4113 under the shipped rule, and the others the same; with a limit of 16 the column reads 65.5%, 93.7%, 45.8%, 39.5%,
+26.9% and 61.5%, top to bottom. The column of 2026-12-23 (68.0%, 93.8%, 46.2%, 39.3%, 25.6% and 63.8%) was printed by
+code that refiled a moved box in the one prism of its position. The paragraphs below compare earlier figures with each
+other, as measured then.
+
+### Node order
+
+The order of the walk decides how much is hidden. An entity is tested when the walk reaches the first node that lists
+it, against the occluders drawn by then, and the nodes are walked by the distance from the camera to the centre of their
+cell. A box filed in coarse cells is therefore tested in the order of those cells and not of the box, and may be tested
+before an occluder in front of it is drawn. That is the whole of the difference between the index types in the table and
+of what the `Prism` filing rule changes in it: a walk that tests every entity of the admitted nodes nearest box first
+(`DsocController.nearestBoxFirst`, set only by `DsocFilingFiguresTest`) gives the same count on `Octree`, `Tetree` and
+`Prism`, under the shipped rule and at a limit of 16, in all six scenes, with no visible entity dropped (slabs 68.5%,
+walls 94.4%, orbiting 46.2%, camera inside 39.5%, near plane 26.9%, moving 63.9%). The lower `Prism` figures at 4 for the
+orbiting camera (43.4%, against 45.8% at 16) and the camera inside (35.0% against 39.5%), which the floor does not change,
+come from this. That order is not the one used: it hides less than the node order in the slab scene on `Octree` and
+`Tetree` (70.0% and 72.0%), and it would sort every admitted entity on every cull.
 
 Two things moved these figures since the figures at PR 412, and they are separate. The standard cull used to miss visible
 entities (below), which changed what is in the result and so the count of hidden entity-frames. And `Prism`'s walk was in
@@ -107,8 +131,7 @@ and the standard-cull misses in it below) are from the earlier scene and are not
 
 Without the node test (`withEnableNodeOcclusion(false)`) the Octree figures are 65.7% (slabs), 93.7% (walls), 44.6%
 (orbit), 39.3% (camera inside), 25.6% (near plane) and 63.6% (moving); the Tetree 67.5%, 94.3%, 45.2%, 39.0%, 25.6%
-and 63.4%; the Prism figures did not change then. On 2026-12-25 they are the column above in five scenes and 61.1% in the
-moving one. Choosing the face turned to the eye rather than the nearer face by depth
+and 63.4%; and `Prism` under the shipped rule 68.0%, 93.8%, 43.4%, 35.0%, 26.9% and 63.2%. Choosing the face turned to the eye rather than the nearer face by depth
 changed nothing in the arc, walls and orbit scenes and added 4 entity-frames (14 to 18 of 76) in the earlier near-plane
 scene (near plane 0.005; not re-measured on the current one).
 
@@ -122,7 +145,7 @@ centred within 10 units of a cell face reaches out of it; on Prism a cell is abo
 the frustum, whatever the boxes were doing. Every missed entity was filed in a single cell whose test returned false
 while its own box intersected the frustum (all of them, in every scene; the camera being rolled or inside the scene only
 made it likely). `Prism.getFrustumTraversalOrder` also filtered nodes by the cell test, so a Prism cell was rejected
-twice. Now `FrustumCullProvider.frustumAdmitsNode` is the node test of the standard cull, the occlusion cull and the Prism
+twice. Now `Culler.frustumAdmitsNode` is the node test of the standard cull, the occlusion cull and the Prism
 walk: the cell test first, and for a cell the test rejects, the union of the filed entities' boxes against the frustum
 (entities without a box are points in the cell, which the cell test covers; an index that has never held a box skips the
 union). Each entity still gets its exact test afterwards. `DsocOcclusionCorrectnessTest` asserts that the standard cull
@@ -175,12 +198,18 @@ allows):
 | Prism | 50,000 | 40 deg | boxed | 19.78 [18.17..21.89] | 21.51 [19.87..24.64] | 50004 to 50004 |
 | Prism | 50,000 | 40 deg | points | 17.40 [16.79..20.78] | 18.66 [18.04..19.59] | 50000 to 50000 |
 
+The `Prism` rows of this table and of the one below it were measured on 2026-12-22, when a `Prism` filed a box in one
+prism, that of its position. It now files a box in every prism the box reaches
+([PRISM_API.md](PRISM_API.md#the-limit-on-prisms-per-box)), and these rows have not been measured again since.
+
 The "before" and "now" columns are two separate runs, and the machine moved between them: a third run of the same code
 as "now", made after it, was 20% to 40% slower at 50,000 entities on every index (Octree points, 3 degrees: 8.00, then
 11.22 ms; Tetree points, 40 degrees: 31.34, then 35.82 ms). A difference between two separate runs of under about 40% is
 therefore not established by this table. What holds inside one run is the comparison between populations.
 
-Where the entities have boxes, the union test reads the bounds of every entity in a rejected node. Boxed over points at
+In these runs the union test read the bounds of every entity in a rejected node on every cull. It now takes the union the
+node keeps, which reads them again only after the node's list or one of its boxes changes; the figures below have not
+been measured again. Boxed over points at
 50,000 entities and 3 degrees, in the same run: Octree 1.01 before, 1.33 and 1.26 in the two runs of the new code; Tetree
 1.01 before, 1.28 and 1.21. So a narrow frustum on a boxed Octree or Tetree costs 20% to 30% more at 50,000 entities;
 at 10,000 entities, and with the wider frustums, the differences are inside the spread.
@@ -216,9 +245,13 @@ nodes in key order, filtered by the cell test, not sorted).
 
 Node tests were dead: `computeNodeBounds` returned null and no index overrides it. They run now, on a volume that is
 sound. For each node the frustum reaches the controller builds the union of the current bounds of the entities filed in
-it (the entity's point when it has no bounds), on each cull: one bounds lookup per entity in the node, and nothing to
-invalidate. A cached volume was rejected because bounds can change without a node operation
-(`CollisionEngine.setEntityCollisionShape`). The union covers every entity of the node, so a node whose union is
+it (the entity's point when it has no bounds), on each cull: one bounds lookup per entity in the node. It builds its
+own because it leaves out the entities with a deferred move and those a direct write moved, which it tests where they
+are. Which nodes it walks is the standard cull's choice (`Culler.frustumAdmitsNode`), and that does keep a union: a
+node holds the union of its entities' boxes until its list or one of the boxes changes, the index hearing of every box
+written through the `EntityManager`, and keeps none while it lists an entity whose record no longer names the node, which
+only a direct write to the manager or to the entity's record leaves, until the manager records the node again. Every index type's standard cull and occlusion cull use it, as do its ray and
+plane queries. The test volume covers every entity of the node, so a node whose union is
 occluded holds only occluded entities. A node is never rendered as an occluder: neither its cell nor the union is solid
 (an experiment that used cell bounds dropped 126 to 201 visible entities on the first frame, and the same experiment on
 the strengthened oracle drops visible entities in 14 test cases). `renderNodesAsOccluders` no longer does
@@ -274,6 +307,10 @@ directly. The Z-buffer here is 512 x 512. Break-even is the time per entity take
 | walls | Octree | 50,000 | 48 | 18.869 | 16.877 | 1.08 [0.99..1.15] | 1.01 [0.88..1.16] | 50048 to 6265 | -0.05 us |
 | walls | Tetree | 50,000 | 48 | 36.700 | 33.689 | 1.10 [1.04..1.12] | 1.01 [0.95..1.10] | 50048 to 6211 | -0.07 us |
 | walls | Prism | 10,000 | 48 | 2.624 | 4.835 | 0.54 [0.48..0.58] | 0.51 [0.47..0.55] | 10048 to 1303 | +0.25 us |
+
+The 27 `Prism` rows of the 81, those shown here among them, are of 2026-12-22, from before a `Prism` filed a box in
+every prism the box reaches, and have not been measured since. The totals over all 81 rows above and below ("8 of",
+"51 of", "71 of", the 2.09 microseconds) count them.
 
 The other 67 rows are in the output of the test. Below 10,000 entities the safety valve switches DSOC off within a few
 hundred frames and the shipped path is the standard cull (ratio 1.00; 15 of the 81 rows were auto-disabled at the end of
@@ -331,7 +368,8 @@ the way the class's earlier documentation claimed.
   512 (4% of the shortest cull), and a new one about 0.2 ms (8%). Throughput of the occlusion path alone (`frustumCullVisibleWithDSOC`, 40 culls per thread, ms per cull, one frame,
   that is serialised, against four): Octree 10,000 entities, 4 threads 2.26 against 0.73; Octree 50,000, 2 threads 19.2
   against 11.7 and 4 threads 18.9 against 7.0; Tetree 50,000, 4 threads 33.2 against 10.2; Prism 50,000, 4 threads 27.2
-  against 9.4. (An ad hoc run, not in the tree.)
+  against 9.4. (An ad hoc run of 2026-12-22, not in the tree; the `Prism` figure is from before a `Prism` filed a box
+  in every prism it reaches.)
   `DsocConcurrentCullTest`: two threads, two cameras, 150 culls each, each result equal to the single-threaded one and
   holding every entity the oracle sees. With one shared buffer instead of a frame each, all six cases fail (up to 33
   visible entities missing).

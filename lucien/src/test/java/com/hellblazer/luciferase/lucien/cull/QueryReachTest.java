@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 package com.hellblazer.luciferase.lucien.cull;
 
+import com.hellblazer.luciferase.lucien.Frustum3D;
 import com.hellblazer.luciferase.lucien.AbstractSpatialIndex;
 import com.hellblazer.luciferase.lucien.Plane3D;
 import com.hellblazer.luciferase.lucien.Ray3D;
@@ -394,5 +395,32 @@ class QueryReachTest {
 
         assertEquals(1, index.rayIntersectAll(ray).size(), "ray, after the box grew");
         assertEquals(1, index.planeIntersectAll(plane).size(), "plane, after the box grew");
+    }
+
+    /** The cull too keeps a node's union, and must follow the box. */
+    @ParameterizedTest
+    @EnumSource(Index.class)
+    void aBoxGrownInPlaceIsSeenByTheNextCull(Index kind) {
+        var index = kind.create(new Counts());
+        var id = new LongEntityID(1);
+        var position = new Point3f(30_000, 30_000, 30_000);
+        var small = new EntityBounds(new Point3f(29_990, 29_990, 29_990), new Point3f(30_010, 30_010, 30_010));
+        index.insert(id, position, kind.level, "box", small);
+        var eye = new Point3f(100, 100, 1);
+        var frustum = Frustum3D.createPerspective(eye, new Point3f(100, 100, 1_000), new Vector3f(0, 1, 0), 0.01f, 1f,
+                                                  1f, 60_000f);
+        assertEquals(0, index.frustumCullVisible(frustum, eye).size(), "out of view");
+        assertEquals(0, index.frustumCullVisible(frustum).size(), "out of view, ids");
+
+        index.getEntityManager()
+             .setEntityBounds(id, new EntityBounds(new Point3f(50, 50, 50), new Point3f(30_010, 30_010, 30_010)));
+
+        assertEquals(1, index.frustumCullVisible(frustum, eye).size(), "after the box grew");
+        assertEquals(1, index.frustumCullVisible(frustum).size(), "ids, after the box grew");
+
+        index.getEntityManager().setEntityBounds(id, small);
+
+        assertEquals(0, index.frustumCullVisible(frustum, eye).size(), "after it shrank");
+        assertEquals(0, index.frustumCullVisible(frustum).size(), "ids, after it shrank");
     }
 }

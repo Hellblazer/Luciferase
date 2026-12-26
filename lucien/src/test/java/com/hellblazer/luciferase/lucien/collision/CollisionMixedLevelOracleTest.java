@@ -62,7 +62,7 @@ class CollisionMixedLevelOracleTest {
         }
     }
 
-    private record Item(Point3f position, EntityBounds bounds) {
+    private record Item(Point3f position, EntityBounds bounds, byte level) {
     }
 
     @ParameterizedTest
@@ -76,10 +76,10 @@ class CollisionMixedLevelOracleTest {
             var items = fill(kind, index, new Random(seed));
             if (limited) {
                 // the levels are at least 4 for seven entities in eight, and a wide box takes more than the limit there
-                assertTrue(items.entrySet()
-                                .stream()
-                                .anyMatch(item -> item.getValue().bounds != null
-                                && SmallSpanLimit.filedCoarser(index, item.getKey(), (byte) 4)),
+                var boxes = items.keySet().stream().filter(id -> items.get(id).bounds != null).toList();
+                assertTrue(SmallSpanLimit.spansWithin(index, boxes), "the boxes are spanned within the limit");
+                assertTrue(boxes.stream()
+                                .anyMatch(id -> SmallSpanLimit.filedCoarser(index, id, items.get(id).level)),
                            "a box filed coarser");
             }
             var expected = new HashSet<Set<LongEntityID>>();
@@ -170,7 +170,7 @@ class CollisionMixedLevelOracleTest {
                 } else {
                     index.insert(id, position, level, "box", bounds);
                 }
-                items.put(id, new Item(position, bounds));
+                items.put(id, new Item(position, bounds, level));
             }
         }
         return items;

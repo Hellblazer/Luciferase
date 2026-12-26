@@ -18,6 +18,7 @@ package com.hellblazer.luciferase.lucien.occlusion;
 
 import com.hellblazer.luciferase.lucien.Frustum3D;
 import com.hellblazer.luciferase.lucien.SpatialKey;
+import com.hellblazer.luciferase.lucien.SpatialNodeImpl;
 import com.hellblazer.luciferase.lucien.entity.EntityBounds;
 import com.hellblazer.luciferase.lucien.entity.EntityID;
 
@@ -46,8 +47,11 @@ import java.util.stream.Stream;
 public interface FrustumGeometry<Key extends SpatialKey<Key>, ID extends EntityID, Content>
 extends com.hellblazer.luciferase.lucien.SpatialIndexGeometry<ID> {
 
-    /** Spatial keys of nodes potentially intersecting the frustum, in front-to-back traversal order. */
-    Stream<Key> getFrustumTraversalOrder(Frustum3D frustum, Point3f cameraPosition);
+    /**
+     * The occupied nodes the frustum can reach, in front-to-back traversal order: those the standard cull admits. An
+     * index that tests its nodes while ordering them neither looks one up nor tests it again.
+     */
+    Stream<SpatialNodeImpl<ID>> getFrustumAdmittedNodes(Frustum3D frustum, Point3f cameraPosition);
 
     /** Whether the frustum intersects the node at the given key (subclass-specific geometry test). */
     boolean doesFrustumIntersectNode(Key nodeIndex, Frustum3D frustum);
