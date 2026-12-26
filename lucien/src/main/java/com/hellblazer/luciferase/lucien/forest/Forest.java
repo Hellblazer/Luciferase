@@ -643,21 +643,20 @@ public class Forest<Key extends SpatialKey<Key>, ID extends EntityID, Content> {
             var box = VolumeBounds.from(region);
             var reach = box == null ? null : reach(box.minX(), box.minY(), box.minZ(), box.maxX(), box.maxY(),
                                                    box.maxZ());
+            // The extent is of positions written; a box can reach the region from a position outside it, so a tree that
+            // has held a box is asked too
             var found = askTrees(treeMap::values, treeId -> true,
-                                 sofar -> (tree, searched) -> inRegion(tree, region, reach, searched),
+                                 tree -> reach == null || mayHoldIn(tree, reach)
+                                 || tree.getSpatialIndex().getEntityManager().mayHaveBoundedEntities(),
+                                 sofar -> (tree, searched) -> inRegion(tree, region, searched),
                                  Function.identity(), trees -> null);
             return found.stream().distinct().collect(Collectors.toCollection(ArrayList::new));
         });
     }
 
     /** One tree's part of a region query. */
-    private List<ID> inRegion(TreeNode<Key, ID, Content> tree, Spatial region, EntityBounds reach, Runnable searched) {
+    private List<ID> inRegion(TreeNode<Key, ID, Content> tree, Spatial region, Runnable searched) {
         var spatialIndex = tree.getSpatialIndex();
-        // The extent is of positions written; a box can reach the region from a position outside it, so a tree that has
-        // held a box is asked too
-        if (reach != null && !mayHoldIn(tree, reach) && !spatialIndex.getEntityManager().mayHaveBoundedEntities()) {
-            return List.of();
-        }
         var results = new LinkedHashSet<ID>();
         // An id is in the answer once a tree holds it inside the region: one that holds it outside does not hide it
         Consumer<ID> test = id -> {
@@ -758,7 +757,7 @@ public class Forest<Key extends SpatialKey<Key>, ID extends EntityID, Content> {
      */
     public List<ID> findKNearestNeighbors(Point3f point, int k) {
         return betweenMoves(() -> {
-            var found = this.<Neighbor<ID>>askTrees(treeMap::values, treeId -> true, sofar -> {
+            var found = this.<Neighbor<ID>>askTrees(treeMap::values, treeId -> true, tree -> true, sofar -> {
                 var bound = searchBound(sofar, k, Float.MAX_VALUE);
                 return (tree, searched) -> neighborsIn(tree, point, k, bound, Float.MAX_VALUE, searched);
             }, Neighbor::entityId, trees -> null);
@@ -841,12 +840,15 @@ public class Forest<Key extends SpatialKey<Key>, ID extends EntityID, Content> {
      * have moved to while the query ran. A mover copies an entity into its destination, writes a departure note
      * ({@link DepartureLog}), and only then takes it out of its source, so an entity that a read of its source no longer
      * finds has a note naming where it went. An entity is seen once a read that held a tree's read lock found the tree
-     * holding it: that tree's search has judged it, whether the answer has it or not. Each further round is for entities
-     * no read has seen, so different entities moving steadily cannot prolong a query; one that leaves every tree before
-     * it is read can.
+     * holding it: that tree's search has judged it, whether the answer has it or not. A tree that cannot hold an answer
+     * is not locked, and judges what it holds without saying which ({@link #readTree}). Each further round is for
+     * entities no read has seen, so different entities moving steadily cannot prolong a query; one that leaves every
+     * tree before it is read can.
      *
      * @param list    the trees, listed once, after the notes are marked
-     * @param inScope whether a tree a note names is one this query reads
+     * @param inScope   whether a tree a note names is one this query reads
+     * @param mayAnswer whether a tree may hold an answer now, judged without its lock and afresh at each read; see
+     *                  {@link #readTree}
      * @param asking  how to ask a tree, given what has been found so far; it runs what it is handed once it has searched
      *                the tree
      * @param idOf    the entity of one hit
@@ -855,6 +857,7 @@ public class Forest<Key extends SpatialKey<Key>, ID extends EntityID, Content> {
      * @throws RuntimeException if a tree's query fails: it is thrown as the tree threw it, with no partial answer
      */
     <T> List<T> askTrees(Supplier<? extends Collection<TreeNode<Key, ID, Content>>> list, Predicate<String> inScope,
+                         Predicate<TreeNode<Key, ID, Content>> mayAnswer,
                          Function<List<T>, BiFunction<TreeNode<Key, ID, Content>, Runnable, List<T>>> asking,
                          Function<T, ID> idOf,
                          IntFunction<Executor> pool) {
@@ -878,11 +881,11 @@ public class Forest<Key extends SpatialKey<Key>, ID extends EntityID, Content> {
         var ask = asking.apply(List.of());
         var executor = pool.apply(trees.size());
         if (executor == null) {
-            trees.forEach(tree -> take.accept(readTree(tree, ask, Set.of(), probes)));
+            trees.forEach(tree -> take.accept(readTree(tree, mayAnswer, ask, Set.of(), probes)));
         } else {
             var futures = trees.stream()
-                               .map(tree -> CompletableFuture.supplyAsync(() -> readTree(tree, ask, Set.of(), probes),
-                                                                          executor))
+                               .map(tree -> CompletableFuture.supplyAsync(
+                               () -> readTree(tree, mayAnswer, ask, Set.of(), probes), executor))
                                .toList();
             futures.forEach(future -> take.accept(joined(future)));
         }
@@ -934,7 +937,7 @@ public class Forest<Key extends SpatialKey<Key>, ID extends EntityID, Content> {
                     reads.put(treeId, new Read(start, departures.tail().seq));
                     continue;
                 }
-                take.accept(readTree(tree, next, open, probes));
+                take.accept(readTree(tree, mayAnswer, next, open, probes));
             }
         }
     }
@@ -942,23 +945,39 @@ public class Forest<Key extends SpatialKey<Key>, ID extends EntityID, Content> {
     /**
      * One read of one tree, under its index's read lock from the search to the last look at what it found, so that
      * nothing it lists is taken away in between.
+     * <p>
+     * A tree that cannot hold an answer is neither locked nor searched: a query waits for no write to a tree it has
+     * nothing to ask. {@code mayAnswer} reads only what is read without a lock, the extent of the positions written to
+     * the tree's index and whether it has ever held a box, and both cover a write before the write can be seen. The
+     * read's start is marked before the tree is judged, which makes this as sound as a read under the lock. An entity
+     * in the tree from that mark to the end mark is judged by it, its position or its box being covered already. One
+     * that arrives later has its copy written here, which grows the extent, before the note of its move is written, so
+     * that note falls inside this read's window and the tree is judged again, afresh and never by what was decided
+     * before. One that leaves did so after its note, which the walk of the notes follows. A tree not locked is not asked
+     * which of the entities looked for it holds, so one of them moving on is settled by the read's end mark as any other
+     * entity is.
      */
     private <T> Answer<T, ID> readTree(TreeNode<Key, ID, Content> tree,
+                                       Predicate<TreeNode<Key, ID, Content>> mayAnswer,
                                        BiFunction<TreeNode<Key, ID, Content>, Runnable, List<T>> ask, Set<ID> open,
                                        QueryProbe probes) {
         var treeId = tree.getTreeId();
         var index = tree.getSpatialIndex();
-        var start = departures.tail().seq;
+        var start = departures.tail().seq; // before the tree is judged
         probes.beforeLock(treeId);
-        List<T> part;
-        List<ID> held;
-        var lock = TreeGates.lockOf(index).readLock();
-        lock.lock();
-        try {
-            part = ask.apply(tree, () -> probes.searched(treeId));
-            held = open.isEmpty() ? List.of() : open.stream().filter(index::containsEntity).toList();
-        } finally {
-            lock.unlock();
+        List<T> part = List.of();
+        List<ID> held = List.of();
+        var asked = mayAnswer.test(tree);
+        probes.judged(treeId);
+        if (asked) {
+            var lock = TreeGates.lockOf(index).readLock();
+            lock.lock();
+            try {
+                part = ask.apply(tree, () -> probes.searched(treeId));
+                held = open.isEmpty() ? List.of() : open.stream().filter(index::containsEntity).toList();
+            } finally {
+                lock.unlock();
+            }
         }
         probes.afterUnlock(treeId);
         return new Answer<>(treeId, part, held, new Read(start, departures.tail().seq));

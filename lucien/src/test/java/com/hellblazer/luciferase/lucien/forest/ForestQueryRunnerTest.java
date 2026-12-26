@@ -1,5 +1,6 @@
 package com.hellblazer.luciferase.lucien.forest;
 
+import com.hellblazer.luciferase.lucien.Spatial;
 import com.hellblazer.luciferase.lucien.entity.LongEntityID;
 import com.hellblazer.luciferase.lucien.entity.SequentialLongIDGenerator;
 import com.hellblazer.luciferase.lucien.octree.MortonKey;
@@ -11,6 +12,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import javax.vecmath.Point3f;
 import java.util.ArrayList;
@@ -26,6 +28,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
+import java.util.function.Supplier;
 import java.util.stream.Stream;
 
 import static com.hellblazer.luciferase.lucien.forest.Movers.AT;
@@ -138,6 +141,11 @@ class ForestQueryRunnerTest {
                 }
 
                 @Override
+                public void judged(String treeId) {
+                    probe.judged(ids.indexOf(treeId), round);
+                }
+
+                @Override
                 public void afterUnlock(String treeId) {
                     probe.afterUnlock(ids.indexOf(treeId), round);
                 }
@@ -167,6 +175,9 @@ class ForestQueryRunnerTest {
     /** What a case does at a point of the query; {@code round} is 0 while the trees are read the first time. */
     private interface Probe {
         default void beforeLock(int tree, int round) {
+        }
+
+        default void judged(int tree, int round) {
         }
 
         default void afterUnlock(int tree, int round) {
@@ -748,11 +759,81 @@ class ForestQueryRunnerTest {
         assertEquals(List.of(Float.MAX_VALUE, Math.nextUp(5.0f)), searched);
     }
 
-    /** T15: a tree read again that holds the entity has judged it, whether or not it matches. */
+    /**
+     * A tree with nothing the query may reach is skipped, neither locked nor searched. One that an entity then moves to,
+     * which grows what it may answer, is judged again from what it holds by then: the move is made as the tree it leaves
+     * is about to be read.
+     */
+    @ParameterizedTest
+    @ValueSource(booleans = { true, false })
+    void aTreeSkippedThatAnEntityThenMovesIntoIsJudgedAgain(boolean region) {
+        var trees = new Trees(2);
+        Supplier<List<LongEntityID>> ask = region ? () -> trees.forest.findEntitiesInRegion(
+        new Spatial.Cube(50, 50, 50, 100)) : trees::near;
+        // the destination is the tree this query reads first, the source the one it reads next
+        var order = new ArrayList<Integer>();
+        trees.probe(new Probe() {
+            @Override
+            public void beforeLock(int tree, int round) {
+                order.add(tree);
+            }
+        });
+        ask.get();
+        var destination = order.get(0).intValue();
+        var source = order.get(1).intValue();
+        trees.reads.clear();
+        trees.insert(destination, F, FAR);
+        trees.insert(source, E, new Point3f(AT.x + 1, AT.y, AT.z));
+        var move = once(() -> trees.move(E, source, destination));
+        var searched = new ArrayList<Integer>();
+        trees.probe(new Probe() {
+            @Override
+            public void beforeLock(int tree, int round) {
+                if (tree == source) {
+                    move.run();
+                }
+            }
+
+            @Override
+            public void searched(int tree) {
+                searched.add(tree);
+            }
+        });
+
+        var found = ask.get();
+
+        assertEquals(List.of(E), found);
+        assertEquals(2, trees.readsOf(destination), "the destination is judged twice");
+        assertEquals(List.of(destination), searched, "and searched once it may answer: the source is empty by then");
+    }
+
+    /** A move made once a tree has been judged, and before the read of it ends, is followed to it. */
+    @Test
+    void aMoveMadeAsSoonAsATreeIsSkippedIsFollowedIntoIt() {
+        var trees = new Trees(2); // D, S
+        trees.insert(0, F, FAR);
+        trees.insert(1, E, new Point3f(AT.x + 1, AT.y, AT.z));
+        var move = once(() -> trees.move(E, 1, 0));
+        trees.probe(new Probe() {
+            @Override
+            public void judged(int tree, int round) {
+                if (tree == 0) {
+                    move.run();
+                }
+            }
+        });
+
+        assertEquals(List.of(E), trees.near());
+    }
+
+    /**
+     * T15: a tree read again that holds the entity has judged it, whether or not it matches. It matches nothing here,
+     * while its tree may still hold an answer: it is in the corner of the query's box, outside its radius.
+     */
     @Test
     void anEntityATreeReadAgainHoldsIsNotLookedForFurther() {
         var trees = new Trees(3); // D, E, S
-        trees.insert(2, E, FAR);
+        trees.insert(2, E, new Point3f(AT.x + 40, AT.y + 40, AT.z));
         var first = once(() -> trees.move(E, 2, 0));
         var second = once(() -> trees.move(E, 0, 1));
         trees.probe(new Probe() {

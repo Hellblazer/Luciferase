@@ -615,11 +615,8 @@ public class HierarchicalForest<Key extends SpatialKey<Key>, ID extends EntityID
         }, treeId -> {
             var level = treeLevels.get(treeId);
             return level == null || chosen.contains(level);
-        }, sofar -> (tree, searched) -> {
-            // Only a tree with a position the query may reach is searched
-            if (!mayHoldIn(tree, reach)) {
-                return List.<ID>of();
-            }
+        }, tree -> mayHoldIn(tree, reach), // only a tree with a position the query may reach is searched
+        sofar -> (tree, searched) -> {
             var within = tree.getSpatialIndex().kNearestNeighbors(queryPoint, Integer.MAX_VALUE, queryRadius);
             searched.run();
             return within;
@@ -753,14 +750,14 @@ public class HierarchicalForest<Key extends SpatialKey<Key>, ID extends EntityID
             }
         };
 
-        this.<Neighbor<ID>>askTrees(() -> treesOf(levels.stream()), treeId -> true, sofar -> {
+        // once k are found, only a tree with a position nearer than the k-th is searched
+        this.<Neighbor<ID>>askTrees(() -> treesOf(levels.stream()), treeId -> true,
+                                    tree -> nearest.size() < k
+                                    || mayHoldIn(tree, reach(queryPoint, (float) nearest.peek().distance())),
+                                    sofar -> {
             // a tree read again need be searched no farther than the farthest of k found already
             var within = nearest.size() == k ? Math.nextUp((float) nearest.peek().distance()) : Float.MAX_VALUE;
             return (tree, searched) -> {
-                if (nearest.size() == k
-                && !mayHoldIn(tree, reach(queryPoint, (float) nearest.peek().distance()))) {
-                    return List.of();
-                }
                 var found = neighborsIn(tree, queryPoint, k, within, Float.MAX_VALUE, searched);
                 found.forEach(offer);
                 return found;

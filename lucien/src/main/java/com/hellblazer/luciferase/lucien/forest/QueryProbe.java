@@ -31,15 +31,19 @@ interface QueryProbe {
     default void listed() {
     }
 
-    /** A tree is about to be locked and read. */
+    /** A tree is about to be read: judged, and then locked and searched if it may answer. */
     default void beforeLock(String treeId) {
+    }
+
+    /** A tree has been judged, and is about to be locked and searched if it may answer. */
+    default void judged(String treeId) {
     }
 
     /** A tree has been searched, and its read lock is still held. */
     default void searched(String treeId) {
     }
 
-    /** A tree's read lock has been let go. */
+    /** A tree's read is over, its lock let go if it was taken. */
     default void afterUnlock(String treeId) {
     }
 

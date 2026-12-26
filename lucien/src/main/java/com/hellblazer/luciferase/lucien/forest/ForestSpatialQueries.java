@@ -116,7 +116,7 @@ public class ForestSpatialQueries<Key extends SpatialKey<Key>, ID extends Entity
             return Collections.emptyList();
         }
 
-        var found = forest.<Forest.Neighbor<ID>>askTrees(forest::getAllTrees, treeId -> true, sofar -> {
+        var found = forest.<Forest.Neighbor<ID>>askTrees(forest::getAllTrees, treeId -> true, tree -> true, sofar -> {
             var bound = Forest.searchBound(sofar, k, maxDistance);
             return (tree, searched) -> Forest.neighborsIn(tree, queryPoint, k, bound, maxDistance, searched);
         }, Forest.Neighbor::entityId,
@@ -142,9 +142,8 @@ public class ForestSpatialQueries<Key extends SpatialKey<Key>, ID extends Entity
         // A tree is left out only when its turn comes: one that was empty when the query began may hold an entity that
         // has moved into it since
         var reach = Forest.reach(center, radius);
-        var found = forest.<ID>askTrees(forest::getAllTrees, treeId -> true,
-                                        sofar -> (tree, searched) -> withinDistance(tree, center, radius, reach,
-                                                                              searched),
+        var found = forest.<ID>askTrees(forest::getAllTrees, treeId -> true, tree -> Forest.mayHoldIn(tree, reach),
+                                        sofar -> (tree, searched) -> withinDistance(tree, center, radius, searched),
                                         Function.identity(), this::pool);
         return new ArrayList<>(new HashSet<>(found));
     }
@@ -161,15 +160,12 @@ public class ForestSpatialQueries<Key extends SpatialKey<Key>, ID extends Entity
     }
 
     private List<SpatialIndex.RayIntersection<ID, Content>> rayIntersectAllBetweenMoves(Ray3D ray) {
-        var found = forest.<SpatialIndex.RayIntersection<ID, Content>>askTrees(forest::getAllTrees, treeId -> true,
-                                                                                sofar -> (tree, searched) -> {
-                                                                                    var hits = tree.getSpatialIndex()
-                                                                                                   .rayIntersectAll(ray);
-                                                                                    searched.run();
-                                                                                    return hits;
-                                                                                },
-                                                                                SpatialIndex.RayIntersection::entityId,
-                                                                                this::pool);
+        var found = forest.<SpatialIndex.RayIntersection<ID, Content>>askTrees(
+        forest::getAllTrees, treeId -> true, tree -> true, sofar -> (tree, searched) -> {
+            var hits = tree.getSpatialIndex().rayIntersectAll(ray);
+            searched.run();
+            return hits;
+        }, SpatialIndex.RayIntersection::entityId, this::pool);
         return firstHits(new ArrayList<>(found));
     }
     
@@ -185,15 +181,12 @@ public class ForestSpatialQueries<Key extends SpatialKey<Key>, ID extends Entity
     }
 
     private Optional<SpatialIndex.RayIntersection<ID, Content>> rayIntersectFirstBetweenMoves(Ray3D ray) {
-        var found = forest.<SpatialIndex.RayIntersection<ID, Content>>askTrees(forest::getAllTrees, treeId -> true,
-                                                                                sofar -> (tree, searched) -> {
-                                                                                    var hit = tree.getSpatialIndex()
-                                                                                                  .rayIntersectFirst(ray);
-                                                                                    searched.run();
-                                                                                    return hit.stream().toList();
-                                                                                },
-                                                                                SpatialIndex.RayIntersection::entityId,
-                                                                                trees -> null);
+        var found = forest.<SpatialIndex.RayIntersection<ID, Content>>askTrees(
+        forest::getAllTrees, treeId -> true, tree -> true, sofar -> (tree, searched) -> {
+            var hit = tree.getSpatialIndex().rayIntersectFirst(ray);
+            searched.run();
+            return hit.stream().toList();
+        }, SpatialIndex.RayIntersection::entityId, trees -> null);
         return found.stream()
                     .min(Comparator.comparingDouble(SpatialIndex.RayIntersection<ID, Content>::distance));
     }
@@ -210,7 +203,7 @@ public class ForestSpatialQueries<Key extends SpatialKey<Key>, ID extends Entity
     }
 
     private List<ID> frustumCullVisibleBetweenMoves(Frustum3D frustum) {
-        var found = forest.<ID>askTrees(forest::getAllTrees, treeId -> true,
+        var found = forest.<ID>askTrees(forest::getAllTrees, treeId -> true, tree -> true,
                                         sofar -> (tree, searched) -> {
                                             var visible = tree.getSpatialIndex().frustumCullVisible(frustum);
                                             searched.run();
@@ -233,7 +226,8 @@ public class ForestSpatialQueries<Key extends SpatialKey<Key>, ID extends Entity
     }
 
     private List<ID> frustumCullVisibleSortedBetweenMoves(Frustum3D frustum, Point3f cameraPosition) {
-        var found = forest.<Forest.Neighbor<ID>>askTrees(forest::getAllTrees, treeId -> true, sofar -> (tree, searched) -> {
+        var found = forest.<Forest.Neighbor<ID>>askTrees(
+        forest::getAllTrees, treeId -> true, tree -> true, sofar -> (tree, searched) -> {
             var spatialIndex = tree.getSpatialIndex();
             var visible = new ArrayList<Forest.Neighbor<ID>>();
             var culled = spatialIndex.frustumCullVisible(frustum);
@@ -284,11 +278,8 @@ public class ForestSpatialQueries<Key extends SpatialKey<Key>, ID extends Entity
         return trees >= config.getMinTreesForParallel() ? queryExecutor : null;
     }
 
-    private List<ID> withinDistance(TreeNode<Key, ID, Content> tree, Point3f center, float radius, EntityBounds reach,
+    private List<ID> withinDistance(TreeNode<Key, ID, Content> tree, Point3f center, float radius,
                                     Runnable searched) {
-        if (!Forest.mayHoldIn(tree, reach)) {
-            return List.of();
-        }
         var spatialIndex = tree.getSpatialIndex();
         var results = new ArrayList<ID>();
         var nearby = spatialIndex.kNearestNeighbors(center, Integer.MAX_VALUE, radius);
