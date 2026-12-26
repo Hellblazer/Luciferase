@@ -1355,7 +1355,7 @@ public class CollisionDetector {
         // Penetration is how far sphere goes into terrain
         var penetration = terrainHeight - sphereBottom;
         
-        return CollisionResult.collision(contactPoint, normal, penetration);
+        return CollisionResult.collisionTowardFirst(contactPoint, normal, penetration);
     }
     
     private static CollisionResult boxVsHeightmap(BoxShape box, HeightmapShape heightmap) {
@@ -1400,7 +1400,7 @@ public class CollisionDetector {
             return CollisionResult.noCollision();
         }
         
-        return CollisionResult.collision(minContact, contactNormal, minPenetration);
+        return CollisionResult.collisionTowardFirst(minContact, contactNormal, minPenetration);
     }
     
     private static CollisionResult orientedBoxVsHeightmap(OrientedBoxShape obb, HeightmapShape heightmap) {
@@ -1423,7 +1423,7 @@ public class CollisionDetector {
         var normal = heightmap.getNormalAtPosition(center.x, center.z);
         var penetration = terrainHeight - (center.y - obb.getHalfExtents().y);
         
-        return CollisionResult.collision(contactPoint, normal, penetration);
+        return CollisionResult.collisionTowardFirst(contactPoint, normal, penetration);
     }
     
     private static CollisionResult capsuleVsHeightmap(CapsuleShape capsule, HeightmapShape heightmap) {
@@ -1461,7 +1461,7 @@ public class CollisionDetector {
         }
         
         if (collision) {
-            return CollisionResult.collision(closestPoint, closestNormal, minPenetration);
+            return CollisionResult.collisionTowardFirst(closestPoint, closestNormal, minPenetration);
         }
         
         return CollisionResult.noCollision();
@@ -1482,7 +1482,7 @@ public class CollisionDetector {
                 var normal = heightmap.getNormalAtPosition(vertex.x, vertex.z);
                 var penetration = terrainHeight - vertex.y;
                 
-                return CollisionResult.collision(contactPoint, normal, penetration);
+                return CollisionResult.collisionTowardFirst(contactPoint, normal, penetration);
             }
         }
         
@@ -1503,7 +1503,7 @@ public class CollisionDetector {
                 var normal = heightmap.getNormalAtPosition(vertex.x, vertex.z);
                 var penetration = terrainHeight - vertex.y;
                 
-                return CollisionResult.collision(contactPoint, normal, penetration);
+                return CollisionResult.collisionTowardFirst(contactPoint, normal, penetration);
             }
         }
         

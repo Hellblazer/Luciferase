@@ -111,7 +111,9 @@ index.setCollisionShape(entityId, new MeshShape(position, meshData));
 holds it in a local variable, `threshold`; no named constant holds 0.1. `REACH`, in the same file, is the slightly
 larger figure that the sweep and the search use.
 
-A pair lists the smaller ID as `entityId1`. When no shape test applies, `contactNormal` runs from `entityId1` to
+A pair lists the smaller ID as `entityId1`. From a shape test `contactNormal` runs from `entityId1` to `entityId2`,
+except for a mesh against a sphere, a box, a capsule or another mesh: that normal is one triangle's, on whichever side
+its corners were listed. When no shape test applies, `contactNormal` runs from `entityId1` to
 `entityId2`, except in some pairs of one entity with bounds and one without. `findCollisions(ID)` and
 `checkCollision` follow the order you ask in: when the first ID you give is the entity without bounds, the normal runs
 from `entityId2` to `entityId1`. `findCollisionsInRegion` takes the two in the order it meets them in the nodes, so its

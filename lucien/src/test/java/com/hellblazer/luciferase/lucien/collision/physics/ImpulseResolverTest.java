@@ -8,6 +8,7 @@ import com.hellblazer.luciferase.lucien.collision.CapsuleShape;
 import com.hellblazer.luciferase.lucien.collision.CollisionShape.CollisionResult;
 import com.hellblazer.luciferase.lucien.collision.CollisionShape;
 import com.hellblazer.luciferase.lucien.collision.ConvexHullShape;
+import com.hellblazer.luciferase.lucien.collision.HeightmapShape;
 import com.hellblazer.luciferase.lucien.collision.MeshShape;
 import com.hellblazer.luciferase.lucien.collision.OrientedBoxShape;
 import com.hellblazer.luciferase.lucien.collision.SphereShape;
@@ -19,6 +20,7 @@ import javax.vecmath.Matrix3f;
 import javax.vecmath.Point3f;
 import javax.vecmath.Vector3f;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -440,7 +442,41 @@ public class ImpulseResolverTest {
         mesh.addVertex(new Point3f(17, 11, 12));
         mesh.addVertex(new Point3f(17, 13, 12));
         mesh.addTriangle(0, 1, 2);
+        var heights = new float[5][5];
+        for (var row : heights) {
+            Arrays.fill(row, 10);
+        }
+        var ground = new HeightmapShape(new Point3f(), heights, 5);
+        var below = new Point3f(10, 0, 10);
+        var resting = new Point3f(10, 10.5f, 10);
+        var sunk = new TriangleMeshData();
+        sunk.addVertex(new Point3f(10, 9.5f, 10));
+        sunk.addVertex(new Point3f(9, 12, 10));
+        sunk.addVertex(new Point3f(11, 12, 10));
+        sunk.addTriangle(0, 1, 2);
+        var unit = new Vector3f(1, 1, 1);
+        var post = new CapsuleShape(new Point3f(12, 11, 12), new Point3f(12, 13, 12), 1);
+        var block = new BoxShape(middle, half);
+        var turned = new OrientedBoxShape(middle, half, identity);
         return List.of(
+        new Overlap("sphere, ground", new SphereShape(resting, 1), resting, ground, below),
+        new Overlap("box, ground", new BoxShape(resting, unit), resting, ground, below),
+        new Overlap("oriented box, ground", new OrientedBoxShape(resting, unit, identity), resting, ground, below),
+        new Overlap("capsule, ground",
+                    new CapsuleShape(new Point3f(9, 10.5f, 10), new Point3f(11, 10.5f, 10), 1), resting, ground, below),
+        new Overlap("hull, ground", new ConvexHullShape(new Point3f(8, 9.5f, 8), corners), resting, ground, below),
+        new Overlap("mesh, ground", new MeshShape(new Point3f(), sunk), resting, ground, below),
+        new Overlap("box, capsule", new BoxShape(inside, unit), inside, post, middle),
+        new Overlap("oriented box, capsule", new OrientedBoxShape(inside, unit, identity), inside, post, middle),
+        new Overlap("capsule, capsule",
+                    new CapsuleShape(new Point3f(13.5f, 11, 12), new Point3f(13.5f, 13, 12), 1), inside, post, middle),
+        new Overlap("box, oriented box", new BoxShape(outside, unit), outside, turned, middle),
+        new Overlap("oriented box, oriented box", new OrientedBoxShape(outside, unit, identity), outside, turned,
+                    middle),
+        new Overlap("box outside a hull", new BoxShape(outside, unit), outside, hull, middle),
+        new Overlap("oriented box, hull", new OrientedBoxShape(outside, unit, identity), outside, hull, middle),
+        new Overlap("hull, hull", new ConvexHullShape(new Point3f(13, 10, 10), corners), new Point3f(15, 12, 12), hull,
+                    middle),
         new Overlap("sphere, sphere", new SphereShape(origin, 5), origin, new SphereShape(new Point3f(8, 0, 0), 5),
                     new Point3f(8, 0, 0)),
         new Overlap("sphere, box", new SphereShape(outside, 1), outside, new BoxShape(middle, half), middle),
@@ -457,8 +493,7 @@ public class ImpulseResolverTest {
                     new CapsuleShape(new Point3f(14.25f, 11.5f, 12), new Point3f(14.25f, 12.5f, 12), 0.5f),
                     new Point3f(14.25f, 12, 12), hull, middle),
         new Overlap("mesh vertex inside a hull", new MeshShape(new Point3f(), mesh), outside, hull, middle),
-        new Overlap("box, box", new BoxShape(outside, new Vector3f(1, 1, 1)), outside, new BoxShape(middle, half),
-                    middle),
+        new Overlap("box, box", new BoxShape(outside, unit), outside, block, middle),
         new Overlap("box inside a hull", new BoxShape(inside, new Vector3f(0.25f, 0.25f, 0.25f)), inside, hull,
                     middle));
     }
@@ -469,6 +504,7 @@ public class ImpulseResolverTest {
      */
     @Test
     void positionCorrectionTakesEveryPairOfShapesApart() {
+        var together = new ArrayList<String>();
         for (var overlap : overlaps()) {
             for (var swapped : new boolean[] { false, true }) {
                 setUp();
@@ -484,9 +520,12 @@ public class ImpulseResolverTest {
                 }
 
                 var apart = bodyA.getPosition().distance(bodyB.getPosition());
-                assertTrue(apart > before, at + ": " + apart + " from " + before);
+                if (!(apart > before)) {
+                    together.add(at + ": " + apart + " from " + before);
+                }
             }
         }
+        assertEquals(List.of(), together);
     }
 
 }

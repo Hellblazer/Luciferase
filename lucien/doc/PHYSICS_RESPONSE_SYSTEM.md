@@ -65,7 +65,8 @@ contact. It does the following:
    and the velocity is read again for each point.
 6. Applies Coulomb friction. The tangential impulse is clamped to the friction limit of the normal impulse.
 7. Corrects positions when the penetration depth exceeds the slop of 0.01. The correction is 0.8 of the excess depth,
-   split by inverse mass. Body A moves backward along the contact normal and body B moves forward.
+   split by inverse mass. Body A moves backward along the normal from A to B and body B moves forward. That normal is
+   `collision.normalFromFirst()`: some pairs of shapes give `contactNormal` from the second shape to the first.
 
 ### InertiaTensor
 
