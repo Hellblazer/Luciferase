@@ -176,6 +176,11 @@ class RegionBoxOracleTest {
             findsAtItsFarCorner(index, id, mode + " resized", missed);
 
             index.updateEntity(id, new Point3f(30 * u, 30 * u, 10 * u), (byte) 8);
+            if (mode == Mode.LIMITED) {
+                // filed again by the box it was resized to, which the limit puts in coarser cells
+                assertTrue(SmallSpanLimit.spansWithin(index, List.of(id)), "the moved box is within the limit");
+                assertTrue(SmallSpanLimit.filedCoarser(index, id, (byte) 8), "the moved box is filed coarser");
+            }
             findsAtItsFarCorner(index, id, mode + " moved", missed);
         }
         assertEquals(Set.of(), missed);
@@ -198,6 +203,11 @@ class RegionBoxOracleTest {
             for (int i = 0; i < 7; i++) {
                 index.insert(new LongEntityID(2 + i), new Point3f((i & 1) != 0 ? near : 2000, (i & 2) != 0 ? near : 2000,
                                                                   (i & 4) != 0 ? near : 2000), level, "p");
+            }
+            if (mode == Mode.LIMITED) {
+                // where a node splits, its children would take the box past the limit, so it is not moved into them
+                assertTrue(index.getEntityLocations(id).stream().allMatch(key -> key.getLevel() <= level),
+                           "the box is in no cell finer than it was asked for: " + index.getEntityLocations(id));
             }
             findsAtItsFarCorner(index, id, mode.toString(), missed);
         }

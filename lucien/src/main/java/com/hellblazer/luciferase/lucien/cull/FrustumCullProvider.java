@@ -19,7 +19,6 @@ package com.hellblazer.luciferase.lucien.cull;
 import com.hellblazer.luciferase.lucien.Frustum3D;
 import com.hellblazer.luciferase.lucien.FrustumIntersection;
 import com.hellblazer.luciferase.lucien.SpatialKey;
-import com.hellblazer.luciferase.lucien.SpatialNodeImpl;
 import com.hellblazer.luciferase.lucien.entity.EntityID;
 
 import javax.vecmath.Point3f;
@@ -43,20 +42,6 @@ public interface FrustumCullProvider<Key extends SpatialKey<Key>, ID extends Ent
 
     /** The standard non-DSOC frustum cull. */
     List<FrustumIntersection<ID, Content>> frustumCullVisibleStandard(Frustum3D frustum, Point3f cameraPosition);
-
-    /**
-     * Whether the frustum can reach an entity filed in the node at {@code nodeIndex}: the index's cell test, or, when the
-     * cell is outside the frustum, a test of the union of the filed entities' boxes. An entity is filed under the cell
-     * of its position, and its box may reach out of that cell (a box larger than the cell reaches over many); the cell
-     * test alone rejects the node and every entity in it that is in view.
-     * <p>
-     * The default is the conservative answer for an implementation that does not know the boxes: admit every node, so
-     * each entity gets its own exact test. {@link Culler} overrides it. This interface is internal to the index
-     * (the cull seam between {@code Culler} and {@code DsocController}) and is not meant to be implemented outside it.
-     */
-    default boolean frustumAdmitsNode(Key nodeIndex, SpatialNodeImpl<ID> node, Frustum3D frustum) {
-        return true;
-    }
 
     /**
      * The standard cull's verdict on one entity: the record {@link #frustumCullVisibleStandard} would return for it

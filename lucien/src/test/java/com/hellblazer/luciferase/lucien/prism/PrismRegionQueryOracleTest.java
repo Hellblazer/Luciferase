@@ -17,6 +17,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Random;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.function.BiFunction;
 import java.util.function.BiPredicate;
 
@@ -116,6 +118,9 @@ class PrismRegionQueryOracleTest {
                                               .allMatch(key -> key.getLevel() < e.getValue()))
                             .count();
         assertTrue(coarser > 0, "no box is filed coarser at limit " + limit);
+        // and the limit asked for is the one the index filed by: a box takes prisms in twos, up to it
+        var most = levels.keySet().stream().mapToInt(index::getEntitySpanCount).max().orElseThrow();
+        assertTrue(most <= limit && most > limit / 2, "the most prisms a box took at limit " + limit + ": " + most);
 
         var wrong = new ArrayList<String>();
         var reported = 0;
@@ -143,6 +148,42 @@ class PrismRegionQueryOracleTest {
         assertTrue(reported > 500, "the regions hold entities: " + reported);
         assertEquals(List.of(), wrong.subList(0, Math.min(5, wrong.size())),
                      wrong.size() + " of 300 queries differ from the scan at limit " + limit);
+    }
+
+    /** The findIn queries read the entities under the index's read lock: while a writer holds it, they wait. */
+    @Test
+    void aFindInQueryWaitsForAWriter() throws InterruptedException {
+        var index = new Watched();
+        var id = index.insert(new Point3f(1, 1, 1), (byte) 5, "point");
+        var lock = index.readWriteLock();
+        var found = new AtomicReference<Set<LongEntityID>>();
+        var reader = new Thread(() -> found.set(index.findInVerticalLayer(0, WORLD)));
+
+        lock.writeLock().lock();
+        try {
+            reader.start();
+            // either the query queues for the lock, or it is done without it
+            while (!lock.hasQueuedThread(reader) && reader.isAlive() && !Thread.currentThread().isInterrupted()) {
+                Thread.onSpinWait();
+            }
+            assertTrue(lock.hasQueuedThread(reader), "the query waits for the lock");
+        } finally {
+            lock.writeLock().unlock();
+        }
+        reader.join();
+
+        assertEquals(Set.of(id), found.get());
+    }
+
+    /** A Prism that shows the test its lock. */
+    private static final class Watched extends Prism<LongEntityID, String> {
+        private Watched() {
+            super(new SequentialLongIDGenerator(), WORLD, 21);
+        }
+
+        private ReentrantReadWriteLock readWriteLock() {
+            return (ReentrantReadWriteLock) lock;
+        }
     }
 
     @Test

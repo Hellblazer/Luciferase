@@ -142,8 +142,12 @@ public class LazyRangeIterator implements Iterator<TetreeKey<? extends TetreeKey
         return tets;
     }
 
-    /** The tetrahedron's ancestors from level 1 down to itself. */
-    private static Tet[] lineage(Tet tet) {
+    /**
+     * The tetrahedron's ancestors from level 1 down to itself. A key carries no minimum tet level, and a tetrahedron
+     * under a pyramid has no parent there, so the walk is that of the plain tetrahedron of the same cell.
+     */
+    private static Tet[] lineage(Tet of) {
+        var tet = of.withMinTetLevel(Tet.NO_TET_ANCESTOR);
         var lineage = new Tet[tet.l];
         for (var i = tet.l - 1; i >= 0; i--) {
             lineage[i] = i == tet.l - 1 ? tet : lineage[i + 1].parent();

@@ -245,6 +245,13 @@ implements SpatialIndex<Key, ID, Content>,
                 }
             }
         });
+        // A node listing an entity that no longer records it as a location is not told of the entity's bounds again
+        this.entityManager.addForgottenLocationListener((id, key) -> {
+            var node = this.spatialIndex.get(key);
+            if (node != null && node.containsEntity(id)) {
+                node.stopKeepingUnionFor(id);
+            }
+        });
         // RDR-008 P0+P6: wrap the now-initialized seven-field nucleus (six immutable + the mutable
         // lockingStrategy) in a single shared view for feature-object collaborators. The initial locking strategy
         // is constructed inline; configureFineGrainedLocking later mutates the volatile field inside core.
@@ -1620,7 +1627,31 @@ implements SpatialIndex<Key, ID, Content>,
 
     @Override
     public void setCollisionShape(ID entityId, CollisionShape shape) {
-        collisions.setCollisionShape(entityId, shape);
+        setCollisionShape(entityId, shape, KeptBox.SHAPES);
+    }
+
+    /**
+     * {@link #setCollisionShape(EntityID, CollisionShape)} for an entity that brings what it keeps of its box from
+     * before ({@link com.hellblazer.luciferase.lucien.entity.EntityManager#getKeptBox}): the shape's box, another in its
+     * place, or none. When the entity's box changes, the entity is filed again, by what it then has.
+     */
+    public void setCollisionShape(ID entityId, CollisionShape shape, KeptBox kept) {
+        lock.writeLock().lock();
+        try {
+            try (var held = entityManager.holdListenerFailures()) {
+                var before = entityManager.getEntityBounds(entityId);
+                var fromRoot = isReachedFromRoot(entityId);
+                collisions.setCollisionShape(entityId, shape);
+                if (kept.replacesTheShapes()) {
+                    entityManager.setEntityBounds(entityId, kept.given());
+                }
+                if (!Objects.equals(before, entityManager.getEntityBounds(entityId))) {
+                    entityLifecycle.refile(entityId, fromRoot);
+                }
+            }
+        } finally {
+            lock.writeLock().unlock();
+        }
     }
 
     /**
@@ -2129,7 +2160,7 @@ implements SpatialIndex<Key, ID, Content>,
      * standard non-DSOC cull fallback into the {@code Culler} feature object, exposed to DSOC through a separate
      * {@code FrustumCullProvider} seam.
      *
-     * <p>NOTE: {@link CullGeometryImpl} mirrors three method signatures defined here — {@code getFrustumTraversalOrder},
+     * <p>NOTE: {@link CullGeometryImpl} mirrors three method signatures defined here — {@code getFrustumAdmittedNodes},
      * {@code doesFrustumIntersectNode}, {@code getCachedEntityPosition}; {@link KnnGeometryImpl},
      * {@link CollisionGeometryImpl}, and {@link CullGeometryImpl} additionally share {@code getCachedEntityPosition}.
      * Each cluster's sub-interface is intentionally independent (cluster-scoped) so they cannot share a base type
@@ -2138,8 +2169,8 @@ implements SpatialIndex<Key, ID, Content>,
      */
     private final class FrustumGeometryImpl implements FrustumGeometry<Key, ID, Content> {
         @Override
-        public Stream<Key> getFrustumTraversalOrder(Frustum3D frustum, Point3f cameraPosition) {
-            return AbstractSpatialIndex.this.getFrustumTraversalOrder(frustum, cameraPosition);
+        public Stream<SpatialNodeImpl<ID>> getFrustumAdmittedNodes(Frustum3D frustum, Point3f cameraPosition) {
+            return AbstractSpatialIndex.this.getFrustumAdmittedNodes(frustum, cameraPosition);
         }
 
         @Override
@@ -2164,7 +2195,7 @@ implements SpatialIndex<Key, ID, Content>,
      * spanning-policy flag. Private inner class preserves the underlying methods' original visibility.
      *
      * <p>NOTE: this class duplicates method signatures with sibling inner classes — three with
-     * {@link FrustumGeometryImpl} ({@code getFrustumTraversalOrder}, {@code doesFrustumIntersectNode},
+     * {@link FrustumGeometryImpl} ({@code getFrustumAdmittedNodes}, {@code doesFrustumIntersectNode},
      * {@code getCachedEntityPosition}) and one with {@link CollisionGeometryImpl}
      * ({@code getCachedEntityBounds}). Each cluster's sub-interface is intentionally independent (P3 refinement)
      * and cannot share a base type without crossing package boundaries. Update every mirroring inner class if any

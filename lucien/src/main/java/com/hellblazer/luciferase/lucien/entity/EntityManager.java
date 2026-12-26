@@ -77,6 +77,8 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
     // Told of every counted change, so that whatever caches entity data can drop it whichever way the change came
     private final List<Consumer<ID>> changeListeners = new CopyOnWriteArrayList<>();
     private final List<Consumer<ID>> boundsListeners = new CopyOnWriteArrayList<>();
+    // Told of each location forgotten, after which the node there may list an entity that records no such location
+    private final List<BiConsumer<ID, Key>> forgottenLocationListeners = new CopyOnWriteArrayList<>();
 
     // Holds a change listener's failure back while this thread's write to the index completes
     private final ThreadLocal<Hold> holds = ThreadLocal.withInitial(Hold::new);
@@ -182,6 +184,9 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
      * Clear all entities
      */
     public void clear() {
+        if (!forgottenLocationListeners.isEmpty()) {
+            entities.forEach((entityId, entity) -> forgot(entityId, entity.getLocations()));
+        }
         if (positionExtent == null) {
             empty();
         } else {
@@ -345,6 +350,23 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
     }
 
     /**
+     * Hear of each location this manager forgets, by {@link #removeEntityLocation}, {@link #clearEntityLocations}, a
+     * removal or {@link #clear}. The index keeps its nodes' lists itself: a node that still lists the entity after this
+     * cannot be found by it again, to be told of a change of its bounds.
+     */
+    public void addForgottenLocationListener(BiConsumer<ID, Key> listener) {
+        forgottenLocationListeners.add(Objects.requireNonNull(listener, "listener cannot be null"));
+    }
+
+    private void forgot(ID entityId, Set<Key> locations) {
+        for (var listener : forgottenLocationListeners) {
+            for (var location : locations) {
+                listener.accept(entityId, location);
+            }
+        }
+    }
+
+    /**
      * Call {@code listener} after every change to an entity, its position, bounds, collision shape or locations, with
      * the id of the entity, or {@code null} when all of them were cleared. It is called on the writing thread and must
      * not write to this manager. A listener that throws during one of the index's writes (insert, update, removal,
@@ -457,7 +479,9 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
     public void clearEntityLocations(ID entityId) {
         var entity = entities.get(entityId);
         if (entity != null) {
+            var forgotten = forgottenLocationListeners.isEmpty() ? Set.<Key>of() : Set.copyOf(entity.getLocations());
             entity.clearLocations();
+            forgot(entityId, forgotten);
             changed(entityId);
         }
     }
@@ -663,6 +687,15 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
         return entity != null ? entity.getCollisionShape() : null;
     }
 
+    /**
+     * What a move of an entity with a collision shape keeps of its box, within an index or to another: a box given after
+     * the shape, or none for one whose box was set to null. {@link KeptBox#SHAPES} for one that has no shape.
+     */
+    public KeptBox getKeptBox(ID entityId) {
+        var entity = entities.get(entityId);
+        return entity != null ? entity.keptBox() : KeptBox.SHAPES;
+    }
+
     // ===== Entity Lifecycle =====
 
     /**
@@ -758,6 +791,9 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
             foundByBounds.remove(entityId);
             spanLevels.remove(entityId);
         }
+        if (removed != null) {
+            forgot(entityId, removed.getLocations());
+        }
         if (positionExtent != null && removed != null) {
             positionExtent.left(removed.getPosition());
         }
@@ -840,6 +876,7 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
         var entity = entities.get(entityId);
         if (entity != null) {
             entity.removeLocation(spatialIndex);
+            forgot(entityId, Set.of(spatialIndex));
             changed(entityId);
         }
     }
@@ -932,6 +969,17 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
      */
     public void updateEntityPosition(ID entityId, Point3f newPosition, boolean recordDynamics) {
         setPosition(entityId, newPosition, recordDynamics, true);
+    }
+
+    /**
+     * The index is about to take the entity out of its nodes and file it again where it stands: the records of where it
+     * was filed go, and filing it makes those that still apply.
+     */
+    void filingAgain(ID entityId) {
+        synchronized (awayFromNodes) {
+            awayFromNodes.remove(entityId);
+            foundByBounds.remove(entityId);
+        }
     }
 
     /**

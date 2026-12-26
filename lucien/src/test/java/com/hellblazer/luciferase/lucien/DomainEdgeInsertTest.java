@@ -144,9 +144,15 @@ class DomainEdgeInsertTest {
         var last = Math.nextDown(1.0f);
         assertEquals(new Point3f(last, last, last), index.getEntityPosition(ids.get(1)));
         // both boxes reach into the world, and each is spanned over what of it is there: the two prisms of the finest
-        // square that holds that part, since any finer level gives it more than the prisms one box may take
+        // square that holds that part, since any finer level gives it 16, more than the prisms one box may take
         assertEquals(2, index.getEntitySpanCount(ids.get(0)));
         assertEquals(2, index.getEntitySpanCount(ids.get(1)));
+
+        // and one long in x, whose part in the world is in two squares at level 3 and four at level 4: the limit of
+        // four prisms files it at level 3, where a limit of two would take two and one of eight would take eight
+        var longBox = new EntityBounds(new Point3f(-0.6f, 0.01f, 0.01f), new Point3f(0.2f, 0.05f, 0.05f));
+        var third = index.insertBatchWithSpanning(List.of(longBox), List.of("c"), LEVEL).get(0);
+        assertEquals(4, index.getEntitySpanCount(third));
     }
 
     /** A pyramid index files a position outside the domain under a reserved cell, and keeps doing so. */

@@ -164,16 +164,20 @@ implements FrustumCullProvider<Key, ID, Content> {
         }
     }
 
-    @Override
+    /**
+     * Whether the frustum can reach an entity listed in the node at {@code nodeIndex}: the index's cell test, or, when
+     * the cell is outside the frustum, a test of the union of the listed entities' boxes. A box is not limited to the
+     * cells its entity is filed in, so the cell test alone would reject a node whose entities are in view. The occlusion
+     * cull walks the nodes this admits ({@code FrustumGeometry#getFrustumAdmittedNodes}).
+     */
     public boolean frustumAdmitsNode(Key nodeIndex, SpatialNodeImpl<ID> node, Frustum3D frustum) {
         if (callback.doesFrustumIntersectNode(nodeIndex, frustum)) {
             return true;
         }
-        // The cell is outside the frustum. An entity with a box may still reach in: it is filed under the cell of its
-        // position, and its box is not limited to that cell. Test the union of the boxes (one conservative test; each
-        // entity gets its exact test afterwards), which the node keeps until its list or one of the boxes changes. An
-        // entity without a box is a point in the cell, which the cell test has rejected, so an index that has never
-        // held a box has nothing to look at.
+        // The cell is outside the frustum. An entity with a box may still reach in. Test the union of the boxes (one
+        // conservative test; each entity gets its exact test afterwards), which the node keeps until its list or one of
+        // the boxes changes. An entity without a box is a point in the cell, which the cell test has rejected, so an
+        // index that has never held a box has nothing to look at.
         if (!core.entityManager().mayHaveBoundedEntities()) {
             return false;
         }

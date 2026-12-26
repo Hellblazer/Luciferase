@@ -41,6 +41,8 @@ import java.util.Random;
 import java.util.Set;
 import java.util.function.Supplier;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
+
 /**
  * A seeded scene with real occluders, a camera that moves, and a brute-force visibility oracle that shares no code
  * with the Z-buffer or with {@link Frustum3D} (Luciferase-8znoq.71).
@@ -335,6 +337,11 @@ final class DsocOcclusionScene {
         frameClock = new TestClock(1_000L);
         index.setClock(frameClock);
         return this;
+    }
+
+    /** Fails unless the index reads the {@link #useFrameClock frame clock} and {@code frames} steps were on it. */
+    void assertOnFrameClock(int frames) {
+        assertEquals(1_000L + frames * FRAME_MILLIS, index.getClock().currentTimeMillis(), "on the frame clock");
     }
 
     /** One frame of the scene: camera, frame counter, then seeded moves. Two scenes with one seed stay in step. */

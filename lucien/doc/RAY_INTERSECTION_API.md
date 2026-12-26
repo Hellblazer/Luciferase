@@ -140,6 +140,10 @@ of half-width 1 to 1001. Each ray starts at a random point moved to z = 0 and po
 | 10,000, one in ten boxed | 115 | 103 | 656 | 265 | 173 | 185 |
 | 100,000, one in ten boxed | 342 | 443 | 4607 | 2233 | 2217 | 1336 |
 
+The `Prism` columns of this table and of the next were measured when a `Prism` filed a box in at most 16 prisms (rows
+without boxes are not affected by that limit). It takes at most 4 now, and these columns have not been taken again;
+[PRISM_API.md](PRISM_API.md#the-limit-on-prisms-per-box) has what the limit changes, measured on 2026-12-25.
+
 The `Tetree` columns were measured before `Tetree` descended, and no ray figure above has been taken again since. On a
 laptop on 2026-12-25, with 100,000 points in a cube of side 1000 filed at level 15 (23,704 nodes) and 1000 random rays,
 `rayIntersectAll` took 1.28 to 1.54 ms a ray testing every node and 0.17 to 0.19 ms descending (two passes of one run).

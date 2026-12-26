@@ -230,9 +230,14 @@ public class RangeHandle {
 
     /** How many of the cells 0 to {@code last} along an axis the closed interval meets. */
     private static long cellsMet(float min, float max, double cell, long last) {
-        // a cell is closed, so one that ends where the interval starts meets it
-        var from = Math.max(0, (long) Math.ceil(min / cell) - 1);
-        var to = Math.min(last, (long) Math.floor(max / cell));
+        var top = (double) Constants.lengthAtLevel((byte) 0);
+        if (max < 0 || min > top) {
+            return 0;
+        }
+        // Both ends are brought into the domain before they are divided: one far outside it saturates the long, and
+        // the -1 then wraps round. A cell is closed, so one that ends where the interval starts meets it
+        var from = Math.max(0, (long) Math.ceil(Math.max(min, 0.0) / cell) - 1);
+        var to = Math.min(last, (long) Math.floor(Math.min(max, top) / cell));
         return Math.max(0, to - from + 1);
     }
     

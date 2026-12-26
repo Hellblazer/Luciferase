@@ -837,7 +837,7 @@ public final class DsocController<Key extends SpatialKey<Key>, ID extends Entity
                 frame = occlusionCuller.openFrame(camera.view(), camera.projection(), frustum, nanoTimeSource);
                 waited[0] = frame.waitedNanos(); // timed on nanoTimeSource, which measureDsocFrame times the cull on
 
-                var frustumNodes = callback.getFrustumTraversalOrder(frustum, cameraPosition).collect(Collectors.toList());
+                var frustumNodes = callback.getFrustumAdmittedNodes(frustum, cameraPosition).collect(Collectors.toList());
                 final boolean anyDeferred = !deferredMoves.isEmpty();
                 // Per-node scratch: the entities of the node that are tested individually, with what was read for
                 // the node's test volume.
@@ -846,15 +846,7 @@ public final class DsocController<Key extends SpatialKey<Key>, ID extends Entity
                 var positions = new ArrayList<Point3f>();
 
                 var away = core.entityManager().entitiesAwayFromNodes();
-                for (Key nodeIndex : frustumNodes) {
-                    var node = core.spatialIndex().get(nodeIndex);
-                    if (node == null || node.isEmpty()) {
-                        continue;
-                    }
-                    if (!cullProvider.frustumAdmitsNode(nodeIndex, node, frustum)) {
-                        continue;
-                    }
-
+                for (var node : frustumNodes) {
                     ids.clear();
                     explicitBounds.clear();
                     positions.clear();

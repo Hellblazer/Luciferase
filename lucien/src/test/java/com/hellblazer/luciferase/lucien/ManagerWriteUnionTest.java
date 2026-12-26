@@ -1,0 +1,148 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+package com.hellblazer.luciferase.lucien;
+
+import com.hellblazer.luciferase.lucien.entity.EntityBounds;
+import com.hellblazer.luciferase.lucien.entity.EntitySpanningPolicy;
+import com.hellblazer.luciferase.lucien.entity.LongEntityID;
+import com.hellblazer.luciferase.lucien.entity.SequentialLongIDGenerator;
+import com.hellblazer.luciferase.lucien.octree.Octree;
+import com.hellblazer.luciferase.lucien.prism.Prism;
+import com.hellblazer.luciferase.lucien.pyramid.PyramidIndex;
+import com.hellblazer.luciferase.lucien.sfc.SFCArrayIndex;
+import com.hellblazer.luciferase.lucien.tetree.Tetree;
+import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
+
+import javax.vecmath.Point3f;
+import javax.vecmath.Vector3f;
+import java.util.List;
+
+import static org.junit.jupiter.api.Assertions.assertAll;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+
+/**
+ * A node keeps the union of its entities' boxes, and the cull, ray and plane queries go by it. A write straight to the
+ * {@code EntityManager} that takes an entity's locations away leaves the node listing it with nothing to say which node
+ * that is, so the node must not keep a union that a later write of the box would leave stale.
+ *
+ * @author hal.hildebrand
+ */
+@Timeout(60)
+class ManagerWriteUnionTest {
+
+    private static final Point3f      AT    = new Point3f(1000, 1000, 1000);
+    private static final EntityBounds SMALL = new EntityBounds(AT, 5);
+    /** Reaches far from the cell that holds the entity, to where the queries look. */
+    private static final EntityBounds BIG   = new EntityBounds(new Point3f(900, 900, 900),
+                                                               new Point3f(40_000, 1100, 1100));
+
+    enum Index {
+        OCTREE(10), TETREE(10), SFC_ARRAY(10), PYRAMID(10), PRISM(5);
+
+        /** The level of cells 2048 wide. */
+        private final byte level;
+
+        Index(int level) {
+            this.level = (byte) level;
+        }
+
+        AbstractSpatialIndex<?, LongEntityID, String> create() {
+            var ids = new SequentialLongIDGenerator();
+            var none = new EntitySpanningPolicy();
+            return switch (this) {
+                case OCTREE -> new Octree<>(ids, 100, (byte) 21, none);
+                case TETREE -> new Tetree<>(ids, 100, (byte) 21, none);
+                case SFC_ARRAY -> new SFCArrayIndex<>(ids, 100, (byte) 21, none);
+                case PYRAMID -> new PyramidIndex<>(ids, 100, (byte) 21, none);
+                case PRISM -> new Prism<>(ids, 65_536, 21);
+            };
+        }
+    }
+
+    private final LongEntityID id = new LongEntityID(1);
+
+    /** What each query that goes by the unions finds far from the entity's cell. */
+    private record Found(List<LongEntityID> culled, List<LongEntityID> hit, List<LongEntityID> cut) {
+        private static Found in(AbstractSpatialIndex<?, LongEntityID, String> index) {
+            var eye = new Point3f(30_000, 1000, -5000);
+            var frustum = Frustum3D.createPerspective(eye, new Point3f(30_000, 1000, 1000), new Vector3f(0, 1, 0), 0.2f,
+                                                      1f, 1f, 20_000f);
+            var ray = new Ray3D(new Point3f(30_000, 1000, 0), new Vector3f(0, 0, 1));
+            var plane = Plane3D.parallelToYZ(30_000);
+            return new Found(index.frustumCullVisible(frustum, eye).stream().map(r -> r.entityId()).toList(),
+                             index.rayIntersectAll(ray).stream().map(r -> r.entityId()).toList(),
+                             index.planeIntersectAll(plane, 0).stream().map(r -> r.entityId()).toList());
+        }
+    }
+
+    private void assertFoundEverywhere(AbstractSpatialIndex<?, LongEntityID, String> index) {
+        var found = Found.in(index);
+        assertAll(() -> assertEquals(List.of(id), found.culled(), "frustum cull"),
+                  () -> assertEquals(List.of(id), found.hit(), "ray"),
+                  () -> assertEquals(List.of(id), found.cut(), "plane"));
+    }
+
+    private static <K extends SpatialKey<K>> void forgetLocations(AbstractSpatialIndex<K, LongEntityID, String> index,
+                                                                  LongEntityID id) {
+        var manager = index.getEntityManager();
+        for (var key : manager.getEntityLocations(id)) {
+            manager.removeEntityLocation(id, key);
+        }
+    }
+
+    private AbstractSpatialIndex<?, LongEntityID, String> holding(Index kind) {
+        var index = kind.create();
+        index.insert(id, AT, kind.level, "a", SMALL);
+        assertEquals(new Found(List.of(), List.of(), List.of()), Found.in(index), "the small box reaches none of them");
+        return index;
+    }
+
+    @ParameterizedTest
+    @EnumSource(Index.class)
+    void aBoxSetAfterTheLocationsAreRemovedIsSeen(Index kind) {
+        var index = holding(kind);
+
+        forgetLocations(index, id);
+        index.getEntityManager().setEntityBounds(id, BIG);
+
+        assertFoundEverywhere(index);
+    }
+
+    /** And when a query came between the two writes, and read the unions again. */
+    @ParameterizedTest
+    @EnumSource(Index.class)
+    void aBoxSetAfterAQueryOfTheOrphanedNodeIsSeen(Index kind) {
+        var index = holding(kind);
+
+        forgetLocations(index, id);
+        Found.in(index);
+        index.getEntityManager().setEntityBounds(id, BIG);
+
+        assertFoundEverywhere(index);
+    }
+
+    @ParameterizedTest
+    @EnumSource(Index.class)
+    void anEntityRemovedFromTheManagerAndMadeAgainIsSeen(Index kind) {
+        var index = holding(kind);
+
+        index.getEntityManager().removeEntity(id);
+        index.getEntityManager().createOrUpdateEntity(id, "a", AT, BIG);
+
+        assertFoundEverywhere(index);
+    }
+
+    @ParameterizedTest
+    @EnumSource(Index.class)
+    void anEntityMadeAgainAfterTheManagerIsClearedIsSeen(Index kind) {
+        var index = holding(kind);
+
+        index.getEntityManager().clear();
+        index.getEntityManager().createOrUpdateEntity(id, "a", AT, SMALL);
+        Found.in(index);
+        index.getEntityManager().setEntityBounds(id, BIG);
+
+        assertFoundEverywhere(index);
+    }
+}

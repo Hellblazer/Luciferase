@@ -7,24 +7,25 @@ import com.hellblazer.luciferase.lucien.SpatialNodeImpl;
 import com.hellblazer.luciferase.lucien.entity.EntityBounds;
 import com.hellblazer.luciferase.lucien.entity.LongEntityID;
 import com.hellblazer.luciferase.lucien.entity.SequentialLongIDGenerator;
+import com.hellblazer.luciferase.lucien.occlusion.DSOCConfiguration;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
 import javax.vecmath.Point3f;
 import javax.vecmath.Vector3f;
-import java.util.Collection;
 import java.util.Random;
 import java.util.concurrent.ConcurrentNavigableMap;
 import java.util.concurrent.ConcurrentSkipListMap;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Function;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * A prism key has no ranges, so the standard cull and a region query of a {@link Prism} walk every node. What they read
- * of a node on that walk is counted here: no lookup of the node by its key, one test of its cell, and for a node whose
- * cell the frustum misses the union of its boxes that the node keeps.
+ * A prism key has no ranges, so the standard cull, the occlusion cull and a region query of a {@link Prism} walk every
+ * node. What they read of a node on that walk is counted here: no lookup of the node by its key, one test of its cell,
+ * and for a node whose cell the frustum misses the union of its boxes that the node keeps.
  *
  * @author hal.hildebrand
  */
@@ -36,9 +37,9 @@ class PrismNodeLookupTest {
     /** The level of cells 2048 wide. */
     private static final byte  LEVEL = 5;
 
-    private final AtomicInteger lookups   = new AtomicInteger();
-    private final AtomicInteger cellTests = new AtomicInteger();
-    private final AtomicInteger listReads = new AtomicInteger();
+    private final AtomicInteger lookups    = new AtomicInteger();
+    private final AtomicInteger cellTests  = new AtomicInteger();
+    private final AtomicInteger boundsRead = new AtomicInteger();
 
     @Test
     void theStandardCullLooksNoNodeUpByKey() {
@@ -75,7 +76,32 @@ class PrismNodeLookupTest {
         assertEquals(0, lookups.get(), "nodes looked up by key");
     }
 
-    /** The second cull of an unchanged index takes each rejected node's kept union and reads no node's list. */
+    /** The occlusion cull walks the same nodes, and like the standard one takes them as it finds them. */
+    @Test
+    void theOcclusionCullLooksNoNodeUpByKeyAndTestsEachCellOnce() {
+        var index = filled(true);
+        var eye = new Point3f(100, 100, 1);
+        var frustum = wide(eye);
+        index.enableDSOC(DSOCConfiguration.defaultConfig().withEnabled(true).withEnableHierarchicalOcclusion(true), 256,
+                         256);
+        index.updateCamera(identity(), identity(), eye);
+        index.forceZBufferActivation();
+        var nodes = (int) index.nodes().count();
+        // the first occlusion cull also times the standard cull against itself (the auto-disable's sample)
+        index.frustumCullVisible(frustum, eye);
+        reset();
+
+        assertTrue(index.frustumCullVisible(frustum, eye).size() > 100, "entities in view");
+
+        assertEquals(0, lookups.get(), "nodes looked up by key");
+        assertEquals(nodes, cellTests.get(), "cell tests of " + nodes + " nodes");
+        assertTrue(((Number) index.getDSOCStatistics().get("nodesTested")).longValue() > 0, "the occlusion cull ran");
+    }
+
+    /**
+     * The second cull of an unchanged index takes each rejected node's kept union, and reads no entity's bounds to make
+     * it again.
+     */
     @Test
     void aRejectedNodeIsNotReadAgain() {
         var index = filled(true);
@@ -88,13 +114,17 @@ class PrismNodeLookupTest {
         assertEquals(0, index.frustumCullVisible(away, eye).size(), "nothing in view");
 
         assertTrue(cellTests.get() > 100, "cells tested: " + cellTests.get());
-        assertEquals(0, listReads.get(), "entity lists read");
+        assertEquals(0, boundsRead.get(), "entity bounds read to make unions");
+    }
+
+    private static float[] identity() {
+        return new float[] { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1 };
     }
 
     private void reset() {
         lookups.set(0);
         cellTests.set(0);
-        listReads.set(0);
+        boundsRead.set(0);
     }
 
     private static Frustum3D wide(Point3f eye) {
@@ -112,6 +142,18 @@ class PrismNodeLookupTest {
                         lookups.incrementAndGet();
                         return super.get(key);
                     }
+
+                    @Override
+                    public SpatialNodeImpl<LongEntityID> getOrDefault(Object key, SpatialNodeImpl<LongEntityID> none) {
+                        lookups.incrementAndGet();
+                        return super.getOrDefault(key, none);
+                    }
+
+                    @Override
+                    public boolean containsKey(Object key) {
+                        lookups.incrementAndGet();
+                        return super.containsKey(key);
+                    }
                 };
             }
 
@@ -119,9 +161,11 @@ class PrismNodeLookupTest {
             protected SpatialNodeImpl<LongEntityID> createNode() {
                 return new SpatialNodeImpl<>(100) {
                     @Override
-                    public Collection<LongEntityID> getEntityIds() {
-                        listReads.incrementAndGet();
-                        return super.getEntityIds();
+                    public EntityBounds boundsUnion(Function<LongEntityID, EntityBounds> boundsOf) {
+                        return super.boundsUnion(entityId -> {
+                            boundsRead.incrementAndGet();
+                            return boundsOf.apply(entityId);
+                        });
                     }
                 };
             }

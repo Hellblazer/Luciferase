@@ -17,6 +17,7 @@
 package com.hellblazer.luciferase.lucien.entity;
 
 import javax.vecmath.Point3f;
+import javax.vecmath.Vector3f;
 
 /**
  * Represents the bounding box of an entity for spanning calculations. Entities with bounds can span multiple octree
@@ -141,6 +142,15 @@ public class EntityBounds {
      * Value equality by {@code (min, max)} (Luciferase-tzcv). {@code EntityBounds} is an immutable value type;
      * {@link Point3f} (javax.vecmath) compares by component, so two bounds with the same corners are equal.
      */
+    /** This box moved by {@code delta}. */
+    public EntityBounds translated(Vector3f delta) {
+        var min = getMin();
+        min.add(delta);
+        var max = getMax();
+        max.add(delta);
+        return new EntityBounds(min, max);
+    }
+
     @Override
     public boolean equals(Object o) {
         if (this == o) {

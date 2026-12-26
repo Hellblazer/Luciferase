@@ -572,7 +572,10 @@ public interface SpatialIndex<Key extends SpatialKey<Key>, ID extends EntityID, 
     // ===== Bulk Operations =====
 
     /**
-     * Set collision shape for an entity. If not set, AABB will be used for collision detection.
+     * Set collision shape for an entity. If not set, AABB will be used for collision detection. The shape gives the
+     * entity its box, in place of any box it had; a box given after the shape stands and moves with the entity, and one
+     * set to null stays null when it moves. Null removes the shape and the box it gave, not a box the caller gave. An
+     * entity whose box changes is filed again by it.
      *
      * @param entityId the entity ID
      * @param shape    the collision shape (null to use AABB)

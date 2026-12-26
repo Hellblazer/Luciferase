@@ -53,7 +53,7 @@ class ForestEntityManagerMigrationTest {
 
     /**
      * A box given after the shape is not the shape's own. A migration keeps it, translated, as the other movers between
-     * trees do; an update within a tree replaces it with the shape's box.
+     * trees do.
      */
     @Test
     void aMigrationKeepsABoxGivenAfterTheShape() {
@@ -71,6 +71,82 @@ class ForestEntityManagerMigrationTest {
         assertEquals(new Point3f(898, 898, 898), bounds.getMin());
         assertEquals(new Point3f(910, 902, 902), bounds.getMax());
         assertReaches(second, new Point3f(910, 902, 902));
+    }
+
+    /** An update within a tree keeps such a box as a migration does. */
+    @Test
+    void anUpdateWithinATreeKeepsABoxGivenAfterTheShape() {
+        setUp(new Forest<>(ForestConfig.defaultConfig()));
+        manager.insertInto(first, id, "a", AT, null);
+        var source = forest.getTree(first).getSpatialIndex();
+        source.setCollisionShape(id, new SphereShape(new Point3f(AT), 5));
+        source.getEntityManager()
+              .setEntityBounds(id, new EntityBounds(new Point3f(98, 98, 98), new Point3f(110, 102, 102)));
+
+        assertTrue(manager.updatePosition(id, FAR));
+
+        var bounds = source.getEntityBounds(id);
+        assertEquals(new Point3f(898, 898, 898), bounds.getMin());
+        assertEquals(new Point3f(910, 902, 902), bounds.getMax());
+    }
+
+    /**
+     * A box taken away after the shape stays away: an update within a tree, a migration and a copy between trees move
+     * what box the entity has, and it has none.
+     */
+    @Test
+    void aBoxTakenAwayAfterTheShapeStaysAway() {
+        setUp(new Forest<>(ForestConfig.defaultConfig()));
+        manager.insertInto(first, id, "a", AT, null);
+        var source = forest.getTree(first).getSpatialIndex();
+        source.setCollisionShape(id, new SphereShape(new Point3f(AT), 5));
+        source.getEntityManager().setEntityBounds(id, null);
+
+        assertTrue(manager.updatePosition(id, new Point3f(101, 100, 100)));
+        assertNull(source.getEntityBounds(id), "after an update within the tree");
+
+        migrateTo = second;
+        assertTrue(manager.updatePosition(id, FAR));
+        var target = forest.getTree(second).getSpatialIndex();
+        assertNull(target.getEntityBounds(id), "after a migration");
+        assertNotNull(target.getCollisionShape(id));
+
+        var back = forest.getTree(first);
+        forest.copyEntity(target, id, FAR, back);
+        assertNull(back.getSpatialIndex().getEntityBounds(id), "in a copy");
+        assertNotNull(back.getSpatialIndex().getCollisionShape(id));
+    }
+
+    /** A copy between trees keeps a box given after the shape. */
+    @Test
+    void aCopyKeepsABoxGivenAfterTheShape() {
+        setUp(new Forest<>(ForestConfig.defaultConfig()));
+        manager.insertInto(first, id, "a", AT, null);
+        var source = forest.getTree(first).getSpatialIndex();
+        source.setCollisionShape(id, new SphereShape(new Point3f(AT), 5));
+        var given = new EntityBounds(new Point3f(98, 98, 98), new Point3f(110, 102, 102));
+        source.getEntityManager().setEntityBounds(id, given);
+        var target = forest.getTree(second);
+
+        forest.copyEntity(source, id, AT, target);
+
+        assertEquals(given, target.getSpatialIndex().getEntityBounds(id));
+    }
+
+    /** The box a shape gave is still the shape's own in the new tree: removing the shape removes it. */
+    @Test
+    void aMigratedShapesBoxGoesWithTheShape() {
+        setUp(new Forest<>(ForestConfig.defaultConfig()));
+        manager.insertInto(first, id, "a", AT, null);
+        forest.getTree(first).getSpatialIndex().setCollisionShape(id, new SphereShape(new Point3f(AT), 5));
+        migrateTo = second;
+        assertTrue(manager.updatePosition(id, FAR));
+        var index = forest.getTree(second).getSpatialIndex();
+        assertNotNull(index.getEntityBounds(id));
+
+        index.setCollisionShape(id, null);
+
+        assertNull(index.getEntityBounds(id));
     }
 
     @Test

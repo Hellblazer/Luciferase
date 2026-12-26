@@ -746,6 +746,7 @@ public class ForestEntityManager<Key extends SpatialKey<Key>, ID extends EntityI
         }
         var bounds = translate(currentIndex.getEntityBounds(entityId), delta);
         var shape = currentIndex.getCollisionShape(entityId);
+        var kept = currentIndex.getEntityManager().getKeptBox(entityId).movedBy(delta);
 
         // Into the new tree first: the old one gives the entity up only once the new one holds it. A listener failure of
         // the new tree is held until the move is made, so anything insert itself throws is a write that did not finish
@@ -767,11 +768,8 @@ public class ForestEntityManager<Key extends SpatialKey<Key>, ID extends EntityI
                 // The shape moves only once the entity has: the old tree shares it until then
                 if (shape != null) {
                     shape.translate(delta);
-                    newIndex.setCollisionShape(entityId, shape);
-                    // Setting a shape gives the entity the shape's box, and it may have been given other bounds since
-                    if (bounds != null) {
-                        newIndex.getEntityManager().setEntityBounds(entityId, bounds);
-                    }
+                    // Setting a shape gives the entity the shape's box, and its box may have been written since
+                    newIndex.setCollisionShape(entityId, shape, kept);
                 }
                 to.expandGlobalBounds(new EntityBounds(newPosition, newPosition));
                 var reached = newIndex.getEntityBounds(entityId);

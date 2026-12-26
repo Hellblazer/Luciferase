@@ -1,12 +1,12 @@
 # Lazy Evaluation Usage Guide
 
-**Last Updated**: 2026-12-16
+**Last Updated**: 2026-12-25
 **Status**: Current
 **Owner**: Lucien Module Team
 
 ## Overview
 
-The tetree package has lazy ways to walk large sets of TetreeKey values without building a list of all of them first. This guide lists the public entry points, what each one holds in memory, and how to use them. All classes are in `lucien/src/main/java/com/hellblazer/luciferase/lucien/tetree/`.
+The tetree package has lazy ways to walk large sets of TetreeKey values, making each key when it is read and building no list of them first. This guide lists the public entry points, what each one holds in memory, and how to use them. All classes are in `lucien/src/main/java/com/hellblazer/luciferase/lucien/tetree/`.
 
 ## Public Entry Points
 
@@ -31,7 +31,7 @@ while (iterator.hasNext()) {
 
 `estimateSize()` returns the number of keys still to come without walking them, or `Long.MAX_VALUE` when there are that many or more.
 
-`LazySFCRangeStream.stream(handle)` gives the keys of a `RangeHandle` one at a time, and `streamMultiple(handles)` gives the keys of several handles, each once.
+`LazySFCRangeStream.stream(handle)` gives the keys of a `RangeHandle` one at a time, and `streamMultiple(handles)` gives the keys of several handles, each once. To do that it keeps a set of the keys it has given, so its memory grows with the number of keys read; `stream(handle)` keeps no such set.
 
 ### 2. RangeHandle
 
@@ -59,7 +59,8 @@ at a cut is met by both sides, and without them a tetrahedron that crosses a cut
 Other methods are `anyMatch(Predicate)`, `iterator()`, `estimateSize()`, `split(int parts)` (returns an array of handles over sub-volumes) and `getBounds()`.
 
 `estimateSize()` does not walk the range. It is six for each cell of the level that the closed bounds meet, and one at
-level 0, so it is never less than `count()`; `Long.MAX_VALUE` stands for that many or more.
+level 0, so it is never less than `count()`; `Long.MAX_VALUE` stands for that many or more. Bounds that reach out of
+the domain are cut to it, and bounds wholly outside it estimate zero.
 
 Several handles can be combined in one stream. Duplicates across overlapping volumes are removed with `distinct()`:
 
@@ -162,6 +163,8 @@ Parts of a range of intersecting tetrahedra share those a cut goes through; `Laz
 ## Memory
 
 - `LazyRangeIterator` holds a few cells per level. Its memory does not depend on the number of keys in the range.
+- `LazySFCRangeStream.stream(handle)` holds the walk of the range, like the handle's own `stream()`.
+- `LazySFCRangeStream.streamMultiple(handles)` holds one walk and every key it has given.
 - Collecting a stream into a `List` costs memory in proportion to the number of keys.
 
 The tree contains no benchmark for these classes, so the tree does not record a speed or memory figure for them. Measure a workload before you choose a strategy.

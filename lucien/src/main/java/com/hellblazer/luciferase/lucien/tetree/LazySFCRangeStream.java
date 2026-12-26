@@ -16,14 +16,19 @@
  */
 package com.hellblazer.luciferase.lucien.tetree;
 
+import java.util.HashSet;
+import java.util.Iterator;
+import java.util.Set;
 import java.util.Spliterator;
 import java.util.Spliterators;
 import java.util.function.Consumer;
 import java.util.stream.Stream;
+import java.util.stream.StreamSupport;
 
 /**
- * Lazy streams of the keys of spatial ranges: large ranges are walked without
- * materializing all keys in memory.
+ * Lazy streams of the keys of spatial ranges: each key is made when it is read. {@link #stream} holds only the walk of
+ * its range, so its memory does not grow with the range. {@link #streamMultiple} also keeps every key it has given, to
+ * give each once, so its memory grows with the number of keys read.
  *
  * @author hal.hildebrand
  */
@@ -40,14 +45,50 @@ public class LazySFCRangeStream {
     }
 
     /**
-     * The keys of several ranges, each key once, as when the ranges are the parts of {@link RangeHandle#split}. The
-     * stream keeps the keys it has given, to know them again.
+     * The keys of several ranges, each key once, as when the ranges are the parts of {@link RangeHandle#split}. A key
+     * is taken from its range when it is read, however the stream is read. The stream keeps the keys it has given, to
+     * know them again.
      *
      * @param ranges The ranges to stream
      * @return A lazy stream of TetreeKeys from all ranges
      */
     public static Stream<TetreeKey<? extends TetreeKey<?>>> streamMultiple(Stream<RangeHandle> ranges) {
-        return ranges.flatMap(LazySFCRangeStream::stream).distinct();
+        return StreamSupport.stream(new JoinedRanges(ranges.iterator()), ranges.isParallel()).onClose(ranges::close);
+    }
+
+    /**
+     * The ranges one after another, each key once. A spliterator of its own, because a stream of {@code flatMap}ped
+     * streams holds a whole range at once when it is read one element at a time.
+     */
+    private static final class JoinedRanges extends Spliterators.AbstractSpliterator<TetreeKey<? extends TetreeKey<?>>> {
+
+        private final Iterator<RangeHandle>                         ranges;
+        private final Set<TetreeKey<? extends TetreeKey<?>>>        given = new HashSet<>();
+        private       Spliterator<TetreeKey<? extends TetreeKey<?>>> current;
+        private       TetreeKey<? extends TetreeKey<?>>             taken;
+
+        private JoinedRanges(Iterator<RangeHandle> ranges) {
+            super(Long.MAX_VALUE, Spliterator.ORDERED | Spliterator.DISTINCT | Spliterator.NONNULL);
+            this.ranges = ranges;
+        }
+
+        @Override
+        public boolean tryAdvance(Consumer<? super TetreeKey<? extends TetreeKey<?>>> action) {
+            while (true) {
+                if (current == null) {
+                    if (!ranges.hasNext()) {
+                        return false;
+                    }
+                    current = stream(ranges.next()).spliterator();
+                }
+                if (!current.tryAdvance(key -> taken = key)) {
+                    current = null;
+                } else if (given.add(taken)) {
+                    action.accept(taken);
+                    return true;
+                }
+            }
+        }
     }
     
     /**

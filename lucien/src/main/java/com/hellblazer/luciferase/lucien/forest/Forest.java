@@ -129,11 +129,8 @@ public class Forest<Key extends SpatialKey<Key>, ID extends EntityID, Content> {
                     source.isReachedFromRoot(entityId));
         var shape = source.getCollisionShape(entityId);
         if (shape != null) {
-            index.setCollisionShape(entityId, shape);
-            // Setting a shape gives the entity the shape's box, and the source may have been given other bounds since
-            if (bounds != null) {
-                index.getEntityManager().setEntityBounds(entityId, bounds);
-            }
+            // Setting a shape gives the entity the shape's box, and the source's may have been written since
+            index.setCollisionShape(entityId, shape, source.getEntityManager().getKeptBox(entityId));
         }
         var dynamics = source.getEntityManager().getDynamics(entityId);
         if (dynamics != null) {

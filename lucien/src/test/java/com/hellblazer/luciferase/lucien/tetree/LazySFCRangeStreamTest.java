@@ -9,7 +9,9 @@ import org.junit.jupiter.api.Timeout;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Random;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -84,20 +86,61 @@ class LazySFCRangeStreamTest {
         assertTrue(expectedInAll > 1000, "tetrahedra expected: " + expectedInAll);
     }
 
-    /** The whole domain at level 12 is 4 * 10^11 tetrahedra: only a lazy stream gives the first of them. */
+    /** A handle that counts the keys its stream has given, before the stream that joins the handles sees them. */
+    private static final class CountingHandle extends RangeHandle {
+        private final AtomicInteger pulled = new AtomicInteger();
+
+        private CountingHandle(VolumeBounds bounds, byte level) {
+            super(ROOT, bounds, true, level);
+        }
+
+        @Override
+        public Stream<TetreeKey<? extends TetreeKey<?>>> stream() {
+            return super.stream().peek(key -> pulled.incrementAndGet());
+        }
+    }
+
+    /**
+     * The keys of several ranges are taken as they are read, however they are read. The whole domain at level 5 is
+     * 196,608 keys: a stream that holds a range at once takes all of them for the first one.
+     */
     @Test
     void theStreamDoesNotBuildTheRange() {
         float top = Constants.lengthAtLevel((byte) 0);
-        var everything = new RangeHandle(ROOT, new VolumeBounds(0, 0, 0, top, top, top), true, (byte) 12);
-        var pulled = new AtomicInteger();
+        var everything = new VolumeBounds(0, 0, 0, top, top, top);
+        var taken = new LinkedHashMap<String, Integer>();
 
-        var first = LazySFCRangeStream.streamMultiple(Stream.of(everything, everything))
-                                      .peek(key -> pulled.incrementAndGet())
-                                      .limit(3)
-                                      .toList();
+        var handle = new CountingHandle(everything, (byte) 5);
+        LazySFCRangeStream.streamMultiple(Stream.of(handle, handle)).iterator().next();
+        taken.put("iterator", handle.pulled.get());
 
-        assertEquals(3, first.size());
-        assertEquals(3, pulled.get());
+        handle = new CountingHandle(everything, (byte) 5);
+        assertTrue(LazySFCRangeStream.streamMultiple(Stream.of(handle, handle)).spliterator().tryAdvance(key -> {
+        }));
+        taken.put("spliterator", handle.pulled.get());
+
+        handle = new CountingHandle(everything, (byte) 5);
+        assertTrue(LazySFCRangeStream.streamMultiple(Stream.of(handle, handle)).findFirst().isPresent());
+        taken.put("findFirst", handle.pulled.get());
+
+        handle = new CountingHandle(everything, (byte) 5);
+        assertEquals(3, LazySFCRangeStream.streamMultiple(Stream.of(handle, handle)).limit(3).toList().size());
+        taken.put("limit 3", handle.pulled.get());
+
+        assertEquals(Map.of("iterator", 1, "spliterator", 1, "findFirst", 1, "limit 3", 3), taken);
+    }
+
+    /** Tetrahedra under a pyramid name the same keys, since a key carries no minimum tet level. */
+    @Test
+    void theIteratorTakesTetrahedraUnderAPyramid() {
+        var sorted = allAt(3).stream().sorted((a, b) -> compare(a.tmIndex(), b.tmIndex())).toList();
+        var from = sorted.get(7).withMinTetLevel((byte) 2);
+        var to = sorted.get(40).withMinTetLevel((byte) 2);
+
+        var found = new ArrayList<TetreeKey<?>>();
+        new LazyRangeIterator(from, to).forEachRemaining(found::add);
+
+        assertEquals(sorted.subList(7, 41).stream().map(Tet::tmIndex).toList(), found);
     }
 
     /** The keys from one key to another of a level are those the key order puts between them. */

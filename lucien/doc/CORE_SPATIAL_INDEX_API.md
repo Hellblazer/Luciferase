@@ -327,6 +327,11 @@ Shape constructors: `SphereShape(Point3f center, float radius)`, `BoxShape(Point
 the four-float form), `CapsuleShape(Point3f endpoint1, Point3f endpoint2, float radius)`, and
 `MeshShape(Point3f position, TriangleMeshData meshData)`. See [COLLISION_DETECTION_API.md](COLLISION_DETECTION_API.md).
 
+A shape gives the entity its box, in place of any it had, and an entity whose box changes by it is filed again, by the
+new box. A box written after the shape (`EntityManager.setEntityBounds`) stands and moves with the entity; one set to
+null stays null through a move, within an index and between the trees of a forest. A null shape removes the shape and
+the box the shape gave, not a box the caller wrote.
+
 ```java
 index.setCollisionShape(ballId, new SphereShape(ballCenter, 2.5f));
 CollisionShape shape = index.getCollisionShape(ballId);

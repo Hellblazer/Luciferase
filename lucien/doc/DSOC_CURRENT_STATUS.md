@@ -90,7 +90,10 @@ Share of the hidden entity-frames DSOC culls, against the dense oracle (seed 0):
 The table is what `DsocOcclusionCorrectnessTest` printed on 2026-12-25, with the scenes on a clock that advances 16 ms a
 frame (`DsocOcclusionScene.useFrameClock`), and it prints the same figures each time it is run. Before that the scenes
 read the system clock, so a moved entity's speed, and with it which entities held a temporal bounding volume, depended
-on how long the run took: the `Prism` slab count came out as 2459 or 2462 of 3757. The `Prism` column moves with the
+on how long the run took: the `Prism` slab count came out as 2459 or 2462 of 3757. The frame time decides it: with
+boxes filed in at most 16 prisms the slab scene culls 2459 with frames of 0, 100 or 1,000 ms and 2462 with frames of
+1, 4 or 16 ms, and at 4 it culls 2587 with all of them. `DsocOcclusionCorrectnessTest` now asserts the culled counts of
+the table and that the scenes ran on that clock. The `Prism` column moves with the
 prisms a box is filed in, at most 4 here (`Prism.MOST_PRISMS_PER_BOX`). With at most 16, earlier the same day, it read
 65.5%, 93.7%, 45.8%, 39.5%, 26.9% and 61.5%, top to bottom. The column of 2026-12-23 (68.0%, 93.8%, 46.2%, 39.3%, 25.6%
 and 63.8%) was printed by code that refiled a moved box in the one prism of its position. The paragraphs below compare
@@ -124,7 +127,7 @@ centred within 10 units of a cell face reaches out of it; on Prism a cell is abo
 the frustum, whatever the boxes were doing. Every missed entity was filed in a single cell whose test returned false
 while its own box intersected the frustum (all of them, in every scene; the camera being rolled or inside the scene only
 made it likely). `Prism.getFrustumTraversalOrder` also filtered nodes by the cell test, so a Prism cell was rejected
-twice. Now `FrustumCullProvider.frustumAdmitsNode` is the node test of the standard cull, the occlusion cull and the Prism
+twice. Now `Culler.frustumAdmitsNode` is the node test of the standard cull, the occlusion cull and the Prism
 walk: the cell test first, and for a cell the test rejects, the union of the filed entities' boxes against the frustum
 (entities without a box are points in the cell, which the cell test covers; an index that has never held a box skips the
 union). Each entity still gets its exact test afterwards. `DsocOcclusionCorrectnessTest` asserts that the standard cull
@@ -177,6 +180,10 @@ allows):
 | Prism | 50,000 | 40 deg | boxed | 19.78 [18.17..21.89] | 21.51 [19.87..24.64] | 50004 to 50004 |
 | Prism | 50,000 | 40 deg | points | 17.40 [16.79..20.78] | 18.66 [18.04..19.59] | 50000 to 50000 |
 
+The `Prism` rows of this table and of the one below it were measured on 2026-12-22, when a `Prism` filed a box in one
+prism, that of its position. It now files a box in every prism the box reaches, at most 4, and these rows have not been
+measured again since.
+
 The "before" and "now" columns are two separate runs, and the machine moved between them: a third run of the same code
 as "now", made after it, was 20% to 40% slower at 50,000 entities on every index (Octree points, 3 degrees: 8.00, then
 11.22 ms; Tetree points, 40 degrees: 31.34, then 35.82 ms). A difference between two separate runs of under about 40% is
@@ -220,9 +227,13 @@ nodes in key order, filtered by the cell test, not sorted).
 
 Node tests were dead: `computeNodeBounds` returned null and no index overrides it. They run now, on a volume that is
 sound. For each node the frustum reaches the controller builds the union of the current bounds of the entities filed in
-it (the entity's point when it has no bounds), on each cull: one bounds lookup per entity in the node, and nothing to
-invalidate. A cached volume was rejected because bounds can change without a node operation
-(`CollisionEngine.setEntityCollisionShape`). The union covers every entity of the node, so a node whose union is
+it (the entity's point when it has no bounds), on each cull: one bounds lookup per entity in the node. It builds its
+own because it leaves out the entities with a deferred move and those a direct write moved, which it tests where they
+are. Which nodes it walks is the standard cull's choice (`Culler.frustumAdmitsNode`), and that does keep a union: a
+node holds the union of its entities' boxes until its list or one of the boxes changes, the index hearing of every box
+written through the `EntityManager`, and keeps none while it lists an entity that no longer records the node, which only
+a direct write to the manager leaves. Every index type's standard cull and occlusion cull use it, as do its ray and
+plane queries. The test volume covers every entity of the node, so a node whose union is
 occluded holds only occluded entities. A node is never rendered as an occluder: neither its cell nor the union is solid
 (an experiment that used cell bounds dropped 126 to 201 visible entities on the first frame, and the same experiment on
 the strengthened oracle drops visible entities in 14 test cases). `renderNodesAsOccluders` no longer does
@@ -279,7 +290,9 @@ directly. The Z-buffer here is 512 x 512. Break-even is the time per entity take
 | walls | Tetree | 50,000 | 48 | 36.700 | 33.689 | 1.10 [1.04..1.12] | 1.01 [0.95..1.10] | 50048 to 6211 | -0.07 us |
 | walls | Prism | 10,000 | 48 | 2.624 | 4.835 | 0.54 [0.48..0.58] | 0.51 [0.47..0.55] | 10048 to 1303 | +0.25 us |
 
-The `Prism` rows are from before a `Prism` filed a box in every prism the box reaches, and have not been measured since.
+The 27 `Prism` rows of the 81, those shown here among them, are of 2026-12-22, from before a `Prism` filed a box in
+every prism the box reaches, and have not been measured since. The totals over all 81 rows above and below ("8 of",
+"51 of", "71 of", the 2.09 microseconds) count them.
 
 The other 67 rows are in the output of the test. Below 10,000 entities the safety valve switches DSOC off within a few
 hundred frames and the shipped path is the standard cull (ratio 1.00; 15 of the 81 rows were auto-disabled at the end of
@@ -337,7 +350,8 @@ the way the class's earlier documentation claimed.
   512 (4% of the shortest cull), and a new one about 0.2 ms (8%). Throughput of the occlusion path alone (`frustumCullVisibleWithDSOC`, 40 culls per thread, ms per cull, one frame,
   that is serialised, against four): Octree 10,000 entities, 4 threads 2.26 against 0.73; Octree 50,000, 2 threads 19.2
   against 11.7 and 4 threads 18.9 against 7.0; Tetree 50,000, 4 threads 33.2 against 10.2; Prism 50,000, 4 threads 27.2
-  against 9.4. (An ad hoc run, not in the tree.)
+  against 9.4. (An ad hoc run of 2026-12-22, not in the tree; the `Prism` figure is from before a `Prism` filed a box
+  in every prism it reaches.)
   `DsocConcurrentCullTest`: two threads, two cameras, 150 culls each, each result equal to the single-threaded one and
   holding every entity the oracle sees. With one shared buffer instead of a frame each, all six cases fail (up to 33
   visible entities missing).

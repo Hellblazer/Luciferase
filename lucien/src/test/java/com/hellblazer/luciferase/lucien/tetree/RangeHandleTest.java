@@ -203,6 +203,26 @@ class RangeHandleTest {
         assertEquals(6, new RangeHandle(ROOT, corner, true, LEVEL).estimateSize());
         assertEquals(6L << 30, new RangeHandle(ROOT, all, true, (byte) 10).estimateSize());
         assertEquals(Long.MAX_VALUE, new RangeHandle(ROOT, all, true, (byte) 21).estimateSize());
+
+        for (var low : new float[] { -Float.MAX_VALUE, Float.NEGATIVE_INFINITY }) {
+            var unbounded = new VolumeBounds(low, low, low, top, top, top);
+            assertEquals(1, new RangeHandle(ROOT, unbounded, true, (byte) 0).estimateSize(), "from " + low);
+            assertEquals(6 * 512, new RangeHandle(ROOT, unbounded, true, (byte) 3).estimateSize(), "from " + low);
+        }
+    }
+
+    /**
+     * A bound too large for a long must not wrap: a box that reaches far past the domain on the low side, to infinity
+     * included, holds every tetrahedron, and the estimate is never less than the count.
+     */
+    @ParameterizedTest
+    @ValueSource(floats = { 1e25f, Float.MAX_VALUE, Float.POSITIVE_INFINITY })
+    void theEstimateOfAHugeBoxIsNotLessThanTheCount(float reach) {
+        var huge = new VolumeBounds(-reach, -reach, -reach, reach, reach, reach);
+        var handle = new RangeHandle(ROOT, huge, true, (byte) 3);
+
+        assertEquals(6 * 512, handle.count(), "the whole domain at level 3");
+        assertEquals(6 * 512, handle.estimateSize());
     }
 
     /** Level 0 is the root, which stands for the whole cube. */

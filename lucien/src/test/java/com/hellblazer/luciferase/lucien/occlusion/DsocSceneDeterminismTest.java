@@ -66,6 +66,8 @@ class DsocSceneDeterminismTest {
             scene.flushRequestedUpdates();
             frames.add(new Frame(new HashSet<>(result), DsocOcclusionCorrectnessTest.tbvCount(controller)));
         }
+        // the runs are compared only for what they give on this clock: on the system's they differ only by chance
+        scene.assertOnFrameClock(24);
         return frames;
     }
 }

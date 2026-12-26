@@ -560,8 +560,9 @@ public class Prism<ID extends com.hellblazer.luciferase.lucien.entity.EntityID, 
      * The nodes the frustum can reach, nearest first (cell centroid to the camera, as the other index types order
      * theirs). The occlusion cull renders the occluders it meets into its Z-buffer as it walks, so an entity is tested
      * only against the occluders already walked: a walk in key order tests many entities before their occluders are in.
-     * "Can reach" is the cull's node test, which looks at the boxes filed in the cell and not only at the cell: a prism
-     * cell is far smaller than the boxes filed in it, so a cell test alone would drop entities that are in view.
+     * "Can reach" is the cull's node test, which looks at the boxes of the entities listed in the cell and not only at
+     * the cell: a box can reach out of the cells it is filed in (outside the world, or written after it was filed), so a
+     * cell test alone would drop entities that are in view.
      */
     private List<Map.Entry<PrismKey, SpatialNodeImpl<ID>>> reachedNearestFirst(Frustum3D frustum,
                                                                               Point3f cameraPosition) {

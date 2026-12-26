@@ -52,6 +52,7 @@ public class Entity<Key extends SpatialKey<Key>, Content> {
     private volatile long           positionVersion;
     private volatile EntityBounds   bounds;
     private volatile CollisionShape collisionShape;
+    private volatile EntityBounds   shapeBox; // the box the shape gave, to know it from one given since
     private volatile EntityDynamics dynamics; // Optional dynamics tracking
     private          PositionOwner  owner;    // guarded by this
     private          boolean        managed;  // guarded by this: the write in progress is the owner's
@@ -179,17 +180,31 @@ public class Entity<Key extends SpatialKey<Key>, Content> {
     }
 
     /**
-     * Set the collision shape for this entity. Not public, for the reason given at {@link #setBounds}.
+     * Set the collision shape for this entity. Not public, for the reason given at {@link #setBounds}. A shape gives the
+     * entity its box. Taking the shape away takes that box with it, reverting to point collision, and leaves a box the
+     * caller gave, before the shape or after it.
      */
     void setCollisionShape(CollisionShape shape) {
         this.collisionShape = shape;
-        // Update bounds from collision shape's AABB
         if (shape != null) {
-            this.bounds = shape.getAABB();
+            var box = shape.getAABB();
+            this.shapeBox = box;
+            this.bounds = box;
         } else {
-            // Clear bounds when collision shape is removed to revert to point collision
-            this.bounds = null;
+            if (bounds == shapeBox) {
+                this.bounds = null;
+            }
+            this.shapeBox = null;
         }
+    }
+
+    /** What a move keeps of the box of an entity with a collision shape ({@link KeptBox#SHAPES} with no shape). */
+    KeptBox keptBox() {
+        var box = bounds;
+        if (collisionShape == null || box == shapeBox) {
+            return KeptBox.SHAPES;
+        }
+        return box == null ? KeptBox.NONE : new KeptBox(box, false);
     }
 
     /**

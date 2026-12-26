@@ -62,6 +62,8 @@ public class SpatialNodeImpl<ID extends EntityID> implements SpatialNodeStorage<
     private volatile Union   union;
     // Set by the first read of the union: until then a change has nothing to invalidate
     private volatile boolean unionRead;
+    // Listed entities that record no location here (see stopKeepingUnionFor); null while there has been none
+    private volatile java.util.Set<ID> untold;
 
     // The box of the cell the node is filed under. It holds while the node stays under that key; a node goes back to the
     // index's pool and out again under another key, so clear() forgets it.
@@ -130,7 +132,8 @@ public class SpatialNodeImpl<ID extends EntityID> implements SpatialNodeStorage<
         unionRead = true;
         var version = unionVersion;
         var held = union;
-        if (held != null && held.version() == version) {
+        var unknown = untold;
+        if (held != null && held.version() == version && (unknown == null || unknown.isEmpty())) {
             return held.box();
         }
         float loX = Float.MAX_VALUE, loY = Float.MAX_VALUE, loZ = Float.MAX_VALUE;
@@ -150,6 +153,18 @@ public class SpatialNodeImpl<ID extends EntityID> implements SpatialNodeStorage<
         var box = loX > hiX ? null : new EntityBounds(new Point3f(loX, loY, loZ), new Point3f(hiX, hiY, hiZ));
         union = new Union(version, box);
         return box;
+    }
+
+    /**
+     * A listed entity no longer records this node as a location, which only a write straight to the
+     * {@code EntityManager} does: a change of its bounds is not told to this node, so while it is listed the union is
+     * made again for every query.
+     */
+    public synchronized void stopKeepingUnionFor(ID entityId) {
+        if (untold == null) {
+            untold = java.util.concurrent.ConcurrentHashMap.newKeySet();
+        }
+        untold.add(entityId);
     }
 
     /**
@@ -222,6 +237,7 @@ public class SpatialNodeImpl<ID extends EntityID> implements SpatialNodeStorage<
     public void clearEntities() {
         entityIds.clear();
         invalidateBoundsUnion();
+        untold = null;
         spanning = null;
         clearDeclinedSplit();
     }
@@ -303,6 +319,10 @@ public class SpatialNodeImpl<ID extends EntityID> implements SpatialNodeStorage<
         }
         var removed = entityIds.remove(entityId);
         if (removed) {
+            var unknown = untold;
+            if (unknown != null) {
+                unknown.remove(entityId);
+            }
             invalidateBoundsUnion();
             if (spanning != null) {
                 spanning.remove(entityId);
