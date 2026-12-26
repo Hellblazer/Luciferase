@@ -71,7 +71,8 @@ final class RejoinScenario implements AutoCloseable {
 
     /** Where the time goes, for the runs where only the log can be read: milliseconds since the scenario was made. */
     void phase(String done) {
-        log.info("Rejoin scenario: {} after {} ms", done, (System.nanoTime() - made) / 1_000_000);
+        log.info("Rejoin scenario: {} after {} ms, CPU {} ms", done, (System.nanoTime() - made) / 1_000_000,
+                 ProcessHandle.current().info().totalCpuDuration().map(Duration::toMillis).orElse(-1L));
     }
 
     private RejoinScenario(Path dir, ChoamSettings settings, Duration viewGossip) {

@@ -8,9 +8,11 @@
 package com.hellblazer.luciferase.simulation.consensus.choam;
 
 import com.hellblazer.delos.utils.Utils;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
+import java.io.IOException;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
@@ -40,12 +42,13 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 class A4RejoinTest {
 
+    /**
+     * A checkpoint is made at the start of each view, so how soon the next one comes is how long a view lasts. The epochs
+     * are as short as Ethereal allows (11 units) and a view has two.
+     */
     private static final ChoamSettings CHECKPOINTING = ChoamSettings.standard()
-                                                                    .withEpochs(20, 2)
+                                                                    .withEpochs(11, 2)
                                                                     .withCheckpointDelta(1);
-
-    /** Shorter views: a checkpoint is made at the start of each, so the next one is sooner there. */
-    private static final ChoamSettings SHORT_VIEWS = CHECKPOINTING.withEpochs(15, 2);
 
     /**
      * Every wait a test here makes ends by this deadline, counted from its start, so that it fails with its own message
@@ -55,6 +58,12 @@ class A4RejoinTest {
     private static final Duration BUDGET = Duration.ofSeconds(45);
 
     private final long deadline = System.nanoTime() + BUDGET.toNanos();
+
+    @BeforeAll
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
+    static void warmUp() throws IOException, InterruptedException {
+        ChoamCluster.warmUp();
+    }
 
     /**
      * A member that was away from the start, with a checkpoint delta that the test never reaches, so that block 1 is the
@@ -85,7 +94,7 @@ class A4RejoinTest {
     @Timeout(value = 60, unit = TimeUnit.SECONDS)
     void aMemberAwayWhileALaterCheckpointIsMadeRestoresItAndCatchesUp(@WorkDirectory Path dir) throws Exception {
         try (var restored = new LogWatch("com.hellblazer.delos.choam.CHOAM");
-             var scenario = RejoinScenario.absentFromTheStart(dir, SHORT_VIEWS)) {
+             var scenario = RejoinScenario.absentFromTheStart(dir, CHECKPOINTING)) {
             scenario.endBy(deadline);
             var before = scenario.load(1);
             var later = scenario.awaitCheckpointAbove(scenario.survivor().ledger().height());

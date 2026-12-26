@@ -503,6 +503,20 @@ final class ChoamCluster implements AutoCloseable {
         return new Builder(workDirectory);
     }
 
+    /**
+     * Start a group of four and close it. For a class whose methods count their waits from their own start: the first
+     * method a test JVM runs otherwise pays for the warm-up of the JVM out of that time. On a CI runner the first group of
+     * a JVM took 9 to 13 s to have CHOAM active, and the next ones 2 to 4 s.
+     */
+    static void warmUp() throws IOException, InterruptedException {
+        var directory = Files.createTempDirectory("choam-warm-up-");
+        try {
+            builder(directory).start().close();
+        } finally {
+            WorkDirectory.Resolver.delete(directory);
+        }
+    }
+
     /** Seeded randomness: the same seed gives the same keys. */
     static SecureRandom entropy(int seed) {
         try {

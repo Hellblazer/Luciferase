@@ -10,6 +10,7 @@ package com.hellblazer.luciferase.simulation.consensus.choam;
 import com.hellblazer.delos.choam.Session;
 import com.hellblazer.delos.choam.proto.SubmitResult;
 import com.hellblazer.delos.utils.Utils;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.slf4j.Logger;
@@ -81,17 +82,17 @@ class E5RejoinSignatureTest {
     private static final Pattern  WHOLE      = Pattern.compile("Closing at last level: \\d+ at epoch: (\\d+) .*");
 
     /** Enough epochs that the view which seated the member is still current when it is back. */
-    private static final ChoamSettings LONG_VIEWS  = ChoamSettings.standard().withEpochs(15, 264);
+    private static final ChoamSettings LONG_VIEWS  = ChoamSettings.standard().withEpochs(11, 264);
     /** Epochs so long that the cluster does not leave the first one while a member is away. */
     private static final ChoamSettings LONG_EPOCHS = ChoamSettings.standard().withEpochs(2_000, 3);
     /**
      * Short epochs, so that the others can be held a chosen number of them on, and five of them pass well within
-     * {@link #WAIT} on a slow runner too. An epoch of 15 units took about 0.6 s on a laptop; a CI runner is about three
-     * times slower.
+     * {@link #WAIT} on a slow runner too. 11 units is the shortest epoch Ethereal allows. A slow CI run did not get through
+     * five epochs of 15 units in 20 s.
      */
-    private static final ChoamSettings STEPPED     = ChoamSettings.standard().withEpochs(15, 60);
+    private static final ChoamSettings STEPPED     = ChoamSettings.standard().withEpochs(11, 60);
     /** Views that end while the test runs. */
-    private static final ChoamSettings SHORT_VIEWS = ChoamSettings.standard().withEpochs(15, 6);
+    private static final ChoamSettings SHORT_VIEWS = ChoamSettings.standard().withEpochs(11, 6);
 
     /**
      * Every wait a method here makes ends by this deadline, counted from the method's start, so that it fails with its
@@ -102,6 +103,38 @@ class E5RejoinSignatureTest {
     private static final Duration BUDGET     = Duration.ofSeconds(45);
 
     private final long deadline = System.nanoTime() + BUDGET.toNanos();
+
+    @BeforeAll
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
+    static void warmUp() throws IOException, InterruptedException {
+        ChoamCluster.warmUp();
+    }
+
+    /** Where the time goes, for the runs where only the log can be read: milliseconds since the method began. */
+    private void phase(String done) {
+        log.info("E5: {} after {} ms, CPU {} ms", done, (System.nanoTime() - deadline + BUDGET.toNanos()) / 1_000_000,
+                 ProcessHandle.current().info().totalCpuDuration().map(Duration::toMillis).orElse(-1L));
+    }
+
+    private ChoamCluster started(ChoamCluster.Builder builder) throws InterruptedException {
+        var cluster = builder.start();
+        phase("cluster active");
+        return cluster;
+    }
+
+    /** Wait until each of these members has opened the epoch, and say how long that took and where they are. */
+    private void awaitEpoch(LogWatch ethereal, List<ChoamCluster.Node> of, int epoch) {
+        var from = of.stream().map(n -> epoch(ethereal, n)).toList();
+        var within = left();
+        var asked = System.nanoTime();
+        var reached = Utils.waitForCondition((int) within.toMillis(), 5,
+                                             () -> of.stream().allMatch(n -> epoch(ethereal, n) >= epoch));
+        var at = of.stream().map(n -> epoch(ethereal, n)).toList();
+        phase("epoch %s %s, %s ms of %s ms from %s to %s".formatted(epoch, reached ? "reached" : "NOT reached",
+                                                                    (System.nanoTime() - asked) / 1_000_000,
+                                                                    within.toMillis(), from, at));
+        assertTrue(reached, "not every one opened epoch " + epoch + " in " + within + ": from " + from + " to " + at);
+    }
 
     /** How long the next wait may take: {@link #WAIT}, or what is left of {@link #BUDGET} if that is less. */
     private Duration left() {
@@ -131,7 +164,7 @@ class E5RejoinSignatureTest {
              var creator = new LogWatch("com.hellblazer.delos.ethereal.Creator");
              var producer = new LogWatch("com.hellblazer.delos.choam.Producer");
              var order = LogWatch.only("com.hellblazer.delos.ethereal.EpochOrder", "Epoch: {} closed before");
-             var cluster = seats(dir, LONG_VIEWS).start()) {
+             var cluster = started(seats(dir, LONG_VIEWS))) {
             var seats = Seats.of(cluster);
             var victim = seats.first();
             var survivor = seats.outside();
@@ -143,10 +176,7 @@ class E5RejoinSignatureTest {
             assertTrue(cluster.firstDecided(survivor, left()) >= 0,
                        "control: three of the four seats do not decide: " + cluster.states());
             var others = cluster.running().stream().filter(n -> n != survivor).toList();
-            assertTrue(Utils.waitForCondition((int) left().toMillis(), 20, () -> others.stream()
-                                                                                   .allMatch(n -> epoch(ethereal, n)
-                                                                                   >= stoppedIn + 5)),
-                       "the others did not go five epochs on from " + stoppedIn);
+            awaitEpoch(ethereal, others, stoppedIn + 5);
 
             var node = cluster.restartFromStores(victim.index(), victim.member());
             assertTrue(cluster.awaitViews(left()), "not admitted again: " + cluster.states());
@@ -180,7 +210,7 @@ class E5RejoinSignatureTest {
     @Timeout(value = 60, unit = TimeUnit.SECONDS)
     void aMemberRestartedInTheEpochTheOthersAreInCountsTowardsTheQuorum(@WorkDirectory Path dir) throws Exception {
         try (var ethereal = LogWatch.only("com.hellblazer.delos.ethereal.Ethereal", "Epoch: {} is as far");
-             var cluster = seats(dir, LONG_EPOCHS).start()) {
+             var cluster = started(seats(dir, LONG_EPOCHS))) {
             var seats = Seats.of(cluster);
             var victim = seats.first();
             var survivor = seats.outside();
@@ -215,7 +245,7 @@ class E5RejoinSignatureTest {
 
     private void countsAgainAfter(Path dir, int behind) throws Exception {
         try (var ethereal = LogWatch.only("com.hellblazer.delos.ethereal.Ethereal", OPENED, CLOSED, "Epoch: {} is as far");
-             var cluster = seats(dir, STEPPED).start()) {
+             var cluster = started(seats(dir, STEPPED))) {
             var seats = Seats.of(cluster);
             var survivor = seats.outside();
             var stoppedIn = heldBehind(cluster, ethereal, seats, behind);
@@ -245,7 +275,7 @@ class E5RejoinSignatureTest {
     @Timeout(value = 60, unit = TimeUnit.SECONDS)
     void aMemberRestartedFiveEpochsBehindHaltsAndNothingIsDecidedWithItsSeat(@WorkDirectory Path dir) throws Exception {
         try (var ethereal = LogWatch.only("com.hellblazer.delos.ethereal.Ethereal", OPENED, CLOSED, "Epoch: {} is as far");
-             var cluster = seats(dir, STEPPED).start()) {
+             var cluster = started(seats(dir, STEPPED))) {
             var seats = Seats.of(cluster);
             var survivor = seats.outside();
             var stoppedIn = heldBehind(cluster, ethereal, seats, 5);
@@ -258,10 +288,7 @@ class E5RejoinSignatureTest {
                          "two seats and the halted member decided: " + cluster.states());
             // two seats open no epoch by themselves: that they go on shows Ethereal counts the halted member's units
             var others = others(cluster, seats);
-            assertTrue(Utils.waitForCondition((int) left().toMillis(), 20, () -> others.stream()
-                                                                                  .allMatch(n -> epoch(ethereal, n)
-                                                                                  > stoppedIn + 5)),
-                       "consensus did not go on: " + others.stream().map(n -> epoch(ethereal, n)).toList());
+            awaitEpoch(ethereal, others, stoppedIn + 6);
             assertNotShutDown(node, true);
         }
     }
@@ -275,7 +302,7 @@ class E5RejoinSignatureTest {
     void besideAMemberHaltedFiveEpochsBehindASecondThatStopsHaltsTooAndTheLogStays(@WorkDirectory Path dir)
     throws Exception {
         try (var ethereal = LogWatch.only("com.hellblazer.delos.ethereal.Ethereal", OPENED, CLOSED);
-             var cluster = seats(dir, STEPPED).start()) {
+             var cluster = started(seats(dir, STEPPED))) {
             var seats = Seats.of(cluster);
             var survivor = seats.outside();
             var stoppedIn = heldBehind(cluster, ethereal, seats, 5);
@@ -290,11 +317,7 @@ class E5RejoinSignatureTest {
             cluster.stop(seats.second().index());
             assertTrue(cluster.awaitViews(left()), "not removed: " + cluster.states());
             // five on from anywhere the second can have stopped
-            assertTrue(Utils.waitForCondition((int) left().toMillis(), 20, () -> others.stream()
-                                                                                  .allMatch(n -> epoch(ethereal, n)
-                                                                                  >= stoppedIn + 10)),
-                       "consensus did not reach epoch " + (stoppedIn + 10) + ": "
-                       + others.stream().map(n -> epoch(ethereal, n)).toList());
+            awaitEpoch(ethereal, others, stoppedIn + 10);
             var second = cluster.restartFromStores(seats.second().index(), seats.second().member());
             assertTrue(cluster.awaitViews(left()), "not admitted again: " + cluster.states());
 
@@ -322,10 +345,8 @@ class E5RejoinSignatureTest {
         load(cluster, seats.outside());
         var stoppedIn = stopInAnEpoch(cluster, ethereal, seats.first());
         var others = others(cluster, seats);
-        assertTrue(Utils.waitForCondition((int) left().toMillis(), 5, () -> others.stream()
-                                                                              .allMatch(n -> epoch(ethereal, n)
-                                                                              >= stoppedIn + behind)),
-                   "the others did not go " + behind + " epochs on from " + stoppedIn);
+        phase("first stopped in epoch " + stoppedIn);
+        awaitEpoch(ethereal, others, stoppedIn + behind);
         assertTrue(Utils.waitForCondition((int) left().toMillis(), 5, () -> inAnEpoch(ethereal, seats.second())),
                    "the second was never inside an epoch: " + cluster.states());
         seats.second().choam().stop();
@@ -367,8 +388,10 @@ class E5RejoinSignatureTest {
     /** Start the first committee member again from its stores, once the view without it has been installed. */
     private ChoamCluster.Node restarted(ChoamCluster cluster, Seats seats) throws InterruptedException {
         assertTrue(cluster.awaitViews(left()), "not removed: " + cluster.states());
+        phase("first removed");
         var node = cluster.restartFromStores(seats.first().index(), seats.first().member());
         assertTrue(cluster.awaitViews(left()), "not admitted again: " + cluster.states());
+        phase("first back");
         return node;
     }
 
@@ -425,7 +448,7 @@ class E5RejoinSignatureTest {
     @Timeout(value = 60, unit = TimeUnit.SECONDS)
     void aMemberRestartedWithEmptyStoresHasNoSeatButItsSubmissionsAreDecidedInTheViewItJoined(@WorkDirectory Path dir)
     throws Exception {
-        try (var cluster = seats(dir, LONG_VIEWS).start()) {
+        try (var cluster = started(seats(dir, LONG_VIEWS))) {
             var seats = Seats.of(cluster);
             var victim = seats.first();
             var survivor = seats.outside();
@@ -459,7 +482,7 @@ class E5RejoinSignatureTest {
     @Test
     @Timeout(value = 60, unit = TimeUnit.SECONDS)
     void aMemberRestartedWithEmptyStoresTakesASeatOnceALaterViewHasBegun(@WorkDirectory Path dir) throws Exception {
-        try (var cluster = fourMembers(dir, SHORT_VIEWS).start()) {
+        try (var cluster = started(fourMembers(dir, SHORT_VIEWS))) {
             var survivor = cluster.node(1);
             assertAllSeated(cluster);
             load(cluster, survivor);
@@ -489,7 +512,7 @@ class E5RejoinSignatureTest {
     @Timeout(value = 60, unit = TimeUnit.SECONDS)
     void twoMembersRestartedInOneViewWithEmptyStoresStopTheLog(@WorkDirectory Path dir) throws Exception {
         try (var ethereal = LogWatch.only("com.hellblazer.delos.ethereal.Ethereal", OPENED);
-             var cluster = fourMembers(dir, LONG_VIEWS).start()) {
+             var cluster = started(fourMembers(dir, LONG_VIEWS))) {
             var survivor = cluster.node(2);
             assertAllSeated(cluster);
             load(cluster, survivor);
@@ -522,7 +545,7 @@ class E5RejoinSignatureTest {
     @Test
     @Timeout(value = 60, unit = TimeUnit.SECONDS)
     void twoMembersRestartedInOneViewKeepingTheirStoresHaveTheirSeats(@WorkDirectory Path dir) throws Exception {
-        try (var cluster = fourMembers(dir, LONG_EPOCHS).start()) {
+        try (var cluster = started(fourMembers(dir, LONG_EPOCHS))) {
             var survivor = cluster.node(2);
             assertAllSeated(cluster);
             load(cluster, survivor);
