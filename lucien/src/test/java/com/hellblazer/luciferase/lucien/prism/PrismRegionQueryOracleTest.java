@@ -28,7 +28,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /**
  * {@code findInTriangularRegion}, {@code findInVerticalLayer} and {@code findInTriangularPrism} answer by what an entity
  * occupies, its box or, without bounds, its position, so their answers are a scan's at every limit on the prisms one box
- * is filed in. The region is closed: what only touches it is in it.
+ * is made coarser to fit in. The region is closed: what only touches it is in it.
  *
  * @author hal.hildebrand
  */
@@ -111,6 +111,12 @@ class PrismRegionQueryOracleTest {
             levels.put(box(index, new Point3f(at.x - hx, at.y - hy, at.z - hz),
                            new Point3f(at.x + hx, at.y + hy, at.z + hz), level), level);
         }
+        // and some about the middle of the world on every axis, which the limit alone would take to the root
+        for (int i = 1; i <= 4; i++) {
+            var half = 0.01f * i;
+            levels.put(box(index, new Point3f(4 - half, 4 - half, 4 - half), new Point3f(4 + half, 4 + half, 4 + half),
+                           6), 6);
+        }
         var coarser = levels.entrySet()
                             .stream()
                             .filter(e -> index.getEntityLocations(e.getKey())
@@ -118,9 +124,28 @@ class PrismRegionQueryOracleTest {
                                               .allMatch(key -> key.getLevel() < e.getValue()))
                             .count();
         assertTrue(coarser > 0, "no box is filed coarser at limit " + limit);
-        // and the limit asked for is the one the index filed by: a box takes prisms in twos, up to it
-        var most = levels.keySet().stream().mapToInt(index::getEntitySpanCount).max().orElseThrow();
-        assertTrue(most <= limit && most > limit / 2, "the most prisms a box took at limit " + limit + ": " + most);
+        // and the limit asked for is the one the index filed by: a box takes prisms in twos, up to it, except at the
+        // floor two levels past its size level, where it takes what it reaches
+        var mostWithin = 0;
+        var overAtTheFloor = 0;
+        for (var box : levels.entrySet()) {
+            var count = index.getEntitySpanCount(box.getKey());
+            var floor = floorLevel(entities.get(box.getKey()), box.getValue());
+            if (index.getEntityLocations(box.getKey()).stream().anyMatch(key -> key.getLevel() > floor)) {
+                assertTrue(count <= limit, "above its floor a box keeps the limit " + limit + ": " + count);
+                mostWithin = Math.max(mostWithin, count);
+            } else if (count > limit) {
+                assertTrue(index.getEntityLocations(box.getKey()).stream().allMatch(key -> key.getLevel() == floor),
+                           "over the limit " + limit + " only at the floor");
+                assertTrue(count <= Prism.MOST_PRISMS_AT_THE_FLOOR, "prisms at the floor: " + count);
+                overAtTheFloor++;
+            }
+        }
+        assertTrue(mostWithin > limit / 2, "the most prisms a box above its floor took at limit " + limit + ": "
+        + mostWithin);
+        // the floor takes at most twelve, so a limit above that never meets it
+        assertEquals(limit < Prism.MOST_PRISMS_AT_THE_FLOOR, overAtTheFloor > 0,
+                     "boxes over the limit " + limit + " at their floor: " + overAtTheFloor);
 
         var wrong = new ArrayList<String>();
         var reported = 0;
@@ -148,6 +173,19 @@ class PrismRegionQueryOracleTest {
         assertTrue(reported > 500, "the regions hold entities: " + reported);
         assertEquals(List.of(), wrong.subList(0, Math.min(5, wrong.size())),
                      wrong.size() + " of 300 queries differ from the scan at limit " + limit);
+    }
+
+    /** Two levels past the finest level, up to {@code asked}, whose cells are at least as wide as the box. */
+    private static int floorLevel(Occupied box, int asked) {
+        var widest = 0.0;
+        widest = Math.max(widest, Math.min(box.max.x, WORLD) - Math.max(box.min.x, 0));
+        widest = Math.max(widest, Math.min(box.max.y, WORLD) - Math.max(box.min.y, 0));
+        widest = Math.max(widest, Math.min(box.max.z, WORLD) - Math.max(box.min.z, 0));
+        var level = asked;
+        while (level > 0 && (double) WORLD / (1 << level) < widest) {
+            level--;
+        }
+        return level - 2;
     }
 
     /** The findIn queries read the entities under the index's read lock: while a writer holds it, they wait. */

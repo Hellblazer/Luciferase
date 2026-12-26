@@ -61,14 +61,14 @@ public class Prism<ID extends com.hellblazer.luciferase.lucien.entity.EntityID, 
     public static final int MAX_LEVEL = 21;
 
     /**
-     * The most prisms one bounded entity is filed in. A prism index always files a box in every prism it reaches, so
-     * the spanning policy's limit alone (1000 by default) let a box a few cells wide take hundreds of entries. A box
-     * that reaches more is filed at the finest coarser level at which it does not. A lower limit leaves fewer occupied
-     * prisms, and a query of this index walks them all; a box that crosses a face every level has on two axes, such as
-     * the middle of the world, goes to the root prisms, which costs much when many do
-     * ({@code lucien/doc/PRISM_API.md} has the figures for 2, 4, 8 and 16). The limit changes what the reads by prism
-     * ({@code lookup}, {@code enclosing}, {@code bounding}, {@code boundedBy}) answer and how much the occlusion cull
-     * hides, and not what the region, ray, frustum, k-nearest, collision or {@code findIn} queries report.
+     * The prisms a box is made coarser to fit in. A prism index always files a box in every prism it reaches, so the
+     * spanning policy's limit alone (1000 by default) let a box a few cells wide take hundreds of entries. A box that
+     * reaches more than this is filed at the finest coarser level at which it does not, unless that is more than
+     * {@link #LEVELS_PAST_BOX_SIZE} levels past its size level. A lower figure leaves fewer occupied prisms, and a
+     * query of this index walks them all ({@code lucien/doc/PRISM_API.md} has the figures for 2, 4, 8 and 16). The
+     * filing changes what the reads by prism ({@code lookup}, {@code enclosing}, {@code bounding}, {@code boundedBy})
+     * answer and how much the occlusion cull hides, and not what the region, ray, frustum, plane, k-nearest, collision
+     * or {@code findIn} queries report.
      */
     public static final int MOST_PRISMS_PER_BOX = 4;
 
@@ -76,11 +76,26 @@ public class Prism<ID extends com.hellblazer.luciferase.lucien.entity.EntityID, 
     int mostPrismsPerBox = MOST_PRISMS_PER_BOX;
 
     /**
-     * A prototype rule, off at {@link Integer#MAX_VALUE}: make a box coarser for {@link #MOST_PRISMS_PER_BOX} at most
-     * this many levels past its size level, the finest whose cells are at least as wide as it is. There it takes the
-     * prisms it reaches: at most 16, and 14 if it is narrower than a cell, in a world whose size is a power of two.
+     * How far past its size level a box is made coarser to fit in {@link #MOST_PRISMS_PER_BOX}. The size level is the
+     * finest, up to the level asked for, whose cells are at least as wide on each axis as the box. A box that still
+     * reaches more prisms two levels coarser is filed there, in at most {@link #MOST_PRISMS_AT_THE_FLOOR}. Without
+     * this floor a box that crosses a face of every level on two axes, such as one about the central axis of the world,
+     * goes to the root prisms. Zero levels would end that entirely but file most boxes that straddle a face at their
+     * size level, which cost up to 4.2 times as much on region queries where boxes are spread evenly. Two levels keep
+     * those scenes within 7% of no floor and end it in part: with every box about the central axis a ray query takes
+     * 80 µs where a limit of 16 takes 19 ({@code lucien/doc/PRISM_API.md} has the figures).
      */
-    int levelsPastBoxSize = Integer.MAX_VALUE;
+    public static final int LEVELS_PAST_BOX_SIZE = 2;
+
+    /**
+     * The most prisms a box is filed in where {@link #LEVELS_PAST_BOX_SIZE} stops it: there a cell is at least four
+     * times as wide as the box, which then meets at most six prisms of a layer of cells and two layers. A spanning
+     * policy that allows fewer still binds.
+     */
+    public static final int MOST_PRISMS_AT_THE_FLOOR = 12;
+
+    /** {@link #LEVELS_PAST_BOX_SIZE}, except in a test; {@link Integer#MAX_VALUE} for no floor. */
+    int levelsPastBoxSize = LEVELS_PAST_BOX_SIZE;
 
     private final float worldSize;
     private final int maxLevel;
@@ -413,8 +428,10 @@ public class Prism<ID extends com.hellblazer.luciferase.lucien.entity.EntityID, 
     
     /**
      * File a bounded entity in every prism its box reaches: at the level asked for, or the finest coarser one at which
-     * the grid squares the box meets hold no more than {@link #MOST_PRISMS_PER_BOX} prisms, fewer if the spanning
-     * policy lets one entity span fewer. A box wholly outside the world is filed at its position.
+     * the grid squares the box meets hold no more than {@link #MOST_PRISMS_PER_BOX} prisms, but no coarser than
+     * {@link #LEVELS_PAST_BOX_SIZE} levels past the box's size level, where it takes what it reaches (at most
+     * {@link #MOST_PRISMS_AT_THE_FLOOR}). A spanning policy that lets one entity span fewer is obeyed at every level. A
+     * box wholly outside the world is filed at its position.
      */
     @Override
     protected void insertWithSpanning(ID entityId, EntityBounds bounds, byte level) {

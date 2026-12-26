@@ -25,10 +25,12 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * What the number of prisms one box may take costs and answers, at 2, 4, 8 and 16, and at 4 with the prototype's floor
- * at the box's size level (C0) and two levels past it (C2) ({@code Prism.MOST_PRISMS_PER_BOX}; the figures in {@code lucien/doc/PRISM_API.md}). It prints, for each scene, the
- * prisms the boxes are filed in, the time of each operation at each limit, the sizes of the answers that go by prism and
- * what the occlusion cull hides; and it fails if an entity query answers differently at two limits.
+ * What the rule for filing a box in a {@code Prism} costs and answers: the shipped one (a limit of 4 prisms,
+ * {@code Prism.MOST_PRISMS_PER_BOX}, with coarsening stopped two levels past the box's size level), limits of 2, 4, 8
+ * and 16 alone, and a floor at the size level; the figures are in {@code lucien/doc/PRISM_API.md}. It prints, for each
+ * scene, the
+ * prisms the boxes are filed in, the time of each operation under each filing rule, the sizes of the answers that go by
+ * prism and what the occlusion cull hides; and it fails if an entity query answers differently under two rules.
  * <p>
  * Run it by name, with assertions off:
  * {@code ./mvnw test -pl lucien -Dtest=PrismBoxLimitTimingTest -DenableAssertions=false}. {@code -Dprism.limit.scene=}
@@ -40,14 +42,20 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @Timeout(1700)
 class PrismBoxLimitTimingTest {
 
-    /** A limit on the prisms a box takes, alone or with the prototype's floor at the box's size. */
+    /**
+     * A limit on the prisms a box takes, and how many levels past the box's size level it may make the box coarser to
+     * keep it: {@link #OFF} for no such floor.
+     */
     private record Rule(String name, int limit, int levelsPastBoxSize) {
     }
 
-    /** The first is the shipped rule: ratios are taken against it. */
     private static final int    OFF    = Integer.MAX_VALUE;
-    private static final Rule[] RULES  = { new Rule("L4", 4, OFF), new Rule("L2", 2, OFF), new Rule("L8", 8, OFF),
-                                           new Rule("L16", 16, OFF), new Rule("C0", 4, 0), new Rule("C2", 4, 2) };
+    /**
+     * The first is the shipped rule, 4 with a floor two levels past the size level (C2): ratios are taken against it.
+     * C0 has the floor at the size level, and the L rules are a limit alone.
+     */
+    private static final Rule[] RULES  = { new Rule("C2", 4, 2), new Rule("L4", 4, OFF), new Rule("L2", 2, OFF),
+                                           new Rule("L8", 8, OFF), new Rule("L16", 16, OFF), new Rule("C0", 4, 0) };
     private static final int   PASSES = 3;
     private static final int   WARM   = 2;
     private static final int   ROUNDS = 9;

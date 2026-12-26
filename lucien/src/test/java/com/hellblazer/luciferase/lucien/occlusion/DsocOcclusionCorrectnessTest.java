@@ -90,7 +90,7 @@ class DsocOcclusionCorrectnessTest {
      */
     private static final Map<String, int[]> CULLED = Map.of("Octree", new int[] { 2631, 10286, 564, 157, 20, 4368 },
                                                             "Tetree", new int[] { 2705, 10350, 588, 156, 20, 4266 },
-                                                            "Prism", new int[] { 2587, 10242, 543, 140, 21, 4117 },
+                                                            "Prism", new int[] { 2587, 10237, 543, 140, 21, 4113 },
                                                             "SFCArray, span limit",
                                                             new int[] { 2550, 10183, 553, 133, 17, 4113 },
                                                             "Pyramid, span limit",

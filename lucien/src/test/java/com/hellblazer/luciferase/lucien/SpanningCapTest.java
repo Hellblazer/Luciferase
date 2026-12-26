@@ -900,7 +900,7 @@ class SpanningCapTest {
         assertFoundAtEveryLatticePoint(index, box, level);
     }
 
-    /** A Prism takes at most 4 prisms, so the wider the box the coarser the level it goes up to. */
+    /** A Prism makes a box coarser to keep it in few prisms, so the wider the box the coarser the level it goes up to. */
     @ParameterizedTest
     @ValueSource(floats = { 0.01f, 0.1f, 0.19f })
     void aLookupFindsABoxFiledInCoarserPrisms(float radius) {
