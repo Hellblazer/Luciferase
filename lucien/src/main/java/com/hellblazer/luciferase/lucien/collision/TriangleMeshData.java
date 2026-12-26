@@ -181,22 +181,34 @@ public class TriangleMeshData {
         return centroid;
     }
     
+    /** Ways to cast from a point, none along an axis or a diagonal, so that a second is rarely needed. */
+    private static final List<Vector3f> CASTS = List.of(new Vector3f(0.5411f, 0.6143f, 0.5741f),
+                                                        new Vector3f(-0.7793f, 0.2371f, 0.5801f),
+                                                        new Vector3f(0.1931f, -0.8677f, 0.4581f),
+                                                        new Vector3f(-0.3019f, -0.4483f, -0.8413f));
+
     /**
-     * Test if a point is inside the mesh (for closed meshes)
-     * Uses ray casting algorithm
+     * Test if a point is inside the mesh (for closed meshes). Casts a ray and counts the triangles it crosses. A ray
+     * through an edge or a corner would be counted by each triangle there, so such a cast is given up for another.
      */
     public boolean containsPoint(Point3f point) {
-        // Cast a ray in +X direction and count intersections
-        var ray = new Vector3f(1, 0, 0);
-        int intersections = 0;
-        
-        for (var triangle : triangles) {
-            var v0 = vertices.get(triangle.v0);
-            var v1 = vertices.get(triangle.v1);
-            var v2 = vertices.get(triangle.v2);
-            
-            if (rayIntersectsTriangle(point, ray, v0, v1, v2)) {
+        var intersections = 0;
+        for (var cast : CASTS) {
+            intersections = 0;
+            var clean = true;
+            for (var triangle : triangles) {
+                var hit = RayClip.triangle(point, cast, vertices.get(triangle.v0), vertices.get(triangle.v1),
+                                           vertices.get(triangle.v2));
+                if (hit == null || hit[0] <= 1e-6) {
+                    continue;
+                }
+                if (Math.min(Math.min(hit[1], hit[2]), 1 - hit[1] - hit[2]) <= RayClip.EDGE) {
+                    clean = false;
+                }
                 intersections++;
+            }
+            if (clean) {
+                break;
             }
         }
         
@@ -227,43 +239,6 @@ public class TriangleMeshData {
         }
         
         bounds = new EntityBounds(min, max);
-    }
-    
-    private boolean rayIntersectsTriangle(Point3f origin, Vector3f direction, 
-                                         Point3f v0, Point3f v1, Point3f v2) {
-        // Möller–Trumbore intersection algorithm
-        var edge1 = new Vector3f();
-        edge1.sub(v1, v0);
-        var edge2 = new Vector3f();
-        edge2.sub(v2, v0);
-        
-        var h = new Vector3f();
-        h.cross(direction, edge2);
-        var a = edge1.dot(h);
-        
-        if (a > -1e-6f && a < 1e-6f) {
-            return false; // Ray is parallel to triangle
-        }
-        
-        var f = 1.0f / a;
-        var s = new Vector3f();
-        s.sub(origin, v0);
-        var u = f * s.dot(h);
-        
-        if (u < 0.0f || u > 1.0f) {
-            return false;
-        }
-        
-        var q = new Vector3f();
-        q.cross(s, edge1);
-        var v = f * direction.dot(q);
-        
-        if (v < 0.0f || u + v > 1.0f) {
-            return false;
-        }
-        
-        var t = f * edge2.dot(q);
-        return t > 1e-6f; // Intersection is in front of ray origin
     }
     
     /**

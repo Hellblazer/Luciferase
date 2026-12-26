@@ -112,62 +112,13 @@ public final class BoxShape extends CollisionShape {
 
     @Override
     public RayIntersectionResult intersectRay(Ray3D ray) {
-        var tmin = 0.0f;
-        var tmax = ray.maxDistance();
-
-        // For each axis
-        for (var i = 0; i < 3; i++) {
-            var origin = switch (i) {
-                case 0 -> ray.origin().x;
-                case 1 -> ray.origin().y;
-                case 2 -> ray.origin().z;
-                default -> throw new IllegalStateException();
-            };
-
-            var direction = switch (i) {
-                case 0 -> ray.direction().x;
-                case 1 -> ray.direction().y;
-                case 2 -> ray.direction().z;
-                default -> throw new IllegalStateException();
-            };
-
-            var min = switch (i) {
-                case 0 -> bounds.getMinX();
-                case 1 -> bounds.getMinY();
-                case 2 -> bounds.getMinZ();
-                default -> throw new IllegalStateException();
-            };
-
-            var max = switch (i) {
-                case 0 -> bounds.getMaxX();
-                case 1 -> bounds.getMaxY();
-                case 2 -> bounds.getMaxZ();
-                default -> throw new IllegalStateException();
-            };
-
-            if (Math.abs(direction) < 1e-6f) {
-                // Ray is parallel to slab
-                if (origin < min || origin > max) {
-                    return RayIntersectionResult.noIntersection();
-                }
-            } else {
-                var invD = 1.0f / direction;
-                var t1 = (min - origin) * invD;
-                var t2 = (max - origin) * invD;
-
-                if (t1 > t2) {
-                    var temp = t1;
-                    t1 = t2;
-                    t2 = temp;
-                }
-
-                tmin = Math.max(tmin, t1);
-                tmax = Math.min(tmax, t2);
-
-                if (tmin > tmax) {
-                    return RayIntersectionResult.noIntersection();
-                }
-            }
+        var inside = RayClip.box(ray, bounds.getMin(), bounds.getMax());
+        if (inside == null) {
+            return RayIntersectionResult.noIntersection();
+        }
+        var tmin = (float) Math.max(0, inside[0]);
+        if (inside[1] < 0 || tmin > ray.maxDistance()) {
+            return RayIntersectionResult.noIntersection();
         }
 
         var intersectionPoint = ray.pointAt(tmin);

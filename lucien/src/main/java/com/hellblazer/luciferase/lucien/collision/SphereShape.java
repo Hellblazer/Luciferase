@@ -67,30 +67,13 @@ public final class SphereShape extends CollisionShape {
 
     @Override
     public RayIntersectionResult intersectRay(Ray3D ray) {
-        var oc = new Vector3f();
-        oc.sub(ray.origin(), position);
-
-        var a = ray.direction().dot(ray.direction());
-        var b = 2.0f * oc.dot(ray.direction());
-        var c = oc.dot(oc) - radius * radius;
-
-        var discriminant = b * b - 4 * a * c;
-        if (discriminant < 0) {
+        var inside = RayClip.ball(ray, position, radius);
+        if (inside == null) {
             return RayIntersectionResult.noIntersection();
         }
-
-        var sqrtDiscriminant = (float) Math.sqrt(discriminant);
-        var t1 = (-b - sqrtDiscriminant) / (2 * a);
-        var t2 = (-b + sqrtDiscriminant) / (2 * a);
-
-        var t = -1f;
-        if (t1 >= 0 && t1 <= ray.maxDistance()) {
-            t = t1;
-        } else if (t2 >= 0 && t2 <= ray.maxDistance()) {
-            t = t2;
-        }
-
-        if (t < 0) {
+        // where the ray enters, or where it leaves if it starts inside
+        var t = (float) (inside[0] >= 0 ? inside[0] : inside[1]);
+        if (t < 0 || t > ray.maxDistance()) {
             return RayIntersectionResult.noIntersection();
         }
 

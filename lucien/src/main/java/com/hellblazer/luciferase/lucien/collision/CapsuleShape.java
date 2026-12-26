@@ -20,6 +20,7 @@ import com.hellblazer.luciferase.lucien.Ray3D;
 import com.hellblazer.luciferase.lucien.entity.EntityBounds;
 
 import javax.vecmath.Point3f;
+import javax.vecmath.Vector3d;
 import javax.vecmath.Vector3f;
 
 /**
@@ -181,56 +182,23 @@ public final class CapsuleShape extends CollisionShape {
         return support;
     }
 
+    /**
+     * A capsule is convex, so a ray's line is inside it for one stretch: the stretches inside the two end balls and
+     * inside the side between them, joined. A ray along the axis has no side to meet, and the balls give its stretch.
+     */
     @Override
     public RayIntersectionResult intersectRay(Ray3D ray) {
-        // Ray-capsule intersection
-        Vector3f ab = new Vector3f();
-        ab.sub(endpoint2, endpoint1);
-        Vector3f ao = new Vector3f();
-        ao.sub(ray.origin(), endpoint1);
+        var inside = new double[] { Double.POSITIVE_INFINITY, Double.NEGATIVE_INFINITY };
+        join(inside, RayClip.ball(ray, endpoint1, radius));
+        join(inside, RayClip.ball(ray, endpoint2, radius));
+        join(inside, side(ray));
 
-        float ab_dot_ab = ab.dot(ab);
-        float ab_dot_ao = ab.dot(ao);
-        float ab_dot_dir = ab.dot(ray.direction());
-        float ao_dot_ao = ao.dot(ao);
-        float ao_dot_dir = ao.dot(ray.direction());
-
-        float m = ab_dot_ao / ab_dot_ab;
-        float n = ab_dot_dir / ab_dot_ab;
-
-        float a = ray.direction().dot(ray.direction()) - n * n * ab_dot_ab;
-        float b = 2 * (ao_dot_dir - n * (ab_dot_ao - m * ab_dot_ab));
-        float c = ao_dot_ao - 2 * m * ab_dot_ao + m * m * ab_dot_ab - radius * radius;
-
-        float discriminant = b * b - 4 * a * c;
-        if (discriminant < 0) {
+        if (inside[0] > inside[1]) {
             return RayIntersectionResult.noIntersection();
         }
-
-        float sqrtDiscriminant = (float) Math.sqrt(discriminant);
-        float t1 = (-b - sqrtDiscriminant) / (2 * a);
-        float t2 = (-b + sqrtDiscriminant) / (2 * a);
-
-        // Find valid t
-        float t = -1;
-        if (t1 >= 0 && t1 <= ray.maxDistance()) {
-            float s = m + n * t1;
-            if (s >= 0 && s <= 1) {
-                t = t1;
-            } else {
-                // Check sphere caps
-                t = checkSphereCap(ray, s < 0.5f ? endpoint1 : endpoint2);
-            }
-        }
-
-        if (t < 0 && t2 >= 0 && t2 <= ray.maxDistance()) {
-            float s = m + n * t2;
-            if (s >= 0 && s <= 1) {
-                t = t2;
-            }
-        }
-
-        if (t < 0) {
+        // where the ray enters, or where it leaves if it starts inside
+        var t = (float) (inside[0] >= 0 ? inside[0] : inside[1]);
+        if (t < 0 || t > ray.maxDistance()) {
             return RayIntersectionResult.noIntersection();
         }
 
@@ -241,6 +209,56 @@ public final class CapsuleShape extends CollisionShape {
         normal.normalize();
 
         return RayIntersectionResult.intersection(t, intersectionPoint, normal);
+    }
+
+    private static void join(double[] inside, double[] stretch) {
+        if (stretch != null) {
+            inside[0] = Math.min(inside[0], stretch[0]);
+            inside[1] = Math.max(inside[1], stretch[1]);
+        }
+    }
+
+    /**
+     * The stretch of the ray's line inside the cylinder between the two ends, or null. The terms come from cross
+     * products with the axis, which keep their digits as the ray lines up with it, where the difference of two nearly
+     * equal squares does not.
+     */
+    private double[] side(Ray3D ray) {
+        var axis = new Vector3d(endpoint2);
+        axis.sub(new Vector3d(endpoint1));
+        var length = axis.lengthSquared();
+        if (length == 0) {
+            return null;
+        }
+        var direction = new Vector3d(ray.direction());
+        var from = new Vector3d(ray.origin());
+        from.sub(new Vector3d(endpoint1));
+        var across = new Vector3d();
+        across.cross(direction, axis);
+        var a = across.lengthSquared() / length;
+        if (a == 0) {
+            return null;
+        }
+        var off = new Vector3d();
+        off.cross(from, axis);
+        var squared = (double) radius * radius;
+        var skew = from.dot(across);
+        var stretch = RayClip.roots(a, off.dot(across) / length, off.lengthSquared() / length - squared,
+                                    a * squared - skew * skew / length);
+        if (stretch == null) {
+            return null;
+        }
+        // and between the planes through the ends
+        var along = from.dot(axis);
+        var rate = direction.dot(axis);
+        if (rate == 0) {
+            return along >= 0 && along <= length ? stretch : null;
+        }
+        var first = -along / rate;
+        var second = (length - along) / rate;
+        stretch[0] = Math.max(stretch[0], Math.min(first, second));
+        stretch[1] = Math.min(stretch[1], Math.max(first, second));
+        return stretch[0] <= stretch[1] ? stretch : null;
     }
 
     @Override
@@ -265,31 +283,5 @@ public final class CapsuleShape extends CollisionShape {
     @Override
     public CapsuleShape copy() {
         return new CapsuleShape(this);
-    }
-
-    private float checkSphereCap(Ray3D ray, Point3f sphereCenter) {
-        Vector3f oc = new Vector3f();
-        oc.sub(ray.origin(), sphereCenter);
-
-        float a = ray.direction().dot(ray.direction());
-        float b = 2.0f * oc.dot(ray.direction());
-        float c = oc.dot(oc) - radius * radius;
-
-        float discriminant = b * b - 4 * a * c;
-        if (discriminant < 0) {
-            return -1;
-        }
-
-        float sqrtDiscriminant = (float) Math.sqrt(discriminant);
-        float t1 = (-b - sqrtDiscriminant) / (2 * a);
-        float t2 = (-b + sqrtDiscriminant) / (2 * a);
-
-        if (t1 >= 0 && t1 <= ray.maxDistance()) {
-            return t1;
-        } else if (t2 >= 0 && t2 <= ray.maxDistance()) {
-            return t2;
-        }
-
-        return -1;
     }
 }

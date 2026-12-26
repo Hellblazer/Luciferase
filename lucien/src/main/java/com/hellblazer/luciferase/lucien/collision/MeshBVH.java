@@ -100,7 +100,7 @@ public class MeshBVH {
         if (root == null) {
             return null;
         }
-        return intersectRayNode(root, ray, 0, Float.MAX_VALUE);
+        return intersectRayNode(root, ray, 0, ray.maxDistance());
     }
     
     /**
@@ -284,7 +284,7 @@ public class MeshBVH {
             
             for (var triIndex : node.triangleIndices) {
                 var hit = rayIntersectsTriangle(ray, triIndex);
-                if (hit != null && hit.t >= tMin && hit.t < closestT) {
+                if (hit != null && hit.t >= tMin && hit.t <= closestT) {
                     closest = hit;
                     closestT = hit.t;
                 }
@@ -351,32 +351,16 @@ public class MeshBVH {
         return sqDist <= radius * radius;
     }
     
+    /** A filter over the triangles in the box, so a little generous: a hit on an edge may sit just outside it. */
     private boolean rayIntersectsAABB(Ray3D ray, EntityBounds bounds, float tMin, float tMax) {
-        var invDir = new Vector3f(
-            1.0f / ray.direction().x,
-            1.0f / ray.direction().y,
-            1.0f / ray.direction().z
-        );
-        
-        float t1 = (bounds.getMin().x - ray.origin().x) * invDir.x;
-        float t2 = (bounds.getMax().x - ray.origin().x) * invDir.x;
-        
-        tMin = Math.max(tMin, Math.min(t1, t2));
-        tMax = Math.min(tMax, Math.max(t1, t2));
-        
-        t1 = (bounds.getMin().y - ray.origin().y) * invDir.y;
-        t2 = (bounds.getMax().y - ray.origin().y) * invDir.y;
-        
-        tMin = Math.max(tMin, Math.min(t1, t2));
-        tMax = Math.min(tMax, Math.max(t1, t2));
-        
-        t1 = (bounds.getMin().z - ray.origin().z) * invDir.z;
-        t2 = (bounds.getMax().z - ray.origin().z) * invDir.z;
-        
-        tMin = Math.max(tMin, Math.min(t1, t2));
-        tMax = Math.min(tMax, Math.max(t1, t2));
-        
-        return tMax >= tMin && tMax >= 0;
+        var min = new Point3f(bounds.getMin());
+        var max = new Point3f(bounds.getMax());
+        var margin = (float) RayClip.EDGE * Math.max(Math.max(max.x - min.x, max.y - min.y), max.z - min.z);
+        var out = new Point3f(margin, margin, margin);
+        min.sub(out);
+        max.add(out);
+        var inside = RayClip.box(ray, min, max);
+        return inside != null && inside[1] >= tMin && inside[0] <= tMax;
     }
     
     private RayTriangleIntersection rayIntersectsTriangle(Ray3D ray, int triangleIndex) {
@@ -385,51 +369,25 @@ public class MeshBVH {
         var v2 = new Point3f();
         meshData.getTriangleVertices(triangleIndex, v0, v1, v2);
         
-        // Möller–Trumbore intersection algorithm
+        var hit = RayClip.triangle(ray.origin(), ray.direction(), v0, v1, v2);
+        if (hit == null || hit[0] <= 1e-6) {
+            return null;
+        }
+        
+        var t = (float) hit[0];
+        var intersectionPoint = new Point3f(ray.direction());
+        intersectionPoint.scale(t);
+        intersectionPoint.add(ray.origin());
+        
+        var normal = new Vector3f();
         var edge1 = new Vector3f();
         edge1.sub(v1, v0);
         var edge2 = new Vector3f();
         edge2.sub(v2, v0);
+        normal.cross(edge1, edge2);
+        normal.normalize();
         
-        var h = new Vector3f();
-        h.cross(ray.direction(), edge2);
-        var a = edge1.dot(h);
-        
-        if (a > -1e-6f && a < 1e-6f) {
-            return null;
-        }
-        
-        var f = 1.0f / a;
-        var s = new Vector3f();
-        s.sub(ray.origin(), v0);
-        var u = f * s.dot(h);
-        
-        if (u < 0.0f || u > 1.0f) {
-            return null;
-        }
-        
-        var q = new Vector3f();
-        q.cross(s, edge1);
-        var v = f * ray.direction().dot(q);
-        
-        if (v < 0.0f || u + v > 1.0f) {
-            return null;
-        }
-        
-        var t = f * edge2.dot(q);
-        if (t > 1e-6f) {
-            var intersectionPoint = new Point3f(ray.direction());
-            intersectionPoint.scale(t);
-            intersectionPoint.add(ray.origin());
-            
-            var normal = new Vector3f();
-            normal.cross(edge1, edge2);
-            normal.normalize();
-            
-            return new RayTriangleIntersection(triangleIndex, t, intersectionPoint, normal);
-        }
-        
-        return null;
+        return new RayTriangleIntersection(triangleIndex, t, intersectionPoint, normal);
     }
     
     private Point3f closestPointOnTriangle(Point3f p, Point3f a, Point3f b, Point3f c) {
