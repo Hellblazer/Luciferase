@@ -11,16 +11,16 @@ import org.junit.jupiter.api.Timeout;
 import javax.vecmath.Point3f;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Set;
-import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * Only an {@link AdaptiveForest}'s hand-over holds a forest's queries off. A query that goes from tree to tree can miss
- * an entity that another move, {@link DynamicForestManager#removeTree} here, is taking to a tree already asked.
+ * A query that goes from tree to tree does not miss an entity that {@link DynamicForestManager#removeTree} is taking to
+ * a tree already asked: the removal from the old tree waits for the query.
  *
  * @author hal.hildebrand
  */
@@ -47,7 +47,7 @@ class ForestQueryDuringRemovalTest {
     }
 
     @Test
-    void aQueryCanMissAnEntityThatRemoveTreeIsMovingToATreeAlreadyAsked() {
+    void aQueryDoesNotMissAnEntityThatRemoveTreeIsMovingToATreeAlreadyAsked() throws InterruptedException {
         var ids = new SequentialLongIDGenerator();
         var forest = new Forest<MortonKey, LongEntityID, String>(ForestConfig.defaultConfig());
         var one = new HookedOctree(ids);
@@ -74,15 +74,20 @@ class ForestQueryDuringRemovalTest {
 
         var manager = new DynamicForestManager<MortonKey, LongEntityID, String>(
         forest, new ForestEntityManager<>(forest, ids), () -> new Octree<LongEntityID, String>(ids));
-        // on a thread of its own, between the query's two trees
-        // one that waited for the query would not come back
-        askedLast.before = () -> assertTrue(
-        CompletableFuture.supplyAsync(() -> manager.removeTree(askedLastId, askedFirstId))
-                         .orTimeout(10, TimeUnit.SECONDS)
-                         .join(), "removed");
+        // on a thread of its own, started between the query's two trees: it copies the entity into the tree already
+        // asked, and then waits for the query to take it out of the other
+        var removed = new AtomicBoolean();
+        var removal = new AtomicReference<Thread>();
+        askedLast.before = () -> {
+            removal.set(MidMove.start("removal", () -> removed.set(manager.removeTree(askedLastId, askedFirstId))));
+            MidMove.awaitQueued(removal.get());
+            assertTrue(askedFirst.containsEntity(moves), "copied into the tree already asked");
+            assertTrue(askedLast.containsEntity(moves), "and not yet taken out of the other");
+        };
 
-        assertEquals(List.of(stays), forest.findKNearestNeighbors(at, 10),
-                     "the query did not wait for the removal, and passed the entity by");
-        assertEquals(Set.of(stays, moves), Set.copyOf(forest.findKNearestNeighbors(at, 10)), "it was never lost");
+        assertEquals(List.of(stays, moves), forest.findKNearestNeighbors(at, 10), "found once");
+        MidMove.finish(removal.get());
+        assertTrue(removed.get(), "the tree was removed once the query was done");
+        assertEquals(List.of(stays, moves), forest.findKNearestNeighbors(at, 10));
     }
 }

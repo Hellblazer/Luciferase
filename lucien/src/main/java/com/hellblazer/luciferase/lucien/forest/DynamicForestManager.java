@@ -20,6 +20,7 @@ import com.hellblazer.luciferase.common.concurrent.FailureLog;
 import com.hellblazer.luciferase.common.concurrent.PeriodicTask;
 import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.lucien.AbstractSpatialIndex;
+import com.hellblazer.luciferase.lucien.MoveGate;
 import com.hellblazer.luciferase.lucien.SpatialKey;
 import com.hellblazer.luciferase.lucien.entity.EntityBounds;
 import com.hellblazer.luciferase.lucien.entity.EntityID;
@@ -618,6 +619,10 @@ public class DynamicForestManager<Key extends SpatialKey<Key>, ID extends Entity
                         target = chosen;
                     }
 
+                    if (MoveGate.mustNotWait(indexes)) {
+                        log.warn("Tree {} is not removed: {}", treeId, MoveGate.WHY_REFUSED);
+                        return false;
+                    }
                     log.info("Migrating {} entities from tree {} to {}", held, treeId, target);
 
                     migrateEntities(treeId, target);
@@ -896,6 +901,10 @@ public class DynamicForestManager<Key extends SpatialKey<Key>, ID extends Entity
                      + "subdivides", treeId);
             return false;
         }
+        if (MoveGate.mustNotWait(List.of(tree.getSpatialIndex()))) {
+            log.warn("Tree {} is not split: {}", treeId, MoveGate.WHY_REFUSED);
+            return false;
+        }
         try (var gates = TreeGates.exclusive(List.of(tree.getSpatialIndex()), !forest.mustNotWait())) {
             if (gates == null) {
                 log.warn("Tree {} is not split: it is in use, and this thread must not wait for it: {}", treeId,
@@ -1088,6 +1097,10 @@ public class DynamicForestManager<Key extends SpatialKey<Key>, ID extends Entity
                                  .map(TreeNode::getSpatialIndex)
                                  .toList();
             // Held from the check to the last move
+            if (MoveGate.mustNotWait(indexes)) {
+                log.warn("Trees {} are not merged into {}: {}", sourceIds, targetId, MoveGate.WHY_REFUSED);
+                return false;
+            }
             try (var gates = TreeGates.exclusive(indexes, !forest.mustNotWait())) {
                 if (gates == null) {
                     log.warn("Trees {} are not merged into {}: one of them is in use, and this thread must not wait "
@@ -1196,7 +1209,7 @@ public class DynamicForestManager<Key extends SpatialKey<Key>, ID extends Entity
         for (var entityId : moved) {
             var holder = branch.stream().filter(tree -> tree.getSpatialIndex().containsEntity(entityId)).findFirst();
             if (holder.isPresent()) {
-                forest.release(target, entityId, holder.get().getTreeId());
+                releaseHeld(target, entityId, holder.get().getTreeId());
                 takenBack++;
             }
         }
@@ -1364,8 +1377,20 @@ public class DynamicForestManager<Key extends SpatialKey<Key>, ID extends Entity
                                        + targetTree.getTreeId() + " has left the forest");
             return false;
         }
-        forest.release(sourceTree, entityId, targetTree.getTreeId());
+        releaseHeld(sourceTree, entityId, targetTree.getTreeId());
         return true;
+    }
+
+    /**
+     * Take an entity that has been copied on out of its old tree, with no query of the forest running, so that none
+     * passes the new tree before the copy is in it and reaches the old one after the entity has left. A removal, a split
+     * or a merge refuses a thread that must not wait before it changes anything, so this one waits.
+     */
+    private void releaseHeld(TreeNode<Key, ID, Content> from, ID entityId, String toTreeId) {
+        forest.announceMove(from, entityId, toTreeId);
+        try (var hold = Objects.requireNonNull(MoveGate.hold(List.of(from.getSpatialIndex())), MoveGate.WHY_REFUSED)) {
+            forest.release(from, entityId, toTreeId);
+        }
     }
     
     private void takeBack(TreeNode<Key, ID, Content> tree, ID entityId) {

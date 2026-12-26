@@ -49,6 +49,7 @@ import java.util.*;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentNavigableMap;
 import java.util.concurrent.ConcurrentSkipListMap;
+import java.util.concurrent.CopyOnWriteArraySet;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.locks.ReadWriteLock;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
@@ -123,6 +124,8 @@ implements SpatialIndex<Key, ID, Content>,
     protected final ConcurrentNavigableMap<Key, SpatialNodeImpl<ID>> spatialIndex;
     // Read-write lock for thread safety (still needed for complex operations)
     protected final ReadWriteLock                                    lock;
+    /** The gates of the forests this index is a tree of: see {@link MoveGate}. */
+    final           Set<MoveGate>                                    moveGates                = new CopyOnWriteArraySet<>();
     private final   TreeBalancer<Key, ID>                            treeBalancer;
     // Entity data cache for performance. RDR-008: protected so all four structural-nucleus fields
     // (spatialIndex, lock, entityManager, entityCache) share uniform visibility; reached by feature objects via core.

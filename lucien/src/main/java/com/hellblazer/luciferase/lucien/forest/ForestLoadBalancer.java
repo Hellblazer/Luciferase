@@ -1,6 +1,7 @@
 package com.hellblazer.luciferase.lucien.forest;
 
 import com.hellblazer.luciferase.common.time.Clock;
+import com.hellblazer.luciferase.lucien.MoveGate;
 import com.hellblazer.luciferase.lucien.AbstractSpatialIndex;
 import com.hellblazer.luciferase.lucien.SpatialIndex;
 import com.hellblazer.luciferase.lucien.SpatialKey;
@@ -426,76 +427,90 @@ public class ForestLoadBalancer<Key extends SpatialKey<Key>, ID extends com.hell
                                  plan.getSourceTreeId(), plan.getTargetTreeId(), closed);
                         continue;
                     }
-                    var content = sourceTree.getEntity(entityId);
-                    if (content == null) {
+                    if (sourceTree.getEntity(entityId) == null) {
                         continue;
                     }
                     var position = new Point3f();
                     entityPositionProvider.accept(entityId, position);
-
-                    // Preserve the entity's refinement level across the migration (Luciferase-fhc9): a hardcoded 0
-                    // would coarsen every migrated entity
-                    var level = (byte) sourceTree.getEntityLocations(entityId)
-                                                 .stream()
-                                                 .mapToInt(SpatialKey::getLevel)
-                                                 .min()
-                                                 .orElse(0);
-                    // Carry the entity's bounds so a spanning entity stays spanning in the target (otherwise the
-                    // 4-arg insert silently re-creates it as a point entity, shrinking its footprint).
-                    var bounds = sourceTree.getEntityBounds(entityId);
-                    var shape = sourceTree.getCollisionShape(entityId);
-
-                    // An insert would keep the entity the target holds under this ID, and this one would be lost
-                    if (targetTree.containsEntity(entityId)) {
-                        log.warn("Entity {} stays in tree {}: tree {} already holds that ID", entityId,
-                                 plan.getSourceTreeId(), plan.getTargetTreeId());
-                        continue;
-                    }
-                    // Into the target first: a tree that does not take the entity leaves it in its source. A listener
-                    // failure of the target is held until the move is made, so anything insert itself throws is a write
-                    // that did not finish
-                    var held = holdListenerFailures(targetTree);
-                    Throwable thrown = null;
-                    try {
-                        var inserted = false;
-                        try {
-                            // An entity the source reaches from its root is filed so that the target's root reaches
-                            // it too, and a spanned one takes the level it was spanned at with it
-                            if (sourceTree instanceof AbstractSpatialIndex<Key, ID, Content> from
-                            && targetTree instanceof AbstractSpatialIndex<Key, ID, Content> to
-                            && (from.isReachedFromRoot(entityId)
-                                || from.getEntityManager().getSpanLevel(entityId) >= 0)) {
-                                Forest.insertMoved(from.getEntityManager(), to, entityId, position, content, bounds,
-                                                   from.isReachedFromRoot(entityId));
-                            } else if (bounds != null) {
-                                targetTree.insert(entityId, position, level, content, bounds);
-                            } else {
-                                targetTree.insert(entityId, position, level, content);
-                            }
-                            inserted = true;
-                            moved = true;
-                        } finally {
-                            if (!inserted) {
-                                Forest.takeBack(targetTree, entityId);
-                            }
+                    // No query of a forest runs while the entity is in one tree and not yet out of the other
+                    try (var hold = MoveGate.hold(List.of(sourceTree, targetTree))) {
+                        if (hold == null) {
+                            log.warn("Entity {} stays in tree {}: {}", entityId, plan.getSourceTreeId(),
+                                     MoveGate.WHY_REFUSED);
+                            continue;
                         }
+                        var content = sourceTree.getEntity(entityId);
+                        if (content == null) {
+                            continue;
+                        }
+                        // Preserve the entity's refinement level across the migration (Luciferase-fhc9): a hardcoded 0
+                        // would coarsen every migrated entity
+                        var level = (byte) sourceTree.getEntityLocations(entityId)
+                                                     .stream()
+                                                     .mapToInt(SpatialKey::getLevel)
+                                                     .min()
+                                                     .orElse(0);
+                        // Carry the entity's bounds so a spanning entity stays spanning in the target (otherwise the
+                        // 4-arg insert silently re-creates it as a point entity, shrinking its footprint).
+                        var bounds = sourceTree.getEntityBounds(entityId);
+                        var shape = sourceTree.getCollisionShape(entityId);
+
+                        // An insert would keep the entity the target holds under this ID, and this one would be lost
+                        if (targetTree.containsEntity(entityId)) {
+                            log.warn("Entity {} stays in tree {}: tree {} already holds that ID", entityId,
+                                     plan.getSourceTreeId(), plan.getTargetTreeId());
+                            continue;
+                        }
+                        // Into the target first: a tree that does not take the entity leaves it in its source. A listener
+                        // failure of the target is held until the move is made, so anything insert itself throws is a write
+                        // that did not finish
+                        var held = holdListenerFailures(targetTree);
+                        Throwable thrown = null;
                         try {
-                            if (shape != null) {
-                                carryShape(targetTree, entityId, shape, bounds);
-                            }
-                        } finally {
+                            var inserted = false;
                             try {
-                                sourceTree.removeEntity(entityId);
+                                // An entity the source reaches from its root is filed so that the target's root reaches
+                                // it too, and a spanned one takes the level it was spanned at with it
+                                if (sourceTree instanceof AbstractSpatialIndex<Key, ID, Content> from
+                                && targetTree instanceof AbstractSpatialIndex<Key, ID, Content> to
+                                && (from.isReachedFromRoot(entityId)
+                                    || from.getEntityManager().getSpanLevel(entityId) >= 0)) {
+                                    Forest.insertMoved(from.getEntityManager(), to, entityId, position, content, bounds,
+                                                       from.isReachedFromRoot(entityId));
+                                } else if (bounds != null) {
+                                    targetTree.insert(entityId, position, level, content, bounds);
+                                } else {
+                                    targetTree.insert(entityId, position, level, content);
+                                }
+                                inserted = true;
+                                moved = true;
                             } finally {
-                                migratedCount++;
+                                if (!inserted) {
+                                    Forest.takeBack(targetTree, entityId);
+                                }
                             }
-                        }
-                    } catch (Throwable e) {
-                        thrown = e;
-                        throw e;
-                    } finally {
-                        if (held != null) {
-                            held.closeAfter(thrown);
+                            try {
+                                if (shape != null) {
+                                    carryShape(targetTree, entityId, shape, bounds);
+                                }
+                                Relocation.carryDynamics(sourceTree, targetTree, entityId);
+                                var arrived = targetTree.getEntityBounds(entityId);
+                                MoveGate.received(targetTree,
+                                                  arrived != null ? arrived : new EntityBounds(position, position));
+                            } finally {
+                                try {
+                                    sourceTree.removeEntity(entityId);
+                                } finally {
+                                    migratedCount++;
+                                }
+                            }
+                        } catch (Throwable e) {
+                            thrown = e;
+                            throw e;
+                        } finally {
+                            if (held != null) {
+                                held.closeAfter(thrown);
+                            }
                         }
                     }
                 } catch (Exception e) {

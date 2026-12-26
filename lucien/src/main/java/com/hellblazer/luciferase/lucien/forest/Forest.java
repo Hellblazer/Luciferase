@@ -19,6 +19,7 @@ package com.hellblazer.luciferase.lucien.forest;
 import com.hellblazer.luciferase.lucien.internal.TimingClocks;
 import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.lucien.AbstractSpatialIndex;
+import com.hellblazer.luciferase.lucien.MoveGate;
 import com.hellblazer.luciferase.lucien.Spatial;
 import com.hellblazer.luciferase.lucien.SpatialIndex;
 import com.hellblazer.luciferase.lucien.SpatialKey;
@@ -34,7 +35,6 @@ import javax.vecmath.Point3f;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.function.Supplier;
 import java.util.function.Consumer;
 import java.util.stream.Collectors;
@@ -60,14 +60,12 @@ import java.util.stream.Stream;
  *
  * <p>Thread Safety: trees can be added, removed and queried concurrently. A tree's index takes writes and reads from
  * several threads. A split, a merge or the removal of a tree holds off writes to each tree it works on: they wait until
- * it has finished, or are refused where waiting could deadlock, and writes to other trees go on. Reads go on too, with
- * one exception: the entity queries of this class and of {@link ForestSpatialQueries} wait while an
- * {@link AdaptiveForest} hands the entities of a split or a merge over, and on a thread that must not wait are refused
- * with {@link IllegalStateException}. An index that no tree of any forest holds any more takes no more writes: they
- * throw {@link IllegalStateException}, until a forest holds it again. So do writes made straight to the index of a split
- * tree. A read made meanwhile is not a snapshot: it can see an entity in the old tree and in the new one, and a read
- * that goes from tree to tree can miss one that is moving, unless it is one of those queries and the move is that
- * hand-over.
+ * it has finished, or are refused where waiting could deadlock, and writes to other trees go on. Reads of one tree's
+ * index go on too. The entity queries of this class, of {@link ForestSpatialQueries} and of {@link HierarchicalForest}
+ * wait while an entity is taken out of one tree to live in another, whatever moves it, so that none of them misses it:
+ * see {@link MoveGate}. An index that no tree of any forest holds any more takes no more writes: they throw
+ * {@link IllegalStateException}, until a forest holds it again. So do writes made straight to the index of a split tree.
+ * A read made meanwhile is not a snapshot: it can see an entity in the old tree and in the new one.
  *
  * @param <Key>     The spatial key type (e.g., MortonKey, TetreeKey)
  * @param <ID>      The entity ID type
@@ -150,15 +148,24 @@ public class Forest<Key extends SpatialKey<Key>, ID extends EntityID, Content> {
     }
 
     /**
-     * Take out of its old tree an entity that has been copied into another. The copy stands whatever happens here: by
-     * now it may be the only one, so a failure is logged and not passed on to undo the split or the merge.
+     * Tell the entity managers of the forest that an entity copied into another tree now lives there. To be called before
+     * {@link #release}, and not under a {@link MoveGate} hold: each listener takes its own lock, which may be held by a
+     * thread the hold waits for. A failure is logged, as in {@link #release}.
      */
-    void release(TreeNode<Key, ID, Content> from, ID entityId, String toTreeId) {
+    void announceMove(TreeNode<Key, ID, Content> from, ID entityId, String toTreeId) {
         try {
             entityMoved(entityId, from.getTreeId(), toTreeId);
         } catch (Throwable e) {
             moveLog().error("Entity {} is now in tree {}, but a listener to the move failed", entityId, toTreeId, e);
         }
+    }
+
+    /**
+     * Take out of its old tree an entity that has been copied into another. The copy stands whatever happens here: by
+     * now it may be the only one, so a failure is logged and not passed on to undo the split or the merge. The caller
+     * has a {@link MoveGate} hold on the old tree.
+     */
+    void release(TreeNode<Key, ID, Content> from, ID entityId, String toTreeId) {
         try {
             from.getSpatialIndex().removeEntity(entityId);
         } catch (Throwable e) {
@@ -309,11 +316,11 @@ public class Forest<Key extends SpatialKey<Key>, ID extends EntityID, Content> {
     private final AtomicInteger treeIdGenerator;
     
     /**
-     * A query of the forest holds this to read, and {@link AdaptiveForest} holds it to write while it takes the entities
-     * of a split or a merge out of their old trees, so that the query finds each of them in one tree or the other. It is
-     * held over the whole hand-over, not one entity at a time. No other move of an entity takes it.
+     * Keeps this forest's queries from running while an entity is taken out of one of its trees to live in another: see
+     * {@link MoveGate}. An {@link AdaptiveForest} holds it over the whole hand-over of a split or a merge; every other
+     * move holds it for one entity at a time.
      */
-    final ReentrantReadWriteLock moves = new ReentrantReadWriteLock();
+    final MoveGate moves = new MoveGate(this::received);
 
     /** Forest configuration */
     private final ForestConfig config;
@@ -429,6 +436,7 @@ public class Forest<Key extends SpatialKey<Key>, ID extends EntityID, Content> {
             }
             // An index that left a forest takes writes again once a tree holds it
             TreeGates.hold(spatialIndex);
+            moves.join(spatialIndex);
             treeMap.put(treeId, treeNode);
         }
         
@@ -522,6 +530,10 @@ public class Forest<Key extends SpatialKey<Key>, ID extends EntityID, Content> {
             // treeMap.remove is the single atomic retraction; no dual-structure step needed.
             // Writes to the index are refused once no tree of any forest holds it
             TreeGates.release(treeNode.getSpatialIndex(), "its tree " + treeId + " has been removed from the forest");
+            var index = treeNode.getSpatialIndex();
+            if (treeMap.values().stream().noneMatch(tree -> tree.getSpatialIndex() == index)) {
+                moves.leave(index);
+            }
             retracted(treeNode);
 
             // Update neighbor relationships
@@ -689,29 +701,22 @@ public class Forest<Key extends SpatialKey<Key>, ID extends EntityID, Content> {
         };
     }
     
+    /** A mover that knows only the index has put an entity into it: the trees that hold the index grow to it. */
+    private void received(SpatialIndex<?, ?, ?> index, EntityBounds where) {
+        for (var tree : treeMap.values()) {
+            if (tree.getSpatialIndex() == index) {
+                tree.expandGlobalBounds(where);
+            }
+        }
+    }
+
     /**
-     * Run a query with no hand-over of a split or a merge running (see {@link #moves}). It waits while an
-     * {@link AdaptiveForest} takes entities out of their old trees, unless this thread {@link #mustNotWait must not
-     * wait}: the split or merge may then be waiting for it.
-     *
-     * @throws IllegalStateException if it would have to wait and must not
+     * Run a query with no entity between two trees (see {@link #moves}). It waits for a move in progress: a move gives up
+     * and starts again where it could be waiting for this thread. Only a thread that holds a lock of the forest can be
+     * refused, after {@link MoveGate#PATIENCE} seconds.
      */
     <T> T betweenMoves(Supplier<T> query) {
-        var read = moves.readLock();
-        if (mustNotWait()) {
-            // tryLock goes ahead of a hand-over that is only queued, so this fails only while one is running
-            if (!read.tryLock()) {
-                throw new IllegalStateException("a split or a merge is taking entities out of their old trees, and this "
-                                                + "thread's query must not wait for it: " + TreeGates.WHY_NOT_WAIT);
-            }
-        } else {
-            read.lock();
-        }
-        try {
-            return query.get();
-        } finally {
-            read.unlock();
-        }
+        return moves.query(mustNotWait(), query);
     }
 
     /**
