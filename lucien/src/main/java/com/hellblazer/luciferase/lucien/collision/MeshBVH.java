@@ -48,6 +48,34 @@ public class MeshBVH {
         this.root = buildBVH(triangleIndices, 0);
     }
     
+    private MeshBVH(TriangleMeshData meshData, BVHNode root) {
+        this.meshData = meshData;
+        this.root = root;
+    }
+
+    /**
+     * This hierarchy with every box moved by {@code delta}, for a mesh whose vertices have been moved by it. A box still
+     * holds its vertices: float addition keeps their order.
+     */
+    MeshBVH translated(Vector3f delta) {
+        return new MeshBVH(meshData, moved(root, delta));
+    }
+
+    private static BVHNode moved(BVHNode node, Vector3f delta) {
+        if (node == null) {
+            return null;
+        }
+        var result = new BVHNode();
+        var min = node.bounds.getMin();
+        var max = node.bounds.getMax();
+        result.bounds = new EntityBounds(new Point3f(min.x + delta.x, min.y + delta.y, min.z + delta.z),
+                                         new Point3f(max.x + delta.x, max.y + delta.y, max.z + delta.z));
+        result.left = moved(node.left, delta);
+        result.right = moved(node.right, delta);
+        result.triangleIndices = node.triangleIndices;
+        return result;
+    }
+
     private static boolean boundsOverlap(EntityBounds b1, EntityBounds b2) {
         return !(b1.getMaxX() < b2.getMinX() || b1.getMinX() > b2.getMaxX() ||
                 b1.getMaxY() < b2.getMinY() || b1.getMinY() > b2.getMaxY() ||

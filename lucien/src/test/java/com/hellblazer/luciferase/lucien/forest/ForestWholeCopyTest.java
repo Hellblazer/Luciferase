@@ -6,6 +6,7 @@ import com.hellblazer.luciferase.lucien.Frustum3D;
 import com.hellblazer.luciferase.lucien.Ray3D;
 import com.hellblazer.luciferase.lucien.Spatial;
 import com.hellblazer.luciferase.lucien.collision.CollisionShape;
+import com.hellblazer.luciferase.lucien.collision.CollisionShapePlacementTest;
 import com.hellblazer.luciferase.lucien.collision.SphereShape;
 import com.hellblazer.luciferase.lucien.entity.EntityBounds;
 import com.hellblazer.luciferase.lucien.entity.EntityDynamics;
@@ -18,11 +19,15 @@ import com.hellblazer.luciferase.lucien.octree.Octree;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.MethodSource;
 
 import javax.vecmath.Point3f;
 import javax.vecmath.Vector3f;
+import java.util.stream.Stream;
+import java.util.Arrays;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
@@ -212,13 +217,26 @@ class ForestWholeCopyTest {
         assertTrue(destination.frustumCullVisible(far.get()).contains(E), "found by the far end of its box");
     }
 
-    @Test
-    void whileAnUpdateMovesAShapeTheOldTreeHoldsACopyWithTheBoxItHad() {
+    /**
+     * While the manager's update moves a shape, the tree the entity leaves holds a copy of it, exactly where the shape
+     * was, with the box the entity had: a query that reads that tree before the move is noted settles the entity by it,
+     * and does not look for it again.
+     */
+    @ParameterizedTest
+    @MethodSource("shapesWithAndWithoutAWrittenBox")
+    void whileAnUpdateMovesAShapeTheOldTreeHoldsACopyWithTheBoxItHad(CollisionShapePlacementTest.Kind kind,
+                                                                     boolean boxWritten) {
         var move = new Movers().set(Movers.Way.MANAGER_UPDATE);
         var source = move.source();
-        CollisionShape shape = new SphereShape(AT, 5);
+        CollisionShape shape = kind.make(AT);
         source.setCollisionShape(E, shape);
-        source.getEntityManager().setEntityBounds(E, BOX);
+        if (boxWritten) {
+            source.getEntityManager().setEntityBounds(E, BOX);
+        }
+        var before = source.getEntityBounds(E);
+        // a box written since the shape was set reaches far past it; the shape's own box is round where it stands
+        var region = boxWritten ? new Spatial.Cube(385, 95, 95, 10) : new Spatial.Cube(99, 99, 99, 2);
+        assertTrue(move.forest().findEntitiesInRegion(region).contains(E), "found before the move");
         var looked = new AtomicBoolean();
         var held = new AtomicReference<CollisionShape>();
         var box = new AtomicReference<EntityBounds>();
@@ -229,8 +247,7 @@ class ForestWholeCopyTest {
                 if (E.equals(id) && looked.compareAndSet(false, true)) {
                     held.set(source.getCollisionShape(E));
                     box.set(source.getEntityBounds(E));
-                    // only the box written since the shape was set reaches here
-                    found.set(move.forest().findEntitiesInRegion(new Spatial.Cube(385, 95, 95, 10)).contains(E));
+                    found.set(move.forest().findEntitiesInRegion(region).contains(E));
                 }
             }
         });
@@ -239,9 +256,14 @@ class ForestWholeCopyTest {
 
         assertTrue(looked.get(), "the move was looked at");
         assertNotSame(shape, held.get(), "the old tree holds a copy, not the object that moves");
-        assertEquals(BOX, box.get(), "with the box the entity had");
+        assertEquals(before, box.get(), "with the box the entity had");
         assertTrue(found.get(), "found by that box while the entity moves");
         assertSame(shape, move.destination().getCollisionShape(E), "and the object ends in the new tree");
+    }
+
+    static Stream<Arguments> shapesWithAndWithoutAWrittenBox() {
+        return Arrays.stream(CollisionShapePlacementTest.Kind.values())
+                     .flatMap(kind -> Stream.of(Arguments.of(kind, false), Arguments.of(kind, true)));
     }
 
     /** What E carries besides its position, for {@link #theListenersOfAMoveAreToldThisOften}. */

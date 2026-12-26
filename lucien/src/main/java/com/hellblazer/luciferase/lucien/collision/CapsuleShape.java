@@ -60,6 +60,15 @@ public final class CapsuleShape extends CollisionShape {
         this.endpoint2 = new Point3f(center.x, center.y + halfHeight, center.z);
     }
 
+    /** Every field as it is: working the centre or the height out from the endpoints again would round differently. */
+    private CapsuleShape(CapsuleShape original) {
+        super(original.position);
+        this.endpoint1 = new Point3f(original.endpoint1);
+        this.endpoint2 = new Point3f(original.endpoint2);
+        this.radius = original.radius;
+        this.height = original.height;
+    }
+
     private static Point3f calculateCenter(Point3f p1, Point3f p2) {
         Point3f center = new Point3f();
         center.interpolate(p1, p2, 0.5f);
@@ -255,7 +264,7 @@ public final class CapsuleShape extends CollisionShape {
 
     @Override
     public CapsuleShape copy() {
-        return new CapsuleShape(new Point3f(endpoint1), new Point3f(endpoint2), radius);
+        return new CapsuleShape(this);
     }
 
     private float checkSphereCap(Ray3D ray, Point3f sphereCenter) {
