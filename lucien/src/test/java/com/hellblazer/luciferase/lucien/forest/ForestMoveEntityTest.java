@@ -115,6 +115,25 @@ class ForestMoveEntityTest {
         assertEquals(List.of(E), forest.findEntitiesInRegion(new Spatial.Cube(598, 99, 99, 4)));
     }
 
+    /** Every forest that holds both trees grows the bounds of the one the entity went to. */
+    @Test
+    void anotherForestOfTheTreesGrowsItsBoundsToo() {
+        var forest = new Forest<MortonKey, LongEntityID, String>();
+        var other = new Forest<MortonKey, LongEntityID, String>();
+        var source = index();
+        var target = index();
+        var from = forest.addTree(source);
+        var to = forest.addTree(target);
+        other.addTree(source);
+        var seen = other.addTree(target);
+        source.insert(E, AT, (byte) 10, "content", new EntityBounds(AT, new Point3f(600, 110, 110)));
+
+        assertTrue(forest.moveEntity(E, from, to));
+
+        var bounds = other.getTree(seen).getGlobalBounds();
+        assertTrue(bounds != null && bounds.getMaxX() >= 600, "the far end of its box: " + bounds);
+    }
+
     @Test
     void theLevelsFollowAMoveAcrossThem() {
         var forest = new HierarchicalForest<MortonKey, LongEntityID, String>(ids);

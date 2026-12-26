@@ -459,7 +459,7 @@ public class ForestLoadBalancer<Key extends SpatialKey<Key>, ID extends com.hell
                         moved = true;
                         probe.copied();
                         try {
-                            Forest.depart(entityId, sourceTree, targetTree, position);
+                            Forest.depart(entityId, sourceTree, targetTree, position, copy.bounds());
                             probe.noted();
                             sourceTree.removeEntity(entityId);
                             probe.removed();

@@ -648,9 +648,9 @@ class ForestQueryRunnerTest {
         var move = once(() -> {
             d.insert(E, AT, (byte) 10, "content"); // the first mover's copy
             e.insert(E, AT, (byte) 10, "content"); // the second's
-            Forest.depart(E, d, e, AT);
+            Forest.depart(E, d, e, AT, null);
             d.removeEntity(E);
-            Forest.depart(E, s, d, AT);
+            Forest.depart(E, s, d, AT, null);
             s.removeEntity(E);
         });
         trees.probe(new Probe() {

@@ -178,13 +178,8 @@ class ForestMoversTest {
         assertSame(dynamics, target.getEntityManager().getDynamics(ID), "dynamics");
         var end = sum(new Point3f(109, 100, 100), delta);
         var farEnd = new EntityBounds(end, end);
-        // the balancer is given indexes, not a forest: it grows no tree's bounds, so a query is not routed by the box
-        if (way != Way.LOAD_BALANCER) {
-            assertTrue(mover.forest()
-                            .routeQuery(farEnd)
-                            .anyMatch(tree -> tree.getSpatialIndex() == target),
-                       "the tree it went to grew to its box");
-        }
+        assertTrue(mover.forest().routeQuery(farEnd).anyMatch(tree -> tree.getSpatialIndex() == target),
+                   "the tree it went to grew to its box");
         assertEquals(List.of(ID), mover.forest().findEntitiesInRegion(new Spatial.Cube(end.x - 1, end.y - 1, end.z - 1, 2)),
                      "a query at the far end of its box finds it");
     }

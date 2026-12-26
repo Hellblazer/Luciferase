@@ -816,7 +816,7 @@ public class ForestEntityManager<Key extends SpatialKey<Key>, ID extends EntityI
             } finally {
                 try {
                     // notes the move, and takes the records of every manager along
-                    Forest.depart(entityId, currentIndex, newIndex, newPosition);
+                    Forest.depart(entityId, currentIndex, newIndex, newPosition, copy.bounds());
                     forest.probe.noted();
                     currentIndex.removeEntity(entityId);
                     forest.probe.removed();
