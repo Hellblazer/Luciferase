@@ -831,6 +831,8 @@ public class CollisionDetector {
 
 
     private static final float TRI_EPS = 1e-6f;
+    /** Points whose depths under the ground differ by no more than this are as deep as one another. */
+    private static final float AS_DEEP = 1e-5f;
 
     /**
      * Real triangle-triangle intersection test (Möller, "A Fast Triangle-Triangle Intersection Test", 1997),
@@ -1153,109 +1155,48 @@ public class CollisionDetector {
     }
 
     private static CollisionResult boxVsHeightmap(BoxShape box, HeightmapShape heightmap) {
-        var boxBounds = box.getAABB();
-        if (!reachesGround(boxBounds, heightmap)) {
+        var bounds = box.getAABB();
+        if (!reachesGround(bounds, heightmap)) {
             return CollisionResult.noCollision();
         }
-        
-        // Check box corners against heightmap
-        var deepestContact = new Point3f();
-        var deepest = -Float.MAX_VALUE;
-        var contactNormal = new Vector3f();
-        boolean hasContact = false;
-        
-        // Sample points on box bottom
+        var samples = new java.util.ArrayList<Point3f>(25);
         for (int i = 0; i <= 4; i++) {
             for (int j = 0; j <= 4; j++) {
-                float tx = i / 4.0f;
-                float tz = j / 4.0f;
-                
-                float x = boxBounds.getMinX() + tx * (boxBounds.getMaxX() - boxBounds.getMinX());
-                float z = boxBounds.getMinZ() + tz * (boxBounds.getMaxZ() - boxBounds.getMinZ());
-                float y = boxBounds.getMinY();
-                
-                float terrainHeight = heightmap.getHeightAtPosition(x, z);
-                
-                if (y <= terrainHeight) {
-                    float penetration = terrainHeight - y;
-                    if (penetration > deepest) {
-                        deepest = penetration;
-                        deepestContact.set(x, terrainHeight, z);
-                        contactNormal = heightmap.getNormalAtPosition(x, z);
-                        hasContact = true;
-                    }
-                }
+                samples.add(new Point3f(bounds.getMinX() + i / 4.0f * (bounds.getMaxX() - bounds.getMinX()),
+                                        bounds.getMinY(),
+                                        bounds.getMinZ() + j / 4.0f * (bounds.getMaxZ() - bounds.getMinZ())));
             }
         }
-        
-        if (!hasContact) {
-            return CollisionResult.noCollision();
-        }
-        
-        return CollisionResult.collisionTowardFirst(deepestContact, contactNormal, deepest);
+        return deepestUnderGround(samples, heightmap);
     }
-    
+
     private static CollisionResult orientedBoxVsHeightmap(OrientedBoxShape obb, HeightmapShape heightmap) {
-        // Simplified - use AABB approximation
         if (!reachesGround(obb.getAABB(), heightmap)) {
             return CollisionResult.noCollision();
         }
-        
-        var center = obb.getPosition();
-        var terrainHeight = heightmap.getHeightAtPosition(center.x, center.z);
-        
-        if (center.y - obb.getHalfExtents().y > terrainHeight) {
-            return CollisionResult.noCollision();
+        var half = obb.getHalfExtents();
+        var corners = new java.util.ArrayList<Point3f>(8);
+        for (var i = 0; i < 8; i++) {
+            corners.add(obb.localToWorld(new Point3f((i & 1) == 0 ? -half.x : half.x, (i & 2) == 0 ? -half.y : half.y,
+                                                     (i & 4) == 0 ? -half.z : half.z)));
         }
-        
-        var contactPoint = new Point3f(center.x, terrainHeight, center.z);
-        var normal = heightmap.getNormalAtPosition(center.x, center.z);
-        var penetration = terrainHeight - (center.y - obb.getHalfExtents().y);
-        
-        return CollisionResult.collisionTowardFirst(contactPoint, normal, penetration);
+        return deepestUnderGround(corners, heightmap);
     }
-    
+
     private static CollisionResult capsuleVsHeightmap(CapsuleShape capsule, HeightmapShape heightmap) {
-        // Get capsule endpoints
         var p1 = capsule.getEndpoint1();
         var p2 = capsule.getEndpoint2();
-        
-        // Check multiple points along the capsule axis
-        var closestPoint = new Point3f();
-        var closestNormal = new Vector3f();
-        var deepest = -Float.MAX_VALUE;
-        boolean collision = false;
-        
-        // Check endpoints and several points along the capsule
+        var samples = new java.util.ArrayList<Point3f>();
         int numSamples = 5;
         for (int i = 0; i <= numSamples; i++) {
-            float t = i / (float)numSamples;
             var point = new Point3f();
-            point.x = p1.x + t * (p2.x - p1.x);
-            point.y = p1.y + t * (p2.y - p1.y);
-            point.z = p1.z + t * (p2.z - p1.z);
-            
-            var terrainHeight = heightmap.getHeightAtPosition(point.x, point.z);
-            var lowestPoint = point.y - capsule.getRadius();
-            
-            if (lowestPoint <= terrainHeight) {
-                collision = true;
-                var penetration = terrainHeight - lowestPoint;
-                if (penetration > deepest) {
-                    deepest = penetration;
-                    closestPoint.set(point.x, terrainHeight, point.z);
-                    closestNormal = heightmap.getNormalAtPosition(point.x, point.z);
-                }
-            }
+            point.interpolate(p1, p2, i / (float) numSamples);
+            point.y -= capsule.getRadius();
+            samples.add(point);
         }
-        
-        if (collision) {
-            return CollisionResult.collisionTowardFirst(closestPoint, closestNormal, deepest);
-        }
-        
-        return CollisionResult.noCollision();
+        return deepestUnderGround(samples, heightmap);
     }
-    
+
     private static CollisionResult meshVsHeightmap(MeshShape mesh, HeightmapShape heightmap) {
         if (!reachesGround(mesh.getAABB(), heightmap)) {
             return CollisionResult.noCollision();
@@ -1275,23 +1216,32 @@ public class CollisionDetector {
         return deepestUnderGround(hull.getVertices(), heightmap);
     }
 
-    /** The contact of the point furthest under the ground, if any is. */
+    /**
+     * The contact of the points furthest under the ground, if any is under it: the depth of the deepest, at the middle
+     * of those as deep.
+     */
     private static CollisionResult deepestUnderGround(java.util.List<Point3f> points, HeightmapShape heightmap) {
-        Point3f deepest = null;
         var depth = -Float.MAX_VALUE;
         for (var point : points) {
-            var under = heightmap.getHeightAtPosition(point.x, point.z) - point.y;
-            if (under >= 0 && under > depth) {
-                deepest = point;
-                depth = under;
-            }
+            depth = Math.max(depth, heightmap.getHeightAtPosition(point.x, point.z) - point.y);
         }
-        if (deepest == null) {
+        if (depth < 0) {
             return CollisionResult.noCollision();
         }
-        var contactPoint = new Point3f(deepest.x, deepest.y + depth, deepest.z);
-        return CollisionResult.collisionTowardFirst(contactPoint,
-                                                    heightmap.getNormalAtPosition(deepest.x, deepest.z), depth);
+        var x = 0.0f;
+        var z = 0.0f;
+        var deepest = 0;
+        for (var point : points) {
+            if (heightmap.getHeightAtPosition(point.x, point.z) - point.y >= depth - AS_DEEP) {
+                x += point.x;
+                z += point.z;
+                deepest++;
+            }
+        }
+        x /= deepest;
+        z /= deepest;
+        var contactPoint = new Point3f(x, heightmap.getHeightAtPosition(x, z), z);
+        return CollisionResult.collisionTowardFirst(contactPoint, heightmap.getNormalAtPosition(x, z), depth);
     }
 
     private static CollisionResult heightmapVsHeightmap(HeightmapShape heightmap1, HeightmapShape heightmap2) {

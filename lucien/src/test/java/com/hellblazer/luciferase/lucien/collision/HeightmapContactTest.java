@@ -76,6 +76,36 @@ class HeightmapContactTest {
         }
     }
 
+    @Test
+    void anOrientedBoxIsMeasuredAtItsTurnedCorners() {
+        var turn = new javax.vecmath.Matrix3f();
+        turn.rotZ((float) (Math.PI / 4));
+        var box = new OrientedBoxShape(new Point3f(10, 10.5f, 10), new Vector3f(1, 0.1f, 0.1f), turn);
+
+        var result = box.collidesWith(ground(0));
+
+        assertTrue(result.collides, "its low end is in the ground");
+        assertEquals(1.1f * (float) Math.sqrt(0.5) - 0.5f, result.penetrationDepth, 1e-5f);
+        assertOneMoveSeparates(box, ground(0));
+    }
+
+    /** Points as deep as one another give the contact at their middle, so a level landing gets no turning push. */
+    @Test
+    void aShapeLyingLevelInTheGroundIsMetUnderItsMiddle() {
+        var turn = new javax.vecmath.Matrix3f();
+        turn.setIdentity();
+        var middle = new Point3f(10, 10.5f, 10);
+        var half = new Vector3f(1, 1, 1);
+        var level = List.of(new BoxShape(middle, half), new OrientedBoxShape(middle, half, turn),
+                            new CapsuleShape(new Point3f(8, 10.5f, 10), new Point3f(12, 10.5f, 10), 1));
+        for (var shape : level) {
+            var contact = shape.collidesWith(ground(0)).contactPoint;
+
+            assertTrue(contact.epsilonEquals(new Point3f(10, 10, 10), 1e-4f),
+                       shape.getClass().getSimpleName() + " at " + contact);
+        }
+    }
+
     /** Below all of the ground, where the shape's box and the heightmap's box do not meet. */
     @Test
     void aShapeWhollyUnderTheGroundIsInIt() {

@@ -101,8 +101,8 @@ meshes answer with the pair of triangles that needs the longest of the shortest 
 one of them into its neighbour. A mesh can need more than one such move, one for each triangle the shape is in.
 
 A capsule whose segment goes into a convex hull leaves it by the shortest move. A shape against a heightmap has the
-depth of its deepest point, or of the deepest of the points sampled on a box or a capsule, and one wholly under the
-ground is in it.
+depth of its deepest corner (a mesh, a hull, an oriented box) or sample point (a box, a capsule), and is met at the
+middle of the points that deep; a sphere is measured under its centre. A shape wholly under the ground is in it.
 
 ## Phases
 
