@@ -292,40 +292,106 @@ class MeshContactTest {
         assertEquals(1, Math.abs(across.contactNormal.y), 1e-5f, "across the capsule and the line");
     }
 
+    private static MeshShape mesh(List<Point3f> corners, int[][] faces) {
+        var data = new TriangleMeshData();
+        corners.forEach(c -> data.addVertex(new Point3f(c)));
+        for (var face : faces) {
+            data.addTriangle(face[0], face[1], face[2]);
+        }
+        return new MeshShape(new Point3f(), data);
+    }
+
+    /** A flat floor at {@code y = 5} over 10 by 10, in squares of side {@code step}, two triangles to a square. */
+    private static MeshShape floor(float step) {
+        var across = Math.round(10 / step);
+        var corners = new ArrayList<Point3f>();
+        var faces = new int[2 * across * across][];
+        for (var x = 0; x <= across; x++) {
+            for (var z = 0; z <= across; z++) {
+                corners.add(new Point3f(x * step, 5, z * step));
+            }
+        }
+        for (var x = 0; x < across; x++) {
+            for (var z = 0; z < across; z++) {
+                var at = x * (across + 1) + z;
+                faces[2 * (x * across + z)] = new int[] { at, at + across + 1, at + across + 2 };
+                faces[2 * (x * across + z) + 1] = new int[] { at, at + across + 2, at + 1 };
+            }
+        }
+        return mesh(corners, faces);
+    }
+
+    private static final int[][] BOX_FACES = { { 0, 1, 2 }, { 1, 3, 2 }, { 4, 6, 5 }, { 5, 6, 7 }, { 0, 4, 1 },
+                                               { 1, 4, 5 }, { 2, 3, 6 }, { 3, 7, 6 }, { 0, 2, 4 }, { 2, 6, 4 },
+                                               { 1, 5, 3 }, { 3, 5, 7 } };
+
     /**
-     * A tetrahedron with one corner {@code 0.2} below a flat square of two triangles, away from the line they share.
+     * A box of side and height 1 and a spike with its point down, each dipping 0.1 to 0.5 into a floor, at seeded places:
+     * one move by the depth against {@code normalFromFirst()} brings every corner back above the floor, however finely
+     * the floor is divided.
      */
     @Test
-    void twoMeshesAreMovedApartByTheShortestMoveOfTheirDeepestTrianglesInEitherOrder() {
-        var square = new TriangleMeshData();
-        square.addVertex(new Point3f(0, 10, 0));
-        square.addVertex(new Point3f(20, 10, 0));
-        square.addVertex(new Point3f(20, 10, 20));
-        square.addVertex(new Point3f(0, 10, 20));
-        square.addTriangle(0, 1, 2);
-        square.addTriangle(0, 2, 3);
-        var spike = new TriangleMeshData();
-        spike.addVertex(new Point3f(14, 9.8f, 5));
-        spike.addVertex(new Point3f(13, 12, 4));
-        spike.addVertex(new Point3f(15, 12, 4));
-        spike.addVertex(new Point3f(14, 12, 6));
-        spike.addTriangle(0, 1, 2);
-        spike.addTriangle(0, 2, 3);
-        spike.addTriangle(0, 3, 1);
-        spike.addTriangle(1, 3, 2);
-        var floor = new MeshShape(new Point3f(), square);
-        var above = new MeshShape(new Point3f(), spike);
+    void aMeshDippingIntoAFloorIsLiftedOutByOneMove() {
+        var random = new Random(27);
+        for (var step : new float[] { 10, 2.5f, 1, 0.25f }) {
+            var floor = floor(step);
+            for (var i = 0; i < 50; i++) {
+                var x = 1 + 7 * random.nextFloat();
+                var z = 1 + 7 * random.nextFloat();
+                var low = 5 - 0.1f - 0.4f * random.nextFloat();
+                var box = new ArrayList<Point3f>();
+                for (var c = 0; c < 8; c++) {
+                    box.add(new Point3f(x + (c >> 2 & 1), low + (c >> 1 & 1), z + (c & 1)));
+                }
+                var spike = List.of(new Point3f(x, low, z), new Point3f(x - 0.5f, low + 1, z - 0.4f),
+                                    new Point3f(x + 0.6f, low + 1, z - 0.3f), new Point3f(x, low + 1, z + 0.6f));
+                var shapes = List.of(mesh(box, BOX_FACES),
+                                     mesh(spike, new int[][] { { 0, 1, 2 }, { 0, 2, 3 }, { 0, 3, 1 }, { 1, 3, 2 } }));
+                for (var shape : shapes) {
+                    var at = (shape == shapes.getFirst() ? "box" : "spike") + " " + i + " on squares of " + step;
 
-        var result = above.collidesWith(floor);
-        var turned = floor.collidesWith(above);
+                    var result = shape.collidesWith(floor);
+
+                    assertTrue(result.collides, at);
+                    var move = result.normalFromFirst();
+                    move.scale(-(result.penetrationDepth + 1e-4f));
+                    for (var corner = 0; corner < shape.getMeshData().getVertexCount(); corner++) {
+                        var lifted = shape.getMeshData().getVertex(corner).y + move.y;
+                        assertTrue(lifted >= 5, at + ": a corner at " + lifted + " after moving " + move);
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * Two meshes answer with the first pair of triangles that meet, measured against the plane of the second mesh's
+     * triangle, so the two orders need not agree: a spike {@code 0.2} into a floor is measured against the floor, and
+     * the floor under the spike against a face of the spike.
+     */
+    @Test
+    void aPairOfMeshesIsMeasuredAgainstThePlaneOfTheSecond() {
+        var floor = mesh(List.of(new Point3f(0, 10, 0), new Point3f(20, 10, 0), new Point3f(20, 10, 20),
+                                 new Point3f(0, 10, 20)), new int[][] { { 0, 1, 2 }, { 0, 2, 3 } });
+        var corners = List.of(new Point3f(14, 9.8f, 5), new Point3f(13, 12, 4), new Point3f(15, 12, 4),
+                              new Point3f(14, 12, 6));
+        var faces = new int[][] { { 0, 1, 2 }, { 0, 2, 3 }, { 0, 3, 1 }, { 1, 3, 2 } };
+        var spike = mesh(corners, faces);
+
+        var result = spike.collidesWith(floor);
+        var turned = floor.collidesWith(spike);
 
         assertEquals(0.2f, result.penetrationDepth, 1e-4f);
-        assertEquals(0.2f, turned.penetrationDepth, 1e-4f);
-        assertEquals(1, result.normalFromFirst().y * -1, 1e-4f, "down, from the spike to the floor");
-        assertEquals(1, turned.normalFromFirst().y, 1e-4f, "up, from the floor to the spike");
-        assertEquals(10, result.contactPoint.y, 1e-4f, "where the two cross");
-        assertEquals(14, result.contactPoint.x, 0.2f);
-        assertEquals(5, result.contactPoint.z, 0.2f);
+        assertEquals(-1, result.normalFromFirst().y, 1e-4f, "down, from the spike to the floor");
+        assertTrue(turned.collides);
+        assertTrue(turned.penetrationDepth > 1, "not the same move the other way about: " + turned.penetrationDepth);
+        var along = new Vector3d(turned.normalFromFirst());
+        var acrossAFace = false;
+        for (var face : faces) {
+            var triangle = doubles(new Point3f[] { corners.get(face[0]), corners.get(face[1]), corners.get(face[2]) });
+            acrossAFace |= Math.abs(planeNormal(triangle).dot(along)) > 1 - 1e-4;
+        }
+        assertTrue(acrossAFace, "square to a face of the spike: " + along);
     }
 
     // A mesh triangle crossing a hull

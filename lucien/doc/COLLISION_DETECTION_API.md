@@ -97,12 +97,14 @@ A sphere, a capsule or a convex hull against a mesh is answered by the triangle 
 triangle's corners does not matter. The depth of a sphere or a capsule is what its radius reaches past the nearest
 point of the triangle; when the centre or the segment meets the triangle, the move is along the triangle's normal, the
 shorter way off its plane. For a hull the move is the shortest that takes that one triangle out of the whole hull. Two
-meshes answer with the pair of triangles that needs the longest of the shortest moves apart, which can be off an edge of
-one of them into its neighbour. A mesh can need more than one such move, one for each triangle the shape is in.
+meshes answer with the first pair of triangles met, measured against the plane of the second mesh's triangle, so the two
+orders can give different depths and directions. A mesh can need more than one move, one for each triangle the shape is
+in.
 
 A capsule whose segment goes into a convex hull leaves it by the shortest move. A shape against a heightmap has the
-depth of its deepest corner (a mesh, a hull, an oriented box) or sample point (a box, a capsule), and is met at the
-middle of the points that deep; a sphere is measured under its centre. A shape wholly under the ground is in it.
+depth of its deepest corner (a mesh, a hull) or sample point (a box on its bottom, an oriented box on all its faces, a
+capsule along its segment), and is met at the middle of the points that deep; a sphere is measured under its centre. A
+shape wholly under the ground is in it.
 
 ## Phases
 

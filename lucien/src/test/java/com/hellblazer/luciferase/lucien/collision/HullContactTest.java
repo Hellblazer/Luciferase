@@ -13,6 +13,7 @@ import java.util.List;
 import java.util.Random;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -188,4 +189,26 @@ class HullContactTest {
         assertTrue(apart > 1000 && met > 1000, apart + " apart, " + met + " meeting");
         assertEquals(List.of(), wrong.subList(0, Math.min(3, wrong.size())), wrong.size() + " wrong");
     }
+    /**
+     * Triangles in the plane of a flat hull are apart only across an edge of one of them: those clear of the hull, with
+     * boxes that overlap its box, are not reported, and those on it are.
+     */
+    @Test
+    void aTriangleInThePlaneOfAFlatHullMeetsItOnlyWhereTheyOverlap() {
+        var hull = new ConvexHullShape(new Point3f(), List.of(new Point3f(9, 10, 9), new Point3f(17, 10, 10),
+                                                              new Point3f(11, 10, 18)));
+        var clear = new Point3f[][] {
+        { new Point3f(15, 10, 15), new Point3f(17, 10, 16), new Point3f(16, 10, 18) },
+        { new Point3f(13, 10, 9), new Point3f(16, 10, 9.2f), new Point3f(15, 10, 9.4f) },
+        { new Point3f(9, 10, 13), new Point3f(9.2f, 10, 15), new Point3f(9.5f, 10, 16) } };
+        for (var i = 0; i < clear.length; i++) {
+            assertFalse(MeshContactTest.mesh(clear[i]).collidesWith(hull).collides, "clear triangle " + i);
+        }
+        var on = new Point3f[][] { { new Point3f(12, 10, 11), new Point3f(14, 10, 11), new Point3f(13, 10, 13) },
+                                   { new Point3f(14, 10, 13), new Point3f(19, 10, 15), new Point3f(15, 10, 17) } };
+        for (var i = 0; i < on.length; i++) {
+            assertTrue(MeshContactTest.mesh(on[i]).collidesWith(hull).collides, "overlapping triangle " + i);
+        }
+    }
+
 }

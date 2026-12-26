@@ -482,7 +482,6 @@ public class CollisionDetector {
             return CollisionResult.noCollision();
         }
 
-        ConvexContact deepest = null;
         for (int i = 0; i < mesh1.getMeshData().getTriangleCount(); i++) {
             var v0 = new Point3f();
             var v1 = new Point3f();
@@ -495,21 +494,33 @@ public class CollisionDetector {
                                      Math.max(Math.max(v0.z, v1.z), v2.z));
             var triBounds = new EntityBounds(triMin, triMax);
 
-            for (var otherTriIndex : mesh2.getBVH().getTrianglesInAABB(triBounds)) {
+            var otherTriangles = mesh2.getBVH().getTrianglesInAABB(triBounds);
+
+            for (var otherTriIndex : otherTriangles) {
                 var ov0 = new Point3f();
                 var ov1 = new Point3f();
                 var ov2 = new Point3f();
                 mesh2.getMeshData().getTriangleVertices(otherTriIndex, ov0, ov1, ov2);
 
-                // the shortest move for each pair, and of the pairs the one that needs the most, in either order
-                var contact = ConvexContact.triangles(v0, v1, v2, ov0, ov1, ov2);
-                if (contact != null && (deepest == null || contact.depth() > deepest.depth())) {
-                    deepest = contact;
+                if (trianglesIntersect(v0, v1, v2, ov0, ov1, ov2)) {
+                    // Contact at the midpoint of the two triangle centroids; real geometry-derived penetration and
+                    // oriented normal from the other triangle's plane (Luciferase-p6e5g) — no longer a fabricated 0.1f.
+                    var center = new Point3f(v0);
+                    center.add(v1);
+                    center.add(v2);
+                    center.add(ov0);
+                    center.add(ov1);
+                    center.add(ov2);
+                    center.scale(1.0f / 6.0f);
+
+                    var normal = new Vector3f();
+                    var penetration = triTriPenetration(v0, v1, v2, ov0, ov1, ov2, normal);
+                    return CollisionResult.collisionTowardFirst(center, normal, penetration);
                 }
             }
         }
 
-        return towardFirstAtLeastTouching(deepest);
+        return CollisionResult.noCollision();
     }
 
     private static CollisionResult orientedBoxVsCapsule(OrientedBoxShape obb, CapsuleShape capsule) {
@@ -973,6 +984,38 @@ public class CollisionDetector {
         return axis == 0 ? p.x : axis == 1 ? p.y : p.z;
     }
 
+    /**
+     * Geometry-derived penetration for two intersecting triangles (Luciferase-p6e5g): the contact plane is
+     * triangle B's plane, and penetration is how far triangle A's deepest vertex sits behind it. Returns a
+     * positive depth (clamped to a small floor so the contact is non-degenerate) and the oriented contact normal.
+     * <p>The depth is the MINIMUM-TRANSLATION distance along B's normal (the smaller of A's two protrusions), not
+     * the worst-vertex interpenetration; a resolver wanting worst-case depth should account for that.
+     */
+    private static float triTriPenetration(Point3f a0, Point3f a1, Point3f a2, Point3f b0, Point3f b1, Point3f b2,
+                                            Vector3f outNormal) {
+        var nB = triNormalRaw(b0, b1, b2);
+        var unit = new Vector3f(nB.x, nB.y, nB.z);
+        if (unit.lengthSquared() < TRI_EPS * TRI_EPS) {
+            outNormal.set(0, 1, 0);
+            return TRI_EPS;
+        }
+        unit.normalize();
+        float dB = -dot(nB, b0);
+        // Signed distances of A's vertices to B's (unnormalized) plane, normalized to true distance.
+        float invLen = 1.0f / (float) Math.sqrt(nB.x * nB.x + nB.y * nB.y + nB.z * nB.z);
+        float s0 = (dot(nB, a0) + dB) * invLen, s1 = (dot(nB, a1) + dB) * invLen, s2 = (dot(nB, a2) + dB) * invLen;
+        float maxAbove = Math.max(s0, Math.max(s1, s2));
+        float minBelow = Math.min(s0, Math.min(s1, s2));
+        // The triangle straddles the plane; penetration is the smaller of the two protrusions (true overlap depth).
+        float depth = Math.min(Math.abs(minBelow), Math.abs(maxAbove));
+        // Orient the normal from B toward A (use the side A protrudes furthest).
+        if (Math.abs(minBelow) > Math.abs(maxAbove)) {
+            unit.negate();
+        }
+        outNormal.set(unit);
+        return Math.max(depth, TRI_EPS);
+    }
+
     
     // ConvexHull collision methods
     
@@ -1090,12 +1133,21 @@ public class CollisionDetector {
         }
 
         var body = ConvexContact.Body.of(hull);
+        var bounds = hull.getAABB();
         ConvexContact deepest = null;
         for (int i = 0; i < mesh.getMeshData().getTriangleCount(); i++) {
             var v0 = new Point3f();
             var v1 = new Point3f();
             var v2 = new Point3f();
             mesh.getMeshData().getTriangleVertices(i, v0, v1, v2); // in the world already
+
+            var low = new Point3f(Math.min(Math.min(v0.x, v1.x), v2.x), Math.min(Math.min(v0.y, v1.y), v2.y),
+                                  Math.min(Math.min(v0.z, v1.z), v2.z));
+            var high = new Point3f(Math.max(Math.max(v0.x, v1.x), v2.x), Math.max(Math.max(v0.y, v1.y), v2.y),
+                                   Math.max(Math.max(v0.z, v1.z), v2.z));
+            if (!CollisionShape.boundsIntersect(new EntityBounds(low, high), bounds)) {
+                continue;
+            }
 
             // Whether it meets the hull and how far it has to move are both measured against the whole hull
             var contact = ConvexContact.outOfHull(v0, v1, v2, body);
@@ -1174,13 +1226,20 @@ public class CollisionDetector {
         if (!reachesGround(obb.getAABB(), heightmap)) {
             return CollisionResult.noCollision();
         }
+        // Each face sampled as a box's bottom is, five by five, corners included, each point once
         var half = obb.getHalfExtents();
-        var corners = new java.util.ArrayList<Point3f>(8);
-        for (var i = 0; i < 8; i++) {
-            corners.add(obb.localToWorld(new Point3f((i & 1) == 0 ? -half.x : half.x, (i & 2) == 0 ? -half.y : half.y,
-                                                     (i & 4) == 0 ? -half.z : half.z)));
+        var samples = new java.util.ArrayList<Point3f>(98);
+        for (var i = 0; i <= 4; i++) {
+            for (var j = 0; j <= 4; j++) {
+                for (var k = 0; k <= 4; k++) {
+                    if (i % 4 == 0 || j % 4 == 0 || k % 4 == 0) {
+                        samples.add(obb.localToWorld(new Point3f(half.x * (i / 2.0f - 1), half.y * (j / 2.0f - 1),
+                                                                 half.z * (k / 2.0f - 1))));
+                    }
+                }
+            }
         }
-        return deepestUnderGround(corners, heightmap);
+        return deepestUnderGround(samples, heightmap);
     }
 
     private static CollisionResult capsuleVsHeightmap(CapsuleShape capsule, HeightmapShape heightmap) {

@@ -106,6 +106,39 @@ class HeightmapContactTest {
         }
     }
 
+    /** Ground 9 high, rising to 11 at a peak at (10, 10), or along a crest at x = 10. */
+    private static HeightmapShape hill(boolean crest) {
+        var heights = new float[21][21];
+        for (var x = 0; x < heights.length; x++) {
+            for (var z = 0; z < heights[x].length; z++) {
+                var out = crest ? Math.abs(x - 10) : Math.max(Math.abs(x - 10), Math.abs(z - 10));
+                heights[x][z] = Math.max(9, 11 - out);
+            }
+        }
+        return new HeightmapShape(new Point3f(), heights, 1);
+    }
+
+    /** Every corner of the box is clear of the ground: only the middle of its bottom is in it. */
+    @Test
+    void aHillUnderTheMiddleOfAnOrientedBoxIsMet() {
+        var middle = new Point3f(10, 12, 10);
+        var half = new Vector3f(2, 2, 2);
+        for (var crest : new boolean[] { false, true }) {
+            var expected = new BoxShape(middle, half).collidesWith(hill(crest)).penetrationDepth;
+            assertEquals(1, expected, 1e-5f);
+            for (var angle : new float[] { 0, 0.5f }) {
+                var turn = new javax.vecmath.Matrix3f();
+                turn.rotY(angle);
+
+                var result = new OrientedBoxShape(middle, half, turn).collidesWith(hill(crest));
+
+                var at = (crest ? "crest" : "peak") + ", turned " + angle;
+                assertTrue(result.collides, at);
+                assertEquals(expected, result.penetrationDepth, 1e-5f, at);
+            }
+        }
+    }
+
     /** Below all of the ground, where the shape's box and the heightmap's box do not meet. */
     @Test
     void aShapeWhollyUnderTheGroundIsInIt() {
