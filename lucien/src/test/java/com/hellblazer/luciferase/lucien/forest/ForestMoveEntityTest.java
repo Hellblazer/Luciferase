@@ -15,6 +15,7 @@ import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.MethodSource;
 
 import javax.vecmath.Point3f;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -164,6 +165,35 @@ class ForestMoveEntityTest {
         assertTrue(moved.get(), "the move ran while the tree was being added");
         assertEquals(1, forest.trackedEntityCount(to), "counted where it went");
         assertEquals(0, forest.trackedEntityCount(from), "not where it was");
+    }
+
+    /** A tree can be moved into as soon as it can be seen: its level lists it by then. */
+    @Test
+    void anEntityMovedIntoATreeBeingAddedIsFoundByALevelQuery() {
+        var forest = new HierarchicalForest<MortonKey, LongEntityID, String>(ids);
+        var source = index();
+        var from = forest.addTree(source);
+        source.insert(E, AT, (byte) 10, "content");
+        var found = new ArrayList<List<LongEntityID>>();
+        var moved = new AtomicBoolean();
+        var target = new Octree<LongEntityID, String>(ids, 10, (byte) 20) {
+            /** Read as the forest counts what the tree it has just published holds. */
+            @Override
+            public int entityCount() {
+                for (var tree : forest.getAllTrees()) {
+                    if (tree.getSpatialIndex() == this && moved.compareAndSet(false, true)) {
+                        assertTrue(forest.moveEntity(E, from, tree.getTreeId()), "moved");
+                        found.add(forest.hierarchicalKNN(AT, 1));
+                        found.add(forest.hierarchicalQuery(AT, 5, HierarchicalForest.QueryMode.ALL_LEVELS));
+                    }
+                }
+                return super.entityCount();
+            }
+        };
+
+        forest.addTree(target);
+
+        assertEquals(List.of(List.of(E), List.of(E)), found);
     }
 
     /**

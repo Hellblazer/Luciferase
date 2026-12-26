@@ -239,35 +239,23 @@ public class HierarchicalForest<Key extends SpatialKey<Key>, ID extends EntityID
         }
     }
     
-    @Override
-    public String addTree(AbstractSpatialIndex<Key, ID, Content> spatialIndex, TreeMetadata metadata) {
-        var treeId = super.addTree(spatialIndex, metadata);
-        
-        // The level was recorded before the tree could be seen; its level lists it once it can be chosen. It can be
-        // gone already: a removal drops the record and then the listing, so the record is looked at again once listed
-        var level = treeLevels.get(treeId);
-        if (level != null) {
-            levels.get(level).treeIds.add(treeId);
-            if (!treeLevels.containsKey(treeId)) {
-                levels.get(level).treeIds.remove(treeId);
-            }
-        }
-        
-        log.debug("Added tree {} at hierarchy level {}", treeId, level);
-        
-        return treeId;
-    }
-    
+    /**
+     * The tree's level, and its place in that level's list, are recorded before the tree can be seen: a move into it
+     * takes the level, and a level query finds what was moved. A list that names a tree not yet in the forest is passed
+     * over.
+     */
     @Override
     void treePublishing(String treeId, TreeMetadata metadata) {
         int level = 0;
         if (metadata != null) {
             var levelProp = metadata.getProperty("hierarchyLevel", Integer.class);
             if (levelProp != null) {
-                level = Math.min(levelProp, hierarchyConfig.maxLevels - 1);
+                level = Math.max(0, Math.min(levelProp, hierarchyConfig.maxLevels - 1));
             }
         }
         treeLevels.put(treeId, level);
+        levels.get(level).treeIds.add(treeId);
+        log.debug("Adding tree {} at hierarchy level {}", treeId, level);
     }
 
     @Override
