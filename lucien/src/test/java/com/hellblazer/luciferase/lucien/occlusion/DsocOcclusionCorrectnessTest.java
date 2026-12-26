@@ -83,12 +83,16 @@ class DsocOcclusionCorrectnessTest {
     static final Scenario[] SCENARIOS = { SLABS, WALLS, ORBIT, INSIDE, NEAR, MOVING };
 
     static Stream<DsocOcclusionScene.Kind> kinds() {
-        return Stream.concat(Stream.of(DsocOcclusionScene.KINDS),
-                             Stream.of(DsocOcclusionScene.SFC_LIMITED, DsocOcclusionScene.PYRAMID_LIMITED));
+        return Stream.of(DsocOcclusionScene.KINDS);
+    }
+
+    /** The kinds the oracle tests run on: also two whose boxes a small spanning limit files coarser. */
+    static Stream<DsocOcclusionScene.Kind> oracleKinds() {
+        return Stream.concat(kinds(), Stream.of(DsocOcclusionScene.SFC_LIMITED, DsocOcclusionScene.PYRAMID_LIMITED));
     }
 
     static Stream<Arguments> kindsAndScenarios() {
-        return kinds().flatMap(k -> Stream.of(SCENARIOS).map(sc -> Arguments.of(k, sc)));
+        return oracleKinds().flatMap(k -> Stream.of(SCENARIOS).map(sc -> Arguments.of(k, sc)));
     }
 
     @SuppressWarnings("rawtypes")
@@ -295,7 +299,7 @@ class DsocOcclusionCorrectnessTest {
      * with itself.
      */
     @ParameterizedTest(name = "{0}")
-    @MethodSource("kinds")
+    @MethodSource("oracleKinds")
     void theShippedCullDropsNothingOnTheMovingScene(DsocOcclusionScene.Kind kind) throws Exception {
         long culled = 0;
         int deferredSeen = 0;
