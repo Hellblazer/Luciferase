@@ -335,12 +335,12 @@ jobs:
 
       # -Pci-batch-5: the CHOAM cluster scenes (consensus/choam), in one surefire JVM, so that
       # no two clusters and no other test class compete with them for the runner's CPUs
-      # (Luciferase-ut59r). It runs after a failed batch 2 too, as these classes did when they
-      # were part of it.
+      # (Luciferase-ut59r). The profile in simulation/pom.xml pins the one JVM. This step runs
+      # after a failed batch 2 too, as these classes did when they were part of it.
       - name: Test Batch 2, CHOAM cluster scenes (one JVM)
         if: ${{ !cancelled() && steps.batch2.outcome != 'skipped' }}
         run: |
-          ./mvnw -batch-mode surefire:test -pl simulation -Pci-batch-5 -Dtest.forks=1 --file pom.xml
+          ./mvnw -batch-mode surefire:test -pl simulation -Pci-batch-5 --file pom.xml
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PACKAGES_TOKEN: ${{ secrets.PACKAGES_TOKEN || secrets.GITHUB_TOKEN }}

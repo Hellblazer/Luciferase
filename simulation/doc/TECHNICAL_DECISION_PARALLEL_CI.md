@@ -55,12 +55,13 @@ compile (saves cache luciferase-maven-${{ github.sha }})
 
 ## Test distribution
 
-The four simulation batches are Maven profiles `ci-batch-1` to `ci-batch-4` in `simulation/pom.xml`. Each profile sets surefire `<include>` patterns. The batches are run with `surefire:test`, after the compile job has built the classes.
+The simulation tests are in five Maven profiles, `ci-batch-1` to `ci-batch-5` in `simulation/pom.xml`, run by four jobs: `test-batch-2` runs `ci-batch-2` and then `ci-batch-5`. Each profile sets surefire `<include>` patterns. The batches are run with `surefire:test`, after the compile job has built the classes.
 
 | Batch | Profile | Test packages (surefire includes) |
 |-------|---------|-----------------------------------|
 | 1 | `ci-batch-1` | bubble, behavior, metrics (including topology/metrics), validation, tumbler, viz, spatial, lifecycle, config, events (including topology/events), and `SingleBubble*Test` in the top-level simulation package |
-| 2 | `ci-batch-2` | von, transport, integration (the top-level simulation/integration package), topology (top-level classes only), animation, entity, persistence, scheduling, tick, examples, consensus/choam |
+| 2 | `ci-batch-2` | von, transport, integration (the top-level simulation/integration package), topology (top-level classes only), animation, entity, persistence, scheduling, tick, examples |
+| 2, second step | `ci-batch-5` | consensus/choam, in one surefire JVM (the profile pins it); runs after a failed first step too |
 | 3 | `ci-batch-3` | causality, distributed/migration, distributed/grid |
 | 4 | `ci-batch-4` | distributed (top level), distributed/integration, distributed/network, delos, consensus (including consensus/committee/integration, without consensus/choam), ghost |
 | Other | none (module list) | grpc, common, lucien, lucien-distributed, sentry, render, portal |
