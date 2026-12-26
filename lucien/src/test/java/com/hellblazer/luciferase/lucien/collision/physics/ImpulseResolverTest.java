@@ -458,6 +458,9 @@ public class ImpulseResolverTest {
         var unit = new Vector3f(1, 1, 1);
         var post = new CapsuleShape(new Point3f(12, 11, 12), new Point3f(12, 13, 12), 1);
         var block = new BoxShape(middle, half);
+        var piercing = new CapsuleShape(new Point3f(13, 10, 12), new Point3f(13, 14, 12), 0.5f);
+        // through a corner of the box, its point nearest the box's middle clear of it
+        var clipping = new CapsuleShape(new Point3f(15.056f, 11.622f, 12), new Point3f(14.211f, 13.435f, 12), 0.1f);
         var turned = new OrientedBoxShape(middle, half, identity);
         return List.of(
         new Overlap("sphere, ground", new SphereShape(resting, 1), resting, ground, below),
@@ -478,6 +481,13 @@ public class ImpulseResolverTest {
         new Overlap("capsule standing in a mesh", standing, new Point3f(10, 10.9f, 10), flat, below),
         new Overlap("box, capsule", new BoxShape(inside, unit), inside, post, middle),
         new Overlap("oriented box, capsule", new OrientedBoxShape(inside, unit, identity), inside, post, middle),
+        new Overlap("box, capsule through it", new BoxShape(inside, unit), inside, piercing, middle),
+        new Overlap("oriented box, capsule through it", new OrientedBoxShape(inside, unit, identity), inside, piercing,
+                    middle),
+        new Overlap("box, capsule clipping a corner", new BoxShape(inside, unit), inside, clipping,
+                    new Point3f(14.633f, 12.528f, 12)),
+        new Overlap("oriented box, capsule clipping a corner", new OrientedBoxShape(inside, unit, identity), inside,
+                    clipping, new Point3f(14.633f, 12.528f, 12)),
         new Overlap("capsule, capsule",
                     new CapsuleShape(new Point3f(13.5f, 11, 12), new Point3f(13.5f, 13, 12), 1), inside, post, middle),
         new Overlap("box, oriented box", new BoxShape(outside, unit), outside, turned, middle),

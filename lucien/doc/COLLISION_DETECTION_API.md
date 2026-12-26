@@ -101,6 +101,13 @@ meshes answer with the first pair of triangles met, measured against the plane o
 orders can give different depths and directions. A mesh can need more than one move, one for each triangle the shape is
 in.
 
+A capsule against a box or an oriented box is answered by the shortest move that takes the two apart. Where the
+capsule's segment stays outside the box, that move is away from the box's nearest point, by what the radius reaches past
+it, and the point is the contact. Where the segment meets the box, the move takes the segment out and goes the radius
+more; the contact is a point of both shapes, out along the move from the deepest part of the segment inside. A capsule
+whose segment has no length is answered as a sphere is, except with its centre inside the box: a sphere then reports its
+radius for a depth and its centre for the contact, and one move by that depth does not clear it.
+
 A capsule whose segment goes into a convex hull leaves it by the shortest move. A shape against a heightmap has the
 depth of its deepest corner (a mesh, a hull) or sample point (a box on its bottom, an oriented box on all its faces, a
 capsule along its segment), and is met at the middle of the points that deep; a sphere is measured under its centre. A
