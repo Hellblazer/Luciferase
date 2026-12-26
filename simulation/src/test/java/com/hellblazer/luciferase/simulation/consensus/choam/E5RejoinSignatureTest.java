@@ -11,7 +11,10 @@ import com.hellblazer.delos.choam.Session;
 import com.hellblazer.delos.choam.proto.SubmitResult;
 import com.hellblazer.delos.utils.Utils;
 import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.MethodOrderer;
+import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.TestMethodOrder;
 import org.junit.jupiter.api.Timeout;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -64,9 +67,13 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * from stores do so while the others are still in the view the member left. Each test reads the restarted member's
  * failure future and {@code active()} at its end: no failure has been reported. {@code active()} is false for a member
  * that is still synchronizing, which is not a shutdown, and true for one that is too far behind to count.
+ * <p>
+ * The methods run cheapest first and the ones that wait for epochs last. In CI this class starts while the other test
+ * JVMs warm up, and the same five epochs took 16 s then and 4 s some minutes later (run 51973422512).
  *
  * @author hal.hildebrand
  */
+@TestMethodOrder(MethodOrderer.OrderAnnotation.class)
 class E5RejoinSignatureTest {
 
     private static final Logger   log        = LoggerFactory.getLogger(E5RejoinSignatureTest.class);
@@ -162,6 +169,7 @@ class E5RejoinSignatureTest {
     }
 
     @Test
+    @Order(3)
     @Timeout(value = 60, unit = TimeUnit.SECONDS)
     void aMemberRestartedFiveEpochsBehindHasItsSeatByNameAndFollowsTheChain(@WorkDirectory Path dir)
     throws Exception {
@@ -212,6 +220,7 @@ class E5RejoinSignatureTest {
 
     /** The same stops and restart, with the member still in the others' epoch when it is back: it counts. */
     @Test
+    @Order(1)
     @Timeout(value = 60, unit = TimeUnit.SECONDS)
     void aMemberRestartedInTheEpochTheOthersAreInCountsTowardsTheQuorum(@WorkDirectory Path dir) throws Exception {
         try (var ethereal = LogWatch.only("com.hellblazer.delos.ethereal.Ethereal", "Epoch: {} is as far");
@@ -236,6 +245,7 @@ class E5RejoinSignatureTest {
 
     /** The last distance at which the others still hold the epoch it was in. */
     @Test
+    @Order(8)
     @Timeout(value = 60, unit = TimeUnit.SECONDS)
     void aMemberRestartedFourEpochsBehindCountsTowardsTheQuorum(@WorkDirectory Path dir) throws Exception {
         countsAgainAfter(dir, 4);
@@ -243,6 +253,7 @@ class E5RejoinSignatureTest {
 
     /** On Delos 0.5.2, which held two epochs, such a member halted. */
     @Test
+    @Order(7)
     @Timeout(value = 60, unit = TimeUnit.SECONDS)
     void aMemberRestartedTwoEpochsBehindCountsTowardsTheQuorum(@WorkDirectory Path dir) throws Exception {
         countsAgainAfter(dir, 2);
@@ -277,6 +288,7 @@ class E5RejoinSignatureTest {
      * its reach; here either can come alone, so neither is asserted.
      */
     @Test
+    @Order(9)
     @Timeout(value = 60, unit = TimeUnit.SECONDS)
     void aMemberRestartedFiveEpochsBehindHaltsAndNothingIsDecidedWithItsSeat(@WorkDirectory Path dir) throws Exception {
         try (var ethereal = LogWatch.only("com.hellblazer.delos.ethereal.Ethereal", OPENED, CLOSED, "Epoch: {} is as far");
@@ -303,6 +315,7 @@ class E5RejoinSignatureTest {
      * it, so from its stores it comes back five or more behind and halts too.
      */
     @Test
+    @Order(10)
     @Timeout(value = 60, unit = TimeUnit.SECONDS)
     void besideAMemberHaltedFiveEpochsBehindASecondThatStopsHaltsTooAndTheLogStays(@WorkDirectory Path dir)
     throws Exception {
@@ -450,6 +463,7 @@ class E5RejoinSignatureTest {
      * decided in the view it joined.
      */
     @Test
+    @Order(4)
     @Timeout(value = 60, unit = TimeUnit.SECONDS)
     void aMemberRestartedWithEmptyStoresHasNoSeatButItsSubmissionsAreDecidedInTheViewItJoined(@WorkDirectory Path dir)
     throws Exception {
@@ -485,6 +499,7 @@ class E5RejoinSignatureTest {
      * {@code Committee.viewFor}, {@code DynamicContextImpl.uniqueSuccessors}). Among five, one is left out of each.
      */
     @Test
+    @Order(6)
     @Timeout(value = 60, unit = TimeUnit.SECONDS)
     void aMemberRestartedWithEmptyStoresTakesASeatOnceALaterViewHasBegun(@WorkDirectory Path dir) throws Exception {
         try (var cluster = started(fourMembers(dir, SHORT_VIEWS))) {
@@ -514,6 +529,7 @@ class E5RejoinSignatureTest {
      * end, and only a later view would seat them.
      */
     @Test
+    @Order(2)
     @Timeout(value = 60, unit = TimeUnit.SECONDS)
     void twoMembersRestartedInOneViewWithEmptyStoresStopTheLog(@WorkDirectory Path dir) throws Exception {
         try (var ethereal = LogWatch.only("com.hellblazer.delos.ethereal.Ethereal", OPENED);
@@ -548,6 +564,7 @@ class E5RejoinSignatureTest {
      * a third member stopped after them, the two of them and the fourth decide.
      */
     @Test
+    @Order(5)
     @Timeout(value = 60, unit = TimeUnit.SECONDS)
     void twoMembersRestartedInOneViewKeepingTheirStoresHaveTheirSeats(@WorkDirectory Path dir) throws Exception {
         try (var cluster = started(fourMembers(dir, LONG_EPOCHS))) {
