@@ -81,10 +81,11 @@ class E5RejoinSignatureTest {
     private static final ChoamSettings LONG_VIEWS  = ChoamSettings.standard().withEpochs(33, 120);
     /** Epochs so long that the cluster does not leave the first one while a member is away. */
     private static final ChoamSettings LONG_EPOCHS = ChoamSettings.standard().withEpochs(2_000, 3);
-    /** Epochs of a few seconds, so that the others can be held a chosen number of them on. */
-    private static final ChoamSettings STEPPED     = ChoamSettings.standard().withEpochs(80, 60);
-    /** Shorter ones, for the test that waits for ten of them in one method. */
-    private static final ChoamSettings QUICK_STEPPED = ChoamSettings.standard().withEpochs(50, 60);
+    /**
+     * Epochs of a second or two, so that the others can be held a chosen number of them on, and five of them pass well
+     * within {@link #WAIT}. With 80 units an epoch took about 4 s, and five took about as long as the wait.
+     */
+    private static final ChoamSettings STEPPED     = ChoamSettings.standard().withEpochs(33, 60);
     /** Views that end while the test runs. */
     private static final ChoamSettings SHORT_VIEWS = ChoamSettings.standard().withEpochs(33, 6);
 
@@ -255,7 +256,7 @@ class E5RejoinSignatureTest {
     void besideAMemberHaltedFiveEpochsBehindASecondThatStopsHaltsTooAndTheLogStays(@WorkDirectory Path dir)
     throws Exception {
         try (var ethereal = LogWatch.only("com.hellblazer.delos.ethereal.Ethereal", OPENED);
-             var cluster = seats(dir, QUICK_STEPPED).start()) {
+             var cluster = seats(dir, STEPPED).start()) {
             var seats = Seats.of(cluster);
             var survivor = seats.outside();
             var stoppedIn = heldBehind(cluster, ethereal, seats, 5);
