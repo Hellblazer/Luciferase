@@ -123,13 +123,24 @@ public class CollisionDetector {
         from.sub(centre);
         var to = new Point3d(capsule.getEndpoint2());
         to.sub(centre);
-        var contact = ConvexContact.capsuleInBox(from, to, capsule.getRadius(), new Vector3d(box.getHalfExtents()));
+        var contact = ConvexContact.capsuleInBox(from, to, capsule.getRadius(), new Vector3d(box.getHalfExtents()),
+                                                 rounding(box.getPosition()));
         if (contact == null) {
             return CollisionResult.noCollision();
         }
         var point = new Point3f(contact.point());
         point.add(box.getPosition());
         return CollisionResult.collision(point, contact.normal(), contact.depth());
+    }
+
+    /**
+     * What floats can put one end of a capsule's segment off against the other where a box stands: four steps between
+     * floats at the largest coordinate of its place. The capsule's own ends add nothing to it. Where it touches the box
+     * they are about as large as the box's place or its size, which the tolerance already counts, and an end far out on
+     * a long capsule tilts the part over the box by no more than its step times the share of the capsule that part is.
+     */
+    private static double rounding(Point3f boxAt) {
+        return 4 * Math.ulp(Math.max(Math.abs(boxAt.x), Math.max(Math.abs(boxAt.y), Math.abs(boxAt.z))));
     }
 
     // Sphere collision methods
@@ -501,7 +512,8 @@ public class CollisionDetector {
             end.sub(new Point3d(obb.getPosition()));
             back.transform(end);
         }
-        var contact = ConvexContact.capsuleInBox(from, to, capsule.getRadius(), new Vector3d(obb.getHalfExtents()));
+        var contact = ConvexContact.capsuleInBox(from, to, capsule.getRadius(), new Vector3d(obb.getHalfExtents()),
+                                                 rounding(obb.getPosition()));
         if (contact == null) {
             return CollisionResult.noCollision();
         }

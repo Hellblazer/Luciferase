@@ -479,34 +479,53 @@ class CapsuleBoxContactTest {
         assertEquals(cases, tally.through);
     }
 
-    /** A level box and seven turned ones of the same size, away from the origin. */
+    /**
+     * Boxes of the half sides given: a level one and seven turned ones near the origin, eight turned ones at each of
+     * three distances from it, where a float says less exactly where a thing is, and eight a hundredth the size. A
+     * case's radius here is the unit its figures are in.
+     */
     private static List<Case> turns(Vector3f half) {
         var random = new Random(3);
-        var centre = new Point3f(3, -2, 5);
         var boxes = new ArrayList<Case>();
-        boxes.add(new Case(centre, half, null, centre, centre, 1));
-        for (var i = 0; i < 7; i++) {
-            boxes.add(new Case(centre, half, random(random, true, 1, 0, 0).turn(), centre, centre, 1));
+        for (var placement : new float[][] { { 1, 0 }, { 1, 100 }, { 1, 1000 }, { 1, 100_000 }, { 0.01f, 10 } }) {
+            var unit = placement[0];
+            var centre = new Point3f(placement[1] + 3, placement[1] - 2, placement[1] + 5);
+            var sides = new Vector3f(half);
+            sides.scale(unit);
+            for (var i = 0; i < 8; i++) {
+                var level = placement[1] == 0 && i == 0;
+                var turn = level ? null : random(random, true, 1, 0, 0).turn();
+                boxes.add(new Case(centre, sides, turn, centre, centre, unit));
+            }
         }
         return boxes;
     }
 
     /**
-     * A capsule against the box, both given in the box's frame, is met at the point given, that deep, the box's top
-     * face's way out.
+     * A capsule against the box, both given in the box's frame and in its unit, is met at the point given, that deep,
+     * the box's top face's way out.
      */
     private static void assertMet(Case box, Point3f from, Point3f to, float radius, float depth, Point3f contact) {
-        var capsule = new CapsuleShape(new Point3f(box.world(from.x, from.y, from.z)),
-                                       new Point3f(box.world(to.x, to.y, to.z)), radius);
+        var unit = box.radius();
+        var centre = box.centre();
+        var tolerance = 1e-4f * unit + 8 * Math.ulp(Math.max(Math.abs(centre.x),
+                                                            Math.max(Math.abs(centre.y), Math.abs(centre.z))));
+        var capsule = new CapsuleShape(new Point3f(box.world(from.x * unit, from.y * unit, from.z * unit)),
+                                       new Point3f(box.world(to.x * unit, to.y * unit, to.z * unit)), radius * unit);
         var result = box.box().collidesWith(capsule);
-        var at = "from " + from + " to " + to + " radius " + radius + (box.turn() == null ? "" : " turned " + box.turn());
+        var at = "from " + from + " to " + to + " radius " + radius + " in units of " + unit + " about " + centre
+                 + (box.turn() == null ? "" : " turned " + box.turn());
         assertTrue(result.collides, at);
-        assertEquals(depth, result.penetrationDepth, 1e-4f, at);
-        var up = new Vector3f(box.world(0, 1, 0));
-        up.sub(box.centre());
-        assertTrue(result.normalFromFirst().epsilonEquals(up, 1e-4f), at + ": " + result.normalFromFirst());
-        var expected = new Point3f(box.world(contact.x, contact.y, contact.z));
-        assertTrue(result.contactPoint.epsilonEquals(expected, 1e-4f), at + ": " + result.contactPoint + " not " + expected);
+        assertEquals(depth * unit, result.penetrationDepth, tolerance, at);
+        var up = new Vector3f(0, 1, 0);
+        if (box.turn() != null) {
+            box.turn().transform(up);
+        }
+        // the ends are only as exact as floats are out here, which tilts the segment and so the way out by that much
+        assertTrue(result.normalFromFirst().epsilonEquals(up, tolerance / unit), at + ": " + result.normalFromFirst());
+        var expected = new Point3f(box.world(contact.x * unit, contact.y * unit, contact.z * unit));
+        assertTrue(result.contactPoint.epsilonEquals(expected, tolerance),
+                   at + ": " + result.contactPoint + " not " + expected);
     }
 
     @Test
@@ -517,6 +536,9 @@ class CapsuleBoxContactTest {
                       new Point3f(-0.5f, 1, 0.5f));
             // past one edge of the face: the part over the box runs from -1 to 2
             assertMet(box, new Point3f(-1, 1.5f, 0), new Point3f(5, 1.5f, 0), 1, 0.5f, new Point3f(0.5f, 1, 0));
+            // sunk until its axis is just under the face
+            assertMet(box, new Point3f(-1.5f, 0.95f, 0.5f), new Point3f(0.5f, 0.95f, 0.5f), 0.25f, 0.3f,
+                      new Point3f(-0.5f, 1, 0.5f));
         }
     }
 
