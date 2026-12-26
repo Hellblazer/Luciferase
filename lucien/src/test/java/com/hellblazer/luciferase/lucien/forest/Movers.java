@@ -286,7 +286,10 @@ final class Movers {
         var forest = adaptive(true, way == Way.ADAPTIVE_SIBLING_MERGE, 5, 10);
         var parent = index();
         var parentId = root(forest, parent, 0);
-        track(forest, parentId, parent, E, AT);
+        // an entity manager put E there, and follows it
+        var manager = new ForestEntityManager<>(forest, ids, to(parentId));
+        manager.insertInto(parentId, E, "content", AT, null);
+        parent.updateEntity(E, AT, LEVEL);
         for (var i = 1; i <= 4; i++) {
             track(forest, parentId, parent, new LongEntityID(companions++),
                   new Point3f(AT.x + 3 * i, AT.y + 5 * i, AT.z + 7 * i));
@@ -298,7 +301,7 @@ final class Movers {
             return new Move(way, forest, parent, indexes, () -> {
                 forest.performDensityAnalysis();
                 assertTrue(forest.getSubdivisionCount() > 0, "split");
-            }, AT, p -> forest.probe = p, null);
+            }, AT, p -> forest.probe = p, manager);
         }
         forest.performDensityAnalysis();
         assertTrue(forest.getSubdivisionCount() > 0, "split");

@@ -216,16 +216,21 @@ final class TreeGates implements AutoCloseable {
     }
 
     /** A tree of a forest holds this index. */
-    static void hold(SpatialIndex<?, ?, ?> index) {
-        gatesOf(List.of(index)).forEach(GatedReadWriteLock.Gate::hold);
+    static void hold(SpatialIndex<?, ?, ?> index, Forest<?, ?, ?> forest, String treeId) {
+        gatesOf(List.of(index)).forEach(gate -> gate.hold(forest, treeId));
     }
 
     /**
      * A tree that held this index has left its forest; with the last one gone, writes to it throw. The caller holds its
      * gate exclusively.
      */
-    static void release(SpatialIndex<?, ?, ?> index, String reason) {
-        gatesOf(List.of(index)).forEach(gate -> gate.release(reason));
+    static void release(SpatialIndex<?, ?, ?> index, Forest<?, ?, ?> forest, String treeId, String reason) {
+        gatesOf(List.of(index)).forEach(gate -> gate.release(forest, treeId, reason));
+    }
+
+    /** The trees, of every forest, that hold the index. */
+    static List<GatedReadWriteLock.Holding> holdingsOf(SpatialIndex<?, ?, ?> index) {
+        return gatesOf(List.of(index)).stream().flatMap(gate -> gate.holdings().stream()).toList();
     }
 
     /** Say better why an index that no tree holds any more takes no writes. */

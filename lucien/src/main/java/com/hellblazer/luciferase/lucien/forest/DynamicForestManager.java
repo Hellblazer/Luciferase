@@ -1196,7 +1196,8 @@ public class DynamicForestManager<Key extends SpatialKey<Key>, ID extends Entity
         for (var entityId : moved) {
             var holder = branch.stream().filter(tree -> tree.getSpatialIndex().containsEntity(entityId)).findFirst();
             if (holder.isPresent()) {
-                forest.release(target, entityId, holder.get().getTreeId());
+                forest.release(target, entityId, holder.get(),
+                               holder.get().getSpatialIndex().getEntityPosition(entityId));
                 takenBack++;
             }
         }
@@ -1364,7 +1365,7 @@ public class DynamicForestManager<Key extends SpatialKey<Key>, ID extends Entity
                                        + targetTree.getTreeId() + " has left the forest");
             return false;
         }
-        forest.release(sourceTree, entityId, targetTree.getTreeId());
+        forest.release(sourceTree, entityId, targetTree, position);
         return true;
     }
     

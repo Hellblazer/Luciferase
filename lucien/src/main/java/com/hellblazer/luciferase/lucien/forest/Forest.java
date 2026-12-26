@@ -92,11 +92,14 @@ public class Forest<Key extends SpatialKey<Key>, ID extends EntityID, Content> {
     private final List<Consumer<String>>       treeRemovalListeners =
     new java.util.concurrent.CopyOnWriteArrayList<>();
 
-    /** Hears of an entity the forest has moved from one of its trees to another, by a split or a merge. */
+    /** Hears of an entity that has moved from one of the forest's trees to another, whatever moved it. */
     @FunctionalInterface
     interface EntityMoveListener<ID> {
-        void moved(ID entityId, String fromTreeId, String toTreeId);
+        void moved(ID entityId, String fromTreeId, String toTreeId, Point3f position);
     }
+
+    /** The departures of this forest's entities, which its queries read ({@link DepartureLog}). */
+    final DepartureLog<ID> departures = new DepartureLog<>();
 
     /** Where a test looks at, or stops, a move of this forest ({@link MoveProbe}). */
     volatile MoveProbe probe = MoveProbe.NONE;
@@ -105,8 +108,47 @@ public class Forest<Key extends SpatialKey<Key>, ID extends EntityID, Content> {
         entityMoveListeners.add(listener);
     }
 
-    void entityMoved(ID entityId, String fromTreeId, String toTreeId) {
-        entityMoveListeners.forEach(listener -> listener.moved(entityId, fromTreeId, toTreeId));
+    /**
+     * An entity has been copied from one index into another and is about to be taken out of the first: note it in every
+     * forest that holds both, under that forest's tree ids. A forest that holds only the first has the entity no longer,
+     * and has nothing to note. To be called once the copy is complete and its lock let go, and before the removal.
+     *
+     * @param position where the copy is filed
+     */
+    @SuppressWarnings("unchecked")
+    static <I extends EntityID> void depart(I entityId, SpatialIndex<?, I, ?> from, SpatialIndex<?, I, ?> to,
+                                            Point3f position) {
+        var arriving = TreeGates.holdingsOf(to);
+        for (var leaving : TreeGates.holdingsOf(from)) {
+            var forest = leaving.forest();
+            if (forest == null) {
+                continue;
+            }
+            for (var holding : arriving) {
+                if (holding.forest() == forest) {
+                    ((Forest<?, I, ?>) forest).departed(entityId, leaving.treeId(), holding.treeId(), position);
+                }
+            }
+        }
+    }
+
+    /**
+     * The note first, then what follows a move in this forest: the records of its entity managers, then the levels of a
+     * hierarchy. A query reads the note, and nothing here takes a lock but the log's.
+     */
+    void departed(ID entityId, String fromTreeId, String toTreeId, Point3f position) {
+        departures.add(entityId, fromTreeId, toTreeId);
+        try {
+            entityMoveListeners.forEach(listener -> listener.moved(entityId, fromTreeId, toTreeId, position));
+            levelDeparted(entityId, fromTreeId, toTreeId);
+        } catch (Throwable e) {
+            moveLog().error("Entity {} is now in tree {}, but recording its move from tree {} failed", entityId,
+                            toTreeId, fromTreeId, e);
+        }
+    }
+
+    /** The levels of a {@link HierarchicalForest} follow a move; a plain forest has none. */
+    void levelDeparted(ID entityId, String fromTreeId, String toTreeId) {
     }
 
     /** Hear of each tree removed from the forest, with whatever it still held, and of each tree emptied. */
@@ -128,6 +170,7 @@ public class Forest<Key extends SpatialKey<Key>, ID extends EntityID, Content> {
                             TreeNode<Key, ID, Content> target) {
         var copy = EntityCopy.of(source, entityId, position);
         copy.into(target.getSpatialIndex(), probe);
+        probe.copied();
         var bounds = copy.bounds();
 
         // Forest queries choose trees by their bounds, so these have to reach what the tree holds
@@ -143,18 +186,21 @@ public class Forest<Key extends SpatialKey<Key>, ID extends EntityID, Content> {
      * Take out of its old tree an entity that has been copied into another. The copy stands whatever happens here: by
      * now it may be the only one, so a failure is logged and not passed on to undo the split or the merge.
      */
-    void release(TreeNode<Key, ID, Content> from, ID entityId, String toTreeId) {
+    void release(TreeNode<Key, ID, Content> from, ID entityId, TreeNode<Key, ID, Content> to, Point3f position) {
+        var toTreeId = to.getTreeId();
         try {
-            entityMoved(entityId, from.getTreeId(), toTreeId);
+            depart(entityId, from.getSpatialIndex(), to.getSpatialIndex(), position);
         } catch (Throwable e) {
-            moveLog().error("Entity {} is now in tree {}, but a listener to the move failed", entityId, toTreeId, e);
+            moveLog().error("Entity {} is now in tree {}, but noting its move failed", entityId, toTreeId, e);
         }
+        probe.noted();
         try {
             from.getSpatialIndex().removeEntity(entityId);
         } catch (Throwable e) {
             moveLog().error("Entity {} is now in tree {}, but removing it from tree {} failed", entityId, toTreeId,
                       from.getTreeId(), e);
         }
+        probe.removed();
         entityReleased(from.getTreeId(), entityId);
     }
 
@@ -388,7 +434,7 @@ public class Forest<Key extends SpatialKey<Key>, ID extends EntityID, Content> {
                 spatialIndex.setClock(clock);
             }
             // An index that left a forest takes writes again once a tree holds it
-            TreeGates.hold(spatialIndex);
+            TreeGates.hold(spatialIndex, this, treeId);
             treeMap.put(treeId, treeNode);
         }
         
@@ -481,7 +527,8 @@ public class Forest<Key extends SpatialKey<Key>, ID extends EntityID, Content> {
         if (treeNode != null) {
             // treeMap.remove is the single atomic retraction; no dual-structure step needed.
             // Writes to the index are refused once no tree of any forest holds it
-            TreeGates.release(treeNode.getSpatialIndex(), "its tree " + treeId + " has been removed from the forest");
+            TreeGates.release(treeNode.getSpatialIndex(), this, treeId,
+                              "its tree " + treeId + " has been removed from the forest");
             retracted(treeNode);
 
             // Update neighbor relationships

@@ -169,8 +169,10 @@ public class HierarchicalForest<Key extends SpatialKey<Key>, ID extends EntityID
         }
         
         void addEntity(ID entityId, String treeId) {
-            entityToTree.put(entityId, treeId);
-            entityCount.incrementAndGet();
+            // an id the level has already counts once
+            if (entityToTree.put(entityId, treeId) == null) {
+                entityCount.incrementAndGet();
+            }
         }
         
         void removeEntity(ID entityId) {
@@ -503,6 +505,27 @@ public class HierarchicalForest<Key extends SpatialKey<Key>, ID extends EntityID
         }
     }
 
+    /**
+     * The levels follow an entity that any mover takes to another tree: within a level its tree changes, across levels
+     * it leaves the one and joins the other, and the counts follow. An entity the levels do not track, or whose tree they
+     * do not know, stays as it is.
+     */
+    @Override
+    void levelDeparted(ID entityId, String fromTreeId, String toTreeId) {
+        var from = treeLevels.get(fromTreeId);
+        var to = treeLevels.get(toTreeId);
+        if (from == null || to == null) {
+            return;
+        }
+        if (from.equals(to)) {
+            levels.get(from).entityToTree.replace(entityId, fromTreeId, toTreeId);
+        } else if (levels.get(from).entityToTree.remove(entityId, fromTreeId)) {
+            levels.get(from).entityCount.decrementAndGet();
+            levels.get(to).addEntity(entityId, toTreeId);
+            entityLevels.replace(entityId, from, to);
+        }
+    }
+
     /** The move of an entity this thread has claimed in {@link #moving}. */
     private void moveClaimed(ID entityId, int fromLevel, int toLevel) {
         log.debug("Moving entity {} from level {} to level {}", entityId, fromLevel, toLevel);
@@ -551,13 +574,11 @@ public class HierarchicalForest<Key extends SpatialKey<Key>, ID extends EntityID
                 // it where it was
                 copyEntity(source, entityId, position, targetTree);
                 probe.copied();
-                try {
-                    source.removeEntity(entityId);
-                } finally {
-                    fromLevelData.removeEntity(entityId);
-                    toLevelData.addEntity(entityId, targetTreeId);
-                    entityLevels.put(entityId, toLevel);
-                }
+                // notes the move, and takes the level records along
+                depart(entityId, source, target, position);
+                probe.noted();
+                source.removeEntity(entityId);
+                probe.removed();
                 return;
             }
         }

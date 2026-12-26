@@ -306,15 +306,14 @@ public class ForestEntityManager<Key extends SpatialKey<Key>, ID extends EntityI
         log.info("Created ForestEntityManager with {} strategy", assignmentStrategy.getClass().getSimpleName());
     }
 
-    /** The forest moved an entity: a split or a merge took it from the tree this manager had it in. */
-    private void relocate(ID entityId, String fromTreeId, String toTreeId) {
-        lock.writeLock().lock();
-        try {
-            entityLocations.computeIfPresent(entityId, (id, location) -> location.getTreeId().equals(fromTreeId)
-            ? new TreeLocation(toTreeId, location.getPosition()) : location);
-        } finally {
-            lock.writeLock().unlock();
-        }
+    /**
+     * An entity moved: a mover took it from one tree of the forest to another, and filed it at {@code position}. Only a
+     * record that names the tree it left follows. Takes no lock, so that the mover never waits for this manager: a write
+     * of this manager removes and rewrites a record only as it read it, and looks again when the record has changed.
+     */
+    private void relocate(ID entityId, String fromTreeId, String toTreeId, Point3f position) {
+        entityLocations.computeIfPresent(entityId, (id, location) -> location.getTreeId().equals(fromTreeId)
+        ? new TreeLocation(toTreeId, position == null ? location.getPosition() : position) : location);
     }
     
     /**
@@ -502,10 +501,14 @@ public class ForestEntityManager<Key extends SpatialKey<Key>, ID extends EntityI
             log.debug("Entity {} not found in forest", entityId);
             return Step.done(false);
         }
+        forest.probe.recorded();
 
         var treeNode = forest.getTree(location.getTreeId());
         if (treeNode == null) {
-            entityLocations.remove(entityId);
+            // a move that finished since the record was read has taken it to another tree
+            if (!entityLocations.remove(entityId, location)) {
+                return Step.again();
+            }
             log.warn("Tree {} not found for entity {}", location.getTreeId(), entityId);
             return Step.done(false);
         }
@@ -523,7 +526,9 @@ public class ForestEntityManager<Key extends SpatialKey<Key>, ID extends EntityI
                          location.getTreeId());
                 return Step.done(false);
             }
-            entityLocations.remove(entityId);
+            if (!entityLocations.remove(entityId, location)) {
+                return Step.again();
+            }
             boolean removed;
             try {
                 // A record of an entity a split tree no longer holds is stale: it goes, and nothing is written
@@ -577,6 +582,7 @@ public class ForestEntityManager<Key extends SpatialKey<Key>, ID extends EntityI
             log.debug("Entity {} not found in forest", entityId);
             return Step.done(false);
         }
+        forest.probe.recorded();
 
         var currentTreeId = location.getTreeId();
         var currentTree = forest.getTree(currentTreeId);
@@ -616,7 +622,11 @@ public class ForestEntityManager<Key extends SpatialKey<Key>, ID extends EntityI
                     if (forest.getTree(newTreeId) != newTree || !forest.leafFor(chosen, newPosition).equals(newTreeId)) {
                         return Step.again();
                     }
-                    if (!migrate(entityId, currentTree, newTree, newPosition)) {
+                    var migration = migrate(entityId, location, currentTree, newTree, newPosition);
+                    if (migration == Migration.RECORD_CHANGED) {
+                        return Step.again();
+                    }
+                    if (migration == Migration.DROPPED) {
                         return Step.done(false);
                     }
                 }
@@ -627,8 +637,7 @@ public class ForestEntityManager<Key extends SpatialKey<Key>, ID extends EntityI
                 // Update position within current tree
                 var spatialIndex = currentTree.getSpatialIndex();
                 if (!spatialIndex.containsEntity(entityId)) {
-                    dropStaleRecord(entityId, currentTreeId);
-                    return Step.done(false);
+                    return dropStaleRecord(entityId, location) ? Step.done(false) : Step.again();
                 }
                 // The level asked for, not that of the cells it is in: a box or a pyramid index's tetrahedron can be in
                 // coarser ones, and each move would go on from them
@@ -641,7 +650,10 @@ public class ForestEntityManager<Key extends SpatialKey<Key>, ID extends EntityI
                 } finally {
                     // Update location tracking, also when the index moved the entity and then threw
                     if (updated || newPosition.equals(spatialIndex.getEntityPosition(entityId))) {
-                        entityLocations.put(entityId, new TreeLocation(currentTreeId, newPosition));
+                        // unless a move has since taken the record to another tree
+                        entityLocations.computeIfPresent(entityId,
+                                                         (id, seen) -> seen.getTreeId().equals(currentTreeId)
+                                                         ? new TreeLocation(currentTreeId, newPosition) : seen);
                         forest.entityRepositioned(currentTreeId, entityId, newPosition);
                     }
                 }
@@ -723,20 +735,28 @@ public class ForestEntityManager<Key extends SpatialKey<Key>, ID extends EntityI
         }
     }
     
+    /** What came of a move to another tree. */
+    private enum Migration {
+        MOVED,
+        /** The tree the record names no longer holds the entity: the record is dropped. */
+        DROPPED,
+        /** The same, but the record has changed since it was read: look again. */
+        RECORD_CHANGED
+    }
+
     /**
      * Move an entity to another tree at a new position. The caller holds the write lock.
      *
-     * @return false, having dropped the stale record, when the tree the record names no longer holds the entity
+     * @param location the record of the entity, as read
      */
-    private boolean migrate(ID entityId, TreeNode<Key, ID, Content> from, TreeNode<Key, ID, Content> to,
-                         Point3f newPosition) {
+    private Migration migrate(ID entityId, TreeLocation location, TreeNode<Key, ID, Content> from,
+                              TreeNode<Key, ID, Content> to, Point3f newPosition) {
         var currentIndex = from.getSpatialIndex();
         var newIndex = to.getSpatialIndex();
         // A record of an entity its tree no longer holds: there is nothing to move, and an insert would file one with
         // no content
         if (!currentIndex.containsEntity(entityId)) {
-            dropStaleRecord(entityId, from.getTreeId());
-            return false;
+            return dropStaleRecord(entityId, location) ? Migration.DROPPED : Migration.RECORD_CHANGED;
         }
         // An insert would keep the entity the new tree holds under this ID, and the move would then drop this one
         if (newIndex.containsEntity(entityId)) {
@@ -798,7 +818,6 @@ public class ForestEntityManager<Key extends SpatialKey<Key>, ID extends EntityI
                 }
             }
             forest.probe.copied();
-            entityLocations.put(entityId, new TreeLocation(to.getTreeId(), newPosition));
             try {
                 to.expandGlobalBounds(new EntityBounds(newPosition, newPosition));
                 var reached = newIndex.getEntityBounds(entityId);
@@ -808,7 +827,11 @@ public class ForestEntityManager<Key extends SpatialKey<Key>, ID extends EntityI
                 forest.entityCopied(to.getTreeId(), entityId, newPosition);
             } finally {
                 try {
+                    // notes the move, and takes the records of every manager along
+                    Forest.depart(entityId, currentIndex, newIndex, newPosition);
+                    forest.probe.noted();
                     currentIndex.removeEntity(entityId);
+                    forest.probe.removed();
                 } finally {
                     forest.entityReleased(from.getTreeId(), entityId);
                 }
@@ -826,13 +849,21 @@ public class ForestEntityManager<Key extends SpatialKey<Key>, ID extends EntityI
                 sourceHeld.closeAfter(thrown);
             }
         }
-        return true;
+        return Migration.MOVED;
     }
 
-    /** A record of an entity its tree no longer holds is dropped. The caller holds the write lock. */
-    private void dropStaleRecord(ID entityId, String treeId) {
-        log.warn("Entity {} is no longer in tree {}: its record is dropped", entityId, treeId);
-        entityLocations.remove(entityId);
+    /**
+     * A record of an entity its tree no longer holds is dropped, if it is still as it was read. The caller holds the
+     * write lock.
+     *
+     * @return whether it was dropped
+     */
+    private boolean dropStaleRecord(ID entityId, TreeLocation seen) {
+        if (!entityLocations.remove(entityId, seen)) {
+            return false;
+        }
+        log.warn("Entity {} is no longer in tree {}: its record is dropped", entityId, seen.getTreeId());
+        return true;
     }
 
     /**
@@ -920,17 +951,21 @@ public class ForestEntityManager<Key extends SpatialKey<Key>, ID extends EntityI
     public Content getEntityContent(ID entityId) {
         lock.readLock().lock();
         try {
-            var location = entityLocations.get(entityId);
-            if (location == null) {
-                return null;
+            while (true) {
+                var location = entityLocations.get(entityId);
+                if (location == null) {
+                    return null;
+                }
+                forest.probe.recorded();
+
+                var tree = forest.getTree(location.getTreeId());
+                var content = tree == null ? null : tree.getSpatialIndex().getEntity(entityId);
+                // A move changes the record before it takes the entity out of the tree the record named: with the same
+                // record still there, the tree does not hold it because nothing does
+                if (content != null || entityLocations.get(entityId) == location) {
+                    return content;
+                }
             }
-            
-            var tree = forest.getTree(location.getTreeId());
-            if (tree == null) {
-                return null;
-            }
-            
-            return tree.getSpatialIndex().getEntity(entityId);
         } finally {
             lock.readLock().unlock();
         }

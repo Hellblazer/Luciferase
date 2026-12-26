@@ -49,4 +49,8 @@ interface MoveProbe {
     /** The source no longer holds the entity. */
     default void removed() {
     }
+
+    /** A manager has read an entity's record, and holds its own lock. */
+    default void recorded() {
+    }
 }
