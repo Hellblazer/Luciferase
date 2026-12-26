@@ -288,17 +288,16 @@ class CapsuleBoxContactTest {
     }
 
     /** What is wrong with the answer for a case, or nothing. */
-    private static List<String> faults(Case c, float tolerance, Tally tally) {
+    private static List<String> faults(Case c, CollisionShape other, float tolerance, Tally tally) {
         var faults = new ArrayList<String>();
         var box = c.box();
         var still = new Vector3d();
-        var capsule = c.capsule(still);
         var distance = c.distance(still);
         if (Math.abs(distance - c.radius()) < tolerance) {
             return faults; // too near to touching to call
         }
-        var first = box.collidesWith(capsule);
-        var second = capsule.collidesWith(box);
+        var first = box.collidesWith(other);
+        var second = other.collidesWith(box);
         var hit = distance < c.radius();
         if (first.collides != hit || second.collides != hit) {
             faults.add("hit " + first.collides + " and " + second.collides + " at distance " + distance);
@@ -317,8 +316,12 @@ class CapsuleBoxContactTest {
         var out = first.normalFromFirst();
         var back = second.normalFromFirst();
         back.negate();
-        if (Math.abs(out.length() - 1) > 1e-4f || !out.epsilonEquals(back, 1e-4f)
-            || !out.epsilonEquals(first.contactNormal, 1e-6f)
+        // the pair with a capsule gives its normal from the first shape to the second, the one with a sphere the other way
+        var given = new Vector3f(first.contactNormal);
+        if (other instanceof SphereShape) {
+            given.negate();
+        }
+        if (Math.abs(out.length() - 1) > 1e-4f || !out.epsilonEquals(back, 1e-4f) || !out.epsilonEquals(given, 1e-6f)
             || Math.abs(first.penetrationDepth - second.penetrationDepth) > tolerance) {
             faults.add("the two orders differ, or the normal is not of length one: " + out + " " + back);
         }
@@ -373,7 +376,7 @@ class CapsuleBoxContactTest {
             for (var i = 0; i < 300; i++) {
                 var c = random(random, turned, placement[0], placement[1], i % 5);
                 cases++;
-                var faults = faults(c, tolerance(placement[0], placement[1]), tally);
+                var faults = faults(c, c.capsule(new Vector3d()), tolerance(placement[0], placement[1]), tally);
                 if (!faults.isEmpty()) {
                     wrong.add("scale " + placement[0] + " offset " + placement[1] + ": " + faults + " for " + c);
                 }
@@ -398,9 +401,9 @@ class CapsuleBoxContactTest {
     }
 
     /**
-     * A capsule whose segment has no length is a ball. With its centre outside the box it is answered as a sphere is;
-     * centre inside or out, its answer passes the same checks as any other capsule's. A sphere with its centre inside a
-     * box is not compared: it reports its radius for a depth.
+     * A capsule whose segment has no length is a ball: its answer passes the same checks as any other capsule's, and it
+     * collides, how deep and which way, as a sphere does. With its centre outside the box the two meet the box at one
+     * point; with its centre inside, the sphere reports its centre and the capsule a point out toward the face.
      */
     @Test
     void aCapsuleOfNoLengthIsABall() {
@@ -408,18 +411,17 @@ class CapsuleBoxContactTest {
         var wrong = new ArrayList<String>();
         var tally = new Tally();
         var compared = 0;
+        var comparedInside = 0;
         for (var placement : new float[][] { { 1, 0 }, { 0.01f, 0 }, { 100, 0 }, { 1, 1000 } }) {
             var tolerance = tolerance(placement[0], placement[1]);
             for (var i = 0; i < 200; i++) {
                 var drawn = random(random, i % 2 == 1, placement[0], placement[1], 0);
                 var c = new Case(drawn.centre(), drawn.half(), drawn.turn(), drawn.a(), drawn.a(), drawn.radius());
-                var faults = faults(c, tolerance, tally);
+                var faults = faults(c, c.capsule(new Vector3d()), tolerance, tally);
                 if (!faults.isEmpty()) {
                     wrong.add(faults + " for " + c);
                 }
-                if (c.distance(new Vector3d()) < tolerance) {
-                    continue;
-                }
+                var inside = c.distance(new Vector3d()) < tolerance;
                 var box = c.box();
                 var capsule = c.capsule(new Vector3d());
                 var sphere = new SphereShape(c.a(), c.radius());
@@ -433,9 +435,10 @@ class CapsuleBoxContactTest {
                         wrong.add("capsule " + pair[0].collides + ", sphere " + pair[1].collides + " for " + c);
                     } else if (pair[0].collides) {
                         compared++;
+                        comparedInside += inside ? 1 : 0;
                         if (Math.abs(pair[0].penetrationDepth - pair[1].penetrationDepth) > tolerance
                             || !pair[0].normalFromFirst().epsilonEquals(pair[1].normalFromFirst(), 1e-3f)
-                            || !pair[0].contactPoint.epsilonEquals(pair[1].contactPoint, tolerance)) {
+                            || !inside && !pair[0].contactPoint.epsilonEquals(pair[1].contactPoint, tolerance)) {
                             wrong.add("capsule and sphere differ for " + c);
                         }
                     }
@@ -443,8 +446,94 @@ class CapsuleBoxContactTest {
             }
         }
         assertEquals(0, wrong.size(), () -> String.join("\n", wrong.subList(0, Math.min(5, wrong.size()))));
-        assertTrue(compared > 100 && tally.through > 30 && tally.apart > 100,
-                   "compared " + compared + " inside " + tally.through + " apart " + tally.apart);
+        assertTrue(compared > 100 && comparedInside > 60 && tally.through > 30 && tally.apart > 100,
+                   "compared " + compared + " of them inside " + comparedInside + " through " + tally.through + " apart "
+                   + tally.apart);
+    }
+
+    /** A sphere with its centre in a box is out by the nearest face, and its radius more. */
+    @Test
+    void aSphereCentredInABoxIsMovedClearByTheShortestMove() {
+        var random = new Random(29);
+        var wrong = new ArrayList<String>();
+        var tally = new Tally();
+        var cases = 0;
+        for (var placement : new float[][] { { 1, 0 }, { 0.01f, 0 }, { 100, 0 }, { 1, 1000 }, { 0.01f, 5 } }) {
+            for (var turned : new boolean[] { false, true }) {
+                for (var i = 0; i < 100; i++) {
+                    var drawn = random(random, turned, placement[0], placement[1], 0);
+                    var at = within(random, drawn.half(), 0.95f);
+                    var centre = new Point3f(drawn.world(at.x, at.y, at.z));
+                    var c = new Case(drawn.centre(), drawn.half(), drawn.turn(), centre, centre, drawn.radius());
+                    cases++;
+                    var faults = faults(c, new SphereShape(centre, c.radius()), tolerance(placement[0], placement[1]),
+                                        tally);
+                    if (!faults.isEmpty()) {
+                        wrong.add((turned ? "oriented " : "") + "scale " + placement[0] + " offset " + placement[1] + ": "
+                                  + faults + " for " + c);
+                    }
+                }
+            }
+        }
+        assertEquals(0, wrong.size(), () -> wrong.size() + "\n" + String.join("\n", wrong.subList(0, Math.min(5, wrong.size()))));
+        assertEquals(cases, tally.through);
+    }
+
+    /** A level box and seven turned ones of the same size, away from the origin. */
+    private static List<Case> turns(Vector3f half) {
+        var random = new Random(3);
+        var centre = new Point3f(3, -2, 5);
+        var boxes = new ArrayList<Case>();
+        boxes.add(new Case(centre, half, null, centre, centre, 1));
+        for (var i = 0; i < 7; i++) {
+            boxes.add(new Case(centre, half, random(random, true, 1, 0, 0).turn(), centre, centre, 1));
+        }
+        return boxes;
+    }
+
+    /**
+     * A capsule against the box, both given in the box's frame, is met at the point given, that deep, the box's top
+     * face's way out.
+     */
+    private static void assertMet(Case box, Point3f from, Point3f to, float radius, float depth, Point3f contact) {
+        var capsule = new CapsuleShape(new Point3f(box.world(from.x, from.y, from.z)),
+                                       new Point3f(box.world(to.x, to.y, to.z)), radius);
+        var result = box.box().collidesWith(capsule);
+        var at = "from " + from + " to " + to + " radius " + radius + (box.turn() == null ? "" : " turned " + box.turn());
+        assertTrue(result.collides, at);
+        assertEquals(depth, result.penetrationDepth, 1e-4f, at);
+        var up = new Vector3f(box.world(0, 1, 0));
+        up.sub(box.centre());
+        assertTrue(result.normalFromFirst().epsilonEquals(up, 1e-4f), at + ": " + result.normalFromFirst());
+        var expected = new Point3f(box.world(contact.x, contact.y, contact.z));
+        assertTrue(result.contactPoint.epsilonEquals(expected, 1e-4f), at + ": " + result.contactPoint + " not " + expected);
+    }
+
+    @Test
+    void aCapsuleLyingOnAFaceIsMetAtTheMiddleOfThePartOverIt() {
+        for (var box : turns(new Vector3f(2, 1, 1.5f))) {
+            // all of it over the top face, half a unit into it
+            assertMet(box, new Point3f(-1.5f, 1.5f, 0.5f), new Point3f(0.5f, 1.5f, 0.5f), 1, 0.5f,
+                      new Point3f(-0.5f, 1, 0.5f));
+            // past one edge of the face: the part over the box runs from -1 to 2
+            assertMet(box, new Point3f(-1, 1.5f, 0), new Point3f(5, 1.5f, 0), 1, 0.5f, new Point3f(0.5f, 1, 0));
+        }
+    }
+
+    /**
+     * The contact of a capsule through a box is out along the move from the deep end of the part inside, no further than
+     * the radius and no further than the face.
+     */
+    @Test
+    void aTiltedCapsuleThroughABoxIsMetAtItsDeepEnd() {
+        var deep = new Point3f(0, 1, 0);
+        var out = new Point3f(0.5f, 5, 0);
+        for (var box : turns(new Vector3f(2, 2, 2))) {
+            for (var ends : new Point3f[][] { { deep, out }, { out, deep } }) {
+                assertMet(box, ends[0], ends[1], 0.25f, 1.25f, new Point3f(0, 1.25f, 0));
+                assertMet(box, ends[0], ends[1], 2, 3, new Point3f(0, 2, 0));
+            }
+        }
     }
 
     /** A box of half 2 about the origin; the figures can be checked by eye. */

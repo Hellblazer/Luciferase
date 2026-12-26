@@ -81,6 +81,14 @@ record ConvexContact(Point3f point, Vector3f normal, float depth) {
             return null;
         }
         var part = nearestToBox(from, to, half);
+        var nearest = new Point3d();
+        nearest.interpolate(from, to, part[0]);
+        var away = minus(nearest, onBox(nearest, half));
+        var distance = away.length();
+        // a segment farther off than the radius needs no search
+        if (distance > radius) {
+            return null;
+        }
         var first = new Point3d();
         first.interpolate(from, to, part[1]);
         var last = new Point3d();
@@ -92,15 +100,9 @@ record ConvexContact(Point3f point, Vector3f normal, float depth) {
         if (move == null) {
             // the way out and how far come from the nearest point itself: close to the box, a point a little off it
             // along the segment points a different way
-            var nearest = new Point3d();
-            nearest.interpolate(from, to, part[0]);
-            var away = minus(nearest, onBox(nearest, half));
-            var distance = away.length();
-            if (distance > radius) {
-                return null;
-            }
             away.scale(1 / distance);
-            // where the segment lies along the box, the contact is the middle of the part that is nearest
+            // the contact is the box's point for the middle of the places as near as that to within rounding: along a
+            // face that is the middle of the part over it, and otherwise the nearest point, to within the same
             return new ConvexContact(new Point3f(onBox(middle, half)), new Vector3f(away), (float) (radius - distance));
         }
 
@@ -120,9 +122,11 @@ record ConvexContact(Point3f point, Vector3f normal, float depth) {
     }
 
     /**
-     * The parameter of the point of the segment nearest the box, then the lowest and highest of the part as near as that
-     * to within rounding, which is the part inside the box when they meet. The squared distance to a box is convex along
-     * the segment and, between the places where the segment crosses the plane of a face, a quadratic.
+     * The parameter of the point of the segment nearest the box, then the lowest and highest of the places tried that are
+     * as near as that to within {@code PARALLEL} of the box's half diagonal: the ends of the part inside the box when they
+     * meet, and of the part over a face when the segment lies along one. The squared distance to a box is convex along the
+     * segment and, between the places where the segment crosses the plane of a face, a quadratic, so the places tried are
+     * those crossings, the segment's ends, and where each quadratic is least.
      */
     private static double[] nearestToBox(Point3d from, Point3d to, Vector3d half) {
         var start = new double[] { from.x, from.y, from.z };
@@ -154,6 +158,9 @@ record ConvexContact(Point3f point, Vector3f normal, float depth) {
                 candidates.add(high);
             } else {
                 candidates.add(Math.max(low, Math.min(high, -slope / curve)));
+                // along a face the quadratic is flat but for rounding, which puts its least at either end
+                candidates.add(low);
+                candidates.add(high);
             }
         }
         var distances = candidates.stream().mapToDouble(t -> {

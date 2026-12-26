@@ -566,6 +566,13 @@ public class CollisionDetector {
         }
 
         var penetrationDepth = sphere.getRadius() - distance;
+        if (distance == 0) { // the centre is in the box: it has to reach the nearest face, and then clear it
+            var centre = sphere.getPosition();
+            var bounds = box.getAABB();
+            penetrationDepth += Math.min(Math.min(Math.min(centre.x - bounds.getMinX(), bounds.getMaxX() - centre.x),
+                                                  Math.min(centre.y - bounds.getMinY(), bounds.getMaxY() - centre.y)),
+                                         Math.min(centre.z - bounds.getMinZ(), bounds.getMaxZ() - centre.z));
+        }
 
         return CollisionResult.collisionTowardFirst(closestPoint, normal, penetrationDepth);
     }
@@ -612,7 +619,9 @@ public class CollisionDetector {
 
         var delta = new Vector3f();
         delta.sub(sphere.getPosition(), worldClosest);
-        var distance = delta.length();
+        // in the box's frame: the turn there and back leaves a centre in the box a rounding away from itself
+        var inside = localClosest.equals(localSphereCenter);
+        var distance = inside ? 0 : delta.length();
 
         if (distance > sphere.getRadius()) {
             return CollisionResult.noCollision();
@@ -626,6 +635,12 @@ public class CollisionDetector {
         }
 
         var penetrationDepth = sphere.getRadius() - distance;
+        if (inside) { // it has to reach the nearest face, and then clear it
+            var half = obb.getHalfExtents();
+            penetrationDepth += Math.min(Math.min(half.x - Math.abs(localSphereCenter.x),
+                                                  half.y - Math.abs(localSphereCenter.y)),
+                                         half.z - Math.abs(localSphereCenter.z));
+        }
 
         return CollisionResult.collisionTowardFirst(worldClosest, normal, penetrationDepth);
     }
