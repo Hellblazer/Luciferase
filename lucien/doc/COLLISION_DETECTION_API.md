@@ -96,8 +96,13 @@ index.setCollisionShape(entityId, new MeshShape(position, meshData));
 A sphere, a capsule or a convex hull against a mesh is answered by the triangle it is deepest in, and the order of a
 triangle's corners does not matter. The depth of a sphere or a capsule is what its radius reaches past the nearest
 point of the triangle; when the centre or the segment meets the triangle, the move is along the triangle's normal, the
-shorter way off its plane. For a hull the move is the shortest that takes that one triangle out of the whole hull. A
-mesh can need more than one such move, one for each triangle the shape is in.
+shorter way off its plane. For a hull the move is the shortest that takes that one triangle out of the whole hull. Two
+meshes answer with the pair of triangles that needs the longest of the shortest moves apart, which can be off an edge of
+one of them into its neighbour. A mesh can need more than one such move, one for each triangle the shape is in.
+
+A capsule whose segment goes into a convex hull leaves it by the shortest move. A shape against a heightmap has the
+depth of its deepest point, or of the deepest of the points sampled on a box or a capsule, and one wholly under the
+ground is in it.
 
 ## Phases
 

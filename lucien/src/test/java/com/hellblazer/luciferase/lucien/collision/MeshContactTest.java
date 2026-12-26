@@ -30,7 +30,7 @@ class MeshContactTest {
     // The oracle
 
     /** The point of a triangle nearest {@code p}: the foot on its plane if that is inside, else on an edge. */
-    private static Point3d nearest(Point3d p, Point3d[] t) {
+    static Point3d nearest(Point3d p, Point3d[] t) {
         var normal = planeNormal(t);
         var foot = new Point3d();
         foot.scaleAdd(-height(p, t, normal), normal, p);
@@ -58,7 +58,7 @@ class MeshContactTest {
     }
 
     /** The nearest points of a segment and a triangle: the distance along the segment has one low, so narrow to it. */
-    private static Point3d[] nearest(Point3d a, Point3d b, Point3d[] t) {
+    static Point3d[] nearest(Point3d a, Point3d b, Point3d[] t) {
         var low = 0.0;
         var high = 1.0;
         for (var i = 0; i < 200; i++) {
@@ -100,7 +100,7 @@ class MeshContactTest {
     }
 
     /** Whether any of the triangle is left when it is cut to the inside of every half space. */
-    private static boolean meets(Point3d[] triangle, List<double[]> halfSpaces, Vector3d moved) {
+    static boolean meets(Point3d[] triangle, List<double[]> halfSpaces, Vector3d moved) {
         var polygon = new ArrayList<Point3d>();
         for (var corner : triangle) {
             var at = new Point3d(corner);
@@ -131,12 +131,12 @@ class MeshContactTest {
 
     // Shapes
 
-    private static Point3f point(Random random, float from, float to) {
+    static Point3f point(Random random, float from, float to) {
         return new Point3f(from + (to - from) * random.nextFloat(), from + (to - from) * random.nextFloat(),
                            from + (to - from) * random.nextFloat());
     }
 
-    private static MeshShape mesh(Point3f[] corners) {
+    static MeshShape mesh(Point3f[] corners) {
         var data = new TriangleMeshData();
         for (var corner : corners) {
             data.addVertex(new Point3f(corner));
@@ -145,7 +145,7 @@ class MeshContactTest {
         return new MeshShape(new Point3f(), data);
     }
 
-    private static Point3d[] doubles(Point3f[] corners) {
+    static Point3d[] doubles(Point3f[] corners) {
         return new Point3d[] { new Point3d(corners[0]), new Point3d(corners[1]), new Point3d(corners[2]) };
     }
 
@@ -292,9 +292,45 @@ class MeshContactTest {
         assertEquals(1, Math.abs(across.contactNormal.y), 1e-5f, "across the capsule and the line");
     }
 
+    /**
+     * A tetrahedron with one corner {@code 0.2} below a flat square of two triangles, away from the line they share.
+     */
+    @Test
+    void twoMeshesAreMovedApartByTheShortestMoveOfTheirDeepestTrianglesInEitherOrder() {
+        var square = new TriangleMeshData();
+        square.addVertex(new Point3f(0, 10, 0));
+        square.addVertex(new Point3f(20, 10, 0));
+        square.addVertex(new Point3f(20, 10, 20));
+        square.addVertex(new Point3f(0, 10, 20));
+        square.addTriangle(0, 1, 2);
+        square.addTriangle(0, 2, 3);
+        var spike = new TriangleMeshData();
+        spike.addVertex(new Point3f(14, 9.8f, 5));
+        spike.addVertex(new Point3f(13, 12, 4));
+        spike.addVertex(new Point3f(15, 12, 4));
+        spike.addVertex(new Point3f(14, 12, 6));
+        spike.addTriangle(0, 1, 2);
+        spike.addTriangle(0, 2, 3);
+        spike.addTriangle(0, 3, 1);
+        spike.addTriangle(1, 3, 2);
+        var floor = new MeshShape(new Point3f(), square);
+        var above = new MeshShape(new Point3f(), spike);
+
+        var result = above.collidesWith(floor);
+        var turned = floor.collidesWith(above);
+
+        assertEquals(0.2f, result.penetrationDepth, 1e-4f);
+        assertEquals(0.2f, turned.penetrationDepth, 1e-4f);
+        assertEquals(1, result.normalFromFirst().y * -1, 1e-4f, "down, from the spike to the floor");
+        assertEquals(1, turned.normalFromFirst().y, 1e-4f, "up, from the floor to the spike");
+        assertEquals(10, result.contactPoint.y, 1e-4f, "where the two cross");
+        assertEquals(14, result.contactPoint.x, 0.2f);
+        assertEquals(5, result.contactPoint.z, 0.2f);
+    }
+
     // A mesh triangle crossing a hull
 
-    private static List<double[]> halfSpaces(Point3f[] corners, int[][] faces) {
+    static List<double[]> halfSpaces(Point3f[] corners, int[][] faces) {
         var centre = new Point3d();
         for (var corner : corners) {
             centre.add(new Point3d(corner));
@@ -324,7 +360,7 @@ class MeshContactTest {
         return true;
     }
 
-    private static Vector3d direction(Random random) {
+    static Vector3d direction(Random random) {
         var d = new Vector3d(random.nextGaussian(), random.nextGaussian(), random.nextGaussian());
         d.normalize();
         return d;
@@ -383,7 +419,7 @@ class MeshContactTest {
                      shorter.size() + " of " + crossing + " clear by a shorter move");
     }
 
-    private static Point3f[] cube() {
+    static Point3f[] cube() {
         var corners = new Point3f[8];
         for (var i = 0; i < 8; i++) {
             corners[i] = new Point3f((i & 4) == 0 ? 10 : 14, (i & 2) == 0 ? 10 : 14, (i & 1) == 0 ? 10 : 14);
@@ -391,15 +427,15 @@ class MeshContactTest {
         return corners;
     }
 
-    private static final int[][] CUBE_FACES = { { 0, 1, 2 }, { 4, 5, 6 }, { 0, 1, 4 }, { 2, 3, 6 }, { 0, 2, 4 },
+    static final int[][] CUBE_FACES = { { 0, 1, 2 }, { 4, 5, 6 }, { 0, 1, 4 }, { 2, 3, 6 }, { 0, 2, 4 },
                                                 { 1, 3, 5 } };
 
-    private static Point3f[] slanted() {
+    static Point3f[] slanted() {
         return new Point3f[] { new Point3f(9, 9, 9), new Point3f(16, 10, 11), new Point3f(11, 16, 10),
                                new Point3f(12, 11, 17) };
     }
 
-    private static final int[][] SLANTED_FACES = { { 0, 1, 2 }, { 0, 1, 3 }, { 0, 2, 3 }, { 1, 2, 3 } };
+    static final int[][] SLANTED_FACES = { { 0, 1, 2 }, { 0, 1, 3 }, { 0, 2, 3 }, { 1, 2, 3 } };
 
     @Test
     void aTriangleCrossingACubeIsPushedOutOfIt() {

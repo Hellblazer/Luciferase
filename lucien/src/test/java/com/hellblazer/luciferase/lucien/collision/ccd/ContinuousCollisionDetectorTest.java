@@ -252,4 +252,26 @@ public class ContinuousCollisionDetectorTest {
         assertEquals(0.5f, result.timeOfImpact(), 0.1f);
         assertEquals(0.0f, result.penetrationDepth(), 0.1f);
     }
+    /** Spheres of radius 1 a unit apart overlap from the start, however they are moving. */
+    @Test
+    void overlappingSpheresCollideAtTheStart() {
+        var at = new Point3f[] { new Point3f(0, 0, 0), new Point3f(1, 0, 0) };
+        // ends: toward one another, side by side, and apart
+        var ends = new Point3f[][] { { new Point3f(0.25f, 0, 0), new Point3f(0.75f, 0, 0) },
+                                     { new Point3f(5, 0, 0), new Point3f(6, 0, 0) },
+                                     { new Point3f(-5, 0, 0), new Point3f(6, 0, 0) } };
+        for (var end : ends) {
+            var first = new MovingShape(new SphereShape(at[0], 1), at[0], end[0], 0, 1);
+            var second = new MovingShape(new SphereShape(at[1], 1), at[1], end[1], 0, 1);
+
+            var result = ContinuousCollisionDetector.detectCollision(first, second);
+
+            var name = "to " + end[0] + " and " + end[1];
+            assertTrue(result.collides(), name);
+            assertEquals(0, result.timeOfImpact(), EPSILON, name);
+            assertEquals(1, result.penetrationDepth(), EPSILON, name);
+            assertEquals(-1, result.contactNormal().x, EPSILON, name + ": from the second toward the first");
+        }
+    }
+
 }

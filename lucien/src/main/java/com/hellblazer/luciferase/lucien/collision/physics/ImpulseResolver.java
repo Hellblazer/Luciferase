@@ -19,7 +19,8 @@ public class ImpulseResolver {
     private static final float POSITION_CORRECTION_PERCENT = 0.8f;
     
     /**
-     * Resolve a collision between two rigid bodies.
+     * Resolve a collision between two rigid bodies, {@code bodyA} of the first shape of the test and {@code bodyB} of
+     * the second. A result built by hand names its normal from {@code bodyA} toward {@code bodyB}.
      */
     public static void resolveCollision(RigidBody bodyA, RigidBody bodyB, CollisionResult collision) {
         if (!collision.collides) {
@@ -45,52 +46,42 @@ public class ImpulseResolver {
                      ? collision.contactManifold
                      : java.util.List.of(collision.contactPoint);
 
+        // From A to B, whichever way the pair's contact normal points: the velocity of A against B along it is positive
+        // while the two close on each other
+        var normal = collision.normalFromFirst();
+
         for (var contactPoint : points) {
             var velA = bodyA.getVelocityAtPoint(contactPoint);
             var velB = bodyB.getVelocityAtPoint(contactPoint);
             var relativeVelocity = new Vector3f(velA);
             relativeVelocity.sub(velB);
 
-            float velocityAlongNormal = relativeVelocity.dot(collision.contactNormal);
-
-            float impulseMagnitude = calculateImpulseMagnitude(
-                bodyA, bodyB, contactPoint, collision.contactNormal,
-                velocityAlongNormal, combinedMaterial.restitution());
+            float velocityAlongNormal = relativeVelocity.dot(normal);
 
             // Skip separating contacts — bodies are already moving apart; applying an
             // impulse would attract them (attractive-impulse bug Luciferase-7wzml.7).
-            // Convention-independent, allocation-free guard: detect normal orientation from
-            // the A→B position vector, then check if velocity has a separating component.
-            // normalDotAtoB > 0 means normal points A→B; < 0 means B→A.
-            // Separating iff normalDotAtoB * velocityAlongNormal < 0:
-            //   A→B normal (dot > 0): separating when velocityAlongNormal < 0 (A receding from B)
-            //   B→A normal (dot < 0): separating when velocityAlongNormal > 0 (A receding from B)
-            // Coincident bodies (dot ≈ 0): guard does not fire; impulse is applied (safe default).
-            var posA = bodyA.getPosition();
-            var posB = bodyB.getPosition();
-            float normalDotAtoB = collision.contactNormal.x * (posB.x - posA.x)
-                                 + collision.contactNormal.y * (posB.y - posA.y)
-                                 + collision.contactNormal.z * (posB.z - posA.z);
-            if (normalDotAtoB * velocityAlongNormal < 0) {
+            if (velocityAlongNormal < 0) {
                 continue;
             }
 
-            var impulse = new Vector3f(collision.contactNormal);
+            float impulseMagnitude = calculateImpulseMagnitude(
+                bodyA, bodyB, contactPoint, normal,
+                velocityAlongNormal, combinedMaterial.restitution());
+
+            var impulse = new Vector3f(normal);
             impulse.scale(impulseMagnitude);
 
             bodyA.applyImpulse(impulse, contactPoint);
             impulse.negate();
             bodyB.applyImpulse(impulse, contactPoint);
 
-            applyFriction(bodyA, bodyB, contactPoint, collision.contactNormal,
+            applyFriction(bodyA, bodyB, contactPoint, normal,
                           relativeVelocity, impulseMagnitude, combinedMaterial.friction());
         }
 
         // Position correction to resolve penetration (once, along the contact normal).
         if (collision.penetrationDepth > PENETRATION_SLOP) {
-            // Taken apart along the normal from A to B: the contact normal of some pairs of shapes points the other way
-            applyPositionCorrection(bodyA, bodyB, collision.normalFromFirst(),
-                                   collision.penetrationDepth);
+            applyPositionCorrection(bodyA, bodyB, normal, collision.penetrationDepth);
         }
     }
     

@@ -21,6 +21,7 @@ import javax.vecmath.Point3f;
 import javax.vecmath.Vector3f;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashSet;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -144,7 +145,7 @@ public class ImpulseResolverTest {
         // z=-1 slow), so the manifold induces a change in spin about x that a single centroid contact (zero x-arm)
         // cannot.
         var inertia = InertiaTensor.sphere(10.0f, 1.0f);
-        var normal = new Vector3f(0, 1, 0);
+        var normal = new Vector3f(0, -1, 0); // from the descender to the floor under it
         var frictionless = new PhysicsMaterial(0.0f, 0.0f, 1000f);
         var manifold = java.util.List.of(new Point3f(1, 0, 1), new Point3f(1, 0, -1),
                                          new Point3f(-1, 0, -1), new Point3f(-1, 0, 1));
@@ -199,7 +200,7 @@ public class ImpulseResolverTest {
         var collision = new CollisionResult(
             true,
             new Point3f(0, 0, 0),
-            new Vector3f(0, 1, 0), // Normal pointing up
+            new Vector3f(0, -1, 0), // Normal points from A, on top, to B
             0.01f
         );
         
@@ -358,33 +359,20 @@ public class ImpulseResolverTest {
     }
 
     /**
-     * Luciferase-7wzml.7 B→A convention: when the contact normal points from B toward A
-     * (normalDotAtoB < 0 for the A→B normal), the separating-contact guard must still fire
-     * and no impulse must be applied.
-     *
-     * <p>Setup: posA=(1,0,0), posB=(-1,0,0) with normal=(1,0,0) (same A→B normal as the
-     * A→B test but positions swapped so the normal now points B→A geometrically).
-     * velA=(5,0,0), velB=(-5,0,0): both bodies fleeing along the normal direction.
-     * relVelocity = velA − velB = (10,0,0); velocityAlongNormal = 10·1 = +10 > 0 — separating.
-     * The guard {@code velocityAlongNormal > 0 → skip} must fire and leave all velocities intact.
+     * Luciferase-7wzml.7 B→A convention: a pair of spheres gives its contact normal from B toward A, and two that are
+     * already separating get no impulse all the same.
      */
     @Test
     void separatingContact_BtoANormal_noImpulseApplied() {
-        // Positions swapped vs. the A→B test: A is at +x, B is at −x.
-        // The stored normal is still (1,0,0) — it now points away from B toward A.
         bodyA.setPosition(new Point3f(1, 0, 0));
         bodyA.setLinearVelocity(new Vector3f(5, 0, 0));   // fleeing right
 
         bodyB.setPosition(new Point3f(-1, 0, 0));
         bodyB.setLinearVelocity(new Vector3f(-5, 0, 0));  // fleeing left
 
-        // relVelocity = velA − velB = (10, 0, 0); velocityAlongNormal = 10·1 = +10 > 0 → separating
-        var collision = new CollisionResult(
-            true,
-            new Point3f(0, 0, 0),
-            new Vector3f(1, 0, 0),
-            0.05f
-        );
+        var collision = new SphereShape(bodyA.getPosition(), 1.5f).collidesWith(
+        new SphereShape(bodyB.getPosition(), 1.5f));
+        assertTrue(collision.contactNormal.x > 0, "the contact normal is from B toward A");
 
         var velABefore = new Vector3f(bodyA.getLinearVelocity());
         var velBBefore = new Vector3f(bodyB.getLinearVelocity());
@@ -515,6 +503,8 @@ public class ImpulseResolverTest {
                     new CapsuleShape(new Point3f(14.25f, 11.5f, 12), new Point3f(14.25f, 12.5f, 12), 0.5f),
                     new Point3f(14.25f, 12, 12), hull, middle),
         new Overlap("mesh vertex inside a hull", new MeshShape(new Point3f(), mesh), outside, hull, middle),
+        new Overlap("box, mesh", new BoxShape(resting, unit), resting, flat, below),
+        new Overlap("oriented box, mesh", new OrientedBoxShape(resting, unit, identity), resting, flat, below),
         new Overlap("box, box", new BoxShape(outside, unit), outside, block, middle),
         new Overlap("box inside a hull", new BoxShape(inside, new Vector3f(0.25f, 0.25f, 0.25f)), inside, hull,
                     middle));
@@ -548,6 +538,81 @@ public class ImpulseResolverTest {
             }
         }
         assertEquals(List.of(), together);
+    }
+
+    /** What the Javadoc of {@code CollisionResult.contactNormal} says, for the shapes of a pair in either order. */
+    private static boolean fromSecondToFirst(CollisionShape first, CollisionShape second) {
+        if (first instanceof SphereShape || second instanceof SphereShape || first instanceof HeightmapShape
+            || second instanceof HeightmapShape) {
+            return true;
+        }
+        if (first instanceof MeshShape || second instanceof MeshShape) {
+            var other = first instanceof MeshShape ? second : first;
+            return other instanceof CapsuleShape || other instanceof ConvexHullShape || other instanceof MeshShape;
+        }
+        return (first instanceof CapsuleShape && second instanceof ConvexHullShape)
+               || (first instanceof ConvexHullShape && second instanceof CapsuleShape);
+    }
+
+    @Test
+    void theContactNormalRunsTheWayItsJavadocSays() {
+        var seen = new HashSet<String>();
+        var wrong = new ArrayList<String>();
+        for (var overlap : overlaps()) {
+            for (var pair : new CollisionShape[][] { { overlap.first(), overlap.second() },
+                                                     { overlap.second(), overlap.first() } }) {
+                var result = pair[0].collidesWith(pair[1]);
+                assertTrue(result.collides, overlap.name());
+                var expected = result.normalFromFirst();
+                if (fromSecondToFirst(pair[0], pair[1])) {
+                    expected.negate();
+                }
+                if (!expected.epsilonEquals(result.contactNormal, 1e-6f)) {
+                    wrong.add(overlap.name() + ": " + result.contactNormal);
+                }
+                seen.add(pair[0].getClass().getSimpleName() + ", " + pair[1].getClass().getSimpleName());
+            }
+        }
+        assertEquals(List.of(), wrong);
+        assertEquals(7 * 7 - 1, seen.size(), "every ordered pair but two heightmaps, which never collide: " + seen);
+    }
+
+    @Test
+    void aBallBouncesTheSameWhereverTheFloorsBodyIs() {
+        var floor = new BoxShape(new Point3f(0, -3, 0), new Vector3f(5, 1, 5));
+        var ball = new SphereShape(new Point3f(0, -1.1f, 0), 1);
+        var speeds = new ArrayList<Float>();
+        for (var floorAt : new float[] { 0, -10 }) { // above the ball, and below it
+            setUp();
+            bodyA.setPosition(new Point3f(ball.getPosition()));
+            bodyA.setLinearVelocity(new Vector3f(0, -10, 0));
+            var ground = new RigidBody(0, new Matrix3f()); // a body of no mass stays where it is
+            ground.setPosition(new Point3f(0, floorAt, 0));
+
+            ImpulseResolver.resolveCollision(bodyA, ground, ball.collidesWith(floor));
+
+            speeds.add(bodyA.getLinearVelocity().y);
+        }
+        assertEquals(speeds.get(1), speeds.get(0), 1e-5f, "the same bounce: " + speeds);
+        assertTrue(speeds.get(0) > 0, "a bounce: " + speeds);
+    }
+
+    @Test
+    void aSphereFallingOnASlopeGetsAnImpulse() {
+        var heights = new float[30][30];
+        for (var x = 0; x < heights.length; x++) {
+            Arrays.fill(heights[x], 0.5f * x);
+        }
+        var slope = new HeightmapShape(new Point3f(), heights, 1);
+        var sphere = new SphereShape(new Point3f(10, 5.8f, 10), 1);
+        bodyA.setPosition(new Point3f(sphere.getPosition()));
+        bodyA.setLinearVelocity(new Vector3f(0, -5, 0));
+        bodyB.setPosition(new Point3f(0, 20, 10)); // where a heightmap's body is kept says nothing of the contact
+        bodyB.setKinematic(true);
+
+        ImpulseResolver.resolveCollision(bodyA, bodyB, sphere.collidesWith(slope));
+
+        assertTrue(bodyA.getLinearVelocity().y > -5, "pushed up the slope's normal: " + bodyA.getLinearVelocity());
     }
 
 }

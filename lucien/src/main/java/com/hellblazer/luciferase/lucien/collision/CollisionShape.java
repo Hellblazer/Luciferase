@@ -100,10 +100,10 @@ public abstract sealed class CollisionShape
         public final Point3f  contactPoint;
         /**
          * Unit length, along the line that separates the shapes. Which way it points depends on the pair: box, oriented
-         * box, capsule and hull against one another, and a box against a mesh, give it from shape1 (A) toward shape2
-         * (B); a sphere with anything, a capsule or a mesh against a hull, a capsule or a mesh against a mesh, and
-         * anything against a heightmap give it from B toward A. {@link #normalFromFirst} gives it from A toward B for
-         * all of those.
+         * box, oriented box and capsule against one another, box, oriented box and hull against one another, and a box
+         * or an oriented box against a mesh, give it from shape1 (A) toward shape2 (B); a sphere with anything, a
+         * capsule against a hull or a mesh, a mesh against a hull or a mesh, and anything against a heightmap give it
+         * from B toward A. {@link #normalFromFirst} gives it from A toward B for all of those.
          */
         public final Vector3f contactNormal;
         public final float    penetrationDepth;
