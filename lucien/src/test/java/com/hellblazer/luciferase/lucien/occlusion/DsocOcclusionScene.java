@@ -16,6 +16,7 @@
  */
 package com.hellblazer.luciferase.lucien.occlusion;
 
+import com.hellblazer.luciferase.common.time.TestClock;
 import com.hellblazer.luciferase.lucien.pyramid.PyramidIndex;
 import com.hellblazer.luciferase.lucien.sfc.SFCArrayIndex;
 import com.hellblazer.luciferase.lucien.SmallSpanLimit;
@@ -116,6 +117,11 @@ final class DsocOcclusionScene {
     final Map<LongEntityID, Point3f>                   truthPosition = new HashMap<>();
     final Map<LongEntityID, EntityBounds>              truthBounds   = new HashMap<>();
     private long                                       nextId       = 0;
+    /** The index's clock once {@link #useFrameClock} is called; null while it reads the system's. */
+    private TestClock                                  frameClock;
+
+    /** The time a {@link #step} takes on the {@link #useFrameClock frame clock}. */
+    static final long FRAME_MILLIS = 16;
 
     // The camera of the current frame.
     Point3f   eye    = new Point3f();
@@ -318,8 +324,24 @@ final class DsocOcclusionScene {
         index.updateCamera(viewMatrix, projectionMatrix, eye);
     }
 
+    /**
+     * Give the index a clock that moves on {@link #FRAME_MILLIS} at each {@link #step} and not between. A moved entity's
+     * speed, which decides whether DSOC gives it a temporal bounding volume, is then the same in every run; on the system
+     * clock it is how far it moved over however long the test took, and the number DSOC culls varies from run to run.
+     * Call it before {@code enableDSOC}. Not the default: a test of the cull's cost needs a clock that moves within a
+     * cull.
+     */
+    DsocOcclusionScene useFrameClock() {
+        frameClock = new TestClock(1_000L);
+        index.setClock(frameClock);
+        return this;
+    }
+
     /** One frame of the scene: camera, frame counter, then seeded moves. Two scenes with one seed stay in step. */
     void step(int frame, int smallMoves, int occluderMoves) {
+        if (frameClock != null) {
+            frameClock.advance(FRAME_MILLIS);
+        }
         setCamera(frame * 0.15f);
         applyCameraToIndex();
         index.nextFrame();
@@ -408,7 +430,7 @@ final class DsocOcclusionScene {
         return outsideOnePlane(b) ? 0 : sample(new LongEntityID(-1), b, 33, 257);
     }
 
-    private void move(LongEntityID id, Point3f to) {
+    void move(LongEntityID id, Point3f to) {
         var from = truthPosition.get(id);
         var b = truthBounds.get(id);
         float dx = to.x - from.x, dy = to.y - from.y, dz = to.z - from.z;

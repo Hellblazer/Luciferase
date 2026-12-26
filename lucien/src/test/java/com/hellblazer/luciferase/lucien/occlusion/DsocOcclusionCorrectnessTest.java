@@ -171,9 +171,12 @@ class DsocOcclusionCorrectnessTest {
         long nodesTested = 0, nodesOccluded = 0;
         for (int seed = 0; seed < sc.seeds(); seed++) {
             long s = 20_261_220L + 7919L * seed;
-            var scene = new DsocOcclusionScene(kind, sc.small(), sc.occluders(), s, sc.profile(), sc.rig());
-            var plain = new DsocOcclusionScene(kind, sc.small(), sc.occluders(), s, sc.profile(), sc.rig());
+            // the frame clock, so that the culled counts this prints are the same in every run
+            var scene = new DsocOcclusionScene(kind, sc.small(), sc.occluders(), s, sc.profile(), sc.rig()).useFrameClock();
+            var plain = new DsocOcclusionScene(kind, sc.small(), sc.occluders(), s, sc.profile(), sc.rig()).useFrameClock();
             if (kind == DsocOcclusionScene.SFC_LIMITED || kind == DsocOcclusionScene.PYRAMID_LIMITED) {
+                assertTrue(SmallSpanLimit.spansWithin(scene.index, scene.occluderIds),
+                           kind + " / " + sc + ": the occluders are spanned within the limit");
                 assertTrue(scene.occluderIds.stream()
                                             .anyMatch(id -> SmallSpanLimit.filedCoarser(scene.index, id, kind.level())),
                            kind + " / " + sc + ": an occluder filed coarser");

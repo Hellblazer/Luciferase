@@ -79,10 +79,11 @@ class RayEntityOracleTest {
             var index = limited ? SmallSpanLimit.apply(kind.create()) : kind.create();
             var items = fill(kind, index, random);
             if (limited) {
-                assertTrue(items.entrySet()
-                                .stream()
-                                .anyMatch(item -> SmallSpanLimit.filedCoarser(index, item.getKey(),
-                                                                              item.getValue().level)),
+                // points are filed where they are put: only a box shows what the limit does
+                var boxes = items.keySet().stream().filter(id -> items.get(id).bounds != null).toList();
+                assertTrue(SmallSpanLimit.spansWithin(index, boxes), "the boxes are spanned within the limit");
+                assertTrue(boxes.stream()
+                                .anyMatch(id -> SmallSpanLimit.filedCoarser(index, id, items.get(id).level)),
                            "a box filed coarser");
             }
             if (!limited && (kind == Index.OCTREE || kind == Index.TETREE)) {
