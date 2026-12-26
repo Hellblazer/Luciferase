@@ -691,7 +691,8 @@ public class Forest<Key extends SpatialKey<Key>, ID extends EntityID, Content> {
     
     /**
      * Run a query with no hand-over of a split or a merge running (see {@link #moves}). It waits while an
-     * {@link AdaptiveForest} takes entities out of their old trees, unless this thread {@link #mustNotWait must not wait}: the split or merge may then be waiting for it.
+     * {@link AdaptiveForest} takes entities out of their old trees, unless this thread {@link #mustNotWait must not
+     * wait}: the split or merge may then be waiting for it.
      *
      * @throws IllegalStateException if it would have to wait and must not
      */
