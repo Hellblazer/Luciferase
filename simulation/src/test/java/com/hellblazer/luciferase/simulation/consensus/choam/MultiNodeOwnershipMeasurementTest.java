@@ -7,6 +7,7 @@
  */
 package com.hellblazer.luciferase.simulation.consensus.choam;
 
+import ch.qos.logback.classic.Level;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -55,6 +56,13 @@ class MultiNodeOwnershipMeasurementTest {
     @Test
     void sizes(@WorkDirectory Path dir) throws Exception {
         ChoamCluster.warmUp();
+        // a node that is cut off logs thousands of lines a second at INFO, which would be measured too
+        try (var quiet = new LogWatch("com.hellblazer.delos", Level.WARN)) {
+            measure(dir);
+        }
+    }
+
+    private void measure(Path dir) throws IOException {
         var lines = new ArrayList<String>();
         var failed = new ArrayList<String>();
         for (var nodes : sizes) {
