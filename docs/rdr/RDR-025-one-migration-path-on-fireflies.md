@@ -298,10 +298,9 @@ back. How many are enough was not measured then: no run brought back two
 stopped members of four. Phase 1 found that two of four do not come back (E3).
 D5 names two defects: a stopped cluster does not resume its log, and a node
 cannot restart from its stored blocks. The *restart fix* under "Prerequisites"
-is for the first. A phase 3 node does not rely on the second: one that restarts
-while others run joins with an empty block store (see "Restart"). Whether the
-release that phase 3 takes also repairs the second, and whether such a node
-could then keep its store, is not decided.
+is for the first. On Delos 0.5.3 the second is repaired: a node that restarts
+while others run keeps its block store (owner, 2026-12-27; see "Restart" and
+"Decisions by the owner, 2026-12-27"). The table above is what 0.5.1 did.
 
 What was not established about CHOAM: what it does when the view of a running
 cluster falls to three members, or when two of four stop and come back; what
@@ -468,7 +467,9 @@ with no answer from the receiver.
   can be lost, so the application must repeat and must recognize a repeat.
 - **Verified** (run, source): fewer than four members form no committee.
 - **Verified** (run, source, confirmed by the owner): the log does not survive a
-  stop of all nodes, and a node cannot restart from its stored blocks.
+  stop of all nodes, and a node cannot restart from its stored blocks. Both are
+  findings on Delos 0.5.1; on 0.5.3 a node restarts from its stored blocks
+  (measured 2026-12-27, see "Decisions by the owner, 2026-12-27").
 - **Verified** (source): the view identifier in use is constant.
 - **Verified** (grep over `src/main`): no path is constructed by production
   code. Of their parts, `NodeBootstrap` constructs the event log and three
@@ -1085,9 +1086,12 @@ digest and wait for an operator (D10), who can name the new member as the
 receiving node.
 
 A node that restarts while others run starts with an empty map, joins the view
-and lets CHOAM bring it the log or a checkpoint. It is started to join, with an
-empty block store: that follows from the three start modes below, and CHOAM
-0.5.1 requires it in any case. A restarting node must not act on a
+and lets CHOAM bring it the log or a checkpoint. It keeps its block store
+(owner, 2026-12-27: "go with keep the store"). The map is still empty at the
+start: the store holds blocks, and the maps are rebuilt by applying them. CHOAM
+0.5.1 required an empty store; 0.5.3 does not. A node that finds itself stuck
+behind the others removes its store and joins with an empty one, by the rule
+under "A restart with the store kept" below. A restarting node must not act on a
 half-replayed log. So its first act is to submit the batch that opens its new
 run. When its map records that batch as applied, the map contains everything
 decided before it restarted, and neither a batch from before the crash nor a
@@ -1135,12 +1139,62 @@ the snapshots they hold, by the rule that a checkpoint restore uses. What is
 lost for good is every entity that no applied move has put in the map, newborns
 and entities whose first move is still undecided included (D6). An entity that
 has moved comes back with its state at the last applied move and nothing later,
-and a removed one stays removed. A node that restarts while others run does not
-keep its store: it joins with an empty one.
+and a removed one stays removed. A node that restarts while others run keeps
+its store too, and loses the same entities.
+
+##### A restart with the store kept
+
+Each statement is marked *measured* (PR 500's measurement tests on hellmini,
+Delos 0.5.3, 2026-12-27; figures under "Decisions by the owner, 2026-12-27"),
+*existing test*, or *design only* (decided here, nothing built or run).
+
+- *Existing test, measured*: a member keeps its seat on the committee when it is
+  fewer than `epochsHeld` epochs behind as its CHOAM starts. The Delos default
+  is 5: four behind keeps the seat and five halts (`E5RejoinSignatureTest`).
+  The window is counted in epochs. In seconds it depends on the deployment's
+  Fireflies gossip interval, because that sets how fast the member is removed
+  and admitted again: in the test cluster a member down for up to 5 seconds
+  kept its seat at 10 ms gossip, and a member restarted at once lost it at 30
+  ms.
+- *Measured*: a member that halts and is left running holds a seat again in a
+  later view. It needs no operator and no wipe.
+- *Measured*: a kept store catches up when the others have accepted at most one
+  checkpoint since it stopped. At two or more it is stuck: its height does not
+  move, and CHOAM reports nothing. `halted()` is empty, no failure is reported,
+  `active()` is true and the member reads as a committee member, in a view that
+  is not the others'. Its submissions get no answer. With an empty store the
+  same member catches up.
+- *Measured*: a member that has caught up can have its submissions refused, and
+  can wait for its seat, for tens of seconds. A node therefore does not read
+  "my opening batch is not applied yet" as being stuck.
+- *Design only*: a node removes its store and joins with an empty one when all
+  three hold. At least f+1 members (two of four) report a height above its own.
+  Its own height has not moved for a time well above a healthy catch-up, which
+  took under 2 seconds in every run. Its CHOAM view is not the view those
+  members report. With no such reports (a quiet log, a stopped log, a
+  partition) it keeps its store and waits. CHOAM gives a member no other
+  member's height or view, so the nodes exchange them; how is not designed. A
+  flat height alone is not the sign: when the log is stopped no member's height
+  moves.
+- *Measured*: while one committee member is halted or without its seat, stopping
+  a second stops the log for as long as the second is away. If the second is
+  back within a few epochs the log goes on. If it is back seven epochs later it
+  halts too, and the log did not go on in the 60 seconds watched.
+- *Design only*: so the deployment stops or restarts no member of the current
+  view's committee while another is away, halted or without its seat. Removing
+  the store of a stuck node is exempt: a stuck node holds no seat. How a
+  deployment learns the state of the other members, and how it serializes
+  restarts, is not designed. The rule cannot bind a crash. A second member that
+  crashes is the case the kept store is for: it comes back with its blocks.
+- *Design only, not measured*: a process that crashes (every stop measured was a
+  clean close in one JVM), a damaged or lost store, a partition, and the replay
+  of the kept chain into the node's maps.
 
 The deployment tells each node at start which of three *start modes* applies:
 it forms a new world, it joins a running one with an empty block store, or it
 resumes a stopped one with its block store kept (owner, 2026-12-24: "yes"). A
+node that restarts while others run also starts with its store kept (owner,
+2026-12-27). Whether that is the resume mode or a fourth mode is not decided. A
 stopped node cannot tell whether the others still run, so it does not choose
 between joining and resuming itself. It refuses to start when the mode
 contradicts what it finds: told to resume, with no block store, or told to form
@@ -1153,8 +1207,9 @@ inputs of the deployment too. A node does not work any of these inputs out from
 what it finds. For a new world, every genesis member is told to form it and is
 given the list of genesis members with the padding members marked, and CHOAM's
 `generateGenesis` is set from that. Every start that neither forms a world nor
-resumes one is a join, a restart included. CHOAM 0.5.1 cannot resume a stopped
-log, and phase 3 does not run on it.
+resumes one is a join. A restart is not a join since 2026-12-27: the node has
+its store. CHOAM 0.5.1 cannot resume a stopped log, and phase 3 does not run on
+it.
 
 A world of fewer than four genesis members has no log. In such a world CHOAM is
 not started and `generateGenesis` is set on no node, and a node that joins it is
@@ -1609,8 +1664,16 @@ at the target, and both nodes run the entity for a moment.
   **Mitigation**: accepted for now (D5). The fix belongs in Delos, and phase 3
   waits for a release that has it. With it, a phase 3 node keeps its block
   store after a full stop (owner, 2026-12-24). A node that restarts while
-  others run joins with an empty block store, which 0.5.1 requires in any case.
+  others run keeps its store as well (owner, 2026-12-27).
   No node forms a genesis by itself.
+- **Risk**: a kept store that is two or more checkpoints behind is stuck, and
+  CHOAM reports nothing (measured on 0.5.3, 2026-12-27). **Mitigation**: the
+  node detects it from what other members report and removes its store
+  ("A restart with the store kept"). The detector is design only.
+- **Risk**: a second committee member stops while one is halted or without its
+  seat, and the log stops (measured). **Mitigation**: the restart rule for
+  planned stops, and the kept store for a crash; a second member that stays
+  away seven epochs is not recovered by either.
 - **Risk**: two limits of CHOAM beside D5's, reported by the Delos PR 117
   investigation of 2026-12-23 on Delos main `14642eae` and not reproduced here.
   A member that accepts a new checkpoint deletes blocks that a joining node was
@@ -1661,9 +1724,10 @@ at the target, and both nodes run the entity for a moment.
 - **Silent if done wrong**: a timer that gives a frozen entity back; an
   executor that reads the current view; a node that acts before its first batch
   is applied. The tests target all three.
-- **Recovery**: a node that restarts while others run is started to join, with
-  an empty block store; after a full stop a phase 3 node is started to resume,
-  with its store kept. An empty store is not enough after two of four have
+- **Recovery**: a node that restarts while others run keeps its block store,
+  and removes it only when it finds itself stuck behind the others; after a
+  full stop a phase 3 node is started to resume, with its store kept. An empty
+  store is not enough after two of four have
   stopped (E3). It does not recover a node that exited on a batch that it
   cannot apply; that takes a repaired build or, for a change of `format`, a new
   world.
@@ -1708,8 +1772,9 @@ it.
   shown to resume its log from the block stores its nodes kept.
 - [x] How a node learns that it resumes a log is decided: the deployment tells
   it, as one of three start modes (owner, 2026-12-24: "yes"), and a node that
-  restarts alone joins with an empty block store (see "Restart"). The form the
-  mode takes and the full list of refused contradictions are not decided.
+  restarts alone keeps its block store (owner, 2026-12-27; see "Restart"). The
+  form the mode takes and the full list of refused contradictions are not
+  decided.
 - [x] PR 444 is merged. The first draft recommended that, and D4 does not
   change the reasoning: it repaired the state machine, which stays.
 
@@ -2048,9 +2113,16 @@ or a time.
   in the map, do not return.
 - **Scenario**: every genesis member is told to form a new world and has no
   block store. **Verify**: one genesis is formed and the log begins.
-- **Scenario**: one node restarts while the others run and is told to join,
-  with an empty block store. **Verify**: it gets the log or a checkpoint, and
-  runs what the maps give it once its opening batch is applied.
+- **Scenario**: one node restarts while the others run, with its block store
+  kept. **Verify**: it gets the rest of the log, and runs what the maps give it
+  once its opening batch is applied.
+- **Scenario**: a node restarts with a store that is two or more checkpoints
+  behind. **Verify**: it finds that it is stuck from what the others report,
+  removes its store, joins with an empty one and catches up; while the log is
+  stopped, or when no member reports, it removes nothing.
+- **Scenario**: a second committee member stops while the first is halted or
+  without its seat, and is back within a few epochs with its store.
+  **Verify**: the log goes on.
 - **Scenario**: a node is told to resume and has no block store. **Verify**: it
   does not start, and no log begins or changes.
 - **Scenario**: a node is told to form a new world and has a block store.
@@ -2514,7 +2586,94 @@ empty store as the consequence of the three modes.
 
 Not decided: the form the mode takes (a flag, a configuration entry or a file),
 which contradictions beyond the two examples are refused, and whether a node
-that restarts alone could keep its store once Delos can restart from one.
+that restarts alone could keep its store once Delos can restart from one. The
+last was decided on 2026-12-27: it keeps it (see "Decisions by the owner,
+2026-12-27").
+
+## Decisions by the owner, 2026-12-27
+
+### A node that restarts while others run keeps its block store
+
+He was shown two options, with the measurements below. Under both, the
+deployment stops or restarts no committee member while another is away, halted
+or without its seat. (a) The node restarts with an empty block store, as this
+RDR said. (b) It keeps its store, and removes it when it finds itself stuck
+behind the others. The session recommended (b), because the restart rule cannot
+bind a crash and only a kept store brought the log back after a second member
+stopped. He answered "go with keep the store, draft the amendment".
+
+What he was told with the question: the stuck detector is design only, since
+CHOAM gives a member no other member's height or view; the seat window and the
+two-at-once restart were measured before the test's seat check was tightened
+and were not run again; and every stop measured was a clean close inside one
+JVM, so a process crash, a damaged store and a partition are not measured.
+
+The measurements are those of PR 500's tests (`RestartMeasurementTest`,
+`RestartHazardMeasurementTest`, `Luciferase-ut59r`), run on hellmini on Delos
+0.5.3 on 2026-12-27. The tests record and assert nothing about the cluster.
+Both reviews of them asked for changes; the figures of the second group below
+come from the corrected tests, which were not reviewed again. Test cluster:
+CHOAM gossip 5 ms, batch 15 ms.
+
+From `RestartMeasurementTest` at `08bccfe9` (5 and 7 members, unit timeouts of
+1 and 5 seconds, epoch length 33, three runs each):
+
+| Fireflies gossip | Down for | Seat kept | Epochs the others opened by its CHOAM start |
+|---|---|---|---|
+| 10 ms | 0, 4, 5 s | 3 of 3 in each setup | 2 to 4 |
+| 10 ms | 6, 8 s | 0 of 3 in each setup | 4 to 6 |
+| 30 ms | restarted at once | 0 of 3 in each setup | 5 to 7 |
+
+The count of epochs here can differ by one from the member's distance, so the
+boundary is taken from `E5RejoinSignatureTest`: four behind keeps the seat,
+five halts. Of the 36 members that halted and were left running, 34 held a seat
+again and had it tested; the other 2 read as committee members with `halted()`
+still set. From disk, with four members: one restarted, two restarted in turn
+and two restarted at once all kept their seats (18 runs); with two of four away
+nothing was decided, and the log went on when they were back. A halted member
+whose store was then removed was seated again, 6 of 6.
+
+From `RestartHazardMeasurementTest` at `5a439aa1` (5 members, unit timeout 5
+seconds, Fireflies gossip 10 ms, three runs per row):
+
+| Checkpoints the others accepted while it was away | Away | Result |
+|---|---|---|
+| 0 | 2.1 s | caught up 3 of 3 in 0.67 s; all three halted, seat not tested |
+| 1 | 6.7 to 6.9 s | caught up 3 of 3 in 0.7 to 1.6 s; none halted |
+| 2, 3, 4 | 20 to 44 s | stuck 9 of 9 at height 3 while the others reached 677 to 884 in 60 s |
+
+The stale-store rows ran at epoch length 11 with `checkpointDelta` 1, so that
+checkpoints came every few seconds. All nine stuck members showed `halted()` empty, no failure,
+`active()` true and a view other than the others'. With the store removed all
+nine caught up, in 1.3 to 2.6 seconds.
+
+A member restarted with its store after one view had ended (17 seconds away)
+or three (47 to 51 seconds) caught up in 0.8 to 1.1 seconds, 6 of 6. Its own
+submissions were refused or unanswered for 2 to 14 seconds and then applied. It
+first held a seat after 1.8 seconds in three runs, about 30 seconds in two and
+45 seconds in one.
+
+With a first member halted or without its seat, a second member was stopped.
+Nothing was decided while it was away, 12 of 12. Back after 5 to 6 seconds, it
+let the log go on within 2.2 to 3.5 seconds, 9 of 9. Back after about 14
+seconds, seven epochs, beside a first member halted the way
+`E5RejoinSignatureTest` halts one, it halted too and nothing was decided in the next 61 seconds, 3 of 3.
+
+Not decided: whether the kept-store restart is the resume mode or a fourth
+start mode; the time a node waits before it calls itself stuck; how nodes
+exchange heights and views; how a deployment serializes restarts; the Fireflies
+gossip interval, epoch length and checkpoint interval of a deployment, on which
+the seat window in seconds depends.
+
+### The removal gate, run on Delos 0.5.3
+
+`E2SilentMemberTest.recoveryAfterAMemberIsRemoved` was run on hellmini from
+main `6ac4f5b1` on 2026-12-26. All 12 runs passed and none was void. The member
+was removed after 2.1 to 2.4 seconds, decisions were within the limit again 3.9
+to 5.4 seconds after the stop, and the 95th percentile before the stop was 895
+to 967 ms. The prerequisite stays unticked: it names the release that holds
+Delos PRs 124, 125 and 119 and the restart fix, and whether 0.5.3 is that
+release is the owner's to say.
 
 ## Finalization Gate
 
@@ -2693,3 +2852,9 @@ be cut: D7 puts drift outside every phase.
   node's outbox gives up once a map entry changes (PR 466); the owner's yes to
   that store once told that an entity no applied move has recorded is lost; and
   the three start modes that the deployment gives each node (owner: "yes").
+- 2026-12-27: Amended for the owner's decision that a node restarting while
+  others run keeps its block store ("go with keep the store, draft the
+  amendment"), with the measurements of PR 500 on Delos 0.5.3
+  (`Luciferase-ut59r`): the seat window in epochs, the stuck kept store and the
+  rule for removing it (design only), the restart rule for committee members,
+  and the removal gate's result on 0.5.3 (prerequisite not ticked).
