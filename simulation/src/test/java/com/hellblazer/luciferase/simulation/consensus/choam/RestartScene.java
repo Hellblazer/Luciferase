@@ -21,13 +21,15 @@ import java.util.OptionalLong;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BooleanSupplier;
+import java.util.function.Function;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 /**
  * What the restart measurements of RDR-025 do to a running cluster: stop a member, start it again, and see what it
  * gets. A scene keeps the committee the cluster started with, and reads each member's epochs from what Ethereal logs.
- * It follows each member it has started again until it is closed, which is before the cluster is.
+ * It follows each member it has started again until it is closed, which is before the cluster is. A member holds a seat
+ * when its committee state is Associate and its {@code halted()} is empty.
  *
  * @author hal.hildebrand
  */
@@ -110,12 +112,14 @@ final class RestartScene implements AutoCloseable {
     }
 
     /**
-     * Looks at a restarted member every 20 ms until it is stopped or the scene is closed: the views it first holds a
-     * seat in, and a halt, each with when it was first seen. What a scene reads later, it may read long after.
+     * Looks at a restarted member every 20 ms until it is stopped or the scene is closed: the views it holds a seat in,
+     * those in which its committee state alone says Associate, and a halt, each with when it was first seen. What a
+     * scene reads later, it may read long after.
      */
     private static final class Watch implements Runnable {
         private final    ChoamCluster.Node node;
-        private final    Map<Digest, Long> seats = new ConcurrentHashMap<>();
+        private final    Map<Digest, Long> seats     = new ConcurrentHashMap<>();
+        private final    Map<Digest, Long> associate = new ConcurrentHashMap<>();
         private volatile long              haltedAt;
         private volatile int               haltedEpoch = -1;
         private          Thread            thread;
@@ -133,8 +137,13 @@ final class RestartScene implements AutoCloseable {
                     haltedEpoch = halted.getAsInt();
                 }
                 var view = node.choam().getViewId();
-                if (view != null && seated(node)) {
-                    seats.putIfAbsent(view, System.nanoTime());
+                if (view != null) {
+                    if (seated(node)) {
+                        seats.putIfAbsent(view, System.nanoTime());
+                    }
+                    if (saysAssociate(node)) {
+                        associate.putIfAbsent(view, System.nanoTime());
+                    }
                 }
                 try {
                     Thread.sleep(20);
@@ -208,13 +217,18 @@ final class RestartScene implements AutoCloseable {
         return "at epoch %d, first seen %dms".formatted(watch.haltedEpoch, (watch.haltedAt - since) / 1_000_000);
     }
 
-    /** When the last of these members first held a seat in a view other than the one given, if each has. */
-    private OptionalLong seatedAt(List<ChoamCluster.Node> back, Digest left) {
+    /**
+     * When the last of these members was first seen in a view other than the one given, if each has been: in the views
+     * a watch recorded for the reading asked for.
+     */
+    private OptionalLong firstSeen(List<ChoamCluster.Node> back, Digest left,
+                                   Function<Watch, Map<Digest, Long>> reading) {
         var last = OptionalLong.empty();
         for (var node : back) {
             var watch = watches.get(node.index());
             var first = watch == null ? OptionalLong.empty()
-                                      : watch.seats.entrySet()
+                                      : reading.apply(watch)
+                                                   .entrySet()
                                                    .stream()
                                                    .filter(e -> !e.getKey().equals(left))
                                                    .mapToLong(Map.Entry::getValue)
@@ -452,7 +466,7 @@ final class RestartScene implements AutoCloseable {
     }
 
     /**
-     * Wait, through up to ten views, until each of these members is on the committee of a view other than the one
+     * Wait, through up to ten views, until each of these members holds a seat in a view other than the one
      * given, and then see whether something is decided with f other members of that committee stopped.
      *
      * @param since when the time to the seat counts from: the seat is timed from when the member was first seen to hold
@@ -484,12 +498,12 @@ final class RestartScene implements AutoCloseable {
                                       : "not asked: " + notAsked;
         }
         // read last: the watch may be a look behind the one that ended the wait
-        var first = seatedAt(back, left);
-        var held = first.isPresent() ? "%dms after the restart call".formatted((first.getAsLong() - since) / 1_000_000)
-                                     : "never";
-        return ("seat again=%s, first held %s, %d views other than the one left, decided needing the seat=%s, halted() "
-        + "then %s").formatted(seated, held, views.size(), counts,
-                               back.stream().map(n -> n.choam().halted()).toList());
+        var held = after(firstSeen(back, left, w -> w.seats), since);
+        var associate = after(firstSeen(back, left, w -> w.associate), since);
+        var halted = back.stream().map(n -> n.choam().halted()).toList();
+        var text = "seat again=%s, first held %s, committee state alone first Associate %s, %d views other than the "
+        + "one left, decided needing the seat=%s, halted() then %s";
+        return text.formatted(seated, held, associate, views.size(), counts, halted);
     }
 
     /**
@@ -519,7 +533,20 @@ final class RestartScene implements AutoCloseable {
         return true;
     }
 
+    private static String after(OptionalLong at, long since) {
+        return at.isPresent() ? "%dms after the restart call".formatted((at.getAsLong() - since) / 1_000_000) : "never";
+    }
+
+    /**
+     * Whether the member holds a seat: its committee state is Associate and that committee has not reported that it
+     * halted. A halted member's state says Associate too, until it has a later committee.
+     */
     static boolean seated(ChoamCluster.Node node) {
+        // the halt first: should the committee change between the two reads, an old halted one is not taken for a seat
+        return node.choam().halted().isEmpty() && saysAssociate(node);
+    }
+
+    private static boolean saysAssociate(ChoamCluster.Node node) {
         return node.choam().logState().contains("committee: Associate");
     }
 
