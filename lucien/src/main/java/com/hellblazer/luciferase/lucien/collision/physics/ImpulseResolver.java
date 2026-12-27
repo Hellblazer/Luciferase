@@ -18,9 +18,11 @@ public class ImpulseResolver {
     private static final float PENETRATION_SLOP = 0.01f;
     private static final float POSITION_CORRECTION_PERCENT = 0.8f;
     /**
-     * The most passes over the points of a manifold, in each of the two phases. The passes stop sooner once none changes
-     * the speed of any point by more than {@link #SETTLED} of the fastest there was. Points whose friction works against
-     * each other may not get there, and are left as the last pass had them.
+     * The most passes over the contacts, in each of the two phases. The passes stop sooner once one changes the speed of
+     * no point by more than {@link #SETTLED} of the fastest there was. Some collisions do not get there, and are left as
+     * the last pass had them: contacts that hold much the same motion (close together and far from the middle, or on a
+     * thin or barely supported shape) trade their impulse by very little a pass, and friction can work one contact
+     * against another, or against the normal at its own.
      */
     private static final int   PASSES                      = 256;
     private static final float SETTLED                     = 1e-5f;
@@ -53,36 +55,7 @@ public class ImpulseResolver {
         // while the two close on each other
         var normal = collision.normalFromFirst();
 
-        if (points.size() > 1) {
-            solveTogether(bodyA, bodyB, points, normal, combinedMaterial);
-        } else {
-            var contactPoint = points.getFirst();
-            var velA = bodyA.getVelocityAtPoint(contactPoint);
-            var velB = bodyB.getVelocityAtPoint(contactPoint);
-            var relativeVelocity = new Vector3f(velA);
-            relativeVelocity.sub(velB);
-
-            float velocityAlongNormal = relativeVelocity.dot(normal);
-
-            // Skip separating contacts — bodies are already moving apart; applying an
-            // impulse would attract them (attractive-impulse bug Luciferase-7wzml.7).
-            if (velocityAlongNormal >= 0) {
-                float impulseMagnitude = calculateImpulseMagnitude(
-                    bodyA, bodyB, contactPoint, normal,
-                    velocityAlongNormal, combinedMaterial.restitution());
-
-                var impulse = new Vector3f(normal);
-                impulse.scale(impulseMagnitude);
-
-                bodyA.applyImpulse(impulse, contactPoint);
-                impulse.negate();
-                bodyB.applyImpulse(impulse, contactPoint);
-
-                // against the sliding left by the normal impulse, which off the middle turns the bodies
-                applyFriction(bodyA, bodyB, contactPoint, normal, closing(bodyA, bodyB, contactPoint),
-                              impulseMagnitude, combinedMaterial.friction());
-            }
-        }
+        solveTogether(bodyA, bodyB, points, normal, combinedMaterial);
 
         // Position correction to resolve penetration (once, along the contact normal).
         if (collision.penetrationDepth > PENETRATION_SLOP) {
@@ -91,30 +64,46 @@ public class ImpulseResolver {
     }
     
     /**
-     * The impulses of several contacts of one collision, found by passing over them again and again. One pass is not
-     * enough: what stops one point moves the others, and a body landing level on two points would be left spinning.
+     * The impulses of the contacts of one collision, one or several, found by passing over them again and again. One pass
+     * is not enough: what stops one point moves the others, and a body landing level on two points would be left
+     * spinning; and at a point off the middle, friction moves the point along the normal.
      * <p>
      * Restitution is Poisson's: the points are first stopped, then each gives back the restitution's share of the impulse
      * that took, and they are passed over again with that sum the least it may be. Asking each point to leave at its own
      * speed times the restitution instead makes energy, because a point that was leaving already would have to be stopped.
-     * The first phase has to be settled: whatever it leaves a point with beyond what stops it is multiplied up by the
-     * restitution with the rest, becomes part of the floor, and can no longer be taken back.
+     * <p>
+     * The share given back is the restitution, cut down where the first passes did not settle so that it gives no energy.
+     * With W the sum of each point's impulse times the speed it was closing at to begin with, and S the sum of each
+     * impulse times how much of that speed is gone, stopping and then giving back e of the impulses changes the energy,
+     * without friction, by (1 + e) / 2 * ((1 + e) S - 2 W): not upward while e is at most 2 W / S - 1. Settled passes
+     * have S equal to W and give back all of the restitution. The passes after it only take energy out. With friction
+     * neither is proven.
      */
     private static void solveTogether(RigidBody bodyA, RigidBody bodyB, java.util.List<Point3f> points, Vector3f normal,
                                       PhysicsMaterial material) {
         var count = points.size();
         var floor = new float[count]; // the least total impulse along the normal at each point
         var pushed = new float[count];
+        var struck = new float[count]; // the speed each point was closing at to begin with
         var held = new Vector3f[count];
         var fastest = 0f;
         for (var i = 0; i < count; i++) {
             held[i] = new Vector3f();
-            fastest = Math.max(fastest, closing(bodyA, bodyB, points.get(i)).length());
+            var velocity = closing(bodyA, bodyB, points.get(i));
+            struck[i] = velocity.dot(normal);
+            fastest = Math.max(fastest, velocity.length());
         }
         var settled = SETTLED * fastest;
         settle(bodyA, bodyB, points, normal, material.friction(), floor, pushed, held, settled);
+        var work = 0f;
+        var taken = 0f;
         for (var i = 0; i < count; i++) {
-            var back = material.restitution() * pushed[i];
+            work += pushed[i] * struck[i];
+            taken += pushed[i] * (struck[i] - closing(bodyA, bodyB, points.get(i)).dot(normal));
+        }
+        var share = taken > 0 ? Math.max(0, Math.min(material.restitution(), 2 * work / taken - 1)) : 0;
+        for (var i = 0; i < count; i++) {
+            var back = share * pushed[i];
             apply(bodyA, bodyB, points.get(i), normal, back);
             pushed[i] += back;
             floor[i] = pushed[i];
@@ -208,112 +197,6 @@ public class ImpulseResolver {
         return body.getInverseMass() + swing.dot(way);
     }
 
-    /**
-     * Calculate impulse magnitude using physics equations.
-     */
-    private static float calculateImpulseMagnitude(
-            RigidBody bodyA, RigidBody bodyB, Point3f contactPoint,
-            Vector3f normal, float velocityAlongNormal, float restitution) {
-        
-        // Calculate effective mass
-        float invMassSum = bodyA.getInverseMass() + bodyB.getInverseMass();
-        
-        // Include rotational inertia
-        var rA = new Vector3f(contactPoint);
-        rA.sub(bodyA.getPosition());
-        var rB = new Vector3f(contactPoint);
-        rB.sub(bodyB.getPosition());
-        
-        var rACrossN = new Vector3f();
-        rACrossN.cross(rA, normal);
-        var rBCrossN = new Vector3f();
-        rBCrossN.cross(rB, normal);
-        
-        var angularInfluenceA = new Vector3f();
-        bodyA.getInverseInertiaTensor().transform(rACrossN, angularInfluenceA);
-        var angularInfluenceB = new Vector3f();
-        bodyB.getInverseInertiaTensor().transform(rBCrossN, angularInfluenceB);
-        
-        var temp1 = new Vector3f();
-        temp1.cross(angularInfluenceA, rA);
-        var temp2 = new Vector3f();
-        temp2.cross(angularInfluenceB, rB);
-        
-        float angularEffect = temp1.dot(normal) + temp2.dot(normal);
-        
-        // Impulse = -(1 + e) * relativeVelocity / effectiveMass
-        float j = -(1.0f + restitution) * velocityAlongNormal;
-        j /= invMassSum + angularEffect;
-        
-        return j;
-    }
-    
-    /**
-     * Apply friction impulse tangent to the collision normal, against the velocity of A against B at the point as the
-     * normal impulse left it.
-     */
-    private static void applyFriction(
-            RigidBody bodyA, RigidBody bodyB, Point3f contactPoint,
-            Vector3f normal, Vector3f velocity,
-            float normalImpulse, float friction) {
-        
-        // Calculate tangent vector (perpendicular to normal)
-        var tangentVelocity = new Vector3f(velocity);
-        float dotProduct = velocity.dot(normal);
-        var normalComponent = new Vector3f(normal);
-        normalComponent.scale(dotProduct);
-        tangentVelocity.sub(normalComponent);
-        
-        float tangentSpeed = tangentVelocity.length();
-        if (tangentSpeed < 0.0001f) {
-            return; // No tangent velocity
-        }
-        
-        var tangent = new Vector3f(tangentVelocity);
-        tangent.normalize();
-        
-        // Calculate friction impulse magnitude
-        float invMassSum = bodyA.getInverseMass() + bodyB.getInverseMass();
-        
-        // Include rotational effects
-        var rA = new Vector3f(contactPoint);
-        rA.sub(bodyA.getPosition());
-        var rB = new Vector3f(contactPoint);
-        rB.sub(bodyB.getPosition());
-        
-        var rACrossT = new Vector3f();
-        rACrossT.cross(rA, tangent);
-        var rBCrossT = new Vector3f();
-        rBCrossT.cross(rB, tangent);
-        
-        var angularInfluenceA = new Vector3f();
-        bodyA.getInverseInertiaTensor().transform(rACrossT, angularInfluenceA);
-        var angularInfluenceB = new Vector3f();
-        bodyB.getInverseInertiaTensor().transform(rBCrossT, angularInfluenceB);
-        
-        var temp1 = new Vector3f();
-        temp1.cross(angularInfluenceA, rA);
-        var temp2 = new Vector3f();
-        temp2.cross(angularInfluenceB, rB);
-        
-        float angularEffect = temp1.dot(tangent) + temp2.dot(tangent);
-        
-        float frictionImpulseMagnitude = -tangentSpeed / (invMassSum + angularEffect);
-        
-        // Coulomb friction: clamp to maximum static friction
-        float maxFriction = friction * Math.abs(normalImpulse);
-        frictionImpulseMagnitude = Math.max(-maxFriction, 
-                                           Math.min(maxFriction, frictionImpulseMagnitude));
-        
-        // Apply friction impulse
-        var frictionImpulse = new Vector3f(tangent);
-        frictionImpulse.scale(frictionImpulseMagnitude);
-        
-        bodyA.applyImpulse(frictionImpulse, contactPoint);
-        frictionImpulse.negate();
-        bodyB.applyImpulse(frictionImpulse, contactPoint);
-    }
-    
     /**
      * Correct position to resolve penetration.
      */
