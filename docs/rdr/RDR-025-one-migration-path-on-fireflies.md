@@ -2745,7 +2745,9 @@ The owner has not ruled on these. Accepting the RDR accepts them.
     tells each node at start whether it forms a new world, joins a running one
     with an empty block store, or resumes a stopped one with its store kept
     ("yes"). Whether the world has a log and whether the node is a padding
-    member were not part of that question.
+    member were not part of that question. Note of 2026-12-27: a node that
+    restarts while others run keeps its store (owner: "go with keep the
+    store"); whether that is the resume mode or a fourth is not decided.
 12. The four members are counted twice, in CHOAM's membership and in the
     Fireflies view, and both must hold (D9).
 13. If the log is lost while some nodes still run, transfers end until every
