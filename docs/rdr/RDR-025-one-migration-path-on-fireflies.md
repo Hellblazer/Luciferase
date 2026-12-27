@@ -1195,7 +1195,12 @@ Delos 0.5.3, 2026-12-27; figures under "Decisions by the owner, 2026-12-27"),
 - *Design only*: a node that started with a store removes it and joins with an
   empty one when all four hold. Removing the store means setting aside the
   block store, the `.consensus` directory beside it and the node's SQL state
-  together, never one alone (Delos ADR-0019). The directory holds the member's
+  together, never one alone (Delos ADR-0019). The node then starts with all
+  three empty: it never puts back an older copy of any of them. It keeps its
+  identity only while it has the identity's key; a node that has lost the key
+  takes a new identifier, and is then a new member that owns nothing (D17).
+  These two conditions are the Delos maintainers' reading of the 0.5.3 code,
+  given on 2026-12-27; neither was measured here. The directory holds the member's
   key for the view, so the node gives up its seat in the present view and
   waits for a later one. At least f+1 members (two of four) report a
   height above its own. Those members' heights are still moving. Its own height
