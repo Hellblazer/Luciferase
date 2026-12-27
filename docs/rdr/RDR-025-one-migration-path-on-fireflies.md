@@ -1800,7 +1800,7 @@ it.
 - [ ] Before phase 3: a Delos release that contains Delos PRs 124, 125 and 119
   and the restart fix (a cluster that stopped completely resumes its log, D5),
   and A3 measured again on it (owner, 2026-12-24).
-- [ ] Before phase 3: on that release, the gate on the removal runs passes
+- [x] Before phase 3: on that release, the gate on the removal runs passes
   (owner, 2026-12-24: "gate", and "yes" to these criteria). The runs are those
   of the phase 1 test, `E2SilentMemberTest.recoveryAfterAMemberIsRemoved` on
   the branch named under "Established in phase 1" (at `5cc0ce43`). In each a
@@ -1817,6 +1817,9 @@ it.
   (`target/choam-measurements/e2-removal.txt`), and a run that was already slow
   before the stop can pass (E2). The test is to assert these criteria itself
   before the gate is run. That work is owed with phase 1's pull request.
+  Passed on Delos 0.5.3 on 2026-12-26, 12 of 12 runs, with the test asserting
+  the criteria through `RemovalGate`; ticked on the owner's word of 2026-12-27
+  (see "The removal gate, run on Delos 0.5.3").
 - [ ] Before phase 3: on that release, a cluster that has stopped completely is
   shown to resume its log from the block stores its nodes kept.
 - [x] How a node learns that it resumes a log is decided: the deployment tells
@@ -2734,8 +2737,10 @@ Delos 0.5.3 contains Delos PRs 124, 125 and 119 (merged before v0.5.2) and
 Delos PR 141, "Resume a stopped cluster" (read in the Delos history,
 2026-12-27), which Delos ADR-0019 describes: a full stop where at least a
 quorum of the committee comes back with block store and `.consensus` directory
-together. The prerequisite stays unticked until the owner says that 0.5.3 is
-the release it names and that PR 141 is the restart fix. The passages above
+together. Asked "Shall I tick the removal-gate prerequisite?", the owner
+answered "yes, tick the removal gate and merge 501" (2026-12-27), so the
+prerequisite is ticked. The prerequisite before it, the release itself with A3
+measured again on it, is not ticked here. The passages above
 that call PR 125 unreleased predate 0.5.2.
 
 ## Finalization Gate
@@ -2922,4 +2927,6 @@ be cut: D7 puts drift outside every phase.
   amendment"), with the measurements of PR 500 on Delos 0.5.3
   (`Luciferase-ut59r`): the seat window in epochs, the stuck kept store and the
   rule for removing it (design only), the restart rule for committee members,
-  and the removal gate's result on 0.5.3 (prerequisite not ticked).
+  what Delos 0.5.3 keeps behind checkpoints and holds in epochs (ADRs 0014,
+  0016, 0019), and the removal gate's result on 0.5.3, its prerequisite ticked
+  on the owner's word ("yes, tick the removal gate and merge 501").
