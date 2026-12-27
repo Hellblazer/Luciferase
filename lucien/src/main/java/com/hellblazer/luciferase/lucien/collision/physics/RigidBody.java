@@ -27,6 +27,8 @@ public class RigidBody {
     private final float inverseMass;
     private final Matrix3f inertiaTensor;
     private final Matrix3f inverseInertiaTensor;
+    /** The inverse inertia turned into the world with the body; null until asked for after the body last turned. */
+    private Matrix3f       worldInverseInertiaTensor;
     
     // Forces and torques
     private final Vector3f forceAccumulator;
@@ -114,7 +116,7 @@ public class RigidBody {
             angularImpulse.cross(r, impulse);
             
             var deltaOmega = new Vector3f();
-            inverseInertiaTensor.transform(angularImpulse, deltaOmega);
+            worldInverseInertia().transform(angularImpulse, deltaOmega);
             angularVelocity.add(deltaOmega);
         }
     }
@@ -144,7 +146,7 @@ public class RigidBody {
         
         // Update angular velocity from torques
         var angularAcceleration = new Vector3f();
-        inverseInertiaTensor.transform(torqueAccumulator, angularAcceleration);
+        worldInverseInertia().transform(torqueAccumulator, angularAcceleration);
         var deltaOmega = new Vector3f(angularAcceleration);
         deltaOmega.scale(deltaTime);
         angularVelocity.add(deltaOmega);
@@ -163,6 +165,7 @@ public class RigidBody {
             turn.mul(orientation);
             turn.normalize();
             orientation.set(turn);
+            worldInverseInertiaTensor = null;
         }
         
         // Clear accumulators
@@ -202,7 +205,10 @@ public class RigidBody {
     public void setPosition(Point3f pos) { position.set(pos); }
     
     public Quat4f getOrientation() { return new Quat4f(orientation); }
-    public void setOrientation(Quat4f orient) { orientation.set(orient); }
+    public void setOrientation(Quat4f orient) {
+        orientation.set(orient);
+        worldInverseInertiaTensor = null;
+    }
     
     public Vector3f getLinearVelocity() { return new Vector3f(linearVelocity); }
     public void setLinearVelocity(Vector3f vel) { linearVelocity.set(vel); }
@@ -213,8 +219,27 @@ public class RigidBody {
     public float getMass() { return mass; }
     public float getInverseMass() { return inverseMass; }
     
+    /** The inertia tensor in the body's own frame, as given. */
     public Matrix3f getInertiaTensor() { return new Matrix3f(inertiaTensor); }
+    /** The inverse of the inertia tensor in the body's own frame. */
     public Matrix3f getInverseInertiaTensor() { return new Matrix3f(inverseInertiaTensor); }
+
+    /**
+     * The inverse inertia tensor in the world, R I^-1 R^T for the rotation R of the orientation: what takes an angular
+     * impulse in the world to the change it makes in the angular velocity.
+     */
+    public Matrix3f getWorldInverseInertiaTensor() { return new Matrix3f(worldInverseInertia()); }
+
+    private Matrix3f worldInverseInertia() {
+        if (worldInverseInertiaTensor == null) {
+            var unit = new Quat4f(orientation);
+            unit.normalize(); // setOrientation takes what it is given
+            var rotation = new Matrix3f();
+            rotation.set(unit);
+            worldInverseInertiaTensor = InertiaTensor.transform(inverseInertiaTensor, rotation);
+        }
+        return worldInverseInertiaTensor;
+    }
     
     public PhysicsMaterial getMaterial() { return material; }
     public void setMaterial(PhysicsMaterial mat) { material = mat; }

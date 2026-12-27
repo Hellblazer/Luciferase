@@ -32,10 +32,26 @@ public final class BoxShape extends CollisionShape {
     private final Vector3f     halfExtents;
     private       EntityBounds bounds;
 
+    /**
+     * @throws IllegalArgumentException if the centre or a half extent is not finite
+     */
     public BoxShape(Point3f center, Vector3f halfExtents) {
         super(center);
+        // a part that is not finite gives contacts that are no number, or infinitely deep
+        if (!Float.isFinite(center.x) || !Float.isFinite(center.y) || !Float.isFinite(center.z)
+            || !Float.isFinite(halfExtents.x) || !Float.isFinite(halfExtents.y) || !Float.isFinite(halfExtents.z)) {
+            throw new IllegalArgumentException(
+            "A box's centre and half extents must be finite: " + center + " " + halfExtents);
+        }
         this.halfExtents = new Vector3f(halfExtents);
         this.bounds = new EntityBounds(center, halfExtents.x, halfExtents.y, halfExtents.z);
+    }
+
+    /** Every field as it is: a box moved to where nothing is finite still has a copy. */
+    private BoxShape(BoxShape original) {
+        super(original.position);
+        this.halfExtents = new Vector3f(original.halfExtents);
+        this.bounds = new EntityBounds(position, halfExtents.x, halfExtents.y, halfExtents.z);
     }
 
     public BoxShape(Point3f center, float halfWidth, float halfHeight, float halfDepth) {
@@ -162,6 +178,6 @@ public final class BoxShape extends CollisionShape {
 
     @Override
     public BoxShape copy() {
-        return new BoxShape(new Point3f(position), new Vector3f(halfExtents));
+        return new BoxShape(this);
     }
 }

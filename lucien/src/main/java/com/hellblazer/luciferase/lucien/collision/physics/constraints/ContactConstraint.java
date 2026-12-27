@@ -62,9 +62,9 @@ public class ContactConstraint implements Constraint {
         rBCrossN.cross(rB, normal);
         
         var temp1 = new Vector3f();
-        bodyA.getInverseInertiaTensor().transform(rACrossN, temp1);
+        bodyA.getWorldInverseInertiaTensor().transform(rACrossN, temp1);
         var temp2 = new Vector3f();
-        bodyB.getInverseInertiaTensor().transform(rBCrossN, temp2);
+        bodyB.getWorldInverseInertiaTensor().transform(rBCrossN, temp2);
         
         normalMass = bodyA.getInverseMass() + bodyB.getInverseMass();
         normalMass += temp1.dot(rACrossN) + temp2.dot(rBCrossN);
@@ -91,8 +91,8 @@ public class ContactConstraint implements Constraint {
             var rBCrossT = new Vector3f();
             rBCrossT.cross(rB, tangent);
             
-            bodyA.getInverseInertiaTensor().transform(rACrossT, temp1);
-            bodyB.getInverseInertiaTensor().transform(rBCrossT, temp2);
+            bodyA.getWorldInverseInertiaTensor().transform(rACrossT, temp1);
+            bodyB.getWorldInverseInertiaTensor().transform(rBCrossT, temp2);
             
             tangentMass = bodyA.getInverseMass() + bodyB.getInverseMass();
             tangentMass += temp1.dot(rACrossT) + temp2.dot(rBCrossT);

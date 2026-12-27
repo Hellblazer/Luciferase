@@ -31,12 +31,27 @@ public final class SphereShape extends CollisionShape {
 
     private final float radius;
 
+    /**
+     * @throws IllegalArgumentException if the centre or the radius is not finite, or the radius is not positive
+     */
     public SphereShape(Point3f center, float radius) {
         super(center);
+        // a part that is not finite gives contacts that are no number, or infinitely deep
+        if (!Float.isFinite(center.x) || !Float.isFinite(center.y) || !Float.isFinite(center.z)
+            || !Float.isFinite(radius)) {
+            throw new IllegalArgumentException(
+            "A sphere's centre and radius must be finite: " + center + " radius " + radius);
+        }
         if (radius <= 0) {
             throw new IllegalArgumentException("Radius must be positive");
         }
         this.radius = radius;
+    }
+
+    /** Every field as it is: a sphere moved to where nothing is finite still has a copy. */
+    private SphereShape(SphereShape original) {
+        super(original.position);
+        this.radius = original.radius;
     }
 
     @Override
@@ -92,6 +107,6 @@ public final class SphereShape extends CollisionShape {
 
     @Override
     public SphereShape copy() {
-        return new SphereShape(new Point3f(position), radius);
+        return new SphereShape(this);
     }
 }

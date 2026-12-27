@@ -15,17 +15,24 @@ import javax.vecmath.Vector3f;
  */
 public class ImpulseResolver {
     
-    private static final float PENETRATION_SLOP = 0.01f;
-    private static final float POSITION_CORRECTION_PERCENT = 0.8f;
+    private static final float  PENETRATION_SLOP            = 0.01f;
+    private static final float  POSITION_CORRECTION_PERCENT = 0.8f;
     /**
-     * The most passes over the contacts, in each of the two phases. The passes stop sooner once one changes the speed of
-     * no point by more than {@link #SETTLED} of the fastest there was. Some collisions do not get there, and are left as
-     * the last pass had them: contacts that hold much the same motion (close together and far from the middle, or on a
-     * thin or barely supported shape) trade their impulse by very little a pass, and friction can work one contact
-     * against another, or against the normal at its own.
+     * The most passes over the contacts, in each of the two phases. The passes stop sooner once one finds no point's
+     * speed to be changed by more than {@link #SETTLED} of the fastest there was. Some collisions of several contacts do
+     * not get there, and are left as the last pass had them: contacts that hold much the same motion (close together and
+     * far from the middle, or on a thin or barely supported shape) trade their impulse by very little a pass.
      */
-    private static final int   PASSES                      = 256;
-    private static final float SETTLED                     = 1e-5f;
+    private static final int    PASSES                      = 256;
+    private static final float  SETTLED                     = 1e-5f;
+    /*
+     * With friction the contacts of one collision can also send one another round in a circle. Once a pass, past the
+     * first few, changes far more than the least any pass has, only part of each step is taken from then on.
+     */
+    private static final int    CIRCLING_AFTER              = 8;
+    private static final float  CIRCLING                    = 1.5f;
+    private static final double SHORTENED                   = 0.7;
+    private static final double SHORTEST                    = 0.1;
     
     /**
      * Resolve a collision between two rigid bodies, {@code bodyA} of the first shape of the test and {@code bodyB} of
@@ -37,8 +44,7 @@ public class ImpulseResolver {
         }
         
         // Skip if both bodies are static/kinematic
-        if ((bodyA.isKinematic() || bodyA.getInverseMass() == 0) && 
-            (bodyB.isKinematic() || bodyB.getInverseMass() == 0)) {
+        if (movingInverseMass(bodyA) == 0 && movingInverseMass(bodyB) == 0) {
             return;
         }
         
@@ -63,10 +69,36 @@ public class ImpulseResolver {
         }
     }
     
+    /** A contact and what has been given at it so far. */
+    private static final class Contact {
+        private final Point3f    point;
+        /** What an impulse here, by the normal and the two tangents, does to the velocity of A against B here. */
+        private final double[][] response = new double[3][3];
+        private float            floor; // the least total impulse along the normal
+        private float            pushed;
+        private float            first; // friction along the two tangents
+        private float            second;
+
+        private Contact(RigidBody bodyA, RigidBody bodyB, Point3f point, Vector3f[] frame) {
+            this.point = point;
+            for (var body : new RigidBody[] { bodyA, bodyB }) {
+                if (movingInverseMass(body) == 0) {
+                    continue;
+                }
+                for (var column = 0; column < 3; column++) {
+                    var swing = swing(body, point, frame[column]);
+                    for (var row = 0; row < 3; row++) {
+                        response[row][column] += swing.dot(frame[row]);
+                    }
+                }
+            }
+        }
+    }
+
     /**
      * The impulses of the contacts of one collision, one or several, found by passing over them again and again. One pass
-     * is not enough: what stops one point moves the others, and a body landing level on two points would be left
-     * spinning; and at a point off the middle, friction moves the point along the normal.
+     * is not enough where there are several: what stops one point moves the others, and a body landing level on two
+     * points would be left spinning.
      * <p>
      * Restitution is Poisson's: the points are first stopped, then each gives back the restitution's share of the impulse
      * that took, and they are passed over again with that sum the least it may be. Asking each point to leave at its own
@@ -78,88 +110,116 @@ public class ImpulseResolver {
      * without friction, by (1 + e) / 2 * ((1 + e) S - 2 W): not upward while e is at most 2 W / S - 1. Settled passes
      * have S equal to W and give back all of the restitution. The passes after it only take energy out. With friction
      * neither is proven.
+     * <p>
+     * Only the velocity of one body against the other at the contacts comes into any of it.
      */
     private static void solveTogether(RigidBody bodyA, RigidBody bodyB, java.util.List<Point3f> points, Vector3f normal,
                                       PhysicsMaterial material) {
+        var frame = frame(normal);
         var count = points.size();
-        var floor = new float[count]; // the least total impulse along the normal at each point
-        var pushed = new float[count];
+        var contacts = new Contact[count];
         var struck = new float[count]; // the speed each point was closing at to begin with
-        var held = new Vector3f[count];
         var fastest = 0f;
         for (var i = 0; i < count; i++) {
-            held[i] = new Vector3f();
+            contacts[i] = new Contact(bodyA, bodyB, points.get(i), frame);
             var velocity = closing(bodyA, bodyB, points.get(i));
             struck[i] = velocity.dot(normal);
             fastest = Math.max(fastest, velocity.length());
         }
         var settled = SETTLED * fastest;
-        settle(bodyA, bodyB, points, normal, material.friction(), floor, pushed, held, settled);
+        settle(bodyA, bodyB, contacts, frame, material.friction(), settled);
         var work = 0f;
         var taken = 0f;
         for (var i = 0; i < count; i++) {
-            work += pushed[i] * struck[i];
-            taken += pushed[i] * (struck[i] - closing(bodyA, bodyB, points.get(i)).dot(normal));
+            work += contacts[i].pushed * struck[i];
+            taken += contacts[i].pushed * (struck[i] - closing(bodyA, bodyB, contacts[i].point).dot(normal));
         }
         var share = taken > 0 ? Math.max(0, Math.min(material.restitution(), 2 * work / taken - 1)) : 0;
-        for (var i = 0; i < count; i++) {
-            var back = share * pushed[i];
-            apply(bodyA, bodyB, points.get(i), normal, back);
-            pushed[i] += back;
-            floor[i] = pushed[i];
+        for (var contact : contacts) {
+            var back = share * contact.pushed;
+            apply(bodyA, bodyB, contact.point, normal, back);
+            contact.pushed += back;
+            contact.floor = contact.pushed;
         }
-        settle(bodyA, bodyB, points, normal, material.friction(), floor, pushed, held, settled);
+        settle(bodyA, bodyB, contacts, frame, material.friction(), settled);
     }
 
     /**
      * Pass over the points until a pass changes next to nothing, or {@link #PASSES} times. It is the total impulse
      * given at a point so far that is held to no less than its floor, never below nothing, so a later pass can take back
-     * some of what an earlier one gave. Friction is held the same way, within its coefficient of the normal impulse at
-     * its point.
+     * some of what an earlier one gave. With friction, each point is given in turn what {@link CoulombContact} finds it
+     * needs while the others stay as they are.
      */
-    private static void settle(RigidBody bodyA, RigidBody bodyB, java.util.List<Point3f> points, Vector3f normal,
-                               float coefficient, float[] floor, float[] pushed, Vector3f[] held,
-                               float settled) {
+    private static void settle(RigidBody bodyA, RigidBody bodyB, Contact[] contacts, Vector3f[] frame,
+                               float friction, float settled) {
+        var normal = frame[0];
+        var part = 1.0; // of each step that is taken
+        var least = Float.MAX_VALUE;
         for (var pass = 0; pass < PASSES; pass++) {
-            var changed = 0f; // the most any impulse of this pass changed a speed
-            for (var i = 0; i < points.size(); i++) {
-                var point = points.get(i);
-                var excess = closing(bodyA, bodyB, point).dot(normal);
-                var yielding = give(bodyA, bodyB, point, normal);
-                var total = Math.max(floor[i], pushed[i] + excess / yielding);
-                changed = Math.max(changed, Math.abs(total - pushed[i]) * yielding);
-                apply(bodyA, bodyB, point, normal, total - pushed[i]);
-                pushed[i] = total;
+            var changed = 0f; // the most any step of this pass would change a speed
+            for (var contact : contacts) {
+                var point = contact.point;
+                if (friction <= 0) {
+                    var excess = closing(bodyA, bodyB, point).dot(normal);
+                    var yielding = give(bodyA, point, normal) + give(bodyB, point, normal);
+                    var total = Math.max(contact.floor, contact.pushed + excess / yielding);
+                    changed = Math.max(changed, Math.abs(total - contact.pushed) * yielding);
+                    apply(bodyA, bodyB, point, normal, total - contact.pushed);
+                    contact.pushed = total;
+                    continue;
+                }
+                var velocity = closing(bodyA, bodyB, point);
+                var given = new double[] { contact.pushed, contact.first, contact.second };
+                var free = new double[3]; // the velocity here with nothing given here
+                for (var row = 0; row < 3; row++) {
+                    free[row] = velocity.dot(frame[row]);
+                    for (var column = 0; column < 3; column++) {
+                        free[row] += contact.response[row][column] * given[column];
+                    }
+                }
+                var wanted = CoulombContact.impulse(contact.response, free, contact.floor, friction);
+                changed = Math.max(changed, (float) (Math.abs(wanted[0] - given[0]) * contact.response[0][0]));
+                changed = Math.max(changed, slid(contact.response, wanted[1] - given[1], wanted[2] - given[2]));
 
-                var sliding = closing(bodyA, bodyB, point);
-                var into = new Vector3f(normal);
-                into.scale(sliding.dot(normal));
-                sliding.sub(into);
-                var speed = sliding.length();
-                var friction = new Vector3f(held[i]);
-                if (speed > 0) {
-                    sliding.scale(1 / speed);
-                    friction.scaleAdd(speed / give(bodyA, bodyB, point, sliding), sliding, friction);
-                }
-                var limit = coefficient * pushed[i];
-                var size = friction.length();
-                if (size > limit) {
-                    friction.scale(limit / size);
-                }
-                var change = new Vector3f(friction);
-                change.sub(held[i]);
-                var strength = change.length();
-                if (strength > 0) {
-                    change.scale(1 / strength);
-                    changed = Math.max(changed, strength * give(bodyA, bodyB, point, change));
-                    apply(bodyA, bodyB, point, change, strength);
-                }
-                held[i] = friction;
+                var push = Math.max(contact.floor, (float) (given[0] + part * (wanted[0] - given[0])));
+                var one = (float) (given[1] + part * (wanted[1] - given[1]));
+                var two = (float) (given[2] + part * (wanted[2] - given[2]));
+                apply(bodyA, bodyB, point, normal, push - contact.pushed);
+                var change = new Vector3f(frame[1]);
+                change.scale(one - contact.first);
+                change.scaleAdd(two - contact.second, frame[2], change);
+                apply(bodyA, bodyB, point, change, 1);
+                contact.pushed = push;
+                contact.first = one;
+                contact.second = two;
             }
             if (changed <= settled) {
                 return;
             }
+            if (friction > 0 && pass >= CIRCLING_AFTER && changed > CIRCLING * least) {
+                part = Math.max(SHORTEST, part * SHORTENED);
+                least = changed;
+            }
+            least = Math.min(least, changed);
         }
+    }
+
+    /** How much a change of friction by these amounts along the two tangents changes the speed along its own way. */
+    private static float slid(double[][] response, double one, double two) {
+        var size = Math.hypot(one, two);
+        return size == 0 ? 0 : (float) ((response[1][1] * one * one + 2 * response[1][2] * one * two
+                                         + response[2][2] * two * two) / size);
+    }
+
+    /** The unit normal and two unit tangents across it and each other. */
+    private static Vector3f[] frame(Vector3f normal) {
+        var first = new Vector3f();
+        first.cross(normal, Math.abs(normal.x) < 0.6f ? new Vector3f(1, 0, 0) : new Vector3f(0, 1, 0));
+        first.normalize();
+        var second = new Vector3f();
+        second.cross(normal, first);
+        second.normalize();
+        return new Vector3f[] { new Vector3f(normal), first, second };
     }
 
     /** The velocity of A against B at the point. */
@@ -178,33 +238,39 @@ public class ImpulseResolver {
         bodyB.applyImpulse(impulse, point);
     }
 
-    /** How much a unit of impulse along {@code way} at the point changes the speed of A against B along it. */
-    private static float give(RigidBody bodyA, RigidBody bodyB, Point3f point, Vector3f way) {
-        return give(bodyA, point, way) + give(bodyB, point, way);
+    /** How much a unit of impulse along {@code way} at the point changes the speed of this body there along it. */
+    private static float give(RigidBody body, Point3f point, Vector3f way) {
+        return movingInverseMass(body) == 0 ? 0 : swing(body, point, way).dot(way);
     }
 
-    private static float give(RigidBody body, Point3f point, Vector3f way) {
-        if (body.isKinematic() || body.getInverseMass() == 0) {
-            return 0; // no impulse moves it
-        }
+    /** What a unit of impulse along {@code way} at the point does to the velocity of this body there. */
+    private static Vector3f swing(RigidBody body, Point3f point, Vector3f way) {
         var arm = new Vector3f(point);
         arm.sub(body.getPosition());
         var turn = new Vector3f();
         turn.cross(arm, way);
-        body.getInverseInertiaTensor().transform(turn);
+        body.getWorldInverseInertiaTensor().transform(turn);
         var swing = new Vector3f();
         swing.cross(turn, arm);
-        return body.getInverseMass() + swing.dot(way);
+        swing.scaleAdd(body.getInverseMass(), way, swing);
+        return swing;
+    }
+
+    /** The inverse mass an impulse or a push finds: none for a kinematic body, whatever its mass. */
+    private static float movingInverseMass(RigidBody body) {
+        return body.isKinematic() ? 0 : body.getInverseMass();
     }
 
     /**
-     * Correct position to resolve penetration.
+     * Correct position to resolve penetration. A kinematic body is left where it is.
      */
     private static void applyPositionCorrection(
             RigidBody bodyA, RigidBody bodyB, 
             Vector3f normal, float penetrationDepth) {
         
-        float totalInverseMass = bodyA.getInverseMass() + bodyB.getInverseMass();
+        var inverseA = movingInverseMass(bodyA);
+        var inverseB = movingInverseMass(bodyB);
+        float totalInverseMass = inverseA + inverseB;
         if (totalInverseMass == 0) {
             return;
         }
@@ -217,13 +283,13 @@ public class ImpulseResolver {
         
         var posA = bodyA.getPosition();
         var deltaA = new Vector3f(correction);
-        deltaA.scale(-bodyA.getInverseMass()); // Move A backward along normal
+        deltaA.scale(-inverseA); // Move A backward along normal
         posA.add(deltaA);
         bodyA.setPosition(posA);
         
         var posB = bodyB.getPosition();
         var deltaB = new Vector3f(correction);
-        deltaB.scale(bodyB.getInverseMass()); // Move B forward along normal
+        deltaB.scale(inverseB); // Move B forward along normal
         posB.add(deltaB);
         bodyB.setPosition(posB);
     }

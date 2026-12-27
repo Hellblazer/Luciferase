@@ -35,12 +35,37 @@ public final class OrientedBoxShape extends CollisionShape {
     private final Matrix3f orientation;
     private final Matrix3f inverseOrientation;
 
+    /**
+     * @throws IllegalArgumentException if the centre, a half extent or an element of the orientation is not finite
+     */
     public OrientedBoxShape(Point3f center, Vector3f halfExtents, Matrix3f orientation) {
         super(center);
+        requireFinite(center.x, center.y, center.z, halfExtents.x, halfExtents.y, halfExtents.z, orientation.m00,
+                      orientation.m01, orientation.m02, orientation.m10, orientation.m11, orientation.m12,
+                      orientation.m20, orientation.m21, orientation.m22);
         this.halfExtents = new Vector3f(halfExtents);
         this.orientation = new Matrix3f(orientation);
         this.inverseOrientation = new Matrix3f(orientation);
         this.inverseOrientation.transpose(); // For rotation matrices, transpose = inverse
+    }
+
+    /** A part that is not finite gives contacts that are no number, or infinitely deep. */
+    private static void requireFinite(float... parts) {
+        for (var part : parts) {
+            if (!Float.isFinite(part)) {
+                throw new IllegalArgumentException(
+                "An oriented box's centre, half extents and orientation must be finite: " + java.util.Arrays.toString(
+                parts));
+            }
+        }
+    }
+
+    /** Every field as it is: a box moved to where nothing is finite still has a copy. */
+    private OrientedBoxShape(OrientedBoxShape original) {
+        super(original.position);
+        this.halfExtents = new Vector3f(original.halfExtents);
+        this.orientation = new Matrix3f(original.orientation);
+        this.inverseOrientation = new Matrix3f(original.inverseOrientation);
     }
 
     @Override
@@ -205,7 +230,7 @@ public final class OrientedBoxShape extends CollisionShape {
 
     @Override
     public OrientedBoxShape copy() {
-        return new OrientedBoxShape(new Point3f(position), new Vector3f(halfExtents), new Matrix3f(orientation));
+        return new OrientedBoxShape(this);
     }
 
     /**

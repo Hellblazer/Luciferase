@@ -248,7 +248,87 @@ public class CollisionDetector {
 
         var penetrationDepth = radiusSum - distance;
 
-        return CollisionResult.collision(contactPoint, normal, penetrationDepth);
+        var ends = sideBySide(capsule1, capsule2, normal);
+        return ends.isEmpty() ? CollisionResult.collision(contactPoint, normal, penetrationDepth)
+                              : CollisionResult.collision(contactPoint, normal, penetrationDepth, ends);
+    }
+
+    /**
+     * The contacts at the two ends of the stretch where two capsules run side by side: the ends of that stretch are the
+     * first and last of the ends of either segment that have the other segment abreast of them. Both have to be within
+     * reach of the other capsule and held along much the same line as the pair, and, where one is only just in reach,
+     * the two level. Empty otherwise. The same whichever capsule is named first.
+     */
+    private static java.util.List<Point3f> sideBySide(CapsuleShape capsule1, CapsuleShape capsule2, Vector3f normal) {
+        var from = capsule1.getEndpoint1();
+        var along = new Vector3f();
+        along.sub(capsule1.getEndpoint2(), from);
+        if (along.lengthSquared() == 0) {
+            return java.util.List.of();
+        }
+        var radiusSum = capsule1.getRadius() + capsule2.getRadius();
+        var tolerance = 1e-5f * Math.max(radiusSum, along.length())
+                        + 4 * Math.ulp(Math.max(largest(from), largest(capsule1.getEndpoint2())));
+        var stretch = new Point3f[2][]; // the points of the two segments at the first and the last of it
+        var shares = new float[] { Float.MAX_VALUE, -Float.MAX_VALUE };
+        for (var first : new boolean[] { true, false }) {
+            var own = first ? capsule1 : capsule2;
+            var other = first ? capsule2 : capsule1;
+            for (var end : new Point3f[] { own.getEndpoint1(), own.getEndpoint2() }) {
+                if (!abreast(end, other, tolerance)) {
+                    continue;
+                }
+                var facing = other.getClosestPointOnSegment(end);
+                var pair = first ? new Point3f[] { end, facing } : new Point3f[] { facing, end };
+                var at = new Vector3f();
+                at.sub(pair[0], from);
+                var share = at.dot(along);
+                if (share < shares[0]) {
+                    shares[0] = share;
+                    stretch[0] = pair;
+                }
+                if (share > shares[1]) {
+                    shares[1] = share;
+                    stretch[1] = pair;
+                }
+            }
+        }
+        if (stretch[0] == null) {
+            return java.util.List.of();
+        }
+        var reach = new float[2];
+        var contacts = new Point3f[2];
+        for (var i = 0; i < 2; i++) {
+            var across = new Vector3f();
+            across.sub(stretch[i][1], stretch[i][0]);
+            var distance = across.length();
+            if (distance > tolerance && across.dot(normal) < SAME_WAY * distance) {
+                return java.util.List.of();
+            }
+            reach[i] = radiusSum - distance;
+            contacts[i] = new Point3f();
+            contacts[i].interpolate(stretch[i][0], stretch[i][1], capsule1.getRadius() / radiusSum);
+        }
+        var least = Math.min(reach[0], reach[1]);
+        var held = least > tolerance || Math.abs(reach[0] - reach[1]) <= tolerance && least >= -tolerance;
+        var apart = 1e-3f * Math.min(capsule1.getRadius(), capsule2.getRadius());
+        return held && contacts[0].distance(contacts[1]) > apart ? java.util.List.of(contacts)
+                                                                  : java.util.List.of();
+    }
+
+    /** Whether the capsule's segment runs alongside the point: the point's foot on its line is on it. */
+    private static boolean abreast(Point3f point, CapsuleShape capsule, float tolerance) {
+        var from = capsule.getEndpoint1();
+        var along = new Vector3f();
+        along.sub(capsule.getEndpoint2(), from);
+        var at = new Vector3f();
+        at.sub(point, from);
+        var length = along.length();
+        if (length == 0) {
+            return false;
+        }
+        var foot = at.dot(along) / length;
+        return foot >= -tolerance && foot <= length + tolerance;
     }
 
     private static CollisionResult capsuleVsMesh(CapsuleShape capsule, MeshShape mesh) {
@@ -263,24 +343,30 @@ public class CollisionDetector {
     private static CollisionResult ballVsMesh(Point3f a, Point3f b, float radius, Point3f center, float reach,
                                               MeshShape mesh) {
         ConvexContact deepest = null;
+        var near = new java.util.ArrayList<Point3d[]>();
         for (var triIndex : mesh.getBVH().getTrianglesIntersectingSphere(center, reach)) {
             var v0 = new Point3f();
             var v1 = new Point3f();
             var v2 = new Point3f();
             mesh.getMeshData().getTriangleVertices(triIndex, v0, v1, v2);
+            near.add(new Point3d[] { new Point3d(v0), new Point3d(v1), new Point3d(v2) });
 
             var contact = ConvexContact.ball(a, b, radius, v0, v1, v2);
             if (contact != null && (deepest == null || contact.depth() > deepest.depth())) {
                 deepest = contact;
             }
         }
-        return towardFirst(deepest);
+        return towardFirst(deepest == null || a.equals(b) ? deepest : deepest.heldAlong(a, b, radius, near));
     }
 
     private static CollisionResult towardFirst(ConvexContact contact) {
-        return contact == null ? CollisionResult.noCollision()
-                               : CollisionResult.collisionTowardFirst(contact.point(), contact.normal(),
-                                                                      contact.depth());
+        if (contact == null) {
+            return CollisionResult.noCollision();
+        }
+        return contact.ends().isEmpty() ? CollisionResult.collisionTowardFirst(contact.point(), contact.normal(),
+                                                                               contact.depth())
+                                        : CollisionResult.collisionTowardFirst(contact.point(), contact.normal(),
+                                                                               contact.depth(), contact.ends());
     }
 
     private static Point3f closestPointOnTriangle(Point3f p, Point3f a, Point3f b, Point3f c) {
@@ -864,8 +950,8 @@ public class CollisionDetector {
 
 
     private static final float TRI_EPS = 1e-6f;
-    /** Points whose depths under the ground differ by no more than this are as deep as one another. */
-    private static final float AS_DEEP = 1e-5f;
+    /** Ways within this cosine of one another are much the same. */
+    private static final float SAME_WAY = 0.999f;
 
     /**
      * Real triangle-triangle intersection test (Möller, "A Fast Triangle-Triangle Intersection Test", 1997),
@@ -1146,6 +1232,14 @@ public class CollisionDetector {
                 }
             }
         }
+        if (contact != null) {
+            var verts = hull.getVertices();
+            var faces = hull.getFaces().stream().map(face -> new Point3d[] { new Point3d(verts.get(face.v0)),
+                                                                            new Point3d(verts.get(face.v1)),
+                                                                            new Point3d(verts.get(face.v2)) })
+                            .toList();
+            contact = contact.heldAlong(p1, p2, capsule.getRadius(), faces);
+        }
         return towardFirst(contact);
     }
 
@@ -1199,22 +1293,7 @@ public class CollisionDetector {
     
     private static CollisionResult sphereVsHeightmap(SphereShape sphere, HeightmapShape heightmap) {
         var center = sphere.getPosition();
-        var terrainHeight = heightmap.getHeightAtPosition(center.x, center.z);
-        
-        // Check if sphere bottom is below terrain
-        var sphereBottom = center.y - sphere.getRadius();
-        if (sphereBottom > terrainHeight) {
-            return CollisionResult.noCollision();
-        }
-        
-        // Contact point is on terrain surface directly below sphere center
-        var contactPoint = new Point3f(center.x, terrainHeight, center.z);
-        var normal = heightmap.getNormalAtPosition(center.x, center.z);
-        
-        // Penetration is how far sphere goes into terrain
-        var penetration = terrainHeight - sphereBottom;
-        
-        return CollisionResult.collisionTowardFirst(contactPoint, normal, penetration);
+        return HeightmapContact.ball(center, center, sphere.getRadius(), heightmap);
     }
     
     /**
@@ -1241,7 +1320,13 @@ public class CollisionDetector {
                                         bounds.getMinZ() + j / 4.0f * (bounds.getMaxZ() - bounds.getMinZ())));
             }
         }
-        return deepestUnderGround(samples, heightmap);
+        var corners = new Point3f[8];
+        for (var i = 0; i < 8; i++) {
+            corners[i] = new Point3f((i & 1) == 0 ? bounds.getMinX() : bounds.getMaxX(),
+                                     (i & 2) == 0 ? bounds.getMinY() : bounds.getMaxY(),
+                                     (i & 4) == 0 ? bounds.getMinZ() : bounds.getMaxZ());
+        }
+        return HeightmapContact.solid(samples, boxFaces(corners), heightmap);
     }
 
     private static CollisionResult orientedBoxVsHeightmap(OrientedBoxShape obb, HeightmapShape heightmap) {
@@ -1261,21 +1346,28 @@ public class CollisionDetector {
                 }
             }
         }
-        return deepestUnderGround(samples, heightmap);
+        var corners = new Point3f[8];
+        for (var i = 0; i < 8; i++) {
+            corners[i] = obb.localToWorld(new Point3f((i & 1) == 0 ? -half.x : half.x,
+                                                      (i & 2) == 0 ? -half.y : half.y,
+                                                      (i & 4) == 0 ? -half.z : half.z));
+        }
+        return HeightmapContact.solid(samples, boxFaces(corners), heightmap);
+    }
+
+    /** The faces of a box as triangles, its corner {@code i} at the high end of the axes whose bits {@code i} has. */
+    private static java.util.List<Point3f[]> boxFaces(Point3f[] corners) {
+        var faces = new java.util.ArrayList<Point3f[]>(12);
+        for (var face : new int[][] { { 0, 1, 3, 2 }, { 4, 5, 7, 6 }, { 0, 1, 5, 4 }, { 2, 3, 7, 6 },
+                                      { 0, 2, 6, 4 }, { 1, 3, 7, 5 } }) {
+            faces.add(new Point3f[] { corners[face[0]], corners[face[1]], corners[face[2]] });
+            faces.add(new Point3f[] { corners[face[0]], corners[face[2]], corners[face[3]] });
+        }
+        return faces;
     }
 
     private static CollisionResult capsuleVsHeightmap(CapsuleShape capsule, HeightmapShape heightmap) {
-        var p1 = capsule.getEndpoint1();
-        var p2 = capsule.getEndpoint2();
-        var samples = new java.util.ArrayList<Point3f>();
-        int numSamples = 5;
-        for (int i = 0; i <= numSamples; i++) {
-            var point = new Point3f();
-            point.interpolate(p1, p2, i / (float) numSamples);
-            point.y -= capsule.getRadius();
-            samples.add(point);
-        }
-        return deepestUnderGround(samples, heightmap);
+        return HeightmapContact.ball(capsule.getEndpoint1(), capsule.getEndpoint2(), capsule.getRadius(), heightmap);
     }
 
     private static CollisionResult meshVsHeightmap(MeshShape mesh, HeightmapShape heightmap) {
@@ -1287,42 +1379,23 @@ public class CollisionDetector {
         for (int i = 0; i < data.getVertexCount(); i++) {
             vertices.add(data.getVertex(i));
         }
-        return deepestUnderGround(vertices, heightmap);
+        var faces = new java.util.ArrayList<Point3f[]>(data.getTriangleCount());
+        for (int i = 0; i < data.getTriangleCount(); i++) {
+            var face = new Point3f[] { new Point3f(), new Point3f(), new Point3f() };
+            data.getTriangleVertices(i, face[0], face[1], face[2]);
+            faces.add(face);
+        }
+        return HeightmapContact.solid(vertices, faces, heightmap);
     }
 
     private static CollisionResult convexHullVsHeightmap(ConvexHullShape hull, HeightmapShape heightmap) {
         if (!reachesGround(hull.getAABB(), heightmap)) {
             return CollisionResult.noCollision();
         }
-        return deepestUnderGround(hull.getVertices(), heightmap);
-    }
-
-    /**
-     * The contact of the points furthest under the ground, if any is under it: the depth of the deepest, at the middle
-     * of those as deep.
-     */
-    private static CollisionResult deepestUnderGround(java.util.List<Point3f> points, HeightmapShape heightmap) {
-        var depth = -Float.MAX_VALUE;
-        for (var point : points) {
-            depth = Math.max(depth, heightmap.getHeightAtPosition(point.x, point.z) - point.y);
-        }
-        if (depth < 0) {
-            return CollisionResult.noCollision();
-        }
-        var x = 0.0f;
-        var z = 0.0f;
-        var deepest = 0;
-        for (var point : points) {
-            if (heightmap.getHeightAtPosition(point.x, point.z) - point.y >= depth - AS_DEEP) {
-                x += point.x;
-                z += point.z;
-                deepest++;
-            }
-        }
-        x /= deepest;
-        z /= deepest;
-        var contactPoint = new Point3f(x, heightmap.getHeightAtPosition(x, z), z);
-        return CollisionResult.collisionTowardFirst(contactPoint, heightmap.getNormalAtPosition(x, z), depth);
+        var vertices = hull.getVertices();
+        var faces = hull.getFaces().stream().map(face -> new Point3f[] { vertices.get(face.v0), vertices.get(face.v1),
+                                                                        vertices.get(face.v2) }).toList();
+        return HeightmapContact.solid(vertices, faces, heightmap);
     }
 
     private static CollisionResult heightmapVsHeightmap(HeightmapShape heightmap1, HeightmapShape heightmap2) {
