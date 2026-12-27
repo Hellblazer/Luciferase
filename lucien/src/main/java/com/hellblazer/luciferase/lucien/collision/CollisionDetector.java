@@ -22,8 +22,11 @@ import com.hellblazer.luciferase.lucien.entity.EntityBounds;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import javax.vecmath.Point3d;
 import javax.vecmath.Point3f;
+import javax.vecmath.Matrix3d;
 import javax.vecmath.Matrix3f;
+import javax.vecmath.Vector3d;
 import javax.vecmath.Vector3f;
 
 /**
@@ -115,33 +118,29 @@ public class CollisionDetector {
     }
 
     private static CollisionResult boxVsCapsule(BoxShape box, CapsuleShape capsule) {
-        var p1 = capsule.getEndpoint1();
-        var p2 = capsule.getEndpoint2();
-
-        var closest1 = box.getClosestPoint(p1);
-        var closest2 = box.getClosestPoint(p2);
-
-        var closestOnSegment = capsule.getClosestPointOnSegment(box.getPosition());
-        var closestOnBox = box.getClosestPoint(closestOnSegment);
-
-        var delta = new Vector3f();
-        delta.sub(closestOnSegment, closestOnBox);
-        var distance = delta.length();
-
-        if (distance > capsule.getRadius()) {
+        var centre = new Point3d(box.getPosition());
+        var from = new Point3d(capsule.getEndpoint1());
+        from.sub(centre);
+        var to = new Point3d(capsule.getEndpoint2());
+        to.sub(centre);
+        var contact = ConvexContact.capsuleInBox(from, to, capsule.getRadius(), new Vector3d(box.getHalfExtents()),
+                                                 rounding(box.getPosition()));
+        if (contact == null) {
             return CollisionResult.noCollision();
         }
+        var point = new Point3f(contact.point());
+        point.add(box.getPosition());
+        return CollisionResult.collision(point, contact.normal(), contact.depth());
+    }
 
-        var normal = new Vector3f(delta);
-        if (distance > 0) {
-            normal.scale(1.0f / distance);
-        } else {
-            normal = box.getClosestFaceNormal(closestOnSegment);
-        }
-
-        var penetrationDepth = capsule.getRadius() - distance;
-
-        return CollisionResult.collision(closestOnBox, normal, penetrationDepth);
+    /**
+     * What floats can put one end of a capsule's segment off against the other where a box stands: four steps between
+     * floats at the largest coordinate of its place. The capsule's own ends add nothing to it. Where it touches the box
+     * they are about as large as the box's place or its size, which the tolerance already counts, and an end far out on
+     * a long capsule tilts the part over the box by no more than its step times the share of the capsule that part is.
+     */
+    private static double rounding(Point3f boxAt) {
+        return 4 * Math.ulp(Math.max(Math.abs(boxAt.x), Math.max(Math.abs(boxAt.y), Math.abs(boxAt.z))));
     }
 
     // Sphere collision methods
@@ -455,26 +454,6 @@ public class CollisionDetector {
         return result.collides ? result.swapped() : result;
     }
 
-    private static Point3f getClosestPointOnSegment(Point3f p1, Point3f p2, Point3f point) {
-        var v = new Vector3f();
-        v.sub(p2, p1);
-
-        if (v.lengthSquared() < 1e-6f) {
-            return new Point3f(p1);
-        }
-
-        var w = new Vector3f();
-        w.sub(point, p1);
-
-        float t = w.dot(v) / v.dot(v);
-        t = Math.max(0, Math.min(1, t));
-
-        var result = new Point3f();
-        result.scaleAdd(t, v, p1);
-
-        return result;
-    }
-
     // OrientedBox collision methods
 
     private static CollisionResult meshVsMesh(MeshShape mesh1, MeshShape mesh2) {
@@ -524,33 +503,24 @@ public class CollisionDetector {
     }
 
     private static CollisionResult orientedBoxVsCapsule(OrientedBoxShape obb, CapsuleShape capsule) {
-        var localP1 = obb.worldToLocal(capsule.getEndpoint1());
-        var localP2 = obb.worldToLocal(capsule.getEndpoint2());
-
-        var closestOnSegment = getClosestPointOnSegment(localP1, localP2, new Point3f(0, 0, 0));
-        var closestOnBox = obb.getClosestPointLocal(closestOnSegment);
-
-        var worldClosestOnSegment = obb.localToWorld(closestOnSegment);
-        var worldClosestOnBox = obb.localToWorld(closestOnBox);
-
-        var delta = new Vector3f();
-        delta.sub(worldClosestOnSegment, worldClosestOnBox);
-        var distance = delta.length();
-
-        if (distance > capsule.getRadius()) {
+        var turn = new Matrix3d(obb.getOrientation());
+        var back = new Matrix3d();
+        back.transpose(turn);
+        var from = new Point3d(capsule.getEndpoint1());
+        var to = new Point3d(capsule.getEndpoint2());
+        for (var end : new Point3d[] { from, to }) {
+            end.sub(new Point3d(obb.getPosition()));
+            back.transform(end);
+        }
+        var contact = ConvexContact.capsuleInBox(from, to, capsule.getRadius(), new Vector3d(obb.getHalfExtents()),
+                                                 rounding(obb.getPosition()));
+        if (contact == null) {
             return CollisionResult.noCollision();
         }
-
-        var normal = new Vector3f(delta);
-        if (distance > 0) {
-            normal.scale(1.0f / distance);
-        } else {
-            normal = obb.getClosestFaceNormalWorld(worldClosestOnSegment);
-        }
-
-        var penetrationDepth = capsule.getRadius() - distance;
-
-        return CollisionResult.collision(worldClosestOnBox, normal, penetrationDepth);
+        var normal = new Vector3d(contact.normal());
+        turn.transform(normal);
+        normal.normalize();
+        return CollisionResult.collision(obb.localToWorld(contact.point()), new Vector3f(normal), contact.depth());
     }
 
     private static CollisionResult orientedBoxVsMesh(OrientedBoxShape obb, MeshShape mesh) {
@@ -608,6 +578,13 @@ public class CollisionDetector {
         }
 
         var penetrationDepth = sphere.getRadius() - distance;
+        if (distance == 0) { // the centre is in the box: it has to reach the nearest face, and then clear it
+            var centre = sphere.getPosition();
+            var bounds = box.getAABB();
+            penetrationDepth += Math.min(Math.min(Math.min(centre.x - bounds.getMinX(), bounds.getMaxX() - centre.x),
+                                                  Math.min(centre.y - bounds.getMinY(), bounds.getMaxY() - centre.y)),
+                                         Math.min(centre.z - bounds.getMinZ(), bounds.getMaxZ() - centre.z));
+        }
 
         return CollisionResult.collisionTowardFirst(closestPoint, normal, penetrationDepth);
     }
@@ -654,7 +631,9 @@ public class CollisionDetector {
 
         var delta = new Vector3f();
         delta.sub(sphere.getPosition(), worldClosest);
-        var distance = delta.length();
+        // in the box's frame: the turn there and back leaves a centre in the box a rounding away from itself
+        var inside = localClosest.equals(localSphereCenter);
+        var distance = inside ? 0 : delta.length();
 
         if (distance > sphere.getRadius()) {
             return CollisionResult.noCollision();
@@ -668,6 +647,12 @@ public class CollisionDetector {
         }
 
         var penetrationDepth = sphere.getRadius() - distance;
+        if (inside) { // it has to reach the nearest face, and then clear it
+            var half = obb.getHalfExtents();
+            penetrationDepth += Math.min(Math.min(half.x - Math.abs(localSphereCenter.x),
+                                                  half.y - Math.abs(localSphereCenter.y)),
+                                         half.z - Math.abs(localSphereCenter.z));
+        }
 
         return CollisionResult.collisionTowardFirst(worldClosest, normal, penetrationDepth);
     }

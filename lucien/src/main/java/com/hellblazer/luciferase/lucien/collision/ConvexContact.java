@@ -10,7 +10,7 @@ import java.util.HashSet;
 import java.util.List;
 
 /**
- * Where a shape meets a triangle or a convex hull: the contact point, the way the shape has to move to leave it
+ * Where a shape meets a triangle, a convex hull or a box: the contact point, the way the shape has to move to leave it
  * ({@code normal}, of length one) and how far ({@code depth}). The corners of a triangle may be listed either way.
  *
  * @author hal.hildebrand
@@ -65,6 +65,151 @@ record ConvexContact(Point3f point, Vector3f normal, float depth) {
     }
 
     /**
+     * A capsule against the box from {@code -half} to {@code half}, with the segment given in the box's own frame. Where
+     * the segment stays outside the box the move is away from the box's nearest point, by what the radius reaches past
+     * it, and the contact is that point. Where the segment meets the box the move is the shortest that takes the segment
+     * out, and the radius more; the contact is in both: out along the move from the deepest of the part of the segment
+     * inside, to the face of the box or as far as the radius, whichever comes first.
+     * <p>
+     * {@code rounding} is how far off the floats the pair was given in may put one end of the segment against the other
+     * where the box stands. Differences no bigger than it are not read as a tilt, so that a capsule lying on a box far
+     * from the origin is still met at its middle. It moves the contact only: the move and its depth are worked out
+     * without it.
+     *
+     * @return null when the capsule does not reach the box
+     */
+    static ConvexContact capsuleInBox(Point3d from, Point3d to, double radius, Vector3d half, double rounding) {
+        // most pairs tried are clear of each other by a face of the box: decide those without the search
+        if (Math.min(from.x, to.x) - radius > half.x || Math.max(from.x, to.x) + radius < -half.x
+            || Math.min(from.y, to.y) - radius > half.y || Math.max(from.y, to.y) + radius < -half.y
+            || Math.min(from.z, to.z) - radius > half.z || Math.max(from.z, to.z) + radius < -half.z) {
+            return null;
+        }
+        var part = nearestToBox(from, to, half, rounding);
+        var nearest = new Point3d();
+        nearest.interpolate(from, to, part[0]);
+        var away = minus(nearest, onBox(nearest, half));
+        var distance = away.length();
+        // a segment farther off than the radius needs no search
+        if (distance > radius) {
+            return null;
+        }
+        var first = new Point3d();
+        first.interpolate(from, to, part[1]);
+        var last = new Point3d();
+        last.interpolate(from, to, part[2]);
+        var middle = new Point3d();
+        middle.interpolate(first, last, 0.5);
+
+        var move = leastMove(from.equals(to) ? new Point3d[] { from } : new Point3d[] { from, to }, Body.box(half));
+        if (move == null) {
+            // the way out and how far come from the nearest point itself: close to the box, a point a little off it
+            // along the segment points a different way
+            away.scale(1 / distance);
+            // the contact is the box's point for the middle of the places tried that are farther off than the nearest
+            // by no more than the tolerance of nearestToBox: along a face that is the middle of the part over it, and
+            // elsewhere the nearest point or one close to it
+            return new ConvexContact(new Point3f(onBox(middle, half)), new Vector3f(away), (float) (radius - distance));
+        }
+
+        var out = move.out();
+        var deeper = minus(last, first).dot(out);
+        var level = Math.max(ON_FACE * Math.max(half.length(), from.distance(to)), rounding);
+        var deepest = deeper > level ? first : deeper < -level ? last : middle;
+        var contact = new Point3d();
+        contact.scaleAdd(Math.min(radius, toFace(deepest, out, half)), out, deepest);
+        return new ConvexContact(new Point3f(contact), new Vector3f(out), (float) (radius + move.depth()));
+    }
+
+    /** The point of the box nearest {@code p}. */
+    private static Point3d onBox(Point3d p, Vector3d half) {
+        return new Point3d(Math.max(-half.x, Math.min(half.x, p.x)), Math.max(-half.y, Math.min(half.y, p.y)),
+                           Math.max(-half.z, Math.min(half.z, p.z)));
+    }
+
+    /**
+     * The parameter of the point of the segment nearest the box, then the lowest and highest of the places tried that
+     * are as near as that to within a tolerance, {@code PARALLEL} of the box's half diagonal and {@code rounding} more:
+     * the ends of the part inside the box when they meet, and of the part over a face when the segment lies along one.
+     * The squared distance to a box is convex along the segment and, between the places where the segment crosses the
+     * plane of a face, a quadratic, so the places tried are those crossings, the segment's ends, and where each
+     * quadratic is least.
+     */
+    private static double[] nearestToBox(Point3d from, Point3d to, Vector3d half, double rounding) {
+        var start = new double[] { from.x, from.y, from.z };
+        var along = new double[] { to.x - from.x, to.y - from.y, to.z - from.z };
+        var h = new double[] { half.x, half.y, half.z };
+        var cuts = new ArrayList<>(List.of(0.0, 1.0));
+        for (var i = 0; i < 3; i++) {
+            for (var face : new double[] { -h[i], h[i] }) {
+                var at = (face - start[i]) / along[i];
+                if (at > 0 && at < 1) {
+                    cuts.add(at);
+                }
+            }
+        }
+        cuts.sort(null);
+        var candidates = new ArrayList<Double>();
+        for (var k = 0; k + 1 < cuts.size(); k++) {
+            double low = cuts.get(k), high = cuts.get(k + 1);
+            double slope = 0, curve = 0;
+            for (var i = 0; i < 3; i++) {
+                var at = start[i] + (low + high) / 2 * along[i];
+                if (Math.abs(at) > h[i]) {
+                    slope += (start[i] - Math.copySign(h[i], at)) * along[i];
+                    curve += along[i] * along[i];
+                }
+            }
+            if (curve == 0) {
+                candidates.add(low);
+                candidates.add(high);
+            } else {
+                candidates.add(Math.max(low, Math.min(high, -slope / curve)));
+                // along a face the quadratic is flat but for rounding, which puts its least at either end
+                candidates.add(low);
+                candidates.add(high);
+            }
+        }
+        var distances = candidates.stream().mapToDouble(t -> {
+            var sum = 0.0;
+            for (var i = 0; i < 3; i++) {
+                var past = Math.max(0, Math.abs(start[i] + t * along[i]) - h[i]);
+                sum += past * past;
+            }
+            return Math.sqrt(sum);
+        }).toArray();
+        var best = 0;
+        for (var k = 1; k < distances.length; k++) {
+            if (distances[k] < distances[best]) {
+                best = k;
+            }
+        }
+        var nearest = distances[best] + PARALLEL * half.length() + rounding;
+        double lowest = 1, highest = 0;
+        for (var k = 0; k < distances.length; k++) {
+            if (distances[k] <= nearest) {
+                lowest = Math.min(lowest, candidates.get(k));
+                highest = Math.max(highest, candidates.get(k));
+            }
+        }
+        return new double[] { candidates.get(best), lowest, highest };
+    }
+
+    /** How far from a point of the box its face is, the way {@code way}; zero for a point past that face. */
+    private static double toFace(Point3d inside, Vector3d way, Vector3d half) {
+        var point = new double[] { inside.x, inside.y, inside.z };
+        var direction = new double[] { way.x, way.y, way.z };
+        var h = new double[] { half.x, half.y, half.z };
+        var least = Double.MAX_VALUE;
+        for (var i = 0; i < 3; i++) {
+            if (Math.abs(direction[i]) > PARALLEL) {
+                least = Math.min(least, (Math.copySign(h[i], direction[i]) - point[i]) / direction[i]);
+            }
+        }
+        return Math.max(0, least);
+    }
+
+    /**
      * A convex hull, or one triangle taken as a flat hull, with what a search for a separating line needs of it: the
      * outward normal of each face and each edge once.
      */
@@ -86,6 +231,20 @@ record ConvexContact(Point3f point, Vector3f normal, float depth) {
                 normals.add(normal);
             }
             return new Body(vertices, faces, normals, edges(vertices, faces));
+        }
+
+        /**
+         * The box from {@code -half} to {@code half} as the search needs it: its corners, the three ways its faces look
+         * and the three ways its edges run. It lists no faces, which only hulls and triangles are asked for.
+         */
+        static Body box(Vector3d half) {
+            var vertices = new ArrayList<Point3d>(8);
+            for (var i = 0; i < 8; i++) {
+                vertices.add(new Point3d((i & 1) == 0 ? -half.x : half.x, (i & 2) == 0 ? -half.y : half.y,
+                                         (i & 4) == 0 ? -half.z : half.z));
+            }
+            var axes = List.of(new Vector3d(1, 0, 0), new Vector3d(0, 1, 0), new Vector3d(0, 0, 1));
+            return new Body(vertices, List.of(), axes, axes);
         }
 
         static Body of(Point3d[] triangle) {
