@@ -1107,7 +1107,10 @@ map gives it, from their snapshots, and starts to run those that the run rule
 allows. Both maps come back the same way, from the log or from the checkpoint.
 
 A running member can be given a checkpoint too: CHOAM's stall recovery
-synchronizes again and restores one into it (`RecoveryCoordinator`). A
+synchronizes again and restores one into it (`RecoveryCoordinator`). That was
+read on 0.5.1. On 0.5.3 a node with state asks for the blocks it missed and is
+refused a checkpoint (`CHOAM.recover`, `requireRecoverable`), so what follows
+applies to a node that is restored from a checkpoint, at a start. A
 checkpoint delivers no effects. After a restore, at a start or while running,
 the node tells its outbox, which needs the maps from before the restore and the
 restored ones (see "What the node gives up"), and before it decides again
@@ -1193,8 +1196,9 @@ Delos 0.5.3, 2026-12-27; figures under "Decisions by the owner, 2026-12-27"),
   not designed. The wait is not chosen. A kept store that caught up did so 0.67
   to 1.57 seconds after its CHOAM started. A node that had removed its store
   followed 1.3 to 2.6 seconds after its restart in the stale runs and about 7.3
-  seconds after it in the from-disk runs. Those logs were a few hundred to a
-  thousand blocks long, so the wait has to allow for the length of the log.
+  seconds after it in the from-disk runs. Log lengths differed: a few blocks
+  in the from-disk runs, about 30 to 500 in the kept-store catch-ups, 800 to
+  1,000 in the stale runs. Catch-up of a long log was not measured.
 - *Measured*: while one committee member is halted or without its seat, stopping
   a second stops the log for as long as the second is away. If the second is
   back within 0 to 2 epochs the log goes on. If it is back seven epochs later
@@ -1211,8 +1215,9 @@ Delos 0.5.3, 2026-12-27; figures under "Decisions by the owner, 2026-12-27"),
   restarts, is not designed. The rule cannot bind a crash. A second member that
   crashes is the case the kept store is for: it comes back with its blocks.
 - *Design only, not measured*: a process that crashes (every stop measured was a
-  clean close in one JVM), a damaged or lost store, a partition, and the replay
-  of the kept chain into the node's maps.
+  clean close in one JVM), a crash between removing the store and joining
+  again, a damaged or lost store, a partition, and the replay of the kept chain
+  into the node's maps.
 
 The deployment tells each node at start which of three *start modes* applies:
 it forms a new world, it joins a running one with an empty block store, or it
@@ -2627,8 +2632,9 @@ deployment stops or restarts no committee member while another is away, halted
 or without its seat. (a) The node restarts with an empty block store, as this
 RDR said. (b) It keeps its store, and removes it when it finds itself stuck
 behind the others. The session recommended (b), because the restart rule cannot
-bind a crash, a second member that came back with its store let the log go on
-(9 of 9), and one that came back empty was expected to stop it (from
+bind a crash, a second member that came back with its store within about 6
+seconds let the log go on (9 of 9), and one that came back empty was expected
+to stop it (from
 `E5RejoinSignatureTest`; not measured here). He answered "go with keep the
 store, draft the amendment".
 
