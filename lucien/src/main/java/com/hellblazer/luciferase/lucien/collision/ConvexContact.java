@@ -12,8 +12,8 @@ import java.util.List;
 /**
  * Where a shape meets a triangle, a convex hull or a box: the contact point, the way the shape has to move to leave it
  * ({@code normal}, of length one) and how far ({@code depth}). The corners of a triangle may be listed either way.
- * {@code ends} is empty where {@code point} is the whole contact, and holds two points where a capsule rests on a box
- * along a length of itself: the contacts at the ends of that length.
+ * {@code ends} is empty where {@code point} is the whole contact, and holds two points where a capsule rests along a
+ * length of itself on a face or an edge: the contacts at the ends of that length.
  *
  * @author hal.hildebrand
  */
@@ -80,7 +80,8 @@ record ConvexContact(Point3f point, Vector3f normal, float depth, List<Point3f> 
      * inside, to the face of the box or as far as the radius, whichever comes first.
      * <p>
      * Where the segment lies level over the box, or in it level across the move, the point is the contact of the middle
-     * of that part and {@code ends} the contacts of its two ends.
+     * of that part and {@code ends} the contacts of its two ends. A segment tilted over a face, or through it, with both
+     * ends of the part over the face within reach of it has its {@code ends} there too; the point stays where it was.
      * <p>
      * {@code rounding} is how far off the floats the pair was given in may put one end of the segment against the other
      * where the box stands. Differences no bigger than it are not read as a tilt, so that a capsule lying on a box far
@@ -126,8 +127,11 @@ record ConvexContact(Point3f point, Vector3f normal, float depth, List<Point3f> 
             // of the part over it, and elsewhere the nearest point or one close to it
             var between = new Point3d();
             between.interpolate(low, high, 0.5);
-            return new ConvexContact(new Point3f(between), new Vector3f(away), (float) (radius - distance),
-                                     apart(low, high, radius, half));
+            var ends = apart(low, high, radius, half);
+            if (ends.isEmpty()) {
+                ends = onFace(from, to, radius, half, away, rounding);
+            }
+            return new ConvexContact(new Point3f(between), new Vector3f(away), (float) (radius - distance), ends);
         }
 
         var out = move.out();
@@ -136,8 +140,166 @@ record ConvexContact(Point3f point, Vector3f normal, float depth, List<Point3f> 
         var deepest = deeper > level ? first : deeper < -level ? last : middle;
         var ends = deepest == middle ? apart(outOf(first, out, radius, half), outOf(last, out, radius, half), radius,
                                              half) : List.<Point3f>of();
+        if (ends.isEmpty()) {
+            ends = onFace(from, to, radius, half, out, rounding);
+        }
         return new ConvexContact(new Point3f(outOf(deepest, out, radius, half)), new Vector3f(out),
                                  (float) (radius + move.depth()), ends);
+    }
+
+    /** The contacts on the face of the box that looks the way {@code out}, if one does: see {@link #endsOn}. */
+    private static List<Point3f> onFace(Point3d from, Point3d to, double radius, Vector3d half, Vector3d out,
+                                        double rounding) {
+        var way = new double[] { out.x, out.y, out.z };
+        var h = new double[] { half.x, half.y, half.z };
+        for (var axis = 0; axis < 3; axis++) {
+            if (Math.abs(way[axis]) < 1 - PARALLEL) {
+                continue;
+            }
+            var corners = new Point3d[4];
+            for (var i = 0; i < 4; i++) {
+                var at = new double[3];
+                at[axis] = Math.copySign(h[axis], way[axis]);
+                at[(axis + 1) % 3] = (i == 1 || i == 2 ? 1 : -1) * h[(axis + 1) % 3];
+                at[(axis + 2) % 3] = (i >= 2 ? 1 : -1) * h[(axis + 2) % 3];
+                corners[i] = new Point3d(at);
+            }
+            var normal = new Vector3d();
+            var facing = new double[3];
+            facing[axis] = Math.copySign(1, way[axis]);
+            normal.set(facing);
+            var tolerance = Math.max(ON_FACE * Math.max(half.length(), from.distance(to)), rounding);
+            return endsOn(from, to, radius, normal, h[axis],
+                          List.of(new Point3d[] { corners[0], corners[1], corners[2] },
+                                  new Point3d[] { corners[0], corners[2], corners[3] }),
+                          tolerance, Math.min(radius, half.length()));
+        }
+        return List.of();
+    }
+
+    /**
+     * The same contact with {@code ends} where a capsule lies on the faces or edges of these triangles that are square to
+     * the way it moves: see {@link #endsOn}. A ball, whose segment is a point, has one contact.
+     */
+    ConvexContact heldAlong(Point3f a, Point3f b, float radius, List<Point3d[]> triangles) {
+        var from = new Point3d(a);
+        var to = new Point3d(b);
+        var out = new Vector3d(normal);
+        out.normalize();
+        var at = new Vector3d(point.x, point.y, point.z);
+        var size = Math.max(radius, from.distance(to));
+        var far = Math.max(Math.abs(at.x), Math.max(Math.abs(at.y), Math.abs(at.z))) + size;
+        var tolerance = ON_FACE * size + 4 * Math.ulp((float) far);
+        return new ConvexContact(point, normal, depth,
+                                 endsOn(from, to, radius, out, at.dot(out), triangles, tolerance, radius));
+    }
+
+    /**
+     * The contacts at the two ends of the part of a capsule's segment that is over a face or along an edge in the plane
+     * {@code normal . x = offset}, where the capsule reaches into that plane at both, or lies level on it. Each contact
+     * is out along the normal from its end to the plane, or as far as the radius. Empty where one end is clear of the
+     * plane, where the two come to one place, and where no triangle given has a face or an edge there.
+     */
+    private static List<Point3f> endsOn(Point3d from, Point3d to, double radius, Vector3d normal, double offset,
+                                        List<Point3d[]> triangles, double tolerance, double size) {
+        var along = minus(to, from);
+        var span = new double[] { 1, 0 };
+        for (var corners : triangles) {
+            var there = new boolean[3];
+            var count = 0;
+            for (var i = 0; i < 3; i++) {
+                there[i] = Math.abs(new Vector3d(corners[i]).dot(normal) - offset) <= tolerance;
+                count += there[i] ? 1 : 0;
+            }
+            if (count == 3) {
+                over(from, along, corners, normal, tolerance, span);
+            }
+            for (var i = 0; i < 3; i++) {
+                if (there[i] && there[(i + 1) % 3]) {
+                    beside(from, along, corners[i], corners[(i + 1) % 3], normal, tolerance, span);
+                }
+            }
+        }
+        if (!(span[0] < span[1])) {
+            return List.of();
+        }
+        var ends = new Point3d[2];
+        var reach = new double[2];
+        for (var i = 0; i < 2; i++) {
+            var end = new Point3d();
+            end.scaleAdd(span[i], along, from);
+            var above = new Vector3d(end).dot(normal) - offset;
+            reach[i] = radius - above;
+            ends[i] = new Point3d();
+            ends[i].scaleAdd(Math.min(radius, -above), normal, end);
+        }
+        var least = Math.min(reach[0], reach[1]);
+        var held = least > tolerance || Math.abs(reach[0] - reach[1]) <= tolerance && least >= -tolerance;
+        return held && ends[0].distance(ends[1]) > SEPARATE * size
+               ? List.of(new Point3f(ends[0]), new Point3f(ends[1]))
+               : List.of();
+    }
+
+    /** Widen {@code span} by the part of the segment that is over the triangle, looking along the normal. */
+    private static void over(Point3d from, Vector3d along, Point3d[] corners, Vector3d normal, double tolerance,
+                             double[] span) {
+        double enter = 0, leave = 1;
+        for (var i = 0; i < 3; i++) {
+            var across = new Vector3d();
+            across.cross(normal, minus(corners[(i + 1) % 3], corners[i]));
+            var length = across.length();
+            var third = across.dot(minus(corners[(i + 2) % 3], corners[i]));
+            if (length == 0 || third == 0) {
+                return; // a triangle of no area seen along the normal is over nothing
+            }
+            across.scale(Math.signum(third) / length);
+            var inside = across.dot(minus(from, corners[i])) + tolerance;
+            var rate = across.dot(along);
+            if (rate > 0) {
+                enter = Math.max(enter, -inside / rate);
+            } else if (rate < 0) {
+                leave = Math.min(leave, -inside / rate);
+            } else if (inside < 0) {
+                return;
+            }
+        }
+        if (enter < leave) {
+            span[0] = Math.min(span[0], enter);
+            span[1] = Math.max(span[1], leave);
+        }
+    }
+
+    /** Widen {@code span} by the part of the segment that runs along the edge, looking along the normal. */
+    private static void beside(Point3d from, Vector3d along, Point3d u, Point3d v, Vector3d normal, double tolerance,
+                               double[] span) {
+        var edge = minus(v, u);
+        var length = edge.length();
+        if (length == 0) {
+            return;
+        }
+        edge.scale(1 / length);
+        var start = minus(from, u).dot(edge);
+        var rate = along.dot(edge);
+        if (rate == 0) {
+            return; // across the edge: it meets it at one place
+        }
+        var enter = Math.max(0, Math.min(-start / rate, (length - start) / rate));
+        var leave = Math.min(1, Math.max(-start / rate, (length - start) / rate));
+        if (!(enter < leave)) {
+            return;
+        }
+        var side = new Vector3d();
+        side.cross(normal, edge);
+        side.normalize();
+        for (var t : new double[] { enter, leave }) {
+            var at = new Point3d();
+            at.scaleAdd(t, along, from);
+            if (Math.abs(side.dot(minus(at, u))) > tolerance) {
+                return;
+            }
+        }
+        span[0] = Math.min(span[0], enter);
+        span[1] = Math.max(span[1], leave);
     }
 
     /** From a point in the box out along the move, to the face of the box or as far as the radius. */

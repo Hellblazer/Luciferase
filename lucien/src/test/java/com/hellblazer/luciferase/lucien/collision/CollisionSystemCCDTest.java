@@ -5,10 +5,12 @@
  */
 package com.hellblazer.luciferase.lucien.collision;
 
+import com.hellblazer.luciferase.lucien.entity.EntityBounds;
 import com.hellblazer.luciferase.lucien.entity.LongEntityID;
 import com.hellblazer.luciferase.lucien.entity.SequentialLongIDGenerator;
 import com.hellblazer.luciferase.lucien.octree.Octree;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 
 import javax.vecmath.Point3f;
 import javax.vecmath.Vector3f;
@@ -115,5 +117,29 @@ class CollisionSystemCCDTest {
         var results = system.processCCDForEntity(new LongEntityID(1), 1.0f);
         assertFalse(results.isEmpty(),
                     "Swept-AABB broad phase must detect the collision near the sweep endpoint (Luciferase-7wzml.93)");
+    }
+
+    @Test
+    @Timeout(60)
+    void anEntityWithBoundsThatAreNotFiniteHasNoShapeAndIsPassedOver() {
+        var mover = new LongEntityID(1);
+        var unbounded = new LongEntityID(2);
+        var target = new LongEntityID(3);
+        var octree = new Octree<LongEntityID, String>(new SequentialLongIDGenerator());
+        octree.insert(mover, new Point3f(10, 10, 10), (byte) 10, "mover");
+        octree.insert(unbounded, new Point3f(12, 10, 10), (byte) 10, "unbounded",
+                      new EntityBounds(new Point3f(11.5f, 9.5f, 9.5f),
+                                       new Point3f(Float.POSITIVE_INFINITY, 10.5f, 10.5f)));
+        octree.insert(target, new Point3f(13, 10.4f, 10), (byte) 10, "target");
+        var system = new CollisionSystem<>(octree);
+        system.registerCollisionShape(mover, new SphereShape(new Point3f(10, 10, 10), 0.5f));
+        system.registerCollisionShape(target, new SphereShape(new Point3f(13, 10.4f, 10), 0.5f));
+        system.getPhysicsProperties(mover).setVelocity(new Vector3f(4, 0, 0));
+        system.getPhysicsProperties(unbounded).setVelocity(new Vector3f(1, 0, 0));
+
+        // the other in reach: passed over, and the one beyond it is still met
+        assertEquals(1, system.processCCDForEntity(mover, 1.0f).size());
+        // the one asked about: nothing
+        assertTrue(system.processCCDForEntity(unbounded, 1.0f).isEmpty());
     }
 }

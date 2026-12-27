@@ -109,8 +109,8 @@ public abstract sealed class CollisionShape
         public final float    penetrationDepth;
         /**
          * Contact manifold (Luciferase-nm9dj): the set of contact points for this collision. Face-face / face-edge
-         * contacts produce a polygon of 2-4 points; a capsule resting on a box along a length of itself produces the two
-         * ends of that length; point contacts (sphere, edge-edge) produce a single point. Never
+         * contacts produce a polygon of 2-4 points; a capsule resting along a length of itself on a box, a hull, a mesh,
+         * a heightmap or another capsule produces the two ends of that length; point contacts (sphere, edge-edge) produce a single point. Never
          * null — empty for no-collision, otherwise at least the {@link #contactPoint}. Resolvers needing correct
          * angular-impulse arms should distribute the impulse across these points rather than the single representative.
          */
@@ -154,6 +154,12 @@ public abstract sealed class CollisionShape
                                                     float penetrationDepth) {
             return new CollisionResult(true, contactPoint, contactNormal, penetrationDepth,
                                        java.util.List.of(new Point3f(contactPoint)), true);
+        }
+
+        /** The same, with a contact manifold; {@code contactPoint} is the representative. */
+        static CollisionResult collisionTowardFirst(Point3f contactPoint, Vector3f contactNormal,
+                                                    float penetrationDepth, java.util.List<Point3f> contactManifold) {
+            return new CollisionResult(true, contactPoint, contactNormal, penetrationDepth, contactManifold, true);
         }
 
         /**
