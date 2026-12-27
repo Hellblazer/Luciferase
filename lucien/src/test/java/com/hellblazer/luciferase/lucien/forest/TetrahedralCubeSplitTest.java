@@ -147,16 +147,17 @@ class TetrahedralCubeSplitTest {
         // on another thread, and from then on that tree's index refuses the writes still to be made to it
         var tracked = new ArrayList<Runnable>();
         for (var treeId : List.of(unbounded, cell)) {
-            var tree = forest.getTree(treeId).getSpatialIndex();
             for (int i = 0; i < 10; i++) {
                 var point = new Point3f(10 + i, 10 + i, 10 + i);
-                var id = idGenerator.generateID();
-                tree.insert(id, point, (byte) 10, "at " + point);
+                var id = store(treeId, point);
                 tracked.add(() -> forest.trackEntityInsertion(treeId, id, point));
             }
         }
         tracked.forEach(Runnable::run);
         ForestTestUtil.awaitAdaptation(forest);
+        // the insertions' check did this: the analysis below would split them too
+        assertTrue(forest.getTree(unbounded).isSubdivided(), "no insertion split the tree without bounds");
+        assertTrue(forest.getTree(cell).isSubdivided(), "no insertion split the tree with bounds");
         forest.performDensityAnalysis();
         ForestTestUtil.awaitAdaptation(forest);
 
@@ -280,21 +281,9 @@ class TetrahedralCubeSplitTest {
         return id;
     }
 
-    /**
-     * Ten entities, every one in the tree's index before the forest counts any. A count can start a check, and a check
-     * can split the tree, whose index then takes no more writes. Each count waits for the check it started, so where one
-     * starts a split, the split comes before the next count.
-     */
     private void fill(String treeId) {
-        var points = new ArrayList<Point3f>();
-        var ids = new ArrayList<LongEntityID>();
         for (int i = 0; i < 10; i++) {
-            points.add(new Point3f(10 + i, 10 + i, 10 + i));
-            ids.add(store(treeId, points.get(i)));
-        }
-        for (int i = 0; i < 10; i++) {
-            forest.trackEntityInsertion(treeId, ids.get(i), points.get(i));
-            ForestTestUtil.awaitAdaptation(forest);
+            insert(treeId, new Point3f(10 + i, 10 + i, 10 + i));
         }
     }
 

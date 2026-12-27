@@ -54,7 +54,7 @@ It then runs one small test of `common` (`surefire:test -pl common -Dtest=IntArr
 
 ### Simulation batches (test-batch-1 to test-batch-4)
 
-Each batch runs one Maven profile from `simulation/pom.xml`. The profile adds surefire `<includes>` only. The module's `excludedGroups` (the `performance` tag from the root pom) and its multiprocess `<excludes>` still apply.
+Each batch job runs one Maven profile from `simulation/pom.xml`, except `test-batch-2`, which runs `ci-batch-2` and then `ci-batch-5`. The profile adds surefire `<includes>` only. The module's `excludedGroups` (the `performance` tag from the root pom) and its multiprocess `<excludes>` still apply.
 
 ```bash
 xvfb-run -a ./mvnw -batch-mode surefire:test -pl simulation -Pci-batch-N --file pom.xml
@@ -64,8 +64,9 @@ xvfb-run -a ./mvnw -batch-mode surefire:test -pl simulation -Pci-batch-N --file 
 |-----|---------|------------------------------------------------|
 | test-batch-1 | ci-batch-1 | bubble, behavior, metrics (including topology/metrics), validation, tumbler, viz, spatial, lifecycle, config, events (including topology/events), SingleBubble*Test (top-level simulation package) |
 | test-batch-2 | ci-batch-2 | von, transport, integration (the top-level simulation/integration package), topology (top-level classes only), animation, entity, persistence, scheduling, tick, examples |
+| test-batch-2, second step | ci-batch-5 | consensus/choam, in one surefire JVM (the profile pins it); runs after a failed first step too |
 | test-batch-3 | ci-batch-3 | causality, distributed/migration, distributed/grid |
-| test-batch-4 | ci-batch-4 | distributed (top-level tests), distributed/integration, distributed/network, delos, consensus (including consensus/committee/integration), ghost (folded in from the former test-batch-5, Luciferase-8znoq.85) |
+| test-batch-4 | ci-batch-4 | distributed (top-level tests), distributed/integration, distributed/network, delos, consensus (including consensus/committee/integration, without consensus/choam), ghost (folded in from the former test-batch-5, Luciferase-8znoq.85) |
 
 Batch 4 sets `timeout-minutes: 15` like the other simulation batches.
 
@@ -137,6 +138,6 @@ The root `pom.xml` lists Maven Central first, then the three GitHub Packages rep
 ## Related Files
 
 - `.github/workflows/maven.yml`: the workflow described here
-- `simulation/pom.xml`: the `ci-batch-1` to `ci-batch-4` profiles
+- `simulation/pom.xml`: the `ci-batch-1` to `ci-batch-5` profiles
 - `pom.xml`: `excludedGroups` default and repository order
 - `.github/CI_PERFORMANCE_METRICS.md`: the January 2026 timing record (older batch split)
