@@ -1,0 +1,389 @@
+/*
+ * Copyright (C) 2026 Hal Hildebrand. All rights reserved.
+ *
+ * This file is part of the Luciferase.
+ *
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ */
+package com.hellblazer.luciferase.simulation.consensus.choam;
+
+import com.hellblazer.delos.cryptography.Digest;
+import com.hellblazer.delos.utils.Utils;
+import com.hellblazer.luciferase.simulation.consensus.choam.EntityHistory.Incarnation;
+
+import javax.vecmath.Point3d;
+import javax.vecmath.Vector3f;
+import java.lang.management.ManagementFactory;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Random;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.BooleanSupplier;
+
+/**
+ * A world of moving entities on the nodes of a {@link ChoamCluster}: Fireflies views, one CHOAM log, and on each node
+ * the ownership maps and rules of RDR-025. Entities that walk into another node's region change owner through the log.
+ * All nodes share one JVM, so times are those of this machine under this load; {@link #report} says how loaded it was.
+ *
+ * @author hal.hildebrand
+ */
+final class OwnershipSimulation implements AutoCloseable {
+
+    /**
+     * @param nodes     how many nodes, at least four
+     * @param entities  how many entities, over all nodes
+     * @param speed     the most an entity moves in a second, as a part of the world's edge
+     * @param tick      the time between two ticks of a node
+     * @param roundTrip the time added to each call between two nodes
+     * @param timeout   how long one submission may take before it is made again
+     * @param start     how long the views, the chain and the nodes' runs may each take to start
+     * @param choam     the settings of CHOAM
+     * @param fault     what every node does wrong
+     */
+    record Settings(int nodes, int entities, double speed, Duration tick, Duration roundTrip, Duration timeout,
+                    Duration start, ChoamSettings choam, OwnershipNode.Fault fault) {
+
+        static Settings of(int nodes, int entities) {
+            return new Settings(nodes, entities, 0.1, Duration.ofMillis(50), Duration.ZERO, Duration.ofSeconds(5),
+                                Duration.ofSeconds(30), ChoamSettings.standard(), OwnershipNode.Fault.NONE);
+        }
+
+        Settings withRoundTrip(Duration roundTrip) {
+            return new Settings(nodes, entities, speed, tick, roundTrip, timeout, start, choam, fault);
+        }
+
+        Settings withStart(Duration start) {
+            return new Settings(nodes, entities, speed, tick, roundTrip, timeout, start, choam, fault);
+        }
+
+        Settings withFault(OwnershipNode.Fault fault) {
+            return new Settings(nodes, entities, speed, tick, roundTrip, timeout, start, choam, fault);
+        }
+    }
+
+    /** What the entities came to, once nothing waits for the log. */
+    record Tally(int created, int inMap, int run, int waitingForAStoppedNode, int neverMovedAndGone) {
+    }
+
+    private final Settings                    settings;
+    private final EntityHistory               history    = new EntityHistory();
+    private final PartitionableRouters        network    = new PartitionableRouters();
+    private final DelayedRouters              delays;
+    /** The present incarnation of each node; written by {@link ChoamCluster} as it makes a node. */
+    private final Map<Digest, OwnershipNode>  nodes      = new ConcurrentHashMap<>();
+    private final List<OwnershipNode>         past       = new ArrayList<>();
+    /** Each entity and the incarnation that created it. */
+    private final Map<String, Incarnation>    creators   = new HashMap<>();
+    private final ConcurrentLinkedQueue<Long> late       = new ConcurrentLinkedQueue<>();
+    private final ConcurrentLinkedQueue<Throwable> broken = new ConcurrentLinkedQueue<>();
+    private final ScheduledExecutorService    ticker;
+    private final AtomicLong                  seeds      = new AtomicLong(42);
+    private final OwnershipSpace              space;
+    private final ChoamCluster                cluster;
+    private volatile boolean                  moving;
+    private       long                        startNanos;
+    private       long                        begunAt;
+    private       long                        cpuAtBegin;
+
+    static OwnershipSimulation start(Path directory, Settings settings) throws InterruptedException {
+        return ChoamCluster.startOrClose(new OwnershipSimulation(directory, settings), OwnershipSimulation::start);
+    }
+
+    private OwnershipSimulation(Path directory, Settings settings) {
+        this.settings = settings;
+        this.delays = new DelayedRouters(network, settings.roundTrip());
+        this.cluster = ChoamCluster.builder(directory)
+                                   .members(settings.nodes())
+                                   .settings(settings.choam())
+                                   .routers(delays)
+                                   .executors(this::executor)
+                                   .build();
+        this.space = new OwnershipSpace(cluster.nodes().stream().map(n -> n.member().getId()).toList());
+        this.ticker = Executors.newScheduledThreadPool(Math.min(settings.nodes(),
+                                                                Runtime.getRuntime().availableProcessors()));
+    }
+
+    private ClusterExecutor executor(Digest member, Path files) {
+        var log = new ChoamOwnershipLog(files, settings.timeout());
+        var before = nodes.get(member);
+        var incarnation = new Incarnation(member, before == null ? 0 : before.incarnation().start() + 1);
+        nodes.put(member, new OwnershipNode(history, incarnation, log, seeds.getAndIncrement(),
+                                            settings.fault()));
+        return log;
+    }
+
+    private void start() throws InterruptedException {
+        var starting = System.nanoTime();
+        cluster.startViews(settings.start());
+        cluster.startChoam();
+        cluster.requireActive(settings.start());
+        cluster.nodes().forEach(this::attach);
+        require(await(settings.start(), () -> running().stream().allMatch(OwnershipNode::open)),
+                "The nodes' runs did not open");
+        populate();
+        begunAt = System.nanoTime();
+        startNanos = begunAt - starting;
+        cpuAtBegin = processCpu();
+        moving = true;
+    }
+
+    /** Begin the ticks of a node, spread over the length of one tick so that they do not all fall together. */
+    private void attach(ChoamCluster.Node made) {
+        var node = nodes.get(made.member().getId());
+        node.attach(made, space);
+        var period = settings.tick().toNanos();
+        var first = period * made.index() / settings.nodes();
+        var due = new AtomicLong(System.nanoTime() + first);
+        ticker.scheduleAtFixedRate(() -> {
+            late.add(System.nanoTime() - due.getAndAdd(period));
+            try {
+                node.tick(moving ? period / 1e9 : 0);
+            } catch (Throwable failure) {
+                broken.add(failure);
+                throw failure;
+            }
+        }, first, period, TimeUnit.NANOSECONDS);
+    }
+
+    /** Creates the entities at seeded places, each on the node whose region it is in. */
+    private void populate() {
+        var random = new Random(7);
+        var hosts = new HashMap<Object, Digest>();
+        space.placement().forEach(e -> hosts.put(e.cell(), e.node()));
+        for (int i = 0; i < settings.entities(); i++) {
+            var at = new Point3d(random.nextDouble(), random.nextDouble(), random.nextDouble());
+            at.scale(OwnershipSpace.EDGE - 1);
+            var node = nodes.get(hosts.get(space.cellAt(at)));
+            creators.put(node.create(at, new Vector3f(speed(random), speed(random), speed(random))),
+                         node.incarnation());
+        }
+    }
+
+    private float speed(Random random) {
+        return (float) ((2 * random.nextDouble() - 1) * settings.speed() * OwnershipSpace.EDGE);
+    }
+
+    EntityHistory history() {
+        return history;
+    }
+
+    ChoamCluster cluster() {
+        return cluster;
+    }
+
+    /** The present node of the member at the index. */
+    OwnershipNode node(int index) {
+        return nodes.get(cluster.node(index).member().getId());
+    }
+
+    /** The nodes that have not been stopped. */
+    List<OwnershipNode> running() {
+        return cluster.running().stream().map(n -> nodes.get(n.member().getId())).toList();
+    }
+
+    /** Stop a node as a process that dies: what it holds in memory is gone. */
+    void stop(int index) {
+        var node = node(index);
+        node.stop();
+        past.add(node);
+        cluster.stop(index);
+    }
+
+    /**
+     * Start a stopped node again under the same identity, with its block store kept, once the views of the others have
+     * left it out. Returns when it is in their views again and its new run is open.
+     */
+    void restart(int index, Duration within) throws InterruptedException {
+        awaitLeftOut(index, within);
+        attach(cluster.restartFromStores(index, cluster.node(index).member()));
+        require(cluster.awaitViews(within), "The node was not admitted again: " + describe());
+        require(await(within, node(index)::open), "The node did not open a new run: " + describe());
+    }
+
+    /** Wait until the views of the other running nodes have left out this one, which is stopped or cut off. */
+    void awaitLeftOut(int index, Duration within) {
+        var others = cluster.running().stream().filter(n -> n.index() != index).toList();
+        require(cluster.awaitViews(others, within), "The others did not leave out the node: " + describe());
+    }
+
+    /** Cut these nodes off from the others. A node that has been left out joins again only by {@link #restart}. */
+    void split(int... indices) {
+        network.split(Arrays.stream(indices).mapToObj(i -> cluster.node(i).member().getId()).toList());
+    }
+
+    void heal() {
+        network.heal();
+    }
+
+    /** How many calls between nodes have been held up by the round-trip time. */
+    long delayedCalls() {
+        return delays.delayed();
+    }
+
+    /** How often an entity has gone from one node to another. */
+    int handovers() {
+        return history.pauses().size();
+    }
+
+    static boolean await(Duration within, BooleanSupplier condition) {
+        return Utils.waitForCondition((int) within.toMillis(), 5, condition::getAsBoolean);
+    }
+
+    /**
+     * Stop the entities, and wait until the running nodes have applied the same log and nothing waits for it. Then every
+     * entity that was ever created has to be accounted for: run by the node the map names, or by its creator if the map
+     * has never held it, and by no other node.
+     *
+     * @throws AssertionError if the nodes do not settle in time, or an entity is not where it has to be
+     */
+    Tally settle(Duration within) {
+        moving = false;
+        require(await(within, () -> settled(glances())), "The nodes did not settle: " + describe());
+        var glances = glances();
+        require(settled(glances), "The nodes went on after they had settled: " + describe());
+        return tally(glances);
+    }
+
+    private Map<Digest, OwnershipNode.Glance> glances() {
+        var glances = new HashMap<Digest, OwnershipNode.Glance>();
+        running().forEach(n -> glances.put(n.incarnation().node(), n.glance()));
+        return glances;
+    }
+
+    private boolean settled(Map<Digest, OwnershipNode.Glance> glances) {
+        var first = glances.values().iterator().next();
+        return running().stream().allMatch(OwnershipNode::open) && glances.values()
+                                                                          .stream()
+                                                                          .allMatch(g -> g.undecided() == 0
+                                                                                         && Arrays.equals(g.maps(),
+                                                                                                          first.maps()))
+               // an entity in the region of a stopped node stays with its source
+               && (cluster.running().size() < settings.nodes() || glances.values()
+                                                                         .stream()
+                                                                         .allMatch(g -> g.outside() == 0));
+    }
+
+    private Tally tally(Map<Digest, OwnershipNode.Glance> glances) {
+        var runners = new HashMap<String, List<Digest>>();
+        glances.forEach((node, glance) -> glance.running()
+                                                .forEach(id -> runners.computeIfAbsent(id, k -> new ArrayList<>(1))
+                                                                      .add(node)));
+        var map = glances.values().iterator().next().owned();
+        var wrong = new ArrayList<String>();
+        int waiting = 0, gone = 0;
+        for (var each : creators.entrySet()) {
+            var id = each.getKey();
+            var by = each.getValue();
+            var owned = map.get(id);
+            var owner = owned == null ? by.node() : owned.owner();
+            var held = glances.containsKey(owner);
+            List<Digest> expected;
+            if (owned == null && !by.equals(nodes.get(by.node()).incarnation()) || owned == null && !held) {
+                expected = List.of(); // it never moved, and its creator has stopped since (D6)
+                gone++;
+                if (history.moved(id)) {
+                    wrong.add(id + " changed nodes and is in no map");
+                }
+            } else if (!held) {
+                expected = List.of();
+                waiting++;
+            } else {
+                expected = List.of(owner);
+            }
+            var actual = runners.getOrDefault(id, List.of());
+            if (!actual.equals(expected)) {
+                wrong.add("%s runs on %s and not on %s".formatted(id, actual, expected));
+            }
+        }
+        var strangers = new HashSet<>(runners.keySet());
+        strangers.addAll(map.keySet());
+        strangers.removeAll(creators.keySet());
+        strangers.forEach(id -> wrong.add(id + " was never created"));
+        require(wrong.isEmpty(), wrong.size() + " entities are not where they have to be: " + wrong);
+        return new Tally(creators.size(), map.size(), runners.size(), waiting, gone);
+    }
+
+    /** Fails if an entity was run twice, jumped, or a node could not go on. */
+    void requireSound() {
+        require(broken.isEmpty(), "A tick failed: " + broken);
+        nodes.values().forEach(n -> require(n.failure() == null, "A node could not apply a batch: " + n.failure()));
+        cluster.running().forEach(n -> require(!n.failure().isDone(), "CHOAM failed: " + n.choam().logState()));
+        var violations = history.violations();
+        require(violations.isEmpty(), violations.size() + " violations: " + violations.stream().limit(10).toList());
+    }
+
+    private static void require(boolean condition, String message) {
+        if (!condition) {
+            throw new AssertionError(message);
+        }
+    }
+
+    private String describe() {
+        var lines = new StringBuilder();
+        running().forEach(n -> {
+            var glance = n.glance();
+            lines.append("%n%s open=%s height=%d undecided=%d outside=%d running=%d".formatted(
+            n.incarnation(), n.open(), glance.height(), glance.undecided(), glance.outside(),
+            glance.running().size()));
+        });
+        return lines + cluster.states();
+    }
+
+    /**
+     * The times and the load since the entities began to move. The lateness of the ticks is what tells a slow machine
+     * from a slow log: while it is a small part of a tick, the machine kept up.
+     */
+    String report() {
+        var seconds = (System.nanoTime() - begunAt) / 1e9;
+        var decisions = new ArrayList<Long>();
+        past.forEach(n -> decisions.addAll(n.decisions()));
+        nodes.values().stream().filter(n -> !past.contains(n)).forEach(n -> decisions.addAll(n.decisions()));
+        var cores = Runtime.getRuntime().availableProcessors();
+        return ("nodes=%d committee=%d entities=%d roundTrip=%dms tick=%dms cores=%d started in %.1fs, seconds=%.1f handovers=%d (%.1f/s) "
+        + "rewound=%d batches=%d decision %s pause %s tick late by %s cpu=%.0f%% of all cores, heap=%dMB").formatted(
+        settings.nodes(), cluster.founding().founders().size(), settings.entities(), settings.roundTrip().toMillis(),
+        settings.tick().toMillis(), cores, startNanos / 1e9, seconds, handovers(), handovers() / seconds, history.rewound(),
+        decisions.size(), quantiles(decisions), quantiles(history.pauses()), quantiles(new ArrayList<>(late)),
+        100 * (processCpu() - cpuAtBegin) / 1e9 / seconds / cores,
+        (Runtime.getRuntime().totalMemory() - Runtime.getRuntime().freeMemory()) >> 20);
+    }
+
+    private static String quantiles(List<Long> nanos) {
+        if (nanos.isEmpty()) {
+            return "none";
+        }
+        var sorted = nanos.stream().mapToLong(Long::longValue).sorted().toArray();
+        return "p50=%.0fms p95=%.0fms max=%.0fms".formatted(sorted[sorted.length / 2] / 1e6,
+                                                            sorted[(int) (sorted.length * 0.95)] / 1e6,
+                                                            sorted[sorted.length - 1] / 1e6);
+    }
+
+    private static long processCpu() {
+        return ((com.sun.management.OperatingSystemMXBean) ManagementFactory.getOperatingSystemMXBean())
+        .getProcessCpuTime();
+    }
+
+    @Override
+    public void close() {
+        moving = false;
+        nodes.values().forEach(OwnershipNode::stop);
+        ticker.shutdownNow();
+        try {
+            ticker.awaitTermination(10, TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+        cluster.close();
+    }
+}

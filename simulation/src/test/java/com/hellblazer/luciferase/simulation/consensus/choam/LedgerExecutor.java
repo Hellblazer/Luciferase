@@ -10,7 +10,6 @@ package com.hellblazer.luciferase.simulation.consensus.choam;
 import com.google.protobuf.ByteString;
 import com.google.protobuf.BytesValue;
 import com.google.protobuf.InvalidProtocolBufferException;
-import com.hellblazer.delos.choam.TransactionExecutor;
 import com.hellblazer.delos.choam.proto.Transaction;
 import com.hellblazer.delos.choam.support.CheckpointState;
 import com.hellblazer.delos.choam.support.HashedBlock;
@@ -53,7 +52,7 @@ import java.util.zip.GZIPOutputStream;
  *
  * @author hal.hildebrand
  */
-final class LedgerExecutor implements TransactionExecutor {
+final class LedgerExecutor implements ClusterExecutor {
 
     /** One place in the log where a transaction was applied. */
     record Place(long height, int index) {
@@ -154,7 +153,8 @@ final class LedgerExecutor implements TransactionExecutor {
     }
 
     /** The function CHOAM calls to write a checkpoint of the state at the given height. */
-    Function<ULong, File> checkpointer() {
+    @Override
+    public Function<ULong, File> checkpointer() {
         return at -> {
             var file = directory.resolve(
             "checkpoint-" + at.longValue() + "-" + checkpointsWritten.getAndIncrement() + ".gz");
@@ -182,7 +182,8 @@ final class LedgerExecutor implements TransactionExecutor {
     }
 
     /** The function CHOAM calls with a checkpoint it has assembled from its peers. */
-    BiConsumer<HashedBlock, CheckpointState> restorer() {
+    @Override
+    public BiConsumer<HashedBlock, CheckpointState> restorer() {
         return (block, state) -> {
             var file = directory.resolve("restore-" + block.height().longValue() + ".bin");
             try {
