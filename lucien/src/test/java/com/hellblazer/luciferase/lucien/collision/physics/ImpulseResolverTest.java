@@ -16,6 +16,7 @@ import com.hellblazer.luciferase.lucien.collision.TriangleMeshData;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import javax.vecmath.AxisAngle4f;
 import javax.vecmath.Matrix3f;
 import javax.vecmath.Point3f;
 import javax.vecmath.Vector3f;
@@ -23,6 +24,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Random;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -182,6 +184,416 @@ public class ImpulseResolverTest {
         b.setKinematic(true);
         b.setMaterial(m);
         return b;
+    }
+
+    /**
+     * The contacts of one collision are solved together: a body that lands level on two or four of them lands level,
+     * with no spin, and friction takes off what Coulomb's law allows for the whole of the impulse that stops it.
+     */
+    @Test
+    void aBodyLandingLevelOnSeveralContactsGetsNoSpin() {
+        var down = new Vector3f(0, -1, 0); // from the body to the floor under it
+        var inertia = InertiaTensor.box(10, new Vector3f(2, 0.5f, 0.5f));
+        var ends = List.of(new Point3f(-2, 0, 0), new Point3f(2, 0, 0));
+        var corners = List.of(new Point3f(-2, 0, -0.5f), new Point3f(2, 0, -0.5f), new Point3f(2, 0, 0.5f),
+                              new Point3f(-2, 0, 0.5f));
+        for (var contacts : List.of(ends, corners)) {
+            for (var bounce : new float[] { 0, 0.5f }) {
+                for (var slide : new float[] { 0, 5 }) {
+                    var material = new PhysicsMaterial(0.5f, bounce, 1000f);
+                    var body = new RigidBody(10, inertia);
+                    body.setPosition(new Point3f(0, 0.5f, 0));
+                    body.setLinearVelocity(new Vector3f(slide, -3, 0));
+                    body.setMaterial(material);
+                    var floor = RigidBody.createStatic();
+                    floor.setMaterial(material);
+
+                    ImpulseResolver.resolveCollision(body, floor,
+                                                     new CollisionResult(true, new Point3f(), down, 0.005f, contacts));
+
+                    var at = contacts.size() + " contacts, restitution " + bounce + ", sliding " + slide + ": "
+                             + body.getLinearVelocity() + " spinning " + body.getAngularVelocity();
+                    assertTrue(body.getAngularVelocity().length() < 1e-3f, at);
+                    assertEquals(3 * bounce, body.getLinearVelocity().y, 1e-3f, at);
+                    // friction of 0.5 against a change of 3 (1 + restitution) in the speed into the floor
+                    var slid = slide == 0 ? 0 : slide - 0.5f * 3 * (1 + bounce);
+                    assertEquals(slid, body.getLinearVelocity().x, 1e-3f, at);
+                }
+            }
+        }
+    }
+
+    /**
+     * A capsule resting on a box is held at both ends of where it lies on it, so a load that would tip one end into the
+     * box is stopped.
+     */
+    @Test
+    void aRestingCapsuleHoldsAgainstALoadOffItsMiddle() {
+        var material = new PhysicsMaterial(0, 0, 1000f);
+        var floor = new BoxShape(new Point3f(0, -1, 0), new Vector3f(5, 1, 5));
+        var capsule = new CapsuleShape(new Point3f(-2, 0.45f, 0), new Point3f(2, 0.45f, 0), 0.5f);
+        for (var spin : new float[] { -1, 1 }) {
+            var body = new RigidBody(10, InertiaTensor.box(10, new Vector3f(2.5f, 0.5f, 0.5f)));
+            body.setPosition(capsule.getPosition());
+            body.setLinearVelocity(new Vector3f(0, -0.1f, 0));
+            body.setAngularVelocity(new Vector3f(0, 0, spin)); // what a load at one end gives it
+            body.setMaterial(material);
+            var ground = RigidBody.createStatic();
+            ground.setPosition(floor.getPosition());
+            ground.setMaterial(material);
+
+            ImpulseResolver.resolveCollision(body, ground, capsule.collidesWith(floor));
+
+            for (var x : new float[] { -2, 2 }) {
+                var falling = body.getVelocityAtPoint(new Point3f(x, 0, 0)).y;
+                assertTrue(falling > -1e-3f, "spin " + spin + ": the end at " + x + " still falls at " + falling);
+            }
+        }
+    }
+
+    /**
+     * A flat box that lands turning: the corners at one end close on the floor and those at the other leave it. Bouncing
+     * the first while the others are stopped dead would make energy.
+     */
+    @Test
+    void aSpinningBoxStruckAtOneEndGainsNoEnergy() {
+        var floor = new BoxShape(new Point3f(0, -1, 0), new Vector3f(10, 1, 10));
+        var half = new Vector3f(2, 0.25f, 0.5f);
+        var level = new Matrix3f();
+        level.setIdentity();
+        var box = new OrientedBoxShape(new Point3f(0, 0.245f, 0), half, level);
+        var contacts = box.collidesWith(floor);
+        assertTrue(contacts.contactManifold.size() > 1, "several contacts: " + contacts.contactManifold);
+        for (var bounce : new float[] { 1, 0.9f }) {
+            var material = new PhysicsMaterial(0, bounce, 1000f);
+            var body = body(1, InertiaTensor.box(1, half), box.getPosition(), new Vector3f(0, -1, 0),
+                            new Vector3f(0, 0, 0.9f), material);
+            var before = energy(body);
+
+            ImpulseResolver.resolveCollision(body, floorBody(floor.getPosition(), material), contacts);
+
+            assertTrue(energy(body) <= before * (1 + 1e-5),
+                       "restitution " + bounce + ": energy " + energy(body) + " from " + before);
+            assertTrue(body.getVelocityAtPoint(new Point3f(-2, 0, 0)).y > 0, "the end that struck bounces");
+        }
+    }
+
+    /**
+     * Over boxes lying all but flat on a floor, moving and turning every way, several contacts add no energy. Then over
+     * contacts that are slow to settle, some not settling at all: a thin box, a box barely over the edge of a floor, and
+     * two points close together, all but elastic.
+     */
+    @Test
+    void severalContactsNeverAddEnergy() {
+        var random = new Random(5);
+        var floor = new BoxShape(new Point3f(0, -1, 0), new Vector3f(20, 1, 20));
+        var gained = new ArrayList<String>();
+        var manifolds = 0;
+        for (var i = 0; i < 600; i++) {
+            var half = new Vector3f(between(random, 0.3f, 1.5f), between(random, 0.3f, 1.5f),
+                                    between(random, 0.3f, 1.5f));
+            var turn = new Matrix3f();
+            turn.rotY(between(random, 0, 6.28f));
+            var tip = new Matrix3f();
+            tip.rotX(i % 3 == 0 ? 0 : between(random, -0.02f, 0.02f));
+            turn.mul(tip);
+            tip.rotZ(i % 3 == 0 ? 0 : between(random, -0.02f, 0.02f));
+            turn.mul(tip);
+            var at = new Point3f(0, half.y - between(random, 0.005f, 0.04f), 0);
+            var contacts = new OrientedBoxShape(at, half, turn).collidesWith(floor);
+            var velocity = new Vector3f(between(random, -2, 2), between(random, -3, 0.5f), between(random, -2, 2));
+            var spin = new Vector3f(between(random, -4, 4), between(random, -4, 4), between(random, -4, 4));
+            if (!contacts.collides || contacts.contactManifold.size() < 2) {
+                continue;
+            }
+            manifolds++;
+            strikes("box " + i, InertiaTensor.box(1, half), at, velocity, spin, contacts, floor.getPosition(),
+                    new float[] { 0, 0.5f, 0.8f, 0.9f, 1 }, gained);
+        }
+        assertTrue(manifolds > 300, "manifolds tried: " + manifolds);
+
+        var narrow = new BoxShape(new Point3f(0, -1, 0), new Vector3f(1, 1, 1));
+        var level = new Matrix3f();
+        level.setIdentity();
+        var down = new Vector3f(0, -1, 0);
+        var elastic = new float[] { 0.95f, 1 };
+        int thin = 0, overhanging = 0, close = 0;
+        for (var i = 0; i < 400; i++) {
+            var velocity = new Vector3f(between(random, -2, 2), between(random, -3, 0.5f), between(random, -2, 2));
+            var spin = new Vector3f(between(random, -4, 4), between(random, -4, 4), between(random, -4, 4));
+
+            var slender = new Vector3f(1.6f, 0.07f, 0.13f);
+            var turn = new Matrix3f();
+            turn.rotY(between(random, 0, 6.28f));
+            var tip = new Matrix3f();
+            tip.rotX(i % 3 == 0 ? 0 : between(random, -0.003f, 0.003f));
+            turn.mul(tip);
+            tip.rotZ(i % 3 == 0 ? 0 : between(random, -0.003f, 0.003f));
+            turn.mul(tip);
+            var at = new Point3f(0, slender.y - between(random, 0.005f, 0.03f), 0);
+            var contacts = new OrientedBoxShape(at, slender, turn).collidesWith(floor);
+            if (contacts.collides && contacts.contactManifold.size() > 1) {
+                thin++;
+                strikes("thin box " + i, InertiaTensor.box(1, slender), at, velocity, spin, contacts,
+                        floor.getPosition(), elastic, gained);
+            }
+
+            var half = new Vector3f(between(random, 0.3f, 2), logBetween(random, 0.05f, 1),
+                                    between(random, 0.3f, 1));
+            var over = logBetween(random, 0.002f, 0.3f); // the share of its length that is over the floor box
+            at = new Point3f(1 + half.x - 2 * over * half.x, half.y - between(random, 0.002f, 0.02f), 0);
+            contacts = new OrientedBoxShape(at, half, level).collidesWith(narrow);
+            if (contacts.collides && contacts.contactManifold.size() > 1) {
+                overhanging++;
+                strikes("overhanging box " + i, InertiaTensor.box(1, half), at, velocity, spin, contacts,
+                        narrow.getPosition(), elastic, gained);
+            }
+
+            var x = between(random, -half.x, half.x);
+            var pair = List.of(new Point3f(x, 0, between(random, -0.01f, 0.01f)),
+                               new Point3f(x + logBetween(random, 0.002f, 0.2f), 0, between(random, -0.01f, 0.01f)));
+            close++;
+            strikes("close pair " + i, InertiaTensor.box(1, half), new Point3f(0, half.y, 0), velocity, spin,
+                    new CollisionResult(true, new Point3f(), down, 0.005f, pair), narrow.getPosition(), elastic,
+                    gained);
+        }
+        assertTrue(thin > 200 && overhanging > 200 && close > 200,
+                   "thin " + thin + ", overhanging " + overhanging + ", close " + close);
+        assertEquals(0, gained.size(), () -> gained.size() + " gained: " + gained.subList(0, Math.min(5, gained.size())));
+    }
+
+    /** Resolve the contacts against a floor at each friction and restitution, noting any that gives the body energy. */
+    private static void strikes(String what, Matrix3f inertia, Point3f at, Vector3f velocity, Vector3f spin,
+                                CollisionResult contacts, Point3f floorAt, float[] bounces, List<String> gained) {
+        for (var friction : new float[] { 0, 0.5f, 1.5f }) {
+            for (var bounce : bounces) {
+                var material = new PhysicsMaterial(friction, bounce, 1000f);
+                var body = body(1, inertia, at, velocity, spin, material);
+                var before = energy(body);
+
+                ImpulseResolver.resolveCollision(body, floorBody(floorAt, material), contacts);
+
+                if (energy(body) > before + 1e-4 * Math.max(before, 0.1)) {
+                    gained.add(what + ", friction " + friction + ", restitution " + bounce + ": " + energy(body)
+                               + " from " + before);
+                }
+            }
+        }
+    }
+
+    /**
+     * A capsule reaching a fiftieth of its length onto a box is held at two points close together and far out from its
+     * middle, where one pass moves the impulse from one to the other by next to nothing. The point nearer the middle takes
+     * the whole blow and, the bounce being elastic, leaves as fast as it came; passes stopped short leave the other one
+     * pushed as well, and it does not.
+     */
+    @Test
+    void contactsCloseTogetherFarFromTheMiddleArePassedUntilSettled() {
+        var floor = new BoxShape(new Point3f(0, -1, 0), new Vector3f(1, 1, 1));
+        var material = new PhysicsMaterial(0, 1, 1000f);
+        for (var share : new float[] { 0.02f, 0.005f }) {
+            var middle = 2 - 2 * share; // the box ends at 1, the capsule is 2 long
+            var capsule = new CapsuleShape(new Point3f(middle - 1, 0.24f, 0), new Point3f(middle + 1, 0.24f, 0), 0.25f);
+            var contacts = capsule.collidesWith(floor);
+            assertEquals(2, contacts.contactManifold.size(), "share " + share);
+            var body = body(1, InertiaTensor.box(1, new Vector3f(1.25f, 0.25f, 0.25f)), capsule.getPosition(),
+                            new Vector3f(0, -3, 0), new Vector3f(), material);
+            var before = energy(body);
+
+            ImpulseResolver.resolveCollision(body, floorBody(floor.getPosition(), material), contacts);
+
+            var nearer = contacts.contactManifold.stream().max((a, b) -> Float.compare(a.x, b.x)).orElseThrow();
+            assertEquals(3, body.getVelocityAtPoint(nearer).y, 0.005f, "share " + share + ", leaving at " + nearer);
+            assertTrue(energy(body) <= before * (1 + 1e-4), "share " + share + ": " + energy(body) + " from " + before);
+        }
+    }
+
+    /** A contact only pushes: a point already leaving is not held to the floor while another is stopped. */
+    @Test
+    void aContactPointThatIsLeavingIsNotPulled() {
+        var down = new Vector3f(0, -1, 0); // from the body to the floor under it
+        var inertia = new Matrix3f();
+        inertia.setIdentity();
+        inertia.mul(1.0f / 3);
+        var ends = List.of(new Point3f(-1, 0, 0), new Point3f(1, 0, 0));
+        for (var bounce : new float[] { 0, 0.5f }) {
+            var material = new PhysicsMaterial(0, bounce, 1000f);
+            // the left end comes down at 1 and the right end goes up at 2
+            var body = body(1, inertia, new Point3f(), new Vector3f(0, 0.5f, 0), new Vector3f(0, 0, 1.5f), material);
+
+            ImpulseResolver.resolveCollision(body, floorBody(new Point3f(), material),
+                                             new CollisionResult(true, new Point3f(), down, 0.005f, ends));
+
+            assertEquals(bounce, body.getVelocityAtPoint(ends.get(0)).y, 1e-4f, "the end that struck");
+            assertEquals(1.5f - bounce / 2, body.getVelocityAtPoint(ends.get(1)).y, 1e-4f, "the end already leaving");
+        }
+    }
+
+    /**
+     * Friction at a single contact works against how the point slides once the normal impulse has struck, not how it slid
+     * before: a blow off the middle turns the body, which can turn the sliding about, and friction set the old way would
+     * then drive it on.
+     */
+    @Test
+    void frictionNeverAddsEnergyAtASingleContact() {
+        var down = new Vector3f(0, -1, 0);
+        var inertia = new Matrix3f();
+        inertia.setIdentity();
+        var material = new PhysicsMaterial(0.5f, 1, 1000f); // the blow itself takes no energy
+        var contact = new Point3f(1, -1, 0);
+        // sliding at -0.2 before the blow and at 1.8 after it
+        var body = body(1, inertia, new Point3f(), new Vector3f(-0.2f, -2, 0), new Vector3f(), material);
+        var before = energy(body);
+        ImpulseResolver.resolveCollision(body, floorBody(new Point3f(0, -2, 0), material),
+                                         new CollisionResult(true, contact, down, 0.005f));
+        assertTrue(energy(body) <= before, "energy " + energy(body) + " from " + before);
+        assertEquals(0, body.getVelocityAtPoint(contact).x, 1e-4f, "friction enough to stop the sliding");
+
+        var random = new Random(9);
+        var gained = new ArrayList<String>();
+        var struck = 0;
+        for (var i = 0; i < 500; i++) {
+            var at = new Point3f(between(random, -2, 2), -1, between(random, -2, 2));
+            var velocity = new Vector3f(between(random, -3, 3), between(random, -3, 0.5f), between(random, -3, 3));
+            var spin = new Vector3f(between(random, -3, 3), between(random, -3, 3), between(random, -3, 3));
+            for (var friction : new float[] { 0.5f, 1.5f }) {
+                for (var bounce : new float[] { 0, 0.8f, 1 }) {
+                    var rubbing = new PhysicsMaterial(friction, bounce, 1000f);
+                    var struckBody = body(1, inertia, new Point3f(), velocity, spin, rubbing);
+                    if (struckBody.getVelocityAtPoint(at).y >= 0) {
+                        continue; // leaving: nothing to resolve
+                    }
+                    struck++;
+                    var had = energy(struckBody);
+                    ImpulseResolver.resolveCollision(struckBody, floorBody(new Point3f(0, -2, 0), rubbing),
+                                                     new CollisionResult(true, at, down, 0.005f));
+                    if (energy(struckBody) > had + 1e-4 * Math.max(had, 0.1)) {
+                        gained.add("contact " + i + ", friction " + friction + ", restitution " + bounce + ": "
+                                   + energy(struckBody) + " from " + had);
+                    }
+                }
+            }
+        }
+        assertTrue(struck > 1000, "blows struck: " + struck);
+        assertEquals(0, gained.size(), () -> gained.size() + " gained: " + gained.subList(0, Math.min(5, gained.size())));
+    }
+
+    /**
+     * One contact is passed over like several: friction off the middle drives the point back in, and the normal impulse
+     * has to answer it.
+     */
+    @Test
+    void aSingleContactIsNotLeftClosingByItsFriction() {
+        var down = new Vector3f(0, -1, 0);
+        var inertia = new Matrix3f();
+        inertia.setIdentity();
+        var material = new PhysicsMaterial(0.5f, 0, 1000f);
+        var contact = new Point3f(1, -1, 0);
+        var body = body(1, inertia, new Point3f(), new Vector3f(-0.2f, -2, 0), new Vector3f(), material);
+        ImpulseResolver.resolveCollision(body, floorBody(new Point3f(0, -2, 0), material),
+                                         new CollisionResult(true, contact, down, 0.005f));
+        var after = body.getVelocityAtPoint(contact);
+        assertEquals(0, after.y, 1e-4f, "the point neither goes on in nor leaves: " + after);
+        assertEquals(0, after.x, 1e-4f, "nor slides: " + after);
+
+        // corners of tilted boxes striking a floor, as the detector finds them
+        var floor = new BoxShape(new Point3f(0, -1, 0), new Vector3f(20, 1, 20));
+        var random = new Random(41);
+        var closing = new ArrayList<String>();
+        var gained = new ArrayList<String>();
+        var corners = 0;
+        for (var i = 0; i < 4000 && corners < 500; i++) {
+            var half = new Vector3f(between(random, 0.2f, 1.5f), between(random, 0.2f, 1.5f),
+                                    between(random, 0.2f, 1.5f));
+            var turn = new Matrix3f();
+            turn.set(new AxisAngle4f(between(random, -1, 1), between(random, -1, 1), between(random, -1, 1),
+                                     between(random, -1.2f, 1.2f)));
+            var reach = Math.abs(turn.m10) * half.x + Math.abs(turn.m11) * half.y + Math.abs(turn.m12) * half.z;
+            var at = new Point3f(0, reach - between(random, 0.005f, 0.04f), 0);
+            var velocity = new Vector3f(between(random, -2, 2), between(random, -3, 0.5f), between(random, -2, 2));
+            var spin = new Vector3f(between(random, -4, 4), between(random, -4, 4), between(random, -4, 4));
+            var struck = new OrientedBoxShape(at, half, turn).collidesWith(floor);
+            if (!struck.collides || struck.contactManifold.size() > 1) {
+                continue;
+            }
+            var point = struck.contactPoint;
+            var normal = struck.normalFromFirst();
+            var moving = body(1, InertiaTensor.box(1, half), at, velocity, spin, material);
+            if (moving.getVelocityAtPoint(point).dot(normal) <= 0) {
+                continue; // leaving: nothing to resolve
+            }
+            corners++;
+            for (var friction : new float[] { 0.5f, 1.5f }) {
+                for (var bounce : new float[] { 0, 0.5f, 1 }) {
+                    var rubbing = new PhysicsMaterial(friction, bounce, 1000f);
+                    var box = body(1, InertiaTensor.box(1, half), at, velocity, spin, rubbing);
+                    var before = energy(box);
+
+                    ImpulseResolver.resolveCollision(box, floorBody(floor.getPosition(), rubbing), struck);
+
+                    var what = "corner " + i + ", friction " + friction + ", restitution " + bounce + ": ";
+                    if (energy(box) > before + 1e-4 * Math.max(before, 0.1)) {
+                        gained.add(what + energy(box) + " from " + before);
+                    }
+                    // without a bounce, or with more friction, a few strikes jam and end closing
+                    if (friction == 0.5f && bounce > 0 && box.getVelocityAtPoint(point).dot(normal) > 0.01f) {
+                        closing.add(what + box.getVelocityAtPoint(point).dot(normal));
+                    }
+                }
+            }
+        }
+        assertEquals(500, corners);
+        assertEquals(0, closing.size(),
+                     () -> closing.size() + " closing: " + closing.subList(0, Math.min(5, closing.size())));
+        assertEquals(0, gained.size(), () -> gained.size() + " gained: " + gained.subList(0, Math.min(5, gained.size())));
+    }
+
+    /** A kinematic body is not moved by an impulse, so its mass takes nothing off the blow on the other. */
+    @Test
+    void aKinematicBodysMassDoesNotSoftenASingleContact() {
+        var material = new PhysicsMaterial(0, 0, 1000f);
+        var inertia = new Matrix3f();
+        inertia.setIdentity();
+        var body = body(1, inertia, new Point3f(), new Vector3f(0, -2, 0), new Vector3f(), material);
+
+        ImpulseResolver.resolveCollision(body, kinematicFloor(inertia, material),
+                                         new CollisionResult(true, new Point3f(), new Vector3f(0, -1, 0), 0.005f));
+
+        assertEquals(0, body.getLinearVelocity().y, 1e-5f, "stopped");
+    }
+
+    private static float logBetween(Random random, float low, float high) {
+        return (float) Math.exp(between(random, (float) Math.log(low), (float) Math.log(high)));
+    }
+
+    private static float between(Random random, float low, float high) {
+        return low + (high - low) * random.nextFloat();
+    }
+
+    private static RigidBody body(float mass, Matrix3f inertia, Point3f at, Vector3f velocity, Vector3f spin,
+                                  PhysicsMaterial material) {
+        var body = new RigidBody(mass, inertia);
+        body.setPosition(at);
+        body.setLinearVelocity(velocity);
+        body.setAngularVelocity(spin);
+        body.setMaterial(material);
+        return body;
+    }
+
+    private static RigidBody floorBody(Point3f at, PhysicsMaterial material) {
+        var floor = RigidBody.createStatic();
+        floor.setPosition(at);
+        floor.setMaterial(material);
+        return floor;
+    }
+
+    /** The kinetic energy, with the inertia tensor as the resolver reads it. */
+    private static double energy(RigidBody body) {
+        var speed = body.getLinearVelocity();
+        var spin = body.getAngularVelocity();
+        var momentum = new Vector3f(spin);
+        body.getInertiaTensor().transform(momentum);
+        return 0.5 * body.getMass() * speed.dot(speed) + 0.5 * spin.dot(momentum);
     }
 
     @Test

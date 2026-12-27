@@ -152,20 +152,18 @@ public class RigidBody {
         // Apply angular damping
         angularVelocity.scale(1.0f - angularDamping * deltaTime);
         
-        // Update orientation
-        var spin = new Quat4f(
-            angularVelocity.x * deltaTime * 0.5f,
-            angularVelocity.y * deltaTime * 0.5f,
-            angularVelocity.z * deltaTime * 0.5f,
-            0
-        );
-        var tempQuat = new Quat4f(spin);
-        tempQuat.mul(orientation);
-        orientation.x += tempQuat.x;
-        orientation.y += tempQuat.y;
-        orientation.z += tempQuat.z;
-        orientation.w += tempQuat.w;
-        orientation.normalize();
+        // Update orientation: turn about the angular velocity, which is in the world, by its speed times the step
+        var speed = angularVelocity.length();
+        if (speed > 0) {
+            var half = 0.5 * speed * deltaTime;
+            var axis = (float) (Math.sin(half) / speed);
+            var turn = new Quat4f();
+            turn.set(angularVelocity.x * axis, angularVelocity.y * axis, angularVelocity.z * axis,
+                     (float) Math.cos(half));
+            turn.mul(orientation);
+            turn.normalize();
+            orientation.set(turn);
+        }
         
         // Clear accumulators
         forceAccumulator.set(0, 0, 0);

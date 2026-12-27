@@ -558,6 +558,147 @@ class CapsuleBoxContactTest {
         }
     }
 
+    /**
+     * A capsule whose radius is far more than the box is wide has its segment that far off, where floats are coarse
+     * beside the box. Lying level it is met at the middle of the part over the face all the same.
+     */
+    @Test
+    void aCapsuleMuchWiderThanTheBoxIsMetAtTheMiddleWhenItLiesOnIt() {
+        for (var box : turns(new Vector3f(0.5f, 0.5f, 0.5f))) {
+            assertMet(box, new Point3f(-0.3f, 100, 0.1f), new Point3f(0.2f, 100, 0.1f), 100, 0.5f,
+                      new Point3f(-0.05f, 0.5f, 0.1f));
+        }
+    }
+
+    /**
+     * A radius some twenty thousand times the box's half side. The places along the segment as near as the nearest run
+     * far past the box both ways, so it is what the first and the last come to on the box that is halved, not the places
+     * themselves.
+     */
+    @Test
+    void aCapsuleFarWiderThanASmallBoxIsMetAtTheMiddleOfIt() {
+        var half = new Vector3f(0.05f, 0.05f, 0.05f);
+        var radius = 1000f;
+        var y = half.y + radius - 1; // one unit into the radius
+        var missed = new ArrayList<String>();
+        for (var offset : new float[] { 0, 100, 1000 }) {
+            var random = new Random(11);
+            var off = 0;
+            for (var i = 0; i < 1000; i++) {
+                var turn = new Matrix3f();
+                turn.rotX(between(random, 0, 6.28f));
+                var about = new Matrix3f();
+                about.rotZ(between(random, 0, 6.28f));
+                turn.mul(about);
+                var centre = new Point3f(offset + random.nextFloat(), offset + random.nextFloat(),
+                                         offset + random.nextFloat());
+                var from = new Point3f(-1, y, 0);
+                var to = new Point3f(1, y, 0);
+                for (var end : new Point3f[] { from, to }) {
+                    turn.transform(end);
+                    end.add(centre);
+                }
+                var box = new Case(centre, half, turn, from, to, radius);
+                var result = box.box().collidesWith(box.capsule(new Vector3d()));
+                assertTrue(result.collides, box.toString());
+                var point = result.contactPoint;
+                var local = box.local(point.x, point.y, point.z);
+                if (Math.abs(local[0]) > 0.2 * half.x || Math.abs(local[2]) > 0.2 * half.z) {
+                    off++;
+                }
+            }
+            if (off > 0) {
+                missed.add(off + " of 1000 off the middle at " + offset);
+            }
+        }
+        assertEquals(List.of(), missed);
+    }
+
+    /** Both orders of the pair carry the contacts given, in the box's frame and unit, and no others. */
+    private static void assertHeld(Case box, Point3f from, Point3f to, float radius, Point3f... contacts) {
+        var unit = box.radius();
+        var centre = box.centre();
+        var tolerance = 1e-4f * unit + 8 * Math.ulp(Math.max(Math.abs(centre.x),
+                                                            Math.max(Math.abs(centre.y), Math.abs(centre.z))));
+        var capsule = new CapsuleShape(new Point3f(box.world(from.x * unit, from.y * unit, from.z * unit)),
+                                       new Point3f(box.world(to.x * unit, to.y * unit, to.z * unit)), radius * unit);
+        for (var result : List.of(box.box().collidesWith(capsule), capsule.collidesWith(box.box()))) {
+            var at = "from " + from + " to " + to + " in units of " + unit + " about " + centre
+                     + (box.turn() == null ? "" : " turned " + box.turn()) + ": " + result.contactManifold;
+            assertTrue(result.collides, at);
+            assertEquals(contacts.length, result.contactManifold.size(), at);
+            for (var contact : contacts) {
+                var expected = new Point3f(box.world(contact.x * unit, contact.y * unit, contact.z * unit));
+                assertTrue(result.contactManifold.stream().anyMatch(p -> p.epsilonEquals(expected, tolerance)),
+                           at + " lacks " + expected);
+            }
+        }
+    }
+
+    @Test
+    void aCapsuleLyingOnAFaceIsHeldAtBothEndsOfThePartOverIt() {
+        for (var box : turns(new Vector3f(2, 1, 1.5f))) {
+            assertHeld(box, new Point3f(-1.5f, 1.5f, 0.5f), new Point3f(0.5f, 1.5f, 0.5f), 1,
+                       new Point3f(-1.5f, 1, 0.5f), new Point3f(0.5f, 1, 0.5f));
+            // past one edge of the face: the part over the box runs from -1 to 2
+            assertHeld(box, new Point3f(-1, 1.5f, 0), new Point3f(5, 1.5f, 0), 1, new Point3f(-1, 1, 0),
+                       new Point3f(2, 1, 0));
+            // sunk until its axis is just under the face
+            assertHeld(box, new Point3f(-1.5f, 0.95f, 0.5f), new Point3f(0.5f, 0.95f, 0.5f), 0.25f,
+                       new Point3f(-1.5f, 1, 0.5f), new Point3f(0.5f, 1, 0.5f));
+            // tilted, it rests on its low end alone
+            assertHeld(box, new Point3f(-1.5f, 1.5f, 0.5f), new Point3f(0.5f, 2, 0.5f), 1,
+                       new Point3f(-1.5f, 1, 0.5f));
+        }
+    }
+
+    /**
+     * A sphere whose centre is on a face to within float rounding, either side of it, is moved straight off that face:
+     * the difference of two such points of the world says nothing of the way out.
+     */
+    @Test
+    void aSphereCentredWithinRoundingOfAFaceIsMovedStraightOffIt() {
+        var random = new Random(17);
+        var wrong = new ArrayList<String>();
+        var outsideByRounding = 0;
+        for (var box : turns(new Vector3f(2, 1, 1.5f))) {
+            var unit = box.radius();
+            var half = box.half();
+            var centre = box.centre();
+            var step = Math.ulp(Math.max(Math.abs(centre.x), Math.max(Math.abs(centre.y), Math.abs(centre.z)))
+                                + 4 * unit);
+            var up = new Vector3f(0, 1, 0);
+            if (box.turn() != null) {
+                box.turn().transform(up);
+            }
+            for (var i = 0; i < 50; i++) {
+                var at = box.world(between(random, -0.8f, 0.8f) * half.x, half.y + (i % 5 - 2) * step,
+                                   between(random, -0.8f, 0.8f) * half.z);
+                var sphere = new SphereShape(new Point3f(at), unit);
+                var shape = box.box();
+                if (shape instanceof OrientedBoxShape turned
+                    && turned.worldToLocal(sphere.getPosition()).y > turned.getHalfExtents().y) {
+                    outsideByRounding++;
+                }
+                var result = shape.collidesWith(sphere);
+                if (!result.collides || !result.normalFromFirst().epsilonEquals(up, 1e-4f)
+                    || Math.abs(result.penetrationDepth - unit) > 1e-4f * unit + 8 * step) {
+                    wrong.add("centre " + at + " of box about " + centre + ": "
+                              + (result.collides ? result.normalFromFirst() + " deep " + result.penetrationDepth
+                                                 : "no hit") + ", up is " + up);
+                }
+            }
+        }
+        var outside = outsideByRounding;
+        assertEquals(0, wrong.size(),
+                     () -> wrong.size() + " wrong of which centres outside " + outside + "\n" + String.join("\n",
+                                                                                                           wrong.subList(
+                                                                                                           0, Math.min(
+                                                                                                           5,
+                                                                                                           wrong.size()))));
+        assertTrue(outsideByRounding > 200, "centres a rounding outside the face: " + outsideByRounding);
+    }
+
     /** A box of half 2 about the origin; the figures can be checked by eye. */
     @Test
     void namedPlacesOfACapsuleAgainstABox() {

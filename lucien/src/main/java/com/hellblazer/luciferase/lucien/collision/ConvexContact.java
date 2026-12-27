@@ -12,10 +12,16 @@ import java.util.List;
 /**
  * Where a shape meets a triangle, a convex hull or a box: the contact point, the way the shape has to move to leave it
  * ({@code normal}, of length one) and how far ({@code depth}). The corners of a triangle may be listed either way.
+ * {@code ends} is empty where {@code point} is the whole contact, and holds two points where a capsule rests on a box
+ * along a length of itself: the contacts at the ends of that length.
  *
  * @author hal.hildebrand
  */
-record ConvexContact(Point3f point, Vector3f normal, float depth) {
+record ConvexContact(Point3f point, Vector3f normal, float depth, List<Point3f> ends) {
+
+    ConvexContact(Point3f point, Vector3f normal, float depth) {
+        this(point, normal, depth, List.of());
+    }
 
     /** A segment nearer the triangle than this part of the radius is taken to meet it. */
     private static final double MEETING = 1e-6;
@@ -25,6 +31,8 @@ record ConvexContact(Point3f point, Vector3f normal, float depth) {
     private static final double ON_FACE = 1e-5;
     /** Shapes apart by less than this part of the size of the pair are taken to touch. */
     private static final double TOUCHING = 1e-7;
+    /** Two contacts nearer each other than this part of the radius, or of the box if that is less, are one. */
+    private static final double SEPARATE = 1e-3;
 
     /**
      * A ball of {@code radius} swept along the segment from {@code a} to {@code b}: a capsule, or a sphere when the two
@@ -71,6 +79,9 @@ record ConvexContact(Point3f point, Vector3f normal, float depth) {
      * out, and the radius more; the contact is in both: out along the move from the deepest of the part of the segment
      * inside, to the face of the box or as far as the radius, whichever comes first.
      * <p>
+     * Where the segment lies level over the box, or in it level across the move, the point is the contact of the middle
+     * of that part and {@code ends} the contacts of its two ends.
+     * <p>
      * {@code rounding} is how far off the floats the pair was given in may put one end of the segment against the other
      * where the box stands. Differences no bigger than it are not read as a tilt, so that a capsule lying on a box far
      * from the origin is still met at its middle. It moves the contact only: the move and its depth are worked out
@@ -100,25 +111,47 @@ record ConvexContact(Point3f point, Vector3f normal, float depth) {
         last.interpolate(from, to, part[2]);
         var middle = new Point3d();
         middle.interpolate(first, last, 0.5);
+        // the places the two come to on the box, which are what a contact halves: far off, the places themselves run
+        // past the box both ways, and the box's point for their middle is as coarse as they are
+        var low = onBox(first, half);
+        var high = onBox(last, half);
 
         var move = leastMove(from.equals(to) ? new Point3d[] { from } : new Point3d[] { from, to }, Body.box(half));
         if (move == null) {
             // the way out and how far come from the nearest point itself: close to the box, a point a little off it
             // along the segment points a different way
             away.scale(1 / distance);
-            // the contact is the box's point for the middle of the places tried that are farther off than the nearest
-            // by no more than the tolerance of nearestToBox: along a face that is the middle of the part over it, and
-            // elsewhere the nearest point or one close to it
-            return new ConvexContact(new Point3f(onBox(middle, half)), new Vector3f(away), (float) (radius - distance));
+            // the contact is midway between the box's points for the first and the last of the places tried that are
+            // farther off than the nearest by no more than the tolerance of nearestToBox: along a face that is the middle
+            // of the part over it, and elsewhere the nearest point or one close to it
+            var between = new Point3d();
+            between.interpolate(low, high, 0.5);
+            return new ConvexContact(new Point3f(between), new Vector3f(away), (float) (radius - distance),
+                                     apart(low, high, radius, half));
         }
 
         var out = move.out();
         var deeper = minus(last, first).dot(out);
         var level = Math.max(ON_FACE * Math.max(half.length(), from.distance(to)), rounding);
         var deepest = deeper > level ? first : deeper < -level ? last : middle;
+        var ends = deepest == middle ? apart(outOf(first, out, radius, half), outOf(last, out, radius, half), radius,
+                                             half) : List.<Point3f>of();
+        return new ConvexContact(new Point3f(outOf(deepest, out, radius, half)), new Vector3f(out),
+                                 (float) (radius + move.depth()), ends);
+    }
+
+    /** From a point in the box out along the move, to the face of the box or as far as the radius. */
+    private static Point3d outOf(Point3d inside, Vector3d out, double radius, Vector3d half) {
         var contact = new Point3d();
-        contact.scaleAdd(Math.min(radius, toFace(deepest, out, half)), out, deepest);
-        return new ConvexContact(new Point3f(contact), new Vector3f(out), (float) (radius + move.depth()));
+        contact.scaleAdd(Math.min(radius, toFace(inside, out, half)), out, inside);
+        return contact;
+    }
+
+    /** The two contacts, or none where they are so close together that they hold no better than one. */
+    private static List<Point3f> apart(Point3d first, Point3d second, double radius, Vector3d half) {
+        return first.distance(second) > SEPARATE * Math.min(radius, half.length())
+               ? List.of(new Point3f(first), new Point3f(second))
+               : List.of();
     }
 
     /** The point of the box nearest {@code p}. */
