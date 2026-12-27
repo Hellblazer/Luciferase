@@ -45,6 +45,10 @@ The owner decided the following on 2026-12-23.
   removals he approved.
 - **D2.** Consensus, membership, failure detection and view changes come from
   the Fireflies/Delos layer. Nothing that reinvents them is built above it.
+  Amended on 2026-12-27 (owner: "Yes to all three"; see "Decisions by the owner,
+  2026-12-27"): A node may send an entity's state to the node that the log has
+  made its owner. The message decides nothing. Who owns the entity, and whether
+  its state is still awaited, is read from the log only.
 - **D3.** The path meets these requirements: at most one owner at any time; no
   entity lost by a transfer (so read by D6); a late or duplicated message cannot
   act on a newer attempt; an entity left in doubt by a crash is resolved by
@@ -483,10 +487,11 @@ with no answer from the receiver.
 - [ ] **A1**: A Fireflies listener gives every view change to the repository,
   with its changing identifier. Status: Unverified. Method: Spike, two real
   views with `TestClusterBuilder` (phase 0).
-- [ ] **A2**: Standing still for the length of a decision looks acceptable.
-  Status: Unverified; accepted for now (D7). Method: Measure in ticks over
-  loopback gRPC (E1), then look at it once phase 3 works. Phase 1 measured the
-  time (E1 under "Established in phase 1").
+- [ ] **A2**: Pausing at the distance limit and for the length of the handover
+  looks acceptable. Status: Unverified (D7). Method: look at it once phase 3
+  works. Phase 1 measured the time of a decision (E1 under "Established in
+  phase 1"). Until 2026-12-27 this assumption was about standing still for a
+  whole decision.
 - [ ] **A3**: After Fireflies removes a dead member, decisions return to their
   normal time while four members remain. Status: Does not hold on Delos 0.5.1,
   with its in-line gossip retry. Method: Spike with five or more members (E2).
@@ -513,14 +518,19 @@ Which node hosts which bubble is recorded in the same log, in the *placement
 map*.
 
 At the end of a tick a node puts all entities that crossed into another node's
-region into one *batch* and submits it as one transaction. From that moment it
-stops running those entities. When the batch comes out of the log, every node
-updates its map; the source deletes the entities and the target adds them, with
-the state the batch carried.
+region into one *batch* and submits it as one transaction. It goes on running
+them until it applies the decision. When the batch comes out of the log, every
+node updates its map. The source then stops the entities and sends the state of
+each to its new owner. The target starts each once it has the source's state.
 
-There is no prepare, no commit message, no acknowledgement and no question from
-one node to another. Whoever wants to know who owns an entity looks in its own
+There is no prepare and no question from one node to another. One message
+carries an entity's state from the source to the new owner, after the decision.
+It decides nothing. Whoever wants to know who owns an entity looks in its own
 map.
+
+This is the order "decide first, hand over last" (owner, 2026-12-27). Until then
+this RDR had the source stop an entity before it proposed the move, and the
+entity stood still for the whole decision (Alternative 6).
 
 ### Technical Design
 
@@ -548,6 +558,8 @@ module defines it.
 | `view_id`, `tick` | The Fireflies view and the source's tick. For logs and reports; no rule reads them |
 | `moves` | A list of moves |
 | `removals` | A list of removals |
+| `arrivals` | A list of entries that say *arrived*: the sender owns the entity and has its state |
+| `releases` | A list of entries that say *release*: nobody will send the state of the entity any more |
 | `seen` | The height of the last applied block in the copy of the maps from which the node filled the batch. Rule 5 reads it |
 
 A *move* holds the entity identifier, the *ownership version* the source
@@ -567,51 +579,111 @@ run of the lost node, as the submitter's map shows it when the command starts.
 For a node that never opened a run the field is present and empty, and matches
 only as long as the map has no run for that node.
 
-**The state travels in the transaction.** The other choice is to put a digest
-in the log and send the state beside it. That needs a second way to deliver the
-state, a rule for a digest whose state never arrives, and a node that still has
-the state after the source stopped. Those are the acknowledgement, the timeout
-and the probe that D4 removes. The price is log size. A snapshot has about 20
-small fields; its encoded size has not been measured, and at 300 bytes 1,000
-moves are 300 KB. CHOAM takes 2 MB from one member per round by default
-(`Parameters.java:562`), and 64 KiB transactions at 400 a second passed. A
-batch is cut at a size limit well below 2 MB, and the rest goes into the next
-batch.
+An *arrived* entry and a *release* entry each hold the entity identifier and the
+*handover version*, the version that the move produced whose state is awaited.
+A release that an operator's command submits also holds the `source_run` of the
+lost node. The two lists are new since 2026-12-27, so `format` goes up by one.
+
+**A snapshot travels in the transaction, and the final state beside it.** The
+snapshot in the batch is as old as the proposal. It is the fallback, used when
+the source crashed before it sent the final state, or is lost. The final state
+is not in the log, since it exists only after the decision. A state that never
+arrives is settled by a release in the log, never by a timer. The price is log
+size. A snapshot has about 20 small fields; its encoded size has not been
+measured, and at 300 bytes 1,000 moves are 300 KB. CHOAM takes 2 MB from one
+member per round by default (`Parameters.java:562`), and 64 KiB transactions at
+400 a second passed. A batch is cut at a size limit well below 2 MB, and the
+rest goes into the next batch.
+
+#### The state message
+
+When the source applies the move, it stops the entity and sends its current
+state to the owner that its map names. The message holds the entity identifier,
+the handover version, and the fields of a snapshot or the mark "removed" (see
+"The entity between proposal and decision").
+
+- The source keeps the state and sends it again until its map no longer waits
+  for it. If the entity is reassigned meanwhile, the state goes to the new
+  owner. If the entity is reassigned to the source itself, the state that it
+  holds is the one it starts from.
+- The message can come before the receiver has applied the decision. The
+  receiver keeps it and uses it once its map names the receiver as the owner and
+  waits for that handover version. A message for an older version than the map
+  waits for is dropped.
+- It is used only if the sender's TLS identity is that of the node that owes the
+  state by the receiver's map.
+- When the receiver has the state and runs the entity, it puts an arrived entry
+  into its next batch. When that is applied, the wait ends and the source drops
+  the state.
+
+Losing, repeating or delaying the message cannot change who owns the entity. It
+can only make the entity wait. Whether messages are batched per target and tick
+or sent at once is not decided.
 
 #### The ownership map
 
 For each entity that was ever moved, the map holds the owning node, the bubble,
-the version, the node that created it, and the last snapshot from the log. For
-an entity that was removed it holds a *tombstone*: the identifier, the version,
-the creator and the height of the block with the removal. For each node it holds
-the current run, the padding mark from the batch 0 of that run, which batches of
-the run have been applied and their `seen`, and the runs that are closed.
-Applying a batch follows fixed rules:
+the version, the node that created it, the last snapshot from the log and the
+*wait*. The wait names the node that owes the entity's state and the handover
+version; it is empty when nothing is owed. It is part of the map's bytes, and so
+of the checkpoint. For an entity that was removed it holds a *tombstone*: the
+identifier, the version, the creator and the height of the block with the
+removal. For each node it holds the current run, the padding mark from the batch
+0 of that run, which batches of the run have been applied and their `seen`, and
+the runs that are closed. Applying a batch follows fixed rules:
 
 1. If the batch was applied before, or its run is closed, ignore it. If it opens
    a run, close the node's current run, make this one current and record its
    padding mark. Any other batch counts only if its run is the current one. Then
-   apply its placement entries, by the rules under "The placement map".
+   apply its placement entries, by the rules under "The placement map", then its
+   arrivals and its releases, by the table below. An opening changes no wait.
 2. For each move, compare the version with the map. An entity that is not in the
    map has version 0 and belongs to the node that created it. That is the source
    of its first move, and the new entry records it as the creator. If the
    version matches, the source is the owner, the target node hosts the target
    bubble in the placement map and has no padding mark, and a `source_run` in
    the move is still the source's current run, set the new owner and bubble,
-   store the snapshot and add one to the version. If not, skip the move.
+   store the snapshot and add one to the version. If not, skip the move. A move
+   without `source_run`, which is the owner's own, is skipped as well while the
+   entity's wait is not empty. The table says what an applied move does to the
+   wait.
 3. For each removal, check that the version matches and that the batch comes
    from the owner, then replace the entry by a tombstone with the version one
-   higher. A tombstone has no owner, so rule 2 skips every later move of the
-   entity.
+   higher. The wait goes with the entry. A tombstone has no owner, so rule 2
+   skips every later move of the entity.
 4. Record the batch as applied.
 5. Drop a tombstone when the current run of its creator has applied all its
    batches up to one whose `seen` is at or above the height of the removal.
 
+| Event applied | Effect on the wait |
+|---|---|
+| A move by the owner to another node, nothing awaited | Set to the source and the new version |
+| A move by the owner to itself, a withdrawal included, nothing awaited | Stays empty |
+| **Any move by the owner while the state is awaited, to itself included** | The move is skipped. An arrival in the same batch counts first |
+| **A move of a lost node's entity by an operator** | Kept as it is, with its handover version; if it was empty it stays empty |
+| Arrived, from the current owner in its current run, naming the handover version | Cleared |
+| Release, from the node that owes the state in its current run, naming the handover version | Cleared. The owner starts from the snapshot in the map |
+| Release by the operator's command, naming the handover version, if `source_run` is still the current run of the node that owes the state | The same |
+| A removal by the owner | Cleared with the entry |
+| **A batch that opens a run** | None |
+
+The three rows in bold are there for safety. In a TLA+ model of this design two
+nodes run one entity when any of them is changed ("Decide first, hand over
+last"):
+
+- An owner can propose a move of an entity that it does not have yet, one that
+  is frozen for placement. A move to itself would end the wait while the source
+  still runs the entity. This needs no crash.
+- The lost owner may have been waiting for a source that lags and still runs the
+  entity, so a reassignment must not end the wait.
+- A late opening of an older run can close the run of a source that is alive and
+  still has the entity, so an opening must not end it either.
+
 The rules read only the two maps, the batch and the height of its block: no
-clock, no Fireflies view, no entity store. That keeps the maps equal, and it
-also keeps checkpoints equal. The committee signs the block that names a
-checkpoint, so every member has to write the same bytes; entries are written in
-sorted order.
+clock, no Fireflies view, no entity store, and not whether a state message
+arrived. That keeps the maps equal, and it also keeps checkpoints equal. The
+committee signs the block that names a checkpoint, so every member has to write
+the same bytes; entries are written in sorted order.
 
 The map holds the snapshot because of a node that joins through a checkpoint. It
 finds that it owns an entity whose batch is no longer in the log, and without a
@@ -787,32 +859,37 @@ local, and it gives the guarantee that matters:
 
 - **A node runs an entity only if its own map names it as owner, or the entity
   is not in the map and this node created it and has not rejected it; only if
-  no move or removal of the entity at its current version waits, in one of its
-  own undecided batches or held for its next one; and only if the placement map gives the entity's bubble
-  to this node, which has no padding mark there; and, in a world with a log,
-  only while its map records its own run as current.**
+  its map does not wait for the entity's state, or this node has the state for
+  that handover version, received or still held as its source; only if no
+  removal of the entity at its current version waits, in one of its own
+  undecided batches or held, and the entity does not stand at the distance limit
+  with an undecided move; and only if the placement map gives the entity's
+  bubble to this node, which has no padding mark there; and, in a world with a
+  log, only while its map records its own run as current.**
 
-The second, third and fourth conditions apply in a world with a log. In one
+The second to fifth conditions apply in a world with a log. In one
 without, nothing is transferred, and a node runs the entities of the bubbles
 that its configuration gives it (see "Fewer than four nodes").
 
-The *entity's bubble* in the third condition is the placement entry whose cell
+The *entity's bubble* in the fourth condition is the placement entry whose cell
 covers the cell of the bubble that holds the entity. The entity's own position
 does not count. The ownership map can name another bubble for an entity the node
 holds, since a node moves entities between its own bubbles without the log; the
-run rule goes by the holding bubble. An entity that has left its cell and is not proposed, because of
-back-pressure, too few members or an absent target, goes on running. The bubbles
-that a split makes lie inside the cell of the entry and resolve to it. A node of
-phase 3 neither splits nor collapses a bubble; the RDR on splits and merges
-(D14) has to keep this rule.
+run rule goes by the holding bubble. An entity that has left its cell and is not
+proposed, because of back-pressure, too few members or an absent target, goes on
+running. The bubbles that a split makes lie inside the cell of the entry and
+resolve to it. A node of phase 3 neither splits nor collapses a bubble; the RDR
+on splits and merges (D14) has to keep this rule.
 
 *Run* means that the node computes behaviour, moves the entity, or lets anything
-act on it. The source stops running the entity before it submits. The target
-starts after the block that decides. No node runs it in between, so no two nodes
-run it at once, whichever of them applies the block first. The rule fails in two
-cases. An operator reassigns the entities of a node that is cut off and still
-running (see "Reassigning a lost node's entities"), or two processes run on
-copies of one identity directory (see "Failures").
+act on it. The source stops running the entity before it sends the state, and
+the target starts only with that state or after a release. A release comes from
+a source that no longer has the entity, or from an operator who says that the
+source has stopped. So no two nodes run the entity at once, whichever of them
+applies the block first. The rule fails in two cases. An operator reassigns the
+entities of a node that is cut off and still running, or releases the states it
+owes (see "Reassigning a lost node's entities"), or two processes run on copies
+of one identity directory (see "Failures").
 
 A node that owns an entity which it holds in a bubble placed on another node
 keeps it frozen and proposes it to the target bubble named below. The entity is *frozen for placement*. This
@@ -828,86 +905,65 @@ entity again in that bubble and needs no four members.
 
 #### The entity between proposal and decision
 
-The entity stands still at the source. It stays in the source's store, marked
-as *frozen*: its behaviour is not computed, its position does not change, and
-an effect on it (a predator catching it, a removal) is refused. The snapshot in
-the batch is then exactly the state that the target starts from.
+The source goes on running the entity. Its behaviour is computed, it moves, and
+other entities can act on it. The snapshot in the batch ages meanwhile, and the
+state message after the decision carries what has changed. If the log skips the
+move, the source has never stopped, and nothing has to be undone.
 
-An undecided removal freezes the entity at its owner in the same way: the owner
-does not run it, and deletes it from its store when it applies the removal. If
-the removal is skipped, because an operator's reassignment came first, the
-entity belongs to its new owner. An entity that never moved is in no map and no
-batch, and leaves the world without the log.
+*Distance limit.* An entity with an undecided move may run at most a distance L
+beyond its leaf. If its next step would pass L, it stands still until the
+decision. RDR-024 needs the largest sensing radius plus the slack of both
+bubbles to stay below the clearance of the smaller leaf (see "Per tick: batching
+and back-pressure" for slack and clearance). With equal slack on both sides, L
+has to be below half of the clearance less the largest sensing radius. For
+leaves with an edge of 512 and a radius of 147 that is about 74 units. An entity
+at the cruising speed of the demo, 31.5 units a second, covers that in 2.3
+seconds; a hunter's sprint, 120.75, in 0.6. Whether L is computed from the
+smallest leaf in the world or from the two leaves concerned is not decided.
+Entities that have crossed and cannot be proposed (back-pressure, too few
+members, an absent target) run without this limit, as before.
 
-The alternative is to let the source run it until the source sees the decision.
-The target would start from a state about a second old, the entity would jump
-back by that much, whatever happened to it in the meantime would be undone, and
-for up to 155 ms in the measured runs both nodes would run it. The last point
-breaks D3, and closing it needs a hand-over message of our own, which breaks
-D2.
+*One move at a time.* An entity has at most one undecided move, apart from the
+withdrawal of it. An owner does not propose a move of an entity whose state it
+still waits for. The map skips such a move in any case.
 
-Standing still has a visible price. Every entity that crosses between nodes
-pauses for the time of a decision, about a second as measured, and about ten
-while a dead member is still on the committee, which at default epochs was
-still so at the end of every run, 70 to 120 seconds (E2). The owner accepted
-the pause (D7) before this was measured; A3 does not hold.
+*Removals.* An undecided removal freezes the entity at its owner. A *frozen*
+entity stays in the store, but its behaviour is not computed, its position does
+not change, and any effect on it is refused. The owner deletes it from its store
+when it applies the removal. If the removal is skipped, because an operator's
+reassignment came first, the entity belongs to its new owner. An entity that
+never moved is in no map and no batch, and leaves the world without the log.
 
-#### Drift, if the pause looks bad
+If an entity is removed, by a predator for instance, while its move is
+undecided, the source stops it and holds the removal. If the move is skipped,
+the source submits the removal. If the move is applied, the state that the
+source sends says "removed", and the target submits the removal. The target
+records no arrival of its own for that entity, because the removal ends the
+wait. With a separate arrival, a crash of the target between the two would bring
+the entity back from the snapshot. If the source crashes before the removal
+or the state "removed" has got out, the entity comes back from the snapshot; a
+removal that was not yet in the log was lost with a crash before this amendment
+too.
 
-*Dead reckoning* estimates where something is from its last known position and
-velocity. With *drift*, the source would keep moving the frozen entity along its
-last velocity while still computing no behaviour for it. No phase below contains
-drift. The repository has dead reckoning in its older ghost code, and this is
-what that code offers.
+*After the decision.* The entity stands still from the block that the source
+applies until the target has the state. The source's crash in that time is the
+weak spot of this order: the entity then waits for the source's release or for
+an operator (see "Failures"). Nothing is lost but what happened since the
+proposal.
 
-It can be reused in one class. `DeadReckoningEstimator`
-(`spatial/DeadReckoningEstimator.java`) stands alone. `estimate` (`:147`)
-returns the last position plus velocity times elapsed time (`:192-195`).
-`onAuthoritativeUpdate` and `advanceFrame` spread the difference between an
-estimate and a newer true position over at most 30 frames (`:72`). It needs an
-identifier, a position, a velocity and a time (`ghost/GhostEntity.java:29-59`).
-A batch carries the first three and the source's tick.
+The pause was simulated, not measured, with 8 nodes, leaves of 512 and L at 74.
+"Before" is the design that froze the entity at the proposal.
 
-The classes around it keep ghosts, and an entity in transit is not one:
+| Speed | Decision | Mean pause before | Mean pause now |
+|---|---|---|---|
+| Cruising | 1.1 s | 1.22 s | 0.08 s |
+| Cruising | 3 s | 3.13 s | 0.55 s |
+| Prey, always sprinting | 1.1 s | 1.21 s | 0.36 s |
+| Hunter, always sprinting | 1.1 s | 1.21 s | 0.48 s |
+| Hunter, always sprinting | 3 s | 3.12 s | 2.09 s |
 
-- `GhostStateManager`, and the `BubbleGhostCoordinator` that every
-  `EnhancedBubble` builds around it (`bubble/EnhancedBubble.java:185`), clamp a
-  position to the bubble's own bounds (`GhostStateManager.java:525`), which an
-  entity that is leaving has just crossed. They drop an entry 500 time units
-  after its last update (`GhostLifecycleStateMachine.java:88`) and refuse more
-  than 1,000 (`BubbleGhostCoordinator.java:47`). RDR-024 declined them for the
-  same reasons.
-- `GhostStateListener` and `GhostConsistencyValidator` compare a ghost with the
-  entity that arrives when its state becomes MIGRATING_IN. This path does not
-  use that state.
-- `GhostBoundarySync`, the grid adapters, `P2PGhostChannel` and
-  `EntityUpdateEvent` carry a velocity from bubble to bubble. The batch does
-  that here.
-
-A new caller has to mind the unit of time. The estimator takes milliseconds and
-divides by 1000 (`:193`), while `EnhancedVolumeAnimator` (`:137-141`) hands it
-the tick count. With 100 ticks a second, elapsed ticks read as milliseconds move
-an entity at a tenth of its velocity.
-
-RDR-024 would not change. It leaves out dead reckoning of *ghosts* between
-updates (`:288`, `:455`, `:507`). With drift the owner moves its own entity in
-the *apply phase*, the part of a tick that writes new positions, and stores the
-position, the exchange sends that position every tick, and no receiver estimates
-anything. Drift would have to stop at the edge of the world and after a set
-time. Otherwise a ten-second decision carries the entity ten seconds beyond its
-cell.
-
-What is missing is a tick count that both nodes share. Ownership does not need
-one, since no rule reads a position or a tick. The target's first position does:
-it should be the place that the source's drift has reached, which is the
-snapshot's position plus velocity times the ticks since the freeze. The batch
-names the source's tick at the freeze. The target knows its own count, every
-count starts at 0 when its node starts (`bubble/RealTimeController.java:116`),
-and nothing aligns two nodes. (`BucketSynchronizedController` ties a bubble's
-count to that bubble's own start, and no `src/main` code constructs it.) Without
-a shared count the target starts at the snapshot's position. The estimator can
-hide the difference in what is drawn, as a slide backwards over 30 frames. It
-cannot remove it from the simulation.
+While a dead member is still on the committee a decision takes about ten seconds
+(E2), so most crossing entities then reach the limit and stand still.
 
 #### The node's tick
 
@@ -925,20 +981,24 @@ drives it, since the node may host no bubble to borrow one from. At its start
 the tick takes one copy of the two maps, with the height of the last applied
 block, and the reports of the batches applied since the last tick (see "Where
 transfers meet RDR-024"), carries out their effects on the entity stores and on
-the set of bubbles, and reads no other maps. Each step ends for every bubble
-before the next begins:
+the set of bubbles, and reads no other maps. It also stops the entities whose
+move has been applied and keeps their states for sending, takes the states that
+have been received, and starts the entities that the run rule now allows. Each
+step ends for every bubble before the next begins:
 
 1. Snapshot, advertise and send, as in RDR-024, among the bubbles of this node.
 2. Sense: behaviour is computed for the entities that the node runs.
-3. Apply: positions and velocities are written. An entity that left its cell for
-   another bubble of this node moves there. One that left for a bubble of
-   another node is frozen and enters the batch, but only in a world with a log
-   and four members. Births and removals happen in this step too; the behaviours
-   ask for them (`Perception.intend`, `behavior/Perception.java:244`). A removal
-   of an entity that is in the map freezes it and enters the batch, and the
-   node deletes it when the removal has been applied. Only an entity that never
-   moved is deleted at once.
-4. The node submits the batch, if it filled one.
+3. Apply (the *apply phase*): positions and velocities are written. An entity
+   that left its cell for another bubble of this node moves there. One that left
+   for a bubble of another node goes on running and enters the batch, but only
+   in a world with a log and four members. One with an undecided move whose next
+   step would pass the distance limit stays where it is. Births and removals
+   happen in this step too; the behaviours ask for them (`Perception.intend`,
+   `behavior/Perception.java:244`). A removal of an entity that is in the map
+   freezes it and enters the batch, and the node deletes it when the removal has
+   been applied. Only an entity that never moved is deleted at once.
+4. The node submits the batch, if it filled one, with the arrived and release
+   entries that are due, and sends the states that it owes.
 
 RDR-024's code supplies steps 1 and 2: `BubbleSnapshot`, `Perception`,
 `EntityBehavior`, `GhostRule`, and `BubbleExchange` with its in-process
@@ -952,8 +1012,10 @@ splits and merges in a cluster to their own RDR.
 
 - A node fills at most one new batch per tick, at the end of the apply phase. It
   holds the crossings and removals of the tick, entities that are frozen for
-  placement and in no undecided batch, and the entries and moves of a
-  reassignment that the node was told to make. An undecided batch that is
+  placement and in no undecided batch, arrived and release entries, and the
+  entries, moves and releases of a reassignment that the node was told to make.
+  At the limit below, arrived and release entries wait like the rest, and the
+  sources hold their states longer. An undecided batch that is
   submitted again, a withdrawal and the batch that opens a run are not counted.
   A tick with nothing to put into a batch fills none, except when a tombstone
   waits for the node and no undecided batch will release it (rule 5). An entity
@@ -985,17 +1047,18 @@ until its map records the batch as applied or its run as closed. The batches of
 a closed run leave the set of undecided batches when the new run opens. It does
 not wait to execute the batch itself, because a node never executes a batch that
 lies inside a checkpoint it restores. Rule 1 makes repeats harmless. The
-entities stay frozen: a timer never gives an entity back, because the first
-submission may still be decided.
+entities stay with the source, which runs them up to the distance limit. A
+timer never gives an entity away or back, because the first submission may still
+be decided.
 
 The source can change its mind through the log. If the target leaves the view
 while the batch is undecided, the source submits a *withdrawal*: a second batch
 that moves the same entities, at the same version, to itself. Its target bubble
 is the placement entry that covers the bubble holding the entity, which the
-source hosts. If that entry has been placed on another node in the meantime,
-the entity is proposed to that node instead. Whichever batch comes first takes
-the version, and the moves of the other are skipped. No withdrawal is made for
-a move that the node has given up.
+source hosts. If that entry has been placed on another node in the meantime, the
+entity is proposed to that node instead. Whichever batch comes first takes the
+version, and the moves of the other are skipped. The source runs the entity
+throughout. No withdrawal is made for a move that the node has given up.
 
 #### What the node gives up
 
@@ -1008,13 +1071,14 @@ for the identifier has changed, the node gives the item up (PR 466, merged
 at a checkpoint restore, which delivers no effects, by comparing the entries
 before and after.
 
-A held move or removal is given up at once. One in an undecided batch is
-marked: the batch is still submitted until it is decided, but the item is not
-taken out of it to be proposed again if its run closes, and no withdrawal is
-made for it. This does not reach a batch already submitted, which the log
-applies by identifier, version and owner ("Entity identifiers" says what that
-allows). While identifiers are used once, the node submits what it would have
-submitted without this rule.
+A held move or removal is given up at once. One in an undecided batch is marked:
+the batch is still submitted until it is decided, but the item is not taken out
+of it to be proposed again if its run closes, and no withdrawal is made for it.
+An arrived or release entry is given up once the map no longer has the wait that
+it names. This does not reach a batch already submitted, which the log applies
+by identifier, version and owner ("Entity identifiers" says what that allows).
+While identifiers are used once, the node submits what it would have submitted
+without this rule.
 
 The node counts what it gives up in this way, and held items for an entity that
 is no longer its to move. A held one is counted at the next decision, and one
@@ -1039,8 +1103,8 @@ A batch names a view and does not depend on it. A batch submitted in one view
 and decided in the next is valid. The source reads the target node from the
 placement map and checks before it submits that this node is in the current
 view. If the bubble was placed on another node before the move is applied, rule
-2 skips the move; the source still owns the entity, runs it again and proposes
-it to the new node.
+2 skips the move; the source still owns the entity, goes on running it and
+proposes it to the new node.
 
 A view change leaves every bubble where it is placed. The bubbles of a node that
 left stay placed on it until it comes back or an operator reassigns them (D10).
@@ -1056,11 +1120,19 @@ does.
 | Event | What happens |
 |---|---|
 | Source stops before its batch is queued | Its entities are gone with its memory, like every other entity it ran. The map still names it as the owner of those it once received |
-| Source stops after its batch is queued | The batch is decided and the target takes the entities, unless the source is back and has opened a new run first. Then the source keeps those that the map gives it; those it had created are lost with its memory |
+| Source stops after its batch is queued, and no state has left it | The batch is decided and the target owns the entities, unless the source is back and has opened a new run first. Then the source keeps those that the map gives it; those it had created are lost with its memory. If the batch was decided, the entities wait at the target. When the source is back and its new run is open, it submits a release for each, and the target starts them from the snapshots in the map. They lose what happened since the proposal, about one decision |
+| The same, and the source never comes back | The entities are reported, and wait for the operator's command (D10). Before 2026-12-27 the target would have started them |
+| Source stops after its state arrived | Nothing. The target runs the entity already |
 | Target stops before the decision | The source moves the entities to itself through the log, if that batch comes first |
+| Target stops after the decision and before the arrival is recorded | The source goes on holding the state while the map waits, and sends it again when the target is back |
+| Target stops after the arrival is recorded, and comes back | It goes on from the snapshot in the map, which is about one decision older than the state it had received, because the final state is not in the log |
+| The state message is lost, late or repeated | It is sent again until the map stops waiting. The handover version tells an old one from a new one |
+| A state message comes from a node that does not owe the state | It is refused |
+| Source and target cannot reach each other, and both reach the log | The entities wait and are reported. Without the message a transfer needed no link between the two |
+| A source with states to send falls two or more checkpoints behind and gets no more blocks | It does not see the decision, runs the entities up to the distance limit, and they wait at the target until it has removed its store and restarted (see "A restart with the store kept"; the detector is design only), or until an operator acts |
 | Target stops after the decision, or stops with entities it already owned | The map names a node that is not there. The snapshots are in every node's map. The entities are reported, and wait for the node or for an operator (D10) |
-| One member of four is silent | Decisions take about ten seconds (E2 has the cause), and Fireflies removing the member does not end this (inferred from E2's silent member; not timed after the removal). Three are then left in the view, the path stops proposing (D9), and no fourth member is admitted. For the 60 seconds measured the committee of four stayed seated and went on deciding, losing some submissions. In one short-epoch run CHOAM then failed on all three (E3), which is the lost-log case below. Batches already submitted are submitted again until they are decided; their entities stay frozen until then and are reported |
-| Fewer than three of a committee of four, or a network split that leaves no side with three | No decisions. Nothing new is proposed. Entities stay with their sources and run, except those already in an undecided batch or frozen for placement, which stay frozen, and those of a node whose run is closed and whose new run is not decided, which it has stopped. They are counted and reported. A healed split goes on with the same log; two of four that stopped and came back with empty block stores do not (E3) |
+| One member of four is silent | Decisions take about ten seconds (E2 has the cause), and Fireflies removing the member does not end this (inferred from E2's silent member; not timed after the removal). Three are then left in the view, the path stops proposing (D9), and no fourth member is admitted. For the 60 seconds measured the committee of four stayed seated and went on deciding, losing some submissions. In one short-epoch run CHOAM then failed on all three (E3), which is the lost-log case below. Batches already submitted are submitted again until they are decided; their entities stay with the source until then, which runs them up to the distance limit, and are reported |
+| Fewer than three of a committee of four, or a network split that leaves no side with three | No decisions. Nothing new is proposed. Entities stay with their sources and run, those in an undecided batch up to the distance limit, except those frozen by an undecided removal or for placement, which stay frozen, those whose state is still awaited, and those of a node whose run is closed and whose new run is not decided, which it has stopped. They are counted and reported. A healed split goes on with the same log; two of four that stopped and came back with empty block stores do not (E3) |
 | The smaller side of a split | The same, for as long as it is cut off |
 | A node cannot apply a batch: applying it fails, or its `format` is unknown to the node | The node logs the reason, stops running every entity and exits. The node's executor does this itself: `CHOAM.execute` logs what the processor throws and goes on (`CHOAM.java:742-759`), so a failure left to CHOAM leaves the node running on different maps. Fireflies removes it from the view, it is reported absent, and an operator can reassign its entities (D10). If every node fails on the same batch, all of them exit and the world ends. One node on a build with a new `format` that joins makes every older node exit, when they meet its opening batch. A restart does not bring back a node that exited: it replays the same batch, unless a checkpoint covers it (inferred, not run). Recovery is a repaired build or, for a change of `format`, a new world |
 | Two processes are started on one identity directory | They would be one member twice: each opening batch closes the other's run, so each stops when it applies the other's, opens again and closes the other in turn; between the two applications both can run the same entities. The process holds a lock on a lock file in the directory while it runs (`FileChannel.tryLock`), and a second one on it does not start. A copy of the directory on another machine is not caught. Its sign is a node whose run is closed again and again, which is reported |
@@ -1093,34 +1165,40 @@ and lets CHOAM bring it the blocks it lacks. It keeps its block store (owner,
 2026-12-27: "go with keep the store"). CHOAM gives a checkpoint only to a node
 without state (Delos 0.5.3 `CHOAM.requireRecoverable`), so a node with a store
 gets blocks and no checkpoint. The map is still empty at the start: the store
-holds blocks, and the maps are to be rebuilt by applying them (design only;
-that replay is not measured). CHOAM 0.5.1 required an empty store; 0.5.3 does
-not. A node that finds itself stuck
-behind the others removes its store and joins with an empty one, by the rule
-under "A restart with the store kept" below. A restarting node must not act on a
-half-replayed log. So its first act is to submit the batch that opens its new
-run. When its map records that batch as applied, the map contains everything
-decided before it restarted, and neither a batch from before the crash nor a
-reassignment that names its old run can take effect any more. It then builds
-the bubbles that the placement map gives it and the entities that the ownership
-map gives it, from their snapshots, and starts to run those that the run rule
-allows. Both maps come back the same way, from the log or from the checkpoint.
+holds blocks, and the maps are to be rebuilt by applying them (design only; that
+replay is not measured). CHOAM 0.5.1 required an empty store; 0.5.3 does not. A
+node that finds itself stuck behind the others removes its store and joins with
+an empty one, by the rule under "A restart with the store kept" below. A
+restarting node must not act on a half-replayed log. So its first act is to
+submit the batch that opens its new run. When its map records that batch as
+applied, the map contains everything decided before it restarted, and neither a
+batch from before the crash nor a reassignment that names its old run can take
+effect any more. It then builds the bubbles that the placement map gives it and
+the entities that the ownership map gives it, from their snapshots, and starts
+to run those that the run rule allows. An entity whose state its map waits for
+is not run before the state or a release comes. For every state that the map
+says the node itself owes, it submits a release, because its memory is gone. It
+does that only once its new run is open. Both maps come back the same way, from
+the log or from the checkpoint.
 
 A running member can be given a checkpoint too: CHOAM's stall recovery
 synchronizes again and restores one into it (`RecoveryCoordinator`). That was
 read on 0.5.1. On 0.5.3 a node with state asks for the blocks it missed and is
 refused a checkpoint (`CHOAM.recover`, `requireRecoverable`), so what follows
-applies to a node that is restored from a checkpoint, at a start. A
-checkpoint delivers no effects. After a restore, at a start or while running,
-the node tells its outbox, which needs the maps from before the restore and the
-restored ones (see "What the node gives up"), and before it decides again
-brings its stores to what the maps hold. It keeps an entity that they give it,
-and one that it created and that they have no record of. It also keeps one that
-it created and that they record another creator for, and rejects it. It drops
-the rest, and builds from its snapshot each entity that they give it, unless it
-already holds the entity and their entry for it (creator, version, bubble and
-snapshot) is the one that the maps held before the restore. The version alone
-does not tell, because it starts again when an identifier is used again.
+applies to a node that is restored from a checkpoint, at a start. A checkpoint
+delivers no effects. After a restore, at a start or while running, the node
+tells its outbox, which needs the maps from before the restore and the restored
+ones (see "What the node gives up"), and before it decides again brings its
+stores to what the maps hold. It keeps an entity that they give it, and one that
+it created and that they have no record of. It also keeps one that it created
+and that they record another creator for, and rejects it. If they wait for this
+node to send an entity's state, and it still has the entity, it stops it and
+keeps the state for sending; if it does not have it, it submits a release. It
+drops the rest, and builds from its snapshot each entity that they give it,
+unless it already holds the entity and their entry for it (creator, version,
+bubble, wait and snapshot) is the one that the maps held before the restore.
+The version alone does not tell, because it starts again when an identifier is
+used again.
 
 The node does not ask `CHOAM.active()` whether it has caught up. After a rejoin
 through a checkpoint that call turns true at the first reconfiguration block,
@@ -1281,12 +1359,21 @@ fills them from the snapshots. Rule 2 compares the source of a move with the map
 and does not ask who submitted the batch. Entities that never moved are not in
 the map and cannot be reassigned.
 
+The same command releases the entities whose state the lost node still owed to
+others (D10, amended 2026-12-27). For each entity whose wait names the lost node
+it submits a release with the handover version and the `source_run`, and the
+owner starts the entity from the snapshot in the map. The command goes on until
+nothing waits for the lost node, because a late move by that node can start a
+new wait. The moves keep the wait of the entities they reassign: the receiving
+node waits for a third node's state as the lost node did.
+
 The lost node can come back while the reassignment is undecided. The log then
 settles which of the two counts. If the reassignment comes first, the lost node
 applies it before its own first batch, finds that the entities belong to another
 node and does not run them. If its first batch comes first, its run has changed
-and the entries and moves are skipped: it keeps its bubbles and entities, and
-the command reports that they were not reassigned.
+and the entries, moves and releases are skipped: it submits its own releases,
+keeps its bubbles and entities, and the command reports that they were not
+reassigned.
 
 A reassignment of any size goes on until no move is left to make: every entity
 the submitter's map still gives the lost node is left out. The first batch holds all placement
@@ -1305,13 +1392,14 @@ after a reassignment hosts no bubbles until another reassignment or the RDR on
 bubble placement gives it some.
 
 The operator has to make sure that the lost node has stopped. A node that is cut
-off and still running goes on running its entities, and does not learn of the
-reassignment before it sees the log again. Until then two nodes run them. This
-is a way around "at most one owner", and the command says so before it does
-anything. It also reads the current Fireflies view when it starts, and again
-immediately before it submits its first batch. At either check it refuses a lost
-node that is in the view, unless the request carries an explicit override apart
-from `confirm`, and it refuses a receiving node that is not in the view.
+off and still running goes on running its entities, also those that it has given
+away in the log without seeing it, and does not learn of the reassignment before
+it sees the log again. Until then two nodes run them. This is a way around "at
+most one owner", and the command says so before it does anything. It also reads
+the current Fireflies view when it starts, and again immediately before it
+submits its first batch. At either check it refuses a lost node that is in the
+view, unless the request carries an explicit override apart from `confirm`, and
+it refuses a receiving node that is not in the view.
 
 A cluster of four that has lost one node has three members, and D9 applies to
 the reassignment too: it has to wait until a fourth member has joined. If that
@@ -1337,9 +1425,9 @@ under `viz` already serve HTTP with Javalin (`viz/BubbleBoundsServer`,
 
 | Request | Answer |
 |---|---|
-| `GET /api/ownership`, `/api/placement`, `/api/batches`, each with an optional identifier | The List, Info and Verify columns of "Day 2 Operations", from the maps and the undecided batches of the node that is asked. The digest of a map comes with the node's current height |
-| `GET /api/reports` | The counters of "Failure Modes" and the latest reports |
-| `POST /api/reassign`, with the lost node and the receiving node | What it would move, whether each of the two nodes is in the view, and the warning above. With `confirm` it starts the command, whose progress and end are in the reports, or refuses it, at the start or just before the first batch, as described above. A lost node that is in the view needs the override as well |
+| `GET /api/ownership`, `/api/placement`, `/api/batches`, each with an optional identifier | The List, Info and Verify columns of "Day 2 Operations", from the maps and the undecided batches of the node that is asked. The digest of a map comes with the node's current height. For an entity whose state is awaited, `/api/ownership` shows the wait |
+| `GET /api/reports` | The counters of "Failure Modes" and the latest reports, entities that have waited too long for their state among them. How long that is, is a setting that decides nothing |
+| `POST /api/reassign`, with the lost node and the receiving node | What it would move and release, whether each of the two nodes is in the view, and the warning above. With `confirm` it starts the command, whose progress and end are in the reports, or refuses it, at the start or just before the first batch, as described above. A lost node that is in the view needs the override as well |
 
 - *Which node.* Any node answers for its reports and its undecided batches. The
   maps and a reassignment need a member that has applied its opening batch. It
@@ -1426,15 +1514,17 @@ entities on the other machines keep running.
   its outbox in order, and decides on the copy without the lock. The node
   refuses to decide when the number reported differs from the number the maps
   have applied.
-- *Ghosts.* The source keeps the frozen entity in its store and goes on
-  advertising it, so its neighbours still sense it. A bubble that takes
-  ownership drops any ghost it holds of that entity, as RDR-024 phase 5 says.
-- *Two senders.* Between the moments at which target and source apply the block,
-  both have the entity in their stores. No ghost goes from node to node in this
-  RDR, so no third node sees it twice. The exchange of ghosts between nodes,
-  which RDR-024 leaves as future work behind `BubbleExchange`, will need a rule
-  for it: accept a ghost of an entity that is in the map only from the node that
-  one's own map names as the owner. RDR-024 itself does not change.
+- *Ghosts.* The source runs the entity and advertises it until it applies the
+  decision. It goes on advertising the stopped entity while its map waits for
+  the state, so its neighbours still sense it. A bubble that takes ownership
+  drops any ghost it holds of that entity, as RDR-024 phase 5 says.
+- *Two senders.* Between the target's start and the block with the arrival, both
+  have the entity in their stores. No ghost goes from node to node in this RDR,
+  so no third node sees it twice. The exchange of ghosts between nodes, which
+  RDR-024 leaves as future work behind `BubbleExchange`, will need a rule for
+  it. While the map waits, accept an entity's ghosts from the node that owes its
+  state and from the owner. Once the owner has sent one, only the owner's count.
+  Otherwise accept them only from the owner. RDR-024 itself does not change.
 - *Not supplied.* An entity can be transferred before ghosts are exchanged
   between nodes, but bubbles on different nodes will not sense each other's
   entities until then.
@@ -1446,23 +1536,24 @@ code reads. It no longer decides anything.
 
 | Event | Source state | Target state |
 |---|---|---|
-| Entity put in a batch | MIGRATING_OUT (frozen) | |
-| Move applied | DEPARTED | OWNED |
+| Entity put in a batch | MIGRATING_OUT (still run by the source) | |
+| Move applied | DEPARTED | MIGRATING_IN (owner, waiting for the state) |
+| State received, or a release applied | | OWNED |
 | Moved back to the source by the log, or skipped with the source still the owner, if no other undecided batch of the source names the entity at its current version | ROLLBACK_OWNED, then OWNED | |
 
 The condition in the last row keeps an old batch that is skipped late from
-ending the freeze of a newer one. MIGRATING_IN loses its use between nodes.
-Timeouts and view changes no longer roll an entity back.
+ending MIGRATING_OUT for a newer one. Timeouts and view changes no longer roll
+an entity back.
 
 #### How the requirements are met
 
 | Requirement (D3) | Met by |
 |---|---|
-| At most one owner | One order of moves for all nodes; the source stops before it proposes and the target starts after it applied. Limits: a reassignment while the lost node still runs (D10), and two processes on copies of one identity directory |
-| No entity lost by a transfer | The state is in the log and in every map before the source deletes the entity. Limits: the log lasts as long as enough members stay up (D5); it survives a stop of all of them only with the restart fix and the kept block stores; and a crash loses what was only in memory (D6) |
-| A late or repeated message cannot act on a newer attempt | Batch identifier and ownership version |
+| At most one owner | One order of moves for all nodes; the source stops before it sends, and the target starts only with what it sent or after a release. Limits: a reassignment or a release while the lost node still runs (D10), and two processes on copies of one identity directory |
+| No entity lost by a transfer | A snapshot is in the log and in every map before the source stops the entity, and the source keeps the final state until its map no longer waits for it. Limits: a source that crashes before the final state arrived loses what happened since the proposal; the log lasts as long as enough members stay up (D5); it survives a stop of all of them only with the restart fix and the kept block stores; and a crash loses what was only in memory (D6) |
+| A late or repeated message cannot act on a newer attempt | Batch identifier and ownership version; the state message names the handover version |
 | In-doubt entity resolved by who holds it | The log says who owns it. A restarted node reads the log up to its own first batch before it acts |
-| Never unavailable forever | A batch is repeated until it is decided. Batches without a decision and entities whose owner is absent are reported |
+| Never unavailable forever | A batch is repeated until it is decided. A state is sent until it has arrived, or a release ends the wait. Batches without a decision, entities that wait for a state and entities whose owner is absent are reported |
 
 #### What happens to the RDR-019 log
 
@@ -1485,7 +1576,9 @@ path adds.
 | Submitting again after a failed future | Losses seen; `Session.java:239-249` and `Producer.java:396-401` |
 | Tombstones | The map is this repository's own; CHOAM keeps no application state |
 | Ownership version | A batch that was proposed before another one was decided can come after it in the log |
-| Freezing the entity | The layer knows nothing of the simulation |
+| The state message | CHOAM carries what was submitted before the decision, and the final state exists only after it. Fireflies agrees on membership and delivers no application messages |
+| The wait, and the arrived and release entries | The log is the only record that all nodes read alike, and CHOAM does not know that a state is owed |
+| The distance limit, and freezing the entity for a removal | The layer knows nothing of the simulation |
 | Runs, and the batch that opens one | A submission can wait in a committee member's queue after its sender has stopped. And a node cannot ask CHOAM whether it has caught up: in one run `active()` answered true when the node had applied 25 blocks of a log of more than 71 |
 | Reports for an operator, and his entry point | Not a concern of the layer |
 
@@ -1493,8 +1586,8 @@ What the first draft and the memo before it had, and D4 makes unnecessary:
 
 | Piece | Now |
 |---|---|
-| Attempt identifier in every message | There are no messages. The batch identifier marks repeats |
-| Decision, abort and arrival records | None. The log is the record |
+| Attempt identifier in every message | The batch identifier marks repeats of a batch. The one message, with the state, names the handover version, which is in the log |
+| Decision, abort and arrival records on a node's own disk | None. The log is the record; since 2026-12-27 it also holds arrivals |
 | Asking the target or the source who holds the entity | None. Each node reads its own map |
 | Table of rejected attempts | None. The version check rejects them |
 | Timeout for a silent target | None. The target is never asked |
@@ -1531,7 +1624,7 @@ process.
 | `EntityRollbackEvent`, call `RollbackMigration` | Retire (R6), approved 2026-12-23 | A return to the source is a move in the log |
 | Calls `SendDeferredUpdates`, `StreamMigrationEvents` | Retire (R7), approved 2026-12-23 | Declared without a server method; served R5 |
 | `MigrationOracle`, `MigrationOracleImpl`, `CubeBubbleCoordinate` | Retire (R8), approved 2026-12-23 | A second ownership rule that disagrees with RDR-018 and RDR-024 |
-| `EntityDepartureEvent`, `ViewSynchronyAck`, calls `InitiateMigration`, `AcknowledgeViewSynchrony` | Retire (R11), approved 2026-12-23 | The transaction carries the entity; nothing is acknowledged |
+| `EntityDepartureEvent`, `ViewSynchronyAck`, calls `InitiateMigration`, `AcknowledgeViewSynchrony` | Retire (R11), approved 2026-12-23 | The log decides and records the arrival; the state goes in the state message of this path |
 
 #### Path 2
 
@@ -1668,18 +1761,49 @@ service.
 ### Alternative 5: Keep running the entity until the source sees the decision
 
 **Description**: No freeze. The source runs the entity while the batch is
-undecided.
+undecided, and the target starts from the snapshot in the batch.
 
 **Pros**: no pause.
 
-**Cons**: described under "The entity between proposal and decision": old state
-at the target, and both nodes run the entity for a moment.
+**Cons**: the target starts from a state about a second old, the entity jumps
+back by that much, whatever happened to it in the meantime is undone, and for up
+to 155 ms in the measured runs both nodes run it. The last point breaks D3.
 
-**Reason for rejection**: D3.
+**Outcome**: rejected on 2026-12-23, and adopted on 2026-12-27 with two repairs:
+the source sends the state after it has stopped, and the target waits for it.
+That needs the message that D2 now allows.
+
+### Alternative 6: Freeze the entity until the decision
+
+**Description**: The design of this RDR until 2026-12-27, and what phase 2
+built. The source stops the entity before it submits the batch, and the target
+starts it from the snapshot in the batch when it applies the block.
+
+**Pros**: no message between nodes, no wait in the map and no log entry after
+the move. The entity does not depend on the source once the batch is decided.
+
+**Cons**: every crossing entity stands still for a whole decision, about a
+second as measured, and about ten while a dead member is on the committee (E2).
+
+**Reason for rejection**: the pause (D7, amended 2026-12-27).
+
+### Alternative 7: Let the target start before the decision, and roll back
+
+**Description**: The target runs the entity at once, and undoes that if the log
+decides otherwise, as optimistic simulation (Time Warp) does.
+
+**Pros**: no pause at any speed.
+
+**Cons**: in a small model two nodes run one entity when the target is cut off
+and the source withdraws the move. Entities sense their neighbours in every
+tick, so an undone entity undoes others with it, on other nodes too.
+
+**Reason for rejection**: D3, and the cost of the rollback.
 
 ### Briefly Rejected
 
-- **State beside the transaction, digest in the log**: see "The transaction".
+- **State beside the transaction, only a digest in the log**: a source that is
+  lost would leave no state to start from. The snapshot stays in the log.
 - **One transaction per entity**: D4 says batches. It would also multiply
   signatures and submissions for the same decisions.
 - **`sql-state` as the replicated state**: a SQL database per node, with its
@@ -1691,10 +1815,17 @@ at the target, and both nodes run the entity for a moment.
 
 ### Consequences
 
-- One path, with no message between source and target.
+- One path, with one kind of message between source and target, which decides
+  nothing. It needs a direct link between any two nodes that exchange entities.
+- Two small log entries besides the move: an arrived entry for each move, and a
+  release after a crash of the source.
 - Every node holds the map of all entities that ever changed nodes.
-- An entity that crosses between nodes stands still for a decision, and so does
-  one that changed nodes before and leaves the world.
+- An entity that crosses between nodes stands still while its state travels, and
+  before that if it reaches the distance limit. One that changed nodes before
+  and leaves the world stands still for a decision.
+- A source that crashes after the decision and before its state has arrived
+  holds up entities that it has already given away, until it is back or an
+  operator acts.
 - The region of a node that left stands empty until the node is back or an
   operator acts.
 - Transfers need four members, and stop when a quorum is gone; with two of four
@@ -1705,14 +1836,18 @@ at the target, and both nodes run the entity for a moment.
   bubble, unless an operator reassigns those of a lost node to it, until the RDR
   on bubble placement.
 - After a restart, and in phase 3 after a full stop, a node gets back the
-  entities it had received, as they were when they arrived; an entity that no
-  applied move has put in the map is lost.
+  entities it had received, as they were when their last move was proposed; an
+  entity that no applied move has put in the map is lost.
 - Most of Path 1 goes in phase 3. Path 2 stays until the owner decides on R10.
 
 ### Risks and Mitigations
 
 - **Risk**: the pause is too long to look at. **Mitigation**: phase 1 measures
-  it before phase 3 starts (E1), and drift is the way out (D7).
+  it before phase 3 starts (E1), and since 2026-12-27 an entity runs on during
+  the decision (D7).
+- **Risk**: a change to a rule of the wait lets two nodes run one entity, and no
+  counter shows it. **Mitigation**: the three rows in bold under "The ownership
+  map", each with a scenario in the Test Plan.
 - **Risk**: CHOAM 0.5.1 loses its log when too few members stay up.
   **Mitigation**: accepted for now (D5). The fix belongs in Delos, and phase 3
   waits for a release that has it. With it, a phase 3 node keeps its block
@@ -1769,15 +1904,18 @@ at the target, and both nodes run the entity for a moment.
 ### Failure Modes
 
 - **Visible**: age of the oldest undecided batch, number of frozen entities,
-  repeats and resubmissions, moves and removals given up, entities whose owner
-  and bubbles whose node are not in the view, transfers refused for too few
-  members, repeated entity identifiers, a run closed by another opening, a
-  padding mark that disagrees with the placement. A node that exits because it
-  cannot apply a batch says so in its log output, again after each restart that
-  meets the same batch; the others report it as absent.
-- **Silent if done wrong**: a timer that gives a frozen entity back; an
-  executor that reads the current view; a node that acts before its first batch
-  is applied. The tests target all three.
+  entities that wait for a state and for how long, entities at the distance
+  limit, states held for sending, repeats and resubmissions, moves and removals
+  given up, entities whose owner and bubbles whose node are not in the view,
+  transfers refused for too few members, repeated entity identifiers, a run
+  closed by another opening, a padding mark that disagrees with the placement. A
+  node that exits because it cannot apply a batch says so in its log output,
+  again after each restart that meets the same batch; the others report it as
+  absent.
+- **Silent if done wrong**: a timer that gives a frozen entity back, or starts
+  one whose state has not arrived; an owner's move, a reassignment or an opening
+  that ends a wait; an executor that reads the current view; a node that acts
+  before its first batch is applied. The tests target all of them.
 - **Recovery**: a node that restarts while others run keeps its block store,
   and removes it only when it finds itself stuck behind the others; after a
   full stop a phase 3 node is started to resume, with its store kept. An empty
@@ -1897,24 +2035,35 @@ The batch format, the ownership and placement maps, their rules, their
 checkpoint form and the scripted log. With them, as pure logic, two functions
 that phase 3 calls and does not write again:
 
-- *May the node run this entity, and if not, why?* An undecided move or removal,
-  a bubble placed elsewhere, another owner, a rejected identifier, the node's
-  padding mark, a removed entity (a tombstone), or a run that is not open (its
-  batch 0 not applied yet, or closed by a late opening). Inputs: whether the
-  world has a log, the node's identifier and its run, the two maps, the node's
-  undecided batches, whether the node created the entity since it started, the
-  identifiers it has rejected, and the cell of the bubble that holds the
-  entity.
+- *May the node run this entity, and if not, why?* An undecided removal, a state
+  that its map waits for and the node does not have, an undecided move at the
+  distance limit, a bubble placed elsewhere, another owner, a rejected
+  identifier, the node's padding mark, a removed entity (a tombstone), or a run
+  that is not open (its batch 0 not applied yet, or closed by a late opening).
+  Inputs: whether the world has a log, the node's identifier and its run, the
+  two maps, the node's undecided batches, the states it has received and those
+  it holds for sending, whether the entity stands at the distance limit, whether
+  the node created the entity since it started, the identifiers it has rejected,
+  and the cell of the bubble that holds the entity.
 - *What does the node submit now?* A new batch; an undecided one again, each
   time its submission ends, until the map records it as applied or its run as
-  closed; a withdrawal; or an empty batch for a tombstone. Inputs: the same,
-  with the height of the last applied block, the crossings and removals of the
-  tick, the entries and moves of a reassignment, the entities frozen for
-  placement, which submissions have ended, the members of the view and of CHOAM,
-  and the limit on undecided batches.
+  closed; a withdrawal; arrived and release entries; or an empty batch for a
+  tombstone. Inputs: the same, with the height of the last applied block, the
+  crossings and removals of the tick, the entries and moves of a reassignment,
+  the entities frozen for placement, which submissions have ended, the members
+  of the view and of CHOAM, and the limit on undecided batches.
 
 No CHOAM, no threads, no `DistributedBubbleNode`. The minimum viable validation
 passes at the end. It loses submissions, so it needs the second function.
+
+Phase 2 was built and merged before the amendment of 2026-12-27, for the design
+that freezes the entity (Alternative 6). What the amendment changes in it is all
+pure logic and can be tested on the scripted log: the wait, the arrived and
+release entries, the run rule, what the node submits and gives up, the
+reassignment, `ownership.proto`, the codec and the checkpoint form, and a store
+of states received and held. This comes before the node of phase 3. The change
+alters the batch format and the checkpoint, and made later it would take a full
+stop and a new world.
 
 ### Phase 3: The node
 
@@ -1926,15 +2075,16 @@ restorer that write and read them, and the listener that passes view changes to
 Then the node, in `DistributedBubbleNode`: a set of bubbles in place of the one
 it holds now, and the one tick described under "The node's tick". With it come
 the seed, bubbles built from the placement map, entity identifiers from
-`CreatedEntities`, one batch per tick, the calls to the logic of phase 2 and
-the submission of what it returns, the refusal below four members, limits and
-counters, the operator's reassignment and the entry point that lists, reports
-and takes the command. The node keeps its block store after a full stop and
-rebuilds its entities from the maps (owner, 2026-12-24). The state machine
-follows the map. The suite runs against the scripted log, and a smaller one
-against the phase 1 cluster. In both, the crossings come from entity behaviour
-computed by that tick; no test of this phase puts a crossing into a batch by
-hand.
+`CreatedEntities`, one batch per tick, the state message over the mutual TLS
+connections that the nodes already have, the distance limit in the apply phase,
+the calls to the logic of phase 2 and the submission of what it returns, the
+refusal below four members, limits and counters, the operator's reassignment and
+the entry point that lists, reports and takes the command. The node keeps its
+block store after a full stop and rebuilds its entities from the maps (owner,
+2026-12-24). The state machine follows the map. The suite runs against the
+scripted log, and a smaller one against the phase 1 cluster. In both, the
+crossings come from entity behaviour computed by that tick; no test of this
+phase puts a crossing into a batch by hand.
 
 Then the callers move. The multi-process integration tests
 (`simulation/src/integration-test`, 11 tests in five classes) start two or three
@@ -2003,8 +2153,9 @@ phase 3 builds.
 | Resource | List | Info | Delete | Verify | Backup |
 |---|---|---|---|---|---|
 | Undecided batches | In scope: by age | In scope: moves and submissions | Through the log only | N/A | N/A |
-| Ownership map | In scope: entities per node, owners not in the view | In scope: one entity's owner and version | Removal batch | In scope: digest per node, with the node's height | Checkpoint |
+| Ownership map | In scope: entities per node, owners not in the view | In scope: one entity's owner, version and wait | Removal batch | In scope: digest per node, with the node's height | Checkpoint |
 | Placement map | In scope: bubbles per node, nodes not in the view | In scope: one bubble's cell and node | N/A | In scope: digest per node, with the node's height | Checkpoint |
+| Entities that wait for a state | In scope: by the node that owes it, with age | In scope | Release by that node, or by an operator (D10) | N/A | N/A |
 | Entities of an absent node | In scope | In scope | Reassignment by an operator (D10) | N/A | N/A |
 
 ### New Dependencies
@@ -2024,11 +2175,12 @@ The Delos versions above are those of phase 1. Phase 3 takes the release under
 
 Invariants, stated so that a test can check them after every step:
 
-- **I1**: at most one node runs an entity. The exceptions are a reassignment
-  while the lost node still runs (D10) and two processes on copies of one
-  identity directory.
+- **I1**: at most one node runs an entity. The exceptions are a reassignment or
+  a release while the lost node still runs (D10) and two processes on copies of
+  one identity directory.
 - **I2**: an entity that is in the map and was not removed is run by one node,
-  or frozen at the owner by an undecided batch, or frozen for placement at the
+  or waiting for its state at the owner, or stopped at the owner by an undecided
+  removal or at the distance limit, or frozen for placement at the
   owner without one, or owned in the map by a node that has not caught up, is
   absent or has the padding mark, with its snapshot in the map. An entity that
   is not in the map is run or frozen by its creator, or held there and not run
@@ -2038,8 +2190,9 @@ Invariants, stated so that a test can check them after every step:
   rejected and reported.
 - **I3**: once the nodes run and the log accepts submissions, and while four
   members remain and the target of each move is in the view, every batch is
-  applied or belongs to a closed run, and no entity stays frozen, by a batch or
-  for placement.
+  applied or belongs to a closed run, and no entity stays frozen, by a batch, at
+  the distance limit or for placement; and every wait ends once the two nodes
+  reach each other or the source has restarted.
 - **I4**: a batch that is repeated, or comes late, changes nothing.
 - **I5**: two nodes that applied the same blocks have maps with equal bytes, and
   a map restored from a checkpoint equals one built by replay.
@@ -2081,8 +2234,9 @@ or a time.
   and those of the stopped creator are never more than the entities it created.
   While tombstones wait for a creator with nothing to send, at most one empty
   batch is undecided for each block that holds a removal, and not one per tick.
-- **Scenario**: a future is cancelled and the batch is decided later. **Verify**:
-  the entity stays frozen until then and is run by the target only.
+- **Scenario**: a future is cancelled and the batch is decided later.
+  **Verify**: the source runs the entity until it applies the decision, and the
+  target from the source's state on.
 - **Scenario**: the target leaves while the batch is undecided, and the source
   moves the entities to itself. Both orders. **Verify**: one owner, the same on
   all nodes.
@@ -2090,18 +2244,49 @@ or a time.
   the reverse. **Verify**: I1.
 - **Scenario**: a node restarts in the middle of a long log. **Verify**: it does
   not run an entity that a later block gives away.
-- **Scenario**: a source that received an entity crashes with a batch queued that
-  gives it on, and restarts. The batch comes out of the log before the new run
-  opens, and after. **Verify**: before, the target runs the entity; after, the
-  batch is ignored and the source runs it.
+- **Scenario**: a source that received an entity crashes with a batch queued
+  that gives it on, and restarts. The batch comes out of the log before the new
+  run opens, and after. **Verify**: before, the target runs the entity once the
+  source's release is applied; after, the batch is ignored and the source runs
+  it.
 - **Scenario**: a withdrawal wins, the entity is moved on and removed, and the
   first batch comes last, from the entity's creator and from a later owner.
   **Verify**: the first batch is skipped, and the entity does not return.
 - **Scenario**: the log stops deciding. **Verify**: entities that are not in a
-  batch keep running, no new batch is made, and the counters rise.
+  batch keep running, those with an undecided move run up to the distance limit,
+  no new batch is made, and the counters rise.
 - **Scenario**: two or three members, and four members of which one leaves while
   a batch is undecided. **Verify**: no new batch is made and the refusals are
-  counted; the entities of the undecided batch stay frozen and are reported.
+  counted; the entities of the undecided batch stay with the source, up to the
+  distance limit, and are reported.
+- **Scenario**: a state message is lost, late, repeated, sent by a node that
+  does not owe the state, or comes before its receiver has applied the decision.
+  **Verify**: I1 at each step, and the target starts the entity once, from the
+  final state.
+- **Scenario**: the source crashes at every step between proposal and arrival,
+  once and twice. **Verify**: I1, and the entity runs in the end, from the final
+  state or, after a release, from the snapshot.
+- **Scenario**: a late opening closes the run of a source that still has an
+  entity whose move is applied. **Verify**: the wait stays, and the target does
+  not start before the state or a release comes.
+- **Scenario**: an entity that waits is reassigned while its source lags: to a
+  third node, and back to the source. **Verify**: the wait stays, the state goes
+  to the new owner, and the source starts from the state it holds.
+- **Scenario**: an owner that still waits for an entity moves it, on and to
+  itself, with and without the arrival in the same batch. **Verify**: without
+  the arrival the move is skipped; with it the move counts.
+- **Scenario**: the operator releases what a lost source owes, and the source
+  comes back before that and after. **Verify**: the owner starts each entity
+  once, from the snapshot, and the command ends only when nothing waits for the
+  lost node.
+- **Scenario**: an entity is removed, or reaches the distance limit, while its
+  move is undecided. Both outcomes of the move. **Verify**: a removed entity
+  leaves the world once and is not run again; one at the limit does not pass it.
+- **Scenario**: the target receives the state "removed" and crashes before its
+  removal is decided. **Verify**: the entity does not come back.
+- **Scenario**: a running node restores a checkpoint that skips the decision on
+  its own move. **Verify**: it stops the entity, sends the state, and the target
+  starts it.
 - **Scenario**: an operator reassigns the entities of a stopped node, and the
   node restarts while that batch is undecided. The node's opening batch comes
   out of the log before the reassignment, and after it. **Verify**: before, the
@@ -2236,9 +2421,10 @@ the choices under "Choices for the owner at acceptance". "Established in phase
   storage is its own RDR". D3 is read that way. What a crash loses is stated
   under "Restart". Durable storage of entities is future work in a separate RDR.
 - **D7. The pause at a crossing.** "stand still for now, add drift if it looks
-  bad. thoght that was what dead reckoning was for". The entity stands still in
-  every phase of this plan. "Drift, if the pause looks bad" says what the
-  dead-reckoning code in the repository could do and what is missing. On
+  bad. thoght that was what dead reckoning was for". Replaced on 2026-12-27
+  (owner: "Yes to all three"): An entity keeps running at its source until the
+  source applies the decision. It stands still while its state travels, and when
+  it reaches the distance limit before the decision. Drift is dropped. On
   2026-12-24, with A3 found not to hold, he said "yes" to "require Delos 124,
   125 and 119 in the release phase 3 waits for, and re-measure the assumption
   on it?".
@@ -2253,7 +2439,10 @@ the choices under "Choices for the owner at acceptance". "Established in phase
 - **D10. A lost node's entities.** "operator only for now, automatic with bubble
   placement". Only an operator reassigns them. Automatic reassignment, with a
   rule that makes a node cut off from the log stop by itself, is decided
-  together with the placement of whole bubbles (`Luciferase-ut59r`).
+  together with the placement of whole bubbles (`Luciferase-ut59r`). Amended on
+  2026-12-27 (owner: "Yes to all three"): The same command releases the entities
+  whose state the lost node still owed to others, and goes on until none waits
+  for that node.
 - **D11. Removals.** "approve all but CrossProcessMigration, hold that for phase
   1". R1 to R9 and R11 are approved, for removal in phase 3 after the new path
   works. R10 is not approved. It comes back to the owner with phase 1's results.
@@ -2523,9 +2712,9 @@ This RDR does not edit these files, nor the bead.
   (300ms) is an alert, not a limit: an ABORT past it logs the overrun and still
   restores. A transfer to another node has no ABORT and no timeout that restores
   an entity: the CHOAM log decides who owns it, and until it does the entity
-  stays frozen at the source (RDR-025)." The two-phase commit code stays for now
-  (D11). If the owner approves R10 after phase 1, the note says that the section
-  describes retired code.
+  stays with the source, which goes on running it (RDR-025)." The two-phase
+  commit code stays for now (D11). If the owner approves R10 after phase 1, the
+  note says that the section describes retired code.
 - ADR_001:207: the same limit on the sentence about the 300 ms total.
 - RDR-020:232-238 (contract C3), a note: part (b), re-homing on a view change,
   is replaced by the placement map (RDR-025, D15).
@@ -2748,6 +2937,53 @@ prerequisite is ticked. The prerequisite before it, the release itself with A3
 measured again on it, is not ticked here. The passages above
 that call PR 125 unreleased predate 0.5.2.
 
+### Decide first, hand over last
+
+Asked whether to accept three changes to this RDR, to D2, D7 and D10, the
+owner answered "Yes to all three". The changes as accepted:
+
+- **D2**, added: "A node may send an entity's state to the node that the log has
+  made its owner. The message decides nothing. Who owns the entity, and whether
+  its state is still awaited, is read from the log only."
+- **D7**, replaced: "An entity keeps running at its source until the source
+  applies the decision. It stands still while its state travels, and when it
+  reaches the distance limit before the decision." Drift is dropped.
+- **D10**, added: "The same command releases the entities whose state the lost
+  node still owed to others, and goes on until none waits for that node."
+
+D3 keeps its wording. The question was about the design. It did not ask about
+building it, nor about merging this text. The rest of the amendment (the wait
+and its rules, the two log entries, the run rule, the distance limit) is this
+document's way to meet the three.
+
+The design was checked in a TLA+ model, which is not in this repository, on
+2026-12-27. The model takes CHOAM's log as given, one order that each node
+applies in its own time, and has one entity.
+
+- No two nodes run the entity with three nodes, two moves and two crashes (3.5
+  million states), with one crash and two operator steps, and with one crash,
+  one operator step and nodes that skip batches by restoring a checkpoint. A
+  decided move finishes, with one move and two nodes, and with three nodes and a
+  reassignment.
+- Two nodes run it when an operator names a cut-off node that still runs. The
+  design that freezes the entity has the same exception.
+- Two nodes run it when one of these rules is broken: the target waits for the
+  state; the map skips an owner's move while the entity waits; a reassignment
+  keeps the wait; an opening changes no wait. The entity waits forever when the
+  state goes only to the original target, when a state that the source still
+  holds does not count after a reassignment to it, or when a restarted source
+  does not release what it owes.
+- A second review of the model found the rule about an owner's move missing from
+  its first version. In its copy, with removals, no two nodes run the entity
+  with two moves and one crash, and a removed entity does not come back when the
+  target crashes.
+
+Batches of several entities, ghosts, lying nodes and the size of the distance
+limit are not in the model. It shows that the design holds within its bounds,
+and says nothing about the Java. That a decided move finishes also assumes that
+every running node gets the next block, which a node two checkpoints behind does
+not.
+
 ## Finalization Gate
 
 ### Choices for the owner at acceptance
@@ -2818,7 +3054,9 @@ The owner has not ruled on these. Accepting the RDR accepts them.
 - D3's "at most one owner" and the reassignment of a lost node's entities:
   settled by D10. The operator makes sure that the node has stopped. The refusal
   of a lost node that is in the view is choice 14, on which the owner has not
-  ruled.
+  ruled. The same holds for a release of the states that the node owed.
+- D2 and the state message: settled by the amendment of D2. The message decides
+  nothing.
 - The owner approved the removal of `MigrationLogPersistence` (R1) and held that
   of the two-phase commit classes (R10), which use it. So it is removed together
   with them, or stays if they stay.
@@ -2838,7 +3076,7 @@ release before phase 3 starts. He also made phase 1's back-to-normal test a
 gate on phase 3 ("gate") and said "yes" to its criteria, among them that all 12
 runs pass; "Prerequisites" states them. What follows if it does not pass,
 beyond that phase 3 does not start, is not decided. For A2 phase 1 supplies the
-length of the pause, and phase 3 the picture. A5 limits the claims and is not
+length of a decision, and phase 3 the picture. A5 limits the claims and is not
 tested.
 
 #### API Verification
@@ -2863,7 +3101,7 @@ holds all the logic that it needs, submitting again included. It is not deferred
 to node wiring. In scope: the placement map, its seed and its change by a
 reassignment (proposed under D15), the node's tick, and the operator's entry
 point. Out of scope: every other change of placement, moving of whole bubbles,
-`BubbleMigrator` and its defects, ghost exchange between nodes, drift, durable
+`BubbleMigrator` and its defects, ghost exchange between nodes, durable
 entity stores, and splits and merges.
 
 ### Cross-Cutting Concerns
@@ -2898,8 +3136,7 @@ The document decides among three migration paths, takes a new consensus
 dependency and orders the removal of most of one path, so it is long. The parts
 that a reader needs to build from are the Technical Design and the
 Implementation Plan. The research on CHOAM and the disposition tables are there
-because the owner decides on them. The section on drift is the part that could
-be cut: D7 puts drift outside every phase.
+because the owner decides on them.
 
 ## Revision History
 
@@ -2935,3 +3172,11 @@ be cut: D7 puts drift outside every phase.
   what Delos 0.5.3 keeps behind checkpoints and holds in epochs (ADRs 0014,
   0016, 0019), and the removal gate's result on 0.5.3, its prerequisite ticked
   on the owner's word ("yes, tick the removal gate and merge 501").
+- 2026-12-27: Amended for the owner's decision "Yes to all three" on D2, D7 and
+  D10 (`Luciferase-ut59r`): an entity runs at its source until the source
+  applies the decision, and its state then goes to the new owner in one message,
+  which decides nothing. Added: the state message, the wait in the ownership
+  map, the arrived and release entries, the distance limit, Alternatives 6 and
+  7, and scenarios for them. Alternative 5 is adopted with two repairs. The
+  section on drift is removed. Phase 2 as merged implements the design before
+  this amendment; no code changes with it.
