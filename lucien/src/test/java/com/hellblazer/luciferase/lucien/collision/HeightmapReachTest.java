@@ -166,6 +166,15 @@ class HeightmapReachTest {
                                         5 * (1 + random.nextInt(6)) / 32f);
                 yield new OrientedBoxShape(centre, half, turn);
             }
+            case 4 -> new SphereShape(centre, lattice(random, 0.25f, 1.5f));
+            case 5 -> {
+                var reach = new Vector3f(lattice(random, -1, 1), lattice(random, -0.5f, 0.5f), lattice(random, -1, 1));
+                var one = new Point3f(centre);
+                one.sub(reach);
+                var two = new Point3f(centre);
+                two.add(reach);
+                yield new CapsuleShape(one, two, lattice(random, 0.25f, 1));
+            }
             default -> {
                 var corners = new ArrayList<Point3f>();
                 for (var i = 0; i < (kind == 2 ? 8 : 4); i++) {
@@ -193,8 +202,8 @@ class HeightmapReachTest {
             for (var at : new float[] { 1024, 4096, 32768, 131072 }) {
                 var away = ground(bumps, at);
                 for (var i = 0; i < 1000; i++) {
-                    var near = scene(i % 4, i, home, 0).collidesWith(home);
-                    var far = scene(i % 4, i, home, at).collidesWith(away);
+                    var near = scene(i % 6, i, home, 0).collidesWith(home);
+                    var far = scene(i % 6, i, home, at).collidesWith(away);
                     var name = (bumps ? "bumps " : "plane ") + at + " scene " + i;
                     if (near.collides != far.collides) {
                         moved.add(name + " met " + near.collides + " " + far.collides);
@@ -218,6 +227,21 @@ class HeightmapReachTest {
         }
         assertTrue(met > 3000, "only " + met + " met");
         assertTrue(moved.isEmpty(), moved.size() + " moved, first " + moved.stream().limit(5).toList());
+    }
+
+    @Test
+    @Timeout(value = 60, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+    void aCapsuleReachingVeryFarPastBothSidesOfTheGridIsAnswered() {
+        // the grid is 19 wide: the shares of the way at its two sides are next to one another among the doubles
+        var ground = new HeightmapShape(new Point3f(), new float[20][20], 1);
+
+        var result = new CapsuleShape(new Point3f(-1e17f, 0.5f, 5), new Point3f(1e17f, 0.5f, 5), 1).collidesWith(ground);
+
+        assertTrue(result.collides);
+        assertEquals(0.5f, result.penetrationDepth, 1e-6f);
+        assertTrue(result.contactNormal.epsilonEquals(new Vector3f(0, 1, 0), 1e-6f), result.contactNormal.toString());
+        var point = result.contactPoint;
+        assertTrue(point.x >= 0 && point.x <= 19 && point.y == 0 && point.z == 5, point.toString());
     }
 
     /** Uneven ground with its corner at the origin. */

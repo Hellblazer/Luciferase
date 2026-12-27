@@ -357,7 +357,9 @@ final class HeightmapContact {
         var nextZ = nextLine(az, dz, at);
         var everyX = dx == 0 ? 0 : cell / Math.abs(dx);
         var everyZ = dz == 0 ? 0 : cell / Math.abs(dz);
-        while (true) {
+        // No more stretches than this lie between the lines of the grid. With the ends very far apart, the shares of the
+        // way at two lines are the same number, so each step is also made to move on.
+        for (var stretch = 0; stretch < cellsX + cellsZ + 3; stretch++) {
             var to = Math.min(span[1], Math.min(nextX, nextZ));
             var middle = (at + to) / 2;
             var i = cellOf(ax + middle * dx, cell, cellsX);
@@ -378,10 +380,10 @@ final class HeightmapContact {
                 return;
             }
             if (nextX <= to) {
-                nextX += everyX;
+                nextX = Math.max(nextX + everyX, Math.nextUp(to));
             }
             if (nextZ <= to) {
-                nextZ += everyZ;
+                nextZ = Math.max(nextZ + everyZ, Math.nextUp(to));
             }
             at = to;
         }
@@ -395,7 +397,7 @@ final class HeightmapContact {
         var here = (from + after * by) / cell;
         var line = by > 0 ? Math.floor(here) + 1 : Math.ceil(here) - 1;
         var share = (line * cell - from) / by;
-        return share > after ? share : share + cell / Math.abs(by);
+        return share > after ? share : Math.max(share + cell / Math.abs(by), Math.nextUp(after));
     }
 
     /** How far the ground of a cell stands above the segment at a share of the way along it. */
