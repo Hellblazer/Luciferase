@@ -125,4 +125,52 @@ class CapsuleLengthContactTest {
                        new Point3f(0.5f, 1, 0));
         }
     }
+
+    private static Point3f off(Point3f from, Vector3f by, float times) {
+        var point = new Point3f();
+        point.scaleAdd(times, by, from);
+        return point;
+    }
+
+    @Test
+    void theContactsOfANearlyParallelPairAreTheSameEitherWayRound() {
+        var random = new java.util.Random(23);
+        var differ = new java.util.ArrayList<String>();
+        var two = 0;
+        for (var i = 0; i < 200_000; i++) {
+            var from = new Point3f(10 * random.nextFloat(), 10 * random.nextFloat(), 10 * random.nextFloat());
+            var along = new Vector3f(random.nextFloat() - 0.5f, random.nextFloat() - 0.5f, random.nextFloat() - 0.5f);
+            along.normalize();
+            var side = new Vector3f();
+            side.cross(along, new Vector3f(random.nextFloat() - 0.5f, random.nextFloat() - 0.5f, random.nextFloat() - 0.5f));
+            side.normalize();
+            var radius = 0.1f + random.nextFloat();
+            var other = 0.1f + random.nextFloat();
+            var length = 0.2f + 4 * random.nextFloat();
+            // beside the first and just in reach, turned from it by little enough to lie near the limits of side by side
+            var lean = (float) Math.pow(10, -6 + 5 * random.nextFloat());
+            var near = off(off(from, side, (radius + other) * (0.999f - 0.01f * random.nextFloat())), along,
+                           length * (random.nextFloat() - 0.5f));
+            var far = off(off(near, along, 0.2f + 4 * random.nextFloat()), side, lean * (random.nextFloat() - 0.5f));
+            var first = new CapsuleShape(from, off(from, along, length), radius);
+            var second = random.nextBoolean() ? new CapsuleShape(near, far, other) : new CapsuleShape(far, near, other);
+            var one = first.collidesWith(second);
+            var swapped = second.collidesWith(first);
+            if (!one.collides || !swapped.collides) {
+                continue;
+            }
+            var same = one.contactManifold.size() == swapped.contactManifold.size();
+            if (same && one.contactManifold.size() == 2) {
+                two++;
+                for (var contact : one.contactManifold) {
+                    same &= swapped.contactManifold.stream().anyMatch(p -> p.epsilonEquals(contact, 1e-4f));
+                }
+            }
+            if (!same) {
+                differ.add("pair " + i + " " + one.contactManifold + " " + swapped.contactManifold);
+            }
+        }
+        assertTrue(two > 10_000, "only " + two + " held at two places");
+        assertTrue(differ.isEmpty(), differ.size() + " differ, first " + differ.stream().limit(3).toList());
+    }
 }

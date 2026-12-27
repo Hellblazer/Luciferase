@@ -3,10 +3,8 @@ package com.hellblazer.luciferase.lucien.collision;
 
 import com.hellblazer.luciferase.lucien.collision.CollisionShape.CollisionResult;
 
-import javax.vecmath.Point3d;
 import javax.vecmath.Point3f;
 import javax.vecmath.Vector3f;
-import java.util.ArrayList;
 import java.util.List;
 
 /**
@@ -14,44 +12,69 @@ import java.util.List;
  * point over the grid and under the surface is in the ground, by how far it is straight down from the surface.
  * <p>
  * A sphere or a capsule whose segment is above the ground is measured to the nearest point of the surface, so that one
- * grazing a slope is met. A shape with flat faces is measured straight down, at the places where the surface can stand
- * furthest into it, so that a peak between its corners is met.
+ * grazing a slope is met. Only the cells its footprint covers are looked at, a cell whose highest node cannot reach is
+ * passed over, and each of the rest is solved for the point nearest the whole segment, not tried at places along it.
+ * <p>
+ * A shape with flat faces is measured straight down, at the places where the surface can stand furthest into it, so
+ * that a peak between its corners is met.
+ * <p>
+ * The work is done in the heightmap's own frame, in doubles, from the heights of its nodes, so that where the pair
+ * stands in the world comes into it only as far as its floats are rounded.
  *
  * @author hal.hildebrand
  */
 final class HeightmapContact {
 
     /** Points whose depths in the ground differ by no more than this are as deep as one another. */
-    private static final float  AS_DEEP     = 1e-5f;
+    private static final double AS_DEEP  = 1e-5;
     /** Ways within this cosine of one another are much the same. */
-    private static final float  SAME_WAY    = 0.999f;
-    /** How many times one way across a cell and then the other is gone, in the search for its nearest point. */
-    private static final int    ALTERNATIONS = 24;
-    /** The most places of a capsule's segment tried before the deepest is closed in on. */
-    private static final int    PLACES      = 256;
-    private static final int    NARROWINGS  = 40;
+    private static final float  SAME_WAY = 0.999f;
+    /** The most Newton steps to the point of a cell nearest a point. */
+    private static final int    STEPS    = 16;
+    /** How many times the stretch of a segment over a twisted cell is narrowed. */
+    private static final int    NARROWED = 32;
+    private static final double GOLDEN   = 0.6180339887498949;
 
     /** A place in reach of the ground: how far into it, the point of the ground met there, and the way out. */
     private record Touch(double reach, Point3f on, Vector3f normal) {
     }
 
+    /** What is done with each place found along a segment: how far along, and how deep the ground stands there. */
+    private interface Place {
+        void at(double share, double depth);
+    }
+
     private final HeightmapShape ground;
-    private final float          cell;
-    private final float          top;
-    private final float          west;
-    private final float          north;
-    private final float          east;
-    private final float          south;
+    private final double         cell;
+    private final double         originX;
+    private final double         originY;
+    private final double         originZ;
+    private final int            cellsX;
+    private final int            cellsZ;
+    private final double         width; // of the grid along x
+    private final double         length; // and along z
+    private final double         top; // the highest of the ground, from the origin
+    private final double         slack; // how far past its edge is still over the grid
+
+    /* The segment of a search, from its first end, and what the search has found nearest it. */
+    private double  ax, ay, az, dx, dy, dz;
+    private double  nearest; // the distance to beat
+    private boolean met;
+    private double  nearestShare, onX, onY, onZ;
 
     private HeightmapContact(HeightmapShape ground) {
         this.ground = ground;
         this.cell = ground.getCellSize();
-        var box = ground.getAABB();
-        this.west = box.getMinX();
-        this.north = box.getMinZ();
-        this.east = box.getMaxX();
-        this.south = box.getMaxZ();
-        this.top = box.getMaxY();
+        var origin = ground.getPosition();
+        this.originX = origin.x;
+        this.originY = origin.y;
+        this.originZ = origin.z;
+        this.cellsX = ground.getWidth() - 1;
+        this.cellsZ = ground.getDepth() - 1;
+        this.width = cellsX * cell;
+        this.length = cellsZ * cell;
+        this.top = ground.highestNode();
+        this.slack = 1e-4 * cell;
     }
 
     /**
@@ -72,364 +95,739 @@ final class HeightmapContact {
         return new HeightmapContact(heightmap).faced(samples, faces);
     }
 
-    private CollisionResult faced(List<Point3f> samples, List<Point3f[]> faces) {
-        var over = samples.stream().filter(p -> over(p.x, p.z)).toList();
-        var places = new ArrayList<Point3f>();
-        for (var face : faces) {
-            if (Math.min(face[0].y, Math.min(face[1].y, face[2].y)) > top) {
-                continue; // above the highest of the ground
-            }
-            for (var i = 0; i < 3; i++) {
-                alongEdge(face[i], face[(i + 1) % 3], places);
-            }
-            underNodes(face, places);
-        }
-        var sampled = deepest(over);
-        var found = deepest(places);
-        var depth = Math.max(sampled, found);
-        if (depth < 0) {
-            return CollisionResult.noCollision();
-        }
-        if (sampled >= depth - AS_DEEP) {
-            var x = 0.0f;
-            var z = 0.0f;
-            var count = 0;
-            for (var point : over) {
-                if (depthOf(point) >= sampled - AS_DEEP) {
-                    x += point.x;
-                    z += point.z;
-                    count++;
-                }
-            }
-            x /= count;
-            z /= count;
-            return CollisionResult.collisionTowardFirst(new Point3f(x, ground.getHeightAtPosition(x, z), z),
-                                                        ground.getNormalAtPosition(x, z), sampled);
-        }
-        float lowX = Float.MAX_VALUE, highX = -Float.MAX_VALUE, lowZ = Float.MAX_VALUE, highZ = -Float.MAX_VALUE;
-        for (var point : places) {
-            if (depthOf(point) >= found - AS_DEEP) {
-                lowX = Math.min(lowX, point.x);
-                highX = Math.max(highX, point.x);
-                lowZ = Math.min(lowZ, point.z);
-                highZ = Math.max(highZ, point.z);
-            }
-        }
-        var x = (lowX + highX) / 2;
-        var z = (lowZ + highZ) / 2;
-        // the slope from a little way to each side: on a ridge or a peak that is the middle of the slopes that meet
-        var step = cell * 1e-3f;
-        var normal = new Vector3f(
-        (ground.getHeightAtPosition(x - step, z) - ground.getHeightAtPosition(x + step, z)) / (2 * step), 1,
-        (ground.getHeightAtPosition(x, z - step) - ground.getHeightAtPosition(x, z + step)) / (2 * step));
-        normal.normalize();
-        return CollisionResult.collisionTowardFirst(new Point3f(x, ground.getHeightAtPosition(x, z), z), normal, found);
+    private static float largest(Point3f point) {
+        return Math.max(Math.abs(point.x), Math.max(Math.abs(point.y), Math.abs(point.z)));
     }
 
-    private float depthOf(Point3f point) {
-        return ground.getHeightAtPosition(point.x, point.z) - point.y;
+    // ---- the surface ----
+
+    private double node(int i, int j) {
+        return ground.node(i, j);
     }
 
-    private float deepest(List<Point3f> points) {
-        var depth = -Float.MAX_VALUE;
-        for (var point : points) {
-            depth = Math.max(depth, depthOf(point));
-        }
-        return depth;
+    /** The cell a coordinate is over, or the nearest one. */
+    private static int cellOf(double at, double cell, int cells) {
+        return (int) Math.max(0, Math.min(cells - 1, Math.floor(at / cell)));
     }
 
     private boolean over(double x, double z) {
-        var slack = 1e-4 * cell;
-        return x >= west - slack && x <= east + slack && z >= north - slack && z <= south + slack;
+        return x >= -slack && x <= width + slack && z >= -slack && z <= length + slack;
+    }
+
+    /** The height of the ground over a point of the grid. */
+    private double height(double x, double z) {
+        if (cellsX < 1 || cellsZ < 1) {
+            return ground.getHeightAtPosition((float) (x + originX), (float) (z + originZ)) - originY;
+        }
+        var i = cellOf(x, cell, cellsX);
+        var j = cellOf(z, cell, cellsZ);
+        var u = share(x / cell - i);
+        var v = share(z / cell - j);
+        return (node(i, j) * (1 - u) + node(i + 1, j) * u) * (1 - v)
+               + (node(i, j + 1) * (1 - u) + node(i + 1, j + 1) * u) * v;
+    }
+
+    private static double share(double value) {
+        return Math.max(0, Math.min(1, value));
+    }
+
+    private Point3f world(double x, double y, double z) {
+        return new Point3f((float) (x + originX), (float) (y + originY), (float) (z + originZ));
+    }
+
+    // ---- shapes of flat faces ----
+
+    private CollisionResult faced(List<Point3f> samples, List<Point3f[]> faces) {
+        var sampled = -Double.MAX_VALUE;
+        for (var point : samples) {
+            sampled = Math.max(sampled, depthOf(point));
+        }
+
+        // only what stands further in than every sample moves the contact from the samples
+        var floor = Math.max(sampled + AS_DEEP, -AS_DEEP);
+        if (cellsX >= 1 && cellsZ >= 1) {
+            var local = new double[faces.size()][3][];
+            for (var f = 0; f < local.length; f++) {
+                for (var i = 0; i < 3; i++) {
+                    var corner = faces.get(f)[i];
+                    local[f][i] = new double[] { corner.x - originX, corner.y - originY, corner.z - originZ };
+                }
+            }
+            if (mayStandIn(local, floor)) {
+                var deepest = new double[] { floor };
+                for (var face : local) {
+                    places(face, deepest, null);
+                }
+                if (deepest[0] > floor && deepest[0] >= 0) {
+                    return metAt(local, deepest[0]);
+                }
+            }
+        }
+        if (sampled < 0) {
+            return CollisionResult.noCollision();
+        }
+        double x = 0, z = 0;
+        var count = 0;
+        for (var point : samples) {
+            if (depthOf(point) >= sampled - AS_DEEP) {
+                x += point.x - originX;
+                z += point.z - originZ;
+                count++;
+            }
+        }
+        x /= count;
+        z /= count;
+        return CollisionResult.collisionTowardFirst(world(x, height(x, z), z), ground.normalOver(x, z),
+                                                    (float) sampled);
+    }
+
+    /** How far the ground stands above a sample; nothing is below a sample beside the grid. */
+    private double depthOf(Point3f sample) {
+        var x = sample.x - originX;
+        var z = sample.z - originZ;
+        return over(x, z) ? height(x, z) - (sample.y - originY) : -Double.MAX_VALUE;
+    }
+
+    /** Whether any node under the shape stands further above its lowest point than {@code floor}. */
+    private boolean mayStandIn(double[][][] faces, double floor) {
+        double lowX = Double.MAX_VALUE, highX = -Double.MAX_VALUE, lowY = Double.MAX_VALUE;
+        double lowZ = Double.MAX_VALUE, highZ = -Double.MAX_VALUE;
+        for (var face : faces) {
+            for (var corner : face) {
+                lowX = Math.min(lowX, corner[0]);
+                highX = Math.max(highX, corner[0]);
+                lowY = Math.min(lowY, corner[1]);
+                lowZ = Math.min(lowZ, corner[2]);
+                highZ = Math.max(highZ, corner[2]);
+            }
+        }
+        if (highX < -slack || lowX > width + slack || highZ < -slack || lowZ > length + slack) {
+            return false;
+        }
+        var lastX = Math.min(cellsX, cellOf(highX, cell, cellsX) + 1);
+        var lastZ = Math.min(cellsZ, cellOf(highZ, cell, cellsZ) + 1);
+        for (var i = cellOf(lowX, cell, cellsX); i <= lastX; i++) {
+            for (var j = cellOf(lowZ, cell, cellsZ); j <= lastZ; j++) {
+                if (node(i, j) - lowY > floor) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /** What is told of a place where the ground stands as far into a face as anywhere. */
+    private interface Found {
+        void at(double x, double z);
     }
 
     /**
-     * The places of an edge where the ground can stand furthest into it: its ends, where it crosses a line of the grid,
-     * and within a cell, where the ground along it is a parabola, at the top of that.
+     * The places of a face where the ground can stand furthest into it: along its edges, and straight under or over the
+     * nodes of the grid. {@code deepest} is raised to the deepest of them; with {@code found}, every place as deep as it
+     * is told.
      */
-    private void alongEdge(Point3f from, Point3f to, List<Point3f> places) {
-        var cuts = new ArrayList<>(List.of(0.0, 1.0));
-        crossings(from.x, to.x, west, east, cuts);
-        crossings(from.z, to.z, north, south, cuts);
-        cuts.sort(null);
-        for (var k = 0; k + 1 < cuts.size(); k++) {
-            double low = cuts.get(k), high = cuts.get(k + 1);
-            var first = between(from, to, low);
-            var middle = between(from, to, (low + high) / 2);
-            var last = between(from, to, high);
-            add(first, places);
-            add(last, places);
-            if (!over(middle.x, middle.z)) {
-                continue;
-            }
-            double atFirst = depthOf(first), atMiddle = depthOf(middle), atLast = depthOf(last);
-            var bend = 2 * atFirst - 4 * atMiddle + 2 * atLast;
-            var slope = -3 * atFirst + 4 * atMiddle - atLast;
-            var top = -slope / (2 * bend);
-            if (bend < 0 && top > 0 && top < 1) {
-                add(between(from, to, low + top * (high - low)), places);
-            }
+    private void places(double[][] face, double[] deepest, Found found) {
+        var lowY = Math.min(face[0][1], Math.min(face[1][1], face[2][1]));
+        if (top - lowY < deepest[0] - AS_DEEP) {
+            return; // above the highest of the ground
         }
-    }
-
-    private void add(Point3f place, List<Point3f> places) {
-        if (over(place.x, place.z)) {
-            places.add(place);
+        for (var e = 0; e < 3; e++) {
+            var from = face[e];
+            var to = face[(e + 1) % 3];
+            segment(from, to);
+            alongSegment(deepest[0] - AS_DEEP, (share, depth) -> {
+                deepest[0] = Math.max(deepest[0], depth);
+                if (found != null && depth >= deepest[0] - AS_DEEP) {
+                    found.at(ax + share * dx, az + share * dz);
+                }
+            });
         }
-    }
 
-    /** Where, as a share of the way from one coordinate to the other, a line of the grid or its edge is crossed. */
-    private void crossings(float from, float to, float low, float high, List<Double> cuts) {
-        if (from == to) {
-            return;
-        }
-        var first = Math.max(0, (int) Math.ceil((Math.min(from, to) - low) / cell));
-        var last = Math.min(Math.round((high - low) / cell), (int) Math.floor((Math.max(from, to) - low) / cell));
-        for (var line = first; line <= last; line++) {
-            var at = (low + line * (double) cell - from) / (to - (double) from);
-            if (at > 0 && at < 1) {
-                cuts.add(at);
-            }
-        }
-    }
-
-    private static Point3f between(Point3f from, Point3f to, double share) {
-        var point = new Point3f();
-        point.interpolate(from, to, (float) share);
-        return point;
-    }
-
-    /** The places of a face straight under or over a node of the grid. */
-    private void underNodes(Point3f[] face, List<Point3f> places) {
-        double ax = face[0].x, az = face[0].z;
-        double bx = face[1].x - ax, bz = face[1].z - az;
-        double cx = face[2].x - ax, cz = face[2].z - az;
+        double bx = face[1][0] - face[0][0], bz = face[1][2] - face[0][2];
+        double cx = face[2][0] - face[0][0], cz = face[2][2] - face[0][2];
         var area = bx * cz - bz * cx;
         if (area == 0) {
             return; // upright: its edges have it
         }
-        var lowX = Math.min(face[0].x, Math.min(face[1].x, face[2].x));
-        var highX = Math.max(face[0].x, Math.max(face[1].x, face[2].x));
-        var lowZ = Math.min(face[0].z, Math.min(face[1].z, face[2].z));
-        var highZ = Math.max(face[0].z, Math.max(face[1].z, face[2].z));
-        var firstX = Math.max(0, (int) Math.ceil((lowX - west) / cell));
-        var lastX = Math.min(ground.getWidth() - 1, (int) Math.floor((highX - west) / cell));
-        var firstZ = Math.max(0, (int) Math.ceil((lowZ - north) / cell));
-        var lastZ = Math.min(ground.getDepth() - 1, (int) Math.floor((highZ - north) / cell));
-        for (var i = firstX; i <= lastX; i++) {
-            for (var j = firstZ; j <= lastZ; j++) {
-                var x = west + i * cell;
-                var z = north + j * cell;
-                var s = ((x - ax) * cz - (z - az) * cx) / area;
-                var t = (bx * (z - az) - bz * (x - ax)) / area;
-                if (s >= 0 && t >= 0 && s + t <= 1) {
-                    var y = face[0].y + s * (face[1].y - face[0].y) + t * (face[2].y - face[0].y);
-                    places.add(new Point3f(x, (float) y, z));
+        var lowX = Math.min(face[0][0], Math.min(face[1][0], face[2][0]));
+        var highX = Math.max(face[0][0], Math.max(face[1][0], face[2][0]));
+        var lowZ = Math.min(face[0][2], Math.min(face[1][2], face[2][2]));
+        var highZ = Math.max(face[0][2], Math.max(face[1][2], face[2][2]));
+        var lastX = (int) Math.min(cellsX, Math.floor(highX / cell));
+        var lastZ = (int) Math.min(cellsZ, Math.floor(highZ / cell));
+        for (var i = (int) Math.max(0, Math.ceil(lowX / cell)); i <= lastX; i++) {
+            for (var j = (int) Math.max(0, Math.ceil(lowZ / cell)); j <= lastZ; j++) {
+                var height = node(i, j);
+                if (height - lowY < deepest[0] - AS_DEEP) {
+                    continue;
+                }
+                var x = i * cell - face[0][0];
+                var z = j * cell - face[0][2];
+                var s = (x * cz - z * cx) / area;
+                var t = (bx * z - bz * x) / area;
+                if (s >= -1e-12 && t >= -1e-12 && s + t <= 1 + 1e-12) {
+                    var depth = height - (face[0][1] + s * (face[1][1] - face[0][1]) + t * (face[2][1] - face[0][1]));
+                    deepest[0] = Math.max(deepest[0], depth);
+                    if (found != null && depth >= deepest[0] - AS_DEEP) {
+                        found.at(i * cell, j * cell);
+                    }
                 }
             }
         }
     }
 
-    private CollisionResult swept(Point3f a, Point3f b, float radius) {
-        // clear above the highest of the ground, or clear to one side of the grid
-        if (Math.min(a.y, b.y) - radius > top || Math.max(a.x, b.x) + radius < west
-            || Math.min(a.x, b.x) - radius > east || Math.max(a.z, b.z) + radius < north
-            || Math.min(a.z, b.z) - radius > south) {
-            return CollisionResult.noCollision();
+    /** The contact where the ground stands {@code depth} into the faces: at the middle of the places that deep. */
+    private CollisionResult metAt(double[][][] faces, double depth) {
+        var box = new double[] { Double.MAX_VALUE, -Double.MAX_VALUE, Double.MAX_VALUE, -Double.MAX_VALUE };
+        var deepest = new double[] { depth };
+        for (var face : faces) {
+            places(face, deepest, (x, z) -> {
+                box[0] = Math.min(box[0], x);
+                box[1] = Math.max(box[1], x);
+                box[2] = Math.min(box[2], z);
+                box[3] = Math.max(box[3], z);
+            });
         }
-        var from = new Point3d(a);
-        var to = new Point3d(b);
-        var length = from.distance(to);
-        var count = length == 0 ? 0 : (int) Math.min(PLACES, Math.ceil(2 * length / Math.min(cell, radius)));
-        // a place a little past reach still says which way to close in on one that is not
-        var beyond = count == 0 ? 0 : length / count;
-        var shares = new double[count + 1];
-        var reaches = new double[count + 1];
-        var best = 0;
-        for (var k = 0; k <= count; k++) {
-            shares[k] = count == 0 ? 0 : k / (double) count;
-            reaches[k] = reach(from, to, shares[k], radius, beyond);
-            if (reaches[k] > reaches[best]) {
-                best = k;
+        var x = (box[0] + box[1]) / 2;
+        var z = (box[2] + box[3]) / 2;
+        return CollisionResult.collisionTowardFirst(world(x, height(x, z), z), slopeNormal(x, z), (float) depth);
+    }
+
+    /**
+     * The way out of the ground over a point, from the slope of the cell's bilinear patch there. On a line of the grid
+     * the slopes of the cells either side are met halfway, so that a ridge or a peak is left straight out.
+     */
+    private Vector3f slopeNormal(double x, double z) {
+        var onLine = 1e-6 * cell;
+        double slopeX = 0, slopeZ = 0;
+        var count = 0;
+        for (var i = cellOf(x - onLine, cell, cellsX); i <= cellOf(x + onLine, cell, cellsX); i++) {
+            for (var j = cellOf(z - onLine, cell, cellsZ); j <= cellOf(z + onLine, cell, cellsZ); j++) {
+                var u = share(x / cell - i);
+                var v = share(z / cell - j);
+                slopeX += ((node(i + 1, j) - node(i, j)) * (1 - v) + (node(i + 1, j + 1) - node(i, j + 1)) * v) / cell;
+                slopeZ += ((node(i, j + 1) - node(i, j)) * (1 - u) + (node(i + 1, j + 1) - node(i + 1, j)) * u) / cell;
+                count++;
             }
         }
-        var share = shares[best];
-        var reach = reaches[best];
-        if (count > 0) {
-            // close in on the deepest between the places either side of the deepest tried
-            var low = Math.max(0, share - 1.0 / count);
-            var high = Math.min(1, share + 1.0 / count);
-            for (var i = 0; i < NARROWINGS; i++) {
-                var one = low + (high - low) / 3;
-                var two = high - (high - low) / 3;
-                if (reach(from, to, one, radius, beyond) < reach(from, to, two, radius, beyond)) {
-                    low = one;
-                } else {
-                    high = two;
+        var normal = new Vector3f((float) (-slopeX / count), 1, (float) (-slopeZ / count));
+        normal.normalize();
+        return normal;
+    }
+
+    // ---- segments ----
+
+    private void segment(double[] from, double[] to) {
+        ax = from[0];
+        ay = from[1];
+        az = from[2];
+        dx = to[0] - ax;
+        dy = to[1] - ay;
+        dz = to[2] - az;
+    }
+
+    /**
+     * Narrow {@code span}, shares of the way along the segment, to where the coordinate that starts at {@code from} and
+     * changes by {@code by} is between {@code low} and {@code high}; false where that is nowhere.
+     */
+    private static boolean clip(double from, double by, double low, double high, double[] span) {
+        if (by == 0) {
+            return from >= low && from <= high;
+        }
+        var one = (low - from) / by;
+        var two = (high - from) / by;
+        span[0] = Math.max(span[0], Math.min(one, two));
+        span[1] = Math.min(span[1], Math.max(one, two));
+        return span[0] <= span[1];
+    }
+
+    /**
+     * The places of the part of the segment over the grid where the ground can stand furthest above it: its ends, where
+     * it crosses a line of the grid, and within a cell, where the ground along it is a parabola, at the top of that.
+     * Stretches over cells whose highest node is below {@code least} above them are passed over.
+     */
+    private void alongSegment(double least, Place place) {
+        var span = new double[] { 0, 1 };
+        if (!clip(ax, dx, -slack, width + slack, span) || !clip(az, dz, -slack, length + slack, span)) {
+            return;
+        }
+        var at = span[0];
+        // the next line crossed each way, and the share between one line and the next
+        var nextX = nextLine(ax, dx, at);
+        var nextZ = nextLine(az, dz, at);
+        var everyX = dx == 0 ? 0 : cell / Math.abs(dx);
+        var everyZ = dz == 0 ? 0 : cell / Math.abs(dz);
+        while (true) {
+            var to = Math.min(span[1], Math.min(nextX, nextZ));
+            var middle = (at + to) / 2;
+            var i = cellOf(ax + middle * dx, cell, cellsX);
+            var j = cellOf(az + middle * dz, cell, cellsZ);
+            var highest = Math.max(Math.max(node(i, j), node(i + 1, j)), Math.max(node(i, j + 1), node(i + 1, j + 1)));
+            if (highest - Math.min(ay + at * dy, ay + to * dy) >= least) {
+                double first = depth(at, i, j), half = depth(middle, i, j), last = depth(to, i, j);
+                place.at(at, first);
+                place.at(to, last);
+                var bend = 2 * first - 4 * half + 2 * last;
+                var peak = -(-3 * first + 4 * half - last) / (2 * bend);
+                if (bend < 0 && peak > 0 && peak < 1) {
+                    var inner = at + peak * (to - at);
+                    place.at(inner, depth(inner, i, j));
                 }
             }
-            var closer = reach(from, to, (low + high) / 2, radius, beyond);
-            if (closer > reach) {
-                share = (low + high) / 2;
-                reach = closer;
+            if (to >= span[1]) {
+                return;
             }
+            if (nextX <= to) {
+                nextX += everyX;
+            }
+            if (nextZ <= to) {
+                nextZ += everyZ;
+            }
+            at = to;
         }
-        if (!(reach >= 0)) {
+    }
+
+    /** The share of the way at which the next line of the grid past {@code after} is crossed. */
+    private double nextLine(double from, double by, double after) {
+        if (by == 0) {
+            return Double.MAX_VALUE;
+        }
+        var here = (from + after * by) / cell;
+        var line = by > 0 ? Math.floor(here) + 1 : Math.ceil(here) - 1;
+        var share = (line * cell - from) / by;
+        return share > after ? share : share + cell / Math.abs(by);
+    }
+
+    /** How far the ground of a cell stands above the segment at a share of the way along it. */
+    private double depth(double share, int i, int j) {
+        var u = share((ax + share * dx) / cell - i);
+        var v = share((az + share * dz) / cell - j);
+        var height = (node(i, j) * (1 - u) + node(i + 1, j) * u) * (1 - v)
+                     + (node(i, j + 1) * (1 - u) + node(i + 1, j + 1) * u) * v;
+        return height - (ay + share * dy);
+    }
+
+    // ---- spheres and capsules ----
+
+    private CollisionResult swept(Point3f a, Point3f b, float radius) {
+        // clear above the highest of the ground, or clear to one side of the grid
+        if (Math.min(a.y, b.y) - radius - originY > top || Math.max(a.x, b.x) + radius - originX < 0
+            || Math.min(a.x, b.x) - radius - originX > width || Math.max(a.z, b.z) + radius - originZ < 0
+            || Math.min(a.z, b.z) - radius - originZ > length) {
             return CollisionResult.noCollision();
         }
-        // where much of the segment is as deep, it is met at the middle of that
-        double first = share, last = share;
-        for (var k = 0; k <= count; k++) {
-            if (reaches[k] >= reach - AS_DEEP) {
-                first = Math.min(first, shares[k]);
-                last = Math.max(last, shares[k]);
+        var from = new double[] { a.x - originX, a.y - originY, a.z - originZ };
+        var to = new double[] { b.x - originX, b.y - originY, b.z - originZ };
+        if (a.equals(b)) {
+            var touch = touch(from, radius, AS_DEEP);
+            return touch == null || touch.reach() < 0 ? CollisionResult.noCollision() : met(touch, List.of());
+        }
+        if (cellsX < 1 || cellsZ < 1) {
+            var touch = tried(from, to, radius);
+            return touch == null || touch.reach() < 0 ? CollisionResult.noCollision() : met(touch, List.of());
+        }
+        var touch = along(from, to, radius);
+        if (touch == null || touch.reach() < 0) {
+            return CollisionResult.noCollision();
+        }
+        // what the two ends of the part over the grid meet
+        var span = new double[] { 0, 1 };
+        if (!clip(from[0], to[0] - from[0], -slack, width + slack, span)
+            || !clip(from[2], to[2] - from[2], -slack, length + slack, span) || !(span[0] < span[1])) {
+            return met(touch, List.of());
+        }
+        var size = Math.max(radius, Math.sqrt(squared(to[0] - from[0], to[1] - from[1], to[2] - from[2])));
+        var tolerance = 1e-5 * size + 4 * Math.ulp(Math.max(largest(a), largest(b)));
+        var first = touch(between(from, to, span[0]), radius, tolerance);
+        var last = touch(between(from, to, span[1]), radius, tolerance);
+        touch = amidst(from, to, radius, touch, span, first, last);
+        return met(touch, ends(first, last, radius, tolerance, touch.normal()));
+    }
+
+    /** Where an end is as deep as the deepest found, the contact is at the middle of the two, if that is as deep too. */
+    private Touch amidst(double[] from, double[] to, float radius, Touch deepest, double[] span, Touch first,
+                         Touch last) {
+        var asDeep = deepest.reach() - AS_DEEP;
+        var low = first != null && first.reach() >= asDeep;
+        var high = last != null && last.reach() >= asDeep;
+        if (!low && !high) {
+            return deepest;
+        }
+        var share = ((low ? span[0] : foot(from, to, deepest)) + (high ? span[1] : foot(from, to, deepest))) / 2;
+        var middle = touch(between(from, to, share), radius, AS_DEEP);
+        return middle != null && middle.reach() >= asDeep ? new Touch(deepest.reach(), middle.on(), middle.normal())
+                                                          : deepest;
+    }
+
+    /** The share of the way along the segment abreast of the point met. */
+    private double foot(double[] from, double[] to, Touch touch) {
+        double x = to[0] - from[0], y = to[1] - from[1], z = to[2] - from[2];
+        var on = touch.on();
+        return share(((on.x - originX - from[0]) * x + (on.y - originY - from[1]) * y
+                      + (on.z - originZ - from[2]) * z) / squared(x, y, z));
+    }
+
+    private static CollisionResult met(Touch touch, List<Point3f> ends) {
+        return ends.isEmpty() ? CollisionResult.collisionTowardFirst(touch.on(), touch.normal(), (float) touch.reach())
+                              : CollisionResult.collisionTowardFirst(touch.on(), touch.normal(), (float) touch.reach(),
+                                                                     ends);
+    }
+
+    /** A heightmap of one row has no cell to be near: straight down, at a few places. */
+    private Touch tried(double[] from, double[] to, float radius) {
+        Touch best = null;
+        for (var k = 0; k <= 6; k++) {
+            var touch = touch(between(from, to, k / 6.0), radius, AS_DEEP);
+            if (touch != null && (best == null || touch.reach() > best.reach())) {
+                best = touch;
             }
         }
-        if (reach(from, to, (first + last) / 2, radius, beyond) >= reach - AS_DEEP) {
-            share = (first + last) / 2;
+        return best;
+    }
+
+    private static double[] between(double[] from, double[] to, double share) {
+        return new double[] { from[0] + share * (to[0] - from[0]), from[1] + share * (to[1] - from[1]),
+                              from[2] + share * (to[2] - from[2]) };
+    }
+
+    /** What a capsule, its segment from one point to another, meets of the ground; null if nothing. */
+    private Touch along(double[] from, double[] to, float radius) {
+        // straight down first: how far the ground stands above the segment, or how far short of it it stops
+        segment(from, to);
+        var vertical = new double[] { -Double.MAX_VALUE, 0 };
+        var least = -(radius + AS_DEEP);
+        alongSegment(least, (share, depth) -> {
+            if (depth > vertical[0]) {
+                vertical[0] = depth;
+                vertical[1] = share;
+            }
+        });
+        var deepest = vertical[0];
+        if (deepest >= 0) {
+            // where much of the segment is as deep, it is met at the middle of that
+            var stretch = new double[] { vertical[1], vertical[1] };
+            alongSegment(deepest - AS_DEEP, (share, depth) -> {
+                if (depth >= deepest - AS_DEEP) {
+                    stretch[0] = Math.min(stretch[0], share);
+                    stretch[1] = Math.max(stretch[1], share);
+                }
+            });
+            var share = (stretch[0] + stretch[1]) / 2;
+            var there = between(from, to, share);
+            if (!(over(there[0], there[2]) && height(there[0], there[2]) - there[1] >= deepest - AS_DEEP)) {
+                share = vertical[1];
+            }
+            return under(between(from, to, share), radius + deepest);
         }
-        var touch = touch(at(from, to, share), radius, beyond);
-        var ends = count == 0 ? List.<Point3f>of() : ends(from, to, radius, touch.normal());
-        return ends.isEmpty() ? CollisionResult.collisionTowardFirst(touch.on(), touch.normal(), (float) reach)
-                              : CollisionResult.collisionTowardFirst(touch.on(), touch.normal(), (float) reach, ends);
+
+        nearest = radius + AS_DEEP;
+        met = false;
+        if (deepest > -nearest) {
+            var there = between(from, to, vertical[1]);
+            offer(-deepest, vertical[1], there[0], height(there[0], there[2]), there[2]);
+        }
+        if (Math.min(from[1], to[1]) - top < nearest) {
+            search();
+        }
+        if (!met) {
+            return null;
+        }
+        return above(between(from, to, nearestShare), radius);
+    }
+
+    private Touch under(double[] p, double reach) {
+        return new Touch(reach, world(p[0], height(p[0], p[2]), p[2]), ground.normalOver(p[0], p[2]));
+    }
+
+    /** What the search found, seen from the point {@code p} of the segment it is nearest. */
+    private Touch above(double[] p, float radius) {
+        var away = new Vector3f((float) (p[0] - onX), (float) (p[1] - onY), (float) (p[2] - onZ));
+        var on = world(onX, onY, onZ);
+        if (nearest > 1e-6 * radius) {
+            away.normalize();
+        } else {
+            away = ground.normalOver(onX, onZ);
+        }
+        return new Touch(radius - nearest, on, away);
+    }
+
+    /**
+     * What a ball of this radius centred at {@code p} meets of the ground, or comes within {@code tie} of meeting, with a
+     * reach below nothing; null if the ground is farther off than that.
+     */
+    private Touch touch(double[] p, float radius, double tie) {
+        var flat = cellsX < 1 || cellsZ < 1;
+        var inside = over(p[0], p[2]);
+        var gap = inside || flat ? p[1] - height(p[0], p[2]) : Double.MAX_VALUE;
+        if (inside && gap <= 0 || flat) {
+            var reach = radius - gap;
+            return reach < -tie ? null : under(p, reach);
+        }
+        segment(p, p);
+        nearest = radius + tie;
+        met = false;
+        if (gap < nearest) {
+            offer(gap, 0, p[0], p[1] - gap, p[2]);
+        }
+        if (p[1] - top < nearest) {
+            search();
+        }
+        return met ? above(p, radius) : null;
     }
 
     /**
      * The contacts at the two ends of the part of the segment over the grid: both in reach of the ground and held much
      * the way the capsule is, and, where one is only just in reach, the two level.
      */
-    private List<Point3f> ends(Point3d from, Point3d to, float radius, Vector3f normal) {
-        var span = new double[] { 0, 1 };
-        clip(from.x, to.x, west, east, span);
-        clip(from.z, to.z, north, south, span);
-        if (!(span[0] < span[1])) {
-            return List.of();
-        }
-        var first = touch(at(from, to, span[0]), radius, 0);
-        var last = touch(at(from, to, span[1]), radius, 0);
+    private static List<Point3f> ends(Touch first, Touch last, float radius, double tolerance, Vector3f normal) {
         if (first == null || last == null || first.normal().dot(normal) < SAME_WAY
             || last.normal().dot(normal) < SAME_WAY) {
             return List.of();
         }
-        var tolerance = 1e-5 * Math.max(radius, from.distance(to)) + 4 * Math.ulp((float) Math.max(
-        Math.max(Math.abs(from.x), Math.abs(from.y)), Math.abs(from.z)));
         var least = Math.min(first.reach(), last.reach());
-        var held = least > tolerance
-                   || Math.abs(first.reach() - last.reach()) <= tolerance && least >= -tolerance;
+        var held = least > tolerance || Math.abs(first.reach() - last.reach()) <= tolerance && least >= -tolerance;
         return held && first.on().distance(last.on()) > 1e-3f * radius ? List.of(first.on(), last.on()) : List.of();
     }
 
-    private static void clip(double from, double to, double low, double high, double[] span) {
-        if (from == to) {
-            if (from < low || from > high) {
-                span[1] = -1;
+    // ---- the nearest point of the ground to a segment ----
+
+    private static double squared(double x, double y, double z) {
+        return x * x + y * y + z * z;
+    }
+
+    private void offer(double distance, double share, double x, double y, double z) {
+        if (distance < nearest) {
+            nearest = distance;
+            nearestShare = share;
+            onX = x;
+            onY = y;
+            onZ = z;
+            met = true;
+        }
+    }
+
+    /** Look over the cells near the segment for a point of the ground nearer it than the best so far. */
+    private void search() {
+        var lastRow = cellOf(Math.max(az, az + dz) + nearest, cell, cellsZ);
+        var span = new double[2];
+        for (var j = cellOf(Math.min(az, az + dz) - nearest, cell, cellsZ); j <= lastRow; j++) {
+            span[0] = 0;
+            span[1] = 1;
+            if (!clip(az, dz, j * cell - nearest, (j + 1) * cell + nearest, span)) {
+                continue;
             }
+            var one = ax + span[0] * dx;
+            var two = ax + span[1] * dx;
+            var low = Math.min(one, two) - nearest;
+            var high = Math.max(one, two) + nearest;
+            if (high < 0 || low > width) {
+                continue;
+            }
+            var lowest = Math.min(ay + span[0] * dy, ay + span[1] * dy);
+            var i = cellOf(low, cell, cellsX);
+            var last = cellOf(high, cell, cellsX);
+            var column = Math.max(node(i, j), node(i, j + 1));
+            for (; i <= last; i++) {
+                var next = Math.max(node(i + 1, j), node(i + 1, j + 1));
+                if (Math.max(column, next) > lowest - nearest) {
+                    solve(i, j);
+                }
+                column = next;
+            }
+        }
+    }
+
+    /** Offer the point of one cell nearest the segment, if the cell can hold one nearer than the best. */
+    private void solve(int i, int j) {
+        var x = i * cell;
+        var z = j * cell;
+        var span = new double[] { 0, 1 };
+        if (!clip(ax, dx, x - nearest, x + cell + nearest, span)
+            || !clip(az, dz, z - nearest, z + cell + nearest, span)) {
             return;
         }
-        var one = (low - from) / (to - from);
-        var two = (high - from) / (to - from);
-        span[0] = Math.max(span[0], Math.min(one, two));
-        span[1] = Math.min(span[1], Math.max(one, two));
+        double a = node(i, j), b = node(i + 1, j), c = node(i, j + 1), d = node(i + 1, j + 1);
+        double x0 = ax + span[0] * dx, x1 = ax + span[1] * dx;
+        double y0 = ay + span[0] * dy, y1 = ay + span[1] * dy;
+        double z0 = az + span[0] * dz, z1 = az + span[1] * dz;
+        var offX = Math.max(0, Math.max(x - Math.max(x0, x1), Math.min(x0, x1) - x - cell));
+        var offZ = Math.max(0, Math.max(z - Math.max(z0, z1), Math.min(z0, z1) - z - cell));
+        var offY = Math.max(0, Math.max(Math.min(y0, y1) - Math.max(Math.max(a, b), Math.max(c, d)),
+                                        Math.min(Math.min(a, b), Math.min(c, d)) - Math.max(y0, y1)));
+        if (squared(offX, offY, offZ) >= nearest * nearest) {
+            return;
+        }
+        // the patch keeps within a quarter of its twist of a plane, so it is no nearer than that plane less the quarter
+        var twist = d - b - c + a;
+        var alongU = b - a + twist / 2;
+        var alongV = c - a + twist / 2;
+        var base = a - twist / 4;
+        var from = y0 - base - alongU * (x0 - x) / cell - alongV * (z0 - z) / cell;
+        var to = y1 - base - alongU * (x1 - x) / cell - alongV * (z1 - z) / cell;
+        if (from > 0 == to > 0) {
+            var steep = Math.sqrt(1 + (alongU * alongU + alongV * alongV) / (cell * cell));
+            if (Math.min(Math.abs(from), Math.abs(to)) / steep - Math.abs(twist) / 4 >= nearest) {
+                return;
+            }
+        }
+
+        // the four sides of the patch are straight, and the ends of the segment are tried against its inside
+        side(x, a, z, x + cell, b, z);
+        side(x + cell, b, z, x + cell, d, z + cell);
+        side(x, c, z + cell, x + cell, d, z + cell);
+        side(x, a, z, x, c, z + cell);
+        inside(i, j, 0);
+        if (dx == 0 && dy == 0 && dz == 0) {
+            return;
+        }
+        inside(i, j, 1);
+        // a flat patch has nothing more; a twisted one can be nearest the middle of the segment
+        if (Math.abs(twist) > 1e-9 * cell) {
+            narrow(i, j, span[0], span[1]);
+        }
     }
 
-    private static Point3d at(Point3d from, Point3d to, double share) {
-        var point = new Point3d();
-        point.interpolate(from, to, share);
-        return point;
-    }
-
-    private double reach(Point3d from, Point3d to, double share, float radius, double beyond) {
-        var touch = touch(at(from, to, share), radius, beyond);
-        return touch == null ? -Double.MAX_VALUE : touch.reach();
+    /** Close in on the share of the way along the segment that is nearest the inside of the patch. */
+    private void narrow(int i, int j, double low, double high) {
+        var best = 0;
+        var least = Double.MAX_VALUE;
+        for (var k = 0; k <= 4; k++) {
+            var distance = inside(i, j, low + (high - low) * k / 4);
+            if (distance < least) {
+                least = distance;
+                best = k;
+            }
+        }
+        // the distance changes no faster than the place on the segment moves
+        if (least - (high - low) / 8 * Math.sqrt(squared(dx, dy, dz)) >= nearest) {
+            return;
+        }
+        var from = low + (high - low) * Math.max(0, best - 1) / 4;
+        var to = low + (high - low) * Math.min(4, best + 1) / 4;
+        var one = to - GOLDEN * (to - from);
+        var two = from + GOLDEN * (to - from);
+        var atOne = inside(i, j, one);
+        var atTwo = inside(i, j, two);
+        for (var k = 0; k < NARROWED && to - from > 1e-6; k++) {
+            if (atOne < atTwo) {
+                to = two;
+                two = one;
+                atTwo = atOne;
+                one = to - GOLDEN * (to - from);
+                atOne = inside(i, j, one);
+            } else {
+                from = one;
+                one = two;
+                atOne = atTwo;
+                two = from + GOLDEN * (to - from);
+                atTwo = inside(i, j, two);
+            }
+        }
     }
 
     /**
-     * What a ball of this radius centred at {@code p} meets of the ground, or comes within {@code beyond} of meeting,
-     * with a reach below nothing; null if the ground is farther off than that.
+     * Offer the point inside the cell's patch nearest the segment at a share of the way along it: Newton's steps from the
+     * foot on the plane nearest the patch, each kept only if it comes nearer, and from under the point as well where the
+     * patch is so twisted that it may be nearest in two places. The sides are tried apart.
+     *
+     * @return how far the point found is
      */
-    private Touch touch(Point3d p, float radius, double beyond) {
-        var flat = ground.getWidth() < 2 || ground.getDepth() < 2; // no cell to be near: straight down only
-        if (flat || over(p.x, p.z)) {
-            var height = ground.getHeightAtPosition((float) p.x, (float) p.z);
-            if (p.y <= height || flat) {
-                var reach = radius + height - p.y;
-                return reach < -beyond ? null : new Touch(reach, new Point3f((float) p.x, height, (float) p.z),
-                                                    ground.getNormalAtPosition((float) p.x, (float) p.z));
+    private double inside(int i, int j, double share) {
+        var px = ax + share * dx - i * cell;
+        var py = ay + share * dy;
+        var pz = az + share * dz - j * cell;
+        double a = node(i, j), b = node(i + 1, j) - a, c = node(i, j + 1) - a;
+        var twist = node(i + 1, j + 1) - a - b - c;
+
+        var alongU = b + twist / 2;
+        var alongV = c + twist / 2;
+        var rise = py - a + twist / 4;
+        var uu = cell * cell + alongU * alongU;
+        var vv = cell * cell + alongV * alongV;
+        var uv = alongU * alongV;
+        var determinant = uu * vv - uv * uv;
+        var u = share((vv * (px * cell + alongU * rise) - uv * (pz * cell + alongV * rise)) / determinant);
+        var v = share((uu * (pz * cell + alongV * rise) - uv * (px * cell + alongU * rise)) / determinant);
+
+        var distance = downhill(i, j, share, px, py, pz, a, b, c, twist, u, v);
+        if (Math.abs(twist) > cell / 4) {
+            distance = Math.min(distance, downhill(i, j, share, px, py, pz, a, b, c, twist, share(px / cell),
+                                                   share(pz / cell)));
+        }
+        return distance;
+    }
+
+    private double downhill(int i, int j, double share, double px, double py, double pz, double a, double b, double c,
+                            double twist, double u, double v) {
+        var apart = squared(u * cell - px, a + b * u + c * v + twist * u * v - py, v * cell - pz);
+        for (var k = 0; k < STEPS; k++) {
+            var off = a + b * u + c * v + twist * u * v - py;
+            var slopeU = b + twist * v;
+            var slopeV = c + twist * u;
+            var gu = (u * cell - px) * cell + off * slopeU;
+            var gv = (v * cell - pz) * cell + off * slopeV;
+            var uu = cell * cell + slopeU * slopeU;
+            var vv = cell * cell + slopeV * slopeV;
+            var uv = slopeU * slopeV + off * twist;
+            var determinant = uu * vv - uv * uv;
+            if (!(determinant > 1e-9 * uu * vv)) {
+                uv = slopeU * slopeV; // the step of least squares, which is always downhill
+                determinant = uu * vv - uv * uv;
+            }
+            var stepU = share(u - (vv * gu - uv * gv) / determinant) - u;
+            var stepV = share(v - (uu * gv - uv * gu) / determinant) - v;
+            var taken = false;
+            for (var half = 0; half < 8 && Math.abs(stepU) + Math.abs(stepV) >= 1e-9; half++) {
+                var nextU = u + stepU;
+                var nextV = v + stepV;
+                var next = squared(nextU * cell - px, a + b * nextU + c * nextV + twist * nextU * nextV - py,
+                                   nextV * cell - pz);
+                if (next < apart) {
+                    u = nextU;
+                    v = nextV;
+                    apart = next;
+                    taken = true;
+                    break;
+                }
+                stepU /= 2;
+                stepV /= 2;
+            }
+            if (!taken) {
+                break;
             }
         }
-        var cellsX = ground.getWidth() - 1;
-        var cellsZ = ground.getDepth() - 1;
-        var nearest = new Point3d();
-        var within = radius + beyond;
-        var best = new double[] { within * within, 0 }; // the squared distance to beat, and whether beaten
-        var underX = (int) Math.max(0, Math.min(cellsX - 1, Math.floor((p.x - west) / cell)));
-        var underZ = (int) Math.max(0, Math.min(cellsZ - 1, Math.floor((p.z - north) / cell)));
-        nearestOfCell(underX, underZ, p, best, nearest);
-        var firstX = (int) Math.max(0, Math.floor((p.x - within - west) / cell));
-        var lastX = (int) Math.min(cellsX - 1, Math.floor((p.x + within - west) / cell));
-        var firstZ = (int) Math.max(0, Math.floor((p.z - within - north) / cell));
-        var lastZ = (int) Math.min(cellsZ - 1, Math.floor((p.z + within - north) / cell));
-        for (var i = firstX; i <= lastX; i++) {
-            for (var j = firstZ; j <= lastZ; j++) {
-                nearestOfCell(i, j, p, best, nearest);
-            }
-        }
-        if (best[1] == 0) {
-            return null;
-        }
-        var on = new Point3f(nearest);
-        var away = new Vector3f((float) (p.x - nearest.x), (float) (p.y - nearest.y), (float) (p.z - nearest.z));
-        var distance = Math.sqrt(best[0]);
-        if (distance > 1e-6 * radius) {
-            away.normalize();
+        var distance = Math.sqrt(apart);
+        offer(distance, share, u * cell + i * cell, a + b * u + c * v + twist * u * v, v * cell + j * cell);
+        return distance;
+    }
+
+    /** Offer the point of a side of a patch nearest the segment. */
+    private void side(double px, double py, double pz, double qx, double qy, double qz) {
+        double ex = qx - px, ey = qy - py, ez = qz - pz;
+        double rx = ax - px, ry = ay - py, rz = az - pz;
+        var along = squared(dx, dy, dz);
+        var edge = squared(ex, ey, ez);
+        var f = ex * rx + ey * ry + ez * rz;
+        double s = 0, t;
+        if (along == 0) {
+            t = share(f / edge);
         } else {
-            away = ground.getNormalAtPosition(on.x, on.z);
-        }
-        return new Touch(radius - distance, on, away);
-    }
-
-    /** Take the point of one cell of the ground nearest {@code p}, if it is nearer than the best so far. */
-    private void nearestOfCell(int i, int j, Point3d p, double[] best, Point3d nearest) {
-        var x = west + i * (double) cell;
-        var z = north + j * (double) cell;
-        double a = height(i, j), b = height(i + 1, j), c = height(i, j + 1), d = height(i + 1, j + 1);
-        var offX = Math.max(0, Math.max(x - p.x, p.x - x - cell));
-        var offZ = Math.max(0, Math.max(z - p.z, p.z - z - cell));
-        var offY = Math.max(0, Math.max(Math.min(a, Math.min(b, Math.min(c, d))) - p.y,
-                                        p.y - Math.max(a, Math.max(b, Math.max(c, d)))));
-        if (offX * offX + offY * offY + offZ * offZ > best[0]) {
-            return;
-        }
-        var alongU = b - a;
-        var alongV = c - a;
-        var twist = d - b - c + a;
-        for (var start : new double[][] { { share((p.x - x) / cell), share((p.z - z) / cell) }, { 0.5, 0.5 } }) {
-            var u = start[0];
-            var v = start[1];
-            for (var k = 0; k < ALTERNATIONS; k++) {
-                // with v held the squared distance is a quadratic in u, and the other way round
-                var slope = alongU + twist * v;
-                u = share(-((x - p.x) * cell + (a + alongV * v - p.y) * slope) / (cell * (double) cell + slope * slope));
-                slope = alongV + twist * u;
-                v = share(-((z - p.z) * cell + (a + alongU * u - p.y) * slope) / (cell * (double) cell + slope * slope));
-            }
-            var dx = x + u * cell - p.x;
-            var dy = a + alongU * u + alongV * v + twist * u * v - p.y;
-            var dz = z + v * cell - p.z;
-            var distance = dx * dx + dy * dy + dz * dz;
-            if (distance <= best[0]) {
-                best[0] = distance;
-                best[1] = 1;
-                nearest.set(dx + p.x, dy + p.y, dz + p.z);
+            var c = dx * rx + dy * ry + dz * rz;
+            var both = dx * ex + dy * ey + dz * ez;
+            var denominator = along * edge - both * both;
+            s = denominator > 1e-12 * along * edge ? share((both * f - c * edge) / denominator) : 0;
+            t = (both * s + f) / edge;
+            if (t < 0) {
+                t = 0;
+                s = share(-c / along);
+            } else if (t > 1) {
+                t = 1;
+                s = share((both - c) / along);
             }
         }
-    }
-
-    private float height(int i, int j) {
-        return ground.getHeightAtPosition(west + i * cell, north + j * cell);
-    }
-
-    private static double share(double value) {
-        return Math.max(0, Math.min(1, value));
+        var x = px + t * ex;
+        var y = py + t * ey;
+        var z = pz + t * ez;
+        offer(Math.sqrt(squared(ax + s * dx - x, ay + s * dy - y, az + s * dz - z)), s, x, y, z);
     }
 }

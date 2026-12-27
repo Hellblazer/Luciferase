@@ -193,6 +193,51 @@ class ContactResponseTest {
         assertEquals(0, wrong.size(), () -> wrong.size() + " wrong: " + wrong.subList(0, Math.min(5, wrong.size())));
     }
 
+    /**
+     * Two and four places on a flat face under a body of any inertia, with much friction. Some of these passes do not
+     * settle, and stopped where they were, gone over always the same way, they left a point closing three times as often.
+     */
+    @Test
+    void severalContactsWithMuchFrictionAreSeldomLeftClosingAndGiveNoEnergy() {
+        var random = new Random(808);
+        var closing = 0;
+        var gained = new ArrayList<String>();
+        for (var i = 0; i < 5000; i++) {
+            var points = new ArrayList<Point3f>();
+            for (var k = i % 3 == 0 ? 2 : 4; k > 0; k--) {
+                points.add(new Point3f(between(random, -1, 1), 0, between(random, -1, 1)));
+            }
+            var inertia = new Matrix3f(between(random, 0.05f, 1), 0, 0, 0, between(random, 0.05f, 1), 0, 0, 0,
+                                       between(random, 0.05f, 1));
+            var at = new Point3f(between(random, -0.3f, 0.3f), between(random, 0.1f, 1.5f),
+                                 between(random, -0.3f, 0.3f));
+            var velocity = new Vector3f(between(random, -3, 3), between(random, -3, -0.5f), between(random, -3, 3));
+            var strike = new Strike(inertia, at, velocity, vector(random, 4, 4, 4),
+                                    CollisionResult.collision(points.getFirst(), new Vector3f(0, -1, 0), 0.005f,
+                                                              points));
+            for (var friction : new float[] { 3, 5 }) {
+                for (var bounce : new float[] { 0, 0.8f, 1 }) {
+                    var material = new PhysicsMaterial(friction, bounce, 1000f);
+                    var body = body(strike, material, new Vector3f());
+                    var before = energy(body);
+                    ImpulseResolver.resolveCollision(body, floor(material, new Vector3f()), strike.contacts());
+                    if (points.stream().anyMatch(
+                    p -> body.getVelocityAtPoint(p).dot(strike.contacts().normalFromFirst()) > 0.02f)) {
+                        closing++;
+                    }
+                    if (energy(body) > before + 1e-4 * Math.max(before, 0.1)) {
+                        gained.add("strike " + i + ", friction " + friction + ", restitution " + bounce + ": "
+                                   + energy(body) + " from " + before);
+                    }
+                }
+            }
+        }
+        var left = closing;
+        assertTrue(gained.isEmpty() && left < 60,
+                   () -> left + " left closing, " + gained.size() + " gained: "
+                         + gained.subList(0, Math.min(3, gained.size())));
+    }
+
     private static double energy(RigidBody body) {
         var velocity = body.getLinearVelocity();
         var spin = body.getAngularVelocity();

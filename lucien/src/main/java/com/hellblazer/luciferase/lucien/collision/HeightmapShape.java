@@ -193,6 +193,15 @@ public final class HeightmapShape extends CollisionShape {
         int gridX = (int)(localX / cellSize);
         int gridZ = (int)(localZ / cellSize);
         
+        return normalOfCell(gridX, gridZ);
+    }
+
+    /** {@link #getNormalAtPosition} at a point of the heightmap's own frame, which world floats would round. */
+    Vector3f normalOver(double localX, double localZ) {
+        return normalOfCell((int) (localX / cellSize), (int) (localZ / cellSize));
+    }
+
+    private Vector3f normalOfCell(int gridX, int gridZ) {
         // Clamp to valid range
         gridX = Math.max(0, Math.min(width - 2, gridX));
         gridZ = Math.max(0, Math.min(depth - 2, gridZ));
@@ -213,6 +222,16 @@ public final class HeightmapShape extends CollisionShape {
         return normal;
     }
     
+    /** The height of a node of the grid above the heightmap's position. */
+    float node(int x, int z) {
+        return heights[x][z];
+    }
+
+    /** The highest of the nodes above the heightmap's position. */
+    float highestNode() {
+        return maxHeight;
+    }
+
     public int getWidth() {
         return width;
     }

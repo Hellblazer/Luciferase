@@ -33,6 +33,11 @@ public class ImpulseResolver {
     private static final float  CIRCLING                    = 1.5f;
     private static final double SHORTENED                   = 0.7;
     private static final double SHORTEST                    = 0.1;
+    /*
+     * A collision still not settled this near the end is gone over back and forth for the passes left: a pass always the
+     * same way leaves the same points served last, and it is there, stopped short, that a point is left closing.
+     */
+    private static final int    TURNING_AFTER               = 232;
     
     /**
      * Resolve a collision between two rigid bodies, {@code bodyA} of the first shape of the test and {@code bodyB} of
@@ -157,7 +162,9 @@ public class ImpulseResolver {
         var least = Float.MAX_VALUE;
         for (var pass = 0; pass < PASSES; pass++) {
             var changed = 0f; // the most any step of this pass would change a speed
-            for (var contact : contacts) {
+            var back = pass >= TURNING_AFTER && (pass & 1) != 0;
+            for (var n = 0; n < contacts.length; n++) {
+                var contact = contacts[back ? contacts.length - 1 - n : n];
                 var point = contact.point;
                 if (friction <= 0) {
                     var excess = closing(bodyA, bodyB, point).dot(normal);

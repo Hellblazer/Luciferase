@@ -248,7 +248,7 @@ public class CollisionDetector {
 
         var penetrationDepth = radiusSum - distance;
 
-        var ends = sideBySide(capsule1, capsule2, normal);
+        var ends = sideBySide(capsule1, capsule2);
         return ends.isEmpty() ? CollisionResult.collision(contactPoint, normal, penetrationDepth)
                               : CollisionResult.collision(contactPoint, normal, penetrationDepth, ends);
     }
@@ -257,9 +257,15 @@ public class CollisionDetector {
      * The contacts at the two ends of the stretch where two capsules run side by side: the ends of that stretch are the
      * first and last of the ends of either segment that have the other segment abreast of them. Both have to be within
      * reach of the other capsule and held along much the same line as the pair, and, where one is only just in reach,
-     * the two level. Empty otherwise. The same whichever capsule is named first.
+     * the two level. Empty otherwise. The same whichever capsule is named first: the two are taken in an order of their
+     * own, and the line of the pair is worked out in it, so that rounding goes the same way.
      */
-    private static java.util.List<Point3f> sideBySide(CapsuleShape capsule1, CapsuleShape capsule2, Vector3f normal) {
+    private static java.util.List<Point3f> sideBySide(CapsuleShape capsule1, CapsuleShape capsule2) {
+        if (order(capsule1, capsule2) > 0) {
+            var swapped = capsule1;
+            capsule1 = capsule2;
+            capsule2 = swapped;
+        }
         var from = capsule1.getEndpoint1();
         var along = new Vector3f();
         along.sub(capsule1.getEndpoint2(), from);
@@ -296,6 +302,16 @@ public class CollisionDetector {
         if (stretch[0] == null) {
             return java.util.List.of();
         }
+        var closest = findClosestPointsBetweenSegments(from, capsule1.getEndpoint2(), capsule2.getEndpoint1(),
+                                                       capsule2.getEndpoint2());
+        var facing = capsule2.getClosestPointOnSegment(closest);
+        var normal = new Vector3f();
+        normal.sub(facing, capsule1.getClosestPointOnSegment(facing));
+        if (normal.lengthSquared() > 0) {
+            normal.normalize();
+        } else {
+            normal = capsule1.getPerpendicularDirection();
+        }
         var reach = new float[2];
         var contacts = new Point3f[2];
         for (var i = 0; i < 2; i++) {
@@ -314,6 +330,14 @@ public class CollisionDetector {
         var apart = 1e-3f * Math.min(capsule1.getRadius(), capsule2.getRadius());
         return held && contacts[0].distance(contacts[1]) > apart ? java.util.List.of(contacts)
                                                                   : java.util.List.of();
+    }
+
+    /** An order of capsules by their ends and radius. */
+    private static int order(CapsuleShape first, CapsuleShape second) {
+        Point3f a = first.getEndpoint1(), b = first.getEndpoint2(), c = second.getEndpoint1(), d = second.getEndpoint2();
+        var one = new float[] { a.x, a.y, a.z, b.x, b.y, b.z, first.getRadius() };
+        var two = new float[] { c.x, c.y, c.z, d.x, d.y, d.z, second.getRadius() };
+        return java.util.Arrays.compare(one, two);
     }
 
     /** Whether the capsule's segment runs alongside the point: the point's foot on its line is on it. */
