@@ -72,7 +72,7 @@ class RestartMeasurementTest {
     private static final Duration INTERVAL = Duration.ofMillis(100);
     private static final int      PAYLOAD  = 512;
 
-    private final int      runs    = Integer.getInteger("restart.runs", 3);
+    private final int      runs    = RestartScene.runs();
     private final Duration recheck = Duration.ofSeconds(Integer.getInteger("restart.recheck", 10));
 
     /** What one trial of the window gave: its outcome and the epochs it was behind when its CHOAM started. */
@@ -194,8 +194,8 @@ class RestartMeasurementTest {
                                        .members(window.members())
                                        .settings(window.settings())
                                        .viewGossip(window.viewGossip())
-                                       .start()) {
-            var scene = RestartScene.of(cluster, ethereal);
+                                       .start();
+             var scene = RestartScene.of(cluster, ethereal)) {
             var victim = scene.committee().get(1);
             var stopped = scene.stopInAnEpoch(victim);
             var submitter = scene.observer(victim);
@@ -406,6 +406,7 @@ class RestartMeasurementTest {
         @Override
         public void close() {
             try {
+                scene.close();
                 cluster.close();
             } finally {
                 loaded.forEach(DiskIdentity::close);

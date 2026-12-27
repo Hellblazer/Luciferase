@@ -17,6 +17,8 @@ import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.OptionalLong;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BooleanSupplier;
 import java.util.regex.Pattern;
@@ -25,10 +27,11 @@ import java.util.stream.Collectors;
 /**
  * What the restart measurements of RDR-025 do to a running cluster: stop a member, start it again, and see what it
  * gets. A scene keeps the committee the cluster started with, and reads each member's epochs from what Ethereal logs.
+ * It follows each member it has started again until it is closed, which is before the cluster is.
  *
  * @author hal.hildebrand
  */
-final class RestartScene {
+final class RestartScene implements AutoCloseable {
 
     /** How long any one wait may take: a hang guard. */
     static final         Duration GUARD  = Duration.ofSeconds(60);
@@ -106,6 +109,44 @@ final class RestartScene {
         }
     }
 
+    /**
+     * Looks at a restarted member every 20 ms until it is stopped or the scene is closed: the views it first holds a
+     * seat in, and a halt, each with when it was first seen. What a scene reads later, it may read long after.
+     */
+    private static final class Watch implements Runnable {
+        private final    ChoamCluster.Node node;
+        private final    Map<Digest, Long> seats = new ConcurrentHashMap<>();
+        private volatile long              haltedAt;
+        private volatile int               haltedEpoch = -1;
+        private          Thread            thread;
+
+        private Watch(ChoamCluster.Node node) {
+            this.node = node;
+        }
+
+        @Override
+        public void run() {
+            while (!node.stopped()) {
+                var halted = node.choam().halted();
+                if (halted.isPresent() && haltedEpoch < 0) {
+                    haltedAt = System.nanoTime();
+                    haltedEpoch = halted.getAsInt();
+                }
+                var view = node.choam().getViewId();
+                if (view != null && seated(node)) {
+                    seats.putIfAbsent(view, System.nanoTime());
+                }
+                try {
+                    Thread.sleep(20);
+                } catch (InterruptedException e) {
+                    return;
+                }
+            }
+        }
+    }
+
+    private final Map<Integer, Watch>     watches = new ConcurrentHashMap<>();
+    private final List<Thread>            threads = new ArrayList<>();
     private final ChoamCluster            cluster;
     private final LogWatch                ethereal;
     private final List<ChoamCluster.Node> committee;
@@ -136,6 +177,56 @@ final class RestartScene {
 
     ChoamCluster cluster() {
         return cluster;
+    }
+
+    @Override
+    public void close() {
+        threads.forEach(Thread::interrupt);
+        for (var thread : threads) {
+            try {
+                thread.join(Duration.ofSeconds(5));
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return;
+            }
+        }
+    }
+
+    private void watch(ChoamCluster.Node node) {
+        var watch = new Watch(node);
+        watches.put(node.index(), watch);
+        watch.thread = Thread.ofVirtual().name("restart-watch-" + node.index()).start(watch);
+        threads.add(watch.thread);
+    }
+
+    /** When the member was first seen halted, counting from {@code since}. */
+    String haltSeen(ChoamCluster.Node node, long since) {
+        var watch = watches.get(node.index());
+        if (watch == null || watch.haltedEpoch < 0) {
+            return "never";
+        }
+        return "at epoch %d, first seen %dms".formatted(watch.haltedEpoch, (watch.haltedAt - since) / 1_000_000);
+    }
+
+    /** When the last of these members first held a seat in a view other than the one given, if each has. */
+    private OptionalLong seatedAt(List<ChoamCluster.Node> back, Digest left) {
+        var last = OptionalLong.empty();
+        for (var node : back) {
+            var watch = watches.get(node.index());
+            var first = watch == null ? OptionalLong.empty()
+                                      : watch.seats.entrySet()
+                                                   .stream()
+                                                   .filter(e -> !e.getKey().equals(left))
+                                                   .mapToLong(Map.Entry::getValue)
+                                                   .min();
+            if (first.isEmpty()) {
+                return first;
+            }
+            if (last.isEmpty() || first.getAsLong() - last.getAsLong() > 0) {
+                last = first;
+            }
+        }
+        return last;
     }
 
     List<ChoamCluster.Node> committee() {
@@ -228,6 +319,7 @@ final class RestartScene {
         try {
             var started = keepStores ? cluster.restartFromStores(node.index(), member)
                                      : cluster.restart(node.index(), member);
+            watch(started);
             return new Restarted(started, at, System.nanoTime(), before, null);
         } catch (AssertionError e) {
             return new Restarted(cluster.node(node.index()), at, System.nanoTime(), before,
@@ -363,7 +455,8 @@ final class RestartScene {
      * Wait, through up to ten views, until each of these members is on the committee of a view other than the one
      * given, and then see whether something is decided with f other members of that committee stopped.
      *
-     * @param since when the time to the seat counts from
+     * @param since when the time to the seat counts from: the seat is timed from when the member was first seen to hold
+     *              one, not from when this looked
      */
     String seatAgain(List<ChoamCluster.Node> back, Digest left, long since) {
         var views = new ArrayList<Digest>();
@@ -381,7 +474,6 @@ final class RestartScene {
             return seatedInOne.get() || views.size() > 10;
         });
         var seated = seatedInOne.get();
-        var after = millisSince(since);
         var counts = "not asked: no seat";
         if (seated) {
             var witness = observer(back.toArray(ChoamCluster.Node[]::new));
@@ -391,8 +483,12 @@ final class RestartScene {
             counts = notAsked == null ? String.valueOf(cluster.firstDecided(witness, GUARD) >= 0)
                                       : "not asked: " + notAsked;
         }
-        return ("seat again=%s after %dms, %d views other than the one left, decided needing the seat=%s, halted() "
-        + "then %s").formatted(seated, after, views.size(), counts,
+        // read last: the watch may be a look behind the one that ended the wait
+        var first = seatedAt(back, left);
+        var held = first.isPresent() ? "%dms after the restart call".formatted((first.getAsLong() - since) / 1_000_000)
+                                     : "never";
+        return ("seat again=%s, first held %s, %d views other than the one left, decided needing the seat=%s, halted() "
+        + "then %s").formatted(seated, held, views.size(), counts,
                                back.stream().map(n -> n.choam().halted()).toList());
     }
 
@@ -439,6 +535,15 @@ final class RestartScene {
 
     static long millisSince(long nanos) {
         return (System.nanoTime() - nanos) / 1_000_000;
+    }
+
+    /** How many times each scene is run, {@code -Drestart.runs}: at least once, or nothing would be measured. */
+    static int runs() {
+        var runs = Integer.getInteger("restart.runs", 3);
+        if (runs < 1) {
+            throw new IllegalArgumentException("restart.runs=" + runs + ": no scene would run");
+        }
+        return runs;
     }
 
     static List<Integer> numbers(String property, String otherwise) {
