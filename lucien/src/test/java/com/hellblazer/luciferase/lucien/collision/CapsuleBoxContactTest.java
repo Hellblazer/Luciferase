@@ -570,6 +570,50 @@ class CapsuleBoxContactTest {
         }
     }
 
+    /**
+     * A radius some twenty thousand times the box's half side. The places along the segment as near as the nearest run
+     * far past the box both ways, so it is what the first and the last come to on the box that is halved, not the places
+     * themselves.
+     */
+    @Test
+    void aCapsuleFarWiderThanASmallBoxIsMetAtTheMiddleOfIt() {
+        var half = new Vector3f(0.05f, 0.05f, 0.05f);
+        var radius = 1000f;
+        var y = half.y + radius - 1; // one unit into the radius
+        var missed = new ArrayList<String>();
+        for (var offset : new float[] { 0, 100, 1000 }) {
+            var random = new Random(11);
+            var off = 0;
+            for (var i = 0; i < 1000; i++) {
+                var turn = new Matrix3f();
+                turn.rotX(between(random, 0, 6.28f));
+                var about = new Matrix3f();
+                about.rotZ(between(random, 0, 6.28f));
+                turn.mul(about);
+                var centre = new Point3f(offset + random.nextFloat(), offset + random.nextFloat(),
+                                         offset + random.nextFloat());
+                var from = new Point3f(-1, y, 0);
+                var to = new Point3f(1, y, 0);
+                for (var end : new Point3f[] { from, to }) {
+                    turn.transform(end);
+                    end.add(centre);
+                }
+                var box = new Case(centre, half, turn, from, to, radius);
+                var result = box.box().collidesWith(box.capsule(new Vector3d()));
+                assertTrue(result.collides, box.toString());
+                var point = result.contactPoint;
+                var local = box.local(point.x, point.y, point.z);
+                if (Math.abs(local[0]) > 0.2 * half.x || Math.abs(local[2]) > 0.2 * half.z) {
+                    off++;
+                }
+            }
+            if (off > 0) {
+                missed.add(off + " of 1000 off the middle at " + offset);
+            }
+        }
+        assertEquals(List.of(), missed);
+    }
+
     /** Both orders of the pair carry the contacts given, in the box's frame and unit, and no others. */
     private static void assertHeld(Case box, Point3f from, Point3f to, float radius, Point3f... contacts) {
         var unit = box.radius();

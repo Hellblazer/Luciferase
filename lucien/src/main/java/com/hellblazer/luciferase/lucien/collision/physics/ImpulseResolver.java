@@ -18,10 +18,12 @@ public class ImpulseResolver {
     private static final float PENETRATION_SLOP = 0.01f;
     private static final float POSITION_CORRECTION_PERCENT = 0.8f;
     /**
-     * Passes over the points of a manifold. Points far apart against what the body's inertia resists settle more slowly,
-     * and may still be a little short of settled after the last.
+     * The most passes over the points of a manifold, in each of the two phases. The passes stop sooner once none changes
+     * the speed of any point by more than {@link #SETTLED} of the fastest there was. Points whose friction works against
+     * each other may not get there, and are left as the last pass had them.
      */
-    private static final int   PASSES                      = 32;
+    private static final int   PASSES                      = 256;
+    private static final float SETTLED                     = 1e-5f;
     
     /**
      * Resolve a collision between two rigid bodies, {@code bodyA} of the first shape of the test and {@code bodyB} of
@@ -76,8 +78,9 @@ public class ImpulseResolver {
                 impulse.negate();
                 bodyB.applyImpulse(impulse, contactPoint);
 
-                applyFriction(bodyA, bodyB, contactPoint, normal,
-                              relativeVelocity, impulseMagnitude, combinedMaterial.friction());
+                // against the sliding left by the normal impulse, which off the middle turns the bodies
+                applyFriction(bodyA, bodyB, contactPoint, normal, closing(bodyA, bodyB, contactPoint),
+                              impulseMagnitude, combinedMaterial.friction());
             }
         }
 
@@ -91,27 +94,51 @@ public class ImpulseResolver {
      * The impulses of several contacts of one collision, found by passing over them again and again. One pass is not
      * enough: what stops one point moves the others, and a body landing level on two points would be left spinning.
      * <p>
-     * Each point has to end no longer closing and, if it was closing, leaving at the restitution of its own speed. It is
-     * the total impulse given at a point so far that may only push, so a later pass can take some of it back. Friction
-     * is held the same way, within its coefficient of the normal impulse at its point.
+     * Restitution is Poisson's: the points are first stopped, then each gives back the restitution's share of the impulse
+     * that took, and they are passed over again with that sum the least it may be. Asking each point to leave at its own
+     * speed times the restitution instead makes energy, because a point that was leaving already would have to be stopped.
+     * The first phase has to be settled: whatever it leaves a point with beyond what stops it is multiplied up by the
+     * restitution with the rest, becomes part of the floor, and can no longer be taken back.
      */
     private static void solveTogether(RigidBody bodyA, RigidBody bodyB, java.util.List<Point3f> points, Vector3f normal,
                                       PhysicsMaterial material) {
         var count = points.size();
-        var wanted = new float[count]; // the speed at which each point is to be closing when done, never above zero
-        for (var i = 0; i < count; i++) {
-            wanted[i] = -material.restitution() * Math.max(0, closing(bodyA, bodyB, points.get(i)).dot(normal));
-        }
+        var floor = new float[count]; // the least total impulse along the normal at each point
         var pushed = new float[count];
         var held = new Vector3f[count];
+        var fastest = 0f;
         for (var i = 0; i < count; i++) {
             held[i] = new Vector3f();
+            fastest = Math.max(fastest, closing(bodyA, bodyB, points.get(i)).length());
         }
+        var settled = SETTLED * fastest;
+        settle(bodyA, bodyB, points, normal, material.friction(), floor, pushed, held, settled);
+        for (var i = 0; i < count; i++) {
+            var back = material.restitution() * pushed[i];
+            apply(bodyA, bodyB, points.get(i), normal, back);
+            pushed[i] += back;
+            floor[i] = pushed[i];
+        }
+        settle(bodyA, bodyB, points, normal, material.friction(), floor, pushed, held, settled);
+    }
+
+    /**
+     * Pass over the points until a pass changes next to nothing, or {@link #PASSES} times. It is the total impulse
+     * given at a point so far that is held to no less than its floor, never below nothing, so a later pass can take back
+     * some of what an earlier one gave. Friction is held the same way, within its coefficient of the normal impulse at
+     * its point.
+     */
+    private static void settle(RigidBody bodyA, RigidBody bodyB, java.util.List<Point3f> points, Vector3f normal,
+                               float coefficient, float[] floor, float[] pushed, Vector3f[] held,
+                               float settled) {
         for (var pass = 0; pass < PASSES; pass++) {
-            for (var i = 0; i < count; i++) {
+            var changed = 0f; // the most any impulse of this pass changed a speed
+            for (var i = 0; i < points.size(); i++) {
                 var point = points.get(i);
-                var excess = closing(bodyA, bodyB, point).dot(normal) - wanted[i];
-                var total = Math.max(0, pushed[i] + excess / give(bodyA, bodyB, point, normal));
+                var excess = closing(bodyA, bodyB, point).dot(normal);
+                var yielding = give(bodyA, bodyB, point, normal);
+                var total = Math.max(floor[i], pushed[i] + excess / yielding);
+                changed = Math.max(changed, Math.abs(total - pushed[i]) * yielding);
                 apply(bodyA, bodyB, point, normal, total - pushed[i]);
                 pushed[i] = total;
 
@@ -125,7 +152,7 @@ public class ImpulseResolver {
                     sliding.scale(1 / speed);
                     friction.scaleAdd(speed / give(bodyA, bodyB, point, sliding), sliding, friction);
                 }
-                var limit = material.friction() * pushed[i];
+                var limit = coefficient * pushed[i];
                 var size = friction.length();
                 if (size > limit) {
                     friction.scale(limit / size);
@@ -135,9 +162,13 @@ public class ImpulseResolver {
                 var strength = change.length();
                 if (strength > 0) {
                     change.scale(1 / strength);
+                    changed = Math.max(changed, strength * give(bodyA, bodyB, point, change));
                     apply(bodyA, bodyB, point, change, strength);
                 }
                 held[i] = friction;
+            }
+            if (changed <= settled) {
+                return;
             }
         }
     }
@@ -218,16 +249,17 @@ public class ImpulseResolver {
     }
     
     /**
-     * Apply friction impulse tangent to the collision normal.
+     * Apply friction impulse tangent to the collision normal, against the velocity of A against B at the point as the
+     * normal impulse left it.
      */
     private static void applyFriction(
             RigidBody bodyA, RigidBody bodyB, Point3f contactPoint,
-            Vector3f normal, Vector3f relativeVelocity, 
+            Vector3f normal, Vector3f velocity,
             float normalImpulse, float friction) {
         
         // Calculate tangent vector (perpendicular to normal)
-        var tangentVelocity = new Vector3f(relativeVelocity);
-        float dotProduct = relativeVelocity.dot(normal);
+        var tangentVelocity = new Vector3f(velocity);
+        float dotProduct = velocity.dot(normal);
         var normalComponent = new Vector3f(normal);
         normalComponent.scale(dotProduct);
         tangentVelocity.sub(normalComponent);

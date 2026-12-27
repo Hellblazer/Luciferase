@@ -111,18 +111,23 @@ record ConvexContact(Point3f point, Vector3f normal, float depth, List<Point3f> 
         last.interpolate(from, to, part[2]);
         var middle = new Point3d();
         middle.interpolate(first, last, 0.5);
+        // the places the two come to on the box, which are what a contact halves: far off, the places themselves run
+        // past the box both ways, and the box's point for their middle is as coarse as they are
+        var low = onBox(first, half);
+        var high = onBox(last, half);
 
         var move = leastMove(from.equals(to) ? new Point3d[] { from } : new Point3d[] { from, to }, Body.box(half));
         if (move == null) {
             // the way out and how far come from the nearest point itself: close to the box, a point a little off it
             // along the segment points a different way
             away.scale(1 / distance);
-            // the contact is the box's point for the middle of the places tried that are farther off than the nearest
-            // by no more than the tolerance of nearestToBox: along a face that is the middle of the part over it, and
-            // elsewhere the nearest point or one close to it
-            var ends = apart(onBox(first, half), onBox(last, half), radius, half);
-            return new ConvexContact(new Point3f(onBox(middle, half)), new Vector3f(away), (float) (radius - distance),
-                                     ends);
+            // the contact is midway between the box's points for the first and the last of the places tried that are
+            // farther off than the nearest by no more than the tolerance of nearestToBox: along a face that is the middle
+            // of the part over it, and elsewhere the nearest point or one close to it
+            var between = new Point3d();
+            between.interpolate(low, high, 0.5);
+            return new ConvexContact(new Point3f(between), new Vector3f(away), (float) (radius - distance),
+                                     apart(low, high, radius, half));
         }
 
         var out = move.out();
