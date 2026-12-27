@@ -124,23 +124,44 @@ public class CollisionDetector {
         var to = new Point3d(capsule.getEndpoint2());
         to.sub(centre);
         var contact = ConvexContact.capsuleInBox(from, to, capsule.getRadius(), new Vector3d(box.getHalfExtents()),
-                                                 rounding(box.getPosition()));
+                                                 rounding(box.getPosition(), box.getHalfExtents(), capsule));
         if (contact == null) {
             return CollisionResult.noCollision();
         }
         var point = new Point3f(contact.point());
         point.add(box.getPosition());
-        return CollisionResult.collision(point, contact.normal(), contact.depth());
+        var ends = contact.ends().stream().map(end -> {
+            var moved = new Point3f(end);
+            moved.add(box.getPosition());
+            return moved;
+        }).toList();
+        return ofCapsuleAndBox(point, contact.normal(), contact.depth(), ends);
+    }
+
+    /** With the contacts at the two ends of the part resting on the box where there are two, else the one point. */
+    private static CollisionResult ofCapsuleAndBox(Point3f point, Vector3f normal, float depth,
+                                                   java.util.List<Point3f> ends) {
+        return ends.isEmpty() ? CollisionResult.collision(point, normal, depth)
+                              : CollisionResult.collision(point, normal, depth, ends);
     }
 
     /**
-     * What floats can put one end of a capsule's segment off against the other where a box stands: four steps between
-     * floats at the largest coordinate of its place. The capsule's own ends add nothing to it. Where it touches the box
-     * they are about as large as the box's place or its size, which the tolerance already counts, and an end far out on
-     * a long capsule tilts the part over the box by no more than its step times the share of the capsule that part is.
+     * How far floats can put one end of the part of a capsule's segment over a box off against the other: a difference
+     * no bigger than this is not read as a tilt. It is four steps between floats at the largest coordinate of the box's
+     * place, and four at the largest coordinate of the capsule's ends times the share of the segment that is as long as
+     * the box's diagonal, at most all of it: an end's error tilts no more of the segment than that over the box. The ends
+     * count where the radius is far more than the box is wide, since the segment then stands far off the box. A real
+     * tilt smaller than this is read as level too, which moves the contact and leaves the normal and the depth alone.
      */
-    private static double rounding(Point3f boxAt) {
-        return 4 * Math.ulp(Math.max(Math.abs(boxAt.x), Math.max(Math.abs(boxAt.y), Math.abs(boxAt.z))));
+    private static double rounding(Point3f boxAt, Vector3f half, CapsuleShape capsule) {
+        var first = capsule.getEndpoint1();
+        var second = capsule.getEndpoint2();
+        var share = Math.min(1, 2.0 * half.length() / first.distance(second)); // all of it for a segment of no length
+        return 4 * (Math.ulp(largest(boxAt)) + share * Math.ulp(Math.max(largest(first), largest(second))));
+    }
+
+    private static float largest(Point3f point) {
+        return Math.max(Math.abs(point.x), Math.max(Math.abs(point.y), Math.abs(point.z)));
     }
 
     // Sphere collision methods
@@ -217,7 +238,9 @@ public class CollisionDetector {
         if (distance > 0) {
             normal.scale(1.0f / distance);
         } else {
-            normal = capsule1.getPerpendicularDirection();
+            // across the first segment, or across the second where the first is a point and so has no across of its own
+            var point = capsule1.getEndpoint1().equals(capsule1.getEndpoint2());
+            normal = (point ? capsule2 : capsule1).getPerpendicularDirection();
         }
 
         var contactPoint = new Point3f();
@@ -424,6 +447,16 @@ public class CollisionDetector {
         float e = d2.dot(d2);
         float f = d2.dot(r);
 
+        // a segment of no length is its own point, and leaves the sums below dividing nothing by nothing
+        if (a == 0) {
+            return new Point3f(a1);
+        }
+        if (e == 0) {
+            var nearest = new Point3f();
+            nearest.scaleAdd(Math.max(0, Math.min(1, -c / a)), d1, a1);
+            return nearest;
+        }
+
         float s, t;
         float denom = a * e - b * b;
 
@@ -513,14 +546,15 @@ public class CollisionDetector {
             back.transform(end);
         }
         var contact = ConvexContact.capsuleInBox(from, to, capsule.getRadius(), new Vector3d(obb.getHalfExtents()),
-                                                 rounding(obb.getPosition()));
+                                                 rounding(obb.getPosition(), obb.getHalfExtents(), capsule));
         if (contact == null) {
             return CollisionResult.noCollision();
         }
         var normal = new Vector3d(contact.normal());
         turn.transform(normal);
         normal.normalize();
-        return CollisionResult.collision(obb.localToWorld(contact.point()), new Vector3f(normal), contact.depth());
+        return ofCapsuleAndBox(obb.localToWorld(contact.point()), new Vector3f(normal), contact.depth(),
+                               contact.ends().stream().map(obb::localToWorld).toList());
     }
 
     private static CollisionResult orientedBoxVsMesh(OrientedBoxShape obb, MeshShape mesh) {
@@ -629,11 +663,12 @@ public class CollisionDetector {
         var localClosest = obb.getClosestPointLocal(localSphereCenter);
         var worldClosest = obb.localToWorld(localClosest);
 
+        // in the box's frame: the turn there and back leaves a point of the world a rounding away from itself, which
+        // for a centre on a face is all there would be of the difference, and no way out to read from it
         var delta = new Vector3f();
-        delta.sub(sphere.getPosition(), worldClosest);
-        // in the box's frame: the turn there and back leaves a centre in the box a rounding away from itself
+        delta.sub(localSphereCenter, localClosest);
         var inside = localClosest.equals(localSphereCenter);
-        var distance = inside ? 0 : delta.length();
+        var distance = delta.length();
 
         if (distance > sphere.getRadius()) {
             return CollisionResult.noCollision();
@@ -642,6 +677,8 @@ public class CollisionDetector {
         var normal = new Vector3f(delta);
         if (distance > 0) {
             normal.scale(1.0f / distance);
+            obb.getOrientation().transform(normal);
+            normal.normalize();
         } else {
             normal = obb.getClosestFaceNormalWorld(sphere.getPosition());
         }

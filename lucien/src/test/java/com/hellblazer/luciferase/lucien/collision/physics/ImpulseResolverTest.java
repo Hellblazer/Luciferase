@@ -184,6 +184,71 @@ public class ImpulseResolverTest {
         return b;
     }
 
+    /**
+     * The contacts of one collision are solved together: a body that lands level on two or four of them lands level,
+     * with no spin, and friction takes off what Coulomb's law allows for the whole of the impulse that stops it.
+     */
+    @Test
+    void aBodyLandingLevelOnSeveralContactsGetsNoSpin() {
+        var down = new Vector3f(0, -1, 0); // from the body to the floor under it
+        var inertia = InertiaTensor.box(10, new Vector3f(2, 0.5f, 0.5f));
+        var ends = List.of(new Point3f(-2, 0, 0), new Point3f(2, 0, 0));
+        var corners = List.of(new Point3f(-2, 0, -0.5f), new Point3f(2, 0, -0.5f), new Point3f(2, 0, 0.5f),
+                              new Point3f(-2, 0, 0.5f));
+        for (var contacts : List.of(ends, corners)) {
+            for (var bounce : new float[] { 0, 0.5f }) {
+                for (var slide : new float[] { 0, 5 }) {
+                    var material = new PhysicsMaterial(0.5f, bounce, 1000f);
+                    var body = new RigidBody(10, inertia);
+                    body.setPosition(new Point3f(0, 0.5f, 0));
+                    body.setLinearVelocity(new Vector3f(slide, -3, 0));
+                    body.setMaterial(material);
+                    var floor = RigidBody.createStatic();
+                    floor.setMaterial(material);
+
+                    ImpulseResolver.resolveCollision(body, floor,
+                                                     new CollisionResult(true, new Point3f(), down, 0.005f, contacts));
+
+                    var at = contacts.size() + " contacts, restitution " + bounce + ", sliding " + slide + ": "
+                             + body.getLinearVelocity() + " spinning " + body.getAngularVelocity();
+                    assertTrue(body.getAngularVelocity().length() < 1e-3f, at);
+                    assertEquals(3 * bounce, body.getLinearVelocity().y, 1e-3f, at);
+                    // friction of 0.5 against a change of 3 (1 + restitution) in the speed into the floor
+                    var slid = slide == 0 ? 0 : slide - 0.5f * 3 * (1 + bounce);
+                    assertEquals(slid, body.getLinearVelocity().x, 1e-3f, at);
+                }
+            }
+        }
+    }
+
+    /**
+     * A capsule resting on a box is held at both ends of where it lies on it, so a load that would tip one end into the
+     * box is stopped.
+     */
+    @Test
+    void aRestingCapsuleHoldsAgainstALoadOffItsMiddle() {
+        var material = new PhysicsMaterial(0, 0, 1000f);
+        var floor = new BoxShape(new Point3f(0, -1, 0), new Vector3f(5, 1, 5));
+        var capsule = new CapsuleShape(new Point3f(-2, 0.45f, 0), new Point3f(2, 0.45f, 0), 0.5f);
+        for (var spin : new float[] { -1, 1 }) {
+            var body = new RigidBody(10, InertiaTensor.box(10, new Vector3f(2.5f, 0.5f, 0.5f)));
+            body.setPosition(capsule.getPosition());
+            body.setLinearVelocity(new Vector3f(0, -0.1f, 0));
+            body.setAngularVelocity(new Vector3f(0, 0, spin)); // what a load at one end gives it
+            body.setMaterial(material);
+            var ground = RigidBody.createStatic();
+            ground.setPosition(floor.getPosition());
+            ground.setMaterial(material);
+
+            ImpulseResolver.resolveCollision(body, ground, capsule.collidesWith(floor));
+
+            for (var x : new float[] { -2, 2 }) {
+                var falling = body.getVelocityAtPoint(new Point3f(x, 0, 0)).y;
+                assertTrue(falling > -1e-3f, "spin " + spin + ": the end at " + x + " still falls at " + falling);
+            }
+        }
+    }
+
     @Test
     void testFriction() {
         // Body sliding along another

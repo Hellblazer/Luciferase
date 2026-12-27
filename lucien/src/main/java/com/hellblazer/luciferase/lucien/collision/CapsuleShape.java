@@ -38,9 +38,12 @@ public final class CapsuleShape extends CollisionShape {
 
     /**
      * Create a capsule from two endpoints and a radius
+     *
+     * @throws IllegalArgumentException if an endpoint or the radius is not finite
      */
     public CapsuleShape(Point3f endpoint1, Point3f endpoint2, float radius) {
         super(calculateCenter(endpoint1, endpoint2));
+        requireFinite(endpoint1, endpoint2, radius);
         this.endpoint1 = new Point3f(endpoint1);
         this.endpoint2 = new Point3f(endpoint2);
         this.radius = radius;
@@ -49,6 +52,8 @@ public final class CapsuleShape extends CollisionShape {
 
     /**
      * Create a vertical capsule centered at position
+     *
+     * @throws IllegalArgumentException if the centre, the height or the radius is not finite, or an end is not
      */
     public CapsuleShape(Point3f center, float height, float radius) {
         super(center);
@@ -59,6 +64,18 @@ public final class CapsuleShape extends CollisionShape {
         float halfHeight = height / 2;
         this.endpoint1 = new Point3f(center.x, center.y - halfHeight, center.z);
         this.endpoint2 = new Point3f(center.x, center.y + halfHeight, center.z);
+        // a centre or a height that is not finite leaves an end that is not
+        requireFinite(endpoint1, endpoint2, radius);
+    }
+
+    /** A part that is not finite gives contacts that are no number, or infinitely deep. */
+    private static void requireFinite(Point3f first, Point3f second, float radius) {
+        for (var value : new float[] { first.x, first.y, first.z, second.x, second.y, second.z, radius }) {
+            if (!Float.isFinite(value)) {
+                throw new IllegalArgumentException(
+                "A capsule's ends and radius must be finite: " + first + " " + second + " radius " + radius);
+            }
+        }
     }
 
     /** Every field as it is: working the centre or the height out from the endpoints again would round differently. */
@@ -102,7 +119,8 @@ public final class CapsuleShape extends CollisionShape {
         Vector3f v = new Vector3f();
         v.sub(endpoint2, endpoint1);
 
-        if (v.lengthSquared() < 1e-6f) {
+        // only a segment of no length is a point: any other, however short, has a nearest point of its own
+        if (v.lengthSquared() == 0) {
             return new Point3f(endpoint1);
         }
 
@@ -135,11 +153,14 @@ public final class CapsuleShape extends CollisionShape {
     }
 
     /**
-     * Get a perpendicular direction to the capsule axis
+     * Get a perpendicular direction to the capsule axis; along x for a capsule of no length, which has no axis
      */
     public Vector3f getPerpendicularDirection() {
         Vector3f axis = new Vector3f();
         axis.sub(endpoint2, endpoint1);
+        if (axis.lengthSquared() == 0) {
+            return new Vector3f(1, 0, 0);
+        }
         axis.normalize();
 
         // Find a perpendicular vector
