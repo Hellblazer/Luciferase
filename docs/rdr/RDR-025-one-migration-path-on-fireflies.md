@@ -1064,7 +1064,7 @@ does.
 | The smaller side of a split | The same, for as long as it is cut off |
 | A node cannot apply a batch: applying it fails, or its `format` is unknown to the node | The node logs the reason, stops running every entity and exits. The node's executor does this itself: `CHOAM.execute` logs what the processor throws and goes on (`CHOAM.java:742-759`), so a failure left to CHOAM leaves the node running on different maps. Fireflies removes it from the view, it is reported absent, and an operator can reassign its entities (D10). If every node fails on the same batch, all of them exit and the world ends. One node on a build with a new `format` that joins makes every older node exit, when they meet its opening batch. A restart does not bring back a node that exited: it replays the same batch, unless a checkpoint covers it (inferred, not run). Recovery is a repaired build or, for a change of `format`, a new world |
 | Two processes are started on one identity directory | They would be one member twice: each opening batch closes the other's run, so each stops when it applies the other's, opens again and closes the other in turn; between the two applications both can run the same entities. The process holds a lock on a lock file in the directory while it runs (`FileChannel.tryLock`), and a second one on it does not start. A copy of the directory on another machine is not caught. Its sign is a node whose run is closed again and again, which is reported |
-| The log is lost while some nodes still run, because too few members stayed up; two of four stopped is too few when they come back with empty block stores (E3). With their stores kept, two of four that stopped together came back and the log went on, 6 of 6 (measured on Delos 0.5.3, 2026-12-27) | Transfers end for this cluster. Each node goes on running what its last map gives it; a node whose last map has its run closed runs nothing. A new log with an empty map would contradict those maps, so it may start only when every node restarts, as a new world. A node told to form a new world refuses to start with a block store, so the stores are removed first. With the release phase 3 takes, the deployment may instead stop every node and start each one to resume; that kept stores recover a lost log is not shown, and which of the two it does is not decided. A restarted node never forms a genesis by itself |
+| The log is lost while some nodes still run, because too few members stayed up; two of four stopped is too few when they come back with empty block stores (E3). With their stores kept, two of four that stopped together came back and the log went on, 6 of 6 (measured on Delos 0.5.3, 2026-12-27) | Transfers end for this cluster. Each node goes on running what its last map gives it; a node whose last map has its run closed runs nothing. A new log with an empty map would contradict those maps, so it may start only when every node restarts, as a new world. A node told to form a new world refuses to start with a block store, so the stores are removed first. With the release phase 3 takes, the deployment may instead stop every node and start each one to resume; that kept stores recover a log lost this way, with members halted too far behind, is not shown (Delos 0.5.3 has tests that stop a whole committee and start it again on its stores, `RestartFromStoreTest` and `RestartStallTest`; none covers this case), and which of the two it does is not decided. A restarted node never forms a genesis by itself |
 
 #### Restart
 
@@ -1166,14 +1166,24 @@ Delos 0.5.3, 2026-12-27; figures under "Decisions by the owner, 2026-12-27"),
   a member down for up to 5 seconds kept its seat at 10 ms gossip, and a member
   restarted at once lost it at 30 ms. At epoch length 11, which is Delos's
   default (`ethereal/Config.java:152`), a member away 2.1 seconds at 10 ms
-  gossip had halted in 3 of 3 runs. So at the default a restart as soon as
-  Fireflies has removed the member may lose the seat; that shorter epochs are
-  the cause is inferred.
+  gossip had halted in 3 of 3 runs. What costs the seat is the number of
+  epochs that pass while the member is away and catching up (Delos ADR-0014,
+  "Halted members"), so at the default a restart may lose it. `epochsHeld` can
+  be set from 2 to 100 and must be the same on every member, which nothing
+  checks; each epoch held costs memory. A deployment that wants a planned
+  restart to keep its seat sets it above the epochs that pass in its longest
+  downtime plus catch-up, measured under its own load. No value above 5 was
+  run here.
 - *Measured*: a member that halts and is left running holds a seat again in a
   later view, with no operator and no wipe: 34 of 36 did, and the other 2 still
   read `halted()` when they were checked.
 - *Measured*: a kept store catches up when the others have accepted at most one
-  checkpoint since it stopped. At two or more it is stuck: its height does not
+  checkpoint since it stopped. Members keep the blocks since their last
+  checkpoint but one (Delos ADR-0016, "Limits an operator needs"), which is
+  one to two times `checkpointBlockDelta` blocks, 10 to 20 at the default of
+  10. The runs here set it to 1, the smallest, so their seconds away do not
+  carry over to another setting. It is a founding setting, chosen before
+  genesis; a larger one gives a stopped node more time. At two or more it is stuck: its height does not
   move, and no CHOAM call reports it. `halted()` is empty, no failure is
   reported, `active()` is true and the member reads as a committee member, in a
   view that is not the others'. Its submissions get no answer. Its log fills
@@ -1183,7 +1193,11 @@ Delos 0.5.3, 2026-12-27; figures under "Decisions by the owner, 2026-12-27"),
   up to 14 seconds, and can wait up to 45 seconds for its seat. A node therefore does not read
   "my opening batch is not applied yet" as being stuck.
 - *Design only*: a node that started with a store removes it and joins with an
-  empty one when all four hold. At least f+1 members (two of four) report a
+  empty one when all four hold. Removing the store means setting aside the
+  block store, the `.consensus` directory beside it and the node's SQL state
+  together, never one alone (Delos ADR-0019). The directory holds the member's
+  key for the view, so the node gives up its seat in the present view and
+  waits for a later one. At least f+1 members (two of four) report a
   height above its own. Those members' heights are still moving. Its own height
   has not moved for a wait well above a healthy catch-up. Its CHOAM view is not
   the view those members report. Otherwise it keeps its store and waits: that
@@ -1203,7 +1217,10 @@ Delos 0.5.3, 2026-12-27; figures under "Decisions by the owner, 2026-12-27"),
   a second stops the log for as long as the second is away. If the second is
   back within 0 to 2 epochs the log goes on. If it is back seven epochs later
   it halts too, and the log did not go on in the 60 seconds watched; that case
-  was run only beside a first member that had halted. Three to six epochs were
+  was run only beside a first member that had halted. Two of four or five
+  missing is more than CHOAM tolerates, a halted member makes no more units in
+  that view, and nothing built or tested gets the cluster out (read in Delos
+  0.5.3, not run further here). It is an outage. Three to six epochs were
   not run, and every run was at epoch length 33.
 - *Design only*: so the deployment stops or restarts no member of the current
   view's committee while another member of that committee is away, halted or
@@ -2697,7 +2714,9 @@ seconds, seven epochs, beside a first member halted the way
 
 Not decided: whether the kept-store restart is the resume mode or a fourth
 start mode; the time a node waits before it calls itself stuck; how nodes
-exchange heights and views; how a deployment serializes restarts; the Fireflies
+exchange heights and views (a node can report its own with
+`CHOAM.currentHeight()` and `getViewId()`); how a deployment serializes
+restarts; its `epochsHeld` and `checkpointBlockDelta`; the Fireflies
 gossip interval, epoch length and checkpoint interval of a deployment, on which
 the seat window in seconds depends; which phase builds the stuck detector, the
 exchange and the serialization, none of which the implementation plan names
@@ -2713,7 +2732,9 @@ to 5.4 seconds after the stop, and the 95th percentile before the stop was 895
 to 967 ms. On main the test asserts the criteria itself, through `RemovalGate`.
 Delos 0.5.3 contains Delos PRs 124, 125 and 119 (merged before v0.5.2) and
 Delos PR 141, "Resume a stopped cluster" (read in the Delos history,
-2026-12-27). The prerequisite stays unticked until the owner says that 0.5.3 is
+2026-12-27), which Delos ADR-0019 describes: a full stop where at least a
+quorum of the committee comes back with block store and `.consensus` directory
+together. The prerequisite stays unticked until the owner says that 0.5.3 is
 the release it names and that PR 141 is the restart fix. The passages above
 that call PR 125 unreleased predate 0.5.2.
 
