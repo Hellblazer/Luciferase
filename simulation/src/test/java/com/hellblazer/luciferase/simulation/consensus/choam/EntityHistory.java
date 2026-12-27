@@ -19,13 +19,14 @@ import java.util.concurrent.ConcurrentLinkedQueue;
 
 /**
  * Every step that any node computes for an entity, checked against the one before it, whichever node that was on. It
- * keeps apart from the code under test: it reads no map, only what the nodes did.
+ * sees where the entity was, and which version the node ran it at by its own map; not its velocity.
  * <p>
  * An entity's version counts its applied moves, so the versions it is run at tell the order in which nodes owned it. Two
  * things are then wrong at the moment they happen: a step by another node at a version that has been run already, which
  * is an entity run twice, and a step that does not begin where the last one ended, which is motion lost or made up on the
  * way between nodes. A node that starts again takes its entities up from the log's snapshots, so its first step may
- * begin at an earlier place (RDR-025, "Restart"); those are counted.
+ * begin at an earlier place (RDR-025, "Restart"): where the entity's present version began, and nowhere else. Those are
+ * counted.
  *
  * @author hal.hildebrand
  */
@@ -35,7 +36,8 @@ final class EntityHistory {
     record Incarnation(Digest node, int start) {
     }
 
-    private record Step(Incarnation by, long version, Point3d end, long nanos) {
+    /** @param origin where the first step at this version began, which is the snapshot of the move that made it */
+    private record Step(Incarnation by, long version, Point3d origin, Point3d end, long nanos) {
     }
 
     private final Map<String, Step>             last       = new ConcurrentHashMap<>();
@@ -53,7 +55,8 @@ final class EntityHistory {
             if (before != null) {
                 check(id, before, by, version, begin, nanos);
             }
-            return new Step(by, version, new Point3d(end), nanos);
+            var origin = before != null && before.version == version ? before.origin : new Point3d(begin);
+            return new Step(by, version, origin, new Point3d(end), nanos);
         });
     }
 
@@ -67,7 +70,12 @@ final class EntityHistory {
             violations.add("%s ran on %s after that node had started again as %s".formatted(id, by, before.by));
         } else if (!begin.equals(before.end)) {
             if (sameNode && by.start() > before.by.start()) {
-                rewound.add(id);
+                if (version == before.version && begin.equals(before.origin)) {
+                    rewound.add(id);
+                } else {
+                    violations.add("%s was taken up at the wrong place: version %d on %s begins at %s, version %d began at %s and ended at %s".formatted(
+                    id, version, by, begin, before.version, before.origin, before.end));
+                }
             } else {
                 violations.add("%s jumped: version %d on %s begins at %s, version %d on %s ended at %s".formatted(
                 id, version, by, begin, before.version, before.by, before.end));

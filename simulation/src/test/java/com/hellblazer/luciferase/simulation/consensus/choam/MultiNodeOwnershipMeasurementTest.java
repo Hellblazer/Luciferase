@@ -62,7 +62,7 @@ class MultiNodeOwnershipMeasurementTest {
         }
     }
 
-    private void measure(Path dir) throws IOException {
+    private void measure(Path dir) throws IOException, InterruptedException {
         var lines = new ArrayList<String>();
         var failed = new ArrayList<String>();
         for (var nodes : sizes) {
@@ -72,6 +72,8 @@ class MultiNodeOwnershipMeasurementTest {
                                                                       roundTrip);
                     try {
                         lines.add(name + ": " + run(dir.resolve(name.replace(' ', '-')), nodes, roundTrip, disturbed));
+                    } catch (InterruptedException e) {
+                        throw e;
                     } catch (Exception | AssertionError e) {
                         log.error("{} failed", name, e);
                         lines.add(name + ": FAILED " + String.valueOf(e.getMessage()).lines().limit(3).toList());
@@ -108,8 +110,7 @@ class MultiNodeOwnershipMeasurementTest {
     private void disturb(OwnershipSimulation simulation, int nodes) throws InterruptedException {
         var part = length.toNanos() / 4;
         TimeUnit.NANOSECONDS.sleep(part);
-        crossing(simulation, nodes - 1);
-        simulation.stop(nodes - 1);
+        simulation.stopWhileCrossing(nodes - 1, WAIT);
         TimeUnit.NANOSECONDS.sleep(part);
         simulation.restart(nodes - 1, WAIT);
         TimeUnit.NANOSECONDS.sleep(part);

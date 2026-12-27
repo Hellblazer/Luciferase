@@ -70,9 +70,19 @@ class EntityHistoryTest {
     @Test
     void aNodeThatHasStartedAgainMayBeginEarlierAndIsCounted() {
         step(a, 1, 0, 1, 10);
-        step(new Incarnation(NODE_A, 1), 1, 0, 1, 20);
+        step(a, 1, 1, 2, 20);
+        step(new Incarnation(NODE_A, 1), 1, 0, 1, 30);
         assertEquals(List.of(), history.violations());
         assertEquals(1, history.rewound());
+    }
+
+    @Test
+    void aNodeThatHasStartedAgainMayNotBeginAnywhereElse() {
+        step(a, 1, 0, 1, 10);
+        step(a, 1, 1, 2, 20);
+        step(new Incarnation(NODE_A, 1), 1, 1, 2, 30);
+        violated("wrong place");
+        assertEquals(0, history.rewound());
     }
 
     @Test

@@ -27,14 +27,17 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BooleanSupplier;
+import java.util.stream.Stream;
 
 /**
  * A world of moving entities on the nodes of a {@link ChoamCluster}: Fireflies views, one CHOAM log, and on each node
  * the ownership maps and rules of RDR-025. Entities that walk into another node's region change owner through the log.
- * All nodes share one JVM, so times are those of this machine under this load; {@link #report} says how loaded it was.
+ * All nodes share one JVM, so times are those of this machine under this load; {@link #report} has figures for both.
+ * What a node leaves out is in {@link OwnershipNode}. A node starts again only after the others have left it out.
  *
  * @author hal.hildebrand
  */
@@ -86,6 +89,10 @@ final class OwnershipSimulation implements AutoCloseable {
     /** Each entity and the incarnation that created it. */
     private final Map<String, Incarnation>    creators   = new HashMap<>();
     private final ConcurrentLinkedQueue<Long> late       = new ConcurrentLinkedQueue<>();
+    /** How long new virtual threads waited before they ran: Delos's servers and submissions run on such threads. */
+    private final ConcurrentLinkedQueue<Long> waits      = new ConcurrentLinkedQueue<>();
+    private final ConcurrentLinkedQueue<Double> loads    = new ConcurrentLinkedQueue<>();
+    private final Map<OwnershipNode, ScheduledFuture<?>> ticking = new ConcurrentHashMap<>();
     private final ConcurrentLinkedQueue<Throwable> broken = new ConcurrentLinkedQueue<>();
     private final ScheduledExecutorService    ticker;
     private final AtomicLong                  seeds      = new AtomicLong(42);
@@ -132,10 +139,22 @@ final class OwnershipSimulation implements AutoCloseable {
         require(await(settings.start(), () -> running().stream().allMatch(OwnershipNode::open)),
                 "The nodes' runs did not open");
         populate();
+        nodes.values().forEach(OwnershipNode::beginMeasuring);
+        late.clear();
+        ticker.scheduleAtFixedRate(this::sample, 0, 200, TimeUnit.MILLISECONDS);
         begunAt = System.nanoTime();
         startNanos = begunAt - starting;
         cpuAtBegin = processCpu();
         moving = true;
+    }
+
+    private void sample() {
+        var load = system().getCpuLoad();
+        if (load >= 0) {
+            loads.add(load);
+        }
+        var asked = System.nanoTime();
+        Thread.ofVirtual().start(() -> waits.add(System.nanoTime() - asked));
     }
 
     /** Begin the ticks of a node, spread over the length of one tick so that they do not all fall together. */
@@ -145,15 +164,15 @@ final class OwnershipSimulation implements AutoCloseable {
         var period = settings.tick().toNanos();
         var first = period * made.index() / settings.nodes();
         var due = new AtomicLong(System.nanoTime() + first);
-        ticker.scheduleAtFixedRate(() -> {
+        ticking.put(node, ticker.scheduleAtFixedRate(() -> {
             late.add(System.nanoTime() - due.getAndAdd(period));
             try {
-                node.tick(moving ? period / 1e9 : 0);
+                node.tick(() -> moving ? period / 1e9 : 0);
             } catch (Throwable failure) {
                 broken.add(failure);
                 throw failure;
             }
-        }, first, period, TimeUnit.NANOSECONDS);
+        }, first, period, TimeUnit.NANOSECONDS));
     }
 
     /** Creates the entities at seeded places, each on the node whose region it is in. */
@@ -196,8 +215,15 @@ final class OwnershipSimulation implements AutoCloseable {
     void stop(int index) {
         var node = node(index);
         node.stop();
+        ticking.remove(node).cancel(false);
         past.add(node);
         cluster.stop(index);
+    }
+
+    /** As {@link #stop}, at a moment at which a move of the node's waits for the log. */
+    void stopWhileCrossing(int index, Duration within) {
+        require(await(within, node(index)::stopWhileCrossing), "No entity was leaving the node");
+        stop(index);
     }
 
     /**
@@ -265,13 +291,11 @@ final class OwnershipSimulation implements AutoCloseable {
         var first = glances.values().iterator().next();
         return running().stream().allMatch(OwnershipNode::open) && glances.values()
                                                                           .stream()
-                                                                          .allMatch(g -> g.undecided() == 0
+                                                                          .allMatch(g -> g.undecided() == 0 && g.ticked()
                                                                                          && Arrays.equals(g.maps(),
                                                                                                           first.maps()))
                // an entity in the region of a stopped node stays with its source
-               && (cluster.running().size() < settings.nodes() || glances.values()
-                                                                         .stream()
-                                                                         .allMatch(g -> g.outside() == 0));
+               && glances.values().stream().noneMatch(g -> g.outside().stream().anyMatch(glances::containsKey));
     }
 
     private Tally tally(Map<Digest, OwnershipNode.Glance> glances) {
@@ -317,7 +341,8 @@ final class OwnershipSimulation implements AutoCloseable {
     /** Fails if an entity was run twice, jumped, or a node could not go on. */
     void requireSound() {
         require(broken.isEmpty(), "A tick failed: " + broken);
-        nodes.values().forEach(n -> require(n.failure() == null, "A node could not apply a batch: " + n.failure()));
+        Stream.concat(past.stream(), nodes.values().stream())
+              .forEach(n -> require(n.failure() == null, "A node could not apply a batch: " + n.failure()));
         cluster.running().forEach(n -> require(!n.failure().isDone(), "CHOAM failed: " + n.choam().logState()));
         var violations = history.violations();
         require(violations.isEmpty(), violations.size() + " violations: " + violations.stream().limit(10).toList());
@@ -333,7 +358,7 @@ final class OwnershipSimulation implements AutoCloseable {
         var lines = new StringBuilder();
         running().forEach(n -> {
             var glance = n.glance();
-            lines.append("%n%s open=%s height=%d undecided=%d outside=%d running=%d".formatted(
+            lines.append("%n%s open=%s height=%d undecided=%d outside=%s running=%d".formatted(
             n.incarnation(), n.open(), glance.height(), glance.undecided(), glance.outside(),
             glance.running().size()));
         });
@@ -341,8 +366,15 @@ final class OwnershipSimulation implements AutoCloseable {
     }
 
     /**
-     * The times and the load since the entities began to move. The lateness of the ticks is what tells a slow machine
-     * from a slow log: while it is a small part of a tick, the machine kept up.
+     * The times and the load since the entities began to move.
+     * <p>
+     * A decision runs from a batch's first submission to its being applied by the node that submitted it, and "untimed"
+     * counts the batches for which that has not happened, or never will, their node having stopped. A pause is the time
+     * between an entity's last step on one node and its first on the next, with any time for which either was away.
+     * <p>
+     * The times are those of the log, and not of the machine, only if the machine kept up: the ticks and new virtual
+     * threads, on which Delos's servers run, were late by little, and there was CPU to spare. "This process" is its share
+     * of the cores it has, and "the machine" the load of all that runs there, as the JVM sees it.
      */
     String report() {
         var seconds = (System.nanoTime() - begunAt) / 1e9;
@@ -351,11 +383,14 @@ final class OwnershipSimulation implements AutoCloseable {
         nodes.values().stream().filter(n -> !past.contains(n)).forEach(n -> decisions.addAll(n.decisions()));
         var cores = Runtime.getRuntime().availableProcessors();
         return ("nodes=%d committee=%d entities=%d roundTrip=%dms tick=%dms cores=%d started in %.1fs, seconds=%.1f handovers=%d (%.1f/s) "
-        + "rewound=%d batches=%d decision %s pause %s tick late by %s cpu=%.0f%% of all cores, heap=%dMB").formatted(
+        + "rewound=%d batches=%d untimed=%d decision %s pause %s tick late by %s virtual thread late by %s "
+        + "cpu: this process %.0f%%, the machine %.0f%%, heap=%dMB").formatted(
         settings.nodes(), cluster.founding().founders().size(), settings.entities(), settings.roundTrip().toMillis(),
         settings.tick().toMillis(), cores, startNanos / 1e9, seconds, handovers(), handovers() / seconds, history.rewound(),
-        decisions.size(), quantiles(decisions), quantiles(history.pauses()), quantiles(new ArrayList<>(late)),
-        100 * (processCpu() - cpuAtBegin) / 1e9 / seconds / cores,
+        decisions.size(), Stream.concat(past.stream(), nodes.values().stream()).distinct().mapToInt(OwnershipNode::untimed).sum(),
+        quantiles(decisions), quantiles(history.pauses()), quantiles(new ArrayList<>(late)),
+        quantiles(new ArrayList<>(waits)), 100 * (processCpu() - cpuAtBegin) / 1e9 / seconds / cores,
+        100 * loads.stream().mapToDouble(Double::doubleValue).average().orElse(Double.NaN),
         (Runtime.getRuntime().totalMemory() - Runtime.getRuntime().freeMemory()) >> 20);
     }
 
@@ -370,8 +405,11 @@ final class OwnershipSimulation implements AutoCloseable {
     }
 
     private static long processCpu() {
-        return ((com.sun.management.OperatingSystemMXBean) ManagementFactory.getOperatingSystemMXBean())
-        .getProcessCpuTime();
+        return system().getProcessCpuTime();
+    }
+
+    private static com.sun.management.OperatingSystemMXBean system() {
+        return (com.sun.management.OperatingSystemMXBean) ManagementFactory.getOperatingSystemMXBean();
     }
 
     @Override

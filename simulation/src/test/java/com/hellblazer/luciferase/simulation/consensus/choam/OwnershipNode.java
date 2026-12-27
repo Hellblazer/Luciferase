@@ -20,6 +20,7 @@ import com.hellblazer.luciferase.simulation.consensus.ownership.Outbox;
 import com.hellblazer.luciferase.simulation.consensus.ownership.OwnershipLog;
 import com.hellblazer.luciferase.simulation.consensus.ownership.OwnershipMap;
 import com.hellblazer.luciferase.simulation.consensus.ownership.OwnershipMaps;
+import com.hellblazer.luciferase.simulation.consensus.ownership.PlacementEntry;
 import com.hellblazer.luciferase.simulation.consensus.ownership.RunRule;
 import com.hellblazer.luciferase.simulation.consensus.ownership.SubmitRule;
 import com.hellblazer.luciferase.simulation.entity.EntityType;
@@ -36,6 +37,7 @@ import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.DoubleSupplier;
 
 /**
  * One node of an {@link OwnershipSimulation}, from one start to its stop: it moves the entities that {@link RunRule}
@@ -43,7 +45,9 @@ import java.util.concurrent.ConcurrentHashMap;
  * themselves, in straight lines, turning back at the faces of the world; no test puts a crossing into a batch.
  * <p>
  * This is not the node of RDR-025's phase 3. It has no bubbles, ghosts or behaviours, and its tick holds the log's lock
- * while it decides, where phase 3's is to decide on a copy of the maps.
+ * while it decides, where phase 3's is to decide on a copy of the maps. It submits crossings and withdrawals only: no
+ * removals, no reassignment, and the placement does not change. A node that starts again replays the log from its block
+ * store; {@link #restore} is reached only where a checkpoint is made.
  *
  * @author hal.hildebrand
  */
@@ -60,7 +64,9 @@ final class OwnershipNode implements OwnershipLog.Subscriber, ChoamOwnershipLog.
         /** It goes on running an entity that the log has given to another node. */
         RUNS_WHAT_IT_GAVE_AWAY,
         /** It does not take up an entity that the log gives it. */
-        DROPS_WHAT_IT_IS_GIVEN
+        DROPS_WHAT_IT_IS_GIVEN,
+        /** After it has started again, it takes entities up at another place than the log says. */
+        STARTS_AGAIN_ELSEWHERE
     }
 
     /** An entity in this node's store. */
@@ -81,9 +87,14 @@ final class OwnershipNode implements OwnershipLog.Subscriber, ChoamOwnershipLog.
         }
     }
 
-    /** What a node holds, seen between two blocks and two ticks. */
+    /**
+     * What a node holds, seen between two blocks and two ticks.
+     *
+     * @param outside the nodes in whose regions entities of this one are, one for each
+     * @param ticked  whether it has ticked since the last batch was applied
+     */
     record Glance(long height, byte[] maps, Map<String, OwnershipMap.Owned> owned, Set<String> running,
-                  Set<String> created, int undecided, int outside) {
+                  Set<String> created, int undecided, List<Digest> outside, boolean ticked) {
     }
 
     private final EntityHistory     history;
@@ -104,6 +115,7 @@ final class OwnershipNode implements OwnershipLog.Subscriber, ChoamOwnershipLog.
     private       boolean           stopped;
     private       ApplyFailure      failure;
     private       long              tick;
+    private       long              tickOfLastBatch;
     private volatile OwnershipSpace space;
     private volatile ChoamCluster.Node node;
 
@@ -157,6 +169,38 @@ final class OwnershipNode implements OwnershipLog.Subscriber, ChoamOwnershipLog.
         }
     }
 
+    /** As {@link #stop()}, if a move of this node's waits for the log at that moment; returns whether one does. */
+    boolean stopWhileCrossing() {
+        log.lock().lock();
+        try {
+            stopped |= movesUndecided() > 0;
+            return stopped;
+        } finally {
+            log.lock().unlock();
+        }
+    }
+
+    /** Forget the times taken so far. */
+    void beginMeasuring() {
+        log.lock().lock();
+        try {
+            decisions.clear();
+            submittedAt.clear();
+        } finally {
+            log.lock().unlock();
+        }
+    }
+
+    /** How many batches were submitted and have no time in {@link #decisions}, being undecided, or were when it stopped. */
+    int untimed() {
+        log.lock().lock();
+        try {
+            return submittedAt.size();
+        } finally {
+            log.lock().unlock();
+        }
+    }
+
     boolean open() {
         log.lock().lock();
         try {
@@ -199,17 +243,15 @@ final class OwnershipNode implements OwnershipLog.Subscriber, ChoamOwnershipLog.
         log.lock().lock();
         try {
             var running = new TreeSet<String>();
-            var outside = 0;
+            var outside = new ArrayList<Digest>();
             for (var each : store.entrySet()) {
                 if (mayRun(each.getKey(), each.getValue())) {
                     running.add(each.getKey());
                 }
-                if (elsewhere(each.getValue()).isPresent()) {
-                    outside++;
-                }
+                elsewhere(each.getValue()).ifPresent(there -> outside.add(there.node()));
             }
             return new Glance(maps.height(), maps.checkpoint(), Map.copyOf(maps.ownership().entities()), running,
-                              creations.snapshot().ids(), outbox.undecided().size(), outside);
+                              creations.snapshot().ids(), outbox.undecided().size(), outside, tick > tickOfLastBatch);
         } finally {
             log.lock().unlock();
         }
@@ -218,9 +260,10 @@ final class OwnershipNode implements OwnershipLog.Subscriber, ChoamOwnershipLog.
     /**
      * One tick: run what may be run, then submit what there is to submit.
      *
-     * @param seconds how far the entities move; none if 0, and then crossings already made are still handed over
+     * @param seconds how far the entities move, asked for under the lock. If 0 they stand still, but each is still
+     *                stepped, so that its place is checked, and crossings already made are still handed over
      */
-    void tick(double seconds) {
+    void tick(DoubleSupplier seconds) {
         var at = node;
         if (at == null) {
             return;
@@ -234,9 +277,7 @@ final class OwnershipNode implements OwnershipLog.Subscriber, ChoamOwnershipLog.
             }
             tick++;
             build();
-            if (seconds > 0) {
-                move(seconds);
-            }
+            move(seconds.getAsDouble());
             submit = decide(view, log.members());
         } finally {
             log.lock().unlock();
@@ -294,12 +335,9 @@ final class OwnershipNode implements OwnershipLog.Subscriber, ChoamOwnershipLog.
         return new RunRule.NodeView(true, self, maps, outbox, rejected);
     }
 
-    /** The bubble the body is in, if another node hosts it. */
-    private Optional<SubmitRule.Crossing> elsewhere(Body body) {
-        return maps.placement()
-                   .covering(space.cellAt(body.position))
-                   .filter(there -> !there.node().equals(self))
-                   .map(there -> new SubmitRule.Crossing("", there.bubble(), body.state()));
+    /** The entry of the bubble the body is in, if another node hosts it. */
+    private Optional<PlacementEntry> elsewhere(Body body) {
+        return maps.placement().covering(space.cellAt(body.position)).filter(there -> !there.node().equals(self));
     }
 
     private List<Batch> decide(Set<Digest> view, Set<Digest> choam) {
@@ -308,7 +346,7 @@ final class OwnershipNode implements OwnershipLog.Subscriber, ChoamOwnershipLog.
         store.forEach((id, body) -> {
             cells.put(id, body.cell);
             elsewhere(body).ifPresent(
-            c -> crossings.add(new SubmitRule.Crossing(id, c.targetBubble(), c.state())));
+            there -> crossings.add(new SubmitRule.Crossing(id, there.bubble(), body.state())));
         });
         var over = Set.copyOf(ended);
         ended.removeAll(over);
@@ -337,7 +375,11 @@ final class OwnershipNode implements OwnershipLog.Subscriber, ChoamOwnershipLog.
 
     private Body body(OwnershipMap.Owned owned) {
         var cell = maps.placement().get(owned.bubble()).orElseThrow().cell();
-        return new Body(cell, owned.state().position(), owned.state().velocity());
+        var position = owned.state().position();
+        if (fault == Fault.STARTS_AGAIN_ELSEWHERE && incarnation.start() > 0) {
+            position = new Point3d(position.y, position.z, position.x);
+        }
+        return new Body(cell, position, owned.state().velocity());
     }
 
     @Override
@@ -345,6 +387,7 @@ final class OwnershipNode implements OwnershipLog.Subscriber, ChoamOwnershipLog.
         if (stopped) {
             return;
         }
+        tickOfLastBatch = tick;
         var result = maps.apply(batch, height);
         outbox = outbox.report(batch.id(), result);
         if (result.status() == ApplyResult.Status.APPLIED && batch.id().node().equals(self)) {

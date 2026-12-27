@@ -21,8 +21,8 @@ import java.util.concurrent.atomic.AtomicLong;
 /**
  * Routers whose calls take longer: each call waits, as it arrives, for the round-trip time that a network would have
  * added, before its handler or the server's concurrency limit sees it. The wait is on the call's own virtual thread, so
- * it takes no CPU and holds up no other call. All of the round trip is on the way in: the caller waits
- * as long as on a real network, and the callee is asked half a round trip later than it would be there.
+ * it takes no CPU and holds up no other call. All of the round trip is on the way in: the caller
+ * waits as long as on a real network, and the callee is asked half a round trip later than it would be there.
  * <p>
  * It has to be put on routers whose server runs calls on virtual threads, as Delos's {@code LocalServer} does.
  *

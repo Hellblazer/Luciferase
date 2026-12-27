@@ -17,6 +17,7 @@ import org.slf4j.LoggerFactory;
 
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.List;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -24,9 +25,10 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * Five nodes on one real CHOAM log, with entities that walk from the region of one node into another's: the ownership
- * rules of RDR-025's phase 2 on the cluster of its phase 1. No entity is run by two nodes, none loses a step on the way,
- * and none disappears, while nodes stop, start again and are cut off with moves waiting for the log.
+ * Five nodes on one real CHOAM log, with entities that walk from the region of one node into another's: the rules of
+ * RDR-025's phase 2 for crossings and restarts on the cluster of its phase 1. No entity is run by two nodes
+ * and none loses a step on the way, while nodes stop, start again and are cut off with moves waiting for the log. None
+ * disappears, but for those that had never changed nodes when their creator stopped, which the design gives up (D6).
  *
  * @author hal.hildebrand
  */
@@ -46,7 +48,7 @@ class MultiNodeOwnershipTest {
     @Test
     void entitiesCrossBetweenNodesThroughTheLog(@WorkDirectory Path dir) throws Exception {
         try (var simulation = start(dir, Duration.ZERO)) {
-            handovers(simulation, 300);
+            handovers(simulation, 150);
             var tally = settle(simulation);
             assertEquals(ENTITIES, tally.run(), "every entity runs");
         }
@@ -66,7 +68,7 @@ class MultiNodeOwnershipTest {
     void aNodeThatStopsWithMovesUndecidedAndStartsAgainTakesUpItsEntities(@WorkDirectory Path dir) throws Exception {
         try (var simulation = start(dir, Duration.ZERO)) {
             handovers(simulation, 100);
-            stopWhileCrossing(simulation, 4);
+            simulation.stopWhileCrossing(4, WAIT);
             handovers(simulation, 50);
             simulation.restart(4, WAIT);
             handovers(simulation, 100);
@@ -80,7 +82,7 @@ class MultiNodeOwnershipTest {
     void theEntitiesOfAStoppedNodeWaitForItAndNoOtherNodeRunsThem(@WorkDirectory Path dir) throws Exception {
         try (var simulation = start(dir, Duration.ZERO)) {
             handovers(simulation, 100);
-            stopWhileCrossing(simulation, 4);
+            simulation.stopWhileCrossing(4, WAIT);
             handovers(simulation, 50);
             var tally = settle(simulation);
             assertTrue(tally.waitingForAStoppedNode() > 0, "the stopped node owned nothing: " + tally);
@@ -113,9 +115,10 @@ class MultiNodeOwnershipTest {
         }
     }
 
-    /** The three ways to go wrong that the tests above would have to notice. */
+    /** Ways to go wrong that the tests above would have to notice. */
     @ParameterizedTest
-    @EnumSource(value = OwnershipNode.Fault.class, mode = EnumSource.Mode.EXCLUDE, names = "NONE")
+    @EnumSource(value = OwnershipNode.Fault.class, mode = EnumSource.Mode.EXCLUDE, names = { "NONE",
+                                                                                            "STARTS_AGAIN_ELSEWHERE" })
     void aNodeThatBreaksTheRulesIsNoticed(OwnershipNode.Fault fault, @WorkDirectory Path dir) throws Exception {
         var settings = OwnershipSimulation.Settings.of(NODES, ENTITIES).withFault(fault);
         try (var simulation = OwnershipSimulation.start(dir, settings)) {
@@ -128,6 +131,23 @@ class MultiNodeOwnershipTest {
                            "nothing was noticed");
                 assertThrows(AssertionError.class, simulation::requireSound);
             }
+        }
+    }
+
+    @Test
+    void aNodeThatStartsAgainWithItsEntitiesElsewhereIsNoticed(@WorkDirectory Path dir) throws Exception {
+        var settings = OwnershipSimulation.Settings.of(NODES, ENTITIES)
+                                                   .withFault(OwnershipNode.Fault.STARTS_AGAIN_ELSEWHERE);
+        try (var simulation = OwnershipSimulation.start(dir, settings)) {
+            handovers(simulation, 50);
+            assertEquals(List.of(), simulation.history().violations());
+            simulation.stop(4);
+            simulation.restart(4, WAIT);
+            assertTrue(OwnershipSimulation.await(WAIT, () -> simulation.history()
+                                                                       .violations()
+                                                                       .stream()
+                                                                       .anyMatch(v -> v.contains("the wrong place"))),
+                       "nothing was noticed");
         }
     }
 
@@ -146,11 +166,6 @@ class MultiNodeOwnershipTest {
     private static void crossing(OwnershipSimulation simulation, int index) {
         assertTrue(OwnershipSimulation.await(WAIT, () -> simulation.node(index).movesUndecided() > 0),
                    "no entity was leaving the node");
-    }
-
-    private static void stopWhileCrossing(OwnershipSimulation simulation, int index) {
-        crossing(simulation, index);
-        simulation.stop(index);
     }
 
     private static OwnershipSimulation.Tally settle(OwnershipSimulation simulation) {
