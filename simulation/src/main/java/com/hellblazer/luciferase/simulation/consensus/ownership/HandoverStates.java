@@ -299,6 +299,11 @@ public final class HandoverStates {
         return sends;
     }
 
+    /** Whether anything of the entity is left here: a state held or received, or the mark of one taken up. */
+    boolean knows(String entityId) {
+        return held.containsKey(entityId) || received.containsKey(entityId) || taken.containsKey(entityId);
+    }
+
     /** How many states are held for sending, for the operator. */
     public int held() {
         return held.size();
