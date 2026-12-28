@@ -377,10 +377,13 @@ class MultiBubbleSimulationTest {
         simulation = new MultiBubbleSimulation(3, (byte) 1, 30, WorldBounds.DEFAULT, new FlockingBehavior());
         simulation.start();
         Thread.sleep(50);
+        assertTrue(simulation.isRunning(), "the simulation must be running for close to have something to stop");
 
         assertDoesNotThrow(() -> {
             simulation.close();
             simulation.close(); // must not throw
         }, "MultiBubbleSimulation.close() must be idempotent");
+
+        assertFalse(simulation.isRunning(), "close stops the simulation");
     }
 }

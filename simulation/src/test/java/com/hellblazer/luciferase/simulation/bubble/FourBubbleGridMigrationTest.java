@@ -90,7 +90,12 @@ class FourBubbleGridMigrationTest {
             integration.processMigrations();
         }
 
-        log.info("View stability synchronized across grid");
+        // no bubble holds the entity, so none may start, finish or drop its migration
+        for (var integration : integrations) {
+            assertEquals(0, integration.getTotalMigrationsInitiated());
+        }
+        assertEquals(5, migrator.getDeferredQueueSize(entity), "the queued updates stay queued");
+        assertEquals(1, migrator.getPendingDeferredCount());
     }
 
     @Test
