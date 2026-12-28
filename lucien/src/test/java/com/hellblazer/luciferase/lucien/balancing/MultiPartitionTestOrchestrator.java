@@ -16,20 +16,33 @@
  */
 package com.hellblazer.luciferase.lucien.balancing;
 
+import com.hellblazer.luciferase.geometry.MortonCurve;
+import com.hellblazer.luciferase.lucien.Constants;
 import com.hellblazer.luciferase.lucien.entity.LongEntityID;
+import com.hellblazer.luciferase.lucien.entity.SequentialLongIDGenerator;
+import com.hellblazer.luciferase.lucien.forest.ghost.DistributedGhostManager;
+import com.hellblazer.luciferase.lucien.forest.ghost.GhostAlgorithm;
+import com.hellblazer.luciferase.lucien.forest.ghost.GhostBoundaryDetector;
+import com.hellblazer.luciferase.lucien.forest.ghost.GhostElement;
+import com.hellblazer.luciferase.lucien.forest.ghost.GhostType;
+import com.hellblazer.luciferase.lucien.forest.ghost.PublishingGhostChannel;
 import com.hellblazer.luciferase.lucien.octree.MortonKey;
+import com.hellblazer.luciferase.lucien.octree.Octree;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import javax.vecmath.Point3f;
 import java.util.*;
-import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Orchestrates multi-partition integration tests for distributed tree balancing.
  *
  * <p>Responsibilities:
  * <ul>
- *   <li>Setup N partitions with isolated trees</li>
+ *   <li>Setup N partitions, each with an Octree of the entities in its slab of the domain along x</li>
+ *   <li>Exchange ghosts between neighboring slabs through the forest ghost layer, over an in-process channel</li>
  *   <li>Coordinate parallel balancing across partitions</li>
  *   <li>Track refinement round progress</li>
  *   <li>Validate final balanced state</li>
@@ -45,6 +58,8 @@ public class MultiPartitionTestOrchestrator {
     private final InMemoryPartitionRegistry partitionRegistry;
     private final GhostExchangeTracker ghostTracker;
     private final BalanceInvariantValidator invariantValidator;
+    private final List<Octree<LongEntityID, String>> trees = new ArrayList<>();
+    private byte level;
 
     public MultiPartitionTestOrchestrator(int partitionCount) {
         this.partitionCount = partitionCount;
@@ -71,9 +86,87 @@ public class MultiPartitionTestOrchestrator {
             case BOUNDARY_HEAVY -> distributor.generateBoundaryHeavyDistribution(totalEntities);
         };
 
-        log.info("Generated entity distribution: {} entities across {} partitions",
-                 totalEntities, partitionCount);
-        // Additional setup will be implemented in GREEN phase for test-specific partition creation
+        // Partition r owns the cells whose column c along x has c * P / columns == r. At least four columns a partition.
+        level = (byte) Math.max(8, 34 - Integer.numberOfLeadingZeros(partitionCount - 1));
+        var idGenerator = new SequentialLongIDGenerator();
+        trees.clear();
+        for (int rank = 0; rank < partitionCount; rank++) {
+            trees.add(new Octree<>(idGenerator, 1000, level));
+        }
+        for (var positions : entityDistribution.values()) {
+            for (var position : positions) {
+                trees.get(slabOf((int) position.x)).insert(position, level, "entity");
+            }
+        }
+
+        log.info("Set up {} entities across {} partitions at level {}", totalEntities, partitionCount, level);
+    }
+
+    private int slabOf(int x) {
+        var column = x / Constants.lengthAtLevel(level);
+        return (int) ((long) column * partitionCount >> level);
+    }
+
+    /**
+     * Publish every partition's boundary and then fetch each one's two neighbors', recording what was published and
+     * what each partition's ghost layer holds of each neighbor.
+     */
+    private void exchangeGhosts() {
+        var published = new ConcurrentHashMap<Integer, PublishingGhostChannel.Publication<MortonKey, LongEntityID, String>>();
+        var managers = new ArrayList<DistributedGhostManager<MortonKey, LongEntityID, String>>();
+        var cellWidth = Constants.lengthAtLevel(level);
+
+        for (int rank = 0; rank < trees.size(); rank++) {
+            var tree = trees.get(rank);
+            var detector = new GhostBoundaryDetector<>(tree, tree.getNeighborDetector(), GhostType.FACES,
+                                                       GhostAlgorithm.MINIMAL);
+            detector.setCurrentRank(rank);
+            // An unregistered cell defaults to rank 0, so each cell the boundary scan asks about is given its owner
+            var keys = tree.nodes().map(node -> node.sfcIndex()).toList();
+            for (var key : keys) {
+                for (var neighbor : tree.getNeighborDetector().findFaceNeighbors(key)) {
+                    detector.setElementOwner(neighbor, slabOf(MortonCurve.decode(neighbor.getMortonCode())[0]));
+                }
+            }
+            // A partition with no entity still has a neighbor: without one owner registered it publishes nothing at all
+            if (partitionCount > 1) {
+                var other = rank == 0 ? 1 : rank - 1;
+                var column = (int) Math.ceilDiv((long) other << level, partitionCount);
+                var cell = new Point3f(column * (float) cellWidth, 0, 0);
+                detector.setElementOwner(new MortonKey(Constants.calculateMortonIndex(cell, level), level), other);
+            }
+
+            var manager = new DistributedGhostManager<>(tree, new InProcessChannel(rank, published), detector);
+            if (rank > 0) {
+                manager.addKnownProcess(rank - 1);
+            }
+            if (rank < partitionCount - 1) {
+                manager.addKnownProcess(rank + 1);
+            }
+            managers.add(manager);
+        }
+
+        managers.forEach(DistributedGhostManager::publish);
+        for (int rank = 0; rank < managers.size(); rank++) {
+            var manager = managers.get(rank);
+            var outcome = manager.synchronizeWithAllProcesses();
+            if (!outcome.complete()) {
+                throw new IllegalStateException("Partition " + rank + " did not get its ghosts: " + outcome);
+            }
+            var publication = published.get(rank);
+            ghostTracker.recordExtractedGhosts(rank, publication == null ? List.of() : publication.ghosts());
+            for (var neighbor : List.of(rank - 1, rank + 1)) {
+                if (neighbor < 0 || neighbor >= partitionCount) {
+                    continue;
+                }
+                var held = manager.getGhostLayer()
+                                  .getAllGhostElements()
+                                  .stream()
+                                  .filter(ghost -> ghost.getOwnerRank() == neighbor)
+                                  .count();
+                ghostTracker.recordExchange(neighbor, rank, (int) held, 1);
+            }
+        }
     }
 
     /**
@@ -85,6 +178,7 @@ public class MultiPartitionTestOrchestrator {
         log.info("Executing distributed balancing for {} partitions", partitionCount);
 
         var startTime = System.nanoTime();
+        exchangeGhosts();
         var refinementRounds = 0;
         var totalModifications = 0;
 
@@ -178,6 +272,70 @@ public class MultiPartitionTestOrchestrator {
         String details,
         List<String> violations
     ) {
+    }
+
+    /** A publishing channel between the partitions of one orchestrator: what a rank published is in a shared map. */
+    private static final class InProcessChannel implements PublishingGhostChannel<MortonKey, LongEntityID, String> {
+        private final int                                                                                 rank;
+        private final Map<Integer, Publication<MortonKey, LongEntityID, String>> published;
+        private       long                                                                                version;
+
+        private InProcessChannel(int rank, Map<Integer, Publication<MortonKey, LongEntityID, String>> published) {
+            this.rank = rank;
+            this.published = published;
+        }
+
+        @Override
+        public void publish(List<GhostElement<MortonKey, LongEntityID, String>> boundary) {
+            published.put(rank, new Publication<>(++version, boundary));
+        }
+
+        @Override
+        public CompletableFuture<Publication<MortonKey, LongEntityID, String>> fetch(int targetRank) {
+            var publication = published.get(targetRank);
+            return publication == null ? CompletableFuture.failedFuture(
+            new IllegalStateException("Rank " + targetRank + " has published nothing"))
+                                       : CompletableFuture.completedFuture(publication);
+        }
+
+        @Override
+        public void withdraw() {
+            published.remove(rank);
+        }
+
+        @Override
+        public void queueGhost(int targetRank, GhostElement<MortonKey, LongEntityID, String> element) {
+            throw new UnsupportedOperationException("ghosts are published, not pushed");
+        }
+
+        @Override
+        public CompletableFuture<Void> flushToTarget(int targetRank) {
+            return CompletableFuture.completedFuture(null);
+        }
+
+        @Override
+        public int getTotalPendingCount() {
+            return 0;
+        }
+
+        @Override
+        public void clear() {
+        }
+
+        @Override
+        public int getCurrentRank() {
+            return rank;
+        }
+
+        @Override
+        public long getTreeId() {
+            return 0L;
+        }
+
+        @Override
+        public GhostType getGhostType() {
+            return GhostType.FACES;
+        }
     }
 
     /**
