@@ -41,7 +41,7 @@ Settings are given to `prepare` as `name=value`:
 | `batch` | 15 | ms between two batches of a CHOAM producer |
 | `epochLength`, `epochs` | 33, 12 | Ethereal's epochs |
 | `unitTimeout` | 5000 | ms Ethereal waits for a unit |
-| `checkpointDelta` | 1000 | blocks between two checkpoints |
+| `checkpointDelta` | 1000 | CHOAM views between two checkpoints. A node that starts again applies the log from the last one on |
 
 The defaults are those of the simulation in one process, and suit nodes on one machine or a fast network. The gossip
 intervals also set how soon a silent node is taken for gone, so machines that are busy or far apart need longer ones.

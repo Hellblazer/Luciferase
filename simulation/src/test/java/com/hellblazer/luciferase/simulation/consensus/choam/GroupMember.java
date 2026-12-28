@@ -33,6 +33,12 @@ import java.util.Set;
  */
 interface GroupMember {
 
+    /**
+     * How many epochs of the ordering a member holds. This is the default of CHOAM's producer, which one that is given an
+     * Ethereal configuration of its own does not have: that holds 5, and members far behind then lose epochs.
+     */
+    int EPOCHS_HELD = 50;
+
     View view();
 
     CHOAM choam();
@@ -86,6 +92,7 @@ interface GroupMember {
                                                         .setEthereal(Config.newBuilder()
                                                                            .setEpochLength(settings.epochLength())
                                                                            .setNumberOfEpochs(settings.numberOfEpochs())
+                                                                           .setEpochsHeld(EPOCHS_HELD)
                                                                            .setUnitTimeoutMillis(
                                                                            settings.unitTimeout().toMillis())
                                                                            .setSlowestPace(settings.slowestPace()))

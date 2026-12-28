@@ -10,7 +10,9 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.TreeMap;
+import java.util.TreeSet;
 import java.util.function.Function;
 
 /**
@@ -72,6 +74,13 @@ public final class HandoverStates {
     private final LinkedHashSet<String>                    gone     = new LinkedHashSet<>();
     /** Whether a run of this node has opened since it started. Until then its stores have nothing but snapshots. */
     private       boolean                                  opened;
+    /**
+     * The entities whose entry in the map, or whose state here, may have changed since the last {@link #takeUp}: it looks
+     * at no others. One batch changes few of the entities, and a node applies many batches in a row when it catches up.
+     */
+    private final TreeSet<String>                          changed  = new TreeSet<>();
+    /** Whether the next {@link #takeUp} has to look at all: the first one, and that after a checkpoint. */
+    private       boolean                                  allChanged = true;
 
     /** @param self the node's member digest */
     public HandoverStates(Digest self) {
@@ -93,6 +102,8 @@ public final class HandoverStates {
         copy.taken.putAll(taken);
         copy.gone.addAll(gone);
         copy.opened = opened;
+        copy.changed.addAll(changed);
+        copy.allChanged = allChanged;
         return copy;
     }
 
@@ -111,7 +122,13 @@ public final class HandoverStates {
     public void applied(BatchId batch, ApplyResult result, Outbox outbox, Function<String, EntityState> current) {
         opened |= result.status() == ApplyResult.Status.APPLIED && batch.node().equals(self)
                   && batch.run() == outbox.run();
-        result.removed().forEach(removed -> remember(removed.entityId()));
+        result.removed().forEach(removed -> {
+            remember(removed.entityId());
+            changed.add(removed.entityId());
+        });
+        result.moved().forEach(moved -> changed.add(moved.move().entityId()));
+        result.settled().forEach(settled -> changed.add(settled.entityId()));
+        changed.addAll(result.dropped());
         for (var moved : result.moved()) {
             var id = moved.move().entityId();
             var now = moved.now();
@@ -171,7 +188,8 @@ public final class HandoverStates {
         // The removals that the checkpoint covers: those with a tombstone, and those whose tombstone is gone already.
         before.ownership().entities().keySet().stream().filter(id -> now.version(id) == 0).forEach(this::remember);
         now.tombstones().keySet().forEach(this::remember);
-        prune(now);
+        allChanged = true;
+        prune(now, everything());
     }
 
     private void remember(String entityId) {
@@ -204,6 +222,7 @@ public final class HandoverStates {
         }
         received.computeIfAbsent(message.entityId(), id -> new TreeMap<>(OwnershipMap.NODE_ORDER))
                 .merge(from, message, (was, is) -> is.version() >= was.version() ? is : was);
+        changed.add(message.entityId());
         return true;
     }
 
@@ -226,15 +245,20 @@ public final class HandoverStates {
     public List<HandoverState> takeUp(OwnershipMaps maps) {
         var map = maps.ownership();
         var states = new ArrayList<HandoverState>();
-        for (var id : map.waiting()) {
-            var entry = map.owned(id).orElseThrow();
+        for (var id : allChanged ? map.waiting() : changed) {
+            var entry = map.owned(id).orElse(null);
+            if (entry == null || entry.awaited() == null || !entry.owner().equals(self)) {
+                continue;
+            }
             var state = message(id, entry.awaited());
-            if (entry.owner().equals(self) && state != null && !isTaken(id, entry.awaited())) {
+            if (state != null && !isTaken(id, entry.awaited())) {
                 taken.put(id, new Taken(entry.awaited(), entry.version(), state.removed()));
                 states.add(state);
             }
         }
-        prune(map);
+        prune(map, allChanged ? everything() : changed);
+        changed.clear();
+        allChanged = false;
         return states;
     }
 
@@ -250,20 +274,35 @@ public final class HandoverStates {
         return state != null && wait.equals(state.awaited());
     }
 
-    private void prune(OwnershipMap map) {
-        held.keySet().removeIf(id -> !map.awaited(id).filter(wait -> holds(id, wait)).isPresent());
-        received.entrySet().removeIf(e -> {
-            e.getValue().entrySet().removeIf(m -> !useful(m.getKey(), m.getValue(), map));
-            return e.getValue().isEmpty();
-        });
-        taken.entrySet().removeIf(e -> {
-            var entry = map.owned(e.getKey()).orElse(null);
-            if (entry == null || !entry.owner().equals(self)) {
-                return true;
+    /** Every entity that there is something about here. */
+    private Set<String> everything() {
+        var ids = new TreeSet<>(held.keySet());
+        ids.addAll(received.keySet());
+        ids.addAll(taken.keySet());
+        return ids;
+    }
+
+    /** Drops what the map does not need any more of these entities. */
+    private void prune(OwnershipMap map, Set<String> ids) {
+        for (var id : ids) {
+            var entry = map.owned(id).orElse(null);
+            var wait = entry == null ? null : entry.awaited();
+            if (wait == null || !holds(id, wait)) {
+                held.remove(id);
             }
-            return e.getValue().removed() ? entry.version() != e.getValue().entry()
-                                          : !e.getValue().awaited().equals(entry.awaited());
-        });
+            var from = received.get(id);
+            if (from != null) {
+                from.entrySet().removeIf(m -> !useful(m.getKey(), m.getValue(), map));
+                if (from.isEmpty()) {
+                    received.remove(id);
+                }
+            }
+            var had = taken.get(id);
+            if (had != null && (entry == null || !entry.owner().equals(self)
+                                || (had.removed() ? entry.version() != had.entry() : !had.awaited().equals(wait)))) {
+                taken.remove(id);
+            }
+        }
     }
 
     /** Whether this node, which owes the state, still has it. If not, it has to release the entity. */
