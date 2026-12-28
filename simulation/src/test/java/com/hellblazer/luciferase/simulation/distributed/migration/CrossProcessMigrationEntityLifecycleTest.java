@@ -77,21 +77,26 @@ class CrossProcessMigrationEntityLifecycleTest {
      */
     @Test
     void testEntityTrackedAndCleanedOnSuccess() throws Exception {
-        // No need to add entity - TestBubbleReference automatically handles it
         var entityId = "entity1";
+        var clock = new TestClock(1_000L);
+        var from = new ClockedBubble(clock);
+        var to = new ClockedBubble(clock);
+        from.put(entityId);
+        var held = new HeldAdd(to);
 
-        // Start migration
-        var future = migration.migrate(entityId, source, dest);
+        var future = migration.migrate(entityId, from, to);
 
-        // Wait for completion
+        held.awaitArrival();
+        assertEquals(1, migration.getActiveEntityCount(), "the migration is tracked while it runs");
+        held.release();
+
         var result = future.get(60, TimeUnit.SECONDS);
         assertTrue(result.success(), "Migration should succeed");
-
-        // After completion, entity should be cleaned up
-        // Note: Cleanup happens via future.whenComplete(), may be immediate
         awaitIdle();
-        assertEquals(0, migration.getActiveEntityCount(),
-                    "Entity should be cleaned up after successful migration");
+        assertFalse(from.holds(entityId), "the entity left the source");
+        assertTrue(to.holds(entityId), "the entity arrived");
+        assertEquals(1, metrics.getSuccessfulMigrations());
+        assertEquals(0, metrics.getFailedMigrations());
     }
 
     /**
@@ -99,22 +104,28 @@ class CrossProcessMigrationEntityLifecycleTest {
      */
     @Test
     void testEntityCleanedOnFailure() throws Exception {
-        // Make destination unreachable
-        dest = createMockBubbleReference(UUID.randomUUID(), false);
-
         var entityId = "entity2";
+        var clock = new TestClock(1_000L);
+        var from = new ClockedBubble(clock);
+        var to = new ClockedBubble(clock);
+        from.put(entityId);
+        to.rejectAdds = true;   // the destination refuses, after the source has given the entity up
+        var held = new HeldAdd(to);
 
-        // Start migration
-        var future = migration.migrate(entityId, source, dest);
+        var future = migration.migrate(entityId, from, to);
 
-        // Wait for completion (should fail)
+        held.awaitArrival();
+        assertEquals(1, migration.getActiveEntityCount(), "the migration is tracked while it runs");
+        assertFalse(from.holds(entityId), "the entity is out of the source while the destination is asked");
+        held.release();
+
         var result = future.get(60, TimeUnit.SECONDS);
-        assertFalse(result.success(), "Migration should fail (destination unreachable)");
-
-        // After completion, entity should be cleaned up
+        assertFalse(result.success(), "Migration should fail (destination refused the entity)");
         awaitIdle();
-        assertEquals(0, migration.getActiveEntityCount(),
-                    "Entity should be cleaned up after failed migration");
+        assertTrue(from.holds(entityId), "the entity is back at the source");
+        assertFalse(to.holds(entityId), "the destination does not hold it");
+        assertEquals(0, metrics.getSuccessfulMigrations());
+        assertEquals(1, metrics.getFailedMigrations());
     }
 
     /**
@@ -383,6 +394,31 @@ class CrossProcessMigrationEntityLifecycleTest {
     }
 
     // ===== Helper Classes =====
+
+    /** Holds a migration inside the destination's addEntity until released. */
+    private static final class HeldAdd {
+        private final java.util.concurrent.CountDownLatch arrived  = new java.util.concurrent.CountDownLatch(1);
+        private final java.util.concurrent.CountDownLatch released = new java.util.concurrent.CountDownLatch(1);
+
+        HeldAdd(ClockedBubble destination) {
+            destination.beforeAdd = () -> {
+                arrived.countDown();
+                try {
+                    released.await(60, TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            };
+        }
+
+        void awaitArrival() throws InterruptedException {
+            assertTrue(arrived.await(60, TimeUnit.SECONDS), "the migration reached the destination");
+        }
+
+        void release() {
+            released.countDown();
+        }
+    }
 
     /**
      * Test bubble reference that implements TestableEntityStore.
