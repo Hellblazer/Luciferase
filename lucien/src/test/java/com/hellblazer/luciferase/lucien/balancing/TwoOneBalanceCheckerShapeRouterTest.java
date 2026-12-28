@@ -5,6 +5,7 @@
  */
 package com.hellblazer.luciferase.lucien.balancing;
 
+import com.hellblazer.luciferase.lucien.Constants;
 import com.hellblazer.luciferase.lucien.entity.LongEntityID;
 import com.hellblazer.luciferase.lucien.entity.SequentialLongIDGenerator;
 import com.hellblazer.luciferase.lucien.forest.Forest;
@@ -13,18 +14,25 @@ import com.hellblazer.luciferase.lucien.forest.ghost.GhostLayer;
 import com.hellblazer.luciferase.lucien.forest.ghost.GhostType;
 import com.hellblazer.luciferase.lucien.pyramid.PyramidIndex;
 import com.hellblazer.luciferase.lucien.pyramid.PyramidKey;
+import com.hellblazer.luciferase.lucien.tetree.Tet;
 import com.hellblazer.luciferase.lucien.tetree.Tetree;
 import com.hellblazer.luciferase.lucien.tetree.TetreeKey;
 import org.junit.jupiter.api.Test;
 
 import javax.vecmath.Point3f;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * RDR-010 pi1.6 Phase C (Approach §4d): {@link TwoOneBalanceChecker} must route non-Morton ghost keys
- * (TetreeKey, PyramidKey) through the shape's
- * {@link com.hellblazer.luciferase.lucien.neighbor.NeighborDetector} instead of silently skipping them.
+ * RDR-010 pi1.6 Phase C (Approach §4d): {@link TwoOneBalanceChecker} must check non-Morton ghost keys
+ * (TetreeKey, PyramidKey) instead of silently skipping them, in both directions: a local cell coarser than the ghost
+ * and one finer. Two cells are neighbours when their closed tetrahedra or pyramids meet and neither holds the other,
+ * judged here by a separating-axis test on {@link Tet#coordinates()}, independent of the checker's own test.
  *
  * <p><b>Non-vacuous:</b> on the pre-pi1.6 checker (MortonKey-only {@code instanceof}), every positive
  * assertion here returns zero violations — the silent-skip gap the RDR flags. Each test seeds a real
@@ -168,29 +176,136 @@ class TwoOneBalanceCheckerShapeRouterTest {
     }
 
     @Test
-    void coarseGhostWithFinerLocalIsNotProbedLocally() {
-        // Documents the locked "Morton-behavior" scope (RDR-010 pi1.6): the detector router probes only
-        // the COARSER direction. A COARSE ghost (level 1) adjacent to FINER local elements (level 3) is
-        // NOT detected locally — by design it is caught from the partition owning the finer elements.
-        var local = new Tetree<LongEntityID, String>(new SequentialLongIDGenerator());
+    void finerCellsInsideTheGhostsOwnCellAreNotItsNeighbours() {
+        var ghost = descendants(new Tet(0, 0, 0, (byte) 0, (byte) 0), 1).get(3);
+        var local = tetreeOf(descendants(ghost, 3));
         var forest = new Forest<TetreeKey<?>, LongEntityID, String>();
         forest.addTree(local);
 
-        var base = new Point3f(300.5f, 250.5f, 100.5f);
-        for (int i = 0; i < 10; i++) {
-            local.insert(new Point3f(base.x + i, base.y + (i % 7), base.z + (i % 5)), (byte) 3, "fine" + i);
-        }
-        assertFalse(local.getSpatialKeys().isEmpty(), "precondition: local has fine elements");
+        var violations = new TwoOneBalanceChecker<TetreeKey<?>, LongEntityID, String>().findViolations(
+        tetGhostLayer(ghost.tmIndex(), 2), forest);
 
-        var remote = new Tetree<LongEntityID, String>(new SequentialLongIDGenerator());
-        remote.insert(base, (byte) 1, "coarseGhost");
-        var coarseGhost = firstAtLevel(remote.getSpatialKeys(), 1);
-        assertNotNull(coarseGhost);
+        assertTrue(violations.isEmpty(), () -> "held by the ghost's cell, not beside it: " + violations);
+    }
 
+    /**
+     * A coarse ghost beside finer local cells, and the same pairs from the other side: the finer cell's ghost beside the
+     * coarse local cell. Each is a violation exactly when the two tetrahedra meet, so what one partition asks of the
+     * other is what the other finds to refine.
+     */
+    @Test
+    void tetViolationsAreTheTetrahedraThatMeetWhicheverSideIsTheGhost() {
+        var levelOne = descendants(new Tet(0, 0, 0, (byte) 0, (byte) 0), 1);
+        var levelThree = levelOne.stream().flatMap(t -> descendants(t, 3).stream()).toList();
         var checker = new TwoOneBalanceChecker<TetreeKey<?>, LongEntityID, String>();
-        var violations = checker.findViolations(tetGhostLayer(coarseGhost, 2), forest);
-        assertTrue(violations.isEmpty(),
-                   "coarse ghost / finer local is intentionally NOT probed locally (Morton-behavior scope)");
+        var meetingPairs = 0;
+        var apartPairs = 0;
+
+        for (var coarse : levelOne) {
+            var own = descendants(coarse, 3).stream().map(Tet::tmIndex).collect(Collectors.toSet());
+            var fine = levelThree.stream().filter(t -> !own.contains(t.tmIndex())).toList();
+            var meeting = fine.stream()
+                              .filter(t -> meet(coarse, t))
+                              .map(Tet::tmIndex)
+                              .collect(Collectors.<TetreeKey<?>>toSet());
+            meetingPairs += meeting.size();
+            apartPairs += fine.size() - meeting.size();
+
+            var fineForest = new Forest<TetreeKey<?>, LongEntityID, String>();
+            fineForest.addTree(tetreeOf(fine));
+            var finer = checker.findViolations(tetGhostLayer(coarse.tmIndex(), 2), fineForest);
+            assertEquals(meeting, finer.stream().map(v -> (TetreeKey<?>) v.localKey()).collect(Collectors.toSet()),
+                         () -> "finer local cells beside the ghost " + coarse);
+
+            var coarseForest = new Forest<TetreeKey<?>, LongEntityID, String>();
+            coarseForest.addTree(tetreeOf(List.of(coarse)));
+            var ghosts = new GhostLayer<TetreeKey<?>, LongEntityID, String>(GhostType.FACES);
+            var id = 0L;
+            for (var t : fine) {
+                ghosts.addGhostElement(new GhostElement<>(t.tmIndex(), new LongEntityID(id++), "g",
+                                                          new Point3f(0, 0, 0), 2, 0L));
+            }
+            var coarser = checker.findViolations(ghosts, coarseForest);
+            assertEquals(meeting, coarser.stream().map(v -> (TetreeKey<?>) v.ghostKey()).collect(Collectors.toSet()),
+                         () -> "the coarse local cell " + coarse + " beside each finer ghost");
+        }
+        assertTrue(meetingPairs > 0 && apartPairs > 0, meetingPairs + " meeting, " + apartPairs + " apart");
+    }
+
+    /** The descendants of {@code tet} at {@code level}. */
+    private static List<Tet> descendants(Tet tet, int level) {
+        var cells = List.of(tet);
+        while (cells.get(0).l() < level) {
+            cells = cells.stream().flatMap(t -> IntStream.range(0, 8).mapToObj(t::child)).toList();
+        }
+        return cells;
+    }
+
+    /** A tree holding one entity in each of {@code cells}, inserted at the centroid of its four corners. */
+    private static Tetree<LongEntityID, String> tetreeOf(List<Tet> cells) {
+        var tree = new Tetree<LongEntityID, String>(new SequentialLongIDGenerator());
+        for (var cell : cells) {
+            var centroid = new Point3f();
+            for (var v : cell.coordinates()) {
+                centroid.add(new Point3f(v.x, v.y, v.z));
+            }
+            centroid.scale(0.25f);
+            tree.insert(centroid, cell.l(), "c");
+        }
+        assertEquals(cells.stream().map(Tet::tmIndex).collect(Collectors.toSet()), tree.getSpatialKeys(),
+                     "precondition: the tree holds the cells asked for");
+        return tree;
+    }
+
+    /** Closed tetrahedra meet unless a face normal of one, or a cross product of an edge of each, separates them. */
+    private static boolean meet(Tet one, Tet other) {
+        var a = lattice(one);
+        var b = lattice(other);
+        var axes = new ArrayList<long[]>();
+        for (var shape : List.of(a, b)) {
+            for (var skip = 0; skip < 4; skip++) {
+                var face = new ArrayList<long[]>(List.of(shape));
+                face.remove(skip);
+                axes.add(cross(minus(face.get(1), face.get(0)), minus(face.get(2), face.get(0))));
+            }
+        }
+        for (var i = 0; i < 4; i++) {
+            for (var j = i + 1; j < 4; j++) {
+                for (var k = 0; k < 4; k++) {
+                    for (var m = k + 1; m < 4; m++) {
+                        axes.add(cross(minus(a[j], a[i]), minus(b[m], b[k])));
+                    }
+                }
+            }
+        }
+        for (var axis : axes) {
+            var alongA = Arrays.stream(a).mapToLong(v -> dot(axis, v)).summaryStatistics();
+            var alongB = Arrays.stream(b).mapToLong(v -> dot(axis, v)).summaryStatistics();
+            if (alongA.getMax() < alongB.getMin() || alongB.getMax() < alongA.getMin()) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** The corners in units of a level-3 cell. */
+    private static long[][] lattice(Tet tet) {
+        var unit = Constants.lengthAtLevel((byte) 3);
+        return Arrays.stream(tet.coordinates())
+                     .map(v -> new long[] { v.x / unit, v.y / unit, v.z / unit })
+                     .toArray(long[][]::new);
+    }
+
+    private static long[] minus(long[] p, long[] q) {
+        return new long[] { p[0] - q[0], p[1] - q[1], p[2] - q[2] };
+    }
+
+    private static long[] cross(long[] p, long[] q) {
+        return new long[] { p[1] * q[2] - p[2] * q[1], p[2] * q[0] - p[0] * q[2], p[0] * q[1] - p[1] * q[0] };
+    }
+
+    private static long dot(long[] p, long[] q) {
+        return p[0] * q[0] + p[1] * q[1] + p[2] * q[2];
     }
 
     private static <K extends com.hellblazer.luciferase.lucien.SpatialKey<K>> K firstAtLevel(

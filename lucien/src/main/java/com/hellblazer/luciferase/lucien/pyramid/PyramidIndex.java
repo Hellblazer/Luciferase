@@ -759,7 +759,7 @@ public class PyramidIndex<ID extends EntityID, Content> extends AbstractSpatialI
      * @param key the SFC key
      * @return the leaf element (Pyramid or Tet), or {@code null} for a non-reconstructible key
      */
-    static HybridElement elementFromKey(PyramidKey key) {
+    public static HybridElement elementFromKey(PyramidKey key) {
         byte level = key.getLevel();
         if (level == 0) {
             return new Pyramid(0, 0, 0, (byte) 0, Pyramid.TYPE_6); // virtual root cover
