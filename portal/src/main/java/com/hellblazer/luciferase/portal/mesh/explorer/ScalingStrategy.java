@@ -95,20 +95,18 @@ public class ScalingStrategy {
     }
     
     /**
-     * Get the scale factor for converting from spatial index to view coordinates
-     * at a specific level.
+     * The size in view units of a cell at a level: what a unit mesh is scaled by to render as that cell.
      *
      * @param level The level (0 to 20)
-     * @return The scale factor to apply
+     * @return The cell edge length in view coordinates
      */
     public double getScaleFactorForLevel(int level) {
-        double cellSize = getCellSizeAtLevel(level);
-        return VIEW_SCALE / cellSize;
+        return getCellSizeAtLevel(level) * VIEW_SCALE / MAX_COORDINATE;
     }
     
     /**
-     * Create a transform for positioning and scaling an object at the given level.
-     * This is a simple version that just handles uniform scaling.
+     * Create a transform for a unit mesh: it renders the unit cube as the cell of the given level whose anchor is at
+     * the normalized position.
      *
      * @param level The level of the object
      * @param normalizedPosition The normalized position (0.0 to 1.0)
@@ -123,9 +121,9 @@ public class ScalingStrategy {
         // Get scale for this level
         double scaleFactor = getScaleFactorForLevel(level);
         
-        // Apply scale first, then translation
-        transform.appendScale(scaleFactor, scaleFactor, scaleFactor);
+        // A unit point p renders at viewPos + scaleFactor * p: the last transform appended applies first
         transform.appendTranslation(viewPos.getX(), viewPos.getY(), viewPos.getZ());
+        transform.appendScale(scaleFactor, scaleFactor, scaleFactor);
         
         return transform;
     }

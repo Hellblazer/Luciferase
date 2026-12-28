@@ -38,26 +38,43 @@ public class VertexTest {
     @Test
     public void testFlip4to1() {
         MutableGrid tetrahedralization = new MutableGrid();
-        Tetrahedron U = MutableGrid.myOwnPrivateIdaho(tetrahedralization);
-        Vertex N = new Vertex(100, 100, 100);
+        var random = new java.util.Random(0x4F11);
+        for (int i = 0; i < 64; i++) {
+            tetrahedralization.track(new javax.vecmath.Point3f(random.nextFloat() * 1000, random.nextFloat() * 1000,
+                                                               random.nextFloat() * 1000), random);
+        }
+        // a tetrahedron inside the mesh: it has a neighbor across every face
+        var interior = tetrahedralization.tetrahedrons()
+                                         .stream()
+                                         .filter(t -> java.util.Arrays.stream(t.getVertices())
+                                                                      .allMatch(v -> t.getNeighbor(v) != null))
+                                         .findFirst()
+                                         .orElseThrow();
+        var corners = Set.of(interior.getVertices());
+        var across = new java.util.HashMap<Vertex, Tetrahedron>();
+        var center = new javax.vecmath.Point3f();
+        for (var v : interior.getVertices()) {
+            across.put(v, interior.getNeighbor(v));
+            center.add(new javax.vecmath.Point3f(v));
+        }
+        center.scale(0.25f);
+        Vertex N = new Vertex(center.x, center.y, center.z);
 
         List<OrientedFace> unlinkedFacets = new ArrayList<>();
 
         // Create a TetrahedronPool for the test
         TetrahedronPool pool = new TetrahedronPool(1024);
-        
-        var corners = Set.of(U.getVertices());
 
         // Wrap the flip operations in pool context
         Tetrahedron merged = TetrahedronPoolContext.withPool(pool, () -> {
-            U.flip1to4(N, unlinkedFacets);
+            interior.flip1to4(N, unlinkedFacets);
             return tetrahedralization.flip4to1(N);
         });
 
-        // 4->1 undoes 1->4: one tetrahedron of the original corners, with no neighbors
+        // 4->1 undoes 1->4: one tetrahedron of the original corners, with the neighbors it had
         Assertions.assertEquals(corners, Set.of(merged.getVertices()));
-        for (var face : Grid.VERTICES) {
-            Assertions.assertNull(merged.getNeighbor(face));
+        for (var v : merged.getVertices()) {
+            Assertions.assertSame(across.get(v), merged.getNeighbor(v), "across from " + v);
         }
     }
 

@@ -282,11 +282,12 @@ public final class DsocController<Key extends SpatialKey<Key>, ID extends Entity
             stats.put("shadowSampleCount", shadowSampleCount.get());
             stats.put("shadowDsocTotalTime", shadowDsocTotalTime.get());
             stats.put("shadowStandardTotalTime", shadowStandardTotalTime.get());
-            if (visibilityManager != null) {
-                stats.putAll(visibilityManager.getStatistics());
-            }
             if (occlusionCuller != null) {
                 stats.putAll(occlusionCuller.getStatistics());
+            }
+            // after the culler's: the visibility manager holds the TBVs, and its activeTBVs is the count to report
+            if (visibilityManager != null) {
+                stats.putAll(visibilityManager.getStatistics());
             }
             stats.put("totalEntities", (long) core.entityManager().getEntityCount());
         } else {

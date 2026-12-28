@@ -425,13 +425,11 @@ class F314MultiVendorValidationTest {
         @DisplayName("Graceful degradation when no GPU")
         void testGracefulDegradation() {
             var capabilities = GPUVendorDetector.getInstance().getCapabilities();
+            org.junit.jupiter.api.Assumptions.assumeFalse(capabilities.isValid(), "a GPU is present");
 
-            if (!capabilities.isValid()) {
-                // No GPU - should still work gracefully
-                assertEquals(GPUVendor.UNKNOWN, capabilities.vendor());
-                assertEquals("No GPU available", capabilities.summary());
-            }
-            // If GPU present, capabilities are valid - also OK
+            // No GPU - should still work gracefully
+            assertEquals(GPUVendor.UNKNOWN, capabilities.vendor());
+            assertEquals("No GPU available", capabilities.summary());
         }
 
         @Test

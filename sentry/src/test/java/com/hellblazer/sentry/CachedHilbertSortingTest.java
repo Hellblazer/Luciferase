@@ -235,10 +235,11 @@ public class CachedHilbertSortingTest {
         // Should be able to sort without issues
         Collections.sort(mixed);
         
-        // a HilbertVertex orders a regular vertex by its comparator's curve
-        assertEquals(3, mixed.size());
+        // the HilbertVertex keys on its curve and the plain vertices on Morton code (0 for all of these, so they order
+        // by coordinates): the plain ones come first
+        assertEquals(List.of(new Vertex(0.1f, 0.2f, 0.3f), new Vertex(0.7f, 0.8f, 0.9f), hv), mixed);
         for (var other : mixed) {
-            assertEquals(Integer.signum(comparator.compare(hv, other)), Integer.signum(hv.compareTo(other)));
+            assertEquals(Integer.signum(other.compareTo(hv)), -Integer.signum(hv.compareTo(other)));
         }
     }
 }

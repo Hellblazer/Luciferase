@@ -152,37 +152,15 @@ public class PrismDSOCTest {
     }
     
     @Test
-    @DisplayName("Temporal Bounding Volume (TBV) creation with Prism")
-    void testTBVCreation() {
-        prism.enableDSOC(config, 512, 512);
-        // Auto-dynamics enabled through DSOC configuration
-        
-        var id = new LongEntityID(1);
-        var initialPos = new Point3f(0.1f, 0.1f, 0.1f);
-        prism.insert(id, initialPos, (byte) 10, "MovingEntity");
-        
-        // Simulate entity movement over multiple frames
-        float velocityX = 0.02f;
-        float velocityY = 0.01f; // Smaller to maintain constraint
-        for (int frame = 0; frame < 5; frame++) {
-            prism.nextFrame();
-            float newX = initialPos.x + velocityX * frame;
-            float newY = initialPos.y + velocityY * frame;
-            
-            if (newX + newY < 1.0f) { // Check constraint
-                var newPos = new Point3f(newX, newY, initialPos.z);
-                prism.updateEntity(id, newPos, (byte) 10);
-            }
-        }
-        
-        // Mark entity as hidden to potentially create TBV
-        var frustum = createExcludingFrustum(id);
-        prism.frustumCullVisible(frustum, new Point3f(0.5f, 0.5f, -1));
-        prism.nextFrame();
-        
-        // Check if TBV was created
-        var stats = prism.getDSOCStatistics();
-        assertNotNull(stats.get("activeTBVs"));
+    void testTBVCreation() throws Exception {
+        // an entity seen by one cull, moved behind an occluder and culled again gets a temporal bounding volume
+        var setup = new DsocDeferredMoveTest.Setup(DsocOcclusionScene.PRISM, false, true);
+        assertEquals(java.util.Set.of(), DsocOcclusionCorrectnessTest.tbvIds(setup.controller));
+
+        setup.hideWithTbv();
+
+        assertEquals(java.util.Set.of(setup.e), DsocOcclusionCorrectnessTest.tbvIds(setup.controller));
+        assertEquals(1L, ((Number) setup.index.getDSOCStatistics().get("activeTBVs")).longValue());
     }
     
     @Test

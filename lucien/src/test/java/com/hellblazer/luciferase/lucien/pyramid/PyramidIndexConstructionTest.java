@@ -163,11 +163,19 @@ class PyramidIndexConstructionTest {
 
     @Test
     void doesFrustumIntersectNode_phaseE_implemented() {
-        // Phase E: doesFrustumIntersectNode must not throw (real implementation active)
+        // the small frustum's near and far planes leave nothing between them; a box of planes about the whole domain
+        // holds the root
         var frustum = minimalFrustum();
-        // every point of the root cell has x >= 0, on the outer side of the plane at x = -50 whose normal is +x
         assertFalse(assertDoesNotThrow(() -> index.doesFrustumIntersectNode(PyramidKey.getRoot(), frustum),
                                        "Phase E: doesFrustumIntersectNode must not throw"));
+        float far = 2f * com.hellblazer.luciferase.lucien.Constants.lengthAtLevel((byte) 0);
+        var around = new Frustum3D(Plane3D.fromPointAndNormal(new Point3f(0, 0, -1), new Vector3f(0, 0, -1)),
+                                   Plane3D.fromPointAndNormal(new Point3f(0, 0, far), new Vector3f(0, 0, 1)),
+                                   Plane3D.fromPointAndNormal(new Point3f(-1, 0, 0), new Vector3f(-1, 0, 0)),
+                                   Plane3D.fromPointAndNormal(new Point3f(far, 0, 0), new Vector3f(1, 0, 0)),
+                                   Plane3D.fromPointAndNormal(new Point3f(0, far, 0), new Vector3f(0, 1, 0)),
+                                   Plane3D.fromPointAndNormal(new Point3f(0, -1, 0), new Vector3f(0, -1, 0)));
+        assertTrue(index.doesFrustumIntersectNode(PyramidKey.getRoot(), around));
     }
 
     @Test

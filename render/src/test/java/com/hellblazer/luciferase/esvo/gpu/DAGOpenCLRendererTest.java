@@ -64,6 +64,15 @@ class DAGOpenCLRendererTest {
     // ==================== Kernel Compilation Tests ====================
 
     @Test
+    @DisplayName("Upload before initialize is refused")
+    void testUploadBeforeInitializeThrows() {
+        // refused before any device call, so no GPU is needed
+        var refused = assertThrows(IllegalStateException.class, () -> renderer.uploadData(testDAG));
+        assertEquals("Renderer not initialized", refused.getMessage());
+        assertFalse(renderer.isInitialized());
+    }
+
+    @Test
     @DisplayName("DAG kernel compiles without GPU (syntax check only)")
     void testDAGKernelCompilesSyntax() {
         // TDD: Test kernel source can be loaded and parsed
@@ -288,12 +297,9 @@ class DAGOpenCLRendererTest {
         detect.setAccessible(true);
         var caps = (com.hellblazer.luciferase.sparse.gpu.GPUCapabilities) detect.invoke(r);
 
-        if (!detector.getCapabilities().isValid()) {
-            // Headless: the log message vendor must be UNKNOWN, not the fake NVIDIA stub.
-            assertEquals(GPUVendor.UNKNOWN, caps.vendor(),
-                ".163: headless fallback must use UNKNOWN vendor, not fake NVIDIA");
-        }
-        // If a real GPU is present, any valid vendor value is acceptable.
+        // with a device any vendor it reports is right, so there is nothing to check: skip, do not pass
+        org.junit.jupiter.api.Assumptions.assumeFalse(detector.getCapabilities().isValid(), "a GPU is present");
+        assertEquals(GPUVendor.UNKNOWN, caps.vendor(), ".163: headless fallback must use UNKNOWN vendor, not fake NVIDIA");
     }
 
     // ==================== ie6v8: actual-device capability query ====================

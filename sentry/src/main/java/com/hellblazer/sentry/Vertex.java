@@ -134,11 +134,29 @@ public class Vertex extends Vector3f implements Cursor, Comparable<Vertex> {
         return null;
     }
 
+    /**
+     * One total order for any mix of vertices: by {@link #sortKey()}, then by coordinates. Two plain vertices compare
+     * as 0 exactly when they are {@code equals}. A {@link HilbertVertex} with a comparator has a key on its own curve,
+     * so beside a plain vertex (or one on another curve) the order is consistent but says nothing about nearness, and
+     * equal positions with different keys do not compare as 0 although {@code equals} holds.
+     */
     @Override
-    public int compareTo(Vertex o) {
-        var a = MortonCurve.encode((int) x, (int) y, (int) z);
-        var b = MortonCurve.encode((int) o.x, (int) o.y, (int) o.z);
-        return Long.compare(a, b);
+    public final int compareTo(Vertex o) {
+        int order = Long.compare(sortKey(), o.sortKey());
+        if (order != 0) {
+            return order;
+        }
+        // adding 0 turns -0.0f into 0.0f, which equals() does not tell apart
+        order = Float.compare(x + 0.0f, o.x + 0.0f);
+        if (order == 0) {
+            order = Float.compare(y + 0.0f, o.y + 0.0f);
+        }
+        return order != 0 ? order : Float.compare(z + 0.0f, o.z + 0.0f);
+    }
+
+    /** The space filling curve index this vertex is ordered by: the Morton code of its integer cell. */
+    long sortKey() {
+        return MortonCurve.encode((int) x, (int) y, (int) z);
     }
 
     public final float distanceSquared(Tuple3f p1) {

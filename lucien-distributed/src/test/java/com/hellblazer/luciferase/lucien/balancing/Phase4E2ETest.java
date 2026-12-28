@@ -61,9 +61,11 @@ import static org.junit.jupiter.api.Assertions.*;
  * <p>Uses in-memory gRPC (InProcessServer/Channel) for testing the complete distributed workflow
  * without requiring actual network sockets.
  *
+ * <p>What each pipeline gathers is asserted by untagged tests. The wall-clock bounds are separate tests tagged
+ * {@code performance}.
+ *
  * @author hal.hildebrand
  */
-@Tag("performance")
 class Phase4E2ETest {
 
     private final List<Partition> partitions = new ArrayList<>();
@@ -102,25 +104,28 @@ class Phase4E2ETest {
      * Verifies that local detection works without distribution.
      */
     @Test
-    void testSinglePartitionBaseline() throws Exception {
+    void testSinglePartitionBaseline() {
         var partition = createPartition(0, 1);
+        var expected = domain(partition.createLocalViolations(5));
 
-        // Create local violations
-        var violations = partition.createLocalViolations(5);
-
-        // Detect and aggregate
-        var startTime = System.currentTimeMillis();
         var result = partition.detectAndAggregate();
+
+        assertEquals(5, expected.size());
+        assertEquals(expected, result);
+        assertFalse(result.partial(), "a single partition has no partner to miss");
+    }
+
+    @Test
+    @Tag("performance")
+    void testSinglePartitionBaselineWithinBound() {
+        var partition = createPartition(0, 1);
+        partition.createLocalViolations(5);
+
+        var startTime = System.currentTimeMillis();
+        partition.detectAndAggregate();
         var duration = System.currentTimeMillis() - startTime;
 
-        // Verify results
-        assertNotNull(result);
-        assertEquals(5, result.size(), "Should have exactly 5 violations");
-
-        // Verify performance: single partition should be < 10ms
         assertTrue(duration < 50, "Single partition should complete in < 50ms, was: " + duration + "ms");
-
-        System.out.printf("✓ Single partition: %d violations detected in %dms%n", result.size(), duration);
     }
 
     /**
@@ -128,37 +133,34 @@ class Phase4E2ETest {
      * Tests the simplest distributed case.
      */
     @Test
-    @Tag("performance")
     void testTwoPartitionExchange() throws Exception {
-        // Create two partitions
-        var partition0 = createPartition(0, 2);
-        var partition1 = createPartition(1, 2);
+        var both = startPartitions(2);
+        var expected = domain(both.get(0).createLocalViolations(3));
+        expected.addAll(domain(both.get(1).createLocalViolations(2)));
 
-        // Create violations on each partition
-        partition0.createLocalViolations(3);
-        partition1.createLocalViolations(2);
+        var result0 = both.get(0).detectAndAggregate();
+        var result1 = both.get(1).detectAndAggregate();
 
-        // Start servers
-        startServer(partition0);
-        startServer(partition1);
+        assertEquals(5, expected.size());
+        assertEquals(expected, result0, "Partition 0 should see all violations");
+        assertEquals(expected, result1, "Partition 1 should see all violations");
+        assertFalse(result0.partial());
+        assertFalse(result1.partial());
+    }
 
-        // Detect and aggregate on both partitions concurrently
+    @Test
+    @Tag("performance")
+    void testTwoPartitionExchangeWithinBound() throws Exception {
+        var both = startPartitions(2);
+        both.get(0).createLocalViolations(3);
+        both.get(1).createLocalViolations(2);
+
         var startTime = System.currentTimeMillis();
-        var result0 = partition0.detectAndAggregate();
-        var result1 = partition1.detectAndAggregate();
+        both.get(0).detectAndAggregate();
+        both.get(1).detectAndAggregate();
         var duration = System.currentTimeMillis() - startTime;
 
-        // Both partitions should see all violations (3 + 2 = 5)
-        assertEquals(5, result0.size(), "Partition 0 should see all violations");
-        assertEquals(5, result1.size(), "Partition 1 should see all violations");
-
-        // Verify they have the same violations (deduplicated)
-        assertEquals(result0, result1, "Both partitions should have identical violation sets");
-
-        // Verify performance: 2 partitions should be < 100ms
         assertTrue(duration < 200, "Two partitions should complete in < 200ms, was: " + duration + "ms");
-
-        System.out.printf("✓ Two partitions: %d violations aggregated in %dms%n", result0.size(), duration);
     }
 
     /**
@@ -171,49 +173,29 @@ class Phase4E2ETest {
      * partners who haven't completed previous rounds, causing incomplete data propagation.
      */
     @Test
-    @Tag("performance")
     void testFourPartitionExchange() throws Exception {
-        // Create four partitions
-        var testPartitions = new ArrayList<Partition>();
+        var four = startPartitions(4);
+        var expected = createViolations(four, 2, 3, 1, 4);
+
+        var results = executeSynchronizedAggregation(four);
+
+        assertEquals(10, expected.size());
         for (int i = 0; i < 4; i++) {
-            var partition = createPartition(i, 4);
-            testPartitions.add(partition);
-            startServer(partition);
+            assertEquals(expected, domain(results.get(i)), "Partition " + i + " should see all 10 violations");
         }
+    }
 
-        // Brief pause to ensure all servers are fully ready
-        // (prevents race condition between server startup and first client call)
-        Thread.sleep(100);
+    @Test
+    @Tag("performance")
+    void testFourPartitionExchangeWithinBound() throws Exception {
+        var four = startPartitions(4);
+        createViolations(four, 2, 3, 1, 4);
 
-        // Create different numbers of violations on each partition
-        testPartitions.get(0).createLocalViolations(2);
-        testPartitions.get(1).createLocalViolations(3);
-        testPartitions.get(2).createLocalViolations(1);
-        testPartitions.get(3).createLocalViolations(4);
-
-        // Use synchronized round-by-round execution with barriers
-        // This ensures all partitions complete round N before any starts round N+1
         var startTime = System.currentTimeMillis();
-        var results = executeSynchronizedAggregation(testPartitions);
+        executeSynchronizedAggregation(four);
         var duration = System.currentTimeMillis() - startTime;
 
-        // All partitions should see all violations (2 + 3 + 1 + 4 = 10)
-        for (int i = 0; i < 4; i++) {
-            assertEquals(10, results.get(i).size(),
-                "Partition " + i + " should see all 10 violations");
-        }
-
-        // Verify all partitions have identical sets
-        var expected = results.get(0);
-        for (int i = 1; i < 4; i++) {
-            assertEquals(expected, results.get(i),
-                "Partition " + i + " should have identical violations to partition 0");
-        }
-
-        // Verify performance: 4 partitions should be < 500ms (increased for synchronized rounds)
         assertTrue(duration < 500, "Four partitions should complete in < 500ms, was: " + duration + "ms");
-
-        System.out.printf("✓ Four partitions: %d violations aggregated in %dms%n", results.get(0).size(), duration);
     }
 
     /**
@@ -322,60 +304,7 @@ class Phase4E2ETest {
      */
     @Test
     void testNonPowerOfTwoPartitions() throws Exception {
-        // Create 5 partitions (non-power-of-2)
-        var partitions = new ArrayList<Partition>();
-        for (int i = 0; i < 5; i++) {
-            var partition = createPartition(i, 5);
-            partitions.add(partition);
-            startServer(partition);
-        }
-
-        // Create violations on each partition
-        for (int i = 0; i < 5; i++) {
-            partitions.get(i).createLocalViolations(i + 1); // 1, 2, 3, 4, 5 violations
-        }
-
-        // Aggregate on all partitions CONCURRENTLY (critical for distributed testing)
-        var startTime = System.currentTimeMillis();
-        var futures = new ArrayList<java.util.concurrent.CompletableFuture<Set<TwoOneBalanceChecker.BalanceViolation<MortonKey>>>>();
-        for (var partition : partitions) {
-            var future = java.util.concurrent.CompletableFuture.supplyAsync(
-                () -> partition.detectAndAggregate()
-            );
-            futures.add(future);
-        }
-
-        // Wait for all to complete
-        var results = new ArrayList<Set<TwoOneBalanceChecker.BalanceViolation<MortonKey>>>();
-        for (var future : futures) {
-            results.add(future.join());
-        }
-        var duration = System.currentTimeMillis() - startTime;
-
-        // For non-power-of-2, butterfly pattern may not disseminate all violations to all partitions
-        // in ceil(log2(P)) rounds. Verify significant information exchange occurred.
-        var expectedTotal = 15; // 1 + 2 + 3 + 4 + 5
-        for (int i = 0; i < 5; i++) {
-            int count = results.get(i).size();
-            // Each partition should see at least its own violations plus some from partners
-            int minExpected = i + 1; // At minimum, its own violations
-            assertTrue(count >= minExpected,
-                String.format("Partition %d should see at least %d violations, got %d", i, minExpected, count));
-
-            // And should see a significant fraction of total violations (>= 35%)
-            // Note: 35% threshold accounts for butterfly pattern limitations with non-power-of-2.
-            // Some partitions have limited exchange partners and may receive fewer violations
-            // depending on execution timing and butterfly pattern structure.
-            assertTrue(count >= expectedTotal * 0.35,
-                String.format("Partition %d should see >= 35%% of violations (>= %d), got %d",
-                    i, (int)(expectedTotal * 0.35), count));
-        }
-
-        System.out.printf("✓ Five partitions: violations aggregated in %dms (min: %d, max: %d, avg: %.1f)%n",
-            duration,
-            results.stream().mapToInt(Set::size).min().orElse(0),
-            results.stream().mapToInt(Set::size).max().orElse(0),
-            results.stream().mapToInt(Set::size).average().orElse(0.0));
+        assertConcurrentAggregationHearsEveryPartner(1, 2, 3, 4, 5);
     }
 
     /**
@@ -383,97 +312,72 @@ class Phase4E2ETest {
      * Tests that the butterfly aggregation handles unreachable partitions gracefully
      * by continuing with available partners and returning partial results.
      *
-     * <p>With 4 partitions (P0, P1, P2, P3) and P2 down:
+     * <p>With 4 partitions (P0, P1, P2, P3) and P2 down, aggregating one after another:
      * <ul>
-     *   <li>Round 0: P0↔P1 (ok), P2↔P3 (fail - P2 down)</li>
-     *   <li>Round 1: P0↔P2 (fail - P2 down), P1↔P3 (ok)</li>
+     *   <li>P3 gets nothing from P2 and then P1's violations.</li>
+     *   <li>P0 gets from P1 what P1 holds by then (its own and P3's), and nothing from P2.</li>
+     *   <li>P1, whose partners are P0 and P3, ends with everything reachable.</li>
      * </ul>
-     * Each partition should get its own violations + successful exchanges.
      */
     @Test
     void testPartitionFailureDuringAggregation() throws Exception {
-        // Create 4 partitions, but don't start server for partition 2
-        var partitions = new ArrayList<Partition>();
+        var four = new ArrayList<Partition>();
         for (int i = 0; i < 4; i++) {
             var partition = createPartition(i, 4);
-            partitions.add(partition);
+            four.add(partition);
             if (i != 2) { // Don't start server for partition 2 (simulate failure)
                 startServer(partition);
             }
         }
+        var own0 = domain(four.get(0).createLocalViolations(2));
+        var own1 = domain(four.get(1).createLocalViolations(3));
+        var own2 = domain(four.get(2).createLocalViolations(5)); // This partition will be unreachable
+        var own3 = domain(four.get(3).createLocalViolations(1));
+        var fromP1AndP3 = union(own1, own3);
+        var reachable = union(own0, fromP1AndP3);
 
-        // Create violations
-        partitions.get(0).createLocalViolations(2);
-        partitions.get(1).createLocalViolations(3);
-        partitions.get(2).createLocalViolations(5); // This partition will be unreachable
-        partitions.get(3).createLocalViolations(1);
+        var result3 = four.get(3).detectAndAggregate();
+        var result0 = four.get(0).detectAndAggregate();
+        var result1 = four.get(1).detectAndAggregate();
 
-        // P3 aggregates: Round 0 fails (P2 down), Round 1 succeeds (P1 has 3)
-        // P3 should have: 1 (own) + 3 (from P1) = 4 or more depending on timing
-        var result3 = partitions.get(3).detectAndAggregate();
-        assertTrue(result3.size() >= 1, "P3 should have at least its own violation");
-
-        // P0 and P1 can exchange in round 0, but both will fail in round 1 (P2/P3)
-        var result0 = partitions.get(0).detectAndAggregate();
-        var result1 = partitions.get(1).detectAndAggregate();
-
-        assertTrue(result0.size() >= 2, "P0 should have at least its own violations");
-        assertTrue(result1.size() >= 3, "P1 should have at least its own violations");
-
-        // Verify graceful degradation: we should get partial results, not all violations
-        // since P2 is down, we can't get the full 11 (2+3+5+1) everywhere
-        var totalUniqueReachable = 2 + 3 + 1; // P2's 5 are unreachable
-        var anyHasAllReachable = result0.size() == totalUniqueReachable ||
-                                  result1.size() == totalUniqueReachable ||
-                                  result3.size() == totalUniqueReachable;
-
-        System.out.printf("✓ Graceful degradation: P0=%d, P1=%d, P3=%d violations (P2 down with 5)%n",
-            result0.size(), result1.size(), result3.size());
+        assertEquals(6, reachable.size());
+        assertEquals(5, own2.size());
+        assertEquals(fromP1AndP3, result3);
+        assertEquals(List.of(2), result3.missingPartners());
+        assertEquals(reachable, result0);
+        assertEquals(List.of(2), result0.missingPartners());
+        assertEquals(reachable, result1);
     }
 
     /**
-     * Test 6: High violation count performance test.
+     * Test 6: High violation count test.
      * Tests system behavior with large number of violations.
      * Uses synchronized butterfly aggregation to ensure deterministic results.
      */
     @Test
+    void testHighViolationCount() throws Exception {
+        var four = startPartitions(4);
+        var expected = createViolations(four, 2500, 2500, 2500, 2500);
+
+        var results = executeSynchronizedAggregation(four);
+
+        assertEquals(10_000, expected.size());
+        for (int i = 0; i < 4; i++) {
+            assertEquals(expected, domain(results.get(i)), "Partition " + i + " should see all violations");
+        }
+    }
+
+    @Test
     @Tag("performance")
     void testHighViolationCountPerformance() throws Exception {
-        // Create 4 partitions
-        var partitions = new ArrayList<Partition>();
-        for (int i = 0; i < 4; i++) {
-            var partition = createPartition(i, 4);
-            partitions.add(partition);
-            startServer(partition);
-        }
+        var four = startPartitions(4);
+        createViolations(four, 2500, 2500, 2500, 2500);
 
-        // Brief pause to ensure all servers are fully ready
-        Thread.sleep(100);
-
-        // Create many violations (10K+ total)
-        var violationsPerPartition = 2500;
-        for (var partition : partitions) {
-            partition.createLocalViolations(violationsPerPartition);
-        }
-
-        // Aggregate using synchronized barrier-based approach
         var startTime = System.currentTimeMillis();
-        var results = executeSynchronizedAggregation(partitions);
+        executeSynchronizedAggregation(four);
         var duration = System.currentTimeMillis() - startTime;
 
-        // Verify all violations were aggregated
-        var expectedTotal = violationsPerPartition * 4;
-        for (int i = 0; i < 4; i++) {
-            assertEquals(expectedTotal, results.get(i).size(),
-                "Partition " + i + " should see all violations");
-        }
-
-        // Performance assertion: should complete in reasonable time
-        assertTrue(duration < 5000,
-            "High violation count should complete in < 5s, was: " + duration + "ms");
-
-        System.out.printf("✓ High violation count: %d violations aggregated in %dms (%.2f violations/ms)%n",
-            expectedTotal, duration, (double) expectedTotal / duration);
+        assertTrue(duration < 5000, "High violation count should complete in < 5s, was: " + duration + "ms");
     }
 
     /**
@@ -482,64 +386,81 @@ class Phase4E2ETest {
      */
     @Test
     void testSevenPartitionsStressTest() throws Exception {
-        // Create 7 partitions
-        var partitions = new ArrayList<Partition>();
-        for (int i = 0; i < 7; i++) {
-            var partition = createPartition(i, 7);
-            partitions.add(partition);
-            startServer(partition);
+        assertConcurrentAggregationHearsEveryPartner(10, 20, 30, 40, 50, 60, 70);
+    }
+
+    /**
+     * Aggregates on all partitions at once. With a number of partitions that is no power of two, and no barrier between
+     * rounds, what reaches a partition through a third one depends on who ran first. What does not: it holds its own
+     * violations and those of every partner it exchanged with, and nothing that no partition made.
+     */
+    private void assertConcurrentAggregationHearsEveryPartner(int... counts) throws Exception {
+        int total = counts.length;
+        var all = startPartitions(total);
+        var own = new ArrayList<Set<TwoOneBalanceChecker.BalanceViolation<MortonKey>>>();
+        var everything = new HashSet<TwoOneBalanceChecker.BalanceViolation<MortonKey>>();
+        for (int i = 0; i < total; i++) {
+            own.add(domain(all.get(i).createLocalViolations(counts[i])));
+            everything.addAll(own.get(i));
         }
 
-        // Create violations
-        for (int i = 0; i < 7; i++) {
-            partitions.get(i).createLocalViolations((i + 1) * 10); // 10, 20, 30, ..., 70
+        var futures = all.stream()
+                         .map(p -> java.util.concurrent.CompletableFuture.supplyAsync(p::detectAndAggregate))
+                         .toList();
+
+        for (int i = 0; i < total; i++) {
+            var result = futures.get(i).get(60, TimeUnit.SECONDS);
+            for (int round = 0; round < ButterflyPattern.requiredRounds(total); round++) {
+                var partner = ButterflyPattern.getPartner(i, round, total);
+                if (partner >= 0) {
+                    assertTrue(result.containsAll(own.get(partner)),
+                               "partition " + i + " should hold what partner " + partner + " made");
+                }
+            }
+            assertTrue(result.containsAll(own.get(i)), "partition " + i + " should hold its own violations");
+            assertTrue(everything.containsAll(result), "partition " + i + " holds a violation nobody made");
+            assertEquals(List.of(), result.missingPartners(), "every partner of partition " + i + " is up");
         }
-
-        // Aggregate CONCURRENTLY
-        var startTime = System.currentTimeMillis();
-        var futures = new ArrayList<java.util.concurrent.CompletableFuture<Set<TwoOneBalanceChecker.BalanceViolation<MortonKey>>>>();
-        for (var partition : partitions) {
-            var future = java.util.concurrent.CompletableFuture.supplyAsync(
-                () -> partition.detectAndAggregate()
-            );
-            futures.add(future);
-        }
-
-        // Wait for all to complete
-        var results = new ArrayList<Set<TwoOneBalanceChecker.BalanceViolation<MortonKey>>>();
-        for (var future : futures) {
-            results.add(future.join());
-        }
-        var duration = System.currentTimeMillis() - startTime;
-
-        // For non-power-of-2 (7 partitions), verify significant information exchange
-        var expectedTotal = 280; // 10 + 20 + 30 + 40 + 50 + 60 + 70
-        for (int i = 0; i < 7; i++) {
-            int count = results.get(i).size();
-            // Each partition should see at least its own violations
-            int minExpected = (i + 1) * 10;
-            assertTrue(count >= minExpected,
-                String.format("Partition %d should see at least %d violations, got %d", i, minExpected, count));
-
-            // And should see a significant fraction of total violations (>= 35%)
-            // Note: 35% threshold accounts for butterfly pattern limitations with non-power-of-2.
-            // Some partitions have limited exchange partners and may receive fewer violations
-            // depending on execution timing and butterfly pattern structure.
-            assertTrue(count >= expectedTotal * 0.35,
-                String.format("Partition %d should see >= 35%% of violations (>= %d), got %d",
-                    i, (int)(expectedTotal * 0.35), count));
-        }
-
-        System.out.printf("✓ Seven partitions: violations aggregated in %dms (min: %d, max: %d, avg: %.1f)%n",
-            duration,
-            results.stream().mapToInt(Set::size).min().orElse(0),
-            results.stream().mapToInt(Set::size).max().orElse(0),
-            results.stream().mapToInt(Set::size).average().orElse(0.0));
     }
 
     // ========================================================================================
     // Helper Methods and Classes
     // ========================================================================================
+
+    private List<Partition> startPartitions(int total) throws Exception {
+        var started = new ArrayList<Partition>();
+        for (int i = 0; i < total; i++) {
+            var partition = createPartition(i, total);
+            started.add(partition);
+            startServer(partition);
+        }
+        return started;
+    }
+
+    /** Creates {@code counts[i]} violations on partition i and returns them all. */
+    private static Set<TwoOneBalanceChecker.BalanceViolation<MortonKey>> createViolations(List<Partition> on,
+                                                                                        int... counts) {
+        var all = new HashSet<TwoOneBalanceChecker.BalanceViolation<MortonKey>>();
+        for (int i = 0; i < counts.length; i++) {
+            all.addAll(domain(on.get(i).createLocalViolations(counts[i])));
+        }
+        return all;
+    }
+
+    private static Set<TwoOneBalanceChecker.BalanceViolation<MortonKey>> domain(
+    Collection<BalanceViolation> protos) {
+        var violations = new HashSet<TwoOneBalanceChecker.BalanceViolation<MortonKey>>();
+        for (var proto : protos) {
+            violations.add(toDomainViolation(proto));
+        }
+        return violations;
+    }
+
+    private static <T> Set<T> union(Set<T> a, Set<T> b) {
+        var both = new HashSet<>(a);
+        both.addAll(b);
+        return both;
+    }
 
     /**
      * Creates a partition with the complete pipeline.
@@ -683,7 +604,8 @@ class Phase4E2ETest {
             // the violation-exchange path but required by the adapter contract).
             this.client = new InProcessBalanceCoordinatorClient(rank, serviceDiscovery);
             var exchange = new GrpcBalanceExchange<MortonKey, LongEntityID, String>(client, STRING_SERIALIZER, LongEntityID.class, MortonKey.class);
-            this.aggregator = new DistributedViolationAggregator<>(rank, totalPartitions, exchange, 2000);
+            // a hang guard, not a bound: a stalled runner must not turn a partner into a missing one
+            this.aggregator = new DistributedViolationAggregator<>(rank, totalPartitions, exchange, 60_000);
         }
 
         /**
@@ -707,7 +629,7 @@ class Phase4E2ETest {
         /**
          * Executes the complete pipeline: detection → aggregation → distribution.
          */
-        Set<TwoOneBalanceChecker.BalanceViolation<MortonKey>> detectAndAggregate() {
+        DistributedViolationAggregator.AggregatedViolations<MortonKey> detectAndAggregate() {
             // In a real system, ParallelViolationDetector would detect violations from the ghost layer.
             // For E2E testing we use pre-created violations. The wire-side proto violations are converted
             // to domain for the aggregator; the gRPC server/client wire (Path B and processViolations)

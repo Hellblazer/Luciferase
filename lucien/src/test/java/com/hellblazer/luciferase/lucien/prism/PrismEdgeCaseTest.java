@@ -1,5 +1,6 @@
 package com.hellblazer.luciferase.lucien.prism;
 
+import java.util.List;
 import static org.junit.jupiter.api.Assertions.*;
 
 import java.util.*;
@@ -202,20 +203,21 @@ public class PrismEdgeCaseTest {
     void testFrustumCullingEdgeCases() {
         // Insert entities; all must satisfy y <= x (S0 domain)
         // Use x = i*8, y = i*6 so y < x for all i > 0; i=0 gives (0,0) which is valid
+        var below = new java.util.HashSet<LongEntityID>();
         for (int i = 0; i < 10; i++) {
             float x = i * 8.0f;
             float y = i * 6.0f; // y <= x since 6 < 8 (y <= x for S0 domain)
-            prism.insert(new Point3f(x, y, 50.0f), (byte)10, "Frustum" + i);
+            below.add(prism.insert(new Point3f(x, y, 50.0f), (byte)10, "Frustum" + i));
         }
-        
-        // Degenerate frustum (all planes identical)
-        var plane = new Plane3D(0, 0, 1, -50);
+        var above = prism.insert(new Point3f(40.0f, 30.0f, 60.0f), (byte)10, "Above");
+
+        // Degenerate frustum (all planes identical): what is left is the half space z < 55
+        var plane = new Plane3D(0, 0, 1, -55);
         var degenerateFrustum = new Frustum3D(plane, plane, plane, plane, plane, plane);
-        var degenerateResults = prism.frustumCullVisible(degenerateFrustum);
-        // Should either return nothing or handle gracefully
-        assertNotNull(degenerateResults);
-        
-        // Inside-out frustum (normals pointing wrong way)
+        var degenerateResults = new java.util.HashSet<>(prism.frustumCullVisible(degenerateFrustum));
+        assertEquals(below, degenerateResults, "the entities below the plane, not " + above);
+
+        // Inside-out frustum (normals pointing wrong way): no point has x >= 100 and x <= -100
         var insideOutFrustum = new Frustum3D(
             new Plane3D(-1, 0, 0, 100),  // Left (inverted)
             new Plane3D(1, 0, 0, 100),   // Right (inverted)
@@ -224,8 +226,7 @@ public class PrismEdgeCaseTest {
             new Plane3D(0, 0, -1, 100),  // Near (inverted)
             new Plane3D(0, 0, 1, 100)    // Far (inverted)
         );
-        var insideOutResults = prism.frustumCullVisible(insideOutFrustum);
-        assertNotNull(insideOutResults);
+        assertEquals(List.of(), prism.frustumCullVisible(insideOutFrustum));
     }
     
     @Test
@@ -319,19 +320,22 @@ public class PrismEdgeCaseTest {
         // Create search triangle with normalized coordinates
         // World coordinates must be in [0,1) range for Triangle.fromWorldCoordinate
         var searchTriangle = Triangle.fromWorldCoordinate(
-            0.45f, 0.45f, 8  // Normalized coordinates
+            0.45f, 0.4f, 8  // Normalized coordinates
         );
-        
-        // Insert entities near boundary
-        for (int i = 0; i < 5; i++) {
-            float x = worldSize * 0.4f + i;
-            float y = worldSize * 0.4f - i;
-            prism.insert(new Point3f(x, y, 50.0f), (byte)10, "Boundary" + i);
+        var x = 0f;
+        var y = 0f;
+        for (var vertex : searchTriangle.getVertices()) {
+            x += vertex[0] / 3f * worldSize;
+            y += vertex[1] / 3f * worldSize;
         }
-        
-        // Query with boundary-touching triangle
-        var results = prism.findInTriangularRegion(searchTriangle, 0.0f, 100.0f);
-        assertNotNull(results);
-        // Should handle boundary case gracefully
+        var inside = prism.insert(new Point3f(x, y, 50.0f), (byte)10, "Inside");
+        prism.insert(new Point3f(x, y, 80.0f), (byte)10, "Above the layer");
+
+        // Insert entities away from the triangle, whose side is 1/256 of the world
+        for (int i = 0; i < 5; i++) {
+            prism.insert(new Point3f(worldSize * 0.3f + i, worldSize * 0.2f - i, 50.0f), (byte)10, "Outside" + i);
+        }
+
+        assertEquals(java.util.Set.of(inside), prism.findInTriangularRegion(searchTriangle, 0.0f, 70.0f));
     }
 }
