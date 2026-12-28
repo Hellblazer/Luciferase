@@ -269,8 +269,8 @@ class ServerReverifyingInterceptorTest {
         assertEquals(dialedBefore, channel.calls.size(), "nothing was dialled while the reset runs");
 
         releaseReset.countDown();
-        winner.join(30_000);
-        loser.join(30_000);
+        assertTrue(winner.join(java.time.Duration.ofSeconds(30)), "the resetting call returns");
+        assertTrue(loser.join(java.time.Duration.ofSeconds(30)), "the waiting call returns");
         assertEquals(dialedBefore + 2, channel.calls.size(), "both calls go out once the reset is done");
     }
 
