@@ -400,6 +400,40 @@ class HandoverScenarioTest {
     }
 
     /**
+     * A node that owes a state to itself has started again, so the state is lost. Its stores hold the copy of the
+     * snapshot that the first checkpoint gave them. A second checkpoint, after its new run is open, finds the same wait:
+     * the copy is not the state, and the node goes on waiting for its release (RDR-025, "Restart").
+     */
+    @Test
+    void aSecondCheckpointDoesNotMakeASnapshotCopyTheStateThatIsOwed() {
+        decideTheMove();
+        world.catchUp(world.b());
+        world.b().crash();
+        world.catchUp(world.c());
+        world.c().reassignment = Reassignment.start(B, A, world.c().maps);
+        world.c().tick();
+        world.decide(world.only(C));
+        world.catchUp(world.c());
+
+        world.a().crash();
+        world.a().restartFromCheckpoint(world.c().maps.checkpoint(), world.c().log.height());
+        world.a().tick();
+        world.decide(world.only(A));
+        world.catchUp(world.a()); // its new run is open, and the release is submitted but not decided
+        world.catchUp(world.c());
+        var owed = new OwnershipMap.Wait(A, 1);
+        assertEquals(owed, awaited(world.a()));
+
+        world.a().restartFrom(world.c().maps.checkpoint(), world.c().log.height());
+        assertEquals(List.of(), world.runners(entity), "it runs the copy as the state that it owes");
+        assertFalse(world.a().states.holds(entity, owed), "it holds the copy for sending");
+
+        world.settle(world.b());
+        assertEquals(List.of(world.a()), world.runners(entity));
+        assertTrue(world.a().maps.ownership().waiting().isEmpty());
+    }
+
+    /**
      * A copy of a state message that comes after the tombstone of its entity has been dropped: the map has no record of
      * the entity, so only the node's own memory of the removal tells the copy from a message for a move to come. A
      * caller that uses the identifier again still gets the later entity's state through.

@@ -120,7 +120,8 @@ public final class HandoverStates {
     /**
      * The node's maps {@code before} were replaced by a checkpoint's, {@code after}, which delivers no effects. The node
      * calls this before it brings its stores to the new maps. An entity whose state they now wait for this node to send
-     * is held, if a store still has it.
+     * is held, if a store still has it. Not for a wait that {@code before} had already: a node that had that state holds
+     * it, so what one that does not has in its stores is a copy of a snapshot, and it releases the entity.
      *
      * @param outbox  the node's, before it is told of the restore
      * @param current as in {@link #applied}
@@ -140,7 +141,7 @@ public final class HandoverStates {
                 // where the entity is its own again: the store is about to be built from the snapshot, and takeUp
                 // writes the held state over it.
                 hold(id, wait.version(), had.removed(), current.apply(id));
-            } else if (opened && !holds(id, wait)) {
+            } else if (opened && !wait.equals(before.ownership().awaited(id).orElse(null)) && !holds(id, wait)) {
                 hold(id, wait.version(), outbox.holdsRemoval(id, wait.version() - 1), current.apply(id));
             }
         }
