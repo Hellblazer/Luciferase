@@ -472,6 +472,7 @@ class GhostBoundarySyncTest {
 
         // Expire and clear
         sync.expireStaleGhosts(700L);  // Beyond TTL
+        assertEquals(1, sync.getExpiredGhostCount());
         sync.clearExpiredGhosts();
 
         assertEquals(0, sync.getExpiredGhostCount(),
