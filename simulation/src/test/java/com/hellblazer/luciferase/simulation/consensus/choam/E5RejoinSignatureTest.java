@@ -431,7 +431,8 @@ class E5RejoinSignatureTest {
      * so this asks its committee directly and crosses no router.
      */
     private static SubmitResult offer(ChoamCluster.Node node) throws IOException {
-        var transaction = Session.transactionOf(node.member().getId(), 1, LedgerExecutor.message(-1, 64),
+        var transaction = Session.transactionOf(node.member().getId(), 1, node.choam().getViewId(),
+                                                LedgerExecutor.message(-1, 64),
                                                 node.member());
         try (var link = node.choam().submissionComm().connect(node.member())) {
             return link.submit(transaction);

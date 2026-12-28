@@ -241,7 +241,8 @@ final class OwnershipNodeMain {
                                          OwnershipNode.Fault.NONE, this::send);
                 var receiver = node;
                 member = new NetworkNode(plan, index, directory, bind, log, this::viewed,
-                                         (from, message) -> sound(() -> receiver.receive(from, message)));
+                                         (from, message) -> sound(() -> receiver.receive(from, message)),
+                                         () -> records.write("votedOut"));
                 network = member;
                 if (begin(node, member)) {
                     end(node);

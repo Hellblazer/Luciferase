@@ -15,6 +15,8 @@ import com.hellblazer.delos.ethereal.memberships.comm.GossiperClient;
 import com.hellblazer.delos.ethereal.memberships.comm.GossiperServer;
 import com.hellblazer.delos.ethereal.memberships.comm.GossiperService;
 import com.hellblazer.delos.ethereal.proto.ContextUpdate;
+import com.hellblazer.delos.ethereal.proto.EpochAnswer;
+import com.hellblazer.delos.ethereal.proto.EpochAsked;
 import com.hellblazer.delos.ethereal.proto.Gossip;
 import com.hellblazer.delos.ethereal.proto.Update;
 import com.hellblazer.delos.utils.Utils;
@@ -349,6 +351,11 @@ class ChoamClusterTest {
             public Update gossip(Gossip request, Digest from) {
                 served.countDown();
                 throw new RejectedExecutionException("left unanswered");
+            }
+
+            @Override
+            public EpochAnswer ordered(EpochAsked asked, Digest from) {
+                return EpochAnswer.getDefaultInstance();
             }
 
             @Override
