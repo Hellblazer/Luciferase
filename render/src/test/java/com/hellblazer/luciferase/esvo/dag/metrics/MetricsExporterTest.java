@@ -47,8 +47,9 @@ class MetricsExporterTest {
         assertTrue(lines.get(0).contains("compressedNodeCount"));
 
         var dataLine = lines.get(1);
-        assertTrue(dataLine.contains("100")); // sourceNodeCount
-        assertTrue(dataLine.contains("500")); // compressedNodeCount
+        var columns = dataLine.split(",");
+        assertEquals("500", columns[1]); // sourceNodeCount
+        assertEquals("100", columns[2]); // compressedNodeCount
     }
 
     @Test
@@ -215,17 +216,27 @@ class MetricsExporterTest {
     }
 
     @Test
-    void testGracefulErrorHandling() {
-        // Invalid path (read-only root on Unix)
-        var invalidPath = Path.of("/dev/null/invalid/path.csv");
-        var exporter = new FileMetricsExporter(invalidPath, FileMetricsExporter.Format.CSV);
-
+    void testGracefulErrorHandling() throws Exception {
+        // a directory where the file should be: the write fails
+        var target = tempDir.resolve("blocked.csv");
+        Files.createDirectory(target);
+        var exporter = new FileMetricsExporter(target, FileMetricsExporter.Format.CSV);
         var metrics = new CompressionMetrics(100, 500, 10, 50, Duration.ofMillis(123), 0L);
 
         // Should log warning but not throw
         assertDoesNotThrow(() -> exporter.exportCompression(metrics));
-        assertDoesNotThrow(() -> exporter.close());
-        assertFalse(Files.exists(invalidPath), "nothing can be written under /dev/null");
+
+        // the failure does not stick: with the path free, the next export writes the header and its line
+        Files.delete(target);
+        exporter.exportCompression(metrics);
+        exporter.close();
+
+        var lines = Files.readAllLines(target);
+        assertEquals(2, lines.size());
+        assertTrue(lines.get(0).startsWith("timestamp,sourceNodeCount"), lines.get(0));
+        var columns = lines.get(1).split(",");
+        assertEquals("500", columns[1]); // sourceNodeCount
+        assertEquals("100", columns[2]); // compressedNodeCount
     }
 
     @Test
