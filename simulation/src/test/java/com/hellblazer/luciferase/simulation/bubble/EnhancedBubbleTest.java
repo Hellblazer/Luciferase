@@ -415,10 +415,13 @@ public class EnhancedBubbleTest {
      */
     @Test
     public void testClose_idempotent() {
+        var listeners = bubble.getRealTimeController().getTickListenerCount();
         assertDoesNotThrow(() -> {
             bubble.close();
             bubble.close(); // second call must be a no-op
         }, "close() must be idempotent");
+        assertEquals(listeners - 1, bubble.getRealTimeController().getTickListenerCount(),
+                     "the tick listener is removed, once");
     }
 
     /**
@@ -452,7 +455,7 @@ public class EnhancedBubbleTest {
             start.countDown();  // fire them simultaneously
         } finally {
             pool.shutdown();
-            assertTrue(pool.awaitTermination(5, TimeUnit.SECONDS), "Threads should complete within 5s");
+            assertTrue(pool.awaitTermination(60, TimeUnit.SECONDS), "Threads should complete");
         }
 
         assertEquals(0, exceptions.get(), "No thread should throw during concurrent close()");

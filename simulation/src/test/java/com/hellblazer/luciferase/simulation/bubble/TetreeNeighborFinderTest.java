@@ -268,7 +268,7 @@ class TetreeNeighborFinderTest {
                         var neighbors = finder.findNeighbors(key);
                         assertThat(neighbors).isNotNull();
                     }
-                } catch (Exception e) {
+                } catch (Throwable e) {
                     errors.incrementAndGet();
                 } finally {
                     latch.countDown();
@@ -276,7 +276,7 @@ class TetreeNeighborFinderTest {
             }).start();
         }
 
-        latch.await();
+        assertThat(latch.await(60, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
         assertThat(errors.get()).isZero();
     }
 

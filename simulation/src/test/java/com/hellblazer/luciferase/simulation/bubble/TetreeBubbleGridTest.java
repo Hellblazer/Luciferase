@@ -100,19 +100,19 @@ class TetreeBubbleGridTest {
     void testGetNeighbors_ReturnsEnhancedBubbles() {
         grid.createBubbles(10, (byte) 2, 16L);
 
-        // Create test bubbles at adjacent positions
-        var key1 = TetreeKey.create((byte) 2, 0L, 0L);
-        var key2 = TetreeKey.create((byte) 2, 1L, 0L);
-
-        // If both keys have bubbles, they might be neighbors
-        if (grid.containsBubble(key1) && grid.containsBubble(key2)) {
-            var neighbors = grid.getNeighbors(key1);
-            assertThat(neighbors).isNotNull();
-            // All neighbors should be EnhancedBubble instances
-            for (var neighbor : neighbors) {
-                assertThat(neighbor).isInstanceOf(EnhancedBubble.class);
-            }
+        int related = 0;
+        for (var bubble : grid.getAllBubbles()) {
+            var key = grid.getKeyForBubble(bubble.id());
+            // the root, which the grid also uses, has no neighbor; the helper takes deeper keys only
+            var expected = key.getLevel() == 0 ? java.util.List.<EnhancedBubble>of()
+                                               : vertexSharing(key).stream()
+                                                                   .filter(grid::containsBubble)
+                                                                   .map(grid::getBubble)
+                                                                   .toList();
+            assertThat(grid.getNeighbors(key)).containsExactlyInAnyOrderElementsOf(expected);
+            related += expected.size();
         }
+        assertThat(related).as("some of the ten bubbles touch").isPositive();
     }
 
     @Test
@@ -135,20 +135,22 @@ class TetreeBubbleGridTest {
     void testUpdateBubbleBounds() {
         grid.createBubbles(4, (byte) 1, 16L);
 
-        var bubbles = grid.getAllBubbles();
-        assertThat(bubbles).isNotEmpty();
-
-        var bubble = bubbles.iterator().next();
+        var bubble = grid.getAllBubbles().iterator().next();
+        var key = grid.getKeyForBubble(bubble.id());
 
         // Add entities to bubble to change bounds
-        bubble.addEntity("entity1", new Point3f(100f, 100f, 100f), "content1");
-        bubble.addEntity("entity2", new Point3f(200f, 200f, 200f), "content2");
+        var first = new Point3f(100f, 100f, 100f);
+        var second = new Point3f(200f, 200f, 200f);
+        bubble.addEntity("entity1", first, "content1");
+        bubble.addEntity("entity2", second, "content2");
 
-        var newBounds = bubble.bounds();
+        grid.updateBubbleBounds(key, bubble.bounds());
 
-        // Update shouldn't throw exception
-        // Note: We need to find the key for this bubble - this is a limitation of current design
-        // For now, just verify the method exists and can be called
+        assertThat(bubble.bounds().contains(first)).isTrue();
+        assertThat(bubble.bounds().contains(second)).isTrue();
+        var absent = TetreeKey.create((byte) 7, 0L, 0L);
+        assertThatThrownBy(() -> grid.updateBubbleBounds(absent, bubble.bounds()))
+            .isInstanceOf(java.util.NoSuchElementException.class);
     }
 
     @Test
@@ -273,7 +275,7 @@ class TetreeBubbleGridTest {
                         var allBubbles = grid.getAllBubbles();
                         assertThat(allBubbles).isNotEmpty();
                     }
-                } catch (Exception e) {
+                } catch (Throwable e) {
                     errors.incrementAndGet();
                 } finally {
                     latch.countDown();
@@ -281,7 +283,7 @@ class TetreeBubbleGridTest {
             }).start();
         }
 
-        latch.await();
+        assertThat(latch.await(60, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
         assertThat(errors.get()).isZero();
     }
 
@@ -309,7 +311,7 @@ class TetreeBubbleGridTest {
                             );
                         }
                     }
-                } catch (Exception e) {
+                } catch (Throwable e) {
                     errors.incrementAndGet();
                 } finally {
                     latch.countDown();
@@ -317,8 +319,9 @@ class TetreeBubbleGridTest {
             }).start();
         }
 
-        latch.await();
+        assertThat(latch.await(60, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
         assertThat(errors.get()).isZero();
+        assertThat(allBubbles.stream().mapToInt(EnhancedBubble::entityCount).sum()).isEqualTo(numWriters * 50);
     }
 
     @Test
