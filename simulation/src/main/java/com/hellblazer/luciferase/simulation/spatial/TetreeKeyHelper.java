@@ -55,8 +55,8 @@ public class TetreeKeyHelper {
      * @return TetreeKey for the tetrahedron containing the point, or null if outside bounds
      */
     public static TetreeKey<?> positionToKey(float x, float y, float z, byte level) {
-        // Past the far faces of the unit cube there is no tetrahedron; the clamp below is for the faces themselves.
-        if (x > 1.0f || y > 1.0f || z > 1.0f) {
+        // Outside the unit cube there is no tetrahedron (NaN is outside); the clamp below is for the far faces.
+        if (!(x >= 0.0f && x <= 1.0f && y >= 0.0f && y <= 1.0f && z >= 0.0f && z <= 1.0f)) {
             return null;
         }
 
