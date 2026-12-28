@@ -540,6 +540,8 @@ class RegionBuilderTest {
             var done = new CountDownLatch(threads);
             var maxObserved = new AtomicInteger(0);
             var stopSampler = new AtomicBoolean(false);
+            var accepted = new AtomicInteger(0);
+            var unexpected = new java.util.concurrent.ConcurrentLinkedQueue<Throwable>();
 
             var sampler = new Thread(() -> {
                 while (!stopSampler.get()) {
@@ -560,13 +562,14 @@ class RegionBuilderTest {
                                 RegionBuilder.BuildType.ESVO, 1000L + id);
                             try {
                                 builder.build(req);
+                                accepted.incrementAndGet();
                             } catch (RegionBuilder.BuildQueueFullException
                                      | RegionBuilder.CircuitBreakerOpenException ignored) {
                                 // expected once the queue saturates
                             }
                         }
-                    } catch (Exception ignored) {
-                        // barrier/interrupt — irrelevant to the invariant
+                    } catch (Throwable e) {
+                        unexpected.add(e);
                     } finally {
                         done.countDown();
                     }
@@ -579,6 +582,8 @@ class RegionBuilderTest {
             assertFalse(sampler.isAlive(), "thread did not finish");
             pool.shutdownNow();
 
+            assertEquals(List.of(), List.copyOf(unexpected), "only backpressure rejections are expected");
+            assertTrue(accepted.get() > 0, "some builds must have been admitted");
             assertTrue(maxObserved.get() <= maxQueueDepth,
                        "queue depth must never exceed maxQueueDepth under concurrent submission (no TOCTOU "
                        + "overflow); observed max " + maxObserved.get() + " > " + maxQueueDepth);
@@ -868,6 +873,8 @@ class RegionBuilderTest {
         var builder = new RegionBuilder(1, 5, 10, 64, 60_000L, 3, held);
         var first = builder.build(request(1, true, 1));
         var second = builder.build(request(2, false, 2));
+
+        assertEquals(2, builder.getQueueDepth());
 
         builder.close();   // nothing has run: the held tasks are dropped
 

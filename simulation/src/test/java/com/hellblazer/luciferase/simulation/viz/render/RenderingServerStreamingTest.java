@@ -10,6 +10,7 @@ package com.hellblazer.luciferase.simulation.viz.render;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.hellblazer.luciferase.common.time.Clock;
+import com.hellblazer.luciferase.simulation.viz.render.protocol.BinaryFrameCodec;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Tag;
@@ -21,9 +22,11 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.WebSocket;
 import java.nio.ByteBuffer;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Random;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -162,74 +165,37 @@ class RenderingServerStreamingTest {
 
     @Test
     void testClientRegistration() throws Exception {
-        var messageReceived = new CompletableFuture<String>();
-        var ws = connectWebSocket(messageReceived);
+        var frames = new CopyOnWriteArrayList<ByteBuffer>();
+        var ws = connectWebSocketWithBinaryCaptureList(frames);
+        server.getRegionManager().updateEntity("entity", 128, 128, 10, "PREY");
 
-        // Send REGISTER_CLIENT message
-        var registerMsg = Map.of(
-            "type", "REGISTER_CLIENT",
-            "clientId", "test-client-1",
-            "viewport", createViewportJson(
-                new Point3f(512, 512, 100),
-                new Point3f(512, 512, 0),
-                new Vector3f(0, 1, 0),
-                60.0f, 16.0f / 9.0f, 1.0f, 1000.0f
-            )
-        );
+        sendRegisterClientWithViewport(ws, "test-client-1", new Point3f(128, 128, 100));
 
-        ws.sendText(JSON.writeValueAsString(registerMsg), true).get(TIMEOUT_SECONDS, TimeUnit.SECONDS);
-
-        // Wait for response (or timeout if none expected)
-        try {
-            var response = messageReceived.get(2, TimeUnit.SECONDS);
-            log("Received response: {}", response);
-            // Server may send acknowledgment or remain silent - both are valid
-        } catch (TimeoutException e) {
-            // No response is acceptable for REGISTER_CLIENT
-            log("No response to REGISTER_CLIENT (expected)");
-        }
-
-        // Verify client is registered (via server internals if accessible)
-        var regionStreamer = getRegionStreamerFromServer();
-        assertEquals(1, regionStreamer.connectedClientCount(), "Should have 1 connected client");
+        // the server sends no reply to a registration: the frame of the viewed region is its effect
+        awaitFrames(frames, 1);
+        assertEquals(List.of(regionKey(128, 128, 10)), keys(frames));
+        assertEquals(1, getRegionStreamerFromServer().connectedClientCount(), "Should have 1 connected client");
     }
 
     // --- Test 3: Viewport Update ---
 
     @Test
     void testViewportUpdate() throws Exception {
-        var messageReceived = new CompletableFuture<String>();
-        var ws = connectWebSocket(messageReceived);
+        var frames = new CopyOnWriteArrayList<ByteBuffer>();
+        var ws = connectWebSocketWithBinaryCaptureList(frames);
+        var regionManager = server.getRegionManager();
+        regionManager.updateEntity("near", 128, 128, 10, "PREY");
+        regionManager.updateEntity("far", 640, 640, 10, "PREY");
 
-        // Register client first
-        sendRegisterClient(ws, "test-client-2");
+        sendRegisterClientWithViewport(ws, "test-client-2", new Point3f(128, 128, 100));
+        awaitFrames(frames, 1);
+        assertEquals(List.of(regionKey(128, 128, 10)), keys(frames), "only the viewed region is streamed");
 
-        // Send UPDATE_VIEWPORT message
-        var updateMsg = Map.of(
-            "type", "UPDATE_VIEWPORT",
-            "clientId", "test-client-2",
-            "viewport", createViewportJson(
-                new Point3f(256, 256, 100),  // Different position
-                new Point3f(256, 256, 0),
-                new Vector3f(0, 1, 0),
-                60.0f, 16.0f / 9.0f, 1.0f, 1000.0f
-            )
-        );
+        sendUpdateViewport(ws, "test-client-2", new Point3f(640, 640, 100));
 
-        messageReceived = new CompletableFuture<>();  // Reset for update response
-        ws.sendText(JSON.writeValueAsString(updateMsg), true).get(TIMEOUT_SECONDS, TimeUnit.SECONDS);
-
-        // Wait for response or timeout
-        try {
-            messageReceived.get(2, TimeUnit.SECONDS);
-        } catch (TimeoutException e) {
-            // No response is acceptable
-        }
-
-        // Verify viewport was updated (streaming continues)
-        assertFalse(ws.isOutputClosed(), "WebSocket should remain open after viewport update");
-        assertEquals(1, getRegionStreamerFromServer().connectedClientCount(),
-            "Client should remain connected after viewport update");
+        awaitFrames(frames, 2);
+        assertEquals(List.of(regionKey(128, 128, 10), regionKey(640, 640, 10)), keys(frames),
+                     "the update brings the region now in view");
     }
 
     // --- Test 4: Binary Frame Delivery ---
@@ -305,31 +271,23 @@ class RenderingServerStreamingTest {
 
     @Test
     void testViewportDiffOnlyChangedRegions() throws Exception {
-        var binaryFrames = new CopyOnWriteArrayList<ByteBuffer>();
-        var ws = connectWebSocketWithBinaryCaptureList(binaryFrames);
-
-        // Register client at position 1
-        sendRegisterClientWithViewport(ws, "diff-client", new Point3f(100, 100, 100));
-
-        // Add entities
+        var frames = new CopyOnWriteArrayList<ByteBuffer>();
+        var ws = connectWebSocketWithBinaryCaptureList(frames);
         var regionManager = server.getRegionManager();
-        for (int i = 0; i < 5; i++) {
-            regionManager.updateEntity("entity-" + i, 100 + i, 100 + i, 10, "PREY");
-        }
+        regionManager.updateEntity("left", 128, 128, 10, "PREY");
+        regionManager.updateEntity("right", 384, 128, 10, "PREY");
 
-        Thread.sleep(500);
-        int framesAfterFirst = binaryFrames.size();
-        log("Frames after initial viewport: {}", framesAfterFirst);
+        sendRegisterClientWithViewport(ws, "diff-client", new Point3f(128, 128, 60));
+        awaitFrames(frames, 1);
+        assertEquals(List.of(regionKey(128, 128, 10)), keys(frames));
 
-        // Move viewport to different region
-        sendUpdateViewport(ws, "diff-client", new Point3f(500, 500, 100));
+        // widen the view to both regions, keeping the left one at the same level of detail
+        sendUpdateViewport(ws, "diff-client", new Point3f(220, 128, 110));
 
-        Thread.sleep(500);
-        int framesAfterUpdate = binaryFrames.size();
-        log("Frames after viewport update: {}", framesAfterUpdate);
-
-        // Viewport change should potentially trigger new frames (if regions built)
-        assertTrue(framesAfterUpdate >= framesAfterFirst, "Viewport update may trigger frames");
+        // a re-send of the cached left frame would be queued ahead of the right one, which has to be built
+        awaitFrames(frames, 2);
+        assertEquals(List.of(regionKey(128, 128, 10), regionKey(384, 128, 10)), keys(frames),
+                     "the region already sent is not sent again");
     }
 
     // --- Test 7: Client Disconnect Cleanup ---
@@ -340,12 +298,12 @@ class RenderingServerStreamingTest {
         sendRegisterClient(ws, "cleanup-client");
 
         var streamer = getRegionStreamerFromServer();
-        assertEquals(1, streamer.connectedClientCount(), "Should have 1 client");
+        awaitClients(1);
 
         // Disconnect
         ws.sendClose(WebSocket.NORMAL_CLOSURE, "Test disconnect").get(TIMEOUT_SECONDS, TimeUnit.SECONDS);
-        Thread.sleep(200);  // Allow cleanup
 
+        awaitClients(0);
         assertEquals(0, streamer.connectedClientCount(), "Should have 0 clients after disconnect");
     }
 
@@ -359,32 +317,17 @@ class RenderingServerStreamingTest {
         // Send invalid JSON
         ws.sendText("not valid json", true).get(TIMEOUT_SECONDS, TimeUnit.SECONDS);
 
-        // Expect error response
-        try {
-            var error = errorReceived.get(2, TimeUnit.SECONDS);
-            assertTrue(error.contains("ERROR") || error.contains("error"),
-                "Error response should contain 'ERROR' or 'error', got: " + error);
-
-            // Verify error is valid JSON
-            var errorJson = JSON.readTree(error);
-            assertTrue(errorJson.has("type"), "Error response should have 'type' field");
-            assertEquals("ERROR", errorJson.get("type").asText(),
-                "Error type should be 'ERROR'");
-
-            log("Received error: {}", error);
-        } catch (TimeoutException e) {
-            log("No error response (server may silently ignore invalid messages)");
-        }
+        var errorJson = JSON.readTree(errorReceived.get(10, TimeUnit.SECONDS));
+        assertEquals("ERROR", errorJson.get("type").asText(), "Error type should be 'ERROR'");
+        assertTrue(errorJson.get("message").asText().startsWith("Invalid JSON"), errorJson.toString());
     }
 
     // --- Test 9: Backpressure ---
 
     @Test
     void testBackpressureSlowClient() throws Exception {
-        var ws = connectWebSocket(new CompletableFuture<>());
-        sendRegisterClient(ws, "slow-client");
-
-        // Add many entities to trigger many builds
+        var frames = new CopyOnWriteArrayList<ByteBuffer>();
+        var ws = connectWebSocketWithBinaryCaptureList(frames);
         var regionManager = server.getRegionManager();
         for (int x = 0; x < 10; x++) {
             for (int y = 0; y < 10; y++) {
@@ -393,11 +336,12 @@ class RenderingServerStreamingTest {
             }
         }
 
-        // Wait for streaming to attempt delivery
-        Thread.sleep(2000);
+        sendRegisterClient(ws, "slow-client");
 
-        // Verify server didn't crash (backpressure should skip overloaded client)
+        // many builds at once: the client is still served and the server stays up
+        awaitFrames(frames, 1);
         assertTrue(server.isStarted(), "Server should still be running after backpressure");
+        assertEquals(1, getRegionStreamerFromServer().connectedClientCount());
     }
 
     // --- Test 10: Streaming Performance ---
@@ -431,25 +375,35 @@ class RenderingServerStreamingTest {
     void testStressManyClientsAndRegions() throws Exception {
         var clients = new ArrayList<WebSocket>();
 
+        var frames = new ArrayList<List<ByteBuffer>>();
+
         // Connect 5 clients
         for (int i = 0; i < 5; i++) {
-            var ws = connectWebSocket(new CompletableFuture<>());
+            var received = new CopyOnWriteArrayList<ByteBuffer>();
+            var ws = connectWebSocketWithBinaryCaptureList(received);
             sendRegisterClientWithViewport(ws, "stress-client-" + i,
                 new Point3f(100 + i * 100, 100 + i * 100, 100));
             clients.add(ws);
+            frames.add(received);
         }
 
         // Add many entities across multiple regions
         var regionManager = server.getRegionManager();
+        var random = new Random(42);
         for (int i = 0; i < 100; i++) {
             regionManager.updateEntity("stress-entity-" + i,
-                (float) (Math.random() * 1024),
-                (float) (Math.random() * 1024),
+                random.nextFloat() * 1024,
+                random.nextFloat() * 1024,
                 10, "PREY");
         }
+        // one entity under each camera, so that every client has a region to be sent
+        for (int i = 0; i < 5; i++) {
+            regionManager.updateEntity("under-client-" + i, 100 + i * 100, 100 + i * 100, 10, "PREY");
+        }
 
-        // Let system stabilize
-        Thread.sleep(2000);
+        for (var received : frames) {
+            awaitFrames(received, 1);
+        }
 
         // Verify all clients still connected
         var streamer = getRegionStreamerFromServer();
@@ -476,6 +430,7 @@ class RenderingServerStreamingTest {
         }
 
         var streamer = getRegionStreamerFromServer();
+        awaitClients(10);
         assertEquals(10, streamer.connectedClientCount(),
             "Should have exactly 10 clients at limit");
 
@@ -515,23 +470,20 @@ class RenderingServerStreamingTest {
 
     @Test
     void testEmptyViewportNoEntities() throws Exception {
-        var binaryFrames = new CopyOnWriteArrayList<ByteBuffer>();
-        var ws = connectWebSocketWithBinaryCaptureList(binaryFrames);
+        var emptyFrames = new CopyOnWriteArrayList<ByteBuffer>();
+        var ws = connectWebSocketWithBinaryCaptureList(emptyFrames);
+        sendRegisterClientWithViewport(ws, "empty-viewport-client", new Point3f(900, 900, 100));
 
-        // Register client with valid viewport
-        sendRegisterClient(ws, "empty-viewport-client");
+        // a second client with something in view shows that streaming cycles ran after both registered
+        var frames = new CopyOnWriteArrayList<ByteBuffer>();
+        var other = connectWebSocketWithBinaryCaptureList(frames);
+        sendRegisterClientWithViewport(other, "busy-client", new Point3f(128, 128, 100));
+        server.getRegionManager().updateEntity("entity", 128, 128, 10, "PREY");
+        awaitFrames(frames, 1);
 
-        // Don't add any entities - viewport is empty
-
-        Thread.sleep(1000);  // Wait for streaming cycles
-
-        // Verify no frames sent for empty viewport (or empty frames)
-        log("Frames received for empty viewport: {}", binaryFrames.size());
-
-        // Server may send empty frames or no frames - both valid
-        // Just verify server didn't crash
+        assertEquals(List.of(), emptyFrames, "nothing is streamed for an empty viewport");
         assertTrue(server.isStarted(), "Server should remain running with empty viewport");
-        assertEquals(1, getRegionStreamerFromServer().connectedClientCount(),
+        assertEquals(2, getRegionStreamerFromServer().connectedClientCount(),
             "Client should remain connected with empty viewport");
     }
 
@@ -564,9 +516,8 @@ class RenderingServerStreamingTest {
         assertTrue(latch.await(10, TimeUnit.SECONDS),
             "All connection attempts should complete within timeout");
 
-        Thread.sleep(200);  // Allow registration to process
-
         // Verify expected number of clients connected
+        awaitClients(5);
         var actualCount = getRegionStreamerFromServer().connectedClientCount();
         assertEquals(5, actualCount,
             "Should have 5 concurrent clients connected, got " + actualCount);
@@ -617,30 +568,20 @@ class RenderingServerStreamingTest {
 
     @Test
     void testDisconnectDuringActiveStreaming() throws Exception {
-        var binaryFrames = new CopyOnWriteArrayList<ByteBuffer>();
-        var ws = connectWebSocketWithBinaryCaptureList(binaryFrames);
-
-        sendRegisterClient(ws, "disconnect-during-stream");
-
-        // Add entities to trigger active streaming
+        var frames = new CopyOnWriteArrayList<ByteBuffer>();
+        var ws = connectWebSocketWithBinaryCaptureList(frames);
         var regionManager = server.getRegionManager();
         for (int i = 0; i < 20; i++) {
             regionManager.updateEntity("stream-entity-" + i, 100 + i, 100 + i, 10, "PREY");
         }
 
-        Thread.sleep(200);  // Start streaming
+        sendRegisterClientWithViewport(ws, "disconnect-during-stream", new Point3f(128, 128, 100));
+        awaitFrames(frames, 1);  // streaming is active
 
-        // Disconnect abruptly during streaming
         ws.sendClose(WebSocket.NORMAL_CLOSURE, "Abrupt disconnect")
           .get(TIMEOUT_SECONDS, TimeUnit.SECONDS);
 
-        Thread.sleep(200);  // Allow cleanup
-
-        // Verify clean disconnect - no clients remain
-        assertEquals(0, getRegionStreamerFromServer().connectedClientCount(),
-            "Should have 0 clients after disconnect during streaming");
-
-        // Verify server didn't crash
+        awaitClients(0);
         assertTrue(server.isStarted(),
             "Server should remain running after disconnect during streaming");
     }
@@ -649,19 +590,20 @@ class RenderingServerStreamingTest {
 
     @Test
     void testRapidViewportUpdates() throws Exception {
-        var ws = connectWebSocket(new CompletableFuture<>());
-        sendRegisterClient(ws, "rapid-update-client");
+        var frames = new CopyOnWriteArrayList<ByteBuffer>();
+        var ws = connectWebSocketWithBinaryCaptureList(frames);
+        server.getRegionManager().updateEntity("target", 640, 640, 10, "PREY");
+        sendRegisterClientWithViewport(ws, "rapid-update-client", new Point3f(128, 128, 100));
 
-        // Send 10 rapid viewport updates
-        for (int i = 0; i < 10; i++) {
-            var position = new Point3f(100 + i * 50, 100 + i * 50, 100);
+        // ten updates back to back, the last one looking at the only occupied region
+        for (int i = 0; i < 9; i++) {
+            var position = new Point3f(100 + i * 10, 100 + i * 10, 100);
             sendUpdateViewport(ws, "rapid-update-client", position);
-            Thread.sleep(10);  // Very fast updates (100/sec)
         }
+        sendUpdateViewport(ws, "rapid-update-client", new Point3f(640, 640, 100));
 
-        Thread.sleep(200);  // Allow processing
-
-        // Verify client still connected and server stable
+        awaitFrames(frames, 1);
+        assertEquals(List.of(regionKey(640, 640, 10)), keys(frames), "the last viewport is the one in force");
         assertEquals(1, getRegionStreamerFromServer().connectedClientCount(),
             "Client should remain connected after rapid updates");
         assertTrue(server.isStarted(),
@@ -829,9 +771,6 @@ class RenderingServerStreamingTest {
         );
 
         ws.sendText(JSON.writeValueAsString(registerMsg), true).get(TIMEOUT_SECONDS, TimeUnit.SECONDS);
-
-        // Wait briefly for registration to complete
-        Thread.sleep(100);
     }
 
     /**
@@ -868,6 +807,24 @@ class RenderingServerStreamingTest {
             "nearPlane", nearPlane,
             "farPlane", farPlane
         );
+    }
+
+    private void awaitClients(int expected) throws InterruptedException {
+        TestUtils.awaitCondition(() -> getRegionStreamerFromServer().connectedClientCount() == expected,
+                                 expected + " connected clients", Duration.ofSeconds(10));
+    }
+
+    private static void awaitFrames(List<ByteBuffer> frames, int expected) throws InterruptedException {
+        TestUtils.awaitCondition(() -> frames.size() >= expected, expected + " binary frames",
+                                 Duration.ofSeconds(10));
+    }
+
+    private long regionKey(float x, float y, float z) {
+        return server.getRegionManager().regionForPosition(x, y, z).mortonCode();
+    }
+
+    private static List<Long> keys(List<ByteBuffer> frames) {
+        return frames.stream().map(frame -> BinaryFrameCodec.decodeHeader(frame.duplicate()).key()).toList();
     }
 
     /**

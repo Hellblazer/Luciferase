@@ -44,6 +44,8 @@ class RegionBuilderBackpressureRemediationWave2Test {
         var done = new CountDownLatch(threads);
         var pool = Executors.newFixedThreadPool(threads);
         var maxObservedDepth = new AtomicInteger(0);
+        var accepted = new AtomicInteger(0);
+        var unexpected = new java.util.concurrent.ConcurrentLinkedQueue<Throwable>();
 
         for (int t = 0; t < threads; t++) {
             final int seed = t;
@@ -54,6 +56,7 @@ class RegionBuilderBackpressureRemediationWave2Test {
                         var request = invisibleRequest(seed * perThread + i);
                         try {
                             builder.build(request);
+                            accepted.incrementAndGet();
                             // Sample immediately after a successful admission; the queue must
                             // never hold more than maxQueueDepth pending builds.
                             maxObservedDepth.accumulateAndGet(builder.getQueueDepth(), Math::max);
@@ -62,8 +65,8 @@ class RegionBuilderBackpressureRemediationWave2Test {
                             // Rejection under backpressure is correct behavior.
                         }
                     }
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
+                } catch (Throwable e) {
+                    unexpected.add(e);
                 } finally {
                     done.countDown();
                 }
@@ -74,6 +77,8 @@ class RegionBuilderBackpressureRemediationWave2Test {
         assertTrue(done.await(30, TimeUnit.SECONDS), "submitters must finish");
         pool.shutdownNow();
 
+        assertEquals(List.of(), List.copyOf(unexpected), "only backpressure rejections are expected");
+        assertTrue(accepted.get() > 0, "some builds must have been admitted");
         assertTrue(maxObservedDepth.get() <= maxQueueDepth,
                    "queue depth must never exceed maxQueueDepth (" + maxQueueDepth
                    + "); observed peak " + maxObservedDepth.get());

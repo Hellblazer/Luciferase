@@ -8,6 +8,8 @@
  */
 package com.hellblazer.luciferase.simulation.viz.render;
 
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.CountDownLatch;
 import com.hellblazer.luciferase.common.time.TestClock;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -334,17 +336,13 @@ class RegionStreamerTest {
     void testStreamingStartStop() throws InterruptedException {
         assertFalse(streamer.isStreaming(), "Should not be streaming initially");
 
+        var cycled = countCycles();
         streamer.start();
         assertTrue(streamer.isStreaming(), "Should be streaming after start()");
-
-        // Give thread time to start
-        Thread.sleep(100);
+        assertTrue(cycled.await(10, TimeUnit.SECONDS), "the streaming loop runs");
 
         streamer.stop();
         assertFalse(streamer.isStreaming(), "Should stop streaming after stop()");
-
-        // Give thread time to terminate
-        Thread.sleep(100);
     }
 
     /**
@@ -1272,11 +1270,11 @@ class RegionStreamerTest {
         streamer.onMessageInternal(ctx, registerJson);
 
         // Start streaming
+        var cycled = countCycles();
         streamer.start();
         assertTrue(streamer.isStreaming(), "Streaming should be active");
 
-        // Let streaming run for a bit
-        Thread.sleep(100);
+        assertTrue(cycled.await(10, TimeUnit.SECONDS), "a streaming cycle ran with the session connected");
 
         // Close session while streaming is active
         streamer.onCloseInternal(ctx, 1000, "Normal close during streaming");
@@ -1290,6 +1288,17 @@ class RegionStreamerTest {
         // Stop streaming
         streamer.stop();
         assertFalse(streamer.isStreaming(), "Streaming should stop cleanly");
+    }
+
+    /** A latch released when the streaming loop has finished a cycle. */
+    private CountDownLatch countCycles() {
+        var cycled = new CountDownLatch(1);
+        var pause = streamer.pause;
+        streamer.pause = millis -> {
+            cycled.countDown();
+            pause.pause(millis);
+        };
+        return cycled;
     }
 
     // Fake WsContextWrapper for testing

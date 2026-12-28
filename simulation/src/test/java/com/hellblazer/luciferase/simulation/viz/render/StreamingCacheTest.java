@@ -57,6 +57,7 @@ class StreamingCacheTest {
         var cache = new StreamingCache();
         var key = new MortonKey(3L, (byte) 5);
         cache.put(key, 7L, new byte[]{9});
+        assertNotNull(cache.get(key));
         cache.remove(key);
         assertNull(cache.get(key));
         assertEquals(0L, cache.cacheVersion(key));

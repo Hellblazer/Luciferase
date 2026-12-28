@@ -8,6 +8,7 @@
  */
 package com.hellblazer.luciferase.simulation.viz.render;
 
+import java.time.Duration;
 import io.javalin.Javalin;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -39,6 +40,18 @@ class RenderingServerIntegrationTest {
         if (mockUpstream != null) {
             mockUpstream.stop();
         }
+    }
+
+    /** The region the server holds the entity in, or null while it has not arrived. */
+    private RegionId storedIn(String entityId) {
+        var regionManager = renderingServer.getRegionManager();
+        for (var regionId : regionManager.getAllRegions()) {
+            var state = regionManager.getRegionState(regionId);
+            if (state != null && state.entities().stream().anyMatch(e -> e.id().equals(entityId))) {
+                return regionId;
+            }
+        }
+        return null;
     }
 
     @Test
@@ -87,7 +100,8 @@ class RenderingServerIntegrationTest {
         renderingServer.start();
 
         // Wait for entity updates to propagate through the pipeline
-        Thread.sleep(500);
+        TestUtils.awaitCondition(() -> storedIn("test-upstream:e1") != null && storedIn("test-upstream:e2") != null,
+                                 "both upstream entities stored", Duration.ofSeconds(10));
 
         // Verify entities reached region manager with upstream prefix
         var regionManager = renderingServer.getRegionManager();
@@ -140,8 +154,11 @@ class RenderingServerIntegrationTest {
         renderingServer = new RenderingServer(config);
         renderingServer.start();
 
-        // Wait for connection attempt
-        Thread.sleep(1000);
+        TestUtils.awaitCondition(() -> {
+            var tried = renderingServer.getEntityConsumer()
+                                       .getUpstreamHealth(URI.create("ws://localhost:99999/ws/entities"));
+            return tried != null && tried.reconnectAttempts() >= 1;
+        }, "a reconnection attempt", Duration.ofSeconds(10));
 
         // Verify EntityStreamConsumer is tracking upstream health
         var health = renderingServer.getEntityConsumer()
@@ -203,7 +220,10 @@ class RenderingServerIntegrationTest {
         renderingServer = new RenderingServer(config);
         renderingServer.start();
 
-        Thread.sleep(500);
+        TestUtils.awaitCondition(() -> storedIn("boundary-test:boundary1") != null
+                                       && storedIn("boundary-test:boundary2") != null
+                                       && storedIn("boundary-test:safe") != null,
+                                 "the three upstream entities stored", Duration.ofSeconds(10));
 
         var regionManager = renderingServer.getRegionManager();
 
@@ -222,6 +242,11 @@ class RenderingServerIntegrationTest {
         var region0 = regionManager.regionForPosition(128.0f, 10.0f, 10.0f);
         assertNotEquals(region0, region1,
                        "Entity well inside region 0 should map differently");
+
+        // and that is where the pipeline stored them
+        assertEquals(region1, storedIn("boundary-test:boundary1"));
+        assertEquals(region1, storedIn("boundary-test:boundary2"));
+        assertEquals(region0, storedIn("boundary-test:safe"));
     }
 
     @Test
@@ -271,7 +296,8 @@ class RenderingServerIntegrationTest {
         renderingServer = new RenderingServer(config);
         renderingServer.start();
 
-        Thread.sleep(500);
+        TestUtils.awaitCondition(() -> storedIn("upstream1:entity1") != null && storedIn("upstream2:entity1") != null,
+                                 "an entity from each upstream stored", Duration.ofSeconds(10));
 
         var regionManager = renderingServer.getRegionManager();
 

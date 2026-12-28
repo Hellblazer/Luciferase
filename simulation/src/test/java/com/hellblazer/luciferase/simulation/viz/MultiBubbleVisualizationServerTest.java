@@ -161,9 +161,6 @@ class MultiBubbleVisualizationServerTest {
         server.setBubbleVertices(vertices);
         startServer();
 
-        // Give server time to start
-        Thread.sleep(100);
-
         var request = HttpRequest.newBuilder()
             .uri(URI.create("http://localhost:" + port + "/api/bubbles"))
             .GET()
@@ -215,7 +212,6 @@ class MultiBubbleVisualizationServerTest {
         server.setBubbles(bubbles);
         server.setBubbleVertices(vertices);
         startServer();
-        Thread.sleep(100);
 
         var request = HttpRequest.newBuilder()
             .uri(URI.create("http://localhost:" + port + "/api/bubbles"))
@@ -284,9 +280,6 @@ class MultiBubbleVisualizationServerTest {
         server.setBubbleVertices(vertices);
         startServer();
 
-        // Give server time to start
-        Thread.sleep(100);
-
         // Connect to WebSocket and capture initial bubble boundaries message
         var messageReceived = new CompletableFuture<String>();
         var messageBuilder = new StringBuilder();
@@ -348,9 +341,6 @@ class MultiBubbleVisualizationServerTest {
         server.setBubbleTypes(types);
         server.setBubbleSpheres(spheres);
         startServer();
-
-        // Give server time to start
-        Thread.sleep(100);
 
         // Connect to WebSocket and capture initial bubble boundaries message
         var messageReceived = new CompletableFuture<String>();

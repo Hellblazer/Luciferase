@@ -8,6 +8,7 @@
  */
 package com.hellblazer.luciferase.simulation.viz.render;
 
+import java.time.Duration;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.common.time.TestClock;
@@ -200,8 +201,8 @@ class RenderingServerTest {
         var region = regionManager.regionForPosition(100.0f, 100.0f, 100.0f);
         regionManager.scheduleBuild(region, true);
 
-        // Wait for build to complete
-        Thread.sleep(200);
+        TestUtils.awaitCondition(() -> server.getRegionCache().get(new RegionCache.CacheKey(region, 0)).isPresent(),
+                                 "the build completed", Duration.ofSeconds(10));
 
         var client = HttpClient.newHttpClient();
         var request = HttpRequest.newBuilder()
@@ -219,6 +220,7 @@ class RenderingServerTest {
         assertTrue(json.has("builder"), "Response should have 'builder' field");
         var builder = json.get("builder");
         assertTrue(builder.has("totalBuilds"), "Builder should have 'totalBuilds' field");
+        assertEquals(1, builder.get("totalBuilds").asInt(), "the one build is counted");
         assertTrue(builder.has("failedBuilds"), "Builder should have 'failedBuilds' field");
         assertTrue(builder.has("queueDepth"), "Builder should have 'queueDepth' field");
         assertTrue(builder.has("avgBuildTimeMs"), "Builder should have 'avgBuildTimeMs' field");
@@ -849,14 +851,23 @@ class RenderingServerTest {
         // Responses should be identical (cached)
         assertEquals(body1, body2, "Response within TTL should be cached");
 
-        // Wait for cache to expire (1s TTL + 100ms buffer)
-        Thread.sleep(1100);
-
-        // Third request after 1s TTL - should compute fresh response
-        var request3 = HttpRequest.newBuilder().uri(healthUri).GET().build();
-        var response3 = client.send(request3, HttpResponse.BodyHandlers.ofString());
-        assertEquals(200, response3.statusCode());
-        String body3 = response3.body();
+        // the cached response is replaced once its 1 s TTL has passed: poll for the fresh one
+        var latest = new java.util.concurrent.atomic.AtomicReference<>(body1);
+        var failure = new java.util.concurrent.atomic.AtomicReference<Exception>();
+        TestUtils.awaitCondition(() -> {
+            try {
+                var response = client.send(HttpRequest.newBuilder().uri(healthUri).GET().build(),
+                                           HttpResponse.BodyHandlers.ofString());
+                assertEquals(200, response.statusCode());
+                latest.set(response.body());
+            } catch (Exception e) {
+                failure.set(e);
+                return true;
+            }
+            return !latest.get().equals(body1);
+        }, "a freshly computed health response", Duration.ofSeconds(10));
+        assertNull(failure.get());
+        String body3 = latest.get();
 
         // Response after TTL should differ (freshly computed with new uptime)
         var json1 = jsonMapper.readTree(body1);
