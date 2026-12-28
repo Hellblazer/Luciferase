@@ -22,6 +22,7 @@ import java.nio.file.Path;
 import java.security.SecureRandom;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -46,7 +47,7 @@ import java.util.stream.Collectors;
  * <pre>
  * prepare DIR nodes=HOST:PORT,HOST:PORT,... [entities=N] [gossip=MS] ...   makes the plan and the nodes' identities
  * run DIR INDEX [settle=SECONDS] [starts=SECONDS] [bind=HOST:PORT]         is one node, until it is stopped or done
- * check DIR [clocks=MS] [RECORDS...]                                       puts the nodes' records together
+ * check DIR [clocks=MS] [absent=INDEX,...] [RECORDS...]                    puts the nodes' records together
  * </pre>
  *
  * A run ends when a file {@value #UNTIL} is put into the node's directory, which holds the instant at which the entities
@@ -87,7 +88,7 @@ final class OwnershipNodeMain {
 
     private static void usage() {
         System.err.println("usage: prepare DIR nodes=HOST:PORT,... [name=value...] | run DIR INDEX [name=value...]"
-                           + " | check DIR [clocks=MS] [RECORDS...]");
+                           + " | check DIR [clocks=MS] [absent=INDEX,...] [RECORDS...]");
         System.exit(64);
     }
 
@@ -139,12 +140,14 @@ final class OwnershipNodeMain {
         var named = rest.stream().filter(a -> !a.contains("=")).map(Path::of).toList();
         var options = options(rest.stream().filter(a -> a.contains("=")).toList());
         var clocks = Duration.ofMillis(number(options, "clocks", 100));
+        var gone = options.remove("absent");
+        var absent = gone == null ? Set.<Integer>of() : Arrays.stream(gone.split(",")).map(Integer::valueOf).collect(Collectors.toSet());
         nothingLeft(options);
         var records = new ArrayList<>(named);
         for (int i = 0; named.isEmpty() && i < plan.sites().size(); i++) {
             records.add(directory.resolve("node-" + i));
         }
-        var outcome = RecordCheck.check(plan, records, clocks);
+        var outcome = RecordCheck.check(plan, records, clocks, absent);
         System.out.println(outcome.report());
         System.out.printf("entities: created=%d run at the end=%d waiting for a node that is not there=%d never moved and gone=%d%n",
                           outcome.created(), outcome.running(), outcome.waiting(), outcome.gone());
@@ -172,6 +175,7 @@ final class OwnershipNodeMain {
         private final AtomicLong               latest   = new AtomicLong();
         private final AtomicLong               threadLate = new AtomicLong();
         private volatile boolean               moving;
+        private volatile boolean               failed;
         private       long                     sampledAt;
         private       long                     cpuAt;
         private       long[]                   trafficAt;
@@ -200,8 +204,7 @@ final class OwnershipNodeMain {
             Runtime.getRuntime().addShutdownHook(new Thread(this::stopNow));
             try {
                 return live();
-            } catch (RuntimeException | AssertionError e) {
-                records.violation("the node could not go on: " + e);
+            } catch (RuntimeException | Error e) {
                 e.printStackTrace();
                 return 1;
             } finally {
@@ -228,23 +231,31 @@ final class OwnershipNodeMain {
                 throw new UncheckedIOException(e);
             }
             var log = new ChoamOwnershipLog(files, Duration.ofMillis(plan.timeout()));
-            var node = new OwnershipNode(records, new Incarnation(self, start), log, new SecureRandom().nextLong(),
-                                         OwnershipNode.Fault.NONE);
-            var member = new NetworkNode(plan, index, directory, bind, log, this::viewed);
+            OwnershipNode node = null;
+            NetworkNode member = null;
             try {
-                begin(node, member);
-                if (stop.getCount() > 0) {
+                node = new OwnershipNode(records, new Incarnation(self, start), log, new SecureRandom().nextLong(),
+                                         OwnershipNode.Fault.NONE);
+                member = new NetworkNode(plan, index, directory, bind, log, this::viewed);
+                if (begin(node, member)) {
                     end(node);
                 }
+            } catch (RuntimeException | Error e) {
+                records.violation("the node could not go on: " + e); // before the records are closed
+                throw e;
             } finally {
                 moving = false;
-                node.stop();
+                if (node != null) {
+                    node.stop();
+                }
                 ticker.shutdownNow();
                 ticker.awaitTermination(5, TimeUnit.SECONDS);
                 records.close();
-                member.close();
+                if (member != null) {
+                    member.close();
+                }
             }
-            return 0;
+            return failed ? 1 : 0;
         }
 
         private void viewed(Set<Digest> members) {
@@ -255,41 +266,61 @@ final class OwnershipNodeMain {
             return members.stream().map(plan.members()::indexOf).sorted().toList();
         }
 
-        private void begin(OwnershipNode node, NetworkNode member) throws InterruptedException {
+        /** @return whether the entities move now; not if the process has been told to stop */
+        private boolean begin(OwnershipNode node, NetworkNode member) {
             var all = Set.copyOf(plan.members());
             member.startView(start > 0);
-            reach("view", () -> start > 0 ? member.members().contains(self) : member.members().equals(all));
+            if (!reach("view", () -> start > 0 ? member.members().contains(self) : member.members().equals(all))) {
+                return false;
+            }
             member.choam().start();
-            reach("active", () -> member.choam().active());
+            if (!reach("active", () -> member.choam().active())) {
+                return false;
+            }
             node.attach(member, space());
             tick(node);
-            reach("open", node::open);
+            if (!reach("open", node::open)) {
+                return false;
+            }
             if (start == 0) {
                 records.created(populate(node));
             }
             // before that an entity could leave for a node that has not begun
-            reach("moving", () -> node.opened(all));
+            if (!reach("moving", () -> node.opened(all))) {
+                return false;
+            }
             node.beginMeasuring();
             sampledAt = System.nanoTime();
             cpuAt = system().getProcessCpuTime();
             trafficAt = traffic();
+            // the first call has nothing to compare with, and the ticks so far were those of a node that starts
+            system().getCpuLoad();
+            ticks.set(0);
+            late.set(0);
+            latest.set(0);
             moving = true;
             ticker.scheduleAtFixedRate(() -> sound(() -> sample(node, member)), 5, 5, TimeUnit.SECONDS);
             ticker.scheduleAtFixedRate(this::probe, 0, 200, TimeUnit.MILLISECONDS);
             ticker.scheduleAtFixedRate(() -> sound(records::sweep), 1, 1, TimeUnit.SECONDS);
+            return true;
         }
 
         private OwnershipSpace space() {
             return new OwnershipSpace(plan.members());
         }
 
-        private void reach(String phase, BooleanSupplier condition) {
+        /** @return false if the process has been told to stop */
+        private boolean reach(String phase, BooleanSupplier condition) {
             var there = Utils.waitForCondition((int) starts.toMillis(), 20,
                                                () -> stop.getCount() == 0 || condition.getAsBoolean());
             if (!there) {
                 throw new IllegalStateException("Not " + phase + " after " + starts);
             }
+            if (stop.getCount() == 0) {
+                return false;
+            }
             records.phase(phase);
+            return true;
         }
 
         private void tick(OwnershipNode node) {
@@ -306,13 +337,15 @@ final class OwnershipNodeMain {
             }), 0, period, TimeUnit.NANOSECONDS);
         }
 
-        /** A task that throws is not run again, and the records have to say so. */
+        /** A task that throws is not run again, so the node ends, and its records say why if they can still be written. */
         private void sound(Runnable task) {
             try {
                 task.run();
             } catch (Throwable failure) {
-                records.violation("a task of the node failed: " + failure);
                 failure.printStackTrace();
+                failed = true;
+                stop.countDown();
+                records.violation("a task of the node failed: " + failure);
                 throw failure;
             }
         }
@@ -349,11 +382,12 @@ final class OwnershipNodeMain {
             var cpu = system().getProcessCpuTime();
             var traffic = traffic();
             var seconds = (now - sampledAt) / 1e9;
+            var machine = system().getCpuLoad();
             var known = traffic != null && trafficAt != null;
             records.write("sample", "seconds", seconds, "ticks", ticks.getAndSet(0), "late", late.getAndSet(0), "latest",
                           latest.getAndSet(0) / 1_000_000, "threadLate", threadLate.getAndSet(0) / 1_000_000, "cpu",
                           (cpu - cpuAt) / 1e7 / seconds / Runtime.getRuntime().availableProcessors(), "machine",
-                          100 * system().getCpuLoad(), "heap",
+                          machine < 0 ? null : 100 * machine, "heap",
                           (Runtime.getRuntime().totalMemory() - Runtime.getRuntime().freeMemory()) >> 20, "in",
                           known ? traffic[0] - trafficAt[0] : null, "out", known ? traffic[1] - trafficAt[1] : null,
                           "decisions", node.takeDecisions().stream().map(d -> d / 1_000_000).toList(), "undecided",
@@ -393,17 +427,12 @@ final class OwnershipNodeMain {
 
         /** At the end all nodes stop the entities at one moment, and later write at one moment what they hold. */
         private void end(OwnershipNode node) throws InterruptedException {
-            var file = directory.resolve(UNTIL);
-            while (!Files.exists(file)) {
+            var until = until();
+            while (until == null) {
                 if (stop.await(100, TimeUnit.MILLISECONDS)) {
                     return;
                 }
-            }
-            Instant until;
-            try {
-                until = Instant.parse(Files.readString(file).trim());
-            } catch (IOException e) {
-                throw new UncheckedIOException(e);
+                until = until();
             }
             if (awaitStop(until)) {
                 return;
@@ -418,9 +447,20 @@ final class OwnershipNodeMain {
             glance.owned().forEach((id, owned) -> owners.put(id, plan.members().indexOf(owned.owner())));
             records.write("final", "height", glance.height(), "maps",
                           DigestAlgorithm.DEFAULT.digest(glance.maps()).toString(), "undecided", glance.undecided(),
-                          "running", glance.running(), "owners", owners);
+                          "running", glance.running(), "owners", owners, "outside",
+                          glance.outside().stream().map(plan.members()::indexOf).distinct().toList());
             // the others have still to write theirs, and need a group until then
             stop.await(5, TimeUnit.SECONDS);
+        }
+
+        /** The instant in the file that ends the run, or null while there is none: it may be read as it is written. */
+        private Instant until() {
+            var file = directory.resolve(UNTIL);
+            try {
+                return Files.exists(file) ? Instant.parse(Files.readString(file).trim()) : null;
+            } catch (IOException | DateTimeParseException e) {
+                return null;
+            }
         }
 
         /** Wait until then; returns true at once if the process has been told to stop. */

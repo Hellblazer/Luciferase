@@ -21,6 +21,8 @@ import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.time.Duration;
 import java.util.List;
+import java.util.Set;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
@@ -82,7 +84,8 @@ class RecordCheckTest {
         assertEquals(1, outcome.created());
         assertEquals(1, outcome.running());
         assertEquals(0, outcome.unchecked());
-        assertTrue(outcome.report().contains("p50=200ms"), outcome.report());
+        // the two clocks are read one after the other, so it may be a little off
+        assertTrue(Pattern.compile("pause p50=(19[5-9]|20[0-5])ms").matcher(outcome.report()).find(), outcome.report());
     }
 
     @Test
@@ -92,7 +95,7 @@ class RecordCheckTest {
             step(a, 0, 0, 0, A, B, 0);
             step(b, 1, 0, 1, C, C, 250);
         }
-        assertViolation("e");
+        assertViolation("e jumped");
     }
 
     @Test
@@ -112,6 +115,8 @@ class RecordCheckTest {
             a.created(List.of("e"));
             step(a, 0, 0, 0, A, B, 100);
             step(b, 1, 0, 1, B, C, 50);
+            finish(a, List.of(), 1, "same");
+            finish(b, List.of("e"), 1, "same");
         }
         assertEquals(List.of(), check().violations());
     }
@@ -123,7 +128,7 @@ class RecordCheckTest {
             step(a, 0, 0, 1, A, A, 0);
             step(b, 1, 0, 1, A, A, 250);
         }
-        assertViolation("e");
+        assertViolation("ran twice");
     }
 
     @Test
@@ -171,7 +176,7 @@ class RecordCheckTest {
             step(b, 1, 0, 1, B, C, 250);
             finish(b, List.of("e"), 1, "same");
         }
-        var outcome = check();
+        var outcome = check(0);
         assertEquals(List.of(), outcome.violations());
         assertEquals(1, outcome.unchecked());
     }
@@ -185,7 +190,7 @@ class RecordCheckTest {
         try (var b = start(1, 0)) {
             finish(b, List.of(), null, "same");
         }
-        var outcome = check();
+        var outcome = check(0);
         assertEquals(List.of(), outcome.violations());
         assertEquals(1, outcome.gone());
     }
@@ -199,7 +204,7 @@ class RecordCheckTest {
         try (var b = start(1, 0)) {
             finish(b, List.of(), 0, "same");
         }
-        var outcome = check();
+        var outcome = check(0);
         assertEquals(List.of(), outcome.violations());
         assertEquals(1, outcome.waiting());
     }
@@ -210,12 +215,72 @@ class RecordCheckTest {
             a.created(List.of("e"));
             step(a, 0, 0, 1, A, B, 0);
         }
-        try (var again = start(0, 1)) {
+        try (var again = start(0, 1); var b = start(1, 0)) {
             step(again, 0, 1, 1, A, B, 5_000);
+            finish(again, List.of("e"), 0, "same");
+            finish(b, List.of(), 0, "same");
         }
         var outcome = check();
         assertEquals(List.of(), outcome.violations());
         assertEquals(1, outcome.rewound());
+    }
+
+    @Test
+    void aNodeThatCameBackAfterAKillHasToGoOnFromWhereItsVersionBegan() throws IOException {
+        // not closed, so its last step is never written
+        var a = start(0, 0);
+        a.created(List.of("e"));
+        step(a, 0, 0, 1, A, B, 0);
+        try (var again = start(0, 1)) {
+            step(again, 0, 1, 1, C, C, 5_000);
+        }
+        assertViolation("wrong place");
+    }
+
+    @Test
+    void anEndThatWasNoneIsNotTakenForOne() throws IOException {
+        var a = start(0, 0);
+        a.created(List.of("e"));
+        step(a, 0, 0, 0, A, B, 0);
+        a.sweep(); // it has stood still for long enough
+        step(a, 0, 0, 0, B, C, 9_990);
+        try (var b = start(1, 0)) {
+            step(b, 1, 0, 1, C, C, 9_995);
+            finish(b, List.of("e"), 1, "same");
+        }
+        var outcome = check(0);
+        assertEquals(List.of(), outcome.violations());
+        assertEquals(1, outcome.unchecked());
+    }
+
+    @Test
+    void aRunThatNobodySawTheEndOfIsNotSound() throws IOException {
+        try (var a = start(0, 0); var b = start(1, 0)) {
+            a.created(List.of("e"));
+            step(a, 0, 0, 0, A, B, 0);
+        }
+        assertTrue(check(0, 1).violations().stream().anyMatch(v -> v.startsWith("No node wrote")));
+        assertViolation("node 0 did not write");
+    }
+
+    @Test
+    void anEntityThatStaysInTheRegionOfAnotherNodeIsFound() throws IOException {
+        try (var a = start(0, 0); var b = start(1, 0)) {
+            a.created(List.of("e"));
+            step(a, 0, 0, 0, A, B, 0);
+            finish(a, List.of("e"), 0, "same", 1);
+            finish(b, List.of(), 0, "same");
+        }
+        assertViolation("in the region of node 1");
+    }
+
+    @Test
+    void recordsOrEntitiesThatAreMissingAreFound() throws IOException {
+        try (var a = start(0, 0)) {
+            finish(a, List.of(), null, "same");
+        }
+        assertViolation("no records of node 1");
+        assertViolation("0 entities were created, and not 1");
     }
 
     @Test
@@ -243,8 +308,8 @@ class RecordCheckTest {
         assertTrue(violations.stream().anyMatch(v -> v.contains(text)), () -> "None with '" + text + "': " + violations);
     }
 
-    private RecordCheck.Outcome check() throws IOException {
-        return RecordCheck.check(plan, IntStream.range(0, 2).mapToObj(this::directory).toList(), CLOCKS);
+    private RecordCheck.Outcome check(Integer... absent) throws IOException {
+        return RecordCheck.check(plan, IntStream.range(0, 2).mapToObj(this::directory).toList(), CLOCKS, Set.of(absent));
     }
 
     private Path directory(int node) {
@@ -257,10 +322,13 @@ class RecordCheckTest {
         return records;
     }
 
-    /** @param owner the node that the maps give the entity to; null if it is in none */
-    private static void finish(NodeRecords records, List<String> running, Integer owner, String maps) {
+    /**
+     * @param owner   the node that the maps give the entity to; null if it is in none
+     * @param outside the nodes in whose regions this one still runs entities
+     */
+    private static void finish(NodeRecords records, List<String> running, Integer owner, String maps, int... outside) {
         records.write("final", "height", 1, "maps", maps, "undecided", 0, "running", running, "owners",
-                      Stream.ofNullable(owner).collect(Collectors.toMap(o -> "e", o -> o)));
+                      Stream.ofNullable(owner).collect(Collectors.toMap(o -> "e", o -> o)), "outside", outside);
     }
 
     private void step(NodeRecords records, int node, int start, long version, Point3d begin, Point3d end, long ms) {

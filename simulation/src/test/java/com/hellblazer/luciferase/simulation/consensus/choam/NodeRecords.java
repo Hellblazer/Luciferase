@@ -31,7 +31,7 @@ import java.util.Objects;
  * <p>
  * The steps of an entity are not written one by one. A <em>stint</em> is all steps by one start of a node at one version
  * of the entity. Its first step is written as it is made, and its last once the entity has stood still for
- * {@link #STILL_NANOS}, so a stint that a kill cuts short may be left without its end. That the steps in between follow
+ * {@link #STILL_NANOS}; a <em>resume</em> takes that back if it moves again. So a stint that a kill cuts short may be left without its end. That the steps in between follow
  * one another is checked here.
  * <p>
  * Times are nanoseconds since 1970 by the machine's clock, so comparing two machines needs their clocks kept together.
@@ -76,9 +76,12 @@ final class NodeRecords implements EntitySteps, AutoCloseable {
                 violation("%s jumped: version %d on %s went on at %s, having ended at %s".formatted(id, version, by, begin,
                                                                                                  stint.end));
             }
+            if (stint.written) {
+                write("resume", "entity", id);
+                stint.written = false;
+            }
             stint.end.set(end);
             stint.nanos = nanos;
-            stint.written = false;
             return;
         }
         if (stint != null) {

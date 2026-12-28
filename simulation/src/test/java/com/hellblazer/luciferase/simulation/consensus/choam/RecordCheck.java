@@ -33,7 +33,9 @@ import java.util.TreeMap;
  * moved on the way between them, and the times. It is to {@link OwnershipNodeMain} what {@link EntityHistory} and
  * {@link OwnershipSimulation#settle} are to the simulation in one process, and the rules are those of the former.
  * <p>
- * A stint that a kill has left without its end cannot be compared with the next one. Those are counted, not passed over.
+ * A run is judged only as a whole: every node of the plan has to have records, and a final but for those that are named as
+ * absent. A stint that a kill has left without its end cannot be compared with the next one on another node. Those are
+ * counted, not passed over.
  *
  * @author hal.hildebrand
  */
@@ -84,6 +86,7 @@ final class RecordCheck {
 
     private final WorldPlan                plan;
     private final long                     clocksDiffer;
+    private final Set<Integer>             absent;
     private final List<Run>                runs       = new ArrayList<>();
     private final Map<String, List<Stint>> stints     = new TreeMap<>();
     private final List<String>             violations = new ArrayList<>();
@@ -92,17 +95,20 @@ final class RecordCheck {
     private       int                      unchecked;
     private       int                      rewound;
 
-    private RecordCheck(WorldPlan plan, Duration clocksDiffer) {
+    private RecordCheck(WorldPlan plan, Duration clocksDiffer, Set<Integer> absent) {
         this.plan = plan;
+        this.absent = absent;
         this.clocksDiffer = clocksDiffer.toNanos();
     }
 
     /**
      * @param directories  the nodes' directories, or copies of the records in them, in any order
      * @param clocksDiffer by how much the machines' clocks may differ
+     * @param absent       the nodes that were taken out before the end; any other has to have a final
      */
-    static Outcome check(WorldPlan plan, Collection<Path> directories, Duration clocksDiffer) throws IOException {
-        var check = new RecordCheck(plan, clocksDiffer);
+    static Outcome check(WorldPlan plan, Collection<Path> directories, Duration clocksDiffer, Set<Integer> absent)
+    throws IOException {
+        var check = new RecordCheck(plan, clocksDiffer, absent);
         for (var directory : directories) {
             try (var files = Files.newDirectoryStream(directory, "records-*.jsonl")) {
                 for (var file : files) {
@@ -155,6 +161,12 @@ final class RecordCheck {
                             stint.endedAt = line.get("time").asLong();
                         }
                     }
+                    case "resume" -> { // the end before it was none
+                        var stint = present.get(line.get("entity").asText());
+                        if (stint != null) {
+                            stint.end = null;
+                        }
+                    }
                     default -> run.lines.add(line);
                 }
             }
@@ -188,8 +200,12 @@ final class RecordCheck {
             var by = new Incarnation(plan.sites().get(stint.node).id(), stint.start);
             var end = stint.end;
             if (end == null && next != null) {
-                unchecked++;
-                end = next.begin;
+                if (next.node == stint.node && next.version == stint.version) {
+                    end = stint.begin; // the node has started again, and has to take the entity up from here
+                } else {
+                    unchecked++;
+                    end = next.begin;
+                }
             }
             history.step(id, by, stint.version, stint.begin, stint.begin, stint.beganAt);
             history.step(id, by, stint.version, stint.begin, end == null ? stint.begin : end,
@@ -222,7 +238,18 @@ final class RecordCheck {
             }
         }
         int created = runs.stream().flatMap(r -> r.of("created").stream()).mapToInt(l -> l.get("entities").size()).sum();
+        for (int node = 0; node < plan.sites().size(); node++) {
+            if (!last.containsKey(node)) {
+                violations.add("There are no records of node " + node);
+            } else if (!finals.containsKey(node) && !absent.contains(node)) {
+                violations.add("node %d did not write what it held at the end".formatted(node));
+            }
+        }
+        if (created != plan.entities()) {
+            violations.add("%d entities were created, and not %d".formatted(created, plan.entities()));
+        }
         if (finals.isEmpty()) {
+            violations.add("No node wrote what it held at the end, so nobody knows where the entities are");
             return new Outcome(List.copyOf(violations), pauses.size(), unchecked, rewound, Set.of(), created, 0, 0, 0,
                                report(finals));
         }
@@ -234,6 +261,11 @@ final class RecordCheck {
                 violations.add("node %d still waited for the log at the end: %s batches".formatted(node,
                                                                                                    f.get("undecided")));
             }
+            f.get("outside").forEach(other -> {
+                if (finals.containsKey(other.asInt())) {
+                    violations.add("node %d still ran an entity in the region of node %s at the end".formatted(node, other));
+                }
+            });
         });
         var runners = new HashMap<String, List<Integer>>();
         finals.forEach((node, f) -> f.get("running")
@@ -295,7 +327,20 @@ final class RecordCheck {
             .max()
             .ifPresent(at -> text.append("group formed in %.1fs%n".formatted((at - started) / 1e9)));
         var decisions = new ArrayList<Long>();
-        var seconds = 0d;
+        // while entities moved, on any node
+        var from = runs.stream()
+                       .flatMap(r -> r.of("phase").stream())
+                       .filter(p -> p.get("name").asText().equals("moving"))
+                       .mapToLong(p -> p.get("at").asLong())
+                       .min();
+        var sampled = runs.stream().flatMap(r -> r.of("sample").stream()).mapToLong(l -> l.get("at").asLong()).max();
+        var still = runs.stream()
+                        .flatMap(r -> r.of("phase").stream())
+                        .filter(p -> p.get("name").asText().equals("still"))
+                        .mapToLong(p -> p.get("at").asLong())
+                        .max();
+        var seconds = from.isEmpty() ? 0 : Math.max(0, (still.orElseGet(() -> sampled.orElse(from.getAsLong()))
+                                                       - from.getAsLong()) / 1e9);
         for (var run : runs) {
             var samples = run.of("sample");
             if (samples.isEmpty()) {
@@ -303,7 +348,6 @@ final class RecordCheck {
             }
             samples.forEach(s -> s.get("decisions").forEach(d -> decisions.add(d.asLong())));
             var took = samples.stream().mapToDouble(s -> s.get("seconds").asDouble()).sum();
-            seconds = Math.max(seconds, took);
             var ticks = sum(samples, "ticks");
             text.append(("node %d start %d: %.0fs, ticks=%d late by more than 50ms=%.2f%% most=%dms virtual thread late "
             + "at most=%dms cpu: this process %.0f%%, the machine %.0f%%, heap at most=%dMB, network in=%s out=%s%n").formatted(
@@ -330,7 +374,7 @@ final class RecordCheck {
     }
 
     private static double mean(List<JsonNode> samples, String field) {
-        return samples.stream().mapToDouble(s -> s.get(field).asDouble()).average().orElse(0);
+        return samples.stream().filter(s -> !s.get(field).isNull()).mapToDouble(s -> s.get(field).asDouble()).average().orElse(0);
     }
 
     private static String traffic(List<JsonNode> samples, String field, double seconds) {

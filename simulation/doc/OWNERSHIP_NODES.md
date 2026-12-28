@@ -55,7 +55,8 @@ JAVA_OPTS=-Xmx2g ./ownership-node run world 0
 ```
 
 The order does not matter: the nodes ask the first one until it answers. A node gives up if one of the steps to a
-running world takes longer than `starts=SECONDS` (120). `bind=HOST:PORT` listens on another address than the one in the
+running world takes longer than `starts=SECONDS` (120). For a run of days, start it as a service, or with `nohup`, so
+that it does not end with the login. `bind=HOST:PORT` listens on another address than the one in the
 plan.
 
 To end a run so that it can be checked in full, put one and the same instant, a little ahead, into the file `until` in
@@ -80,10 +81,22 @@ node's into a directory of its own, and run:
 ```bash
 ./ownership-node check world                      # with the records in world/node-<i>
 ./ownership-node check world some/where other/place ...
+./ownership-node check world absent=3             # node 3 was taken out before the end
 ```
 
+The records of days need memory: a few GB, as in `JAVA_OPTS=-Xmx8g`.
+
 It reports whether an entity was lost, run by two nodes or changed on the way, and then the times. It ends with 0 if
-nothing was wrong. `clocks=MS` (100) is by how much the machines' clocks may differ. Times on two machines are compared,
+nothing was wrong. Every node has to have written what it held at the end, but for those named as `absent`; without that
+the check fails, since nobody knows where the entities are. `clocks=MS` (100) is by how much the machines' clocks may differ. Times on two machines are compared,
 so keep the clocks together with NTP; a pause is no more exact than they are.
+
+What the figures are:
+
+- **decision**: from the submission of a batch to its being applied on the node that made it.
+- **pause**: from an entity's last step on one node to its first on the next.
+- **ticks late**: ticks that began more than 50 ms after they were due, from the moment the entities began to move.
+- **cpu, heap, network**: sampled every 5 s; the processor time as a share of all cores, the heap in use whether or not
+  it is garbage, and the bytes on all interfaces but the loopback. Only Linux tells the last.
 
 A node that is killed leaves the last steps of its entities unwritten. The check counts those as `unchecked`.

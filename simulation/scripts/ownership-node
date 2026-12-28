@@ -4,6 +4,6 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 JAVA="${JAVA_HOME:+$JAVA_HOME/bin/}java"
 # exec, so that a signal reaches the node
 # shellcheck disable=SC2086
-exec "$JAVA" ${JAVA_OPTS:-} -Dlogback.configurationFile="$HERE/ownership-node-logback.xml" \
+exec "$JAVA" -XX:+ExitOnOutOfMemoryError ${JAVA_OPTS:-} -Dlogback.configurationFile="$HERE/ownership-node-logback.xml" \
     -cp "$HERE/test-classes:$HERE/classes:$HERE/lib/*" \
     com.hellblazer.luciferase.simulation.consensus.choam.OwnershipNodeMain "$@"
