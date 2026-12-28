@@ -35,7 +35,7 @@ import java.util.concurrent.locks.ReentrantReadWriteLock;
  * throughout a 3D tetrahedral hierarchy. It provides:
  * <ul>
  *   <li><b>Bubble Creation</b> - Distribute bubbles across tree levels</li>
- *   <li><b>Neighbor Discovery</b> - Find topological and boundary neighbors</li>
+ *   <li><b>Neighbor Discovery</b> - Find the bubbles at topologically neighbouring keys; no bounds are compared</li>
  *   <li><b>Bounds Management</b> - Update adaptive bounds as entities move</li>
  *   <li><b>Thread-Safe Access</b> - Concurrent bubble operations</li>
  * </ul>
@@ -844,17 +844,17 @@ public class TetreeBubbleGrid {
     /**
      * Get boundary neighbors for ghost synchronization.
      * <p>
-     * Returns bubbles whose bounds overlap with the given location's bounds.
-     * This is used to discover which bubbles need to receive ghost entities.
+     * Returns the grid's bubbles whose tetrahedra are topological neighbours of the location's key. No bounds are
+     * compared, the location's or a bubble's.
      *
-     * @param loc BubbleLocation to find boundary neighbors for
-     * @return Set of EnhancedBubbles with overlapping bounds
+     * @param loc BubbleLocation to find boundary neighbors for; only its key is used
+     * @return Set of EnhancedBubbles at neighbouring keys
      * @throws NullPointerException if loc is null
      */
     public Set<EnhancedBubble> getBoundaryNeighbors(BubbleLocation loc) {
         Objects.requireNonNull(loc, "BubbleLocation cannot be null");
 
-        // Find boundary neighbor keys (using a large radius for now)
+        // The radius is not used
         var neighborKeys = neighborFinder.findBoundaryNeighbors(loc, Float.MAX_VALUE, bubblesByKey);
 
         // Convert to EnhancedBubbles
@@ -870,12 +870,11 @@ public class TetreeBubbleGrid {
     }
 
     /**
-     * Update a bubble's adaptive bounds.
-     * <p>
-     * Call this when entities enter/leave a bubble and bounds need recalculation.
+     * Rebuild a bubble's bounds now from the positions of its entities. The bounds given are not applied: a bubble
+     * derives its bounds from its entities alone.
      *
      * @param key       TetreeKey of bubble to update
-     * @param newBounds New bounds to apply
+     * @param newBounds not used beyond the check that it is not null
      * @throws NoSuchElementException if no bubble exists at key
      * @throws NullPointerException   if key or newBounds is null
      */
@@ -888,8 +887,6 @@ public class TetreeBubbleGrid {
             throw new NoSuchElementException("No bubble found at key: " + key);
         }
 
-        // EnhancedBubble manages its own bounds internally via recalculateBounds()
-        // This method is a placeholder for future bounds synchronization
         bubble.recalculateBounds();
     }
 

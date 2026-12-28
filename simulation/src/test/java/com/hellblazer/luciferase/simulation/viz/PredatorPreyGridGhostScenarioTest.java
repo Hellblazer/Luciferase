@@ -532,6 +532,7 @@ class PredatorPreyGridGhostScenarioTest {
                 }
             }
             assertTrue(takingPart > 0, "at least one child holds entities");
+            assertFalse(recording.sentIn(next).isEmpty(), "the tick's exchange sends batches to check");
             for (var sent : recording.sentIn(next)) {
                 assertNotEquals(parentKey, sent.to(), "nothing is addressed to the removed parent");
                 assertNotEquals(parentKey, sent.from(), "the removed parent sends nothing");
@@ -576,6 +577,7 @@ class PredatorPreyGridGhostScenarioTest {
             if (!parent.entityBox().empty()) {
                 assertNotNull(recording.advertOf(next, parentKey), "the parent advertises on the next tick");
             }
+            assertFalse(recording.sentIn(next).isEmpty(), "the tick's exchange sends batches to check");
             for (var sent : recording.sentIn(next)) {
                 assertFalse(removed.contains(sent.to()), "nothing is addressed to a removed child");
                 assertFalse(removed.contains(sent.from()), "a removed child sends nothing");

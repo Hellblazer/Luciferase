@@ -164,11 +164,11 @@ class MultiBubbleSimulationMigrationTest {
     void testSimulationClosesCleanly() {
         simulation.start();
 
-        try {
-            Thread.sleep(50);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
+        var deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(60);
+        while (simulation.getTickCount() == 0 && System.nanoTime() < deadline) {
+            Thread.onSpinWait();
         }
+        assertTrue(simulation.getTickCount() > 0, "the simulation must be ticking for close to stop it");
 
         // Close should not throw
         assertDoesNotThrow(() -> simulation.close());

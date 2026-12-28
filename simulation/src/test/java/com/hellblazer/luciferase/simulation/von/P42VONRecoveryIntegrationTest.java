@@ -179,12 +179,10 @@ class P42VONRecoveryIntegrationTest {
 
         // When: Bubble1 joins, then bubble2 joins
         vonManager.joinAt(bubble1, bubble1.position());
-        Thread.sleep(100);
 
         faultHandler.clearHealthyCalls();  // Clear initial join
 
         vonManager.joinAt(bubble2, bubble2.position());
-        Thread.sleep(200);  // Allow async event processing
 
         // Then: Partition2 marked healthy (from bubble2 join)
         assertThat(faultHandler.getHealthyCalls())
@@ -209,15 +207,12 @@ class P42VONRecoveryIntegrationTest {
         integration.registerBubble(bubble2.id(), partition2);
 
         vonManager.joinAt(bubble1, bubble1.position());
-        Thread.sleep(100);
         vonManager.joinAt(bubble2, bubble2.position());
-        Thread.sleep(200);
 
         faultHandler.clearSyncFailureCalls();  // Clear any prior calls
 
         // When: Bubble2 leaves
         vonManager.leave(bubble2);
-        Thread.sleep(100);  // Allow async event processing
 
         // Then: Sync failure reported for partition2
         assertThat(faultHandler.getSyncFailureCalls())
@@ -226,10 +221,6 @@ class P42VONRecoveryIntegrationTest {
 
     /**
      * Test 6: Ghost sync event marks partition healthy.
-     * <p>
-     * Note: Testing ghost sync directly requires the full protocol stack.
-     * This test verifies that JOIN events (which also mark partition healthy)
-     * work correctly, as the ghost sync mechanism uses the same code path.
      */
     @Test
     void testGhostSync_marksPartitionHealthy() throws Exception {
@@ -245,20 +236,16 @@ class P42VONRecoveryIntegrationTest {
         integration.registerBubble(bubble1.id(), partition1);
         integration.registerBubble(bubble2.id(), partition2);
 
-        // Bubble1 joins first (solo join, no events)
         vonManager.joinAt(bubble1, bubble1.position());
-        Thread.sleep(100);
-
-        faultHandler.clearHealthyCalls();
-
-        // When: Bubble2 joins (triggers JOIN event marking partition2 healthy)
         vonManager.joinAt(bubble2, bubble2.position());
-        Thread.sleep(200);
+        faultHandler.clearHealthyCalls(); // the joins mark partitions healthy too
 
-        // Then: Partition2 marked healthy
-        // Note: Ghost sync uses same onGhostSync handler which also calls markHealthy()
-        assertThat(faultHandler.getHealthyCalls())
-            .contains(partition2);
+        // When: Bubble2 sends a ghost sync to bubble1
+        bubble2.getTransport()
+               .sendToNeighbor(bubble1.id(), MessageFactory.system().createGhostSync(bubble2.id(), List.of(), 1L));
+
+        // Then: the source's partition, and no other, is marked healthy
+        assertThat(faultHandler.getHealthyCalls()).containsExactly(partition2);
     }
 
     // ========== Recovery Events → VON System (3 tests) ==========
@@ -383,9 +370,7 @@ class P42VONRecoveryIntegrationTest {
 
         // When: Bubbles join and become neighbors
         vonManager.joinAt(bubble1, bubble1.position());
-        Thread.sleep(100);
         vonManager.joinAt(bubble2, bubble2.position());
-        Thread.sleep(300);
 
         // Then: Synchronize topology detects cross-partition relationship
         integration.synchronizeTopology();
@@ -419,11 +404,8 @@ class P42VONRecoveryIntegrationTest {
 
         // Form VON chain
         vonManager.joinAt(bubble1, bubble1.position());
-        Thread.sleep(100);
         vonManager.joinAt(bubble2, bubble2.position());
-        Thread.sleep(100);
         vonManager.joinAt(bubble3, bubble3.position());
-        Thread.sleep(200);
 
         // When: P1 fails → P2 suspects → P3 isolated
         faultHandler.fireEvent(new PartitionChangeEvent(
@@ -531,17 +513,26 @@ class P42VONRecoveryIntegrationTest {
      */
     @Test
     void testUnregisteredBubbleEvents_ignored() throws Exception {
-        // Given: Bubble NOT registered with integration
+        // Given: a registered bubble already in the VON (a solo join raises no event), and one that is not registered
+        var first = vonManager.createBubble();
+        addEntities(first, new Point3f(50.0f, 50.0f, 50.0f), 10);
+        integration.registerBubble(first.id(), UUID.randomUUID());
+        vonManager.joinAt(first, first.position());
         var bubble = vonManager.createBubble();
-        addEntities(bubble, new Point3f(50.0f, 50.0f, 50.0f), 10);
-
+        addEntities(bubble, new Point3f(52.0f, 50.0f, 50.0f), 10);
+        var joins = new AtomicInteger();
+        vonManager.addEventListener(event -> {
+            if (event instanceof Event.Join join && join.nodeId().equals(bubble.id())) {
+                joins.incrementAndGet();
+            }
+        });
         faultHandler.clearHealthyCalls();
 
-        // When: Bubble joins (unregistered)
+        // When: the unregistered bubble joins, which raises Join events about it
         vonManager.joinAt(bubble, bubble.position());
-        Thread.sleep(100);
 
-        // Then: No partition marked healthy (bubble not registered)
+        // Then: they mark no partition healthy
+        assertThat(joins.get()).isPositive();
         assertThat(faultHandler.getHealthyCalls()).isEmpty();
     }
 
@@ -641,7 +632,7 @@ class P42VONRecoveryIntegrationTest {
         @Override public void reportHeartbeatFailure(UUID partitionId) { }
         @Override public void reportPartitionFailed(UUID partitionId) { }
         @Override public void registerRecovery(UUID partitionId, PartitionRecovery recovery) { }
-        @Override public java.util.concurrent.CompletableFuture<Boolean> initiateRecovery(UUID partitionId) { return null; }
+        @Override public java.util.concurrent.CompletableFuture<com.hellblazer.luciferase.lucien.balancing.fault.RecoveryOutcome> attemptRecovery(UUID partitionId) { return null; }
         @Override public void notifyRecoveryComplete(UUID partitionId, boolean success) { }
         @Override public FaultConfiguration getConfiguration() { return null; }
         @Override public FaultMetrics getMetrics(UUID partitionId) { return null; }

@@ -295,13 +295,15 @@ class SplitPlaneValidationTest {
             entities.stream().map(EnhancedBubble.EntityRecord::position).toList()
         );
 
-        // Test with each strategy
-        for (var strategy : List.of(
-            SplitPlaneStrategies.longestAxis(),
-            SplitPlaneStrategies.xAxis(),
-            SplitPlaneStrategies.yAxis(),
-            SplitPlaneStrategies.zAxis()
-        )) {
+        // Test with each strategy. The plane passes through the centroid, so the partition sizes follow from the
+        // grid: x has 20 equally filled values, z has 10, and y has 15 of which the lower five are one fuller.
+        var expectedLeft = java.util.Map.of(
+            SplitPlaneStrategies.longestAxis(), 100,
+            SplitPlaneStrategies.xAxis(), 100,
+            SplitPlaneStrategies.yAxis(), 96,
+            SplitPlaneStrategies.zAxis(), 100);
+        for (var expected : expectedLeft.entrySet()) {
+            var strategy = expected.getKey();
             var plane = strategy.calculate(bounds, entities);
 
             // Partition entities
@@ -321,15 +323,9 @@ class SplitPlaneValidationTest {
                 }
             }
 
-            // Verify no entity loss
-            assertEquals(entities.size(), leftEntities.size() + rightEntities.size(),
-                "Total entities must equal left + right partition");
-
-            // Verify all entities accounted for
-            assertTrue(leftEntities.size() > 0,
-                "Left partition should not be empty");
-            assertTrue(rightEntities.size() > 0,
-                "Right partition should not be empty");
+            assertEquals(expected.getValue(), leftEntities.size(), "left of the plane on " + plane.axis());
+            assertEquals(entities.size() - expected.getValue(), rightEntities.size(),
+                "right of the plane on " + plane.axis());
         }
     }
 

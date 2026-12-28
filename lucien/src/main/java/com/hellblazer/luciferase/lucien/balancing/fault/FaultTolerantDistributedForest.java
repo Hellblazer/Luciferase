@@ -83,9 +83,9 @@ public class FaultTolerantDistributedForest<Key extends SpatialKey<Key>, ID exte
 
     /** What became of one try at recovering a partition. */
     private enum Outcome {
-        /** No recovery was started: the partition is healthy or its lock was not had. */
+        /** No recovery was started: the partition is healthy, its lock was not had, or its handler ran nothing. */
         NOT_RUN,
-        /** No recovery was started: the partition is not one that can be recovered, or its strategy declined. */
+        /** No recovery was started: the handler does not know the partition, or its strategy declined. */
         DECLINED,
         SUCCEEDED,
         FAILED
@@ -274,7 +274,7 @@ public class FaultTolerantDistributedForest<Key extends SpatialKey<Key>, ID exte
         return CompletableFuture.supplyAsync(() -> {
             var startTime = clock.currentTimeMillis();
             boolean success = false;
-            boolean declined = false;
+            boolean ran = true; // until the handler says nothing did
 
             if (faultHandler.checkHealth(failedPartitionId) == PartitionStatus.HEALTHY) {
                 log.info("Partition {} is healthy: nothing to recover", failedPartitionId);
@@ -302,28 +302,28 @@ public class FaultTolerantDistributedForest<Key extends SpatialKey<Key>, ID exte
                     }
 
                     // Execute actual recovery via fault handler
-                    var recoveryFuture = faultHandler.startRecovery(failedPartitionId);
-                    if (recoveryFuture == null) {
-                        declined = true;
-                        return Outcome.DECLINED;
-                    }
-                    success = recoveryFuture.get(
-                        configuration.recoveryTimeoutMs(),
-                        TimeUnit.MILLISECONDS
-                    );
+                    var result = faultHandler.attemptRecovery(failedPartitionId)
+                                             .get(configuration.recoveryTimeoutMs(), TimeUnit.MILLISECONDS);
+                    ran = result == RecoveryOutcome.SUCCEEDED || result == RecoveryOutcome.FAILED;
+                    success = result == RecoveryOutcome.SUCCEEDED;
 
-                    return success ? Outcome.SUCCEEDED : Outcome.FAILED;
+                    return switch (result) {
+                        case SUCCEEDED -> Outcome.SUCCEEDED;
+                        case FAILED -> Outcome.FAILED;
+                        case DECLINED -> Outcome.DECLINED;
+                        case NOT_RUN -> Outcome.NOT_RUN;
+                    };
 
                 } finally {
                     try {
-                        // Complete the two-phase recovery protocol: initiateRecovery() above only runs
+                        // Complete the two-phase recovery protocol: attemptRecovery() above only runs
                         // the strategy and (for the handlers) records the attempt/counters; the
                         // partition status transition (FAILED -> HEALTHY on success) lives in
                         // notifyRecoveryComplete. Without this call the partition stayed FAILED forever
                         // after a successful recovery and the success/failure metric was never recorded
                         // (Luciferase-0z68i). The two methods touch disjoint state for both
                         // SimpleFaultHandler and DefaultFaultHandler, so there is no double-counting.
-                        if (!declined) {
+                        if (ran) {
                             faultHandler.notifyRecoveryComplete(failedPartitionId, success);
                         }
                     } finally {
@@ -334,7 +334,7 @@ public class FaultTolerantDistributedForest<Key extends SpatialKey<Key>, ID exte
                         recoveryLock.releaseRecoveryLock(failedPartitionId);
 
                         var duration = clock.currentTimeMillis() - startTime;
-                        if (!declined) {
+                        if (ran) {
                             statsAccumulator.recordRecoveryAttempt(duration, success);
                             log.info("Recovery for partition {} {} in {}ms",
                                 failedPartitionId, success ? "succeeded" : "failed", duration);
@@ -535,7 +535,7 @@ public class FaultTolerantDistributedForest<Key extends SpatialKey<Key>, ID exte
             if (event.newStatus() == PartitionStatus.FAILED
                 && event.oldStatus() != PartitionStatus.FAILED) {
                 // Only act on a GENUINE transition into failure. A FAILED -> FAILED event — emitted
-                // e.g. by SimpleFaultHandler.initiateRecovery ("Recovery initiated", same status) or
+                // e.g. by SimpleFaultHandler.attemptRecovery ("Recovery initiated", same status) or
                 // by a failed recovery completion — must not re-trigger recovery, otherwise a
                 // permanently-failing partition loops unbounded on the recovery executor
                 // (Luciferase-0z68i). Quorum check and recovery trigger are ATOMIC (inside stateLock).

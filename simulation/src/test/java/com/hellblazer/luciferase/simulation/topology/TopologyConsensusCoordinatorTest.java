@@ -211,34 +211,33 @@ class TopologyConsensusCoordinatorTest {
 
     @Test
     void testAffectedBubblesForMerge() {
-        // Create 2 bubbles with low entity counts
-        bubbleGrid.createBubbles(2, (byte) 1, 10);
-        var bubbles = bubbleGrid.getAllBubbles().stream().toList();
-        var bubble1 = bubbles.get(0);
-        var bubble2 = bubbles.get(1);
+        // the root and its eight children; the children all touch each other
+        bubbleGrid.createBubbles(9, (byte) 1, 10);
+        var bubble1 = bubbleGrid.getAllBubbles()
+                                .stream()
+                                .filter(b -> !bubbleGrid.getNeighbors(b.id()).isEmpty())
+                                .findFirst()
+                                .orElseThrow();
+        var neighborId = bubbleGrid.getNeighbors(bubble1.id()).iterator().next();
+        var bubble2 = bubbleGrid.getAllBubbles().stream().filter(b -> b.id().equals(neighborId)).findFirst().orElseThrow();
 
         addEntities(bubble1, 300);
         addEntities(bubble2, 300);
 
-        // Only test if bubbles are actually neighbors
-        var neighbors = bubbleGrid.getNeighbors(bubble1.id());
-        if (neighbors.contains(bubble2.id())) {
-            var proposal = new MergeProposal(
-                UUID.randomUUID(),
-                bubble1.id(),
-                bubble2.id(),
-                DigestAlgorithm.DEFAULT.getOrigin(),
-                testClock.currentTimeMillis()
-            );
+        assertEquals(0, coordinator.getRemainingCooldown(bubble1.id()));
+        var proposal = new MergeProposal(
+            UUID.randomUUID(),
+            bubble1.id(),
+            bubble2.id(),
+            DigestAlgorithm.DEFAULT.getOrigin(),
+            testClock.currentTimeMillis()
+        );
 
-            coordinator.requestConsensus(proposal).join();
+        coordinator.requestConsensus(proposal).join();
 
-            // Both bubbles should be in cooldown
-            assertTrue(coordinator.getRemainingCooldown(bubble1.id()) > 0,
-                      "Bubble1 should be in cooldown");
-            assertTrue(coordinator.getRemainingCooldown(bubble2.id()) > 0,
-                      "Bubble2 should be in cooldown");
-        }
+        // Both bubbles should be in cooldown
+        assertTrue(coordinator.getRemainingCooldown(bubble1.id()) > 0, "Bubble1 should be in cooldown");
+        assertTrue(coordinator.getRemainingCooldown(bubble2.id()) > 0, "Bubble2 should be in cooldown");
     }
 
     @Test
@@ -459,6 +458,7 @@ class TopologyConsensusCoordinatorTest {
         var startGate = new java.util.concurrent.CountDownLatch(1);
         var approvals = new java.util.concurrent.atomic.AtomicInteger(0);
         var done = new java.util.concurrent.CountDownLatch(threads);
+        var failures = new java.util.concurrent.ConcurrentLinkedQueue<Throwable>();
 
         // Consensus approves any proposal that reaches it. Whether it reaches consensus is
         // gated by the (now atomic) cooldown reservation under contention.
@@ -473,8 +473,8 @@ class TopologyConsensusCoordinatorTest {
                     if (Boolean.TRUE.equals(coordinator.requestConsensus(proposal).join())) {
                         approvals.incrementAndGet();
                     }
-                } catch (Exception e) {
-                    // count as no-approval
+                } catch (Throwable t) {
+                    failures.add(t); // a refusal is a false answer, not an exception
                 } finally {
                     done.countDown();
                 }
@@ -482,9 +482,10 @@ class TopologyConsensusCoordinatorTest {
         }
 
         startGate.countDown();
-        assertTrue(done.await(30, java.util.concurrent.TimeUnit.SECONDS), "threads should finish");
+        assertTrue(done.await(60, java.util.concurrent.TimeUnit.SECONDS), "threads should finish");
         pool.shutdownNow();
 
+        assertEquals(java.util.List.of(), java.util.List.copyOf(failures));
         assertEquals(1, approvals.get(),
                      "Exactly one concurrent proposal for the same bubble may pass the atomic cooldown");
     }

@@ -1,5 +1,6 @@
 package com.hellblazer.luciferase.simulation.viz.render;
 
+import com.hellblazer.luciferase.common.time.TestClock;
 import com.github.benmanes.caffeine.cache.Ticker;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -133,11 +134,8 @@ class RegionCacheTest {
             var key4 = new RegionCache.CacheKey(new RegionId(4L, 0), 0);
 
             smallCache.put(key1, RegionCache.CachedRegion.from(region1, now));
-            Thread.sleep(10); // Ensure different access times
             smallCache.put(key2, RegionCache.CachedRegion.from(region2, now + 10));
-            Thread.sleep(10);
             smallCache.put(key3, RegionCache.CachedRegion.from(region3, now + 20));
-            Thread.sleep(10);
             smallCache.put(key4, RegionCache.CachedRegion.from(region4, now + 30));
 
             // Force Caffeine to run maintenance and perform evictions
@@ -145,11 +143,12 @@ class RegionCacheTest {
             for (int i = 0; i < 10; i++) {
                 smallCache.get(key4); // Access most recent to keep it
             }
-            Thread.sleep(50); // Give Caffeine time to run async eviction
-
-            // Caffeine should have evicted regions to stay under 4KB (90% = 3600 bytes for unpinned)
+            // Caffeine evicts on its own executor: wait for it
+            long unpinnedMax = (long) (4000 * 0.9); // 3600 bytes, 90% for unpinned
+            TestUtils.awaitCondition(() -> smallCache.getStats().caffeineEvictionCount() > 0
+                                           && smallCache.getStats().totalMemoryBytes() <= unpinnedMax,
+                                     "Caffeine eviction below the unpinned limit", Duration.ofSeconds(10));
             var stats = smallCache.getStats();
-            long unpinnedMax = (long) (4000 * 0.9); // 3600 bytes
             assertTrue(stats.totalMemoryBytes() <= unpinnedMax,
                     String.format("Memory should be under %d bytes, got: %d",
                             unpinnedMax, stats.totalMemoryBytes()));
@@ -165,31 +164,20 @@ class RegionCacheTest {
 
     @Test
     void testTTLEviction_caffeineRemovesExpiredEntries() throws InterruptedException {
-        // Create cache with 100ms TTL
-        var shortTTLCache = noPinnedCap(10_000, Duration.ofMillis(100));
-
-        try {
+        var nanos = new AtomicLong(0);
+        try (var shortTTLCache = new RegionCache(10_000, Duration.ofMillis(100), nanos::get)) {
             var region = createTestRegion(new RegionId(1L, 0), 1000);
             var key = new RegionCache.CacheKey(new RegionId(1L, 0), 0);
-            var cached = RegionCache.CachedRegion.from(region, System.currentTimeMillis());
+            shortTTLCache.put(key, RegionCache.CachedRegion.from(region, 0L));
 
-            shortTTLCache.put(key, cached);
+            // the TTL runs from the last access: a read before it elapses starts it again
+            nanos.addAndGet(Duration.ofMillis(99).toNanos());
+            assertTrue(shortTTLCache.get(key).isPresent(), "still cached before the TTL");
+            nanos.addAndGet(Duration.ofMillis(99).toNanos());
+            assertTrue(shortTTLCache.get(key).isPresent(), "the earlier read kept it");
 
-            // Verify present immediately
-            assertTrue(shortTTLCache.get(key).isPresent(), "Region should be cached initially");
-
-            // Wait for TTL expiration
-            Thread.sleep(150);
-
-            // Trigger Caffeine cleanup by accessing
-            var result = shortTTLCache.get(key);
-
-            // May or may not be present depending on Caffeine's cleanup timing
-            // Just verify the cache doesn't crash
-            assertNotNull(result);
-
-        } finally {
-            shortTTLCache.close();
+            nanos.addAndGet(Duration.ofMillis(101).toNanos());
+            assertTrue(shortTTLCache.get(key).isEmpty(), "expired once unread for the TTL");
         }
     }
 
@@ -217,7 +205,6 @@ class RegionCacheTest {
 
             smallCache.put(new RegionCache.CacheKey(new RegionId(2L, 0), 0),
                     RegionCache.CachedRegion.from(region2, now));
-            Thread.sleep(10);
             smallCache.put(new RegionCache.CacheKey(new RegionId(3L, 0), 0),
                     RegionCache.CachedRegion.from(region3, now));
 
@@ -430,13 +417,10 @@ class RegionCacheTest {
             // Pin all regions to force emergency eviction (Caffeine can't help)
             smallCache.put(key1, RegionCache.CachedRegion.from(region1, now));
             smallCache.pin(key1);
-            Thread.sleep(10);
             smallCache.put(key2, RegionCache.CachedRegion.from(region2, now + 10));
             smallCache.pin(key2);
-            Thread.sleep(10);
             smallCache.put(key3, RegionCache.CachedRegion.from(region3, now + 20));
             smallCache.pin(key3);
-            Thread.sleep(10);
             smallCache.put(key4, RegionCache.CachedRegion.from(region4, now + 30));
             smallCache.pin(key4);
 
@@ -642,7 +626,7 @@ class RegionCacheTest {
         var smallCache = noPinnedCap(1000, Duration.ofMinutes(5));
 
         try {
-            long now = System.currentTimeMillis();
+            long now = 1_000L;
 
             // Create 4 regions with staggered timestamps (total: 4 × 272 = 1088 bytes, exceeds 90%)
             var region1 = createTestRegion(new RegionId(1L, 0), 200);
@@ -658,19 +642,16 @@ class RegionCacheTest {
             // Pin all with staggered timestamps (oldest to newest: key1 → key4)
             smallCache.put(key1, RegionCache.CachedRegion.from(region1, now));
             smallCache.pin(key1);
-            Thread.sleep(10);
             smallCache.put(key2, RegionCache.CachedRegion.from(region2, now + 10));
             smallCache.pin(key2);
-            Thread.sleep(10);
             smallCache.put(key3, RegionCache.CachedRegion.from(region3, now + 20));
             smallCache.pin(key3);
-            Thread.sleep(10);
             smallCache.put(key4, RegionCache.CachedRegion.from(region4, now + 30));
             smallCache.pin(key4);
 
             // Access middle region (key2) to update its timestamp to newest
             // P3: Multiple accesses needed for sampling-based timestamp update (1 in 100)
-            Thread.sleep(10);
+            smallCache.setClock(new TestClock(now + 1_000));
             for (int i = 0; i < 200; i++) {
                 smallCache.get(key2);  // C2 fix: Atomic timestamp update via computeIfPresent()
             }
@@ -944,8 +925,7 @@ class RegionCacheTest {
         cache.put(key, cachedRegion);
         cache.pin(key);
 
-        // Wait to ensure timestamp difference
-        Thread.sleep(50);
+        cache.setClock(new TestClock(initialTime + 50));
 
         // Access 200 times (>= 2 * sampling rate = 2 * 100)
         // At least 2 accesses should trigger timestamp update
@@ -957,8 +937,7 @@ class RegionCacheTest {
         var result = cache.get(key);
         assertTrue(result.isPresent());
         long lastAccessed = result.get().lastAccessedMs();
-        assertTrue(lastAccessed > initialTime,
-                "Timestamp should update during sampled accesses: initial=" + initialTime + ", lastAccessed=" + lastAccessed);
+        assertEquals(initialTime + 50, lastAccessed, "a sampled access stamps the cache clock's time");
     }
 
     @Test

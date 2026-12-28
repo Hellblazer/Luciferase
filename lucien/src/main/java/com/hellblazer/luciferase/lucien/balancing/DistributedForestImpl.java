@@ -183,11 +183,12 @@ public class DistributedForestImpl<Key extends SpatialKey<Key>, ID extends Entit
     }
 
     /**
-     * Ask every other partition what it holds in a cell, and take what they answer into the ghost layer. Any answer
-     * retires a coarse ghost of that partition that it supersedes, one in a cell that strictly contains a cell where the
-     * answer places the same entity. A complete answer also retires every other ghost of that partition in the cell, or
-     * below it, that the answer does not list (see {@link RefinementExchange#requestRefinementAsync}). A ghost already
-     * held of an entity in a cell is replaced.
+     * Ask every other partition what it holds in a cell, and take what they answer into the ghost layer. The answer of a
+     * partition retires ghosts of that partition only, only of those held in the cell or below it when it was asked, and
+     * never one it lists in that ghost's own cell, for that entity and tree. Any answer retires a coarse ghost that it
+     * supersedes, one whose cell strictly contains a cell where the answer places the same entity of the same tree. A
+     * complete answer also retires every other ghost it does not so list (see
+     * {@link RefinementExchange#requestRefinementAsync}). A ghost already held of an entity in a cell is replaced.
      * Each partition is asked once; one that has only itself asks nobody.
      *
      * @param refinementKey the cell asked about

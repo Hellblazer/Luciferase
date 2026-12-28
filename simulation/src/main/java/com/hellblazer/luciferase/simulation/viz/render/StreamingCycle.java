@@ -20,6 +20,8 @@ import com.hellblazer.luciferase.lucien.SpatialKey;
 import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.simulation.viz.render.protocol.BinaryFrameCodec;
 import java.util.concurrent.atomic.AtomicInteger;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /**
  * Time-budgeted streaming cycle with fair-rotation across subscribers.
@@ -32,10 +34,16 @@ import java.util.concurrent.atomic.AtomicInteger;
  * <p>The cursor advances across calls so no single client starves others when the
  * deadline expires mid-iteration.
  *
+ * <p>A visible key that a frame cannot carry ({@link BinaryFrameCodec#canEncode}) is not built, not pushed and not
+ * recorded as known to the client; the first one is logged.
+ *
  * @author hal.hildebrand
  */
 public final class StreamingCycle {
 
+    private static final Logger log = LoggerFactory.getLogger(StreamingCycle.class);
+
+    private volatile boolean reportedUncarriable;
     private final SpatialIndexFacade facade;
     private final DirtyTracker dirtyTracker;
     private final StreamingCache cache;
@@ -86,6 +94,14 @@ public final class StreamingCycle {
         var visible = facade.keysVisible(state.frustum(), state.level());
         for (var key : visible) {
             if (clock.nanoTime() - cycleStart > deadlineNanos) break;
+            // checked before the push, which records the version as sent
+            if (!BinaryFrameCodec.canEncode(key)) {
+                if (!reportedUncarriable) {
+                    reportedUncarriable = true;
+                    log.warn("A frame cannot carry key {}: it and others like it are not streamed", key);
+                }
+                continue;
+            }
             var knownVersion = subscriptions.knownVersion(sessionId, key);
             var currentVersion = dirtyTracker.version(key);
             if (currentVersion <= knownVersion) continue;

@@ -31,6 +31,9 @@ import java.time.Instant;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -373,33 +376,40 @@ class PersistenceTest {
     }
 
     @Test
-    void testBatchFsyncNonCritical() throws IOException {
+    void testBatchFsyncNonCritical() throws IOException, InterruptedException {
         // Arrange
         var persistenceMgr = new PersistenceManager(nodeId, tempDir);
         var entityId = UUID.randomUUID();
+        var forces = new AtomicInteger();
+        var forced = new CountDownLatch(1);
+        persistenceMgr.writeAheadLog().setIo(new WriteAheadLog.Io() {
+            @Override
+            public void sync(Path file) throws IOException {
+                WriteAheadLog.Io.super.sync(file);
+                forces.incrementAndGet();
+                forced.countDown();
+            }
+        });
 
-        // Act - deferred updates should batch fsync
+        // Act - deferred updates are written without a force of their own
         for (int i = 0; i < 10; i++) {
             persistenceMgr.logDeferredUpdate(entityId,
                 new float[]{i, i, i},
                 new float[]{0.1f, 0.1f, 0.1f});
         }
+        assertEquals(0, forces.get(), "a deferred update is not forced by itself");
 
-        // Wait for batch fsync interval (should be ~100ms)
-        try {
-            Thread.sleep(150);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        }
+        // ... and the batch flush forces them, with no close()
+        persistenceMgr.startSchedulers();
+        assertTrue(forced.await(10, TimeUnit.SECONDS), "the batch flush forces the log");
 
         persistenceMgr.close();
 
-        // Assert - all events should eventually be durable
+        // Assert - all events should be durable
         var recovery = new EventRecovery(tempDir);
         var recovered = recovery.recover(nodeId);
 
-        assertNotNull(recovered, "Should recover batched events");
-        assertTrue(recovered.totalEventsReplayed() >= 10, "Should replay all batched events");
+        assertEquals(10, recovered.totalEventsReplayed(), "Should replay all batched events");
     }
 
     // ========== Production-path state-sink tests (Luciferase-7wzml.5) ==========

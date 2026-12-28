@@ -31,14 +31,18 @@ import com.hellblazer.luciferase.common.time.Clock;
 /**
  * Default FaultHandler implementation with Clock injection.
  *
- * <p>Detects partition failures via barrier timeouts and transitions
- * partition status through HEALTHY → SUSPECTED → FAILED states.
+ * <p>Takes reports of barrier timeouts, ghost sync failures and heartbeat failures, and moves a
+ * partition's status through HEALTHY → SUSPECTED → FAILED states.
  *
  * <p><b>Status Transition Logic</b>:
  * <ul>
- *   <li>HEALTHY → SUSPECTED: After 2 consecutive barrier timeouts</li>
- *   <li>SUSPECTED → FAILED: After failureConfirmationMs elapses, but only when a caller invokes
- *       {@link #checkTimeouts()}; nothing in main code schedules it (see {@link #startMonitoring()})</li>
+ *   <li>HEALTHY → SUSPECTED: after 2 barrier timeouts, or 2 ghost sync failures, counted since the
+ *       partition was last made healthy; or after heartbeat failures of a majority of its known nodes
+ *       ({@link #reportHeartbeatFailure(UUID, UUID)}). A heartbeat failure of a partition with no known
+ *       node, or one that names no node, counts as a barrier timeout does</li>
+ *   <li>SUSPECTED → FAILED: after failureConfirmationMs elapses, but only when a caller invokes
+ *       {@link #checkTimeouts()}; nothing in main code schedules it (see {@link #startMonitoring()}).
+ *       {@link #reportPartitionFailed} and a recovery reported failed fail a partition too</li>
  * </ul>
  *
  * <p><b>Clock Injection</b>: Uses the common-module {@link Clock} type, enabling deterministic testing.
@@ -430,9 +434,10 @@ public class DefaultFaultHandler implements FaultHandler {
      * The status follows from a majority of the partition's nodes. When this handler knows of no node of the partition
      * there is no majority to form, and the report counts as one of {@link #reportHeartbeatFailure(UUID)} does, after
      * the node is recorded. Every report counts, a repeated one of the same node included: what is counted is reports,
-     * not nodes. A node becomes known through {@link #recordNodeHeartbeat(UUID, UUID)}, which no main code calls yet;
-     * until it is called for a partition, {@link PartitionView#nodeCount()} and {@link PartitionView#healthyNodes()}
-     * are 0 for it. Once a partition has known nodes, only reports of known nodes count, toward the majority.
+     * not nodes. A node becomes known through {@link #recordNodeHeartbeat(UUID, UUID)}, which in main code only
+     * {@link HeartbeatMembershipAdapter} calls, and no main code constructs one yet; until it is called for a
+     * partition, {@link PartitionView#nodeCount()} and {@link PartitionView#healthyNodes()} are 0 for it. Once a
+     * partition has known nodes, only reports of known nodes count, toward the majority.
      */
     @Override
     public void reportHeartbeatFailure(UUID partitionId, UUID nodeId) {
@@ -478,8 +483,8 @@ public class DefaultFaultHandler implements FaultHandler {
      * node heard from again no longer counts as failed. No status changes: {@link #markHealthy} does that, and forgets
      * the reports against the nodes. A node once known stays known.
      * <p>
-     * This handler learns a partition's membership from these calls only, so whoever knows the membership, the Fireflies
-     * view, is expected to make them.
+     * This handler learns a partition's membership from these calls only. Whoever knows the membership, the Fireflies
+     * view, is expected to tell a {@link HeartbeatMembershipAdapter}, which makes them.
      *
      * @param partitionId partition the node belongs to
      * @param nodeId      the node
@@ -500,22 +505,33 @@ public class DefaultFaultHandler implements FaultHandler {
     }
 
     @Override
-    public CompletableFuture<Boolean> initiateRecovery(UUID partitionId) {
+    public CompletableFuture<RecoveryOutcome> attemptRecovery(UUID partitionId) {
         var recovery = recoveryStrategies.get(partitionId);
         if (recovery == null) {
             throw new IllegalStateException("No recovery registered for partition: " + partitionId);
         }
 
         var state = healthStates.get(partitionId);
-        if (state == null || state.status == PartitionStatus.HEALTHY) {
+        if (state == null) {
+            log.warn("Partition {} is unknown: not recovering it", partitionId);
+            return CompletableFuture.completedFuture(RecoveryOutcome.DECLINED);
+        }
+        if (state.status == PartitionStatus.HEALTHY) {
             log.warn("Partition {} is neither SUSPECTED nor FAILED: not recovering it", partitionId);
-            return CompletableFuture.completedFuture(false);
+            return CompletableFuture.completedFuture(RecoveryOutcome.NOT_RUN);
         }
 
-        // Check if recovery is possible
-        if (!recovery.canRecover(partitionId, this)) {
+        // Check if recovery is possible. A strategy that throws instead of answering is a recovery started and failed
+        RuntimeException refusal = null;
+        boolean accepted = true;
+        try {
+            accepted = recovery.canRecover(partitionId, this);
+        } catch (RuntimeException e) {
+            refusal = e;
+        }
+        if (!accepted) {
             log.warn("Recovery not possible for partition {} (canRecover=false)", partitionId);
-            return CompletableFuture.completedFuture(false);
+            return CompletableFuture.completedFuture(RecoveryOutcome.DECLINED);
         }
 
         // Track recovery attempt
@@ -524,7 +540,7 @@ public class DefaultFaultHandler implements FaultHandler {
             // Decided here: the partition may have been marked healthy since its status was first read
             if (state.status == PartitionStatus.HEALTHY) {
                 log.info("Partition {} is healthy again: not recovering it", partitionId);
-                return CompletableFuture.completedFuture(false);
+                return CompletableFuture.completedFuture(RecoveryOutcome.NOT_RUN);
             }
             state.recoveryAttempts++;
             state.recoveriesRunning++;
@@ -540,7 +556,7 @@ public class DefaultFaultHandler implements FaultHandler {
             partitionId, recovery.getStrategyName());
 
         // Delegate to recovery strategy
-        return recovery.recover(partitionId, this)
+        return recover(recovery, partitionId, refusal)
             .thenApply(result -> {
                 long recoveryEndTime = now();
                 synchronized (state) {
@@ -555,7 +571,7 @@ public class DefaultFaultHandler implements FaultHandler {
                             partitionId, result.statusMessage());
                     }
                 }
-                return result.success();
+                return result.success() ? RecoveryOutcome.SUCCEEDED : RecoveryOutcome.FAILED;
             })
             .exceptionally(ex -> {
                 long recoveryEndTime = now();
@@ -563,8 +579,21 @@ public class DefaultFaultHandler implements FaultHandler {
                     state.lastRecoveryLatencyMs = recoveryEndTime - recoveryStartTime;
                 }
                 log.error("Recovery threw exception for partition {}: {}", partitionId, ex.getMessage(), ex);
-                return false;
+                return RecoveryOutcome.FAILED;
             });
+    }
+
+    /** The strategy's recovery as a future: what it throws on this thread, or {@code refusal}, fails the future. */
+    private CompletableFuture<RecoveryResult> recover(PartitionRecovery recovery, UUID partitionId,
+                                                      RuntimeException refusal) {
+        if (refusal != null) {
+            return CompletableFuture.failedFuture(refusal);
+        }
+        try {
+            return Objects.requireNonNull(recovery.recover(partitionId, this), "the strategy returned no future");
+        } catch (RuntimeException e) {
+            return CompletableFuture.failedFuture(e);
+        }
     }
 
     @Override

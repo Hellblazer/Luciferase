@@ -23,6 +23,10 @@ import java.util.Set;
  *
  * <p>Replaces AdaptiveRegionManager's entity-tracking responsibility.
  * DirtyTracker is a separate concern that consumes keysContaining().
+ *
+ * <p><b>Streaming limit.</b> A frame's 64-bit key field holds a tetree key only up to level 10
+ * ({@code BinaryFrameCodec.canEncode}). A cell with a deeper key cannot be carried: streaming skips it, logging a
+ * warning, so its content never reaches a client. {@code TetreeSpatialIndexFacade} keeps cells up to level 10 only.
  */
 public interface SpatialIndexFacade {
 

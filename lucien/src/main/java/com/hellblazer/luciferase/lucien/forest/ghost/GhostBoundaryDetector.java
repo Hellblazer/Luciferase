@@ -496,13 +496,12 @@ public class GhostBoundaryDetector<Key extends SpatialKey<Key>, ID extends Entit
         // Defensive: should not be reached in practice (caller guard ensures absence).
         // Retained to handle any future call sites that bypass the standard guard.
         for (var entityId : entityIds) {
-            var content = spatialIndex.getEntity(entityId); // may be null
-            var position = spatialIndex.getEntityPosition(entityId);
-            if (position == null) {
-                log.warn("Entity {} at key {} has no position — skipping ghost materialization", entityId, neighborKey);
+            var view = spatialIndex.getEntityView(entityId).orElse(null);
+            if (view == null) {
+                log.debug("Entity {} at key {} is gone — skipping ghost materialization", entityId, neighborKey);
                 continue;
             }
-            var ghost = new GhostElement<>(neighborKey, entityId, content, position, ownerRank, 0L);
+            var ghost = new GhostElement<>(neighborKey, entityId, view.content(), view.position(), ownerRank, 0L);
             ghostLayer.addGhostElement(ghost);
             log.trace("Materialized local ghost for key {} entity {} owner-rank {}", neighborKey, entityId, ownerRank);
         }

@@ -81,17 +81,26 @@ class VolumeAnimatorCloseTest {
         for (int i = 0; i < n; i++) {
             var name = "va-cycle-" + i + "-" + System.nanoTime();
             names.add(name);
+            com.hellblazer.primeMover.controllers.RealTimeController controller;
             try (var animator = new VolumeAnimator(name)) {
                 animator.start();
-                Thread.sleep(20); // let virtual thread spin up
-                var controller = VolumeAnimatorTestAccessor.getController(animator);
+                var frame = animator.getFrame();
+                var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60);
+                while (frame.getFrameCount() == 0) {   // close() meets a running frame loop
+                    assertTrue(System.nanoTime() < deadline, "Cycle " + i + ": no frame ran");
+                    Thread.sleep(2);
+                }
+                controller = VolumeAnimatorTestAccessor.getController(animator);
                 assertEquals(0L, controller.getSimulationEnd(),
                         "Cycle " + i + ": simulationEnd should be 0 before close()");
                 // try-with-resources calls close() here
             }
+            var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60);
+            while (controller.getSimulationEnd() == 0) {
+                assertTrue(System.nanoTime() < deadline, "Cycle " + i + ": the controller was left running");
+                Thread.sleep(2);
+            }
         }
-        // All animators were closed; no assertion about platform threads needed
-        // (virtual threads are not enumerable, but stop() was verified per iteration above)
     }
 
     @Test
@@ -254,6 +263,7 @@ class VolumeAnimatorCloseTest {
         // Kairos.setController is ThreadLocal. After close(), calling thread's binding == null.
         var animator = new VolumeAnimator("va-kairos-" + System.nanoTime());
         animator.start();
+        assertNotNull(Kairos.queryController(), "bound while the animator is open");
         animator.close();
 
         assertNull(Kairos.queryController(),
@@ -269,14 +279,15 @@ class VolumeAnimatorCloseTest {
         var t = new Thread(() -> {
             var animator = new VolumeAnimator("va-thread-kairos-" + System.nanoTime());
             animator.start();
+            var boundWhileOpen = Kairos.queryController() != null;
             animator.close();
-            callerHadNullAfterClose.set(Kairos.queryController() == null);
+            callerHadNullAfterClose.set(boundWhileOpen && Kairos.queryController() == null);
         });
         t.start();
         t.join(60_000);
         assertFalse(t.isAlive(), "thread did not finish");
 
         assertTrue(callerHadNullAfterClose.get(),
-                "Kairos binding on the animator's thread must be null after close()");
+                "Kairos binding on the animator's thread must be set while open and null after close()");
     }
 }

@@ -16,8 +16,10 @@
  */
 package com.hellblazer.luciferase.simulation.distributed.integration;
 
+import com.hellblazer.luciferase.common.time.TestClock;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
 import java.util.HashSet;
@@ -56,15 +58,29 @@ class EntityMigrationLoadGeneratorTest {
 
     @Test
     void testLoadGenerationAtTargetTPS() throws InterruptedException {
-        var targetTPS = 10;
-        generator = new EntityMigrationLoadGenerator(targetTPS, 100, entity -> requestCount.incrementAndGet());
+        generator = new EntityMigrationLoadGenerator(10, 100, entity -> requestCount.incrementAndGet());
+
+        generator.start();
+        awaitRequests(5);
+        generator.stop(); // waits for the request under way
+
+        var metrics = generator.getMetrics();
+        assertEquals(10, metrics.targetTPS());
+        assertEquals(requestCount.get(), metrics.totalGenerated(), "every request is counted");
+        assertEquals(0, metrics.totalFailures());
+    }
+
+    @Test
+    @Tag("performance")
+    void testLoadGenerationAtTargetTPSWithinBound() throws InterruptedException {
+        generator = new EntityMigrationLoadGenerator(10, 100, entity -> requestCount.incrementAndGet());
 
         generator.start();
         Thread.sleep(1100);
 
-        var metrics = generator.getMetrics();
-        assertTrue(metrics.actualTPS() >= targetTPS * 0.8 && metrics.actualTPS() <= targetTPS * 1.2,
-                   "Actual TPS should be within 20% of target");
+        var actualTPS = generator.getMetrics().actualTPS();
+        assertTrue(actualTPS >= 8 && actualTPS <= 12,
+                   "Actual TPS should be within 20% of target; got " + actualTPS);
     }
 
     @Test
@@ -80,74 +96,84 @@ class EntityMigrationLoadGeneratorTest {
 
     @Test
     void testTPSAdjustment() throws InterruptedException {
+        var clock = new TestClock(1_000L);
         generator = new EntityMigrationLoadGenerator(5, 100, entity -> requestCount.incrementAndGet());
+        generator.setClock(clock);
 
         generator.start();
-        Thread.sleep(600);
+        awaitRequests(3);
+        var before = requestCount.get();
 
-        var metrics1 = generator.getMetrics();
-        var tps1 = metrics1.actualTPS();
+        generator.setTargetTPS(20); // restarts at the new rate
+        assertTrue(generator.isRunning());
+        // Read after the restart: a tick at the old rate can come between reading "before" and the restart
+        awaitRequests(requestCount.get() + 3);
+        generator.stop();
+        clock.advance(1_000L);
 
-        generator.setTargetTPS(20);
-        requestCount.set(0);
-        Thread.sleep(600);
-
-        var metrics2 = generator.getMetrics();
-        assertTrue(metrics2.targetTPS() == 20, "Target TPS should be updated");
+        var metrics = generator.getMetrics();
+        assertEquals(20, metrics.targetTPS(), "Target TPS should be updated");
+        assertEquals(requestCount.get(), metrics.totalGenerated());
+        // the rate is over the time since the restart, so it counts only the requests made since then
+        assertTrue(metrics.actualTPS() >= 3 && metrics.actualTPS() <= metrics.totalGenerated() - before,
+                   "rate since the restart: " + metrics);
     }
 
     @Test
     void testMetricsCollection() throws InterruptedException {
         var targetTPS = 10;
         generator = new EntityMigrationLoadGenerator(targetTPS, 100, entity -> requestCount.incrementAndGet());
+        var clock = new TestClock(1_000L);
+        generator.setClock(clock);
 
         generator.start();
-        Thread.sleep(1100);
+        awaitRequests(1);
+        generator.stop();
+        clock.advance(1_000L);
 
         var metrics = generator.getMetrics();
         assertEquals(targetTPS, metrics.targetTPS(), "Target TPS should match");
-        assertTrue(metrics.actualTPS() > 0, "Actual TPS should be positive");
-        assertTrue(metrics.totalGenerated() > 0, "Total generated should be positive");
+        assertEquals(requestCount.get(), metrics.totalGenerated());
+        assertEquals((double) requestCount.get(), metrics.actualTPS(), 1e-9, "requests in the one second");
+        assertEquals(0, metrics.pendingRequests());
     }
 
     @Test
     void testUniformDistribution() throws InterruptedException {
         var entityCount = 50;
-        generator = new EntityMigrationLoadGenerator(50, entityCount, entity -> requestedEntities.add(entity));
+        generator = new EntityMigrationLoadGenerator(1000, entityCount, entity -> {
+            requestCount.incrementAndGet();
+            requestedEntities.add(entity);
+        });
 
         generator.start();
-        Thread.sleep(1500);
+        awaitRequests(entityCount);
         generator.stop();
 
-        assertTrue(requestedEntities.size() >= entityCount * 0.8,
-                   "At least 80% of entities should have been selected");
+        assertEquals(entityCount, requestedEntities.size(), "one round selects each entity once");
     }
 
     @Test
     void testConcurrentRequests() throws InterruptedException {
-        var concurrentRequests = new AtomicInteger(0);
+        var inCallback = new AtomicInteger(0);
         var maxConcurrent = new AtomicInteger(0);
 
-        generator = new EntityMigrationLoadGenerator(50, 100, entity -> {
-            var current = concurrentRequests.incrementAndGet();
-            synchronized (maxConcurrent) {
-                if (current > maxConcurrent.get()) {
-                    maxConcurrent.set(current);
-                }
-            }
+        generator = new EntityMigrationLoadGenerator(100, 100, entity -> {
+            maxConcurrent.accumulateAndGet(inCallback.incrementAndGet(), Math::max);
             try {
-                Thread.sleep(10);
+                Thread.sleep(30); // longer than the 10 ms period, so the next request is due while this one runs
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
             }
-            concurrentRequests.decrementAndGet();
+            inCallback.decrementAndGet();
+            requestCount.incrementAndGet();
         });
 
         generator.start();
-        Thread.sleep(500);
+        awaitRequests(5);
         generator.stop();
 
-        assertTrue(maxConcurrent.get() >= 1, "Should have concurrent requests");
+        assertEquals(1, maxConcurrent.get(), "a slow consumer is never entered twice at once");
     }
 
     @Test
@@ -178,70 +204,109 @@ class EntityMigrationLoadGeneratorTest {
 
     @Test
     void testLowTPSTarget() throws InterruptedException {
-        var targetTPS = 1;
-        generator = new EntityMigrationLoadGenerator(targetTPS, 10, entity -> requestCount.incrementAndGet());
+        generator = new EntityMigrationLoadGenerator(1, 100, entity -> requestCount.incrementAndGet());
+
+        generator.start();
+        awaitRequests(1);
+        generator.stop(); // waits for the request under way
+
+        var metrics = generator.getMetrics();
+        assertEquals(1, metrics.targetTPS());
+        assertEquals(requestCount.get(), metrics.totalGenerated(), "every request is counted");
+        assertEquals(0, metrics.totalFailures());
+    }
+
+    @Test
+    @Tag("performance")
+    void testLowTPSTargetWithinBound() throws InterruptedException {
+        generator = new EntityMigrationLoadGenerator(1, 100, entity -> requestCount.incrementAndGet());
 
         generator.start();
         Thread.sleep(2100);
 
-        var metrics = generator.getMetrics();
-        assertTrue(metrics.actualTPS() >= 0.8 && metrics.actualTPS() <= 1.2,
-                   "Low TPS should be achievable");
+        var actualTPS = generator.getMetrics().actualTPS();
+        assertTrue(actualTPS >= 0.8 && actualTPS <= 1.2,
+                   "Low TPS should be achievable; got " + actualTPS);
     }
 
     @Test
     void testHighTPSTarget() throws InterruptedException {
-        var targetTPS = 100;
-        generator = new EntityMigrationLoadGenerator(targetTPS, 100, entity -> requestCount.incrementAndGet());
+        generator = new EntityMigrationLoadGenerator(100, 100, entity -> requestCount.incrementAndGet());
+
+        generator.start();
+        awaitRequests(50);
+        generator.stop(); // waits for the request under way
+
+        var metrics = generator.getMetrics();
+        assertEquals(100, metrics.targetTPS());
+        assertEquals(requestCount.get(), metrics.totalGenerated(), "every request is counted");
+        assertEquals(0, metrics.totalFailures());
+    }
+
+    @Test
+    @Tag("performance")
+    void testHighTPSTargetWithinBound() throws InterruptedException {
+        generator = new EntityMigrationLoadGenerator(100, 100, entity -> requestCount.incrementAndGet());
 
         generator.start();
         Thread.sleep(1100);
 
-        var metrics = generator.getMetrics();
-        assertTrue(metrics.actualTPS() >= targetTPS * 0.7,
-                   "High TPS should be approximately achievable");
+        var actualTPS = generator.getMetrics().actualTPS();
+        assertTrue(actualTPS >= 70,
+                   "High TPS should be approximately achievable; got " + actualTPS);
     }
 
     @Test
     void testEntitySelection() throws InterruptedException {
+        var selected = new java.util.concurrent.CopyOnWriteArrayList<UUID>();
         var entityCount = 10;
-        generator = new EntityMigrationLoadGenerator(20, entityCount, entity -> requestedEntities.add(entity));
+        generator = new EntityMigrationLoadGenerator(1000, entityCount, selected::add);
 
         generator.start();
-        Thread.sleep(1000);
+        awaitUntil(() -> selected.size() >= 2 * entityCount);
         generator.stop();
 
-        assertTrue(requestedEntities.size() >= entityCount * 0.7,
-                   "Most entities should be selected over time");
+        // round robin: the second round repeats the first
+        assertEquals(entityCount, new HashSet<>(selected.subList(0, entityCount)).size());
+        assertEquals(selected.subList(0, entityCount), selected.subList(entityCount, 2 * entityCount));
     }
 
     @Test
     void testMigrationCallbacks() throws InterruptedException {
-        var callbackCount = new AtomicInteger(0);
-        generator = new EntityMigrationLoadGenerator(10, 100, entity -> {
-            assertNotNull(entity, "Entity should not be null");
-            callbackCount.incrementAndGet();
-        });
+        var entities = new java.util.concurrent.CopyOnWriteArrayList<UUID>();
+        generator = new EntityMigrationLoadGenerator(100, 100, entities::add);
 
         generator.start();
-        Thread.sleep(1100);
+        awaitUntil(() -> entities.size() >= 8);
         generator.stop();
 
-        assertTrue(callbackCount.get() >= 8, "Callbacks should be invoked");
+        assertFalse(entities.contains(null), "Entity should not be null");
     }
 
     @Test
     void testMetricsAccuracy() throws InterruptedException {
         var targetTPS = 20;
         generator = new EntityMigrationLoadGenerator(targetTPS, 100, entity -> requestCount.incrementAndGet());
+        var clock = new TestClock(1_000L);
+        generator.setClock(clock);
 
         generator.start();
-        Thread.sleep(1100);
+        awaitRequests(5);
+        generator.stop();
+        clock.advance(2_000L);
 
-        var metrics = generator.getMetrics();
-        var actualTPS = metrics.actualTPS();
+        assertEquals(requestCount.get() / 2.0, generator.getMetrics().actualTPS(), 1e-9);
+    }
 
-        assertTrue(Math.abs(actualTPS - targetTPS) / targetTPS <= 0.3,
-                   "Actual TPS should be within 30% of target for reasonable accuracy");
+    private void awaitRequests(int count) throws InterruptedException {
+        awaitUntil(() -> requestCount.get() >= count);
+    }
+
+    private static void awaitUntil(java.util.function.BooleanSupplier condition) throws InterruptedException {
+        var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60);
+        while (!condition.getAsBoolean()) {
+            assertTrue(System.nanoTime() < deadline, "requests stopped arriving");
+            Thread.sleep(5);
+        }
     }
 }

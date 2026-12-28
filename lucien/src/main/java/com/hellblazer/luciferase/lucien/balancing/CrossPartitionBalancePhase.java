@@ -33,6 +33,7 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -85,6 +86,21 @@ import java.util.stream.Stream;
  * responder therefore answers with all it holds in the cells it was asked about, not only the elements beside the
  * requester's: a ghost it leaves out of a complete answer is dropped. A ghost of an entity the responder's tree already
  * has one of in that cell replaces it.
+ *
+ * <p>So where a responder's answers are not complete, no answer retires the ghost of an entity that has gone. The
+ * result may name it ({@link BalanceResult#unconfirmedGhosts()}), but only if this partition asks about it often
+ * enough. A request is sent only for a violation where the ghost is the coarser side, and asks about that ghost's
+ * cell and the local one, so a ghost is counted only if it is held in a cell so asked, or below one. A round counts
+ * when that request went out and was not reported failed, and no answer listed the ghost. A request that timed out
+ * on this partition's wait is such a round; one answered with {@link RefinementResponse#empty()}, which stands for a
+ * rank not reached, is not. After {@link BalanceConfiguration#unconfirmedGhostRounds()} such rounds of one balance the
+ * ghost is named. Much is not named: a
+ * departed ghost finer than the local element beside it makes this partition refine its own element and sends no
+ * request, a ghost that causes no violation is not asked about for its own sake, over a publishing channel nothing is
+ * counted, and a balance with fewer asking rounds names nothing. An empty list is therefore no evidence that the
+ * ghosts held are current. A named ghost stays held: over a publishing channel every round already fetches the
+ * owner's whole set, which drops a departed entity's ghost (next paragraph), and over a channel that only pushes
+ * there is nothing to ask for it again with.
  *
  * <p>Where this partition has another's ghosts only as of its last fetch from it, {@link #setGhostRefetch} is set, and
  * every round after the first fetches before it looks for violations: a partition that subdivided in a round published
@@ -262,6 +278,16 @@ public class CrossPartitionBalancePhase<Key extends SpatialKey<Key>, ID extends 
                           int balance) {
         Objects.requireNonNull(forest, "forest cannot be null");
 
+        // Rounds that have asked about each pushed ghost without an answer listing it, by the ghost object held
+        var unconfirmed = new IdentityHashMap<GhostElement<Key, ID, Content>, Integer>();
+        var result = runRounds(forest, initiatorRank, totalPartitions, resyncOwed, balance, unconfirmed);
+        return reportUnconfirmed(result, unconfirmed);
+    }
+
+    private BalanceResult runRounds(Forest<Key, ID, Content> forest, int initiatorRank, int totalPartitions,
+                                    boolean resyncOwed, int balance,
+                                    Map<GhostElement<Key, ID, Content>, Integer> unconfirmed) {
+
         log.info("Starting cross-partition balance: initiator={}, partitions={}", initiatorRank, totalPartitions);
 
         // Luciferase-uhsn: execute() is the canonical LIVE path — it detects violations and sends per-target-rank
@@ -289,7 +315,7 @@ public class CrossPartitionBalancePhase<Key extends SpatialKey<Key>, ID extends 
             RefinementRoundResult last = null;
 
             for (int round = 1; round <= config.maxRounds(); round++) {
-                var roundResult = executeRefinementRound(round, owed, metrics);
+                var roundResult = executeRefinementRound(round, owed, metrics, unconfirmed);
                 totalRefinements += roundResult.refinementsApplied();
                 metrics.recordRound(java.time.Duration.ofMillis(roundResult.roundTimeMillis()));
                 last = roundResult;
@@ -406,7 +432,8 @@ public class CrossPartitionBalancePhase<Key extends SpatialKey<Key>, ID extends 
      * @param metrics where requests sent, requests unanswered and re-synchronizations unanswered are counted
      * @return the result of this refinement round
      */
-    private RefinementRoundResult executeRefinementRound(int roundNumber, boolean resyncOwed, BalanceMetrics metrics) {
+    private RefinementRoundResult executeRefinementRound(int roundNumber, boolean resyncOwed, BalanceMetrics metrics,
+                                                         Map<GhostElement<Key, ID, Content>, Integer> unconfirmed) {
         log.debug("Executing refinement round {}", roundNumber);
         var startTime = clock.nanoTime();
         // Set once the round may have changed a tree: from then on a failure leaves a re-synchronization owed
@@ -505,6 +532,10 @@ public class CrossPartitionBalancePhase<Key extends SpatialKey<Key>, ID extends 
             // Phase 4: apply returned domain ghost elements (the remote's refined children become finer local
             // ghosts). This stays ghost-only — the LOCAL SpatialIndex refinement is Phase 5.
             applyRefinementResponses(answers.byRank(), heldWhenAsked);
+            var asked = new HashMap<>(heldWhenAsked);
+            asked.keySet().removeAll(unsent);
+            asked.keySet().removeAll(answers.failed());
+            countUnconfirmed(unconfirmed, asked, answers.byRank());
 
             // Phase 5 (Luciferase-m27q, B10c): consume the local refinement queue — for violations where the LOCAL
             // element is the coarser side (createRefinementRequests routed these to the queue, not the wire),
@@ -982,6 +1013,52 @@ public class CrossPartitionBalancePhase<Key extends SpatialKey<Key>, ID extends 
 
     private void retire(List<GhostElement<Key, ID, Content>> held, RefinementResponse<Key, ID, Content> response) {
         ResponseGhosts.retire(ghostLayer, held, response.ghostElements(), response.complete());
+    }
+
+    /**
+     * One more round for each ghost of a rank that {@code heldWhenAsked} names, the ranks whose request went out and
+     * was not reported failed, unless that rank's answer lists it. The empty response stands for a rank not reached.
+     */
+    private void countUnconfirmed(Map<GhostElement<Key, ID, Content>, Integer> unconfirmed,
+                                  Map<Integer, List<GhostElement<Key, ID, Content>>> heldWhenAsked,
+                                  Map<Integer, RefinementResponse<Key, ID, Content>> answers) {
+        heldWhenAsked.forEach((rank, held) -> {
+            var answer = answers.get(rank);
+            if (answer != null && answer.isEmpty()) {
+                return;
+            }
+            var listed = ResponseGhosts.listedIn(answer == null ? List.<GhostElement<Key, ID, Content>>of()
+                                                                : answer.ghostElements());
+            for (var ghost : held) {
+                if (listed.test(ghost)) {
+                    unconfirmed.remove(ghost);
+                } else {
+                    unconfirmed.merge(ghost, 1, Integer::sum);
+                }
+            }
+        });
+    }
+
+    /** The result with the ghosts still held that went unconfirmed for the configured number of rounds. */
+    private BalanceResult reportUnconfirmed(BalanceResult result,
+                                            Map<GhostElement<Key, ID, Content>, Integer> unconfirmed) {
+        var ghosts = new ArrayList<BalanceResult.UnconfirmedGhost>();
+        unconfirmed.forEach((ghost, rounds) -> {
+            // Retired, or replaced by one pushed or listed since: no longer the ghost that was counted
+            if (rounds >= config.unconfirmedGhostRounds()
+                && ghostLayer.getGhostElements(ghost.getSpatialKey()).stream().anyMatch(held -> held == ghost)) {
+                ghosts.add(new BalanceResult.UnconfirmedGhost(ghost.getOwnerRank(), ghost.getGlobalTreeId(),
+                                                              ghost.getEntityId(), ghost.getSpatialKey(), rounds));
+            }
+        });
+        if (ghosts.isEmpty()) {
+            return result;
+        }
+        var message = result.message() + "; " + ghosts.size() + " pushed ghost(s) not confirmed by their owners in "
+                      + config.unconfirmedGhostRounds() + " or more rounds";
+        log.warn("{}: {}", message, ghosts);
+        return new BalanceResult(result.successful(), result.finalMetrics(), result.refinementsApplied(), message,
+                                 ghosts);
     }
 
     private boolean addResponseGhost(GhostElement<Key, ID, Content> ghost) {
