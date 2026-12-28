@@ -18,6 +18,7 @@ package com.hellblazer.luciferase.lucien.debug;
 
 import com.hellblazer.luciferase.lucien.entity.LongEntityID;
 import com.hellblazer.luciferase.lucien.entity.SequentialLongIDGenerator;
+import com.hellblazer.luciferase.lucien.tetree.Tet;
 import com.hellblazer.luciferase.lucien.tetree.Tetree;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
@@ -25,6 +26,9 @@ import org.junit.jupiter.api.Test;
 import javax.vecmath.Point3f;
 import java.io.IOException;
 import java.nio.file.Files;
+import java.util.List;
+import java.util.Map;
+import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -58,14 +62,13 @@ public class TetreeDebuggerTest {
         assertEquals(4, stats.totalNodes);
         assertEquals(13, stats.totalEntities);
         assertEquals(3, stats.maxDepth);
-        assertEquals(4.0, stats.avgBranchingFactor); // nodes per occupied level
-        
-        // Tetree-specific stats
-        if (stats instanceof TetreeDebugger.TreeBalanceStats tetStats) {
-            assertTrue(tetStats.tetTypeBalance >= 0.0);
-            assertTrue(tetStats.tetTypeBalance <= 1.0);
-        }
-        
+                // every node is at level 3 and none holds another
+        assertEquals(4, stats.leafNodes);
+        assertEquals(0, stats.internalNodes);
+        assertEquals(3, stats.minLeafDepth);
+        assertEquals(0, stats.balanceFactor);
+        assertEquals(0.0, stats.avgBranchingFactor);
+
         System.out.println("\nTetree Balance Analysis:");
         System.out.println(stats);
     }
@@ -214,6 +217,54 @@ public class TetreeDebuggerTest {
             System.out.println(String.format("\nType Distribution at Level %d:", level));
             System.out.println(distribution);
         }
+    }
+
+    @Test
+    public void testNodeCountsAndTypesAreTheCellsOfTheKeys() {
+        // A level-2 tetrahedron holding three of its children, and a level-1 tetrahedron outside it
+        var root = new Tet(0, 0, 0, (byte) 0, (byte) 0);
+        var parent = root.child(0).child(3);
+        var apart = root.child(7);
+        var tetree = new Tetree<LongEntityID, String>(new SequentialLongIDGenerator(), 5, (byte) 4);
+        var cells = List.of(parent, parent.child(0), parent.child(1), parent.child(4), apart);
+        for (var cell : cells) {
+            tetree.insert(centroid(cell), cell.l(), "at " + cell);
+        }
+        var debugger = new TetreeDebugger<>(tetree);
+
+        var stats = assertInstanceOf(TetreeDebugger.TreeBalanceStats.class, debugger.analyzeBalance());
+
+        assertEquals(5, stats.totalNodes);
+        assertEquals(5, stats.totalEntities);
+        assertEquals(3, stats.maxDepth);
+        assertEquals(4, stats.leafNodes);
+        assertEquals(1, stats.internalNodes);
+        assertEquals(1, stats.minLeafDepth);
+        assertEquals(3, stats.maxLeafDepth);
+        assertEquals(2, stats.balanceFactor);
+        assertEquals(3.0, stats.avgBranchingFactor);
+        assertEquals(Map.of(1, 1, 2, 1, 3, 3), stats.nodesByLevel);
+        var types = cells.stream().collect(Collectors.groupingBy(Tet::type, Collectors.counting()));
+        assertTrue(types.size() > 1 && types.keySet().stream().anyMatch(type -> type != 0),
+                   "the cells are of more than one type: " + types);
+        var fewest = types.values().stream().mapToLong(Long::longValue).min().orElseThrow();
+        var most = types.values().stream().mapToLong(Long::longValue).max().orElseThrow();
+        assertEquals((double) fewest / most, stats.tetTypeBalance);
+
+        var ascii = debugger.toAsciiArt(3);
+        for (var cell : cells) {
+            assertTrue(ascii.contains("[T" + cell.type() + "] " + cell.tmIndex()), cell + " in " + ascii);
+        }
+    }
+
+    private static Point3f centroid(Tet cell) {
+        var sum = new Point3f();
+        for (var vertex : cell.coordinates()) {
+            sum.x += vertex.x / 4f;
+            sum.y += vertex.y / 4f;
+            sum.z += vertex.z / 4f;
+        }
+        return sum;
     }
 
     // Helper method to create a sample tetree
