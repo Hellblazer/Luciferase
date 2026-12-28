@@ -79,10 +79,12 @@ At that instant the entities stop. After `settle=SECONDS` (30) more, each node w
 To take a node out, send it TERM, or KILL for a crash. It may be started again with the same command, and is then the
 same member with the blocks and the view votes it had (`blocks` and `view.votes` in its directory). Never start a node
 from an older copy of its directory. Wait until the others have left it out: the last `view` line of their records no
-longer names it. A node that is left out again soon after it came back has to be started once more. Entities that had
-never changed nodes are lost when the node that created them stops, since the log does not know of them. An entity whose
-state a stopped node still has to send stands still until that node comes back. If all nodes have stopped, prepare a new
-world. A world that ran with Delos 0.5.3 or earlier cannot be run again, since its block stores are refused.
+longer names it. A node that is left out again soon after it came back joins again by itself if they tell it, as below,
+and otherwise has to be started once more. Entities that had never changed nodes are lost when the node that created
+them stops, since the log does not know of them. An entity whose state a stopped node still has to send stands still
+until that node comes back. If all nodes have stopped, prepare a new world. A world that ran with Delos 0.5.3 or earlier
+cannot be run again, since its block stores are refused. Delos has no rolling upgrade: all nodes change version
+together.
 
 The others may also vote out a node that runs but has not answered them for a while, as one cut off from them may be.
 Once it reaches them again they tell it, and it joins them with a new view while its log goes on; its records get a
