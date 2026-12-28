@@ -140,13 +140,6 @@ class VelocityValidationEnhancementTest {
         var event = new EntityUpdateEvent(entityId, initialPosition, ghostVelocity, timestamp, 0L);
         ghostStateManager.updateGhost(sourceBubbleId, event);
 
-        // Wait for dead reckoning to process and extrapolate
-        try {
-            Thread.sleep(100);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        }
-
         // Act: Validate with extrapolated position and different velocity
         // After 100ms at velocity (10, 0, 0), position should be near (1.0 + 10*0.1, 1.0, 1.0) = (2.0, 1.0, 1.0)
         var extrapolatedPosition = new Point3f(2.0f, 1.0f, 1.0f);
@@ -206,13 +199,6 @@ class VelocityValidationEnhancementTest {
 
         var event = new EntityUpdateEvent(entityId, position, highVelocity, timestamp, 0L);
         ghostStateManager.updateGhost(sourceBubbleId, event);
-
-        // Wait for extrapolation
-        try {
-            Thread.sleep(100);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        }
 
         // Act: Validate with same high velocity
         var report = validator.validateConsistency(entityId, position, new Vector3f(highVelocity.x, highVelocity.y, highVelocity.z));

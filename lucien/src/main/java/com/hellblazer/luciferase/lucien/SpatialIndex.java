@@ -19,6 +19,7 @@ package com.hellblazer.luciferase.lucien;
 import com.hellblazer.luciferase.lucien.collision.CollisionShape;
 import com.hellblazer.luciferase.lucien.entity.EntityBounds;
 import com.hellblazer.luciferase.lucien.entity.EntityID;
+import com.hellblazer.luciferase.lucien.entity.EntityView;
 import com.hellblazer.luciferase.lucien.visitor.TraversalStrategy;
 import com.hellblazer.luciferase.lucien.visitor.TreeVisitor;
 
@@ -223,13 +224,23 @@ public interface SpatialIndex<Key extends SpatialKey<Key>, ID extends EntityID, 
     Map<ID, Point3f> getEntitiesWithPositions();
 
     /**
-     * Get content for a specific entity ID
+     * Get content for a specific entity ID. This is the ambiguous lookup: null means either that the entity is not held
+     * or that it is held and has no content. A caller that must tell the two apart, or that also wants the position or
+     * the bounds, uses {@link #getEntityView}, which answers in one read.
      *
      * @param entityId the entity ID
-     * @return the content; null if the entity is not held, or if it is held and has no content, which
-     * {@link #containsEntity} tells apart
+     * @return the content; null if the entity is not held, or if it is held and has no content
      */
     Content getEntity(ID entityId);
+
+    /**
+     * Get what the index holds of an entity: its content (null when it carries none), position and bounds, read together,
+     * so that all three are of one state of the entity.
+     *
+     * @param entityId the entity ID
+     * @return the view; empty if the entity is not held
+     */
+    Optional<EntityView<Content>> getEntityView(ID entityId);
 
     /**
      * Get the bounds of a specific entity

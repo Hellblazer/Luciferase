@@ -1034,6 +1034,11 @@ implements SpatialIndex<Key, ID, Content>,
         return entityLifecycle.getEntity(entityId);
     }
 
+    @Override
+    public Optional<EntityView<Content>> getEntityView(ID entityId) {
+        return entityLifecycle.getEntityView(entityId);
+    }
+
     /**
      * Cached + read-locked bounds lookup. RDR-008 P6: delegates to {@code EntityLifecycleManager}.
      * <p>

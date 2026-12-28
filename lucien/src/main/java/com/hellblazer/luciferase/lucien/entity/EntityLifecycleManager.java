@@ -40,6 +40,7 @@ import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -177,6 +178,16 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
         core.lock().readLock().lock();
         try {
             return core.entityManager().getEntityContent(entityId);
+        } finally {
+            core.lock().readLock().unlock();
+        }
+    }
+
+    /** Content, position and bounds of an entity, read together under the read lock; empty when it is not held. */
+    public Optional<EntityView<Content>> getEntityView(ID entityId) {
+        core.lock().readLock().lock();
+        try {
+            return core.entityManager().getEntityView(entityId);
         } finally {
             core.lock().readLock().unlock();
         }

@@ -236,43 +236,41 @@ class TopologyProposalTest {
 
     @Test
     void testMergeProposalRejectsNonAdjacent() {
-        // Create 3 bubbles where 1 and 3 are not adjacent
-        bubbleGrid.createBubbles(3, (byte) 2, 10);
-        var bubbles = bubbleGrid.getAllBubbles().stream().toList();
-
-        // Assume bubbles 0 and 2 are not neighbors (depends on grid structure)
-        // Add entities to both
+        // the root, its eight children and eleven grandchildren
+        bubbleGrid.createBubbles(20, (byte) 2, 10);
+        var deepest = bubbleGrid.getAllBubbles()
+                                .stream()
+                                .filter(b -> bubbleGrid.getKeyForBubble(b.id()).getLevel() == 2)
+                                .toList();
+        var pair = deepest.stream()
+                          .flatMap(first -> deepest.stream()
+                                                   .filter(second -> !first.equals(second)
+                                                   && !bubbleGrid.getNeighbors(first.id()).contains(second.id()))
+                                                   .map(second -> java.util.List.of(first, second)))
+                          .findFirst();
+        assertTrue(pair.isPresent(), "two of the grandchildren must not touch");
+        var bubble1 = pair.get().get(0);
+        var bubble2 = pair.get().get(1);
         for (int i = 0; i < 300; i++) {
-            for (var bubble : bubbles) {
+            for (var bubble : pair.get()) {
                 var entityId = UUID.randomUUID();
-                bubble.addEntity(
-                    entityId.toString(),
-                    new Point3f(i * 0.01f, i * 0.01f, i * 0.01f),
-                    null
-                );
+                bubble.addEntity(entityId.toString(), new Point3f(i * 0.01f, i * 0.01f, i * 0.01f), null);
                 accountant.register(bubble.id(), entityId);
             }
         }
 
         // Try to merge non-adjacent bubbles
-        var bubble1 = bubbles.get(0);
-        var bubble3 = bubbles.get(2);
+        var proposal = new MergeProposal(
+            UUID.randomUUID(),
+            bubble1.id(),
+            bubble2.id(),
+            DigestAlgorithm.DEFAULT.getOrigin(),
+            clock.currentTimeMillis()
+        );
 
-        var neighbors = bubbleGrid.getNeighbors(bubble1.id());
-        if (!neighbors.contains(bubble3.id())) {
-            var proposal = new MergeProposal(
-                UUID.randomUUID(),
-                bubble1.id(),
-                bubble3.id(),
-                DigestAlgorithm.DEFAULT.getOrigin(),
-                clock.currentTimeMillis()
-            );
-
-            var result = proposal.validate(bubbleGrid);
-            assertFalse(result.isValid(), "Should reject non-adjacent bubbles");
-            assertTrue(result.reason().contains("not adjacent"),
-                      "Should mention not adjacent: " + result.reason());
-        }
+        var result = proposal.validate(bubbleGrid);
+        assertFalse(result.isValid(), "Should reject non-adjacent bubbles");
+        assertTrue(result.reason().contains("not adjacent"), "Should mention not adjacent: " + result.reason());
     }
 
     @Test

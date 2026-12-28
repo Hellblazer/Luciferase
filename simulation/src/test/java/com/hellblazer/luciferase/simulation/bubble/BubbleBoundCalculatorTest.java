@@ -180,7 +180,7 @@ class BubbleBoundCalculatorTest {
                         var bounds = BubbleBoundCalculator.minimalBoundingTetrahedron(positions);
                         assertThat(bounds).isNotNull();
                     }
-                } catch (Exception e) {
+                } catch (Throwable e) {
                     errors.incrementAndGet();
                 } finally {
                     latch.countDown();
@@ -188,7 +188,7 @@ class BubbleBoundCalculatorTest {
             }).start();
         }
 
-        latch.await();
+        assertThat(latch.await(60, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
         assertThat(errors.get()).isZero();
     }
 

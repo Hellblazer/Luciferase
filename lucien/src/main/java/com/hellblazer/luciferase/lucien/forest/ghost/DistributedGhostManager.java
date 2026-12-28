@@ -27,7 +27,6 @@ import com.hellblazer.luciferase.lucien.neighbor.NeighborDetector;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import javax.vecmath.Point3f;
 import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.CancellationException;
@@ -980,15 +979,14 @@ public class DistributedGhostManager<Key extends SpatialKey<Key>, ID extends Ent
         }
         var result = new ArrayList<GhostElement<Key, ID, Content>>();
         for (var entityId : entityIds) {
-            // Content is what the entity carries and may be null. The position, read after it, says whether the entity
-            // is still there: one removed between the boundary scan and here is skipped.
-            var content = spatialIndex.getEntity(entityId);
-            var position = spatialIndex.getEntityPosition(entityId);
-            if (position == null) {
-                log.debug("Entity {} at boundary key {} has no position — skipping ghost", entityId, key);
+            // One read: the content (which may be null) and the position are of one state of the entity, and one
+            // removed between the boundary scan and here is skipped.
+            var view = spatialIndex.getEntityView(entityId).orElse(null);
+            if (view == null) {
+                log.debug("Entity {} at boundary key {} is gone — skipping ghost", entityId, key);
                 continue;
             }
-            result.add(new GhostElement<>(key, entityId, content, new Point3f(position), currentRank, treeId));
+            result.add(new GhostElement<>(key, entityId, view.content(), view.position(), currentRank, treeId));
         }
         return result;
     }

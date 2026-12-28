@@ -35,7 +35,8 @@ import java.util.concurrent.ConcurrentHashMap;
  *   <li><b>Variable Neighbor Count</b> - Returns every same-level tet sharing a face, edge or vertex: up to 70</li>
  *   <li><b>Face Neighbors</b> - Exactly 4 neighbors sharing a face (tetrahedron has 4 faces)</li>
  *   <li><b>Edge/Vertex Neighbors</b> - Additional neighbors for comprehensive connectivity</li>
- *   <li><b>Boundary Neighbors</b> - Spatial overlap detection for ghost synchronization</li>
+ *   <li><b>Boundary Neighbors</b> - The registered topological neighbours, for ghost synchronization; no bounds
+ *       are compared</li>
  *   <li><b>Thread-Safe</b> - Concurrent access support via ConcurrentHashMap caching</li>
  * </ul>
  * <p>
@@ -120,23 +121,17 @@ public class TetreeNeighborFinder {
     }
 
     /**
-     * Find bubbles whose bounds overlap a radius around a location's bounds.
+     * Find the registered keys that are topological neighbours of a location's key.
      * <p>
      * This is used for ghost synchronization: find bubbles that need to receive
      * ghost entities from a source bubble.
      * <p>
-     * Algorithm:
-     * <ol>
-     *   <li>Get all topological neighbors of loc.key()</li>
-     *   <li>Filter to only bubbles registered in bubblesByKey</li>
-     *   <li>Test each neighbor's bounds for overlap with loc.bounds()</li>
-     *   <li>Return set of overlapping neighbor keys</li>
-     * </ol>
+     * No bounds are compared and no distance is taken: a neighbour is included because it is one and is registered.
      *
-     * @param loc            Source bubble location
-     * @param radius         Unused for now (may be used for future radius-based filtering)
+     * @param loc            Source bubble location; only its key is used
+     * @param radius         Not used
      * @param bubblesByKey   Map of registered bubbles (for filtering valid neighbors)
-     * @return Set of TetreeKeys for bubbles with overlapping bounds
+     * @return Set of registered TetreeKeys neighbouring loc's key
      * @throws NullPointerException if loc or bubblesByKey is null
      */
     public Set<TetreeKey<?>> findBoundaryNeighbors(BubbleLocation loc,
@@ -148,7 +143,7 @@ public class TetreeNeighborFinder {
         // Get all topological neighbors
         var allNeighbors = findNeighbors(loc.key());
 
-        // Filter to only registered bubbles with overlapping bounds
+        // Filter to the registered bubbles
         var boundaryNeighbors = new HashSet<TetreeKey<?>>();
         for (var neighborKey : allNeighbors) {
             // Only consider neighbors that are registered bubbles
@@ -156,8 +151,6 @@ public class TetreeNeighborFinder {
                 continue;
             }
 
-            // For now, include all topological neighbors
-            // Future enhancement: test bounds overlap more precisely
             boundaryNeighbors.add(neighborKey);
         }
 

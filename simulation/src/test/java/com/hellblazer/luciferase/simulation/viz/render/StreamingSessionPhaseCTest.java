@@ -84,6 +84,19 @@ class StreamingSessionPhaseCTest {
         assertTrue(m.regions().isEmpty(), "empty world must produce empty manifest");
     }
 
+    /** A key above the frame's level cap is left out of the manifest, which lists only what can be sent. */
+    @Test
+    void snapshotLeavesOutKeysTheFrameCannotCarry() throws InterruptedException {
+        var fixture = makeFixtureWithWorld(new FixedKeyWorld(FixedKeyWorld.UNCARRIABLE, FixedKeyWorld.CARRIABLE));
+
+        fixture.client.sendToServer(new ClientMessage.SnapshotRequest("req-cap", 4));
+        fixture.session.processNext(10, TimeUnit.SECONDS);
+
+        var manifest = (ServerMessage.SnapshotManifest) fixture.client.nextServerMessage(10, TimeUnit.SECONDS);
+        assertEquals(java.util.List.of(FixedKeyWorld.CARRIABLE),
+                     manifest.regions().stream().map(ServerMessage.SnapshotManifest.RegionEntry::key).toList());
+    }
+
     // --- helpers ---
     record Fixture(StreamingSession session, InProcessTransport.ClientView client) {}
 

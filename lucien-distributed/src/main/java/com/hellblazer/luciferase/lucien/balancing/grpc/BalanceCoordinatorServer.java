@@ -644,8 +644,10 @@ public class BalanceCoordinatorServer extends BalanceCoordinatorGrpc.BalanceCoor
          * Whether the elements given for {@code request} are everything this partition holds in every cell it names. The
          * requester then retires the ghosts of this rank it holds there that are not among them, so a provider that can
          * leave one out, for any reason but failing the request, says false. The default is false: the requester then
-         * retires only the ghosts that a finer element of the same entity supersedes, and the ghost of an entity that
-         * has left a cell or this partition stays, with whatever violation stands against it.
+         * retires only the ghosts that a finer element of the same entity supersedes, and, where its ghosts are pushed,
+         * the ghost of an entity that has left a cell or this partition stays, with whatever violation stands against
+         * it. The requester's balance result names such a ghost only if its requests asked about the ghost's cell in
+         * enough rounds (see {@code BalanceResult#unconfirmedGhosts}), so it may name none.
          *
          * @param request the refinement request
          * @return true if the answer is everything held in the asked cells

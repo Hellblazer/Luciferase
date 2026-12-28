@@ -407,6 +407,7 @@ class LifecycleCoordinatorTest {
 
         var threadCount = 10;
         var latch = new CountDownLatch(threadCount);
+        var startsCalled = new CountDownLatch(threadCount / 2);
         var failures = new java.util.concurrent.ConcurrentLinkedQueue<Throwable>();
         ExecutorService executor = Executors.newFixedThreadPool(threadCount);
 
@@ -416,10 +417,11 @@ class LifecycleCoordinatorTest {
             executor.submit(() -> {
                 try {
                     if (isStartThread) {
+                        startsCalled.countDown();
                         coordinator.start();
                     } else {
-                        // Give start threads a head start
-                        Thread.sleep(50);
+                        // Give start threads a head start: every one of them is at its start() call
+                        assertTrue(startsCalled.await(60, TimeUnit.SECONDS));
                         coordinator.stop(1000);
                     }
                 } catch (Throwable t) {
@@ -700,11 +702,15 @@ class LifecycleCoordinatorTest {
     @Test
     void testStopAndUnregister_nonExistentComponent_noOp() {
         // Arrange
+        var componentA = new MockComponent("A", Collections.synchronizedList(new ArrayList<>()),
+                                           Collections.synchronizedList(new ArrayList<>()));
+        coordinator.register(componentA);
         coordinator.start();
 
         // Act & Assert - Should not throw
         assertDoesNotThrow(() -> coordinator.stopAndUnregister("NonExistent"),
                           "stopAndUnregister should be no-op for non-existent component");
+        assertEquals(LifecycleState.RUNNING, coordinator.getState("A"), "no other component is touched");
     }
 
     /**
@@ -757,10 +763,25 @@ class LifecycleCoordinatorTest {
      */
     @Test
     void testStopAndUnregister_duringCoordinatorStop_handlesGracefully() throws InterruptedException {
-        // Arrange
+        // Arrange: A does not finish stopping until the test says so
         var startOrder = Collections.synchronizedList(new ArrayList<String>());
         var stopOrder = Collections.synchronizedList(new ArrayList<String>());
-        var componentA = new MockComponent("A", startOrder, stopOrder);
+        var stopEntered = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var componentA = new MockComponent("A", startOrder, stopOrder) {
+            @Override
+            public java.util.concurrent.CompletableFuture<Void> stop() {
+                var stopped = super.stop();
+                stopEntered.countDown();
+                return stopped.thenRunAsync(() -> {
+                    try {
+                        release.await(60, TimeUnit.SECONDS);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    }
+                });
+            }
+        };
         var componentB = new MockComponent("B", startOrder, stopOrder);
 
         coordinator.register(componentA);
@@ -768,17 +789,24 @@ class LifecycleCoordinatorTest {
         coordinator.start();
 
         // Act - Try to remove component during coordinator shutdown
-        var stopThread = new Thread(() -> coordinator.stop(5000));
+        var stopThread = new Thread(() -> coordinator.stop(60_000));
         stopThread.start();
+        assertTrue(stopEntered.await(60, TimeUnit.SECONDS), "the coordinator stop reached A");
 
-        Thread.sleep(20); // Let stop begin
-
-        // Attempt stopAndUnregister during stop - should handle gracefully
-        assertDoesNotThrow(() -> coordinator.stopAndUnregister("A"),
-                          "stopAndUnregister should handle gracefully during coordinator stop");
+        try {
+            // Attempt stopAndUnregister during stop - should handle gracefully
+            assertDoesNotThrow(() -> coordinator.stopAndUnregister("A"),
+                              "stopAndUnregister should handle gracefully during coordinator stop");
+            assertTrue(stopThread.isAlive(), "the coordinator stop was still in progress");
+        } finally {
+            release.countDown();
+        }
 
         stopThread.join(60_000);
         assertFalse(stopThread.isAlive(), "coordinator stop must finish");
+        assertNull(coordinator.getState("A"), "A is gone");
+        assertEquals(LifecycleState.STOPPED, coordinator.getState("B"));
+        assertEquals(1, stopOrder.stream().filter("A"::equals).count(), "A is stopped once");
     }
 
     // ========== Phase 1: Additional Tests from Plan Audit ==========

@@ -22,6 +22,8 @@ import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /**
  * Per-connection session handler for the streaming viz-render protocol.
@@ -31,9 +33,14 @@ import java.util.concurrent.atomic.AtomicLong;
  * manifest delivery (SnapshotRequest/SnapshotManifest). Phase B handlers for push
  * subscription are stubbed here and wired fully in Task 9.2 (StreamingCycle).
  *
+ * <p>A snapshot manifest lists only keys a frame can carry ({@link BinaryFrameCodec#canEncode}); the session logs how
+ * many it left out.
+ *
  * @author hal.hildebrand
  */
 public final class StreamingSession {
+
+    private static final Logger log = LoggerFactory.getLogger(StreamingSession.class);
 
     private final String sessionId;
     private final Transport transport;
@@ -82,7 +89,13 @@ public final class StreamingSession {
 
     private void handleSnapshotRequest(ClientMessage.SnapshotRequest req) {
         var token = TOKEN_COUNTER.incrementAndGet();
-        var occupied = facade.allOccupiedKeys(req.level());
+        var all      = facade.allOccupiedKeys(req.level());
+        var occupied = all.stream().filter(BinaryFrameCodec::canEncode).toList();
+        if (occupied.size() < all.size()) {
+            // the manifest lists what can be sent, so the client does not wait for the rest
+            log.warn("Session {}: {} occupied keys at level {} do not fit a frame and are left out of the snapshot",
+                     sessionId, all.size() - occupied.size(), req.level());
+        }
 
         var entries = occupied.stream()
             .map(k -> new ServerMessage.SnapshotManifest.RegionEntry(

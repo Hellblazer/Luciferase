@@ -17,8 +17,13 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.net.URI;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -189,38 +194,39 @@ class EntityStreamConsumerTest {
     }
 
     @Test
-    void testCircuitBreakerConstants_C2() {
-        // C2: Verify circuit breaker constants match specification
-        // This is a documentation test to ensure constants are correct
-
-        // These constants are embedded in EntityStreamConsumer
-        // MAX_RECONNECT_ATTEMPTS = 10
-        // CIRCUIT_BREAKER_TIMEOUT_MS = 300_000 (5 minutes)
-        // MAX_BACKOFF_MS = 60_000 (60 seconds)
-
-        var upstream = new UpstreamConfig(
-            URI.create("ws://localhost:99999/ws/entities"),
-            "constants-test"
-        );
-
-        var consumer = new EntityStreamConsumer(List.of(upstream), regionManager);
-
-        // Verify backoff calculations
-        for (int attempt = 1; attempt <= 15; attempt++) {
-            long expectedBackoff = Math.min((1L << attempt) * 1000, 60_000);
-
-            if (attempt <= 5) {
-                // Exponential phase
-                assertEquals((1L << attempt) * 1000, expectedBackoff,
-                           "Attempt " + attempt + " should be exponential");
-            } else {
-                // Capped phase
-                assertEquals(60_000L, expectedBackoff,
-                           "Attempt " + attempt + " should be capped at 60s");
+    void testCircuitBreakerConstants_C2() throws Exception {
+        // C2: ten reconnects, then the breaker is open for five minutes of the consumer's clock
+        var clock = new TestClock(1_000L);
+        var scheduler = new HeldScheduler();
+        var upstream = unreachable("constants-test");
+        var consumer = new EntityStreamConsumer(List.of(upstream), regionManager, PerformanceConfig.testing(), clock,
+                                                scheduler);
+        try {
+            consumer.start();
+            for (int attempt = 1; attempt <= 10; attempt++) {
+                scheduler.next().run();
             }
-        }
+            var check = scheduler.next(); // the eleventh failure
+            var health = consumer.getUpstreamHealth(upstream.uri());
+            assertTrue(health.circuitBreakerOpen(), "open after ten reconnects");
+            assertEquals(300_000L, check.delayMs(), "checked again in five minutes");
 
-        consumer.close();
+            // A check that finds the clock short of the timeout, which the scheduler's own timer can be, comes back
+            clock.advance(299_999L);
+            check.run();
+            assertTrue(consumer.getUpstreamHealth(upstream.uri()).circuitBreakerOpen(), "still within the timeout");
+            var again = scheduler.next();
+            assertEquals(1L, again.delayMs(), "for what is left of it");
+
+            clock.advance(1L);
+            again.run();
+            health = consumer.getUpstreamHealth(upstream.uri());
+            assertFalse(health.circuitBreakerOpen(), "closed once the timeout has passed");
+            assertEquals(1, health.reconnectAttempts(), "and the attempts start again");
+            assertEquals(2_000L, scheduler.next().delayMs());
+        } finally {
+            consumer.close();
+        }
     }
 
     @Test
@@ -253,31 +259,57 @@ class EntityStreamConsumerTest {
     }
 
     @Test
-    void testExponentialBackoffCapped_C2() {
-        // C2: Exponential backoff caps at 60 seconds
-        var testClock = new TestClock(0L);
-
-        var upstream = new UpstreamConfig(
-            URI.create("ws://localhost:99999/ws/entities"),  // Invalid port
-            "backoff-test"
-        );
-
-        var consumer = new EntityStreamConsumer(List.of(upstream), regionManager, testClock);
-
-        // Calculate backoff intervals
-        for (int attempt = 1; attempt <= 15; attempt++) {
-            long backoff = Math.min((1L << attempt) * 1000, 60_000);
-
-            if (attempt <= 5) {
-                assertEquals((1L << attempt) * 1000, backoff,
-                           "Backoff should be exponential for attempt " + attempt);
-            } else {
-                assertEquals(60_000L, backoff,
-                           "Backoff should be capped at 60s for attempt " + attempt);
+    void testExponentialBackoffCapped_C2() throws Exception {
+        // C2: the delay before a reconnect doubles and is capped at 60 seconds
+        var scheduler = new HeldScheduler();
+        var consumer = new EntityStreamConsumer(List.of(unreachable("backoff-test")), regionManager,
+                                                PerformanceConfig.testing(), new TestClock(0L), scheduler);
+        try {
+            consumer.start();
+            var delays = new ArrayList<Long>();
+            for (int attempt = 1; attempt <= 10; attempt++) {
+                var reconnect = scheduler.next();
+                delays.add(reconnect.delayMs());
+                reconnect.run();
             }
+            assertEquals(List.of(2_000L, 4_000L, 8_000L, 16_000L, 32_000L, 60_000L, 60_000L, 60_000L, 60_000L,
+                                 60_000L), delays);
+        } finally {
+            consumer.close();
+        }
+    }
+
+    /** A port no URI can have, so that each connection fails without a network. */
+    private static UpstreamConfig unreachable(String label) {
+        return new UpstreamConfig(URI.create("ws://localhost:99999/ws/entities"), label);
+    }
+
+    private record Held(Runnable task, long delayMs) {
+        void run() {
+            task.run();
+        }
+    }
+
+    /** A scheduler that runs nothing of itself: the test takes what was scheduled and runs it. */
+    private static final class HeldScheduler extends ScheduledThreadPoolExecutor {
+        private final BlockingQueue<Held> scheduled = new LinkedBlockingQueue<>();
+
+        private HeldScheduler() {
+            super(1);
         }
 
-        consumer.close();
+        @Override
+        public ScheduledFuture<?> schedule(Runnable command, long delay, TimeUnit unit) {
+            scheduled.add(new Held(command, unit.toMillis(delay)));
+            return super.schedule(() -> {
+            }, 1, TimeUnit.DAYS);
+        }
+
+        private Held next() throws InterruptedException {
+            var held = scheduled.poll(10, TimeUnit.SECONDS);
+            assertNotNull(held, "nothing was scheduled");
+            return held;
+        }
     }
 
     @Test

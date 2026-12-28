@@ -110,12 +110,11 @@ class ClusteringDetectorTest {
 
         var clusters = detector.detectClusters(bubble);
 
-        if (!clusters.isEmpty()) {
-            var cluster = clusters.getFirst();
-            // Tight cluster should have high coherence (>0.5)
-            assertTrue(cluster.coherence() > 0.5f,
-                      "Tight cluster should have coherence > 0.5, got: " + cluster.coherence());
-        }
+        assertFalse(clusters.isEmpty(), "100 entities within one unit must form a cluster");
+        var cluster = clusters.getFirst();
+        // Tight cluster should have high coherence (>0.5)
+        assertTrue(cluster.coherence() > 0.5f,
+                  "Tight cluster should have coherence > 0.5, got: " + cluster.coherence());
     }
 
     @Test

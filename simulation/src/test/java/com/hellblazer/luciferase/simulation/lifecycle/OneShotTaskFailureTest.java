@@ -18,6 +18,7 @@ import com.hellblazer.luciferase.simulation.ghost.InMemoryGhostChannel;
 import com.hellblazer.luciferase.simulation.viz.render.AdaptiveRegionManager;
 import com.hellblazer.luciferase.simulation.viz.render.EntityStreamConsumer;
 import com.hellblazer.luciferase.simulation.viz.render.PerformanceConfig;
+import com.hellblazer.luciferase.simulation.viz.render.UpstreamConfig;
 import com.hellblazer.luciferase.simulation.von.Bubble;
 import com.hellblazer.luciferase.simulation.von.Message;
 import com.hellblazer.luciferase.simulation.von.MessageFactory;
@@ -264,22 +265,37 @@ class OneShotTaskFailureTest {
         method.invoke(consumer, upstream);
     }
 
+    /** Wait for the {@code count}th scheduled task: a connection fails on another thread. */
+    private Runnable awaitScheduled(int count) throws InterruptedException {
+        var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while (scheduled.size() < count && System.nanoTime() < deadline) {
+            Thread.sleep(1);
+        }
+        assertTrue(scheduled.size() >= count, () -> "scheduled " + scheduled.size() + " of " + count + " tasks");
+        return scheduled.get(count - 1);
+    }
+
     @Test
-    @SuppressWarnings("unchecked")
     void anErrorInACircuitBreakerCheckIsLogged() throws Exception {
         var log = errorsOf(EntityStreamConsumer.class);
-        var consumer = consumer();
+        // No port 99999: every connection fails
+        var upstream = new UpstreamConfig(java.net.URI.create("ws://localhost:99999/ws/entities"), "unreachable");
+        var clock = mock(Clock.class);
+        var consumer = new EntityStreamConsumer(List.of(upstream), mock(AdaptiveRegionManager.class),
+                                                PerformanceConfig.testing(), clock, scheduler);
         try {
-            var connections = mock(java.util.concurrent.ConcurrentHashMap.class);
+            consumer.start();
+            for (var reconnect = 1; reconnect <= 10; reconnect++) {
+                awaitScheduled(reconnect).run();
+            }
+            var check = awaitScheduled(11); // the eleventh failure opens the breaker
+            assertTrue(consumer.getUpstreamHealth(upstream.uri()).circuitBreakerOpen(), "the breaker is open");
             doAnswer(invocation -> {
                 throw new InjectedError();
-            }).when(connections).get(any());
-            set(consumer, "connections", connections);
-            invoke(consumer, "scheduleCircuitBreakerCheck", java.net.URI.create("ws://localhost:1/ws/entities"));
+            }).when(clock).currentTimeMillis();
 
-            assertLoggedAndThrown(log, scheduled.get(0));
+            assertLoggedAndThrown(log, check);
         } finally {
-            set(consumer, "connections", new java.util.concurrent.ConcurrentHashMap<>());
             consumer.close();
         }
     }

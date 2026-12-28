@@ -680,7 +680,7 @@ public class LifecycleCoordinator {
                                                             log.warn("Component {} stop error", name, ex);
                                                             // Don't set FAILED - allow graceful continuation
                                                         } else {
-                                                            states.put(name, component.getState());
+                                                            recordStopState(name, component);
                                                         }
                                                     })
                                                     .exceptionally(ex -> null)); // graceful degradation
@@ -945,10 +945,19 @@ public class LifecycleCoordinator {
             CompletableFuture.allOf(futures.toArray(new CompletableFuture[0])).join();
             // Update states immediately - components use volatile/atomic per contract
             for (var comp : componentsToStop) {
-                states.put(comp.name(), comp.getState());
+                recordStopState(comp.name(), comp);
             }
         } catch (Exception e) {
             log.warn("stopLayer encountered errors (continuing)", e);
         }
+    }
+
+    /**
+     * Record a stopped component's state, unless it was unregistered while the stop ran: writing it then would
+     * leave a state for a component the coordinator no longer holds.
+     */
+    private void recordStopState(String name, LifecycleComponent component) {
+        var state = component.getState();   // outside the map's compute: it is the component's code
+        states.computeIfPresent(name, (n, recorded) -> components.get(n) == component ? state : recorded);
     }
 }

@@ -1126,12 +1126,15 @@ class BubbleMigratorWalFaultTest {
     @Test
     void aFlushTickThatRacesCloseIsNotAnError() throws Exception {
         var log = managerLog();
+        ((Logger) LoggerFactory.getLogger(PersistenceManager.class)).setLevel(Level.DEBUG);
         var node = new Node(directory());
         node.pm.close();
 
         node.pm.batchFlush();
 
         assertEquals(List.of(), flushLines(log).stream().filter(e -> e.getLevel() != Level.DEBUG).toList());
+        assertTrue(flushLines(log).stream().anyMatch(e -> e.getFormattedMessage().contains("failed while stopping")),
+                   "the tick was tried, and met the closed log");
     }
 
     @Test
@@ -1171,6 +1174,7 @@ class BubbleMigratorWalFaultTest {
         disk.failingTruncates = 1;
         disk.failedForceStillReaches = true;
         assertThrows(IOException.class, () -> wal.appendDurably(record("MIGRATION_COMMIT", entityIds().get(0))));
+        assertEquals(1, wal.readAllEvents().size(), "the failed commit is still in the log");
 
         wal.close();
 

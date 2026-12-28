@@ -76,7 +76,10 @@ class RealTimeControllerClockInjectionTest {
         controller.start();
         // Let the loop run a handful of iterations. Each iteration queries the injected clock at
         // least once (the sleep-remainder computation), plus one seed call before the loop.
-        Thread.sleep(50);
+        var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60);
+        while (controller.getSimulationTime() == 0 && System.nanoTime() < deadline) {
+            Thread.sleep(5);
+        }
         controller.stop();
 
         assertTrue(clock.nanoCalls() > 0,

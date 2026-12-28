@@ -150,7 +150,6 @@ class SocketTransportTest {
         transport1.listenOn(ProcessAddress.localhost("process-1", 0));
         transport2.listenOn(ProcessAddress.localhost("process-2", 0));
         var process2Addr = transport2.getBoundAddress();
-        Thread.sleep(100);
 
         // Connect transport1 -> transport2 using the actual bound address
         transport1.connectTo(process2Addr);
@@ -192,7 +191,6 @@ class SocketTransportTest {
         transport2.listenOn(ProcessAddress.localhost("process-2", 0));
         var process1Addr = transport1.getBoundAddress();
         var process2Addr = transport2.getBoundAddress();
-        Thread.sleep(100);
 
         // Establish bidirectional connections using actual bound addresses
         transport1.connectTo(process2Addr);
@@ -233,7 +231,6 @@ class SocketTransportTest {
         transport3.listenOn(ProcessAddress.localhost("p3", 0));
         var addr2 = transport2.getBoundAddress();
         var addr3 = transport3.getBoundAddress();
-        Thread.sleep(100);
 
         assertEquals(0, transport1.getConnectedProcesses().size(), "No connections initially");
 
