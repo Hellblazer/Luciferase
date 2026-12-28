@@ -80,6 +80,14 @@ public class FaultTolerantDistributedForest<Key extends SpatialKey<Key>, ID exte
     // Partitions queued here when no immediate quorum but potential quorum exists
     private final Queue<UUID> recoveryQueue = new ConcurrentLinkedQueue<>();
 
+    /** What became of one try at recovering a partition. */
+    private enum Outcome {
+        /** No recovery was started: the partition is healthy, its lock was not had, or its strategy declined. */
+        NOT_RUN,
+        SUCCEEDED,
+        FAILED
+    }
+
     // Per-partition count of failed recovery attempts, used to bound retries at
     // configuration.maxRecoveryRetries() and give up (escalate) rather than retry forever
     // (Luciferase-ca07y). Cleared on a successful recovery or on give-up.
@@ -233,21 +241,31 @@ public class FaultTolerantDistributedForest<Key extends SpatialKey<Key>, ID exte
 
     /**
      * Trigger recovery for a failed partition. A partition that is healthy is left alone: nothing is paused, run,
-     * counted or reported for it.
+     * counted or reported for it. Where no recovery starts, because the partition's recovery lock is not had or its
+     * strategy declines, nothing is counted or reported either.
+     * <p>
+     * A recovery the forest scheduled by itself is tried again when it does not succeed, the next time another
+     * partition's recovery succeeds: a failed one at most {@link FaultConfiguration#maxRecoveryRetries()} times, and one
+     * that did not start as often as it takes, since it is no attempt. A call of this method is not tried again.
      *
      * @param failedPartitionId the partition to recover
      * @return future of whether a recovery ran and succeeded
      */
     public CompletableFuture<Boolean> triggerRecovery(UUID failedPartitionId) {
+        return attemptRecovery(failedPartitionId).thenApply(outcome -> outcome == Outcome.SUCCEEDED);
+    }
+
+    private CompletableFuture<Outcome> attemptRecovery(UUID failedPartitionId) {
         log.info("Triggering recovery for partition {}", failedPartitionId);
 
         return CompletableFuture.supplyAsync(() -> {
             var startTime = clock.currentTimeMillis();
             boolean success = false;
+            boolean declined = false;
 
             if (faultHandler.checkHealth(failedPartitionId) == PartitionStatus.HEALTHY) {
                 log.info("Partition {} is healthy: nothing to recover", failedPartitionId);
-                return false;
+                return Outcome.NOT_RUN;
             }
 
             try {
@@ -258,7 +276,7 @@ public class FaultTolerantDistributedForest<Key extends SpatialKey<Key>, ID exte
                         configuration.recoveryTimeoutMs(),
                         TimeUnit.MILLISECONDS)) {
                     log.warn("Failed to acquire recovery lock for partition {}", failedPartitionId);
-                    return false;
+                    return Outcome.NOT_RUN;
                 }
 
                 try {
@@ -271,13 +289,17 @@ public class FaultTolerantDistributedForest<Key extends SpatialKey<Key>, ID exte
                     }
 
                     // Execute actual recovery via fault handler
-                    var recoveryFuture = faultHandler.initiateRecovery(failedPartitionId);
+                    var recoveryFuture = faultHandler.startRecovery(failedPartitionId);
+                    if (recoveryFuture == null) {
+                        declined = true;
+                        return Outcome.NOT_RUN;
+                    }
                     success = recoveryFuture.get(
                         configuration.recoveryTimeoutMs(),
                         TimeUnit.MILLISECONDS
                     );
 
-                    return success;
+                    return success ? Outcome.SUCCEEDED : Outcome.FAILED;
 
                 } finally {
                     try {
@@ -288,7 +310,9 @@ public class FaultTolerantDistributedForest<Key extends SpatialKey<Key>, ID exte
                         // after a successful recovery and the success/failure metric was never recorded
                         // (Luciferase-0z68i). The two methods touch disjoint state for both
                         // SimpleFaultHandler and DefaultFaultHandler, so there is no double-counting.
-                        faultHandler.notifyRecoveryComplete(failedPartitionId, success);
+                        if (!declined) {
+                            faultHandler.notifyRecoveryComplete(failedPartitionId, success);
+                        }
                     } finally {
                         // Always release the recovery lock and exit recovery mode, even if the
                         // completion notification throws — otherwise the recovery semaphore permit
@@ -297,16 +321,17 @@ public class FaultTolerantDistributedForest<Key extends SpatialKey<Key>, ID exte
                         recoveryLock.releaseRecoveryLock(failedPartitionId);
 
                         var duration = clock.currentTimeMillis() - startTime;
-                        statsAccumulator.recordRecoveryAttempt(duration, success);
-
-                        log.info("Recovery for partition {} {} in {}ms",
-                            failedPartitionId, success ? "succeeded" : "failed", duration);
+                        if (!declined) {
+                            statsAccumulator.recordRecoveryAttempt(duration, success);
+                            log.info("Recovery for partition {} {} in {}ms",
+                                failedPartitionId, success ? "succeeded" : "failed", duration);
+                        }
                     }
                 }
 
             } catch (Exception e) {
                 log.error("Recovery failed for partition {} with exception", failedPartitionId, e);
-                return false;
+                return Outcome.FAILED;
             }
         }, recoveryExecutor);
     }
@@ -572,9 +597,9 @@ public class FaultTolerantDistributedForest<Key extends SpatialKey<Key>, ID exte
 
     private void scheduleRecoveryAsync(UUID partitionId) {
         // Release stateLock before async operation
-        triggerRecovery(partitionId)
-            .thenAccept(success -> {
-                if (success) {
+        attemptRecovery(partitionId)
+            .thenAccept(outcome -> {
+                if (outcome == Outcome.SUCCEEDED) {
                     log.info("Async recovery completed successfully for partition {}", partitionId);
                     recoveryAttempts.remove(partitionId); // reset the retry budget on success
 
@@ -586,6 +611,11 @@ public class FaultTolerantDistributedForest<Key extends SpatialKey<Key>, ID exte
                     }
                 } else if (faultHandler.checkHealth(partitionId) == PartitionStatus.HEALTHY) {
                     dropRetry(partitionId);
+                } else if (outcome == Outcome.NOT_RUN) {
+                    log.info("Recovery of partition {} did not start; queued, with its retries unchanged", partitionId);
+                    if (!recoveryQueue.contains(partitionId)) {
+                        recoveryQueue.offer(partitionId);
+                    }
                 } else {
                     // Bound retries at configuration.maxRecoveryRetries() RETRIES beyond the initial
                     // attempt: failedCount counts total failed attempts (1 on the first failure), so
@@ -642,8 +672,9 @@ public class FaultTolerantDistributedForest<Key extends SpatialKey<Key>, ID exte
             log.info("Quorum restored ({}/{}), retrying {} queued recoveries",
                 activeCount, totalCount, recoveryQueue.size());
 
+            // Only what is queued now: one that does not start queues itself again
             UUID queued;
-            while ((queued = recoveryQueue.poll()) != null) {
+            for (var waiting = recoveryQueue.size(); waiting > 0 && (queued = recoveryQueue.poll()) != null; waiting--) {
                 log.info("Retrying queued recovery for partition {}", queued);
                 scheduleRecoveryAsync(queued);
             }

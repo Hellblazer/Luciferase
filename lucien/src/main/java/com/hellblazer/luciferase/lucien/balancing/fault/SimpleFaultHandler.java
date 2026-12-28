@@ -388,6 +388,15 @@ public class SimpleFaultHandler implements FaultHandler {
 
     @Override
     public CompletableFuture<Boolean> initiateRecovery(UUID partitionId) {
+        var started = startRecovery(partitionId);
+        return started != null ? started : CompletableFuture.completedFuture(false);
+    }
+
+    /**
+     * {@link #initiateRecovery}, with null where no recovery was started, which its boolean cannot tell from a recovery
+     * that failed: the partition is unknown or not SUSPECTED or FAILED, or the strategy declines.
+     */
+    CompletableFuture<Boolean> startRecovery(UUID partitionId) {
         Objects.requireNonNull(partitionId, "partitionId must not be null");
 
         var recovery = recoveryStrategies.get(partitionId);
@@ -398,7 +407,7 @@ public class SimpleFaultHandler implements FaultHandler {
         var state = partitions.get(partitionId);
         if (state == null) {
             log.warn("Partition {} is neither SUSPECTED nor FAILED: not recovering it", partitionId);
-            return CompletableFuture.completedFuture(false);
+            return null;
         }
 
         // Transition to recovery (Phase 4.1: Recovery tracked separately via RecoveryPhase)
@@ -409,12 +418,18 @@ public class SimpleFaultHandler implements FaultHandler {
             if (!recovery.canRecover(partitionId, this)) {
                 log.warn("Partition {} recovery declined by strategy {} (canRecover=false)",
                     partitionId, recovery.getStrategyName());
-                return CompletableFuture.completedFuture(false);
+                return null;
             }
 
             // TODO Phase 4.2: Implement proper recovery coordination
             // state.updateStatus(PartitionStatus.RECOVERING);
             synchronized (state) {
+                // Decided here: the partition may have been marked healthy since its status was first read
+                oldStatus = state.status;
+                if (oldStatus != PartitionStatus.FAILED && oldStatus != PartitionStatus.SUSPECTED) {
+                    log.info("Partition {} is {} again: not recovering it", partitionId, oldStatus);
+                    return null;
+                }
                 state.recordRecoveryAttempt();
                 state.recoveriesRunning++;
                 queue(state, new PartitionChangeEvent(
@@ -442,7 +457,7 @@ public class SimpleFaultHandler implements FaultHandler {
                     return false;
                 });
         } else {
-            return CompletableFuture.completedFuture(false);
+            return null;
         }
     }
 

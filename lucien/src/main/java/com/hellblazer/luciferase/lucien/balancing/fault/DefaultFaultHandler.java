@@ -521,6 +521,11 @@ public class DefaultFaultHandler implements FaultHandler {
         // Track recovery attempt
         long recoveryStartTime = now();
         synchronized (state) {
+            // Decided here: the partition may have been marked healthy since its status was first read
+            if (state.status == PartitionStatus.HEALTHY) {
+                log.info("Partition {} is healthy again: not recovering it", partitionId);
+                return CompletableFuture.completedFuture(false);
+            }
             state.recoveryAttempts++;
             state.recoveriesRunning++;
             state.failureCount++;

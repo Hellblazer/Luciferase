@@ -752,6 +752,73 @@ class PhaseA2FaultTolerantDistributedForestTest {
         assertEquals(1, faultHandler.getMetrics(failed).failedRecoveries());
     }
 
+    /**
+     * A strategy that declines has attempted nothing: it is not counted, it uses none of the retries, here none at all,
+     * and it is asked again when another partition's recovery succeeds.
+     */
+    @Test
+    void aDeclinedRecoveryIsNeitherCountedNorFailedAndIsAskedAgain() throws Exception {
+        var partitions = new ArrayList<UUID>();
+        var accepts = new java.util.concurrent.atomic.AtomicBoolean();
+        var declined = new java.util.concurrent.CountDownLatch(1);
+        var inner = TestRecoveryStrategy.success("declines-first");
+        var strategy = new PartitionRecovery() {
+            @Override
+            public CompletableFuture<RecoveryResult> recover(UUID partitionId, FaultHandler handler) {
+                return inner.recover(partitionId, handler);
+            }
+
+            @Override
+            public boolean canRecover(UUID partitionId, FaultHandler handler) {
+                if (accepts.get()) {
+                    return true;
+                }
+                declined.countDown();
+                return false;
+            }
+
+            @Override
+            public String getStrategyName() {
+                return inner.getStrategyName();
+            }
+
+            @Override
+            public FaultConfiguration getConfiguration() {
+                return inner.getConfiguration();
+            }
+        };
+        for (int i = 0; i < 5; i++) {
+            var p = UUID.randomUUID();
+            partitions.add(p);
+            faultHandler.registerRecovery(p, i == 2 ? strategy : TestRecoveryStrategy.success("ok-" + i));
+            faultHandler.markHealthy(p);
+        }
+        var topology = createTestTopology(5, partitions.toArray(UUID[]::new));
+        ftForest = new FaultTolerantDistributedForest<>(createTestDistributedForest(), faultHandler,
+            recoveryLock, new DefaultParallelBalancer<>(BalanceConfiguration.defaultConfig()),
+            mockGhostManager, topology, partitions.get(0), FaultConfiguration.defaultConfig().withMaxRetries(0),
+            tracker);
+        ftForest.start();
+        var failed = partitions.get(2);
+        var pump = partitions.get(3);
+
+        faultHandler.reportBarrierTimeout(failed);
+        faultHandler.reportBarrierTimeout(failed);
+        assertTrue(declined.await(10, TimeUnit.SECONDS));
+        accepts.set(true);
+        faultHandler.reportBarrierTimeout(pump);
+        faultHandler.reportBarrierTimeout(pump);
+        awaitAtLeast(() -> faultHandler.getMetrics(failed).successfulRecoveries(), 1);
+
+        // Stopping waits for the executor, so both recoveries are in the statistics
+        ftForest.stop();
+        assertEquals(1, inner.getAttemptCount());
+        assertEquals(1, faultHandler.getMetrics(failed).recoveryAttempts());
+        assertEquals(0, faultHandler.getMetrics(failed).failedRecoveries());
+        assertEquals(2, ftForest.getStats().totalRecoveriesAttempted(), "the pump's and the one that started");
+        assertEquals(2, ftForest.getStats().totalRecoveriesSucceeded());
+    }
+
     /** Asked to recover a partition that is healthy, the forest does nothing and reports no outcome. */
     @Test
     void triggeringRecoveryOfAHealthyPartitionChangesNothing() throws Exception {
