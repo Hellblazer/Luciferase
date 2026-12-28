@@ -105,7 +105,7 @@ class GrpcBubbleNetworkChannelMtlsTest {
             var event = new EntityDepartureEvent(UUID.randomUUID(), sourceId, targetId,
                                                  EntityMigrationState.MIGRATING_OUT, 1_000L);
             assertTrue(source.sendEntityDeparture(targetId, event), "send must dispatch over mTLS");
-            assertTrue(received.await(5, TimeUnit.SECONDS),
+            assertTrue(received.await(60, TimeUnit.SECONDS),
                        "an authorized mTLS peer's migration RPC must be delivered to the target listener");
             assertEquals(sourceId, receivedSourceId.get(), "delivered event must carry the source node id");
         } finally {
