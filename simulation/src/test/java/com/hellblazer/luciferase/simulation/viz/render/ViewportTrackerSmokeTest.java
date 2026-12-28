@@ -8,7 +8,7 @@
  */
 package com.hellblazer.luciferase.simulation.viz.render;
 
-import com.hellblazer.luciferase.common.time.Clock;
+import com.hellblazer.luciferase.common.time.TestClock;
 import org.junit.jupiter.api.Test;
 
 import javax.vecmath.Point3f;
@@ -245,11 +245,24 @@ class ViewportTrackerSmokeTest {
     void testClockInjection() {
         var config = RenderingServerConfig.testing();
         var regionManager = new AdaptiveRegionManager(config);
-        var streamingConfig = StreamingConfig.testing();
-        var tracker = new ViewportTracker(regionManager, streamingConfig);
+        var tracker = new ViewportTracker(regionManager, StreamingConfig.testing());
+        var clock = new TestClock(12_345L);
+        tracker.setClock(clock);
 
-        // Should not throw
-        assertDoesNotThrow(() -> tracker.setClock(Clock.fixed(12345L)));
+        tracker.registerClient("client1");
+        assertEquals(java.util.OptionalLong.of(12_345L), tracker.lastUpdateMs("client1"));
+
+        clock.advance(100);
+        tracker.updateViewport("client1", new ClientViewport(
+            new Point3f(0f, 0f, 0f), new Point3f(512f, 512f, 512f), new Vector3f(0f, 1f, 0f),
+            (float) (Math.PI / 4), 16f / 9f, 1f, 2000f));
+        assertEquals(java.util.OptionalLong.of(12_445L), tracker.lastUpdateMs("client1"));
+
+        clock.advance(100);
+        tracker.visibleRegions("client1");
+        assertEquals(java.util.OptionalLong.of(12_445L), tracker.lastUpdateMs("client1"),
+                     "a visibility query is not an update");
+        assertEquals(java.util.OptionalLong.empty(), tracker.lastUpdateMs("unknown"));
     }
 
     @Test

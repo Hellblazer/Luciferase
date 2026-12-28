@@ -286,13 +286,9 @@ class BucketSchedulerTest {
 
         var result = scheduler.advanceBucket();
 
-        // Result depends on timeout policy
-        if (!result.isSuccess()) {
-            assertFalse(result.missingNeighbors().isEmpty(),
-                       "Missing neighbors should be reported");
-            assertTrue(result.missingNeighbors().contains(neighbors.get(1)),
-                      "Second neighbor should be in missing list");
-        }
+        // the second neighbor never reports, so the wait for it times out
+        assertFalse(result.isSuccess());
+        assertEquals(java.util.Set.of(neighbors.get(1)), new java.util.HashSet<>(result.missingNeighbors()));
     }
 
     @Test

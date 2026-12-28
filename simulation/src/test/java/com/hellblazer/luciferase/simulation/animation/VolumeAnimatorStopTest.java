@@ -16,9 +16,7 @@ import com.hellblazer.luciferase.common.time.TestClock;
 import com.hellblazer.primeMover.controllers.SimulationController;
 import com.hellblazer.primeMover.runtime.Kairos;
 
-import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * Luciferase-7wzml.190: AnimationFrame.track() must honour a stop flag so the
@@ -76,6 +74,7 @@ class VolumeAnimatorStopTest {
         var controller = dispatcher(45_000_000L);
 
         // Explicitly stop (idempotent on never-started frame)
+        setRunning(frame);
         frame.stop();
 
         frame.track();
@@ -102,16 +101,17 @@ class VolumeAnimatorStopTest {
      */
     @Test
     @Timeout(value = 60, unit = TimeUnit.SECONDS)
-    void closeHaltsTrackChain() {
+    void closeHaltsTrackChain() throws Exception {
         var animator = new VolumeAnimator("close-test");
         var frame = animator.getFrame();
+        setRunning(frame);   // as start() leaves it; close() has to clear it
 
-        // Close without starting — must not throw and must set stop flag
-        assertDoesNotThrow(animator::close, "close() must not throw even when never started");
+        animator.close();
 
-        // frameCount must be 0: no frames executed, stop flag set by close()
-        assertEquals(0, frame.getFrameCount(),
-            "frameCount must be 0: no frames executed before close()");
+        var controller = dispatcher(45_000_000L);   // after close(), which unbinds this thread's controller
+        frame.track();
+        controller.eventLoop();
+        assertEquals(0, frame.getFrameCount(), "close() must halt the frames");
     }
 
     /**

@@ -212,15 +212,14 @@ class EntityDistributionTest {
                          .filter(c -> c > 0) // Only consider bubbles with entities
                          .toArray();
 
-        if (counts.length > 1) {
-            var avg = java.util.Arrays.stream(counts).average().orElse(0);
-            var maxDeviation = java.util.Arrays.stream(counts)
-                                               .mapToDouble(c -> Math.abs(c - avg) / avg * 100)
-                                               .max()
-                                               .orElse(0);
-            // Relaxed tolerance due to small bubble count (9 bubbles)
-            assertTrue(maxDeviation < 50, "Variance should be reasonable, was " + maxDeviation + "%");
-        }
+        assertTrue(counts.length > 1, "the entities must spread over several bubbles");
+        var avg = java.util.Arrays.stream(counts).average().orElse(0);
+        var maxDeviation = java.util.Arrays.stream(counts)
+                                           .mapToDouble(c -> Math.abs(c - avg) / avg * 100)
+                                           .max()
+                                           .orElse(0);
+        // Relaxed tolerance due to small bubble count (9 bubbles)
+        assertTrue(maxDeviation < 50, "Variance should be reasonable, was " + maxDeviation + "%");
     }
 
     @Test

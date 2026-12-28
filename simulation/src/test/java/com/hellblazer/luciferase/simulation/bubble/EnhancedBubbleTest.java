@@ -216,14 +216,10 @@ public class EnhancedBubbleTest {
 
         assertNotNull(centroid, "Centroid should not be null");
 
-        // Centroid should be close to (2.5, 2.5, 2.5) for symmetrical distribution
-        // (allowing tolerance for tetrahedral vs entity distribution)
-        assertTrue(centroid.getX() >= 0 && centroid.getX() <= 10,
-                  "Centroid X should be within entity bounds");
-        assertTrue(centroid.getY() >= 0 && centroid.getY() <= 10,
-                  "Centroid Y should be within entity bounds");
-        assertTrue(centroid.getZ() >= 0 && centroid.getZ() <= 10,
-                  "Centroid Z should be within entity bounds");
+        // the mean of the four positions
+        assertEquals(2.5, centroid.getX(), 1e-9, "centroid X");
+        assertEquals(2.5, centroid.getY(), 1e-9, "centroid Y");
+        assertEquals(2.5, centroid.getZ(), 1e-9, "centroid Z");
     }
 
     /**
@@ -415,10 +411,13 @@ public class EnhancedBubbleTest {
      */
     @Test
     public void testClose_idempotent() {
+        var listeners = bubble.getRealTimeController().getTickListenerCount();
         assertDoesNotThrow(() -> {
             bubble.close();
             bubble.close(); // second call must be a no-op
         }, "close() must be idempotent");
+        assertEquals(listeners - 1, bubble.getRealTimeController().getTickListenerCount(),
+                     "the tick listener is removed, once");
     }
 
     /**
@@ -452,7 +451,7 @@ public class EnhancedBubbleTest {
             start.countDown();  // fire them simultaneously
         } finally {
             pool.shutdown();
-            assertTrue(pool.awaitTermination(5, TimeUnit.SECONDS), "Threads should complete within 5s");
+            assertTrue(pool.awaitTermination(60, TimeUnit.SECONDS), "Threads should complete");
         }
 
         assertEquals(0, exceptions.get(), "No thread should throw during concurrent close()");

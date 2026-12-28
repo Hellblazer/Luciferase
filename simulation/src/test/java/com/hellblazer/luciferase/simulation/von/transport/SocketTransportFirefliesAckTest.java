@@ -284,6 +284,8 @@ class SocketTransportFirefliesAckTest {
     void testTickListenerCleanup() throws Exception {
         var message = factory.createAck(UUID.randomUUID(), transport2BubbleId);
 
+        var listeners = controller.getTickListenerCount(); // the view monitor's
+
         // Send message
         var ackFuture = transport1.sendToNeighborAsync(transport2BubbleId, message);
 
@@ -291,12 +293,12 @@ class SocketTransportFirefliesAckTest {
         var ack = ackFuture.get(60, TimeUnit.SECONDS);
         assertNotNull(ack, "ACK should complete");
 
-        // Verify future is done (listener should have been removed)
-        assertTrue(ackFuture.isDone(), "ACK future should be complete");
-        
-        // Note: Listener cleanup happens in future.whenComplete()
-        // No direct way to verify listener count, but absence of memory leaks
-        // over many iterations would indicate proper cleanup
+        // the listener is removed by a callback of the future, which can run after get() has returned
+        var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60);
+        while (controller.getTickListenerCount() != listeners && System.nanoTime() < deadline) {
+            Thread.sleep(10);
+        }
+        assertEquals(listeners, controller.getTickListenerCount(), "the ack's tick listener is gone");
     }
 
         /**
@@ -308,6 +310,8 @@ class SocketTransportFirefliesAckTest {
     void testImmediateSendFailureNoListenerLeak() {
         var nonExistentNeighbor = UUID.randomUUID();
         var message = factory.createAck(UUID.randomUUID(), nonExistentNeighbor);
+
+        var listeners = controller.getTickListenerCount();
 
         // Send to non-existent neighbor - should fail immediately
         var ackFuture = transport1.sendToNeighborAsync(nonExistentNeighbor, message);
@@ -323,5 +327,6 @@ class SocketTransportFirefliesAckTest {
 
         assertInstanceOf(SocketTransport.TransportException.class, exception.getCause(),
                          "Cause should be TransportException");
+        assertEquals(listeners, controller.getTickListenerCount(), "no tick listener was left behind");
     }
 }

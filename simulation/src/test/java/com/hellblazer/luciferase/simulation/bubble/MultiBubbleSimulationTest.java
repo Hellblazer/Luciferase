@@ -122,7 +122,7 @@ class MultiBubbleSimulationTest {
         simulation = new MultiBubbleSimulation(5, (byte) 1, 50, WorldBounds.DEFAULT, new FlockingBehavior());
 
         simulation.start();
-        Thread.sleep(100); // Let a few ticks execute
+        awaitTicks(1); // Let a few ticks execute
 
         var tickCount = simulation.getTickCount();
         assertTrue(tickCount > 0, "Ticks should execute");
@@ -135,10 +135,10 @@ class MultiBubbleSimulationTest {
         simulation = new MultiBubbleSimulation(3, (byte) 1, 30, WorldBounds.DEFAULT, new FlockingBehavior());
 
         simulation.start();
-        Thread.sleep(50);
+        awaitTicks(1);
         var firstCount = simulation.getTickCount();
 
-        Thread.sleep(50);
+        awaitTicks(firstCount + 1);
         var secondCount = simulation.getTickCount();
 
         assertTrue(secondCount > firstCount, "Tick count should increment");
@@ -154,7 +154,7 @@ class MultiBubbleSimulationTest {
         var firstPosition = initialEntities.get(0).position();
 
         simulation.start();
-        Thread.sleep(200); // Let entities move
+        awaitTicks(5); // Let entities move
         simulation.stop();
 
         var finalEntities = simulation.getAllEntities();
@@ -170,7 +170,7 @@ class MultiBubbleSimulationTest {
         simulation = new MultiBubbleSimulation(5, (byte) 1, 50, WorldBounds.DEFAULT, new FlockingBehavior());
 
         simulation.start();
-        Thread.sleep(100);
+        awaitTicks(5);
         simulation.stop();
 
         // Verify bubbles have bounds
@@ -191,7 +191,7 @@ class MultiBubbleSimulationTest {
         simulation = new MultiBubbleSimulation(5, (byte) 1, 50, bounds, new FlockingBehavior());
 
         simulation.start();
-        Thread.sleep(200);
+        awaitTicks(10);
         simulation.stop();
 
         var entities = simulation.getAllEntities();
@@ -348,7 +348,7 @@ class MultiBubbleSimulationTest {
         simulation = new MultiBubbleSimulation(5, (byte) 1, 50, WorldBounds.DEFAULT, new FlockingBehavior());
 
         simulation.start();
-        Thread.sleep(100);
+        awaitTicks(1);
 
         // Snapshot tick-listener counts per bubble before close
         var bubblesBeforeClose = simulation.getAllBubbles();
@@ -376,7 +376,7 @@ class MultiBubbleSimulationTest {
     void testClose_idempotent() throws Exception {
         simulation = new MultiBubbleSimulation(3, (byte) 1, 30, WorldBounds.DEFAULT, new FlockingBehavior());
         simulation.start();
-        Thread.sleep(50);
+        awaitTicks(1);
         assertTrue(simulation.isRunning(), "the simulation must be running for close to have something to stop");
 
         assertDoesNotThrow(() -> {
@@ -385,5 +385,14 @@ class MultiBubbleSimulationTest {
         }, "MultiBubbleSimulation.close() must be idempotent");
 
         assertFalse(simulation.isRunning(), "close stops the simulation");
+    }
+
+    /** Waits for the timer to have run that many ticks; the deadline guards against a hang. */
+    private void awaitTicks(long ticks) throws InterruptedException {
+        var deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(60);
+        while (simulation.getTickCount() < ticks) {
+            assertTrue(System.nanoTime() < deadline, "only " + simulation.getTickCount() + " ticks");
+            Thread.sleep(5);
+        }
     }
 }

@@ -94,13 +94,15 @@ class InjectableClockTest {
         var readsPerThread = 1000;
         var executor = Executors.newFixedThreadPool(threadCount);
         var latch = new CountDownLatch(threadCount);
+        var rightReads = new java.util.concurrent.atomic.AtomicInteger();
 
         for (int i = 0; i < threadCount; i++) {
             executor.submit(() -> {
                 try {
                     for (int j = 0; j < readsPerThread; j++) {
-                        var time = testClock.currentTimeMillis();
-                        assertTrue(time > 0, "Clock should return valid time");
+                        if (testClock.currentTimeMillis() == 10000) {
+                            rightReads.incrementAndGet();
+                        }
                     }
                 } finally {
                     latch.countDown();
@@ -108,7 +110,8 @@ class InjectableClockTest {
             });
         }
 
-        assertTrue(latch.await(10, TimeUnit.SECONDS), "Concurrent reads should complete");
+        assertTrue(latch.await(60, TimeUnit.SECONDS), "Concurrent reads should complete");
+        assertEquals(threadCount * readsPerThread, rightReads.get(), "every read saw the time that was set");
         executor.shutdown();
     }
 

@@ -722,6 +722,20 @@ class CrossProcessMigrationTest {
         }
     }
 
+    /** Collects until fewer than {@code below} locks are reachable, or a minute has gone by. */
+    private static int liveLocksAfterCollection(java.util.Map<String, WeakReference<ReentrantLock>> locks, int below)
+    throws InterruptedException {
+        var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60);
+        while (true) {
+            System.gc();
+            var live = (int) locks.values().stream().filter(ref -> ref.get() != null).count();
+            if (live < below || System.nanoTime() >= deadline) {
+                return live;
+            }
+            Thread.sleep(10);
+        }
+    }
+
     private BubbleReference createMockBubbleReference(UUID bubbleId, boolean reachable) {
         return new TestBubbleReference(bubbleId, reachable);
     }
@@ -775,18 +789,10 @@ class CrossProcessMigrationTest {
         var mapSize = locksMap.size();
 
         // Force GC to clean up unreferenced locks
-        System.gc();
-        Thread.sleep(100); // Give GC time to run
-
         // Count how many WeakReferences still hold live locks
-        var liveLocksCount = 0;
         @SuppressWarnings("unchecked")
         var weakRefs = (java.util.Map<String, WeakReference<ReentrantLock>>) locksMap;
-        for (var ref : weakRefs.values()) {
-            if (ref.get() != null) {
-                liveLocksCount++;
-            }
-        }
+        var liveLocksCount = liveLocksAfterCollection(weakRefs, entityCount / 10);
 
         // BEFORE FIX: All locks remain alive (strong references in map)
         // AFTER FIX: Most locks should be GC'd (WeakReference allows cleanup)
@@ -858,20 +864,15 @@ class CrossProcessMigrationTest {
 
         // Force GC to clean up WeakReferences
         System.gc();
-        Thread.sleep(100); // Give GC time to run
 
         // Second migration of SAME entity to different destination
         // C1 constraint: Should create a NEW lock (old one was GC'd)
         // But still must prevent concurrent migration if lock exists
         var result2 = migration.migrate(entityId, source, dest2).get(60, TimeUnit.SECONDS);
 
-        // This is NOT idempotent (different dest), so should succeed if lock was cleaned
-        // OR fail with ALREADY_APPLIED if dedup store still has the token
-        assertTrue(result2.success() || "ALREADY_APPLIED".equals(result2.reason()),
-                   "Second migration should either succeed (new lock) or be deduplicated");
-
-        // Critical: Even after GC, concurrent migrations of SAME entity must be blocked
-        // This is tested implicitly by the entity migration lock mechanism
+        // The destination differs, so this is not a repeat of the first: it must go through, whether or not the
+        // first one's lock has been collected
+        assertTrue(result2.success(), "Second migration: " + result2.reason());
     }
 
     /**
@@ -902,13 +903,8 @@ class CrossProcessMigrationTest {
             // Periodic GC to allow cleanup
             if (i % 1000 == 0) {
                 System.gc();
-                Thread.sleep(10); // Brief pause for GC
             }
         }
-
-        // Force final GC
-        System.gc();
-        Thread.sleep(100);
 
         // Access the map via reflection
         var field = CrossProcessMigration.class.getDeclaredField("entityMigrationLocks");
@@ -917,14 +913,9 @@ class CrossProcessMigrationTest {
         var locksMap = (java.util.Map<String, ?>) field.get(migration);
 
         // Count how many WeakReferences still hold live locks
-        var liveLocksCount = 0;
         @SuppressWarnings("unchecked")
         var weakRefs = (java.util.Map<String, WeakReference<ReentrantLock>>) locksMap;
-        for (var ref : weakRefs.values()) {
-            if (ref.get() != null) {
-                liveLocksCount++;
-            }
-        }
+        var liveLocksCount = liveLocksAfterCollection(weakRefs, entityCount / 10);
 
         // AFTER FIX: Most locks should be GC'd (WeakReference allows cleanup)
         // Allow some locks to remain, but not all 10,000
@@ -1072,29 +1063,15 @@ class CrossProcessMigrationTest {
             garbage = null;
         }
 
-        // Wait for all migrations to complete (those that didn't NPE)
-        var completedCount = 0;
-        for (var future : futures) {
-            if (future != null) {
-                try {
-                    future.get(60, TimeUnit.SECONDS);
-                    completedCount++;
-                } catch (Exception e) {
-                    // Migration failed, but that's OK - we're testing for NPE
-                }
-            }
-        }
-
         // Verify no NullPointerException occurred (BUG-004 fix validation)
         assertEquals(0, exceptions.get(),
                      "No NullPointerException should occur under GC pressure. " +
                      "If this fails, WeakReference GC race is present (BUG-004)");
 
-        // Verify at least some migrations completed successfully
-        assertTrue(completedCount > 0,
-                   "At least some migrations should complete (got " + completedCount + "/" + migrationCount + ")");
-
-        System.out.println("GC stress test: " + completedCount + "/" + migrationCount +
-                           " migrations completed, 0 NPEs (BUG-004 fix validated)");
+        // and every migration, of its own entity to a reachable bubble, succeeds: a failure here is a lost lock too
+        for (int i = 0; i < migrationCount; i++) {
+            var result = (MigrationResult) futures[i].get(60, TimeUnit.SECONDS);
+            assertTrue(result.success(), "migration " + i + ": " + result.reason());
+        }
     }
 }

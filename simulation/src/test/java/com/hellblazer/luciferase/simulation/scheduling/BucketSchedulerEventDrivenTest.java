@@ -218,6 +218,13 @@ class BucketSchedulerEventDrivenTest {
             .isLessThanOrEqualTo(simulatedMillis * 3 / 2);
     }
 
+    /** Time moved on by {@code skipped}; a poll for each of its milliseconds would show in the events evaluated. */
+    private void assertNoPollsOwed(long eventsBefore, long skipped) {
+        assertThat((long) (controller.getTotalEvents() - eventsBefore))
+            .as("events across the skipped time")
+            .isLessThan(TimeUnit.NANOSECONDS.toMillis(skipped) / 4);
+    }
+
     // Checkpoint callback for testing
     private void createCheckpoint(long bucket) {
         var entityId = new TestEntityID("entity-1");
@@ -638,6 +645,7 @@ class BucketSchedulerEventDrivenTest {
         awaitMorePolls();
         scheduler.stop();
         var before = controller.getCurrentTime();
+        var eventsBefore = controller.getTotalEvents();
         var hour = TimeUnit.HOURS.toNanos(1);
 
         skew.set(hour);
@@ -645,6 +653,7 @@ class BucketSchedulerEventDrivenTest {
             scheduler.start();
 
             await().atMost(HANG_GUARD).until(() -> controller.getCurrentTime() - before >= hour);
+        assertNoPollsOwed(eventsBefore, hour);
         } finally {
             skew.set(0);
         }
@@ -672,12 +681,14 @@ class BucketSchedulerEventDrivenTest {
             await().atMost(HANG_GUARD).until(() -> otherClock.reads.get() >= seen + 5);
             other.stop();
             var before = controller.getCurrentTime();
+            var eventsBefore = controller.getTotalEvents();
             var hour = TimeUnit.HOURS.toNanos(1);
 
             skew.set(hour);
             scheduler.start();
 
             await().atMost(HANG_GUARD).until(() -> controller.getCurrentTime() - before >= hour);
+            assertNoPollsOwed(eventsBefore, hour);
         } finally {
             skew.set(0);
             other.shutdown();

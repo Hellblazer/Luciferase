@@ -412,7 +412,6 @@ class BubbleGhostManagerP2PIntegrationTest {
             manager1.notifyEntityNearBoundary(entity, position, com.hellblazer.luciferase.simulation.entity.EntityType.PREY, bubble3.id(), 1L);
 
             manager1.onBucketComplete(1L);
-            Thread.sleep(500); // Allow time for any transmission
 
             // Then: Only bubble2 received ghost (bubble3 bypassed via same-server optimization)
             assertThat(toBubble2.get()).isEqualTo(1);

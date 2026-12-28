@@ -151,9 +151,7 @@ class ClockInjectionTest {
 
         // Join bubbles to establish neighbor relationship
         manager.joinAt(bubble1, bubble1.position());
-        Thread.sleep(100);
         manager.joinAt(bubble2, bubble2.position());
-        Thread.sleep(200);
 
         // Capture Move messages received by bubble1
         var receivedMessages = new CopyOnWriteArrayList<Message.Move>();

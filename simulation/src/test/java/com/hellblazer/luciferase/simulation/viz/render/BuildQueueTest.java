@@ -68,12 +68,17 @@ class BuildQueueTest {
                 (k, v, data) -> completedCount.incrementAndGet());
 
             queue.submit(key, RegionBuilder.KeyedBuildRequest.Priority.VISIBLE);
-            Thread.sleep(10);
             tracker.bump(key);  // version changes before deliverPending — build is stale
 
-            queue.awaitBuilds().get(5, TimeUnit.SECONDS);
+            queue.awaitBuilds().get(10, TimeUnit.SECONDS);
+            assertEquals(0, completedCount.get(), "stale build must be discarded");
+            assertEquals(0, queue.getTotalBuildFailures(), "discarded as stale, not because it failed");
+
+            // the same key at its current version is delivered
+            queue.submit(key, RegionBuilder.KeyedBuildRequest.Priority.VISIBLE);
+            queue.awaitBuilds().get(10, TimeUnit.SECONDS);
+            assertEquals(1, completedCount.get());
         }
-        assertEquals(0, completedCount.get(), "stale build must be discarded");
     }
 
     /**

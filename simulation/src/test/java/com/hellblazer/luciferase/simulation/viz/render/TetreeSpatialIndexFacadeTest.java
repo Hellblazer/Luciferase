@@ -59,6 +59,7 @@ class TetreeSpatialIndexFacadeTest {
     @Test
     void removeDecrementsCount() {
         facade.put(4L, new Point3f(300, 300, 300));
+        assertEquals(1, facade.entityCount());
         facade.remove(4L);
         assertEquals(0, facade.entityCount());
     }

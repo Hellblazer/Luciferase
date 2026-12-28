@@ -159,26 +159,12 @@ public class ClusterIntegrationTest {
         populateEntities();
         performJoinSequence();
 
-        // When: Check neighbor relationships
-        var bidirectionalCount = 0;
-        var totalRelationships = 0;
-
+        // Then: the joins leave every bubble knowing every other one, so each relationship has its reverse
+        var ids = bubbles.stream().map(Bubble::id).collect(java.util.stream.Collectors.toSet());
         for (var bubble : bubbles) {
-            for (var neighborId : bubble.neighbors()) {
-                totalRelationships++;
-                var neighbor = vonManager.getBubble(neighborId);
-                if (neighbor != null && neighbor.neighbors().contains(bubble.id())) {
-                    bidirectionalCount++;
-                }
-            }
-        }
-
-        // Then: Most relationships are bidirectional
-        if (totalRelationships > 0) {
-            float bidirectionalRatio = (float) bidirectionalCount / totalRelationships;
-            assertThat(bidirectionalRatio).isGreaterThan(0.8f);
-            System.out.printf("Bidirectional relationships: %d/%d (%.1f%%)%n",
-                              bidirectionalCount, totalRelationships, bidirectionalRatio * 100);
+            var others = new HashSet<>(ids);
+            others.remove(bubble.id());
+            assertThat(bubble.neighbors()).containsExactlyInAnyOrderElementsOf(others);
         }
     }
 
@@ -413,9 +399,6 @@ public class ClusterIntegrationTest {
         setupCluster();
         populateEntitiesInCluster();  // All entities near center
         performJoinSequence();
-
-        // Allow stabilization
-        Thread.sleep(500);
 
         // When: Calculate NC for all bubbles
         var ncValues = new ArrayList<Float>();

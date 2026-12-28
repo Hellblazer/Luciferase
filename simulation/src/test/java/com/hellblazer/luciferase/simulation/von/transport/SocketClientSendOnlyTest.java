@@ -102,14 +102,20 @@ class SocketClientSendOnlyTest {
 
         var serverAddr = ProcessAddress.localhost("server", server.getPort());
         client = new SocketClient(serverAddr, msg -> {});
+        var before = Thread.getAllStackTraces().keySet();
         client.connect();
 
-        // Give any (erroneously-spawned) receive thread a chance to register.
+        // Give any (erroneously-spawned) receive thread a chance to get into its loop.
         Thread.sleep(200);
 
-        var leaked = Thread.getAllStackTraces().keySet().stream()
-            .map(Thread::getName)
-            .filter(n -> n.startsWith("socket-client-recv-"))
+        // a receive thread is one that is new and runs SocketClient code, whatever its name
+        var leaked = Thread.getAllStackTraces().entrySet().stream()
+            .filter(e -> !before.contains(e.getKey()))
+            .filter(e -> e.getKey().getName().startsWith("socket-client")
+                         || java.util.Arrays.stream(e.getValue())
+                                            .anyMatch(frame -> frame.getClassName()
+                                                                    .startsWith(SocketClient.class.getName())))
+            .map(e -> e.getKey().getName())
             .toList();
         assertTrue(leaked.isEmpty(),
             "SocketClient is send-only and must not start a receive thread; found: " + leaked);

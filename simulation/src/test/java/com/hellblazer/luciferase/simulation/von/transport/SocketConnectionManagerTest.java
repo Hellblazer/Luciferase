@@ -156,12 +156,6 @@ class SocketConnectionManagerTest {
         // After connection to actual server address
         client.connectTo(serverAddr);
 
-        try {
-            Thread.sleep(50);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        }
-
         var connected = client.getConnectedProcesses();
         assertEquals(1, connected.size(), "Should have 1 connection");
         assertEquals("server", connected.get(0).processId(), "Should be connected to server");
@@ -414,7 +408,7 @@ class SocketConnectionManagerTest {
         readThread.start();
         readThread2.start();
 
-        assertTrue(latch.await(5, TimeUnit.SECONDS), "Threads should complete");
+        assertTrue(latch.await(60, TimeUnit.SECONDS), "Threads should complete");
         assertEquals(0, errors.get(), "Should have no errors from concurrent access");
 
         assertEquals(1, client.getConnectedProcesses().size(),

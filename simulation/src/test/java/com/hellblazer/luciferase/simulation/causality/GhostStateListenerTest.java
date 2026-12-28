@@ -420,9 +420,11 @@ class GhostStateListenerTest {
         // Verify ghost exists
         assertNotNull(ghostStateManager.getGhost(entityId), "Ghost should exist initially");
 
-        // When: Time advances beyond staleness threshold (500ms default)
-        Thread.sleep(600);
         ghostStateManager.tick(System.currentTimeMillis());
+        assertNotNull(ghostStateManager.getGhost(entityId), "a fresh ghost stays");
+
+        // When: Time advances beyond staleness threshold (500ms default)
+        ghostStateManager.tick(System.currentTimeMillis() + 600);
 
         // Then: Stale ghost culled
         assertNull(ghostStateManager.getGhost(entityId), "Stale ghost should be culled");

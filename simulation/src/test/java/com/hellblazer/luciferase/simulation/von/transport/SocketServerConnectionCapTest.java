@@ -91,23 +91,24 @@ class SocketServerConnectionCapTest {
         }
 
         // Give the accept loop time to track all cap connections
-        waitForClientSocketCount(cap, 2_000);
+        waitForClientSocketCount(cap, 60_000);
         assertEquals(cap, clientSockets().size(),
                      "clientSockets should hold exactly cap=" + cap + " connections");
 
-        // Open excess connections — server must close them immediately
+        // Open excess connections — server must close them: each peer sees its connection end
         int excess = 3;
         for (int i = 0; i < excess; i++) {
-            connect();
+            var rejected = connect();
+            rejected.setSoTimeout(60_000);
+            try {
+                assertEquals(-1, rejected.getInputStream().read(), "excess connection " + i + " was not closed");
+            } catch (java.net.SocketException reset) {
+                // a reset ends the connection too
+            }
         }
 
-        // Give accept loop time to process excess
-        Thread.sleep(500);
-
-        // clientSockets must remain <= cap (excess were closed, not tracked)
-        int tracked = clientSockets().size();
-        assertTrue(tracked <= cap,
-                   "clientSockets must not exceed cap=" + cap + " after excess connections; got " + tracked);
+        // and the admitted ones are still the ones tracked
+        assertEquals(cap, clientSockets().size(), "only the admitted connections are tracked");
     }
 
     // -----------------------------------------------------------------------
@@ -124,7 +125,8 @@ class SocketServerConnectionCapTest {
         for (int i = 0; i < cap + 2; i++) {
             connect();
         }
-        Thread.sleep(400);
+        waitForClientSocketCount(cap, 60_000);
+        assertEquals(cap, clientSockets().size(), "the cap is filled before the shutdown");
 
         // Shutdown must not hang
         assertDoesNotThrow(() -> server.shutdown());

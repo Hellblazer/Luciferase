@@ -50,6 +50,7 @@ public class GCPauseMeasurement {
     private volatile Thread pollingThread;
     private volatile boolean running;
     private long measurementStartTime;
+    private volatile long measurementStopTime;
     private volatile Clock clock = Clock.system();
 
     /**
@@ -104,6 +105,7 @@ public class GCPauseMeasurement {
             return;
         }
 
+        measurementStopTime = clock.currentTimeMillis();   // before the flag: a reader that sees it clear sees this
         running = false;
         if (pollingThread != null) {
             try {
@@ -124,7 +126,10 @@ public class GCPauseMeasurement {
      * @return duration in ms
      */
     public long getDurationMs() {
-        return pollingThread == null ? 0 : clock.currentTimeMillis() - measurementStartTime;   // 0: never started
+        if (pollingThread == null) {
+            return 0;   // never started
+        }
+        return (running ? clock.currentTimeMillis() : measurementStopTime) - measurementStartTime;
     }
 
     /**

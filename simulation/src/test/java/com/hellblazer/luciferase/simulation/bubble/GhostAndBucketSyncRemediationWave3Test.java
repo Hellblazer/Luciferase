@@ -93,11 +93,7 @@ class GhostAndBucketSyncRemediationWave3Test {
                 break;
             }
         }
-        // If the partition yields no neighbors at all, the registration-key
-        // property is trivially satisfied; skip the drift assertion.
-        if (target == null) {
-            return;
-        }
+        assertNotNull(target, "the grid must have a bubble with a boundary neighbor, or nothing is checked");
 
         var registrationKey = grid.getKeyForBubble(target.id());
         assertNotNull(registrationKey, "target bubble must have a registration key");

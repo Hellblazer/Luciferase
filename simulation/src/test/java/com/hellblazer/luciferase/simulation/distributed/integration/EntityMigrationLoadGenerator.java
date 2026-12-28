@@ -48,6 +48,7 @@ public class EntityMigrationLoadGenerator {
     private       ScheduledExecutorService   executor;
     private       int                        targetTPS;
     private       long                       startTime;
+    private       long                       generatedAtStart;
     private volatile Clock clock = Clock.system();
 
     /**
@@ -90,6 +91,7 @@ public class EntityMigrationLoadGenerator {
         }
 
         startTime = clock.currentTimeMillis();
+        generatedAtStart = totalGenerated.get();
 
         executor = Executors.newScheduledThreadPool(2, r -> {
             var thread = new Thread(r, "LoadGenerator");
@@ -150,7 +152,8 @@ public class EntityMigrationLoadGenerator {
      */
     public LoadMetrics getMetrics() {
         var elapsed = (clock.currentTimeMillis() - startTime) / 1000.0;
-        var actualTPS = elapsed > 0 ? totalGenerated.get() / elapsed : 0.0;
+        // the rate since the last start: a change of target restarts, and the earlier requests are not in it
+        var actualTPS = elapsed > 0 ? (totalGenerated.get() - generatedAtStart) / elapsed : 0.0;
 
         return new LoadMetrics(targetTPS, actualTPS, pendingRequests.get(), totalGenerated.get(), totalFailures.get());
     }
