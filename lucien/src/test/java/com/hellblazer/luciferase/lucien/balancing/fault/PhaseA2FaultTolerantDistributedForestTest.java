@@ -845,6 +845,31 @@ class PhaseA2FaultTolerantDistributedForestTest {
         assertEquals(PartitionStatus.FAILED, faultHandler.checkHealth(failed));
     }
 
+    /** A handler with its own way of recovering overrides attemptRecovery: the forest runs that, and believes it. */
+    @Test
+    void anOverrideOfTheHandlersRecoveryIsWhatTheForestRuns() throws Exception {
+        var attempts = new AtomicInteger();
+        var strategyAsked = new AtomicInteger();
+        faultHandler = new SimpleFaultHandler(FaultConfiguration.defaultConfig()) {
+            @Override
+            public CompletableFuture<RecoveryOutcome> attemptRecovery(UUID partitionId) {
+                attempts.incrementAndGet();
+                return CompletableFuture.completedFuture(RecoveryOutcome.DECLINED);
+            }
+        };
+        var partitions = partitionsWith(declining(strategyAsked::incrementAndGet));
+        var failed = partitions.get(2);
+
+        faultHandler.reportBarrierTimeout(failed);
+        faultHandler.reportBarrierTimeout(failed);
+        awaitAtLeast(() -> (int) ftForest.recoveriesGivenUp(), 1);
+        ftForest.stop();
+
+        assertEquals(1, attempts.get());
+        assertEquals(0, strategyAsked.get(), "the override answered without the strategy");
+        assertEquals(0, faultHandler.getMetrics(failed).failedRecoveries(), "a decline is not a failure");
+    }
+
     /** While other recoveries keep asking it again, a declining one is given up after maxRecoveryDeclines. */
     @Test
     void aRecoveryThatKeepsDecliningIsGivenUpAfterTheConfiguredDeclines() throws Exception {

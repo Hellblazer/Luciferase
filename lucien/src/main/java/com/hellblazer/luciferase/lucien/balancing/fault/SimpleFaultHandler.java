@@ -386,24 +386,8 @@ public class SimpleFaultHandler implements FaultHandler {
         log.debug("Registered recovery strategy for partition {}", partitionId);
     }
 
-    /**
-     * {@inheritDoc}
-     * <p>
-     * {@link FaultTolerantDistributedForest} does not call this: it calls {@link #startRecovery}, which this is built
-     * on, because it must tell a recovery that was not started, which it does not count, from one that failed. A
-     * subclass of another package cannot override that, and an override of this method is not run by the forest.
-     */
     @Override
-    public CompletableFuture<Boolean> initiateRecovery(UUID partitionId) {
-        var started = startRecovery(partitionId);
-        return started != null ? started : CompletableFuture.completedFuture(false);
-    }
-
-    /**
-     * {@link #initiateRecovery}, with null where no recovery was started, which its boolean cannot tell from a recovery
-     * that failed: the partition is unknown or not SUSPECTED or FAILED, or the strategy declines.
-     */
-    CompletableFuture<Boolean> startRecovery(UUID partitionId) {
+    public CompletableFuture<RecoveryOutcome> attemptRecovery(UUID partitionId) {
         Objects.requireNonNull(partitionId, "partitionId must not be null");
 
         var recovery = recoveryStrategies.get(partitionId);
@@ -413,19 +397,19 @@ public class SimpleFaultHandler implements FaultHandler {
 
         var state = partitions.get(partitionId);
         if (state == null) {
-            log.warn("Partition {} is neither SUSPECTED nor FAILED: not recovering it", partitionId);
-            return null;
+            log.warn("Partition {} is unknown: not recovering it", partitionId);
+            return CompletableFuture.completedFuture(RecoveryOutcome.DECLINED);
         }
 
         // Transition to recovery (Phase 4.1: Recovery tracked separately via RecoveryPhase)
         var oldStatus = state.status;
         if (oldStatus == PartitionStatus.FAILED || oldStatus == PartitionStatus.SUSPECTED) {
             // Honor the strategy's own precondition gate before counting or announcing an attempt, matching
-            // DefaultFaultHandler.initiateRecovery.
+            // DefaultFaultHandler.attemptRecovery.
             if (!recovery.canRecover(partitionId, this)) {
                 log.warn("Partition {} recovery declined by strategy {} (canRecover=false)",
                     partitionId, recovery.getStrategyName());
-                return null;
+                return CompletableFuture.completedFuture(RecoveryOutcome.DECLINED);
             }
 
             // TODO Phase 4.2: Implement proper recovery coordination
@@ -435,7 +419,7 @@ public class SimpleFaultHandler implements FaultHandler {
                 oldStatus = state.status;
                 if (oldStatus != PartitionStatus.FAILED && oldStatus != PartitionStatus.SUSPECTED) {
                     log.info("Partition {} is {} again: not recovering it", partitionId, oldStatus);
-                    return null;
+                    return CompletableFuture.completedFuture(RecoveryOutcome.NOT_RUN);
                 }
                 state.recordRecoveryAttempt();
                 state.recoveriesRunning++;
@@ -454,17 +438,18 @@ public class SimpleFaultHandler implements FaultHandler {
             // Delegate to the recovery strategy via recover(UUID, FaultHandler). The deprecated
             // recovery.initiateRecovery(UUID) default always fails with UnsupportedOperationException,
             // so the prior call meant NO recovery strategy could ever succeed through this handler.
-            // Mirror DefaultFaultHandler.initiateRecovery, which uses recover(...).success() and
+            // Mirror DefaultFaultHandler.attemptRecovery, which uses recover(...).success() and
             // contains exceptions so the returned future never completes exceptionally to callers.
             return recovery.recover(partitionId, this)
-                .thenApply(RecoveryResult::success)
+                .thenApply(result -> result.success() ? RecoveryOutcome.SUCCEEDED : RecoveryOutcome.FAILED)
                 .exceptionally(ex -> {
                     log.error("Partition {} recovery threw via strategy {}: {}",
                         partitionId, recovery.getStrategyName(), ex.getMessage(), ex);
-                    return false;
+                    return RecoveryOutcome.FAILED;
                 });
         } else {
-            return null;
+            return CompletableFuture.completedFuture(oldStatus == PartitionStatus.HEALTHY ? RecoveryOutcome.NOT_RUN
+                                                                                         : RecoveryOutcome.DECLINED);
         }
     }
 

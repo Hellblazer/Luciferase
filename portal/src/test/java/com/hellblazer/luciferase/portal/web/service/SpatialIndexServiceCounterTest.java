@@ -6,6 +6,7 @@ import com.hellblazer.luciferase.lucien.Spatial;
 import com.hellblazer.luciferase.lucien.SpatialIndex;
 import com.hellblazer.luciferase.lucien.SpatialKey;
 import com.hellblazer.luciferase.lucien.collision.CollisionShape;
+import com.hellblazer.luciferase.lucien.entity.EntityView;
 import com.hellblazer.luciferase.lucien.entity.EntityBounds;
 import com.hellblazer.luciferase.lucien.entity.UUIDEntityID;
 import com.hellblazer.luciferase.lucien.octree.MortonKey;
@@ -215,6 +216,7 @@ class SpatialIndexServiceCounterTest {
         @Override public boolean removeEntity(UUIDEntityID entityId)          { return false; }
         @Override public boolean containsEntity(UUIDEntityID entityId)        { return false; }
         @Override public Object getEntity(UUIDEntityID entityId)              { return null; }
+        @Override public Optional<EntityView<Object>> getEntityView(UUIDEntityID entityId) { return Optional.empty(); }
         @Override public Point3f getEntityPosition(UUIDEntityID entityId)     { return null; }
         @Override public int entityCount()                                     { return 0; }
         @Override public int nodeCount()                                       { return 0; }

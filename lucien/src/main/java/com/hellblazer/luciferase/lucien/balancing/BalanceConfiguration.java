@@ -46,11 +46,15 @@ public final class BalanceConfiguration {
     /** Default number of round timeouts the end of a round is waited for */
     public static final int DEFAULT_END_OF_ROUND_FACTOR = 3;
 
+    /** Default number of rounds without confirmation after which a pushed ghost is reported. */
+    public static final int DEFAULT_UNCONFIRMED_GHOST_ROUNDS = 3;
+
     private final int maxRounds;
     private final Duration timeoutPerRound;
     private final int batchSize;
     private final double refinementThreshold;
     private final int endOfRoundFactor;
+    private final int unconfirmedGhostRounds;
 
     /**
      * Create a new balance configuration with specified parameters.
@@ -74,6 +78,12 @@ public final class BalanceConfiguration {
      */
     public BalanceConfiguration(int maxRounds, Duration timeoutPerRound, int batchSize, double refinementThreshold,
                                 int endOfRoundFactor) {
+        this(maxRounds, timeoutPerRound, batchSize, refinementThreshold, endOfRoundFactor,
+             DEFAULT_UNCONFIRMED_GHOST_ROUNDS);
+    }
+
+    private BalanceConfiguration(int maxRounds, Duration timeoutPerRound, int batchSize, double refinementThreshold,
+                                 int endOfRoundFactor, int unconfirmedGhostRounds) {
         // Check for null first before accessing methods
         Objects.requireNonNull(timeoutPerRound, "timeoutPerRound cannot be null");
 
@@ -98,6 +108,10 @@ public final class BalanceConfiguration {
         this.batchSize = batchSize;
         this.refinementThreshold = refinementThreshold;
         this.endOfRoundFactor = endOfRoundFactor;
+        if (unconfirmedGhostRounds <= 0) {
+            throw new IllegalArgumentException("unconfirmedGhostRounds must be positive: " + unconfirmedGhostRounds);
+        }
+        this.unconfirmedGhostRounds = unconfirmedGhostRounds;
     }
 
     /**
@@ -171,7 +185,8 @@ public final class BalanceConfiguration {
      * @return a new configuration with the updated value
      */
     public BalanceConfiguration withMaxRounds(int newMaxRounds) {
-        return new BalanceConfiguration(newMaxRounds, timeoutPerRound, batchSize, refinementThreshold, endOfRoundFactor);
+        return new BalanceConfiguration(newMaxRounds, timeoutPerRound, batchSize, refinementThreshold, endOfRoundFactor,
+                                        unconfirmedGhostRounds);
     }
 
     /**
@@ -181,7 +196,8 @@ public final class BalanceConfiguration {
      * @return a new configuration with the updated value
      */
     public BalanceConfiguration withTimeoutPerRound(Duration newTimeout) {
-        return new BalanceConfiguration(maxRounds, newTimeout, batchSize, refinementThreshold, endOfRoundFactor);
+        return new BalanceConfiguration(maxRounds, newTimeout, batchSize, refinementThreshold, endOfRoundFactor,
+                                        unconfirmedGhostRounds);
     }
 
     /**
@@ -191,7 +207,8 @@ public final class BalanceConfiguration {
      * @return a new configuration with the updated value
      */
     public BalanceConfiguration withBatchSize(int newBatchSize) {
-        return new BalanceConfiguration(maxRounds, timeoutPerRound, newBatchSize, refinementThreshold, endOfRoundFactor);
+        return new BalanceConfiguration(maxRounds, timeoutPerRound, newBatchSize, refinementThreshold, endOfRoundFactor,
+                                        unconfirmedGhostRounds);
     }
 
     /**
@@ -201,7 +218,8 @@ public final class BalanceConfiguration {
      * @return a new configuration with the updated value
      */
     public BalanceConfiguration withRefinementThreshold(double newThreshold) {
-        return new BalanceConfiguration(maxRounds, timeoutPerRound, batchSize, newThreshold, endOfRoundFactor);
+        return new BalanceConfiguration(maxRounds, timeoutPerRound, batchSize, newThreshold, endOfRoundFactor,
+                                        unconfirmedGhostRounds);
     }
 
     /**
@@ -211,14 +229,38 @@ public final class BalanceConfiguration {
      * @return a new configuration with the updated value
      */
     public BalanceConfiguration withEndOfRoundFactor(int newFactor) {
-        return new BalanceConfiguration(maxRounds, timeoutPerRound, batchSize, refinementThreshold, newFactor);
+        return new BalanceConfiguration(maxRounds, timeoutPerRound, batchSize, refinementThreshold, newFactor,
+                                        unconfirmedGhostRounds);
+    }
+
+    /**
+     * Get the number of rounds after which a ghost that was pushed to this partition, and that no answer has listed in
+     * the rounds that asked about its cell, is reported in {@link BalanceResult#unconfirmedGhosts()}. Rounds are those
+     * of one balance, so a value above {@link #maxRounds()} reports nothing.
+     *
+     * @return the number of rounds
+     */
+    public int unconfirmedGhostRounds() {
+        return unconfirmedGhostRounds;
+    }
+
+    /**
+     * Create a new configuration with a different number of rounds before a pushed ghost is reported as unconfirmed.
+     *
+     * @param newRounds see {@link #unconfirmedGhostRounds()}, positive
+     * @return a new configuration with the updated value
+     */
+    public BalanceConfiguration withUnconfirmedGhostRounds(int newRounds) {
+        return new BalanceConfiguration(maxRounds, timeoutPerRound, batchSize, refinementThreshold, endOfRoundFactor,
+                                        newRounds);
     }
 
     @Override
     public String toString() {
         return String.format("BalanceConfiguration[maxRounds=%d, timeoutPerRound=%s, batchSize=%d, "
-                             + "refinementThreshold=%.2f, endOfRoundFactor=%d]",
-                             maxRounds, timeoutPerRound, batchSize, refinementThreshold, endOfRoundFactor);
+                             + "refinementThreshold=%.2f, endOfRoundFactor=%d, unconfirmedGhostRounds=%d]",
+                             maxRounds, timeoutPerRound, batchSize, refinementThreshold, endOfRoundFactor,
+                             unconfirmedGhostRounds);
     }
 
     @Override
@@ -230,12 +272,14 @@ public final class BalanceConfiguration {
         return maxRounds == other.maxRounds &&
                batchSize == other.batchSize &&
                endOfRoundFactor == other.endOfRoundFactor &&
+               unconfirmedGhostRounds == other.unconfirmedGhostRounds &&
                Double.compare(refinementThreshold, other.refinementThreshold) == 0 &&
                timeoutPerRound.equals(other.timeoutPerRound);
     }
 
     @Override
     public int hashCode() {
-        return Objects.hash(maxRounds, timeoutPerRound, batchSize, refinementThreshold, endOfRoundFactor);
+        return Objects.hash(maxRounds, timeoutPerRound, batchSize, refinementThreshold, endOfRoundFactor,
+                            unconfirmedGhostRounds);
     }
 }

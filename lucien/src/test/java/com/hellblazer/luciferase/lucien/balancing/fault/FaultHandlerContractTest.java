@@ -250,6 +250,35 @@ class FaultHandlerContractTest {
 
     @ParameterizedTest
     @MethodSource("handlers")
+    void anAttemptSaysWhatBecameOfIt(Supplier<FaultHandler> supplier) {
+        var handler = supplier.get();
+        handler.start();
+        var unknown = UUID.randomUUID();
+        handler.registerRecovery(unknown, new CountingRecovery());
+        assertEquals(RecoveryOutcome.DECLINED, handler.attemptRecovery(unknown).join(), "a partition not known");
+
+        assertEquals(RecoveryOutcome.NOT_RUN, outcome(handler, new CountingRecovery(), false), "a healthy one");
+        assertEquals(RecoveryOutcome.SUCCEEDED, outcome(handler, new CountingRecovery(), true));
+        assertEquals(RecoveryOutcome.FAILED, outcome(handler, new CountingRecovery(true, false), true));
+        assertEquals(RecoveryOutcome.DECLINED, outcome(handler, new CountingRecovery(false), true));
+        var throwing = new CountingRecovery();
+        throwing.throwsFromRecover = true;
+        assertEquals(RecoveryOutcome.FAILED, outcome(handler, throwing, true), "a strategy that throws");
+    }
+
+    /** What becomes of {@code recovery} for a partition of its own, failed or healthy. */
+    private static RecoveryOutcome outcome(FaultHandler handler, PartitionRecovery recovery, boolean failed) {
+        var id = UUID.randomUUID();
+        handler.registerRecovery(id, recovery);
+        handler.markHealthy(id);
+        if (failed) {
+            handler.reportPartitionFailed(id);
+        }
+        return handler.attemptRecovery(id).join();
+    }
+
+    @ParameterizedTest
+    @MethodSource("handlers")
     void aDeclinedRecoveryIsNeitherCountedNorAnnounced(Supplier<FaultHandler> supplier) {
         var handler = supplier.get();
         handler.start();
@@ -339,6 +368,7 @@ class FaultHandlerContractTest {
         private final boolean       succeeds;
         private volatile Runnable   whenAsked = () -> {
         };
+        private volatile boolean    throwsFromRecover;
 
         private CountingRecovery() {
             this(true);
@@ -356,6 +386,9 @@ class FaultHandlerContractTest {
         @Override
         public CompletableFuture<RecoveryResult> recover(UUID partitionId, FaultHandler handler) {
             runs.incrementAndGet();
+            if (throwsFromRecover) {
+                return CompletableFuture.failedFuture(new IllegalStateException("configured to throw"));
+            }
             return CompletableFuture.completedFuture(
             succeeds ? RecoveryResult.success(partitionId, 0L, getStrategyName(), 1)
                      : RecoveryResult.failure(partitionId, 0L, getStrategyName(), 1, "configured to fail", null));

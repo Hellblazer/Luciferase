@@ -16,6 +16,10 @@
  */
 package com.hellblazer.luciferase.lucien.balancing;
 
+import com.hellblazer.luciferase.lucien.SpatialKey;
+import com.hellblazer.luciferase.lucien.entity.EntityID;
+
+import java.util.List;
 import java.util.Objects;
 
 /**
@@ -28,14 +32,36 @@ import java.util.Objects;
  * @param finalMetrics a snapshot of the final metrics
  * @param refinementsApplied the total number of refinements applied
  * @param message a diagnostic message describing the result
+ * @param unconfirmedGhosts ghosts pushed to this partition that no answer of their owner listed in
+ *        {@link BalanceConfiguration#unconfirmedGhostRounds()} or more rounds of the balance that asked about their
+ *        cells. They are still held: nothing is removed on this account. The owner may no longer have the entity
  * @author hal.hildebrand
  */
 public record BalanceResult(
     boolean successful,
     BalanceMetrics.Snapshot finalMetrics,
     int refinementsApplied,
-    String message
+    String message,
+    List<UnconfirmedGhost> unconfirmedGhosts
 ) {
+
+    /**
+     * A ghost still held that its owner's answers did not list.
+     *
+     * @param ownerRank the rank the ghost is of
+     * @param treeId the tree of that rank
+     * @param entityId the entity, in that tree
+     * @param cell where the ghost is held
+     * @param rounds how many rounds asked about it, since it was last pushed or listed, without an answer listing it
+     */
+    public record UnconfirmedGhost(int ownerRank, long treeId, EntityID entityId, SpatialKey<?> cell, int rounds) {
+    }
+
+    /** A result with no unconfirmed ghosts. */
+    public BalanceResult(boolean successful, BalanceMetrics.Snapshot finalMetrics, int refinementsApplied,
+                         String message) {
+        this(successful, finalMetrics, refinementsApplied, message, List.of());
+    }
 
     /**
      * Create a new balance result.
@@ -50,6 +76,7 @@ public record BalanceResult(
     public BalanceResult {
         Objects.requireNonNull(finalMetrics, "finalMetrics cannot be null");
         Objects.requireNonNull(message, "message cannot be null");
+        unconfirmedGhosts = List.copyOf(unconfirmedGhosts);
 
         if (refinementsApplied < 0) {
             throw new IllegalArgumentException("refinementsApplied cannot be negative: " + refinementsApplied);

@@ -342,6 +342,62 @@ public class CrossPartitionBalancePhaseResponseHandlingTest {
         assertEquals(List.of(), ghostLayer.getAllGhostElements());
     }
 
+    // A responder that does not say it answers every cell never has the ghost of a departed entity retired here. The
+    // ghost stays, and the balance names it.
+    @Test
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
+    public void testAPushedGhostNoAnswerListsIsReportedAsUnconfirmedAndKept() {
+        var coarseKey = aViolatingPushedGhost().getSpatialKey();
+        exchange.setResponseFactory((rank, treeId, round, level, keys) -> CompletableFuture.completedFuture(
+        new RefinementResponse<>(0, rank, treeId, round, List.of(), false, 1L)));
+
+        var result = phase.execute(forest, 0, 2);
+
+        assertFalse(result.successful(), "the violation against the ghost stands");
+        assertEquals(List.of(new BalanceResult.UnconfirmedGhost(1, 0L, new LongEntityID(7L), coarseKey,
+                                                                BalanceConfiguration.DEFAULT_MAX_ROUNDS)),
+                     result.unconfirmedGhosts());
+        assertTrue(result.message().contains("1 pushed ghost(s) not confirmed"), result.message());
+        assertEquals(List.of(ghost(coarseKey, 7L, 1)), ghostLayer.getAllGhostElements(), "it is not removed");
+    }
+
+    @Test
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
+    public void testAPushedGhostTheAnswersListIsNotReportedAsUnconfirmed() {
+        // An exchange in one process can answer with the very element held, so nothing takes its place
+        var held = aViolatingPushedGhost();
+        exchange.setResponseFactory((rank, treeId, round, level, keys) -> CompletableFuture.completedFuture(
+        new RefinementResponse<>(0, rank, treeId, round, List.of(held), false, 1L)));
+
+        var result = phase.execute(forest, 0, 2);
+
+        assertFalse(result.successful(), "the violation stands");
+        assertEquals(List.of(), result.unconfirmedGhosts());
+    }
+
+    @Test
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
+    public void testAGhostIsUnconfirmedOnlyAfterTheConfiguredRounds() {
+        aViolatingPushedGhost();
+        var patient = new CrossPartitionBalancePhase<MortonKey, LongEntityID, String>(
+        exchange, registry, BalanceConfiguration.defaultConfig().withMaxRounds(4).withUnconfirmedGhostRounds(5));
+        patient.setForestContext(forest, ghostLayer);
+
+        assertEquals(List.of(), patient.execute(forest, 0, 2).unconfirmedGhosts());
+    }
+
+    /** A pushed ghost of rank 1, coarser than a local element beside it, so that every round asks rank 1 of it. */
+    private GhostElement<MortonKey, LongEntityID, String> aViolatingPushedGhost() {
+        var local = new Octree<LongEntityID, String>(new SequentialLongIDGenerator());
+        local.insert(new Point3f(4097, 2060, 2060), (byte) 13, "fine");
+        forest.addTree(local);
+        var coarseKey = new MortonKey(Constants.calculateMortonIndex(new Point3f(4000, 2060, 2060), (byte) 10),
+                                      (byte) 10);
+        var pushed = ghost(coarseKey, 7L, 1);
+        ghostLayer.addGhostElement(pushed);
+        return pushed;
+    }
+
     // A response retires only of what was held when its request was sent: a ghost that arrives while the request is
     // out was not part of what was asked about, and stays.
     @Test

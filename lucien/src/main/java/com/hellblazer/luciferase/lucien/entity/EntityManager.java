@@ -714,6 +714,19 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
     }
 
     /**
+     * The content, position and bounds of an entity as they stand together, or empty for an ID that is not held. A write
+     * of the position or the bounds, a direct one included, does not come between the reads.
+     */
+    public Optional<EntityView<Content>> getEntityView(ID entityId) {
+        synchronized (awayFromNodes) {
+            var entity = entities.get(entityId);
+            return entity == null ? Optional.empty()
+                                  : Optional.of(new EntityView<>(entity.getContent(), entity.getPosition(),
+                                                                 entity.getBounds()));
+        }
+    }
+
+    /**
      * Get entity bounds by ID
      */
     public EntityBounds getEntityBounds(ID entityId) {

@@ -33,9 +33,10 @@ import java.util.List;
  * @param <ID> the entity ID type
  * @param <Content> the content type stored with entities
  * @param complete whether this is everything the responder holds in the cells it was asked about: it claimed so, and
- *                 every element it sent was read. A complete response retires every ghost of its rank that the requester
- *                 held in those cells and that it does not list there; one that is not complete retires only those it
- *                 supersedes with a finer one of the same entity
+ *                 every element it sent was read. Any response retires the ghosts it supersedes: of its rank, held in
+ *                 those cells or below them, in a cell that strictly contains one where it places the same entity of the
+ *                 same tree, and not listed in their own cell. A complete response also retires every other such ghost
+ *                 that it does not list in that ghost's own cell
  * @author hal.hildebrand
  */
 public record RefinementResponse<Key extends SpatialKey<Key>, ID extends EntityID, Content>(

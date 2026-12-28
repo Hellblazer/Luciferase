@@ -645,7 +645,8 @@ public class BalanceCoordinatorServer extends BalanceCoordinatorGrpc.BalanceCoor
          * requester then retires the ghosts of this rank it holds there that are not among them, so a provider that can
          * leave one out, for any reason but failing the request, says false. The default is false: the requester then
          * retires only the ghosts that a finer element of the same entity supersedes, and the ghost of an entity that
-         * has left a cell or this partition stays, with whatever violation stands against it.
+         * has left a cell or this partition stays, with whatever violation stands against it, and the requester's balance
+         * result names it as unconfirmed.
          *
          * @param request the refinement request
          * @return true if the answer is everything held in the asked cells

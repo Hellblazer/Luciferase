@@ -27,6 +27,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Predicate;
 import java.util.stream.Collectors;
 
 /**
@@ -74,10 +75,7 @@ final class ResponseGhosts {
     static <Key extends SpatialKey<Key>, ID extends EntityID, Content> void retire(
     GhostLayer<Key, ID, Content> layer, List<GhostElement<Key, ID, Content>> asked,
     List<GhostElement<Key, ID, Content>> answered, boolean complete) {
-        var listed = new HashMap<Holding, Set<Key>>();
-        for (var ghost : answered) {
-            listed.computeIfAbsent(Holding.of(ghost), holding -> new HashSet<>()).add(ghost.getSpatialKey());
-        }
+        var listed = cellsOf(answered);
         for (var held : asked) {
             var key = held.getSpatialKey();
             var cells = listed.getOrDefault(Holding.of(held), Set.of());
@@ -89,6 +87,23 @@ final class ResponseGhosts {
                 layer.removeGhostElement(key, held);
             }
         }
+    }
+
+    /** Whether a held ghost is one that {@code answered} lists in its own cell: of that entity, rank and tree. */
+    static <Key extends SpatialKey<Key>, ID extends EntityID, Content>
+    Predicate<GhostElement<Key, ID, Content>> listedIn(List<GhostElement<Key, ID, Content>> answered) {
+        var listed = cellsOf(answered);
+        return held -> listed.getOrDefault(Holding.of(held), Set.of()).contains(held.getSpatialKey());
+    }
+
+    /** The cells where each entity of a rank and tree is listed. */
+    private static <Key extends SpatialKey<Key>, ID extends EntityID, Content>
+    Map<Holding, Set<Key>> cellsOf(List<GhostElement<Key, ID, Content>> ghosts) {
+        var cells = new HashMap<Holding, Set<Key>>();
+        for (var ghost : ghosts) {
+            cells.computeIfAbsent(Holding.of(ghost), holding -> new HashSet<>()).add(ghost.getSpatialKey());
+        }
+        return cells;
     }
 
     /** Whether {@code cell} lies strictly inside {@code above}. */

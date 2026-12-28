@@ -28,8 +28,9 @@ import java.util.function.Consumer;
  * FAILED → HEALTHY ({@link #markHealthy}, or a recovery reported successful)
  * </pre>
  * How many reports suspect a partition, and what confirms its failure, is the implementation's:
- * {@link SimpleFaultHandler} goes one step for each report; {@link DefaultFaultHandler} suspects after two consecutive
- * barrier timeouts or sync failures. It fails a suspected partition when {@link DefaultFaultHandler#checkTimeouts}
+ * {@link SimpleFaultHandler} goes one step for each report; {@link DefaultFaultHandler} suspects after two barrier
+ * timeouts or two sync failures counted since the partition was last made healthy, or on heartbeat failures of most of
+ * its known nodes. It fails a suspected partition when {@link DefaultFaultHandler#checkTimeouts}
  * finds its confirmation time passed; {@link #reportPartitionFailed} and a recovery reported failed fail one too.
  * <p>
  * <b>Note</b>: Recovery phases are tracked separately via {@link RecoveryPhase}.
@@ -210,11 +211,8 @@ public interface FaultHandler {
      * Register recovery strategy for a partition.
      * <p>
      * Binds partition-specific recovery logic. The handler does not run it by itself
-     * when the partition fails: {@link #initiateRecovery} does.
-     * {@link FaultTolerantDistributedForest} runs it for the failures it is told of,
-     * through {@link SimpleFaultHandler}'s {@code startRecovery}, which
-     * {@code initiateRecovery} is built on: an override of {@code initiateRecovery}
-     * is not run by the forest.
+     * when the partition fails: {@link #attemptRecovery} does, which
+     * {@link FaultTolerantDistributedForest} calls for the failures it is told of.
      * <p>
      * Overwrites any previously registered recovery for this partition.
      *
@@ -224,25 +222,37 @@ public interface FaultHandler {
     void registerRecovery(UUID partitionId, PartitionRecovery recovery);
 
     /**
-     * Initiate recovery for failed partition.
+     * Run recovery for a failed partition and say what became of it. This is the method to override to change how a
+     * partition is recovered: {@link FaultTolerantDistributedForest} calls it, and {@link #initiateRecovery} is its
+     * boolean form.
      * <p>
-     * Only valid from SUSPECTED or FAILED states. Invokes registered PartitionRecovery
-     * implementation. Recovery phases are tracked separately via {@link RecoveryPhase}.
-     * <p>
-     * Returns immediately with future that completes when recovery finishes.
-     * Future completes with {@code true} if recovery succeeded, {@code false}
-     * if recovery failed, the strategy declines, or the partition is HEALTHY or
-     * unknown, in which case the strategy is not run. A recovery attempt is counted, and announced by an
+     * Only a SUSPECTED or FAILED partition is recovered, by the registered PartitionRecovery implementation. Recovery
+     * phases are tracked separately via {@link RecoveryPhase}. A recovery attempt is counted, and announced by an
      * implementation that announces one, only when the recovery is started: not when the strategy declines. A recovery
      * so started is in progress until {@link #notifyRecoveryComplete} reports it. The status is decided as the recovery
      * starts: a partition marked healthy before that, while its strategy was being asked, is not recovered.
      *
      * @param partitionId partition to recover
-     * @return CompletableFuture&lt;Boolean&gt; - true if recovery completed successfully
+     * @return completes with what became of the recovery ({@link RecoveryOutcome}); a strategy that throws completes it
+     *         with {@link RecoveryOutcome#FAILED}
      * @throws IllegalStateException if no recovery registered for partition; thrown by this call, not through the
      *                               future
      */
-    CompletableFuture<Boolean> initiateRecovery(UUID partitionId);
+    CompletableFuture<RecoveryOutcome> attemptRecovery(UUID partitionId);
+
+    /**
+     * {@link #attemptRecovery}, as a boolean: whether the recovery ran and succeeded. False does not say whether it
+     * failed or nothing ran. {@link FaultTolerantDistributedForest} does not call this, so an override of it does not
+     * change how a forest recovers.
+     *
+     * @param partitionId partition to recover
+     * @return completes with true if the recovery ran and succeeded
+     * @throws IllegalStateException if no recovery registered for partition; thrown by this call, not through the
+     *                               future
+     */
+    default CompletableFuture<Boolean> initiateRecovery(UUID partitionId) {
+        return attemptRecovery(partitionId).thenApply(outcome -> outcome == RecoveryOutcome.SUCCEEDED);
+    }
 
     /**
      * Notify recovery complete (success or failure).
@@ -256,8 +266,8 @@ public interface FaultHandler {
      *       recovery is counted either way</li>
      * </ul>
      * Either outcome is delivered as an event from the status it had to the new one, even where they are equal. A failure
-     * reported of a partition with no recovery in progress is ignored: {@code false} from {@link #initiateRecovery} also
-     * means that nothing ran, and a boolean cannot tell the two apart. An unknown partition is ignored.
+     * reported of a partition with no recovery in progress is ignored, as from a caller of {@link #initiateRecovery} that
+     * reports its {@code false}, which also means that nothing ran. An unknown partition is ignored.
      *
      * @param partitionId recovered partition
      * @param success true if recovery succeeded, false if failed
