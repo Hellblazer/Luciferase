@@ -245,31 +245,57 @@ class SimulationTickOrchestratorTest {
     }
 
     @Test
-    void testExceptionHandling() {
-        // Given: Entity update function that throws on its first call
-        var attempts = new java.util.concurrent.atomic.AtomicInteger();
-        var orchestrator = SimulationTickOrchestrator.create(
-            testClock,
-            gridConfig,
-            bubbleGrid,
-            behavior,
-            metrics,
-            (bubble, deltaTime) -> {
-                if (attempts.incrementAndGet() == 1) {
-                    throw new RuntimeException("Simulated entity update failure");
-                }
-            }
-        );
+    void aBubbleThatThrowsDoesNotStopTheOthersAndTheTickIsRecordedAsFailed() {
+        var attempted = new java.util.ArrayList<EnhancedBubble>();
+        var orchestrator = SimulationTickOrchestrator.create(testClock, gridConfig, bubbleGrid, behavior, metrics,
+                                                             (bubble, deltaTime) -> {
+                                                                 attempted.add(bubble);
+                                                                 if (attempted.size() == 1) {
+                                                                     throw new IllegalStateException("update failed");
+                                                                 }
+                                                             });
+        var logger = (ch.qos.logback.classic.Logger) org.slf4j.LoggerFactory.getLogger(SimulationTickOrchestrator.class);
+        var errors = new ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent>();
+        errors.start();
+        logger.addAppender(errors);
+        try {
+            assertDoesNotThrow(orchestrator::executeTick, "the orchestrator does not propagate the failure");
+        } finally {
+            logger.detachAppender(errors);
+        }
 
-        // When: Execute tick with exception
-        assertDoesNotThrow(orchestrator::executeTick, "the orchestrator does not propagate the failure");
-
-        // Then: the failed tick is not counted, and the next one runs in full
-        assertEquals(1, attempts.get(), "the failure ends the tick");
-        assertEquals(0, orchestrator.getTickCount());
-        orchestrator.executeTick();
+        assertEquals(4, attempted.size(), "every bubble is updated");
         assertEquals(1, orchestrator.getTickCount());
-        assertEquals(5, attempts.get(), "all four bubbles are updated");
+        assertEquals(1, metrics.getFailedTicks());
+        assertEquals(0, metrics.getTotalTicks());
+        var failed = errors.list.stream().filter(e -> e.getLevel() == ch.qos.logback.classic.Level.ERROR).toList();
+        assertEquals(1, failed.size());
+        assertTrue(failed.get(0).getFormattedMessage().contains(attempted.get(0).id().toString()),
+                   () -> failed.get(0).getFormattedMessage());
+
+        orchestrator.executeTick();
+
+        assertEquals(8, attempted.size());
+        assertEquals(2, orchestrator.getTickCount());
+        assertEquals(1, metrics.getFailedTicks());
+        assertEquals(1, metrics.getTotalTicks());
+    }
+
+    @Test
+    void aTickInWhichSeveralBubblesThrowIsOneFailedTick() {
+        var attempts = new java.util.concurrent.atomic.AtomicInteger();
+        var orchestrator = SimulationTickOrchestrator.create(testClock, gridConfig, bubbleGrid, behavior, metrics,
+                                                             (bubble, deltaTime) -> {
+                                                                 attempts.incrementAndGet();
+                                                                 throw new IllegalStateException("update failed");
+                                                             });
+
+        orchestrator.executeTick();
+
+        assertEquals(4, attempts.get());
+        assertEquals(1, orchestrator.getTickCount());
+        assertEquals(1, metrics.getFailedTicks());
+        assertEquals(0, metrics.getTotalTicks());
     }
 
     @Test

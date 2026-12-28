@@ -16,6 +16,7 @@ import org.junit.jupiter.api.*;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -534,6 +535,38 @@ public class GrpcBubbleNetworkChannelTest {
         assertEquals(Boolean.FALSE, openedDuringClose.get(), "a send that fell due during close() went on the wire");
         assertFalse(confirmed.get(10, TimeUnit.SECONDS), "a dropped send was not taken");
         assertEquals(0, sourceChannel.getPendingMessageCount());
+    }
+
+    /**
+     * A send that is past its closed check when close() runs. The event closes the channel while the send converts it,
+     * after the check and before the connection is made: none may be made then, as nothing would shut it down.
+     */
+    @Test
+    void testSendOvertakenByCloseMakesNoConnection() throws Exception {
+        sourceChannel.initialize(sourceNodeId, "localhost:0");
+        targetChannel.initialize(targetNodeId, "localhost:0");
+        sourceChannel.registerNode(targetNodeId, targetChannel.getLocalAddress());
+        var closing = new AtomicBoolean();
+        var event = new EntityDepartureEvent(UUID.randomUUID(), sourceNodeId, targetNodeId,
+                                             EntityMigrationState.MIGRATING_OUT, 1L) {
+            @Override
+            public UUID getEntityId() {
+                if (closing.compareAndSet(false, true)) {
+                    try {
+                        sourceChannel.close();
+                    } catch (Exception e) {
+                        throw new AssertionError(e);
+                    }
+                }
+                return super.getEntityId();
+            }
+        };
+
+        var confirmed = sourceChannel.sendEntityDepartureConfirmed(targetNodeId, event);
+
+        assertTrue(closing.get(), "close() ran inside the send");
+        assertTrue(sourceChannel.remoteChannels.isEmpty(), "a connection was made after close()");
+        assertFalse(confirmed.get(10, TimeUnit.SECONDS), "nothing was sent");
     }
 
     /** A cached channel that carries nothing and runs {@code action} when it is shut down. */

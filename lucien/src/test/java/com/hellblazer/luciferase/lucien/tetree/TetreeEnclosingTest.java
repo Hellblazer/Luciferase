@@ -71,6 +71,7 @@ public class TetreeEnclosingTest {
             Tet tet = Tet.tetrahedron(enclosing.sfcIndex());
             Point3f testPoint = new Point3f(point.x, point.y, point.z);
             boolean contains = tet.contains(testPoint);
+            assertTrue(contains, "the enclosing tet holds (" + point.x + "," + point.y + "," + point.z + ")");
             if (!contains) {
                 System.out.printf("Point (%d,%d,%d) not contained in tet at (%d,%d,%d) type %d level %d%n",
                     point.x, point.y, point.z, tet.x(), tet.y(), tet.z(), tet.type(), tet.l());

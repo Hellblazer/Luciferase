@@ -189,7 +189,7 @@ public class PrismRayIntersectorTest {
         var prism = new PrismKey(triangle, line);
         
         // Ray parallel to a face
-        var origin = new Point3f(-1, 0.25f, 0);
+        var origin = new Point3f(-1, 0.25f, 0); // enters at x = y = 0.25, leaves at x = 1
         var direction = new Vector3f(1, 0, 0);
         direction.normalize();
         var ray = new Ray3D(origin, direction);
@@ -200,6 +200,9 @@ public class PrismRayIntersectorTest {
         // May or may not hit depending on exact prism geometry
         // Just verify it doesn't crash
         assertNotNull(result);
+        assertTrue(result.hit);
+        assertEquals(1.25f, result.tNear, 1e-4f);
+        assertEquals(2.0f, result.tFar, 1e-4f);
     }
     
     @Test
@@ -219,6 +222,9 @@ public class PrismRayIntersectorTest {
         
         // Just verify it doesn't crash
         assertNotNull(result);
+        // at y = 1 the triangle y <= x is the single point x = 1, two units down the ray
+        assertTrue(result.hit);
+        assertEquals(2.0f, result.tNear, 1e-4f);
     }
     
     @Test

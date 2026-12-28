@@ -711,6 +711,71 @@ class PhaseA2FaultTolerantDistributedForestTest {
                 + "(Luciferase-ca07y)");
     }
 
+    /**
+     * A recovery fails and is queued for retry, the partition is then marked healthy, and another partition's recovery
+     * succeeds and drains the queue. The healthy partition is neither recovered again nor failed.
+     */
+    @Test
+    void aQueuedRetryOfAPartitionThatIsHealthyAgainIsDropped() throws Exception {
+        var partitions = new ArrayList<UUID>();
+        var failing = TestRecoveryStrategy.failure("fails");
+        for (int i = 0; i < 5; i++) {
+            var p = UUID.randomUUID();
+            partitions.add(p);
+            faultHandler.registerRecovery(p, i == 2 ? failing : TestRecoveryStrategy.success("ok-" + i));
+            faultHandler.markHealthy(p);
+        }
+        var topology = createTestTopology(5, partitions.toArray(UUID[]::new));
+        ftForest = new FaultTolerantDistributedForest<>(createTestDistributedForest(), faultHandler,
+            recoveryLock, new DefaultParallelBalancer<>(BalanceConfiguration.defaultConfig()),
+            mockGhostManager, topology, partitions.get(0), FaultConfiguration.defaultConfig(), tracker);
+        ftForest.start();
+
+        var failed = partitions.get(2);
+        var pump = partitions.get(3);
+        faultHandler.reportBarrierTimeout(failed);
+        faultHandler.reportBarrierTimeout(failed);
+        awaitAtLeast(() -> faultHandler.getMetrics(failed).failedRecoveries(), 1);
+        faultHandler.markHealthy(failed);
+
+        // The recovery executor has one thread: once the third of these has succeeded, a retry that the first one's
+        // success scheduled has run
+        for (int cycle = 1; cycle <= 3; cycle++) {
+            faultHandler.reportBarrierTimeout(pump);
+            faultHandler.reportBarrierTimeout(pump);
+            var done = cycle;
+            awaitAtLeast(() -> faultHandler.getMetrics(pump).successfulRecoveries(), done);
+        }
+
+        assertEquals(PartitionStatus.HEALTHY, faultHandler.checkHealth(failed));
+        assertEquals(1, failing.getAttemptCount());
+        assertEquals(1, faultHandler.getMetrics(failed).failedRecoveries());
+    }
+
+    /** Asked to recover a partition that is healthy, the forest does nothing and reports no outcome. */
+    @Test
+    void triggeringRecoveryOfAHealthyPartitionChangesNothing() throws Exception {
+        var partitions = new ArrayList<UUID>();
+        for (int i = 0; i < 5; i++) {
+            var p = UUID.randomUUID();
+            partitions.add(p);
+            faultHandler.registerRecovery(p, TestRecoveryStrategy.success("ok-" + i));
+        }
+        var topology = createTestTopology(5, partitions.toArray(UUID[]::new));
+        ftForest = new FaultTolerantDistributedForest<>(createTestDistributedForest(), faultHandler,
+            recoveryLock, new DefaultParallelBalancer<>(BalanceConfiguration.defaultConfig()),
+            mockGhostManager, topology, partitions.get(0), FaultConfiguration.defaultConfig(), tracker);
+        ftForest.start();
+        var recoveries = new AtomicInteger();
+        ftForest.setRecoveryCallback(id -> recoveries.incrementAndGet());
+
+        assertFalse(ftForest.triggerRecovery(partitions.get(2)).get(60, TimeUnit.SECONDS));
+
+        assertEquals(PartitionStatus.HEALTHY, faultHandler.checkHealth(partitions.get(2)));
+        assertEquals(0, recoveries.get());
+        assertEquals(0, ftForest.getStats().totalRecoveriesAttempted());
+    }
+
     private static void awaitAtLeast(java.util.function.IntSupplier value, int target) throws Exception {
         var start = System.nanoTime();
         while (value.getAsInt() < target && (System.nanoTime() - start) < 5_000_000_000L) {

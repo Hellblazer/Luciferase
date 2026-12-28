@@ -28,7 +28,11 @@ import org.junit.jupiter.params.provider.MethodSource;
 import javax.vecmath.Point3f;
 import javax.vecmath.Vector3f;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Map;
 import java.util.Random;
+import java.util.Set;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.IntStream;
@@ -52,6 +56,38 @@ public class SpatialIndexConcurrencyTest {
         var spanningPolicy = EntitySpanningPolicy.withSpanning();
         return Stream.of(new Octree<>(new SequentialLongIDGenerator(), 10, (byte) 20, spanningPolicy),
                          new Tetree<>(new SequentialLongIDGenerator(), 10, (byte) 20, spanningPolicy));
+    }
+
+    /** For each entity some node holds, the keys of the nodes that hold it, each checked against the index's record. */
+    private static Map<LongEntityID, Set<Object>> filing(SpatialIndex<?, LongEntityID, String> index) {
+        return filingOf((AbstractSpatialIndex<?, LongEntityID, String>) index);
+    }
+
+    private static <K extends SpatialKey<K>> Map<LongEntityID, Set<Object>> filingOf(
+    AbstractSpatialIndex<K, LongEntityID, String> index) {
+        var held = new HashMap<LongEntityID, Set<Object>>();
+        index.spatialIndex.forEach((key, node) -> {
+            for (var id : node.getEntityIds()) {
+                held.computeIfAbsent(id, k -> new HashSet<>()).add(key);
+                var position = index.getEntityPosition(id);
+                assertNotNull(position, () -> "node " + key + " holds " + id + ", which the index does not");
+                assertTrue(index.entityManager.getEntityLocations(id).contains(key),
+                           () -> "node " + key + " holds " + id + " and the record of " + id + " does not say so");
+                if (!node.isSpanning(id)) {
+                    assertEquals(index.calculateSpatialIndex(position, key.getLevel()), key,
+                                 () -> "cell of " + id + " at " + position);
+                }
+            }
+        });
+        held.forEach((id, keys) -> assertEquals(index.entityManager.getEntityLocations(id), keys,
+                                                () -> "recorded locations of " + id));
+        return held;
+    }
+
+    /** Exactly the {@code live} entities are held, each by one node. */
+    private static void assertPointEntitiesFiled(Map<LongEntityID, Set<Object>> held, Set<LongEntityID> live) {
+        assertEquals(live, held.keySet());
+        held.forEach((id, keys) -> assertEquals(1, keys.size(), () -> id + " is held by " + keys));
     }
 
     @ParameterizedTest
@@ -212,6 +248,8 @@ public class SpatialIndexConcurrencyTest {
             for (var id : removedIds) {
                 assertFalse(index.containsEntity(id), () -> "removed and still held: " + id);
             }
+            // and so do its nodes: none holds a removed id, and each survivor is in the one cell of its position
+            assertPointEntitiesFiled(filing(index), Set.copyOf(sharedIds));
 
         } finally {
             executor.shutdownNow();
@@ -330,6 +368,12 @@ public class SpatialIndexConcurrencyTest {
                 assertTrue(index.containsEntity(id));
                 assertTrue(index.getEntitySpanCount(id) >= 1);
             }
+            // The cells that hold an entity are the cells the index says it is in
+            var held = filing(index);
+            assertEquals(Set.copyOf(insertedIds), held.keySet());
+            for (var id : insertedIds) {
+                assertEquals(index.getEntitySpanCount(id), held.get(id).size(), () -> "cells of " + id);
+            }
 
         } finally {
             executor.shutdownNow();
@@ -370,6 +414,8 @@ public class SpatialIndexConcurrencyTest {
             // Verify entity count unchanged
             assertEquals(entityIds.size(), index.entityCount());
             assertEquals(THREAD_COUNT * OPERATIONS_PER_THREAD, updateCount.get());
+            // No cell an entity moved out of still holds it
+            assertPointEntitiesFiled(filing(index), Set.copyOf(entityIds));
 
         } finally {
             executor.shutdownNow();

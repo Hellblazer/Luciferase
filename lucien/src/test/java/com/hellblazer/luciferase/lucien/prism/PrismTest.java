@@ -340,11 +340,13 @@ class PrismTest {
         assertDoesNotThrow(() -> {
             var id = idGenerator.generateID();
             prism.insert(id, new Point3f(0.3f, 0.7f, 0.5f), (byte) 5, "S1 position");
+            assertTrue(prism.lookup(new Point3f(0.3f, 0.7f, 0.5f), (byte) 5).contains(id), "S1 position");
         });
         // y <= x lands in the S0 root.
         assertDoesNotThrow(() -> {
             var id = idGenerator.generateID();
             prism.insert(id, new Point3f(0.5f, 0.4f, 0.5f), (byte) 5, "S0 position");
+            assertTrue(prism.lookup(new Point3f(0.5f, 0.4f, 0.5f), (byte) 5).contains(id), "S0 position");
         });
     }
     

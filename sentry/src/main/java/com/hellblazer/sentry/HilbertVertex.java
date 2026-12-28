@@ -66,21 +66,10 @@ public class HilbertVertex extends Vertex {
         return hilbertIndex;
     }
     
+    /** The Hilbert index on this vertex's comparator, or the Morton code while it has none. */
     @Override
-    public int compareTo(Vertex other) {
-        if (comparator == null) {
-            // Fall back to Morton curve if no Hilbert comparator set
-            return super.compareTo(other);
-        }
-        
-        if (other instanceof HilbertVertex) {
-            HilbertVertex hv = (HilbertVertex) other;
-            return Long.compare(getHilbertIndex(), hv.getHilbertIndex());
-        } else {
-            // Compare against regular vertex
-            long otherIndex = comparator.computeHilbertIndex(other);
-            return Long.compare(getHilbertIndex(), otherIndex);
-        }
+    long sortKey() {
+        return comparator == null ? super.sortKey() : getHilbertIndex();
     }
     
     @Override

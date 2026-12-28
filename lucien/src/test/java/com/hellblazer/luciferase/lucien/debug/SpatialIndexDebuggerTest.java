@@ -15,6 +15,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.Set;
 import java.util.stream.Collectors;
 
@@ -52,33 +53,28 @@ class SpatialIndexDebuggerTest {
     }
 
     @Test
-    void exportPlacesATetrahedronAtTheMiddleOfItsBox() throws IOException {
+    void exportPlacesATetrahedronAtItsCentroid() throws IOException {
         var tetree = new Tetree<LongEntityID, String>(new SequentialLongIDGenerator(), 1000, (byte) 21);
-        var cell = Tet.locatePointBeyRefinementFromRoot(5000, 3000, 1000, (byte) 10);
-        var sum = new Point3f();
-        for (var vertex : cell.coordinates()) {
-            sum.add(new Point3f(vertex.x, vertex.y, vertex.z));
+        // the six tetrahedra of the level-10 cube at the origin, one entity at each one's centroid
+        var expected = new HashSet<String>();
+        for (var type = 0; type < 6; type++) {
+            var cell = new Tet(0, 0, 0, (byte) 10, (byte) type);
+            var centroid = new Point3f();
+            for (var vertex : cell.coordinates()) {
+                centroid.add(new Point3f(vertex.x, vertex.y, vertex.z));
+            }
+            centroid.scale(0.25f);
+            tetree.insert(centroid, (byte) 10, "type " + type);
+            expected.add(String.format("v %.6f %.6f %.6f", centroid.x, centroid.y, centroid.z));
         }
-        sum.scale(0.25f);
-        tetree.insert(sum, (byte) 10, "one");
+        assertEquals(6, tetree.nodeCount());
+        assertEquals(6, expected.size(), "six distinct centroids");
 
         var file = dir.resolve("tetree.obj");
         new SpatialIndexDebugger<>(tetree).exportToObj(file.toString());
-        var centre = Files.readAllLines(file).stream().filter(line -> line.startsWith("v ")).findFirst().orElseThrow();
+        var vertices = Files.readAllLines(file).stream().filter(line -> line.startsWith("v ")).limit(6).toList();
 
-        var vertices = cell.coordinates();
-        var expected = new StringBuilder("v");
-        for (int axis = 0; axis < 3; axis++) {
-            var min = Integer.MAX_VALUE;
-            var max = Integer.MIN_VALUE;
-            for (var vertex : vertices) {
-                var value = axis == 0 ? vertex.x : axis == 1 ? vertex.y : vertex.z;
-                min = Math.min(min, value);
-                max = Math.max(max, value);
-            }
-            expected.append(String.format(" %.6f", (min + max) / 2.0f));
-        }
-        assertEquals(expected.toString(), centre);
+        assertEquals(expected, new HashSet<>(vertices));
     }
 
     @Test

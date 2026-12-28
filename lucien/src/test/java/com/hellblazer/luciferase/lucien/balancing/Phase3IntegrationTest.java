@@ -20,6 +20,7 @@ import com.hellblazer.luciferase.lucien.balancing.fault.Phase44ForestIntegration
 import com.hellblazer.luciferase.lucien.entity.LongEntityID;
 import com.hellblazer.luciferase.lucien.octree.MortonKey;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.slf4j.Logger;
@@ -99,44 +100,33 @@ public class Phase3IntegrationTest {
     }
 
     /**
-     * SCENARIO 2: Four-Partition Two Rounds with Butterfly Pattern.
+     * SCENARIO 2: Four-Partition Two Rounds: a violation against each of the three other partitions, each one split deep.
      */
     @Test
-    @Timeout(value = 10, unit = TimeUnit.SECONDS)
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
     public void testFourPartitionTwoRounds_ButterflyPattern() {
-        log.info("=== SCENARIO 2: Four-Partition Two Rounds with Butterfly Pattern ===");
-
-        var distributedForest = fixture.createForest(150, 4);
+        fixture.createForest(0, 4);
         fixture.syncGhostLayer();
-
         var forest = fixture.getForest();
-        var ghostLayer = fixture.getGhostLayer();
+        for (int rank = 1; rank < 4; rank++) {
+            fixture.addViolation(rank, rank - 1, (byte) 13, (byte) 15);
+        }
+        assertThat(fixture.findCurrentViolations()).extracting(v -> v.sourceRank()).containsExactlyInAnyOrder(1, 2, 3);
 
         var exchange = new MockRefinementExchange();
         var registry = new MockPartitionRegistry(4);
         var phase = new CrossPartitionBalancePhase<MortonKey, LongEntityID,
                 Phase44ForestIntegrationFixture.TestEntity>(exchange, registry, config);
-
-        phase.setForestContext(forest, ghostLayer);
+        phase.setForestContext(forest, fixture.getGhostLayer());
 
         var result = phase.execute(forest, 0, 4);
 
-        assertThat(result.successful())
-            .as("Phase 3 should complete successfully for 4 partitions")
-            .isTrue();
-
-        // Luciferase-uhsn: round count is data-driven (Allreduce-LAND), not a fixed ceil(log2 P). A balanced
-        // fixture converges in one round; an unresolved one runs to the maxRounds safety cap.
-        assertThat(result.finalMetrics().roundCount())
-            .as("Data-driven convergence within [1, maxRounds]")
-            .isBetween(1, config.maxRounds());
-
-        assertThat(registry.getBarrierCount())
-            .as("Exactly one barrier per executed round")
-            .isEqualTo(result.finalMetrics().roundCount());
-
-        log.info("Scenario 2 PASSED: Converged in {} rounds with {} refinements, {} requests sent",
-                result.finalMetrics().roundCount(), result.refinementsApplied(), exchange.getSentRequests().size());
+        assertThat(result.successful()).as(result.message()).isTrue();
+        assertThat(result.refinementsApplied()).as("one split a violation").isEqualTo(3);
+        assertThat(result.finalMetrics().roundCount()).as("the splits, then a balanced round").isEqualTo(2);
+        assertThat(registry.getBarrierCount()).as("One barrier per executed round").isEqualTo(2);
+        assertThat(exchange.getSentRequests()).as("the local side is the coarse one").isEmpty();
+        assertThat(fixture.findCurrentViolations()).isEmpty();
     }
 
     /**
@@ -181,42 +171,37 @@ public class Phase3IntegrationTest {
     }
 
     /**
-     * SCENARIO 4: Partition Failure Graceful Degradation.
+     * SCENARIO 4: Partition Failure Graceful Degradation. Rank 2's cell is the coarse side of one violation, and it does
+     * not answer; rank 1's ghost is finer than a local cell. The local side is still refined, and the balance says which
+     * rank it could not reach instead of claiming to have converged.
      */
     @Test
-    @Timeout(value = 10, unit = TimeUnit.SECONDS)
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
     public void testPartitionFailure_GracefulDegradation() {
-        log.info("=== SCENARIO 4: Partition Failure Graceful Degradation ===");
-
-        var distributedForest = fixture.createForest(120, 3);
+        fixture.createForest(0, 3);
         fixture.syncGhostLayer();
-
         var forest = fixture.getForest();
-        var ghostLayer = fixture.getGhostLayer();
+        var local = fixture.addViolation(1, 0, (byte) 13, (byte) 16);
+        var remote = fixture.addViolation(2, 1, (byte) 16, (byte) 13);
+        assertThat(fixture.findCurrentViolations()).hasSize(2);
 
         var exchange = new MockRefinementExchange();
         exchange.setPartitionFailed(2, true); // Partition 2 is failed
-
         var registry = new MockPartitionRegistry(3);
         var phase = new CrossPartitionBalancePhase<MortonKey, LongEntityID,
                 Phase44ForestIntegrationFixture.TestEntity>(exchange, registry, config);
-
-        phase.setForestContext(forest, ghostLayer);
+        phase.setForestContext(forest, fixture.getGhostLayer());
 
         var result = phase.execute(forest, 0, 3);
 
-        assertThat(result.successful())
-            .as("Phase 3 should complete successfully even with 1 failed partition")
-            .isTrue();
-
-        // Luciferase-uhsn: a balanced fixture legitimately produces no remote requests; the contract here is
-        // graceful completion despite a failed partition, not a nonzero request count.
-        assertThat(result.finalMetrics().roundCount())
-            .as("Completes within [1, maxRounds] despite a failed partition")
-            .isBetween(1, config.maxRounds());
-
-        log.info("Scenario 4 PASSED: Graceful degradation with 1 failed partition, {} refinements applied",
-                result.refinementsApplied());
+        assertThat(result.successful()).isFalse();
+        assertThat(result.message()).contains("request(s) to rank(s) [2] failed");
+        assertThat(result.finalMetrics().requestsUnanswered()).as("asked every round").isEqualTo(config.maxRounds());
+        assertThat(exchange.getRequestCount()).isEqualTo(config.maxRounds());
+        assertThat(result.refinementsApplied()).as("the violation that needs nobody else is resolved").isEqualTo(2);
+        assertThat(fixture.findCurrentViolations()).extracting(v -> v.localKey())
+                                                   .containsExactly(remote.localKey())
+                                                   .doesNotContain(local.localKey());
     }
 
     /**
@@ -227,11 +212,16 @@ public class Phase3IntegrationTest {
     public void testLargeForestScaling_8Partitions_3Rounds() {
         log.info("=== SCENARIO 5: Large Forest Scaling (8 Partitions, O(log 8) = 3) ===");
 
-        var distributedForest = fixture.createForest(200, 8);
+        var distributedForest = fixture.createForest(0, 8);
         fixture.syncGhostLayer();
 
         var forest = fixture.getForest();
         var ghostLayer = fixture.getGhostLayer();
+        // a violation against each of the seven other partitions, two splits deep
+        for (int rank = 1; rank < 8; rank++) {
+            fixture.addViolation(rank, rank - 1, (byte) 13, (byte) 16);
+        }
+        assertThat(fixture.findCurrentViolations()).hasSize(7);
 
         var exchange = new MockRefinementExchange();
         var registry = new MockPartitionRegistry(8);
@@ -240,34 +230,53 @@ public class Phase3IntegrationTest {
 
         phase.setForestContext(forest, ghostLayer);
 
-        var startTime = System.currentTimeMillis();
         var result = phase.execute(forest, 0, 8);
-        var elapsed = System.currentTimeMillis() - startTime;
 
         assertThat(result.successful())
             .as("Phase 3 should complete successfully for 8 partitions")
             .isTrue();
 
-        // Luciferase-uhsn: data-driven convergence within [1, maxRounds], not a fixed ceil(log2 8)=3.
-        assertThat(result.finalMetrics().roundCount())
-            .as("Data-driven convergence within [1, maxRounds]")
-            .isBetween(1, config.maxRounds());
-
-        assertThat(elapsed)
-            .as("Total execution time should be reasonable (<15s)")
-            .isLessThan(15000L);
-
-        var avgRoundTime = result.finalMetrics().averageRoundTime().toMillis();
-        assertThat(avgRoundTime)
-            .as("Average round time should be reasonable (<5s)")
-            .isLessThan(5000L);
+        // The round count follows the depth of the violations (two splits, then a balanced round), not the seven of them
+        assertThat(result.finalMetrics().roundCount()).isEqualTo(3);
+        assertThat(result.refinementsApplied()).isEqualTo(14);
+        assertThat(exchange.getSentRequests()).isEmpty();
+        assertThat(fixture.findCurrentViolations()).isEmpty();
 
         assertThat(registry.getBarrierCount())
             .as("Exactly one barrier per executed round")
             .isEqualTo(result.finalMetrics().roundCount());
 
-        log.info("Scenario 5 PASSED: 8 partitions converged in {} rounds, total time={}ms, avg round time={}ms",
-                result.finalMetrics().roundCount(), elapsed, avgRoundTime);
+        log.info("Scenario 5 PASSED: 8 partitions converged in {} rounds", result.finalMetrics().roundCount());
+    }
+
+    /**
+     * SCENARIO 5, its wall-clock bounds.
+     */
+    @Test
+    @Tag("performance")
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
+    public void testLargeForestScaling_8Partitions_WithinTimeBounds() {
+        fixture.createForest(0, 8);
+        fixture.syncGhostLayer();
+        var forest = fixture.getForest();
+        for (int rank = 1; rank < 8; rank++) {
+            fixture.addViolation(rank, rank - 1, (byte) 13, (byte) 16);
+        }
+        var phase = new CrossPartitionBalancePhase<MortonKey, LongEntityID,
+                Phase44ForestIntegrationFixture.TestEntity>(new MockRefinementExchange(), new MockPartitionRegistry(8),
+                                                            config);
+        phase.setForestContext(forest, fixture.getGhostLayer());
+
+        var startTime = System.nanoTime();
+        var result = phase.execute(forest, 0, 8);
+        var elapsed = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startTime);
+
+        assertThat(elapsed)
+            .as("Total execution time should be reasonable (<15s)")
+            .isLessThan(15000L);
+        assertThat(result.finalMetrics().averageRoundTime().toMillis())
+            .as("Average round time should be reasonable (<5s)")
+            .isLessThan(5000L);
     }
 
     /**

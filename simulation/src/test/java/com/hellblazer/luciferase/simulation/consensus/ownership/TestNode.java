@@ -86,6 +86,13 @@ final class TestNode implements OwnershipLog.Subscriber {
     int                            maxUndecided  = 16;
     int                            maxBatchBytes = 256 * 1024;
 
+    private final CheckpointCache  checkpoints    = new CheckpointCache();
+
+    /** {@code maps.checkpoint()}, serialised once for all the checks and keys of one state. */
+    byte[] checkpoint() {
+        return checkpoints.of(maps);
+    }
+
     TestNode(World world, Digest self, boolean padding) {
         this.world = world;
         this.self = self;
@@ -96,6 +103,62 @@ final class TestNode implements OwnershipLog.Subscriber {
         this.nextRun = world.freshRun();
         startCreating();
         log.subscribe(this);
+        log.whenEnded = ended::add;
+    }
+
+    /**
+     * The copy of a node for a copy of its world: everything it holds, and nothing drawn from the world's sources. Its
+     * minter's generator is new, which gives the same identifiers as the original's would from the next tick on; a mint
+     * in the tick of the original's last one, where the generator counts on from that one, is refused.
+     */
+    TestNode(World world, TestNode from) {
+        this.world = world;
+        self = from.self;
+        padding = from.padding;
+        log = world.log.port(self);
+        log.subscribe(this);
+        log.whenEnded = ended::add;
+        seed = from.seed;
+        maps = from.maps.copy();
+        outbox = from.outbox; // not changed once made
+        states = from.states.copy();
+        atLimit.addAll(from.atLimit);
+        store.putAll(from.store);
+        copies.addAll(from.copies);
+        minter = new Minter();
+        minter.repeat = from.minter.repeat;
+        minter.lastMint = from.minter.lastMint;
+        minter.spent = from.minter.lastMint;
+        creations = from.creations.copy(minter);
+        rejected.addAll(from.rejected);
+        reports.addAll(from.reports);
+        ended.addAll(from.ended);
+        crossing.putAll(from.crossing);
+        removing.addAll(from.removing);
+        removingLife.putAll(from.removingLife);
+        applied.addAll(from.applied);
+        refusals = from.refusals;
+        reassignment = from.reassignment;
+        progress = from.progress;
+        view = new TreeSet<>(OwnershipMap.NODE_ORDER);
+        view.addAll(from.view);
+        failure = from.failure;
+        openedRuns.addAll(from.openedRuns);
+        submitted.addAll(from.submitted);
+        appliedIds.addAll(from.appliedIds);
+        got.addAll(from.got);
+        unreported.addAll(from.unreported);
+        askedRemovals.putAll(from.askedRemovals);
+        cuts = from.cuts;
+        overtaken = from.overtaken;
+        givenUpForALaterLife = from.givenUpForALaterLife;
+        takenRemovals.putAll(from.takenRemovals);
+        placementProposals = from.placementProposals;
+        nextRun = from.nextRun;
+        alive = from.alive;
+        built = from.built;
+        maxUndecided = from.maxUndecided;
+        maxBatchBytes = from.maxBatchBytes;
     }
 
     private void startCreating() {
@@ -110,10 +173,16 @@ final class TestNode implements OwnershipLog.Subscriber {
     private final class Minter implements EntityIdMinter {
         private final EntityIdMinter own = world.minter();
         private       String         repeat;
+        private       long           lastMint = -1; // the tick of the last identifier asked of the generator
+        private       long           spent    = -1; // a tick this minter's generator cannot mint in: see the node's copy
 
         @Override
         public String mint() {
             if (repeat == null) {
+                if (world.tick == spent) {
+                    throw new IllegalStateException("a copied node cannot mint in the tick of its original's last one");
+                }
+                lastMint = world.tick;
                 return own.mint();
             }
             var id = repeat;
@@ -466,7 +535,7 @@ final class TestNode implements OwnershipLog.Subscriber {
                 openedRuns.add(batch.id().run());
             }
             submitted.add(batch);
-            log.submit(batch).whenComplete((v, e) -> ended.add(batch.id()));
+            log.submitWatched(batch);
         }
         return decision;
     }

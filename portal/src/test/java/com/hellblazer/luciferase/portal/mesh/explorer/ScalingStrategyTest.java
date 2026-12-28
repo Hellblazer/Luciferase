@@ -125,68 +125,43 @@ public class ScalingStrategyTest {
     
     @Test
     void testScaleFactorCalculation() {
-        // Scale factor should increase as level increases (finer detail)
+        // the factor is the cell's edge in view units: the root spans the 1000 unit view, ten levels down 1000/1024
         double scale0 = strategy.getScaleFactorForLevel(0);
         double scale10 = strategy.getScaleFactorForLevel(10);
         double scale20 = strategy.getScaleFactorForLevel(20);
-        
-        assertTrue(scale10 > scale0);
-        assertTrue(scale20 > scale10);
-        
-        // Scale factor ratio should match level difference
-        // Level 10 is 2^10 times finer than level 0
-        assertEquals(Math.pow(2, 10), scale10 / scale0, EPSILON);
-        
-        // Level 20 is 2^10 times finer than level 10
-        assertEquals(Math.pow(2, 10), scale20 / scale10, EPSILON);
+
+        assertEquals(1000.0, scale0, 1e-9);
+        assertEquals(1000.0 / (1 << 10), scale10, 1e-9);
+        assertEquals(1000.0 / (1 << 20), scale20, 1e-12);
     }
-    
+
     @Test
     void testCreateTransform() {
-        // Test transform at level 10, center position
-        Point3f normalizedCenter = new Point3f(0.5f, 0.5f, 0.5f);
-        Affine transform = strategy.createTransform(10, normalizedCenter);
-        
-        // Extract scale from transform matrix
-        double scaleX = transform.getMxx();
-        double scaleY = transform.getMyy();
-        double scaleZ = transform.getMzz();
-        
-        // Should have uniform scaling
-        assertEquals(scaleX, scaleY, EPSILON);
-        assertEquals(scaleY, scaleZ, EPSILON);
-        
-        // Scale should match calculated scale factor
-        double expectedScale = strategy.getScaleFactorForLevel(10);
-        assertEquals(expectedScale, scaleX, EPSILON);
-        
-        // Translation should be at origin for center position
-        assertEquals(0.0, transform.getTx(), EPSILON);
-        assertEquals(0.0, transform.getTy(), EPSILON);
-        assertEquals(0.0, transform.getTz(), EPSILON);
+        // a unit mesh at the center of the space, level 10
+        Affine transform = strategy.createTransform(10, new Point3f(0.5f, 0.5f, 0.5f));
+
+        double edge = 1000.0 / (1 << 10);
+        assertEquals(edge, transform.getMxx(), 1e-9);
+        assertEquals(edge, transform.getMyy(), 1e-9);
+        assertEquals(edge, transform.getMzz(), 1e-9);
+        assertEquals(0.0, transform.getTx(), 1e-9);
+        assertEquals(0.0, transform.getTy(), 1e-9);
+        assertEquals(0.0, transform.getTz(), 1e-9);
     }
-    
+
     @Test
     void testTransformAtDifferentPositions() {
-        // Test corner position
-        Point3f corner = new Point3f(0, 0, 0);
-        Affine cornerTransform = strategy.createTransform(10, corner);
-        
-        // The transform applies scaling first, then translation
-        // So the translation includes the scale factor effect
-        double scaleFactor = strategy.getScaleFactorForLevel(10);
-        double expectedTranslation = -strategy.getViewScale() / 2;
-        
-        // Note: The actual translation in the transform matrix is affected by the scale
-        // This is correct behavior - we're just testing it exists
-        assertNotEquals(0.0, cornerTransform.getTx(), EPSILON);
-        assertNotEquals(0.0, cornerTransform.getTy(), EPSILON);
-        assertNotEquals(0.0, cornerTransform.getTz(), EPSILON);
-        
-        // The scale should be correct
-        assertEquals(scaleFactor, cornerTransform.getMxx(), EPSILON);
+        // the space's minimum corner renders at the view's minimum corner, and the unit cell's far corner one edge on
+        Affine transform = strategy.createTransform(10, new Point3f(0, 0, 0));
+
+        assertEquals(new Point3D(-500, -500, -500), transform.transform(Point3D.ZERO));
+        var far = transform.transform(new Point3D(1, 1, 1));
+        double expected = -500 + 1000.0 / (1 << 10);
+        assertEquals(expected, far.getX(), 1e-9);
+        assertEquals(expected, far.getY(), 1e-9);
+        assertEquals(expected, far.getZ(), 1e-9);
     }
-    
+
     @Test
     void testConstants() {
         // Verify constants are reasonable

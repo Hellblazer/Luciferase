@@ -102,9 +102,10 @@ public class CollisionDebugSystemTest {
         assertEquals(0.5, pair.hitRate(), 0.001);
         
         // Test performance summary
+        assertEquals(0, profiler.getPerformanceSummary().totalFrames(), "no frame has ended yet");
+        profiler.endFrame(profiler.startFrame());
         var summary = profiler.getPerformanceSummary();
-        assertNotNull(summary);
-        assertTrue(summary.totalFrames() >= 0);
+        assertEquals(1, summary.totalFrames());
         
         // Test report generation
         var report = profiler.generateReport();

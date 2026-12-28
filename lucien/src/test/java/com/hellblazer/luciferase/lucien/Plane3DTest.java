@@ -173,7 +173,7 @@ public class Plane3DTest {
     }
 
     @Test
-    void testNegativeCoordinatesThrowException() {
+    void testNegativeCoordinatesAreAccepted() {
         Point3f negativePoint = new Point3f(-10.0f, 50.0f, 75.0f);
         Point3f positivePoint1 = new Point3f(100.0f, 100.0f, 100.0f);
         Point3f positivePoint2 = new Point3f(200.0f, 100.0f, 100.0f);
@@ -181,10 +181,12 @@ public class Plane3DTest {
         // Negative coordinates are now allowed, so these should work
         Plane3D plane1 = Plane3D.fromThreePoints(negativePoint, positivePoint1, positivePoint2);
         assertNotNull(plane1);
+        assertEquals(0.0f, plane1.distanceToPoint(negativePoint), 1e-3f);
 
         Vector3f normal = new Vector3f(1.0f, 0.0f, 0.0f);
         Plane3D plane2 = Plane3D.fromPointAndNormal(negativePoint, normal);
         assertNotNull(plane2);
+        assertEquals(0.0f, plane2.distanceToPoint(negativePoint), 1e-3f);
     }
 
     @Test

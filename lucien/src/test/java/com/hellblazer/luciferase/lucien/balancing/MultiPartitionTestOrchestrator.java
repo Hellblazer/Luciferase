@@ -20,6 +20,8 @@ import com.hellblazer.luciferase.geometry.MortonCurve;
 import com.hellblazer.luciferase.lucien.Constants;
 import com.hellblazer.luciferase.lucien.entity.LongEntityID;
 import com.hellblazer.luciferase.lucien.entity.SequentialLongIDGenerator;
+import com.hellblazer.luciferase.lucien.forest.Forest;
+import com.hellblazer.luciferase.lucien.forest.ForestConfig;
 import com.hellblazer.luciferase.lucien.forest.ghost.DistributedGhostManager;
 import com.hellblazer.luciferase.lucien.forest.ghost.GhostAlgorithm;
 import com.hellblazer.luciferase.lucien.forest.ghost.GhostBoundaryDetector;
@@ -32,9 +34,17 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import javax.vecmath.Point3f;
+import java.time.Duration;
 import java.util.*;
+import java.util.concurrent.BrokenBarrierException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 /**
  * Orchestrates multi-partition integration tests for distributed tree balancing.
@@ -42,10 +52,11 @@ import java.util.concurrent.ConcurrentHashMap;
  * <p>Responsibilities:
  * <ul>
  *   <li>Setup N partitions, each with an Octree of the entities in its slab of the domain along x</li>
+ *   <li>Put a 2:1 violation of a chosen level difference on every seam between two slabs</li>
  *   <li>Exchange ghosts between neighboring slabs through the forest ghost layer, over an in-process channel</li>
- *   <li>Coordinate parallel balancing across partitions</li>
- *   <li>Track refinement round progress</li>
- *   <li>Validate final balanced state</li>
+ *   <li>Balance with a {@link DefaultParallelBalancer} a partition, each on a thread of its own, sharing a barrier
+ *   and an all-reduce. No rank answers a refinement request: what a rank learns, it learns by its ghosts</li>
+ *   <li>Validate the final state with the checker over each rank's ghosts, and against the trees themselves</li>
  * </ul>
  *
  * @author hal.hildebrand
@@ -54,11 +65,17 @@ public class MultiPartitionTestOrchestrator {
 
     private static final Logger log = LoggerFactory.getLogger(MultiPartitionTestOrchestrator.class);
 
+    /** The widest level difference a seam violation can have. */
+    private static final int MAX_LEVEL_DIFFERENCE = 4;
+
     private final int partitionCount;
     private final InMemoryPartitionRegistry partitionRegistry;
     private final GhostExchangeTracker ghostTracker;
     private final BalanceInvariantValidator invariantValidator;
     private final List<Octree<LongEntityID, String>> trees = new ArrayList<>();
+    private final List<Forest<MortonKey, LongEntityID, String>> forests = new ArrayList<>();
+    private final List<SeamViolation> seamViolations = new ArrayList<>();
+    private List<DistributedGhostManager<MortonKey, LongEntityID, String>> managers = List.of();
     private byte level;
 
     public MultiPartitionTestOrchestrator(int partitionCount) {
@@ -90,8 +107,16 @@ public class MultiPartitionTestOrchestrator {
         level = (byte) Math.max(8, 34 - Integer.numberOfLeadingZeros(partitionCount - 1));
         var idGenerator = new SequentialLongIDGenerator();
         trees.clear();
+        forests.clear();
+        seamViolations.clear();
+        managers = List.of();
         for (int rank = 0; rank < partitionCount; rank++) {
-            trees.add(new Octree<>(idGenerator, 1000, level));
+            var tree = new Octree<LongEntityID, String>(idGenerator, 1000, (byte) (level + MAX_LEVEL_DIFFERENCE));
+            trees.add(tree);
+            var forest = new Forest<MortonKey, LongEntityID, String>(ForestConfig.defaultConfig());
+            forest.addTree(tree);
+            forests.add(forest);
+            partitionRegistry.registerPartition(rank, forest, new GhostFedBalancer());
         }
         for (var positions : entityDistribution.values()) {
             for (var position : positions) {
@@ -100,6 +125,71 @@ public class MultiPartitionTestOrchestrator {
         }
 
         log.info("Set up {} entities across {} partitions at level {}", totalEntities, partitionCount, level);
+    }
+
+    /**
+     * On every seam between two slabs, a cell of the partitions' level on one side and, touching it across the seam, a
+     * cell {@code levelDifference} levels finer on the other: one entity in each. The coarse side alternates from seam
+     * to seam. Balancing it takes {@code levelDifference - 1} splits of the coarse cell.
+     *
+     * @param levelDifference levels between the two cells, from 2
+     */
+    public void addSeamViolations(int levelDifference) {
+        if (levelDifference < 2 || levelDifference > MAX_LEVEL_DIFFERENCE) {
+            throw new IllegalArgumentException("level difference " + levelDifference);
+        }
+        var cellWidth = Constants.lengthAtLevel(level);
+        var row = 3.0f * cellWidth + 1;
+        for (int seam = 0; seam < partitionCount - 1; seam++) {
+            var x = (float) firstColumnOf(seam + 1) * cellWidth;
+            var coarseIsLower = seam % 2 == 0;
+            var coarseRank = coarseIsLower ? seam : seam + 1;
+            var fineRank = coarseIsLower ? seam + 1 : seam;
+            var coarseAt = new Point3f(coarseIsLower ? x - 1 : x + 1, row, row);
+            var fineAt = new Point3f(coarseIsLower ? x + 1 : x - 1, row, row);
+            var coarse = trees.get(coarseRank).insert(coarseAt, level, "coarse");
+            trees.get(fineRank).insert(fineAt, (byte) (level + levelDifference), "fine");
+            seamViolations.add(new SeamViolation(coarseRank, fineRank, coarse));
+        }
+    }
+
+    /** The violations {@link #addSeamViolations} made. */
+    public List<SeamViolation> getSeamViolations() {
+        return List.copyOf(seamViolations);
+    }
+
+    /** The level of the partitions' own cells. */
+    public byte getLevel() {
+        return level;
+    }
+
+    /**
+     * For each partition, the level of the cell that holds each of its entities.
+     *
+     * @throws IllegalStateException if an entity is held by two cells
+     */
+    public List<Map<LongEntityID, Byte>> entityLevels() {
+        var levels = new ArrayList<Map<LongEntityID, Byte>>();
+        for (var tree : trees) {
+            var held = new HashMap<LongEntityID, Byte>();
+            tree.nodes().forEach(node -> node.entityIds().forEach(id -> {
+                if (held.put(id, node.sfcIndex().getLevel()) != null) {
+                    throw new IllegalStateException("entity " + id + " is held by two cells");
+                }
+            }));
+            levels.add(held);
+        }
+        return levels;
+    }
+
+    private long firstColumnOf(int rank) {
+        return Math.ceilDiv((long) rank << level, partitionCount);
+    }
+
+    private static BalanceConfiguration configuration() {
+        return BalanceConfiguration.defaultConfig()
+                                   .withMaxRounds(MAX_LEVEL_DIFFERENCE + 2)
+                                   .withTimeoutPerRound(Duration.ofSeconds(60));
     }
 
     private int slabOf(int x) {
@@ -113,26 +203,24 @@ public class MultiPartitionTestOrchestrator {
      */
     private void exchangeGhosts() {
         var published = new ConcurrentHashMap<Integer, PublishingGhostChannel.Publication<MortonKey, LongEntityID, String>>();
-        var managers = new ArrayList<DistributedGhostManager<MortonKey, LongEntityID, String>>();
+        var exchanging = new ArrayList<DistributedGhostManager<MortonKey, LongEntityID, String>>();
         var cellWidth = Constants.lengthAtLevel(level);
 
         for (int rank = 0; rank < trees.size(); rank++) {
             var tree = trees.get(rank);
+            // A cell is owned by the slab its origin is in, at any level: a split makes cells nobody has named yet
             var detector = new GhostBoundaryDetector<>(tree, tree.getNeighborDetector(), GhostType.FACES,
-                                                       GhostAlgorithm.MINIMAL);
-            detector.setCurrentRank(rank);
-            // An unregistered cell defaults to rank 0, so each cell the boundary scan asks about is given its owner
-            var keys = tree.nodes().map(node -> node.sfcIndex()).toList();
-            for (var key : keys) {
-                for (var neighbor : tree.getNeighborDetector().findFaceNeighbors(key)) {
-                    detector.setElementOwner(neighbor, slabOf(MortonCurve.decode(neighbor.getMortonCode())[0]));
+                                                       GhostAlgorithm.MINIMAL) {
+                @Override
+                public int getElementOwner(MortonKey key) {
+                    return slabOf(MortonCurve.decode(key.getMortonCode())[0]);
                 }
-            }
-            // A partition with no entity still has a neighbor: without one owner registered it publishes nothing at all
+            };
+            detector.setCurrentRank(rank);
+            // Without one owner registered, rank 0 takes every cell to be its own and publishes nothing at all
             if (partitionCount > 1) {
                 var other = rank == 0 ? 1 : rank - 1;
-                var column = (int) Math.ceilDiv((long) other << level, partitionCount);
-                var cell = new Point3f(column * (float) cellWidth, 0, 0);
+                var cell = new Point3f(firstColumnOf(other) * (float) cellWidth, 0, 0);
                 detector.setElementOwner(new MortonKey(Constants.calculateMortonIndex(cell, level), level), other);
             }
 
@@ -143,12 +231,12 @@ public class MultiPartitionTestOrchestrator {
             if (rank < partitionCount - 1) {
                 manager.addKnownProcess(rank + 1);
             }
-            managers.add(manager);
+            exchanging.add(manager);
         }
 
-        managers.forEach(DistributedGhostManager::publish);
-        for (int rank = 0; rank < managers.size(); rank++) {
-            var manager = managers.get(rank);
+        exchanging.forEach(DistributedGhostManager::publish);
+        for (int rank = 0; rank < exchanging.size(); rank++) {
+            var manager = exchanging.get(rank);
             var outcome = manager.synchronizeWithAllProcesses();
             if (!outcome.complete()) {
                 throw new IllegalStateException("Partition " + rank + " did not get its ghosts: " + outcome);
@@ -167,6 +255,7 @@ public class MultiPartitionTestOrchestrator {
                 ghostTracker.recordExchange(neighbor, rank, (int) held, 1);
             }
         }
+        managers = exchanging;
     }
 
     /**
@@ -179,35 +268,42 @@ public class MultiPartitionTestOrchestrator {
 
         var startTime = System.nanoTime();
         exchangeGhosts();
-        var refinementRounds = 0;
-        var totalModifications = 0;
 
-        // Execute refinement rounds until convergence or max iterations
-        var maxRounds = (int) Math.ceil(Math.log(partitionCount) / Math.log(2));
-        log.info("Max refinement rounds for P={}: {}", partitionCount, maxRounds);
-
-        for (int round = 0; round < maxRounds; round++) {
-            // Execute round across all partitions
-            refinementRounds++;
-
-            // Check if all partitions are balanced
-            if (partitionRegistry.isBalanced()) {
-                log.info("Converged at round {}: all partitions balanced", round);
-                break;
+        var votes = new Votes();
+        var results = new ArrayList<BalanceResult>();
+        var executor = Executors.newVirtualThreadPerTaskExecutor();
+        try {
+            var balancing = new ArrayList<Future<BalanceResult>>();
+            for (int rank = 0; rank < partitionCount; rank++) {
+                var balancer = balancerOf(rank);
+                var forest = distributed(forests.get(rank), managers.get(rank), votes.of(rank));
+                balancing.add(executor.submit(() -> balancer.balance(forest)));
             }
-
-            log.debug("Refinement round {} completed", round);
+            for (var future : balancing) {
+                results.add(future.get(60, TimeUnit.SECONDS));
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("Interrupted while balancing", e);
+        } catch (ExecutionException | TimeoutException e) {
+            throw new IllegalStateException("A partition did not finish balancing", e);
+        } finally {
+            executor.shutdownNow();
         }
 
         var timeTaken = System.nanoTime() - startTime;
-        var result = new BalancingResult(refinementRounds, totalModifications, timeTaken, true);
+        var rounds = results.stream().mapToInt(r -> r.finalMetrics().roundCount()).max().orElse(0);
+        var modifications = results.stream().mapToInt(BalanceResult::refinementsApplied).sum();
+        var failures = results.stream().filter(r -> !r.successful()).map(BalanceResult::message).toList();
+        var result = new BalancingResult(rounds, modifications, timeTaken, failures.isEmpty(), failures);
         log.info("Distributed balancing completed: {} rounds, {} modifications, {}ms",
-                 refinementRounds, totalModifications, timeTaken / 1_000_000);
+                 rounds, modifications, timeTaken / 1_000_000);
         return result;
     }
 
     /**
-     * Validate the final balanced state across all partitions.
+     * Validate the state across all partitions: the invariants of the trees themselves, and, once ghosts have been
+     * exchanged, what the balance checker finds in each partition's ghosts as they are now.
      *
      * @return validation result
      */
@@ -215,21 +311,56 @@ public class MultiPartitionTestOrchestrator {
         log.info("Validating final state for {} partitions", partitionCount);
 
         var invariantResult = invariantValidator.validate(partitionRegistry);
-        var ghostStats = "Ghosts extracted: {}, exchanged: {}";
+        var violationSummaries = new ArrayList<>(invariantResult.violations()
+                                                                .stream()
+                                                                .map(v -> v.violationType() + " (partition "
+                                                                          + v.partitionRank() + "): " + v.details())
+                                                                .toList());
+        for (int rank = 0; rank < managers.size(); rank++) {
+            var manager = managers.get(rank);
+            var outcome = manager.synchronizeWithAllProcesses();
+            if (!outcome.complete()) {
+                violationSummaries.add("partition " + rank + " did not get its ghosts: " + outcome);
+            }
+            for (var violation : new TwoOneBalanceChecker<MortonKey, LongEntityID, String>().findViolations(
+            manager.getGhostLayer(), forests.get(rank))) {
+                violationSummaries.add("checker (partition " + rank + "): " + violation);
+            }
+        }
 
-        var details = String.format("%s | %s | %s",
-                                   invariantResult.details(),
-                                   String.format(ghostStats, ghostTracker.getTotalGhostsExtracted(),
-                                               ghostTracker.getTotalGhostsExchanged()),
-                                   "Load distribution validated");
+        var details = String.format("%s | Ghosts extracted: %d, exchanged: %d", invariantResult.details(),
+                                    ghostTracker.getTotalGhostsExtracted(), ghostTracker.getTotalGhostsExchanged());
 
-        var violationSummaries = invariantResult.violations().stream()
-            .map(v -> v.violationType() + " (partition " + v.partitionRank() + ")")
-            .toList();
-
-        var result = new ValidationResult(invariantResult.valid(), details, violationSummaries);
+        var result = new ValidationResult(violationSummaries.isEmpty(), details, violationSummaries);
         log.info("Validation complete: {}", result.details());
         return result;
+    }
+
+    @SuppressWarnings("unchecked")
+    private DefaultParallelBalancer<MortonKey, LongEntityID, String> balancerOf(int rank) {
+        return (DefaultParallelBalancer<MortonKey, LongEntityID, String>) partitionRegistry.getPartition(rank)
+                                                                                           .balancer();
+    }
+
+    private static ParallelBalancer.DistributedForest<MortonKey, LongEntityID, String> distributed(
+    Forest<MortonKey, LongEntityID, String> forest, DistributedGhostManager<MortonKey, LongEntityID, String> ghosts,
+    ParallelBalancer.PartitionRegistry registry) {
+        return new ParallelBalancer.DistributedForest<>() {
+            @Override
+            public Forest<MortonKey, LongEntityID, String> getLocalForest() {
+                return forest;
+            }
+
+            @Override
+            public DistributedGhostManager<MortonKey, LongEntityID, String> getGhostManager() {
+                return ghosts;
+            }
+
+            @Override
+            public ParallelBalancer.PartitionRegistry getPartitionRegistry() {
+                return registry;
+            }
+        };
     }
 
     /**
@@ -260,8 +391,13 @@ public class MultiPartitionTestOrchestrator {
         int refinementRounds,
         int totalModifications,
         long executionTimeNanos,
-        boolean successful
+        boolean successful,
+        List<String> failures
     ) {
+    }
+
+    /** A violation on a seam: its two ranks, and the entity in the coarse cell. */
+    public record SeamViolation(int coarseRank, int fineRank, LongEntityID coarse) {
     }
 
     /**
@@ -272,6 +408,79 @@ public class MultiPartitionTestOrchestrator {
         String details,
         List<String> violations
     ) {
+    }
+
+    /** The barrier and the all-reduce of the partitions of one balance. */
+    private final class Votes {
+        private final boolean[]     votes = new boolean[partitionCount];
+        private volatile boolean    all;
+        private final CyclicBarrier cast  = new CyclicBarrier(partitionCount, () -> {
+            var every = true;
+            for (var vote : votes) {
+                every &= vote;
+            }
+            all = every;
+        });
+
+        private ParallelBalancer.PartitionRegistry of(int rank) {
+            return new ParallelBalancer.PartitionRegistry() {
+                @Override
+                public int getCurrentPartitionId() {
+                    return rank;
+                }
+
+                @Override
+                public int getPartitionCount() {
+                    return partitionCount;
+                }
+
+                @Override
+                public void barrier(int round) throws InterruptedException {
+                    try {
+                        if (!partitionRegistry.barrier(60, TimeUnit.SECONDS)) {
+                            throw new IllegalStateException("not every partition arrived at round " + round);
+                        }
+                    } catch (BrokenBarrierException e) {
+                        throw new IllegalStateException("another partition left round " + round, e);
+                    }
+                }
+
+                @Override
+                public void requestRefinement(Object elementKey) {
+                }
+
+                @Override
+                public int getPendingRefinements() {
+                    return 0;
+                }
+
+                @Override
+                public boolean allReduceConverged(boolean locallyConverged) throws InterruptedException {
+                    votes[rank] = locallyConverged;
+                    try {
+                        cast.await(60, TimeUnit.SECONDS);
+                    } catch (BrokenBarrierException | TimeoutException e) {
+                        throw new IllegalStateException("not every partition voted", e);
+                    }
+                    return all;
+                }
+            };
+        }
+    }
+
+    /** A balancer whose refinement requests are answered with nothing. */
+    private static final class GhostFedBalancer
+    extends DefaultParallelBalancer<MortonKey, LongEntityID, String> {
+        private GhostFedBalancer() {
+            super(configuration());
+        }
+
+        @Override
+        RefinementExchange<MortonKey, LongEntityID, String> createRefinementExchange(
+        ParallelBalancer.PartitionRegistry registry) {
+            return (target, treeId, round, level, keys) -> CompletableFuture.completedFuture(
+            RefinementResponse.empty());
+        }
     }
 
     /** A publishing channel between the partitions of one orchestrator: what a rank published is in a shared map. */

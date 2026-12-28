@@ -123,20 +123,7 @@ public class DelaunayValidationTest {
         assertTrue(validateDelaunayProperty(), 
             "Delaunay property should be maintained for co-spherical points");
         
-        // Check that no tetrahedron contains all 6 points
-        // (since they're co-spherical, this would violate Delaunay)
-        Set<Tetrahedron> tets = grid.tetrahedrons();
-        for (Tetrahedron tet : tets) {
-            if (tet.isDeleted()) continue;
-            
-            int vertexCount = 0;
-            for (Vertex v : vertices) {
-                if (tet.includes(v)) vertexCount++;
-            }
-            
-            assertTrue(vertexCount <= 4, 
-                "No tetrahedron should contain more than 4 co-spherical points");
-        }
+        TetrahedralizationInvariants.assertWellFormed(grid, 6);
     }
     
     @Test
@@ -170,34 +157,8 @@ public class DelaunayValidationTest {
         assertEquals(gridSize * gridSize * gridSize, vertices.size(), 
             "Should have all grid points");
         
-        // Check Delaunay property
-        boolean delaunayValid = validateDelaunayProperty();
-        if (!delaunayValid) {
-            System.err.println("Note: Delaunay property not perfectly maintained for grid points - this is expected with fast predicates");
-        }
-        
-        // For grid points, we might have some violations due to numerical precision
-        // Instead of strict validation, ensure the structure is reasonable
-        
-        // Verify all vertices are included
-        Set<Tetrahedron> tets = grid.tetrahedrons();
-        Set<Vertex> includedVertices = new java.util.HashSet<>();
-        
-        for (Tetrahedron tet : tets) {
-            if (!tet.isDeleted()) {
-                for (Vertex v : tet.getVertices()) {
-                    includedVertices.add(v);
-                }
-            }
-        }
-        
-        // All tracked vertices should be in the tetrahedralization
-        for (Vertex v : vertices) {
-            if (v != null) {
-                assertTrue(includedVertices.contains(v), 
-                    "All vertices should be in tetrahedralization");
-            }
-        }
+        TetrahedralizationInvariants.assertWellFormed(grid, gridSize * gridSize * gridSize);
+        TetrahedralizationInvariants.assertDelaunay(grid);
     }
     
     @Test
@@ -248,6 +209,7 @@ public class DelaunayValidationTest {
         System.out.printf("Degenerate tetrahedra: %d/%d%n", degenerateCount, totalCount);
         assertTrue(degenerateCount < totalCount, 
             "Not all tetrahedra should be degenerate");
+        TetrahedralizationInvariants.assertWellFormed(grid, 23);
     }
     
     @Test
@@ -288,6 +250,7 @@ public class DelaunayValidationTest {
             }
         }
         assertTrue(v4Found, "New vertex should be in tetrahedralization");
+        TetrahedralizationInvariants.assertWellFormed(grid, 5);
     }
     
     @Test

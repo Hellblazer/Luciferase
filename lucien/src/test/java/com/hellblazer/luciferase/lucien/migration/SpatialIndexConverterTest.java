@@ -461,8 +461,9 @@ public class SpatialIndexConverterTest {
         var octree = createSampleOctree(idGenerator);
 
         // Must complete without exception.
-        assertDoesNotThrow(() -> SpatialIndexConverter.octreeToTetree(octree, idGenerator),
-                           "Clean conversion must not throw ConversionException");
+        var tetree = assertDoesNotThrow(() -> SpatialIndexConverter.octreeToTetree(octree, idGenerator),
+                                        "Clean conversion must not throw ConversionException");
+        assertEquals(10, tetree.entityCount(), "all ten sample entities are converted");
     }
 
     /**
@@ -554,9 +555,10 @@ public class SpatialIndexConverterTest {
         var idGenerator = new SequentialLongIDGenerator();
         var octree = createSampleOctree(idGenerator);
 
-        assertDoesNotThrow(() -> SpatialIndexConverter.convertWithProgress(
-            octree, SpatialIndexConverter.SpatialIndexType.TETREE, idGenerator, null),
-                           "Clean progress-variant conversion must not throw ConversionException (Luciferase-f6di1)");
+        var converted = assertDoesNotThrow(() -> SpatialIndexConverter.convertWithProgress(
+                octree, SpatialIndexConverter.SpatialIndexType.TETREE, idGenerator, null),
+            "Clean progress-variant conversion must not throw ConversionException (Luciferase-f6di1)");
+        assertEquals(10, assertInstanceOf(Tetree.class, converted).entityCount(), "all ten sample entities are converted");
     }
 
     /**

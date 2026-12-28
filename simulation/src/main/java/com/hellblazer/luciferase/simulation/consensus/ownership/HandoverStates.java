@@ -79,6 +79,24 @@ public final class HandoverStates {
     }
 
     /**
+     * An independent copy: what is held, received, taken up and remembered as removed. What the collections hold is not
+     * changed once made and is shared.
+     */
+    HandoverStates copy() {
+        var copy = new HandoverStates(self);
+        copy.held.putAll(held);
+        received.forEach((id, from) -> {
+            var states = new TreeMap<Digest, HandoverState>(OwnershipMap.NODE_ORDER);
+            states.putAll(from);
+            copy.received.put(id, states);
+        });
+        copy.taken.putAll(taken);
+        copy.gone.addAll(gone);
+        copy.opened = opened;
+        return copy;
+    }
+
+    /**
      * The node applied a batch. An entity that the batch gave away stops here: its state is held for sending, or the
      * mark "removed" if its removal waited for the move.
      * <p>

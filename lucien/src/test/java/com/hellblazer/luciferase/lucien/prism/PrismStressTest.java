@@ -199,21 +199,26 @@ public class PrismStressTest {
 
         // y == x (on the shared diagonal): S0.
         var diagonal = new Point3f(worldSize * 0.5f - epsilon, worldSize * 0.5f - epsilon, 100.0f);
-        assertDoesNotThrow(() -> prism.insert(diagonal, (byte)10, "Diagonal"));
+        var diagonalId = assertDoesNotThrow(() -> prism.insert(diagonal, (byte)10, "Diagonal"));
+        assertTrue(prism.lookup(diagonal, (byte)10).contains(diagonalId), "Diagonal is found where it was put");
 
         // y > x (upper-left half): now lands in the S1 root rather than throwing.
         var s1 = new Point3f(worldSize * 0.3f, worldSize * 0.5f, 100.0f); // y > x
-        assertDoesNotThrow(() -> prism.insert(s1, (byte)10, "S1"));
+        var s1Id = assertDoesNotThrow(() -> prism.insert(s1, (byte)10, "S1"));
+        assertTrue(prism.lookup(s1, (byte)10).contains(s1Id), "S1 is found where it was put");
 
         // Corner cases across both halves.
         var cornerMaxX = new Point3f(worldSize - epsilon, 0.0f, 50.0f); // y << x: S0
-        assertDoesNotThrow(() -> prism.insert(cornerMaxX, (byte)10, "CornerMaxX"));
+        var cornerMaxXId = assertDoesNotThrow(() -> prism.insert(cornerMaxX, (byte)10, "CornerMaxX"));
+        assertTrue(prism.lookup(cornerMaxX, (byte)10).contains(cornerMaxXId), "CornerMaxX is found where it was put");
 
         var cornerMaxY = new Point3f(0.0f, worldSize - epsilon, 50.0f); // y >> x: S1
-        assertDoesNotThrow(() -> prism.insert(cornerMaxY, (byte)10, "CornerMaxY"));
+        var cornerMaxYId = assertDoesNotThrow(() -> prism.insert(cornerMaxY, (byte)10, "CornerMaxY"));
+        assertTrue(prism.lookup(cornerMaxY, (byte)10).contains(cornerMaxYId), "CornerMaxY is found where it was put");
 
         var cornerOrigin = new Point3f(epsilon, epsilon, 50.0f); // y == x: S0
-        assertDoesNotThrow(() -> prism.insert(cornerOrigin, (byte)10, "CornerOrigin"));
+        var cornerOriginId = assertDoesNotThrow(() -> prism.insert(cornerOrigin, (byte)10, "CornerOrigin"));
+        assertTrue(prism.lookup(cornerOrigin, (byte)10).contains(cornerOriginId), "CornerOrigin is found where it was put");
     }
     
     @Test

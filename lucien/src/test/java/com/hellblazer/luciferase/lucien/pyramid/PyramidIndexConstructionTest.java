@@ -163,18 +163,31 @@ class PyramidIndexConstructionTest {
 
     @Test
     void doesFrustumIntersectNode_phaseE_implemented() {
-        // Phase E: doesFrustumIntersectNode must not throw (real implementation active)
+        // the small frustum's near and far planes leave nothing between them; a box of planes about the whole domain
+        // holds the root
         var frustum = minimalFrustum();
-        assertDoesNotThrow(() -> index.doesFrustumIntersectNode(PyramidKey.getRoot(), frustum),
-                           "Phase E: doesFrustumIntersectNode must not throw");
+        assertFalse(assertDoesNotThrow(() -> index.doesFrustumIntersectNode(PyramidKey.getRoot(), frustum),
+                                       "Phase E: doesFrustumIntersectNode must not throw"));
+        float far = 2f * com.hellblazer.luciferase.lucien.Constants.lengthAtLevel((byte) 0);
+        var around = new Frustum3D(Plane3D.fromPointAndNormal(new Point3f(0, 0, -1), new Vector3f(0, 0, -1)),
+                                   Plane3D.fromPointAndNormal(new Point3f(0, 0, far), new Vector3f(0, 0, 1)),
+                                   Plane3D.fromPointAndNormal(new Point3f(-1, 0, 0), new Vector3f(-1, 0, 0)),
+                                   Plane3D.fromPointAndNormal(new Point3f(far, 0, 0), new Vector3f(1, 0, 0)),
+                                   Plane3D.fromPointAndNormal(new Point3f(0, far, 0), new Vector3f(0, 1, 0)),
+                                   Plane3D.fromPointAndNormal(new Point3f(0, -1, 0), new Vector3f(0, -1, 0)));
+        assertTrue(index.doesFrustumIntersectNode(PyramidKey.getRoot(), around));
     }
 
     @Test
     void getFrustumTraversalOrder_phaseE_implemented() {
         // Phase E: getFrustumTraversalOrder must not throw (real implementation active)
         var frustum = minimalFrustum();
-        assertDoesNotThrow(() -> index.getFrustumTraversalOrder(frustum, new Point3f(0, 0, 0)),
-                           "Phase E: getFrustumTraversalOrder must not throw");
+        index.insert(new Point3f(100, 100, 100), (byte) 5, "entity");
+
+        var order = assertDoesNotThrow(() -> index.getFrustumTraversalOrder(frustum, new Point3f(0, 0, 0)),
+                                       "Phase E: getFrustumTraversalOrder must not throw");
+
+        assertEquals(1, order.count(), "the one occupied node");
     }
 
     @Test
@@ -213,9 +226,13 @@ class PyramidIndexConstructionTest {
     @Test
     void addNeighboringNodes_phaseE_doesNotThrow() {
         // Phase E: addNeighboringNodes must not throw (real implementation active)
-        assertDoesNotThrow(() -> index.addNeighboringNodes(PyramidKey.getRoot(), new java.util.LinkedList<>(),
-                                                           new java.util.HashSet<>()),
+        var toVisit = new java.util.LinkedList<PyramidKey>();
+        assertDoesNotThrow(() -> index.addNeighboringNodes(PyramidKey.getRoot(), toVisit, new java.util.HashSet<>()),
                            "Phase E: addNeighboringNodes must not throw");
+        // a pyramid refines into six pyramids and four tets, and the root has two pyramids
+        assertEquals(12, java.util.Set.copyOf(toVisit).size(), "the level-1 pyramid cells: " + toVisit);
+        assertEquals(12, toVisit.size());
+        assertTrue(toVisit.stream().allMatch(k -> k.getLevel() == 1), "all at level 1: " + toVisit);
     }
 
     // ===== 4. Sub-interface compile-time conformance (cast checks — no runtime assertion needed) =====

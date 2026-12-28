@@ -17,6 +17,9 @@
 package com.hellblazer.luciferase.lucien.forest;
 
 import com.hellblazer.luciferase.lucien.entity.LongEntityID;
+import com.hellblazer.luciferase.lucien.entity.SequentialLongIDGenerator;
+import com.hellblazer.luciferase.lucien.octree.MortonKey;
+import com.hellblazer.luciferase.lucien.octree.Octree;
 import com.hellblazer.luciferase.lucien.entity.EntityBounds;
 import com.hellblazer.luciferase.lucien.entity.EntityIDGenerator;
 import org.junit.jupiter.api.AfterEach;
@@ -38,7 +41,7 @@ import static org.junit.jupiter.api.Assertions.*;
  */
 class AdaptiveForestEventEmissionTest {
 
-    private AdaptiveForest<?, LongEntityID, Object> forest;
+    private AdaptiveForest<MortonKey, LongEntityID, Object> forest;
     private final List<ForestEvent> receivedEvents = new ArrayList<>();
     private final AtomicInteger treeAddedCount = new AtomicInteger(0);
     private final AtomicInteger treeSubdividedCount = new AtomicInteger(0);
@@ -90,19 +93,23 @@ class AdaptiveForestEventEmissionTest {
         ForestEventListener listener = event -> eventCount.incrementAndGet();
 
         forest.addEventListener(listener);
+        addTree();
+        assertEquals(1, eventCount.get(), "a registered listener hears of an added tree");
 
-        // Trigger an event (add a tree manually would trigger TreeAdded via subdivision)
-        // For now, just verify listener was added (no exception)
-        assertDoesNotThrow(() -> forest.removeEventListener(listener));
+        forest.removeEventListener(listener);
+        addTree();
+        assertEquals(1, eventCount.get(), "a removed listener hears nothing");
     }
 
     @Test
     void testTreeAddedEventEmitted() {
-        // Events are emitted during tree subdivision
-        // We need to trigger subdivision by adding enough entities
-        // For this test, we'll rely on the phase 1/2 tests that trigger subdivision
-
         assertEquals(0, treeAddedCount.get(), "No events should be emitted yet");
+
+        var treeId = addTree();
+
+        assertEquals(1, treeAddedCount.get());
+        var added = assertInstanceOf(ForestEvent.TreeAdded.class, receivedEvents.get(0));
+        assertEquals(treeId, added.treeId());
     }
 
     @Test
@@ -116,10 +123,10 @@ class AdaptiveForestEventEmissionTest {
         forest.addEventListener(listener1);
         forest.addEventListener(listener2);
 
-        // Both listeners should be registered
-        // Actual event emission will be tested in integration tests
-        assertEquals(0, count1.get());
-        assertEquals(0, count2.get());
+        addTree();
+
+        assertEquals(1, count1.get());
+        assertEquals(1, count2.get());
     }
 
     @Test
@@ -135,9 +142,9 @@ class AdaptiveForestEventEmissionTest {
         forest.addEventListener(badListener);
         forest.addEventListener(goodListener);
 
-        // Forest should continue operating normally
-        // Exception is caught and logged, not propagated
-        assertDoesNotThrow(() -> forest.addEventListener(badListener));
+        // The exception is caught and logged: the tree is added and the next listener still hears of it
+        assertDoesNotThrow(this::addTree);
+        assertEquals(1, goodCount.get());
     }
 
     // Forest ID testing is covered by integration tests
@@ -149,6 +156,7 @@ class AdaptiveForestEventEmissionTest {
 
         forest.addEventListener(listener);
         forest.removeEventListener(listener);
+        addTree();
 
         // After removal, listener should not receive events
         assertEquals(0, count.get());
@@ -159,5 +167,12 @@ class AdaptiveForestEventEmissionTest {
         // Adding null listener should not throw
         assertDoesNotThrow(() -> forest.addEventListener(null));
         assertDoesNotThrow(() -> forest.removeEventListener(null));
+
+        addTree();
+        assertEquals(1, treeAddedCount.get(), "events still reach the other listeners");
+    }
+
+    private String addTree() {
+        return forest.addTree(new Octree<LongEntityID, Object>(new SequentialLongIDGenerator()));
     }
 }

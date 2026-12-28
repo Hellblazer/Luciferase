@@ -42,84 +42,31 @@ class CanonicalizeTest {
         // Snapshot after
         List<Vector3d> after = cube.getVertexPositions();
 
-        // For a cube with planar faces the reciprocalVertices algorithm may
-        // converge or not depending on the geometry — what we assert is that
-        // the diff computation is well-defined (not trivially zero just because
-        // the same reference was compared against itself).  We verify this by
-        // computing the same diff the fixed code would compute and confirming
-        // it is geometrically meaningful (even if small).
-        double maxObservedChange = 0.0;
+        // One iteration reciprocates twice. The cube of edge 2 has faces at distance 1 and edges at distance sqrt(2),
+        // so its dual has vertices at r1 = (1 + sqrt(2)) / 2. The dual octahedron has faces at r1 / sqrt(3) and edges at
+        // r1 / sqrt(2), so reciprocating it puts the cube's vertices at r2 along their diagonals.
+        double r1 = (1 + Math.sqrt(2)) / 2;
+        double r2 = Math.sqrt(3) / r1 * (1 + r1 / Math.sqrt(2)) / 2;
+        double shrink = r2 / Math.sqrt(3);
         for (int i = 0; i < before.size(); i++) {
-            Vector3d diff = VectorMath.diff(after.get(i), before.get(i));
-            maxObservedChange = Math.max(maxObservedChange, diff.length());
+            var expected = before.get(i);
+            assertEquals(expected.x * shrink, after.get(i).x, 1e-9, "x of vertex " + i);
+            assertEquals(expected.y * shrink, after.get(i).y, 1e-9, "y of vertex " + i);
+            assertEquals(expected.z * shrink, after.get(i).z, 1e-9, "z of vertex " + i);
         }
-
-        // The key assertion: if the fix is present the snapshot captured
-        // OLD positions, so some diff may be non-zero.  If the old bug were
-        // present, diff(newPos, newPos) would always be 0.0.
-        // For a perturbed tetrahedron the algorithm will move vertices;
-        // for a cube it may converge quickly — but the computation path is
-        // still correct (no self-diff). We assert that the returned guard
-        // value is finite (not NaN), which proves the code path is sound.
-        assertFalse(Double.isNaN(maxObservedChange), "maxChange must not be NaN");
-        assertTrue(maxObservedChange >= 0.0, "maxChange must be non-negative");
     }
 
     /**
-     * (2) Divergence guard terminates early when a vertex moves past MAX_VERTEX_CHANGE.
-     *
-     * We inject a polyhedron whose vertex positions will produce a newPositions
-     * list containing a vertex that is very far from the old position on the
-     * first iteration, triggering the guard.  We verify that iterations stop
-     * before numIterations is exhausted.
-     *
-     * Strategy: use a Tetrahedron with one vertex displaced very far from the
-     * unit sphere so reciprocalVertices produces extreme values.
+     * (2) Divergence guard: a first move of more than 3.5 mean vertex radii is refused, not applied.
      */
     @Test
     void divergenceGuardTerminatesEarlyOnOversizedMove() {
-        // Tetrahedron with edge length 1 (vertices near unit sphere)
-        Tetrahedron tet = new Tetrahedron(1.0);
+        var tet = smallTet(0.0);
+        var before = Struct.copyVectorList(tet.getVertexPositions());
 
-        // Displace one vertex massively so the first reciprocalVertices step
-        // produces a very large displacement.
-        List<Vector3d> positions = tet.getVertexPositions();
-        List<Vector3d> distorted = new ArrayList<>();
-        for (int i = 0; i < positions.size(); i++) {
-            if (i == 0) {
-                // Push vertex 0 extremely far from the origin so the face
-                // normal / centroid calculations produce a huge result
-                distorted.add(new Vector3d(1000.0, 1000.0, 1000.0));
-            } else {
-                distorted.add(new Vector3d(positions.get(i)));
-            }
-        }
-        tet.setVertexPositions(distorted);
-
-        // Snapshot positions before calling planarize so we can tell if any
-        // vertex actually moved at all.
-        List<Vector3d> positionsBefore = Struct.copyVectorList(tet.getVertexPositions());
-
-        // Request a large number of iterations; the divergence guard should
-        // fire on or before the first iteration, so at most 1 effective pass.
         Canonicalize.planarize(tet, 1000);
 
-        // If the guard is live (fix present), the algorithm stops early and
-        // does NOT apply the oversized move.  We check that vertex 0 is still
-        // close to the starting position (the guard fires BEFORE setVertexPositions).
-        List<Vector3d> positionsAfter = tet.getVertexPositions();
-        Vector3d v0before = positionsBefore.get(0);
-        Vector3d v0after = positionsAfter.get(0);
-        Vector3d delta = VectorMath.diff(v0after, v0before);
-
-        // The distorted vertex should remain near where we put it (guard broke early).
-        // With the old bug, maxChange was always 0, so the guard never fired and
-        // setVertexPositions would apply the huge displacement, moving v0 away.
-        // With the fix, the guard is live; it detects the oversized displacement
-        // and breaks BEFORE applying it, so v0 stays at (1000, 1000, 1000).
-        assertTrue(delta.length() < 1.0,
-                   "Guard should have fired before applying the oversized displacement; " +
-                   "v0 moved by " + delta.length());
+        assertEquals(before, tet.getVertexPositions(), "the oversized move must not be applied");
     }
 
     /**
@@ -223,6 +170,11 @@ class CanonicalizeTest {
         // Must not throw; NaN guard breaks the loop immediately
         assertDoesNotThrow(() -> Canonicalize.planarize(tet, 100),
                            "NaN in newPositions must trigger early termination, not exception");
+
+        // The guard breaks before the NaN positions are applied
+        for (Vector3d v : tet.getVertexPositions()) {
+            assertEquals(new Vector3d(0.0, 0.0, 0.0), v, "the NaN positions must not be applied");
+        }
     }
 
     /**
@@ -292,55 +244,17 @@ class CanonicalizeTest {
     }
 
     /**
-     * (6) Off-origin divergence guard — pins the Critical centroid-relative fix.
-     *
-     * Translates the distorted tet from test (2) by +100 on every axis.  With the OLD
-     * origin-relative meanVertexRadius the mean |v| ≈ 173+, making the threshold huge
-     * and the guard NEVER firing — the algorithm would apply the oversized displacement.
-     * With the centroid-relative fix the mean radius is unchanged (translation-invariant),
-     * so the guard fires exactly as it does for the origin-centred version.
-     *
-     * We verify the guard still fires (vertex 0 stays near its starting position) even
-     * when the entire mesh is translated +100 from the origin.
+     * (6) The guard's radius is centroid-relative. Translated by +100 on every axis the first move is about 172, while
+     * a radius taken from the origin would allow about 606 and apply it.
      */
     @Test
     void divergenceGuardFiresOffOrigin() {
-        Tetrahedron tet = new Tetrahedron(1.0);
-
-        // Same distortion as test (2): push vertex 0 very far relative to the other vertices
-        List<Vector3d> positions = tet.getVertexPositions();
-        List<Vector3d> distorted = new ArrayList<>();
-        for (int i = 0; i < positions.size(); i++) {
-            if (i == 0) {
-                distorted.add(new Vector3d(1000.0, 1000.0, 1000.0));
-            } else {
-                distorted.add(new Vector3d(positions.get(i)));
-            }
-        }
-
-        // ADDITIONALLY translate the entire mesh off-origin by +100 each axis.
-        // With the old origin-relative formula the guard would be blind to this.
-        double OFFSET = 100.0;
-        List<Vector3d> translated = new ArrayList<>();
-        for (Vector3d v : distorted) {
-            translated.add(new Vector3d(v.x + OFFSET, v.y + OFFSET, v.z + OFFSET));
-        }
-        tet.setVertexPositions(translated);
-
-        List<Vector3d> positionsBefore = Struct.copyVectorList(tet.getVertexPositions());
+        var tet = smallTet(100.0);
+        var before = Struct.copyVectorList(tet.getVertexPositions());
 
         Canonicalize.planarize(tet, 1000);
 
-        List<Vector3d> positionsAfter = tet.getVertexPositions();
-        Vector3d v0before = positionsBefore.get(0);
-        Vector3d v0after  = positionsAfter.get(0);
-        Vector3d delta = VectorMath.diff(v0after, v0before);
-
-        // Guard must still fire off-origin: v0 stays near its starting position
-        assertTrue(delta.length() < 1.0,
-                   "Off-origin divergence guard must fire for an off-origin massively-distorted mesh. " +
-                   "v0 moved by " + delta.length() + " — guard likely disabled by origin-relative radius. " +
-                   "This pins the centroid-relative fix in meanVertexRadius().");
+        assertEquals(before, tet.getVertexPositions(), "the oversized move must not be applied off-origin");
     }
 
 
@@ -496,35 +410,33 @@ class CanonicalizeTest {
         }
     }
 
-    private static Tetrahedron distortedTet(double offset) {
-        var tet = new Tetrahedron(1.0);
-        var distorted = new ArrayList<Vector3d>();
-        for (int i = 0; i < tet.getVertexPositions().size(); i++) {
-            var v = i == 0 ? new Vector3d(1000.0, 1000.0, 1000.0) : new Vector3d(tet.getVertexPositions().get(i));
-            v.x += offset;
-            v.y += offset;
-            v.z += offset;
-            distorted.add(v);
+    /**
+     * A tetrahedron of edge 0.1. The canonical form has its edges tangent to the unit sphere, so the first
+     * reciprocation moves a vertex by 0.86 at the origin, four times the guard's limit of 3.5 mean radii (0.21).
+     */
+    private static Tetrahedron smallTet(double offset) {
+        var tet = new Tetrahedron(0.1);
+        var moved = new ArrayList<Vector3d>();
+        for (var position : tet.getVertexPositions()) {
+            moved.add(new Vector3d(position.x + offset, position.y + offset, position.z + offset));
         }
-        tet.setVertexPositions(distorted);
+        tet.setVertexPositions(moved);
         return tet;
     }
 
     /**
-     * The divergence guard on the threshold path: an oversized first move is refused, not applied, so the
-     * distorted vertex stays where it was.
+     * The divergence guard on the threshold path: an oversized first move is refused, not applied.
      */
     @Test
     @Timeout(60)
     void planarizeThresholdDivergenceGuardFires() {
-        var tet = distortedTet(0.0);
+        var tet = smallTet(0.0);
         var before = Struct.copyVectorList(tet.getVertexPositions());
 
         int iterations = Canonicalize.planarize(tet, 1e-9);
 
         assertEquals(0, iterations, "Guard must stop the loop on the first pass");
-        assertTrue(VectorMath.diff(tet.getVertexPositions().get(0), before.get(0)).length() < 1.0,
-                   "Oversized displacement must not be applied");
+        assertEquals(before, tet.getVertexPositions(), "Oversized displacement must not be applied");
     }
 
     /**
@@ -533,14 +445,13 @@ class CanonicalizeTest {
     @Test
     @Timeout(60)
     void planarizeThresholdDivergenceGuardFiresOffOrigin() {
-        var tet = distortedTet(100.0);
+        var tet = smallTet(100.0);
         var before = Struct.copyVectorList(tet.getVertexPositions());
 
         int iterations = Canonicalize.planarize(tet, 1e-9);
 
         assertEquals(0, iterations, "Guard must stop the loop on the first pass off-origin");
-        assertTrue(VectorMath.diff(tet.getVertexPositions().get(0), before.get(0)).length() < 1.0,
-                   "Oversized displacement must not be applied off-origin");
+        assertEquals(before, tet.getVertexPositions(), "Oversized displacement must not be applied off-origin");
     }
 
     /**

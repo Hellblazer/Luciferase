@@ -64,6 +64,13 @@ public final class CreatedEntities {
         this.minter = Objects.requireNonNull(minter, "minter");
     }
 
+    /** An independent copy of the identifiers, minting from {@code minter} from here on. */
+    CreatedEntities copy(EntityIdMinter minter) {
+        var copy = new CreatedEntities(minter);
+        copy.ids.addAll(ids);
+        return copy;
+    }
+
     /**
      * @param maps the node's maps, for the refusal: a copy, or the maps themselves read under the lock that blocks are
      *             applied under, since {@link OwnershipMaps} is not thread-safe

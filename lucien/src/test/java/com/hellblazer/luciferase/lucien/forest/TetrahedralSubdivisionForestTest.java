@@ -485,7 +485,10 @@ class TetrahedralSubdivisionForestTest {
 
         // For S1 type, centroid should differ from cube center
         // (exact values depend on S1 vertex coordinates)
-        // This test ensures we DON'T accidentally use cube center formula
+        // Type 1 has vertices (0,0,0), (h,0,0), (h,h,0) and (h,h,h); the centroid is their mean
+        assertEquals(0.75f * cellSize, centroid.x, 1e-3f);
+        assertEquals(0.5f * cellSize, centroid.y, 1e-3f);
+        assertEquals(0.25f * cellSize, centroid.z, 1e-3f);
     }
 
     @Test

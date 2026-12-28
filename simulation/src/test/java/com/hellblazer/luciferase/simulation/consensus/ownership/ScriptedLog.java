@@ -8,6 +8,8 @@ import com.hellblazer.delos.cryptography.Digest;
 import java.util.*;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeoutException;
+import java.util.function.Consumer;
+import java.util.function.Function;
 
 /**
  * An {@link OwnershipLog} that the test drives: it chooses the order of the batches, repeats them, loses submissions,
@@ -23,6 +25,8 @@ final class ScriptedLog {
         final Batch  batch;
         final byte[] bytes;
         private final CompletableFuture<Void> future;
+        /** Whether the submitting node is told when the future ends: {@link Port#submitWatched}. */
+        private       boolean                 watched;
 
         private Submission(Digest from, Batch batch, CompletableFuture<Void> future) {
             this.from = from;
@@ -45,6 +49,47 @@ final class ScriptedLog {
 
     Port port(Digest node) {
         return ports.computeIfAbsent(node, Port::new);
+    }
+
+    /**
+     * An independent copy: the blocks, what is pending or awaits its block, and where each node has got to. The nodes
+     * are not copied: each has to subscribe to its port again and say what hears of an ended submission.
+     *
+     * @param twins filled with the copy of each submission of this log
+     */
+    ScriptedLog copy(Map<Submission, Submission> twins) {
+        var copy = new ScriptedLog();
+        copy.members.addAll(members);
+        copy.blocks.addAll(blocks); // a block is not changed once it is there
+        copy.decoded.addAll(decoded);
+        ports.forEach((node, port) -> {
+            var twin = copy.port(node);
+            twin.cursor = port.cursor;
+            twin.stopped = port.stopped;
+        });
+        Function<Submission, Submission> twin = s -> twins.computeIfAbsent(s, copy::twin);
+        pending.forEach(s -> copy.pending.add(twin.apply(s)));
+        awaiting.forEach((height, own) -> copy.awaiting.put(height, own.stream().map(twin).toList()));
+        return copy;
+    }
+
+    /** A copy of a submission for this log, its future ended if the original's has, and watched if that one is. */
+    Submission twin(Submission original) {
+        var twin = new Submission(original.from, original.batch, new CompletableFuture<>());
+        if (original.future.isDone()) {
+            // What hung on the original has run; nothing is hung on the copy
+            original.future.whenComplete((v, e) -> {
+                if (e == null) {
+                    twin.future.complete(null);
+                } else {
+                    twin.future.completeExceptionally(e);
+                }
+            });
+            twin.watched = original.watched;
+        } else if (original.watched) {
+            port(twin.from).watch(twin);
+        }
+        return twin;
     }
 
     /** CHOAM's membership, the same for every node. */
@@ -157,6 +202,9 @@ final class ScriptedLog {
         private Subscriber   subscriber;
         private int          cursor;
         private boolean      stopped;
+        /** What hears that a watched submission of this node has ended. */
+        Consumer<BatchId>    whenEnded = id -> {
+        };
 
         private Port(Digest self) {
             this.self = self;
@@ -167,6 +215,17 @@ final class ScriptedLog {
             var future = new CompletableFuture<Void>();
             pending.add(new Submission(self, batch, future));
             return future;
+        }
+
+        /** {@link #submit}, and {@link #whenEnded} hears when the submission's future ends. */
+        void submitWatched(Batch batch) {
+            submit(batch);
+            watch(pending.getLast());
+        }
+
+        private void watch(Submission submission) {
+            submission.watched = true;
+            submission.future.whenComplete((v, e) -> whenEnded.accept(submission.batch.id()));
         }
 
         @Override

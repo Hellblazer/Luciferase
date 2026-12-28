@@ -323,6 +323,7 @@ public class DSOCAutoDisableTest {
             var stats = index.getDSOCStatistics();
             System.out.printf("%s Density %d - Time: %.2f ms, Entities: %d%n", 
                 indexType, density, avgTime / 1_000_000.0, stats.get("totalEntities"));
+            org.junit.jupiter.api.Assertions.assertEquals(density, index.entityCount(), "the density under test");
         }
     }
     

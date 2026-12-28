@@ -41,6 +41,11 @@ public interface RefinementExchange<Key extends SpatialKey<Key>, ID extends Enti
     /**
      * Request refinement from a remote partition asynchronously. A caller that stops waiting cancels the returned
      * future; an implementation releases the call to the remote partition when that happens.
+     * <p>
+     * The response carries the ghosts the remote partition now holds in the cells asked about, at or below them, each
+     * stamped with the rank and tree ID that partition publishes its ghosts under. Where ghosts are pushed, a ghost held
+     * of an entity is retired when the response places that entity, of that rank and tree, in a cell its own strictly
+     * contains. What a response leaves out stays as it is held.
      *
      * @param targetRank the rank of the target partition
      * @param treeId the tree ID to request refinement for

@@ -213,15 +213,36 @@ public class PrismDebuggerTest {
     public void testDistributionAtDifferentLevels() {
         var prism = createSamplePrism();
         var debugger = new PrismDebugger<>(prism);
-        
-        // Test distribution at different levels
-        for (byte level = 1; level <= 4; level++) {
-            var distribution = debugger.visualizeTriangularDistribution(level);
-            assertNotNull(distribution);
-            
-            System.out.println(String.format("\nTriangular Distribution at Level %d:", level));
-            System.out.println(distribution);
+        var counted = 0;
+
+        for (byte level = 1; level <= 8; level++) {
+            var x = new java.util.TreeMap<Integer, Integer>();
+            var y = new java.util.TreeMap<Integer, Integer>();
+            var z = new java.util.TreeMap<Integer, Integer>();
+            for (var key : prism.getSpatialKeys()) {
+                if (key.getLevel() == level) {
+                    var triangle = key.getTriangle();
+                    assertEquals(0, triangle.getHalf(), "precondition: every point has y <= x");
+                    var entities = prism.getEntityIdsAt(key).size();
+                    x.merge(triangle.getX(), entities, Integer::sum);
+                    y.merge(triangle.getY(), entities, Integer::sum);
+                    z.merge(key.getLine().getZ(), entities, Integer::sum);
+                    counted += entities;
+                }
+            }
+
+            assertEquals(String.format("Triangular Subdivision Distribution at Level %d\n", level)
+                         + "===============================================\n" + "X-Axis Distribution:\n"
+                         + axis("X", x) + "\nY-Axis Distribution:\n" + axis("Y", y) + "\nZ-Axis Distribution:\n"
+                         + axis("Z", z), debugger.visualizeTriangularDistribution(level));
         }
+        assertEquals(prism.entityCount(), counted, "every entity is in the distribution of its level");
+    }
+
+    private static String axis(String name, java.util.Map<Integer, Integer> counts) {
+        var lines = new StringBuilder();
+        counts.forEach((at, entities) -> lines.append(String.format("  %s=%d: %d entities\n", name, at, entities)));
+        return lines.toString();
     }
 
     @Test

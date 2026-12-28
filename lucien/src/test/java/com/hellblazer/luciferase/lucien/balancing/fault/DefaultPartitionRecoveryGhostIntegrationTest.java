@@ -60,29 +60,18 @@ class DefaultPartitionRecoveryGhostIntegrationTest {
         recovery.enableSimulatedRecovery();
     }
 
-    /**
-     * Test that setGhostManager stores the ghost manager reference.
-     * <p>
-     * Expected behavior: After calling setGhostManager(), the ghost manager
-     * should be stored and available for recovery operations.
-     */
+    /** The manager set is the one recovery validates: one with no ghost layer to give fails it. */
     @Test
     @SuppressWarnings("unchecked")
-    void testSetGhostManagerStoresReference() {
-        // Create a mock ghost manager
-        var ghostManager = Mockito.mock(DistributedGhostManager.class);
-        var ghostLayer = Mockito.mock(GhostLayer.class);
+    void testSetGhostManagerStoresReference() throws Exception {
+        var ghostManager = Mockito.mock(DistributedGhostManager.class); // getGhostLayer() answers null
+        recovery.setGhostManager(ghostManager);
 
-        // Configure mock to return ghost layer
-        Mockito.when(ghostManager.getGhostLayer()).thenReturn(ghostLayer);
+        var result = recovery.recover(partitionId, new SimpleFaultHandler(FaultConfiguration.defaultConfig())).get();
 
-        // Set the ghost manager
-        assertDoesNotThrow(() -> recovery.setGhostManager(ghostManager),
-                          "setGhostManager should not throw");
-
-        // Verify that subsequent recovery operations can use the ghost manager
-        // This is indirectly verified by the fact that recovery doesn't fail
-        assertNotNull(recovery, "Recovery should be configured with ghost manager");
+        assertFalse(result.success(), result::toString);
+        assertTrue(result.statusMessage().contains("Ghost layer is null"), result::statusMessage);
+        Mockito.verify(ghostManager).getGhostLayer();
     }
 
     /**
@@ -140,15 +129,10 @@ class DefaultPartitionRecoveryGhostIntegrationTest {
                   "Simulated recovery should complete without a ghost manager (scaffolding, not real state restoration)");
     }
 
-    /**
-     * Test that ghost manager can be updated after initial setup.
-     * <p>
-     * Expected behavior: Calling setGhostManager() multiple times should
-     * update the reference correctly.
-     */
+    /** A ghost manager set after another takes its place: recovery reads the second's layer and not the first's. */
     @Test
     @SuppressWarnings("unchecked")
-    void testGhostManagerCanBeUpdated() {
+    void testGhostManagerCanBeUpdated() throws Exception {
         // Set first ghost manager
         var ghostManager1 = Mockito.mock(DistributedGhostManager.class);
         var ghostLayer1 = Mockito.mock(GhostLayer.class);
@@ -161,7 +145,12 @@ class DefaultPartitionRecoveryGhostIntegrationTest {
         var ghostLayer2 = Mockito.mock(GhostLayer.class);
         Mockito.when(ghostManager2.getGhostLayer()).thenReturn(ghostLayer2);
 
-        assertDoesNotThrow(() -> recovery.setGhostManager(ghostManager2),
-                          "setGhostManager should allow updates");
+        recovery.setGhostManager(ghostManager2);
+
+        var result = recovery.recover(partitionId, new SimpleFaultHandler(FaultConfiguration.defaultConfig())).get();
+
+        assertRecovered(result, "Recovery should succeed with the second ghost manager");
+        Mockito.verify(ghostManager2, Mockito.atLeastOnce()).getGhostLayer();
+        Mockito.verify(ghostManager1, Mockito.never()).getGhostLayer();
     }
 }

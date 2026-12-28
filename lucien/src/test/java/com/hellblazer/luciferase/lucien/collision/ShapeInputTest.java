@@ -9,6 +9,7 @@ import javax.vecmath.Point3f;
 import javax.vecmath.Vector3f;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /**
@@ -59,7 +60,9 @@ class ShapeInputTest {
                                                 new OrientedBoxShape(new Point3f(), new Vector3f(1, 1, 1),
                                                                      upright) }) {
             shape.translate(new Vector3f(Float.POSITIVE_INFINITY, 0, 0));
-            assertDoesNotThrow(shape::copy);
+            var copy = assertDoesNotThrow(shape::copy);
+            assertEquals(shape.getClass(), copy.getClass());
+            assertEquals(shape.getPosition(), copy.getPosition(), "the copy is where the shape is");
         }
     }
 }

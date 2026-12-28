@@ -177,6 +177,18 @@ public class CellViewsTest {
                         "Incorrect Y scale at level " + level);
                     assertEquals(cellSize, meshTransform.getMzz(), 0.001, 
                         "Incorrect Z scale at level " + level);
+                    
+                    // The rendered vertices are the tet's vertices
+                    var rendered = new java.util.HashSet<javafx.geometry.Point3D>();
+                    var points = mesh.getPoints();
+                    for (int i = 0; i < points.size(); i += 3) {
+                        rendered.add(meshTransform.transform(points.get(i), points.get(i + 1), points.get(i + 2)));
+                    }
+                    var expected = new java.util.HashSet<javafx.geometry.Point3D>();
+                    for (var v : tet.coordinates()) {
+                        expected.add(new javafx.geometry.Point3D(v.x, v.y, v.z));
+                    }
+                    assertEquals(expected, rendered, "Misplaced " + tet);
                 }
             }
         }

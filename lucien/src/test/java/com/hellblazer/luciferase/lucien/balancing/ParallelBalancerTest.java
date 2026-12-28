@@ -97,8 +97,9 @@ public class ParallelBalancerTest {
         assertNotNull(balancer, "Balancer should be created");
         assertNotNull(mockGhostManager, "Ghost manager should be available");
 
-        assertDoesNotThrow(() -> balancer.exchangeGhosts(mockGhostManager),
-                          "Ghost exchange should not throw");
+        var outcome = assertDoesNotThrow(() -> balancer.exchangeGhosts(mockGhostManager),
+                                         "Ghost exchange should not throw");
+        assertEquals(DistributedGhostManager.SyncOutcome.COMPLETE, outcome);
     }
 
     @Test

@@ -116,6 +116,31 @@ class CrossPartitionPublishedGhostBalanceTest {
         assertNoViolations(coarse);
     }
 
+    /**
+     * The fine cell is inside the coarse cell's neighbour of the coarse size, but does not touch the coarse cell. The
+     * coarse partition has nothing to refine, so reporting it as a violation left a balance that could never converge.
+     */
+    @Test
+    void aFineCellThatDoesNotTouchTheCoarseCellAcrossTheBoundaryIsNoViolation() throws Exception {
+        var network = new Network<MortonKey>();
+        var fine = rank(0, octree(), network);
+        var coarse = rank(1, octree(), network);
+        coarse.index.insert(new Point3f(2148, 2148, 2148), COARSE, "coarse"); // [2048, 4096) on each axis
+        fine.index.insert(new Point3f(5700, 2148, 2148), FINE, "apart");       // [5632, 6144) in x
+        ownedByTheOther(fine);
+        fine.ghosts.publish();
+        coarse.ghosts.publish();
+
+        var results = balance(fine, coarse);
+
+        for (var result : results) {
+            assertTrue(result.successful(), result.message());
+            assertEquals(0, result.refinementsApplied());
+        }
+        assertNoViolations(fine);
+        assertNoViolations(coarse);
+    }
+
     @Test
     void aBalancedForestConvergesInTwoRounds() throws Exception {
         var network = new Network<MortonKey>();
@@ -185,7 +210,7 @@ class CrossPartitionPublishedGhostBalanceTest {
     @Test
     void aResponsesGhostThatTheFetchHasGivenIsNotAddedAgain() {
         assertEquals(2, ghostsAfterAResponse(true), "the one held, and the one only the response had");
-        assertEquals(3, ghostsAfterAResponse(false), "where ghosts are pushed, a response's ghosts are all added");
+        assertEquals(2, ghostsAfterAResponse(false), "where ghosts are pushed, the one held is replaced");
     }
 
     /** The ghosts held after a round whose response brings the one held and one more. */

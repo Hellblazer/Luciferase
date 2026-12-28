@@ -155,6 +155,7 @@ public class PrismCollisionDetectorTest {
         
         // Should detect collision if they overlap
         assertNotNull(result);
+        assertTrue(result.collides, "the level-1 prism lies inside the root prism");
     }
     
     @Test
@@ -167,6 +168,7 @@ public class PrismCollisionDetectorTest {
         
         // Edge-on collision might or might not be detected as collision
         assertNotNull(result);
+        assertTrue(result.collides, "the level-1 prism lies inside the root prism");
     }
     
     @Test
@@ -179,6 +181,7 @@ public class PrismCollisionDetectorTest {
         
         // Vertex collision might or might not be detected
         assertNotNull(result);
+        assertTrue(result.collides, "the level-1 prism lies inside the root prism");
     }
     
     @Test

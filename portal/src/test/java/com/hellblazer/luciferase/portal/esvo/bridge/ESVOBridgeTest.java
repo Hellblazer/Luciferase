@@ -139,8 +139,8 @@ class ESVOBridgeTest {
         
         var result = bridge.castRay(origin, direction);
         
-        assertNotNull(result, "Ray cast should return a result");
-        // Note: Whether hit() is true depends on octree structure
+        // The ray starts inside the solid block
+        assertHit(origin, direction, result);
     }
     
     @Test
@@ -153,7 +153,7 @@ class ESVOBridgeTest {
         
         var result = bridge.castRay(octree, origin, direction);
         
-        assertNotNull(result, "Ray cast with explicit octree should return result");
+        assertHit(origin, direction, result);
     }
     
     @Test
@@ -271,11 +271,52 @@ class ESVOBridgeTest {
             new Vector3f(0.577f, 0.577f, 0.577f) // Diagonal
         );
         
+        var hits = 0;
         for (var origin : origins) {
             for (var direction : directions) {
                 var result = bridge.castRay(origin, direction);
-                assertNotNull(result, "Each ray cast should return a result");
+                assertEquals(meetsBlock(origin, direction), result.hit, origin + " toward " + direction);
+                if (result.hit) {
+                    assertHit(origin, direction, result);
+                    hits++;
+                }
             }
+        }
+        // 4 from the center, 2 of the 4 from (0.2, 0.3, 0.4), none from (0.8, 0.7, 0.6)
+        assertEquals(6, hits);
+    }
+
+    /**
+     * {@code createSimpleVoxelCube(16)} fills the voxels [4, 12) of 16 in each axis, which is the block
+     * [0.25, 0.75]^3 of the unit cube the rays are cast in.
+     */
+    private static boolean meetsBlock(Vector3f origin, Vector3f direction) {
+        var o = new float[] { origin.x, origin.y, origin.z };
+        var d = new float[] { direction.x, direction.y, direction.z };
+        var enter = 0.0f;
+        var exit = Float.MAX_VALUE;
+        for (int axis = 0; axis < 3; axis++) {
+            if (d[axis] == 0) {
+                if (o[axis] < 0.25f || o[axis] > 0.75f) {
+                    return false;
+                }
+            } else {
+                var a = (0.25f - o[axis]) / d[axis];
+                var b = (0.75f - o[axis]) / d[axis];
+                enter = Math.max(enter, Math.min(a, b));
+                exit = Math.min(exit, Math.max(a, b));
+            }
+        }
+        return enter <= exit;
+    }
+
+    private static void assertHit(Vector3f origin, Vector3f direction,
+                                  com.hellblazer.luciferase.esvo.traversal.StackBasedRayTraversal.DeepTraversalResult result) {
+        assertTrue(result.hit, "hit expected from " + origin + " toward " + direction);
+        for (var coordinate : new float[] { result.hitPoint.x, result.hitPoint.y, result.hitPoint.z }) {
+            assertTrue(coordinate >= 0.25f - 1e-3f && coordinate <= 0.75f + 1e-3f,
+                       "hit point " + result.hitPoint + " outside the filled block, from " + origin + " toward "
+                       + direction);
         }
     }
     

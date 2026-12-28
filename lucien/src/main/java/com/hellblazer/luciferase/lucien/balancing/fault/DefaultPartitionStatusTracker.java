@@ -61,9 +61,14 @@ public class DefaultPartitionStatusTracker extends SimpleFaultHandler
         super(config);
     }
 
+    /**
+     * Sets the one clock: it stamps the status changes, the views and events of {@link SimpleFaultHandler}, the history,
+     * and the "now" that {@link #getTimeSinceLastHealthy} measures to.
+     */
     @Override
     public void setClock(Clock clock) {
-        this.clock = Objects.requireNonNull(clock, "clock must not be null");
+        super.setClock(clock);
+        this.clock = clock;
     }
 
     @Override
@@ -107,56 +112,19 @@ public class DefaultPartitionStatusTracker extends SimpleFaultHandler
 
         super.markHealthy(partitionId);
 
-        // Record timestamp
-        var now = Instant.ofEpochMilli(clock.currentTimeMillis());
-        lastHealthyTime.put(partitionId, now);
-
-        // Record in history
-        recordStatusTransition(partitionId, PartitionStatus.HEALTHY, "Marked healthy");
+        // Also when the partition was healthy already, which is no change of status
+        lastHealthyTime.put(partitionId, Instant.ofEpochMilli(clock.currentTimeMillis()));
     }
 
+    /** Records the change in the history, and counts it as a transition. */
     @Override
-    public void reportHeartbeatFailure(UUID partitionId, UUID nodeId) {
-        Objects.requireNonNull(partitionId, "partitionId must not be null");
-        Objects.requireNonNull(nodeId, "nodeId must not be null");
-
-        super.reportHeartbeatFailure(partitionId, nodeId);
-        recordStatusTransition(partitionId, PartitionStatus.SUSPECTED, "Heartbeat failure for node " + nodeId);
-    }
-
-    @Override
-    public void reportBarrierTimeout(UUID partitionId) {
-        Objects.requireNonNull(partitionId, "partitionId must not be null");
-
-        super.reportBarrierTimeout(partitionId);
-        recordStatusTransition(partitionId, PartitionStatus.FAILED, "Barrier timeout");
-    }
-
-    @Override
-    public void reportSyncFailure(UUID partitionId) {
-        Objects.requireNonNull(partitionId, "partitionId must not be null");
-
-        super.reportSyncFailure(partitionId);
-        recordStatusTransition(partitionId, PartitionStatus.FAILED, "Sync failure");
-    }
-
-    /**
-     * Record a status transition in history and update transition count.
-     *
-     * @param partitionId ID of the partition
-     * @param status new status
-     * @param reason description of reason for transition
-     */
-    private void recordStatusTransition(UUID partitionId, PartitionStatus status,
-                                        String reason) {
-        var now = Instant.ofEpochMilli(clock.currentTimeMillis());
-        var entry = new StatusHistoryEntry(status, now, reason);
-
-        // Add to history
-        statusHistory.computeIfAbsent(partitionId, k -> new CopyOnWriteArrayList<>())
-                .add(entry);
-
-        // Increment transition count
-        transitionCounts.compute(partitionId, (k, v) -> (v == null ? 1 : v + 1));
+    protected void statusChanged(PartitionChangeEvent event) {
+        var at = Instant.ofEpochMilli(event.timestamp());
+        if (event.newStatus() == PartitionStatus.HEALTHY) {
+            lastHealthyTime.put(event.partitionId(), at);
+        }
+        statusHistory.computeIfAbsent(event.partitionId(), k -> new CopyOnWriteArrayList<>())
+                     .add(new StatusHistoryEntry(event.newStatus(), at, event.reason()));
+        transitionCounts.merge(event.partitionId(), 1, Integer::sum);
     }
 }

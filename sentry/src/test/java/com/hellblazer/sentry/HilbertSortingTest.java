@@ -100,7 +100,9 @@ public class HilbertSortingTest {
             }
         }
         
-        return (System.nanoTime() - startTime) / iterations;
+        var elapsed = (System.nanoTime() - startTime) / iterations;
+        assertEquals(vertices.size(), grid.size(), "every point is inserted, sorted or not");
+        return elapsed;
     }
     
     private void testScaling(Random entropy, Point3f center) {
@@ -171,7 +173,7 @@ public class HilbertSortingTest {
     
     private long measureMovementTest(MutableGrid grid, List<Vertex> sites, Random entropy, 
                                    int iterations, boolean useSort, HilbertCurveComparator comparator) {
-        // Clone sites to avoid side effects
+        // A copy, so that sorting does not change the caller's order
         List<Vertex> workingSites = new ArrayList<>(sites);
         
         long startTime = System.nanoTime();
@@ -191,11 +193,14 @@ public class HilbertSortingTest {
                 Collections.sort(workingSites, comparator);
             }
             
-            // Rebuild grid
-            grid.rebuild(entropy);
+            // Rebuild grid, inserting in the order of the working list
+            grid.rebuild(workingSites, entropy);
         }
         
-        return (System.nanoTime() - startTime) / iterations;
+        var elapsed = (System.nanoTime() - startTime) / iterations;
+        TetrahedralizationInvariants.assertWellFormed(grid, sites.size());
+        TetrahedralizationInvariants.assertDelaunay(grid);
+        return elapsed;
     }
     
     @Test

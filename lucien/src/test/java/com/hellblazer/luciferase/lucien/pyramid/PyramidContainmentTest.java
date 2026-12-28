@@ -187,8 +187,9 @@ class PyramidContainmentTest {
         // Pyramid at level 5 — well before max refinement — to test deeper recursion
         var p = new Pyramid(0, 0, 0, (byte) 5, Pyramid.TYPE_7);
         var centroid = p.centroid();
-        assertDoesNotThrow(() -> PyramidContainment.contains(p, centroid),
-                           "Should terminate for level-5 pyramid");
+        assertTrue(assertDoesNotThrow(() -> PyramidContainment.contains(p, centroid),
+                                      "Should terminate for level-5 pyramid"),
+                   "a pyramid contains its centroid");
     }
 
     // -----------------------------------------------------------------------

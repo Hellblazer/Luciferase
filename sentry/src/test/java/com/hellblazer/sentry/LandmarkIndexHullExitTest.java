@@ -185,6 +185,9 @@ public class LandmarkIndexHullExitTest {
             Tetrahedron t = grid.locate(p, entropy);
             assertNotNull(t,
                 "locate must not return null for a contained point: " + p);
+            for (var face : Grid.VERTICES) {
+                assertTrue(t.orientationWrt(face, p) >= 0, "the located tetrahedron does not contain " + p);
+            }
         }
     }
 }

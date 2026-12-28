@@ -103,13 +103,10 @@ public class ScaledCellViewsTest {
         double scale10 = transform10.getMxx();
         double scale20 = transform20.getMxx();
         
-        // Finer levels should have larger scale factors
-        assertTrue(scale10 > scale0);
-        assertTrue(scale20 > scale10);
-        
-        // Scale ratios should match level differences
-        assertEquals(Math.pow(2, 10), scale10 / scale0, 0.001);
-        assertEquals(Math.pow(2, 10), scale20 / scale10, 0.001);
+        // The root cell spans the view, and a cell ten levels down is 2^10 times smaller
+        assertEquals(1000.0, scale0, 1e-9);
+        assertEquals(Math.pow(2, 10), scale0 / scale10, 1e-9);
+        assertEquals(Math.pow(2, 10), scale10 / scale20, 1e-9);
     }
     
     @Test
@@ -139,28 +136,65 @@ public class ScaledCellViewsTest {
         // Create a tetrahedron
         // Cell size at level 10 is 2048
         Tet tet = new Tet(2048, 2048, 2048, (byte) 10, (byte) 0);
-        scaledCellViews.createMeshView(tet);
+        assertRendersAt(tet, scaledCellViews.createMeshView(tet));
         
         // Clear cache
         scaledCellViews.clearTransformCache();
         
-        // Should still be able to create new views
-        MeshView meshAfterClear = scaledCellViews.createMeshView(tet);
-        assertNotNull(meshAfterClear);
+        // A view made after the clear renders the same cell
+        assertRendersAt(tet, scaledCellViews.createMeshView(tet));
     }
     
     @Test
     void testExtremeCoordinates() {
         // Test near origin
         Tet nearOrigin = new Tet(10, 10, 10, (byte) 20, (byte) 0);
-        MeshView meshNearOrigin = scaledCellViews.createMeshView(nearOrigin);
-        assertNotNull(meshNearOrigin);
+        assertRendersAt(nearOrigin, scaledCellViews.createMeshView(nearOrigin));
         
         // Test near maximum coordinates
         // Cell size at level 5 is 65536
         int alignedNearMax = 65536 * 16; // 1048576, which is aligned
         Tet nearMaxTet = new Tet(alignedNearMax, alignedNearMax, alignedNearMax, (byte) 5, (byte) 0);
-        MeshView meshNearMax = scaledCellViews.createMeshView(nearMaxTet);
-        assertNotNull(meshNearMax);
+        assertRendersAt(nearMaxTet, scaledCellViews.createMeshView(nearMaxTet));
+    }
+
+    /** CellViews (index units), ScaledCellViews and ScalingStrategy place the same unit cell at the same view place. */
+    @Test
+    void testViewClassesAgreeOnOneCell() {
+        var tet = new Tet(2048, 4096, 6144, (byte) 10, (byte) 0);
+        var strategy = scaledCellViews.getScalingStrategy();
+        var anchor = tet.anchor();
+        var fromStrategy = strategy.createTransform(tet.l(), strategy.normalize(anchor.x, anchor.y, anchor.z));
+        var fromScaled = scaledCellViews.calculateTransform(tet);
+        var inIndexSpace = new CellViews().calculateTransform(tet);
+
+        for (var unit : new javafx.geometry.Point3D[] { new javafx.geometry.Point3D(0, 0, 0),
+                                                       new javafx.geometry.Point3D(1, 0, 0),
+                                                       new javafx.geometry.Point3D(1, 1, 1) }) {
+            var index = inIndexSpace.transform(unit);
+            var expected = new javafx.geometry.Point3D(toView((int) index.getX()), toView((int) index.getY()),
+                                                       toView((int) index.getZ()));
+            assertEquals(0.0, expected.distance(fromScaled.transform(unit)), 1e-9, "ScaledCellViews at " + unit);
+            assertEquals(0.0, expected.distance(fromStrategy.transform(unit)), 1e-9, "ScalingStrategy at " + unit);
+        }
+    }
+
+    /** The mesh's vertices are the tet's vertices, with the index domain [0, 2^21] mapped onto [-500, 500]. */
+    private static void assertRendersAt(Tet tet, MeshView view) {
+        var transform = view.getTransforms().get(0);
+        var points = ((javafx.scene.shape.TriangleMesh) view.getMesh()).getPoints();
+        var rendered = new java.util.HashSet<javafx.geometry.Point3D>();
+        for (int i = 0; i < points.size(); i += 3) {
+            rendered.add(transform.transform(points.get(i), points.get(i + 1), points.get(i + 2)));
+        }
+        var expected = new java.util.HashSet<javafx.geometry.Point3D>();
+        for (var v : tet.coordinates()) {
+            expected.add(new javafx.geometry.Point3D(toView(v.x), toView(v.y), toView(v.z)));
+        }
+        assertEquals(expected, rendered, tet.toString());
+    }
+
+    private static double toView(int coordinate) {
+        return ((double) coordinate / (1 << 21) - 0.5) * 1000.0;
     }
 }

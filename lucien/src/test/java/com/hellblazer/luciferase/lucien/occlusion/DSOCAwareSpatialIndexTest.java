@@ -219,6 +219,9 @@ public class DSOCAwareSpatialIndexTest {
         var visibleSet = new HashSet<LongEntityID>();
         visibleSet.add(entityId);
         index.updateVisibilityStates(visibleSet);
+
+        org.junit.jupiter.api.Assertions.assertEquals(new Point3f(20, 20, 20), index.getEntityPosition(entityId),
+                                                      "the forced entity is at its new position");
     }
     
     @Test

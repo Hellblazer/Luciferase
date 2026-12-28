@@ -7,6 +7,11 @@ import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.luciferase.lucien.tetree.TetreeKey;
 
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.ObjectInputStream;
+import java.io.ObjectOutputStream;
 import java.util.*;
 import java.util.stream.Stream;
 
@@ -32,7 +37,7 @@ final class World {
     static final UUID BUBBLE_B = new UUID(0, 2);
     static final UUID BUBBLE_C = new UUID(0, 3);
 
-    final ScriptedLog              log   = new ScriptedLog();
+    final ScriptedLog              log;
     final Map<Digest, TestNode>    nodes = new LinkedHashMap<>();
     final Map<Digest, String>      names = new HashMap<>();
     private final Random           runs;
@@ -51,7 +56,8 @@ final class World {
     private final Map<String, Set<Digest>> creators = new HashMap<>();
 
     /** The maps the whole log gives: what I2 calls "the map". Replayed as blocks come. */
-    private final OwnershipMaps       whole    = new OwnershipMaps();
+    private final OwnershipMaps       whole;
+    private final CheckpointCache     wholeCheckpoint = new CheckpointCache();
     private int                       replayed;
     private boolean                   unreadable;
     /**
@@ -237,8 +243,71 @@ final class World {
     }
 
     private World(long seed) {
+        this.log = new ScriptedLog();
+        this.whole = new OwnershipMaps();
         this.runs = new Random(seed);
         this.identifiers = new Random(~seed);
+    }
+
+    private World(World from) {
+        var twins = new HashMap<ScriptedLog.Submission, ScriptedLog.Submission>();
+        log = from.log.copy(twins);
+        whole = from.whole.copy();
+        runs = copy(from.runs);
+        identifiers = copy(from.identifiers);
+        from.nodes.forEach((digest, node) -> nodes.put(digest, new TestNode(this, node)));
+        names.putAll(from.names);
+        minted.addAll(from.minted);
+        tick = from.tick;
+        checking = from.checking;
+        from.queued.forEach(s -> queued.add(twins.computeIfAbsent(s, log::twin)));
+        cutOff.addAll(from.cutOff);
+        from.creators.forEach((id, of) -> creators.put(id, new HashSet<>(of)));
+        replayed = from.replayed;
+        unreadable = from.unreadable;
+        shown.putAll(from.shown);
+        everMoved.addAll(from.everMoved);
+        from.ended.forEach((id, of) -> ended.put(id, new HashSet<>(of)));
+        from.openings.forEach((node, at) -> openings.put(node, new TreeMap<>(at)));
+        dead.addAll(from.dead);
+        inLog.addAll(from.inLog);
+        firstAt.putAll(from.firstAt);
+        current.putAll(from.current);
+        from.closed.forEach((node, runs) -> closed.put(node, new HashSet<>(runs)));
+        livesKeptApart = from.livesKeptApart;
+        lives.putAll(from.lives);
+        asked.addAll(from.asked);
+        holdMail = from.holdMail;
+        mail.addAll(from.mail);
+        handed = from.handed;
+        ageing = from.ageing;
+        ages.putAll(from.ages);
+        sentAt.putAll(from.sentAt);
+        goBack.addAll(from.goBack);
+        wentBack = from.wentBack;
+        departed.addAll(from.departed);
+    }
+
+    /**
+     * An independent copy of the world as it stands, between two steps: what is done to either leaves the other as it
+     * is. {@link OwnershipCopyTest} fails when a field is added here, or to a class copied with it, and not copied.
+     */
+    World copy() {
+        return new World(this);
+    }
+
+    private static Random copy(Random source) {
+        try {
+            var bytes = new ByteArrayOutputStream();
+            try (var out = new ObjectOutputStream(bytes)) {
+                out.writeObject(source);
+            }
+            try (var in = new ObjectInputStream(new ByteArrayInputStream(bytes.toByteArray()))) {
+                return (Random) in.readObject();
+            }
+        } catch (IOException | ClassNotFoundException e) {
+            throw new AssertionError(e);
+        }
     }
 
     long freshRun() {
@@ -332,11 +401,11 @@ final class World {
         byte[] before = null;
         var height = node.log.height() + 1;
         if (node.alive && node.log.behind() && dead.contains(height)) {
-            before = node.maps.checkpoint();
+            before = node.checkpoint();
         }
         node.log.deliver();
         if (before != null) {
-            assertArrayEquals(before, node.maps.checkpoint(),
+            assertArrayEquals(before, node.checkpoint(),
                               () -> "I4: " + node + " changed on the batch at height " + height);
         }
         check();
@@ -609,7 +678,10 @@ final class World {
         var map = whole.ownership();
         for (var node : nodes.values()) {
             if (node.alive && node.failure == null && !node.log.behind()) {
-                assertEquals(whole, node.maps, () -> "I5: " + node + " differs from a replay of the log");
+                // Maps are equal when their checkpoints are; assertEquals is left to say how they are not.
+                if (!Arrays.equals(wholeCheckpoint.of(whole), node.checkpoint())) {
+                    assertEquals(whole, node.maps, () -> "I5: " + node + " differs from a replay of the log");
+                }
             }
         }
         // In the map and not removed: run, or waited for, or frozen at the owner, or the owner cannot run it now.

@@ -31,11 +31,14 @@ import static org.junit.jupiter.api.Assertions.*;
  * that is asked for things while its run closes, and one handover with its state message, its arrival and its release in
  * every order, with either node stopping at any point.
  */
-// A guard against a search that does not end, not a bound on speed. The longest method takes about 40 s on a cloud machine
-// with four cores, and took 67 s on a slow one on 2026-12-28, which a guard of 60 s failed. The guard is several times
-// the honest time so that a slow machine does not look like a hang.
+// A guard against a search that does not end, not a bound on speed. The longest method took about 40 s on a cloud machine
+// with four cores, and 67 s on a slow one on 2026-12-28, which a guard of 60 s failed, when a branch replayed its
+// schedule on a new world. A branch now copies the world, and the class takes a third of the time it did. The guard stays
+// several times the honest time so that a slow machine does not look like a hang.
 @Timeout(300)
 class OwnershipExhaustiveScheduleTest {
+
+    private final MessageDigest digest = sha256();
 
     /** The one entity of a schedule, as minted: every replay of a world gives it the same identifier. */
     private String entity;
@@ -155,9 +158,12 @@ class OwnershipExhaustiveScheduleTest {
         var pending = world.log.pending().stream().map(s -> s.batch.id().toString()).sorted().toList();
         key.append(pending);
         for (var node : List.of(world.a(), world.b())) {
-            key.append(node.log.height())
-               .append(Arrays.toString(node.maps.checkpoint()))
-               .append(node.outbox)
+            // The checkpoint goes into the digest as the bytes it is, after its length.
+            var checkpoint = node.checkpoint();
+            key.append(node.log.height()).append('#').append(checkpoint.length).append(':');
+            add(key);
+            digest.update(checkpoint);
+            key.append(node.outbox)
                .append(node.states)
                .append(node.store)
                .append(node.copies)
@@ -169,9 +175,19 @@ class OwnershipExhaustiveScheduleTest {
                .append(node.ended)
                .append(node.removing);
         }
+        add(key);
+        return HexFormat.of().formatHex(digest.digest());
+    }
+
+    /** Feeds what {@code text} holds to the digest and empties it. */
+    private void add(StringBuilder text) {
+        digest.update(text.toString().getBytes(StandardCharsets.UTF_8));
+        text.setLength(0);
+    }
+
+    private static MessageDigest sha256() {
         try {
-            var digest = MessageDigest.getInstance("SHA-256");
-            return HexFormat.of().formatHex(digest.digest(key.toString().getBytes(StandardCharsets.UTF_8)));
+            return MessageDigest.getInstance("SHA-256");
         } catch (NoSuchAlgorithmException e) {
             throw new IllegalStateException(e);
         }
@@ -202,9 +218,10 @@ class OwnershipExhaustiveScheduleTest {
     private long                    ends;
 
     /**
-     * A new world that has taken the schedule. The setup is the same every time and a search has checked each prefix
-     * of a schedule when it first reached it, so the setup is checked on the empty schedule alone and otherwise only
-     * what the last step did.
+     * A new world that has taken the schedule, for a search's first state and for an end whose world a longer schedule
+     * has taken; a branch otherwise takes a {@link World#copy}. The setup is the same every time and a search has
+     * checked each prefix of a schedule when it first reached it, so the setup is checked on the empty schedule alone and
+     * otherwise only what the last step did.
      */
     private <S> World replay(List<S> path, Function<Boolean, World> setup, BiConsumer<World, S> take) {
         var world = setup.apply(path.isEmpty());
@@ -249,7 +266,7 @@ class OwnershipExhaustiveScheduleTest {
             longer.add(step);
             schedules += search(movedBefore, longer,
                                 step.kind == Kind.CRASH_A || step.kind == Kind.CRASH_B ? step.kind : crash,
-                                step == next.getLast() ? world : null);
+                                step == next.getLast() ? world : world.copy());
         }
         memo.put(key, schedules);
         return schedules;
@@ -370,7 +387,7 @@ class OwnershipExhaustiveScheduleTest {
             longer.add(step);
             // If the last step leaves the state as it was, the world still stands for it below.
             var more = searchLagging(longer, disturbed || step.kind == Lag.LOSE || step.kind == Lag.CANCEL, key,
-                                     step == next.getLast() ? world : null);
+                                     step == next.getLast() ? world : world.copy());
             schedules += Math.max(0, more);
         }
         if (schedules == 0) {
@@ -561,7 +578,7 @@ class OwnershipExhaustiveScheduleTest {
         for (var step : next) {
             var longer = new ArrayList<>(path);
             longer.add(step);
-            var more = searchClosing(longer, key, step == next.getLast() ? world : null, refusal);
+            var more = searchClosing(longer, key, step == next.getLast() ? world : world.copy(), refusal);
             if (step.kind == Gap.TICK_A && more == null && quiet) {
                 // A has nothing left to do: the schedule may end here, or go on with something more asked of A.
                 gapEnd(world, path, refusal);
@@ -729,7 +746,7 @@ class OwnershipExhaustiveScheduleTest {
         for (var step : next) {
             var longer = new ArrayList<>(path);
             longer.add(step);
-            var more = searchHandover(trouble, longer, key, step == next.getLast() ? world : null);
+            var more = searchHandover(trouble, longer, key, step == next.getLast() ? world : world.copy());
             if (more >= 0) {
                 schedules += more;
                 over &= step.kind.compareTo(Hand.REMOVE) >= 0;

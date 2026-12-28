@@ -16,6 +16,7 @@
  */
 package com.hellblazer.luciferase.lucien.occlusion;
 
+import java.util.List;
 import com.hellblazer.luciferase.lucien.octree.Octree;
 import com.hellblazer.luciferase.lucien.tetree.Tetree;
 import com.hellblazer.luciferase.lucien.entity.EntityIDGenerator;
@@ -201,25 +202,27 @@ public class DSOCIntegrationTest {
     
     @Test
     void testResetDSOCStatistics() {
-        EntityIDGenerator<UUIDEntityID> idGenerator = new UUIDGenerator();
-        Octree<UUIDEntityID, String> octree = new Octree<>(idGenerator);
-        
-        // Enable DSOC
-        octree.enableDSOC(config, 512, 512);
-        
-        // Add entity and perform some operations
-        UUIDEntityID id = idGenerator.generateID();
-        octree.insert(id, new Point3f(50, 50, 50), (byte) 10, "Entity", null);
-        
-        octree.nextFrame();
-        octree.nextFrame();
-        
-        // Reset statistics
-        octree.resetDSOCStatistics();
-        
-        // Statistics should be reset
-        Map<String, Object> stats = octree.getDSOCStatistics();
-        assertNotNull(stats);
+        // 100 entities behind 5 occluders: the first cull finds the occluders and allocates the Z-buffer, the second
+        // tests nodes and entities against it
+        var scene = new DsocOcclusionScene(DsocOcclusionScene.TETREE, 100, 5, 20_261_220L);
+        scene.index.enableDSOC(scene.config(), 512, 512);
+        scene.applyCameraToIndex();
+        for (int cull = 0; cull < 2; cull++) {
+            scene.index.nextFrame();
+            scene.index.frustumCullVisible(scene.frustum, scene.eye);
+        }
+        var counters = List.of("nodesTested", "entitiesTested", "entitiesVisible", "occludersRendered");
+        var before = scene.index.getDSOCStatistics();
+        for (var counter : counters) {
+            assertTrue((Long) before.get(counter) > 0, counter + " counted by the DSOC cull: " + before);
+        }
+
+        scene.index.resetDSOCStatistics();
+
+        var after = scene.index.getDSOCStatistics();
+        for (var counter : counters) {
+            assertEquals(0L, after.get(counter), counter);
+        }
     }
     
     // Helper methods

@@ -158,5 +158,10 @@ class ObjectPoolsTest {
         assertDoesNotThrow(() -> ObjectPools.returnArrayList(null));
         assertDoesNotThrow(() -> ObjectPools.returnHashSet(null));
         assertDoesNotThrow(() -> ObjectPools.returnPriorityQueue(null));
+
+        // the nulls did not enter the pools
+        assertNotNull(ObjectPools.borrowArrayList());
+        assertNotNull(ObjectPools.borrowHashSet());
+        assertNotNull(ObjectPools.borrowPriorityQueue());
     }
 }
