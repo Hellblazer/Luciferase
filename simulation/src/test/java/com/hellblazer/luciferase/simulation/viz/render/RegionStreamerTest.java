@@ -351,34 +351,85 @@ class RegionStreamerTest {
      * Test 11: streamingCycle() runs periodically when streaming is active.
      */
     @Test
-    void testStreamingCycle() throws InterruptedException {
-        // Need a way to observe that streamingCycle() was called
-        // For now, verify start/stop works and thread runs
-        streamer.start();
-        assertTrue(streamer.isStreaming(), "Should be streaming");
+    void testStreamingCycle() throws Exception {
+        var loop = new SteppedLoop();
+        var sink = new SlowSinkContext("viewer");
+        loop.fixture.addRegions(2);
+        loop.fixture.connectSeeingEverything(sink);
 
-        // Let it run for 2 intervals (2 * 50ms = 100ms in testing config)
-        Thread.sleep(150);
+        loop.start();
+        loop.awaitPause();
+        assertEquals(2, sink.received.size(), "the first cycle sends what is in view");
 
-        streamer.stop();
-        assertFalse(streamer.isStreaming(), "Should have stopped");
+        loop.fixture.addRegion(2);
+        loop.step();
+        assertEquals(3, sink.received.size(), "a later cycle sends what has come into view since");
+        assertEquals(loop.fixture.mortonCodes(), new java.util.HashSet<>(sink.receivedMortonCodes));
+
+        loop.stop();
     }
 
     /**
      * Test 12: Streaming interval is respected (config.streamingIntervalMs()).
      */
     @Test
-    void testStreamingInterval() throws InterruptedException {
-        // Testing config has 50ms interval
-        // Verify we can start/stop without errors
-        streamer.start();
-        assertTrue(streamer.isStreaming());
+    void testStreamingInterval() throws Exception {
+        var loop = new SteppedLoop();
+        var sink = new SlowSinkContext("viewer");
+        loop.fixture.connectSeeingEverything(sink);
 
-        // Run for a few intervals
-        Thread.sleep(200);
+        loop.start();
+        loop.awaitPause();
+        loop.fixture.addRegion(0);
+        assertEquals(0, sink.received.size(), "nothing is sent while the loop waits out the interval");
+        loop.step();
+        assertEquals(1, sink.received.size(), "one cycle follows the wait");
+        loop.step();
 
-        streamer.stop();
-        assertFalse(streamer.isStreaming());
+        var interval = StreamingConfig.testing().streamingIntervalMs();
+        assertEquals(List.of(interval, interval, interval), loop.waits, "each wait is the configured interval");
+        loop.stop();
+    }
+
+    /**
+     * A streamer whose loop stops at every wait until the test lets it go on. What the loop wrote before a wait is
+     * visible to the test once {@link #awaitPause()} returns.
+     */
+    private static class SteppedLoop {
+        final StreamingFixture fixture = new StreamingFixture(20);
+        final List<Long> waits = new ArrayList<>();
+        private final java.util.concurrent.Semaphore waiting = new java.util.concurrent.Semaphore(0);
+        private final java.util.concurrent.Semaphore resume = new java.util.concurrent.Semaphore(0);
+
+        void start() {
+            fixture.streamer.pause = millis -> {
+                waits.add(millis);
+                waiting.release();
+                resume.acquire();
+            };
+            fixture.clock.advance(60L);   // past the 50 ms after which a client's buffer is flushed
+            fixture.streamer.start();
+        }
+
+        void awaitPause() throws InterruptedException {
+            assertTrue(waiting.tryAcquire(10, java.util.concurrent.TimeUnit.SECONDS), "no cycle ran");
+        }
+
+        /** Let one more cycle run. */
+        void step() throws InterruptedException {
+            fixture.clock.advance(60L);
+            resume.release();
+            awaitPause();
+        }
+
+        void stop() throws Exception {
+            var stopped = java.util.concurrent.CompletableFuture.runAsync(fixture.streamer::stop);
+            org.awaitility.Awaitility.await()
+                                     .atMost(10, java.util.concurrent.TimeUnit.SECONDS)
+                                     .until(() -> !fixture.streamer.isStreaming());
+            resume.release();
+            stopped.get(60, java.util.concurrent.TimeUnit.SECONDS);
+        }
     }
 
     /** Test 13: regions that enter the viewport are sent, each once. */
@@ -1308,16 +1359,20 @@ class RegionStreamerTest {
         /** Regions are 256 wide (level 2): spread entities across x then y so each lands in its own region. */
         void addRegions(int n) {
             for (int i = 0; i < n; i++) {
-                float x = 32f + 256f * (i % 4);
-                float y = 32f + 256f * (i / 4);
-                regions.updateEntity("entity-" + i, x, y, 32f, "PREY");
-                var id = regions.regionForPosition(x, y, 32f);
-                var built = new RegionBuilder.BuiltRegion(id, 0, RegionBuilder.BuildType.ESVO,
-                                                          new byte[100], false, 1L, 1000L, 1L);
-                var key = new RegionCache.CacheKey(id, 0);
-                cache.put(key, RegionCache.CachedRegion.from(built, 1000L));
-                regionKeys.add(key);
+                addRegion(i);
             }
+        }
+
+        void addRegion(int i) {
+            float x = 32f + 256f * (i % 4);
+            float y = 32f + 256f * (i / 4);
+            regions.updateEntity("entity-" + i, x, y, 32f, "PREY");
+            var id = regions.regionForPosition(x, y, 32f);
+            var built = new RegionBuilder.BuiltRegion(id, 0, RegionBuilder.BuildType.ESVO,
+                                                      new byte[100], false, 1L, 1000L, 1L);
+            var key = new RegionCache.CacheKey(id, 0);
+            cache.put(key, RegionCache.CachedRegion.from(built, 1000L));
+            regionKeys.add(key);
         }
 
         void connectSeeingEverything(RegionStreamer.WsContextWrapper ctx) {
