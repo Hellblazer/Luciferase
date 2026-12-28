@@ -216,14 +216,10 @@ public class EnhancedBubbleTest {
 
         assertNotNull(centroid, "Centroid should not be null");
 
-        // Centroid should be close to (2.5, 2.5, 2.5) for symmetrical distribution
-        // (allowing tolerance for tetrahedral vs entity distribution)
-        assertTrue(centroid.getX() >= 0 && centroid.getX() <= 10,
-                  "Centroid X should be within entity bounds");
-        assertTrue(centroid.getY() >= 0 && centroid.getY() <= 10,
-                  "Centroid Y should be within entity bounds");
-        assertTrue(centroid.getZ() >= 0 && centroid.getZ() <= 10,
-                  "Centroid Z should be within entity bounds");
+        // the mean of the four positions
+        assertEquals(2.5, centroid.getX(), 1e-9, "centroid X");
+        assertEquals(2.5, centroid.getY(), 1e-9, "centroid Y");
+        assertEquals(2.5, centroid.getZ(), 1e-9, "centroid Z");
     }
 
     /**
