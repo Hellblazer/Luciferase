@@ -430,8 +430,8 @@ public class ForestLoadBalancer<Key extends SpatialKey<Key>, ID extends com.hell
                                  plan.getSourceTreeId(), plan.getTargetTreeId(), closed);
                         continue;
                     }
-                    var content = sourceTree.getEntity(entityId);
-                    if (content == null) {
+                    // Content may be null: whether the source holds the entity is asked for itself
+                    if (!sourceTree.containsEntity(entityId)) {
                         continue;
                     }
                     // A move DSOC has deferred is pending in the source's index, and would be dropped with the entity

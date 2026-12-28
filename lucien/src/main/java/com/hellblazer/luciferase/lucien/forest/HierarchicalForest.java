@@ -587,9 +587,9 @@ public class HierarchicalForest<Key extends SpatialKey<Key>, ID extends EntityID
                 }
                 // A move DSOC has deferred is pending in the source's index, and would be dropped with the entity
                 source.applyDeferredMoves();
-                var content = source.getEntity(entityId);
+                // Content may be null: an entity the source no longer holds is one without a position
                 var position = source.getEntityPosition(entityId);
-                if (content == null || position == null) {
+                if (position == null) {
                     return;
                 }
                 // The tree was chosen by where the entity was before the deferred move was applied: choose again

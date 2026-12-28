@@ -264,63 +264,45 @@ public class SpatialIndexConverterTest {
         assertEquals(size, tetree.entityCount());
     }
 
-    // ---- Bead .16: null-content entity must not inflate processedCount ----
+    // ---- an entity without content is an entity (Luciferase-nojc7) ----
 
     @Test
-    public void testNullContentEntityNotCountedAsSuccess() {
-        // Build an octree with one real entity, then manually poison a second entity whose
-        // content lookup will return null (simulated via a subclass that returns null for one ID).
+    public void testEntityWithoutContentIsConverted() {
         var idGenerator = new SequentialLongIDGenerator();
+        var source = new Octree<LongEntityID, String>(idGenerator, 5, (byte) 4);
+        var real = source.insert(new Point3f(50, 50, 50), (byte) 2, "present");
+        var bare = source.insert(new Point3f(80, 80, 80), (byte) 2, null);
 
-        // We cannot easily inject a null from the real Octree API, so we test via batchConvert
-        // with an EntityData carrying null content — the target index receives null content.
-        // The deeper null-content path in migrateEntities is exercised by verifying that
-        // the converter's success counter only counts the non-null entity.
+        var tetree = SpatialIndexConverter.octreeToTetree(source, idGenerator);
 
-        // Insert one entity with non-null content and one with null content via EntityData batch
-        var goodId = idGenerator.generateID();
-        var nullId = idGenerator.generateID();
-        var entities = new java.util.ArrayList<SpatialIndexConverter.EntityData<LongEntityID, String>>();
-        entities.add(new SpatialIndexConverter.EntityData<>(goodId, new Point3f(10, 10, 10), (byte) 2, "valid"));
-        entities.add(new SpatialIndexConverter.EntityData<>(nullId, new Point3f(20, 20, 20), (byte) 2, null));
-
-        // batchConvert inserts unconditionally — this tests the EntityData path, not migrateEntities.
-        // To test migrateEntities we use a NullContentOctree helper that returns null for one entity.
-        var nullOctree = new NullContentOctree(idGenerator);
-        var realId = nullOctree.insert(new Point3f(50, 50, 50), (byte) 2, "present");
-        var ghostId = nullOctree.insertGhostWithNullContent(new Point3f(80, 80, 80), (byte) 2, idGenerator);
-
-        var tetree = SpatialIndexConverter.octreeToTetree(nullOctree, idGenerator);
-
-        // Only the entity with real content should be in the target
-        assertTrue(tetree.containsEntity(realId), "Real entity must survive conversion");
-        assertFalse(tetree.containsEntity(ghostId), "Null-content entity must NOT appear in target");
-        // Entity count reflects only successful (non-null) migrations
-        assertEquals(1, tetree.entityCount(),
-                     "processedCount / entityCount must equal number of entities with non-null content");
+        assertEquals(2, tetree.entityCount());
+        assertTrue(tetree.containsEntity(bare), "the entity without content must survive conversion");
+        assertNull(tetree.getEntity(bare));
+        assertEquals("present", tetree.getEntity(real));
     }
 
-    /** Octree subclass that can produce a null-content entity for testing .16 */
-    private static class NullContentOctree extends Octree<LongEntityID, String> {
-        private LongEntityID nullContentId;
+    @Test
+    public void testEntityWithoutContentIsConvertedToTetreeWithProgress() {
+        var idGenerator = new SequentialLongIDGenerator();
+        var source = new Octree<LongEntityID, String>(idGenerator, 5, (byte) 4);
+        var bare = source.insert(new Point3f(80, 80, 80), (byte) 2, null);
 
-        NullContentOctree(SequentialLongIDGenerator gen) {
-            super(gen, 5, (byte) 4);
-        }
+        var converted = (Tetree<LongEntityID, String>) SpatialIndexConverter.<LongEntityID, String>convertWithProgress(
+        source, SpatialIndexConverter.SpatialIndexType.TETREE, idGenerator, null);
 
-        /** Insert a position into the tree but record its ID so getEntity returns null. */
-        LongEntityID insertGhostWithNullContent(Point3f pos, byte level, SequentialLongIDGenerator gen) {
-            nullContentId = insert(pos, level, "__SENTINEL__");
-            return nullContentId;
-        }
+        assertTrue(converted.containsEntity(bare));
+    }
 
-        @Override
-        public String getEntity(LongEntityID entityId) {
-            if (entityId.equals(nullContentId)) {
-                return null;
-            }
-            return super.getEntity(entityId);
-        }
+    @Test
+    public void testEntityWithoutContentIsConvertedToOctreeWithProgress() {
+        var idGenerator = new SequentialLongIDGenerator();
+        var source = new Tetree<LongEntityID, String>(idGenerator, 5, (byte) 4);
+        var bare = source.insert(new Point3f(80, 80, 80), (byte) 2, null);
+
+        var converted = (Octree<LongEntityID, String>) SpatialIndexConverter.<LongEntityID, String>convertWithProgress(
+        source, SpatialIndexConverter.SpatialIndexType.OCTREE, idGenerator, null);
+
+        assertTrue(converted.containsEntity(bare));
     }
 
     // ---- Bead .17: spanning entity must be preserved at all source levels ----
