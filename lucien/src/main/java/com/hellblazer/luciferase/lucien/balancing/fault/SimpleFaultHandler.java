@@ -281,9 +281,8 @@ public class SimpleFaultHandler implements FaultHandler {
     /**
      * {@inheritDoc}
      * <p>
-     * This handler delivers only between {@link #start()} and {@link #stop()}, on the thread that made the change. A
-     * transition made outside that time changes the partition's status and is never delivered. {@link #stop()} drops
-     * every subscription, so a restarted handler has none.
+     * This handler calls listeners without holding the partition's lock, so the events of one partition that different
+     * threads cause may arrive out of order.
      */
     @Override
     public Subscription subscribeToChanges(Consumer<PartitionChangeEvent> consumer) {
@@ -299,7 +298,6 @@ public class SimpleFaultHandler implements FaultHandler {
         Objects.requireNonNull(partitionId, "partitionId must not be null");
 
         var nowMs = clock.currentTimeMillis();
-        // Check if partition exists - throw if unknown
         var state = partitions.get(partitionId);
         if (state == null) {
             // Auto-register on first markHealthy call

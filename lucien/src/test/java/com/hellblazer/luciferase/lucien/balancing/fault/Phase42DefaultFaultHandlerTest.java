@@ -183,4 +183,21 @@ class Phase42DefaultFaultHandlerTest {
             .as("Unsubscribed listener should not receive new events")
             .hasSize(2); // Still just the original 2 events
     }
+
+    @Test
+    void markingAPartitionHealthyForgetsItsSyncFailures() {
+        var partitionId = UUID.randomUUID();
+        topology.register(partitionId, 0);
+        handler.startMonitoring();
+        handler.reportSyncFailure(partitionId);
+        handler.reportSyncFailure(partitionId);
+        assertThat(handler.checkHealth(partitionId)).isEqualTo(PartitionStatus.SUSPECTED);
+
+        handler.markHealthy(partitionId);
+        handler.reportSyncFailure(partitionId);
+
+        assertThat(handler.checkHealth(partitionId))
+            .as("one failure after recovery is not two consecutive ones")
+            .isEqualTo(PartitionStatus.HEALTHY);
+    }
 }

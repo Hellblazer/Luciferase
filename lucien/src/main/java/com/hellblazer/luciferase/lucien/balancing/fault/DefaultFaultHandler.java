@@ -45,7 +45,8 @@ import com.hellblazer.luciferase.common.time.Clock;
  * In tests, inject a TestClock (Luciferase-d2nxe).
  *
  * <p><b>Thread-Safe</b>: Uses ConcurrentHashMap and CopyOnWriteArrayList
- * for concurrent access.
+ * for concurrent access. Listeners are called while the partition's lock is held, so the events of one partition arrive
+ * one at a time, in the order of its transitions.
  *
  * @author hal.hildebrand
  */
@@ -188,17 +189,18 @@ public class DefaultFaultHandler implements FaultHandler {
     }
 
     /**
-     * Stop monitoring (Phase 4.2 convenience method).
+     * Stop monitoring (Phase 4.2 convenience method). Drops every subscription.
      */
     public void stopMonitoring() {
         monitoring = false;
+        listeners.clear();
         log.info("Stopped monitoring");
     }
 
     @Override
     public PartitionStatus checkHealth(UUID partitionId) {
         var state = healthStates.get(partitionId);
-        return state != null ? state.status : PartitionStatus.HEALTHY;
+        return state != null ? state.status : null;
     }
 
     @Override
@@ -348,14 +350,29 @@ public class DefaultFaultHandler implements FaultHandler {
 
     @Override
     public void markHealthy(UUID partitionId) {
-        var state = healthStates.get(partitionId);
-        if (state != null) {
-            synchronized (state) {
-                state.status = PartitionStatus.HEALTHY;
-                state.consecutiveTimeouts = 0;
-                state.lastSeenAt = now();
+        var registered = new boolean[1];
+        var state = healthStates.computeIfAbsent(partitionId, uuid -> {
+            registered[0] = true;
+            return new PartitionHealthState(now());
+        });
+        synchronized (state) {
+            var previous = restore(state);
+            if (registered[0] || previous != PartitionStatus.HEALTHY) {
+                notifyListeners(new PartitionChangeEvent(partitionId, previous, PartitionStatus.HEALTHY, now(),
+                                                         registered[0] ? "Partition registered as healthy"
+                                                                       : "Partition marked healthy"));
             }
         }
+    }
+
+    /** Make a partition healthy, with no failures counted against it; the caller holds its lock. */
+    private PartitionStatus restore(PartitionHealthState state) {
+        var previous = state.status;
+        state.status = PartitionStatus.HEALTHY;
+        state.consecutiveTimeouts = 0;
+        state.consecutiveSyncFailures = 0;
+        state.lastSeenAt = now();
+        return previous;
     }
 
     @Override
@@ -510,27 +527,22 @@ public class DefaultFaultHandler implements FaultHandler {
         var rank = topology.rankFor(partitionId).orElse(-1);
 
         if (success) {
-            var previousStatus = state.status;
-            markHealthy(partitionId);
-
-            // Also reset sync failures and clear failed nodes
             synchronized (state) {
-                state.consecutiveSyncFailures = 0;
+                var previousStatus = restore(state);
                 state.failedNodes.clear();
                 state.detectionStartTime = 0;
+
+                log.info("Recovery complete for partition {} (rank {}), status: {} → HEALTHY",
+                    partitionId, rank, previousStatus);
+
+                notifyListeners(new PartitionChangeEvent(
+                    partitionId,
+                    previousStatus,
+                    PartitionStatus.HEALTHY,
+                    now(),
+                    "Recovery completed successfully"
+                ));
             }
-
-            log.info("Recovery complete for partition {} (rank {}), status: {} → HEALTHY",
-                partitionId, rank, previousStatus);
-
-            var event = new PartitionChangeEvent(
-                partitionId,
-                previousStatus,
-                PartitionStatus.HEALTHY,
-                now(),
-                "Recovery completed successfully"
-            );
-            notifyListeners(event);
         } else {
             log.warn("Recovery failed for partition {} (rank {}), status remains: {}",
                 partitionId, rank, state.status);
@@ -546,7 +558,7 @@ public class DefaultFaultHandler implements FaultHandler {
     public FaultMetrics getMetrics(UUID partitionId) {
         var state = healthStates.get(partitionId);
         if (state == null) {
-            return FaultMetrics.zero();
+            return null;
         }
 
         synchronized (state) {
@@ -592,9 +604,12 @@ public class DefaultFaultHandler implements FaultHandler {
     }
 
     /**
-     * Notify all listeners of a partition status change.
+     * Notify all listeners of a partition status change, if the handler is running.
      */
     private void notifyListeners(PartitionChangeEvent event) {
+        if (!monitoring) {
+            return;
+        }
         for (var listener : listeners) {
             try {
                 listener.accept(event);

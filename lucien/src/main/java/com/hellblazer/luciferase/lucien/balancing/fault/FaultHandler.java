@@ -87,12 +87,17 @@ public interface FaultHandler {
      * Subscribe to partition state changes.
      * <p>
      * Callback is invoked whenever status transitions occur (e.g., HEALTHY → SUSPECTED).
-     * Events are delivered on internal handler threads; listeners should avoid blocking.
      * <p>
      * Multiple subscriptions are supported. Events are delivered to all active subscribers.
      * <p>
-     * Event dispatching begins at {@link #start()}. A subscription made before then is kept, but whether a transition
-     * made before then is delivered is the implementation's to say.
+     * Events are delivered only between {@link #start()} and {@link #stop()}. A subscription made before the start is
+     * kept; a transition made outside that time changes the partition's status and is never delivered. {@link #stop()}
+     * drops every subscription, so a restarted handler has none.
+     * <p>
+     * There is no delivery thread: a listener runs on the thread that made the transition, before the call that made it
+     * returns. It should return quickly. Transitions made by different threads are delivered concurrently, and an
+     * implementation may call a listener while holding the partition's lock, so a listener must not wait for another
+     * thread to report on the same partition.
      *
      * @param consumer receives PartitionChangeEvent for each transition
      * @return subscription handle for unsubscribe
@@ -112,8 +117,9 @@ public interface FaultHandler {
      *   <li>Node recovers after temporary failure</li>
      * </ul>
      *
+     * A partition not yet known is registered as healthy, and that is delivered as a HEALTHY to HEALTHY event.
+     *
      * @param partitionId partition to mark healthy
-     * @throws IllegalStateException if partition unknown (call from unregistered partition)
      */
     void markHealthy(UUID partitionId);
 
