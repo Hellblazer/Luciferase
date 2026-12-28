@@ -78,7 +78,7 @@ import java.util.stream.Stream;
  * again, so a response retires what it supersedes: a ghost of the responder held in a cell that strictly contains one
  * of the response's cells, unless the response names that cell too. A responder therefore answers with all it now holds
  * in the cells it was asked about, not only the elements beside the requester's; what it leaves out of a cell it has
- * refined is no longer held here.
+ * refined is no longer held here. A ghost of an entity the responder already has one of in that cell replaces it.
  *
  * <p>Where this partition has another's ghosts only as of its last fetch from it, {@link #setGhostRefetch} is set, and
  * every round after the first fetches before it looks for violations: a partition that subdivided in a round published
@@ -978,16 +978,20 @@ public class CrossPartitionBalancePhase<Key extends SpatialKey<Key>, ID extends 
     }
 
     /**
-     * Add a ghost that a response brought. Where ghosts are fetched ({@link #setGhostRefetch}), one of an entity its
-     * rank already has a ghost of in that cell is left out: the fetch has given it.
+     * Add a ghost that a response brought. Where its rank already has a ghost of that entity in that cell, it is left
+     * out if ghosts are fetched ({@link #setGhostRefetch}), since the fetch has given it, and otherwise takes the place
+     * of the one held.
      */
     private boolean addResponseGhost(GhostElement<Key, ID, Content> ghost) {
-        if (ghostRefetch != null && ghostLayer.getGhostElements(ghost.getSpatialKey())
-                                              .stream()
-                                              .anyMatch(held -> held.getOwnerRank() == ghost.getOwnerRank()
-                                                                && held.getEntityId().equals(ghost.getEntityId()))) {
+        var held = ghostLayer.getGhostElements(ghost.getSpatialKey())
+                             .stream()
+                             .filter(g -> g.getOwnerRank() == ghost.getOwnerRank()
+                                          && g.getEntityId().equals(ghost.getEntityId()))
+                             .toList();
+        if (ghostRefetch != null && !held.isEmpty()) {
             return false;
         }
+        held.forEach(g -> ghostLayer.removeGhostElement(ghost.getSpatialKey(), g));
         ghostLayer.addGhostElement(ghost);
         return true;
     }

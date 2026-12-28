@@ -210,7 +210,7 @@ class CrossPartitionPublishedGhostBalanceTest {
     @Test
     void aResponsesGhostThatTheFetchHasGivenIsNotAddedAgain() {
         assertEquals(2, ghostsAfterAResponse(true), "the one held, and the one only the response had");
-        assertEquals(3, ghostsAfterAResponse(false), "where ghosts are pushed, a response's ghosts are all added");
+        assertEquals(2, ghostsAfterAResponse(false), "where ghosts are pushed, the one held is replaced");
     }
 
     /** The ghosts held after a round whose response brings the one held and one more. */

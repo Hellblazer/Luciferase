@@ -345,6 +345,32 @@ public class CrossPartitionBalancePhaseResponseHandlingTest {
                    "a cell the response names is one the owner still holds");
     }
 
+    // TEST 10: where ghosts are pushed, a ghost of an entity its rank already has one of in that cell replaces it
+    @Test
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
+    public void testAPushedGhostReplacesTheOneHeldOfTheSameEntity() {
+        var cell = new MortonKey(0L, (byte) 3);
+        ghostLayer.addGhostElement(ghost(cell, 1L, 1));
+        ghostLayer.addGhostElement(ghost(cell, 2L, 1));
+        ghostLayer.addGhostElement(ghost(cell, 1L, 2));
+        var newer = new GhostElement<MortonKey, LongEntityID, String>(cell, new LongEntityID(1L), "newer",
+                                                                      new Point3f(1, 1, 1), 1, 0L);
+
+        for (var round = 1; round <= 3; round++) {
+            phase.applyRefinementResponses(
+            new RefinementResponse<>(0, 1, 0L, round, List.of(newer), false, 1L), coordinator);
+        }
+
+        var held = ghostLayer.getGhostElements(cell);
+        assertEquals(3, held.size(), () -> "one a rank and entity: " + held);
+        assertEquals(List.of("newer"), held.stream()
+                                           .filter(g -> g.getOwnerRank() == 1
+                                                        && g.getEntityId().equals(new LongEntityID(1L)))
+                                           .map(GhostElement::getContent)
+                                           .toList());
+        assertEquals(3, ghostLayer.getNumGhostElements());
+    }
+
     private static GhostElement<MortonKey, LongEntityID, String> ghost(MortonKey key, long entity, int rank) {
         return new GhostElement<>(key, new LongEntityID(entity), "ghost", new Point3f(0, 0, 0), rank, 0L);
     }
