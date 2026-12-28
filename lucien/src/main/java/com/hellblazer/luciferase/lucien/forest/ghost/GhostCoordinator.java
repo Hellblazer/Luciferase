@@ -287,11 +287,10 @@ public final class GhostCoordinator<Key extends SpatialKey<Key>, ID extends Enti
             // Local neighbors via the unified façade k-NN seam (P3 will own this provider).
             var localNeighbors = knnProvider.kNearestNeighbors(position, Integer.MAX_VALUE, radius);
             for (var entityId : localNeighbors) {
-                var entityContent = core.entityManager().getEntityContent(entityId); // may be null
-                var entityPosition = core.entityManager().getEntityPosition(entityId);
-                if (entityPosition != null) {
-                    float distance = position.distance(entityPosition);
-                    result.add(new AbstractSpatialIndex.NeighborResult<>(entityId, entityContent, distance));
+                var entity = core.entityManager().getEntity(entityId);
+                if (entity != null) {
+                    float distance = position.distance(entity.getPosition());
+                    result.add(new AbstractSpatialIndex.NeighborResult<>(entityId, entity.getContent(), distance));
                 }
             }
             // Ghost neighbors (linear scan for now; spatial range queries over ghosts are a future refinement).

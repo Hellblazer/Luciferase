@@ -16,6 +16,10 @@
  */
 package com.hellblazer.luciferase.lucien.migration;
 
+import org.slf4j.LoggerFactory;
+import ch.qos.logback.core.read.ListAppender;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.classic.Level;
 import com.hellblazer.luciferase.lucien.entity.LongEntityID;
 import com.hellblazer.luciferase.lucien.entity.SequentialLongIDGenerator;
 import com.hellblazer.luciferase.lucien.octree.MortonKey;
@@ -620,4 +624,148 @@ public class SpatialIndexConverterTest {
         return octree;
     }
 
+    // ---- an entity gone from the source is not migrated, and not counted as migrated (Luciferase-7wzml.16) ----
+
+    /** When a source loses an entity: before it is reached, or between the reading of its record and its locations. */
+    private enum Loses { AFTER_THE_SNAPSHOT, AT_ITS_LOCATIONS }
+
+    private static final int ENTITIES = 100;
+
+    @Test
+    public void testAnEntityGoneDuringConversionIsSkipped() {
+        for (var when : Loses.values()) {
+            var source = new LosingOctree(when);
+            var victim = fill(source);
+            source.victim = victim;
+            var logger = (ch.qos.logback.classic.Logger) LoggerFactory.getLogger(SpatialIndexConverter.class);
+            var level = logger.getLevel();
+            var appender = new ListAppender<ILoggingEvent>();
+            appender.start();
+            logger.setLevel(Level.INFO);
+            logger.addAppender(appender);
+            try {
+                var tetree = SpatialIndexConverter.octreeToTetree(source, new SequentialLongIDGenerator());
+
+                assertEquals(ENTITIES - 1, tetree.entityCount(), when::toString);
+                assertFalse(tetree.containsEntity(victim), when::toString);
+                var counted = "Total entities: 100, Successful: 99, Skipped (gone from the source): 1, Failed: 0";
+                assertTrue(appender.list.stream().anyMatch(e -> e.getFormattedMessage().equals(counted)),
+                           () -> when + ": " + appender.list.stream().map(ILoggingEvent::getFormattedMessage).toList());
+            } finally {
+                logger.detachAppender(appender);
+                logger.setLevel(level);
+            }
+        }
+    }
+
+    @Test
+    public void testAnEntityGoneDuringConversionToTetreeWithProgressIsSkipped() {
+        for (var when : Loses.values()) {
+            var source = new LosingOctree(when);
+            var victim = fill(source);
+            source.victim = victim;
+            var progress = new Progress();
+
+            var tetree = (Tetree<LongEntityID, String>) SpatialIndexConverter.<LongEntityID, String>convertWithProgress(
+            source, SpatialIndexConverter.SpatialIndexType.TETREE, new SequentialLongIDGenerator(), progress);
+
+            assertEquals(ENTITIES - 1, tetree.entityCount(), when::toString);
+            assertFalse(tetree.containsEntity(victim), when::toString);
+            assertEquals(List.of(), progress.processed, () -> when + ": the hundredth was not processed");
+        }
+    }
+
+    @Test
+    public void testAnEntityGoneDuringConversionToOctreeWithProgressIsSkipped() {
+        for (var when : Loses.values()) {
+            var source = new LosingTetree(when);
+            var victim = fill(source);
+            source.victim = victim;
+            var progress = new Progress();
+
+            var octree = (Octree<LongEntityID, String>) SpatialIndexConverter.<LongEntityID, String>convertWithProgress(
+            source, SpatialIndexConverter.SpatialIndexType.OCTREE, new SequentialLongIDGenerator(), progress);
+
+            assertEquals(ENTITIES - 1, octree.entityCount(), when::toString);
+            assertFalse(octree.containsEntity(victim), when::toString);
+            assertEquals(List.of(), progress.processed, () -> when + ": the hundredth was not processed");
+        }
+    }
+
+    /** Put {@link #ENTITIES} entities in {@code source} and answer with the last. */
+    private static LongEntityID fill(com.hellblazer.luciferase.lucien.SpatialIndex<?, LongEntityID, String> source) {
+        LongEntityID last = null;
+        for (var i = 0; i < ENTITIES; i++) {
+            last = source.insert(new Point3f(100 + 40 * i, 100, 100), (byte) 10, "entity " + i);
+        }
+        return last;
+    }
+
+    private static final class Progress implements SpatialIndexConverter.ProgressCallback {
+        private final List<Integer> processed = new ArrayList<>();
+
+        @Override
+        public void onProgress(int count, int total) {
+            processed.add(count);
+        }
+
+        @Override
+        public void onComplete(int total) {
+        }
+    }
+
+    private static final class LosingOctree extends Octree<LongEntityID, String> {
+        private final Loses  when;
+        private LongEntityID victim;
+
+        LosingOctree(Loses when) {
+            super(new SequentialLongIDGenerator());
+            this.when = when;
+        }
+
+        @Override
+        public Map<LongEntityID, Point3f> getEntitiesWithPositions() {
+            var snapshot = super.getEntitiesWithPositions();
+            if (when == Loses.AFTER_THE_SNAPSHOT) {
+                removeEntity(victim);
+            }
+            return snapshot;
+        }
+
+        @Override
+        public java.util.Set<MortonKey> getEntityLocations(LongEntityID entityId) {
+            if (when == Loses.AT_ITS_LOCATIONS && entityId.equals(victim) && containsEntity(victim)) {
+                removeEntity(victim);
+            }
+            return super.getEntityLocations(entityId);
+        }
+    }
+
+    private static final class LosingTetree extends Tetree<LongEntityID, String> {
+        private final Loses  when;
+        private LongEntityID victim;
+
+        LosingTetree(Loses when) {
+            super(new SequentialLongIDGenerator());
+            this.when = when;
+        }
+
+        @Override
+        public Map<LongEntityID, Point3f> getEntitiesWithPositions() {
+            var snapshot = super.getEntitiesWithPositions();
+            if (when == Loses.AFTER_THE_SNAPSHOT) {
+                removeEntity(victim);
+            }
+            return snapshot;
+        }
+
+        @Override
+        public java.util.Set<com.hellblazer.luciferase.lucien.tetree.TetreeKey<? extends com.hellblazer.luciferase.lucien.tetree.TetreeKey<?>>> getEntityLocations(
+        LongEntityID entityId) {
+            if (when == Loses.AT_ITS_LOCATIONS && entityId.equals(victim) && containsEntity(victim)) {
+                removeEntity(victim);
+            }
+            return super.getEntityLocations(entityId);
+        }
+    }
 }

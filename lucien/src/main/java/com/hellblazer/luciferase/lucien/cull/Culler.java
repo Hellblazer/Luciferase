@@ -137,10 +137,11 @@ implements FrustumCullProvider<Key, ID, Content> {
                     if (!visitedEntities.add(entityId)) {
                         return;
                     }
-                    if (!core.entityManager().containsEntity(entityId)) {
+                    var entity = core.entityManager().getEntity(entityId);
+                    if (entity == null) {
                         return;
                     }
-                    var content = core.entityManager().getEntityContent(entityId); // may be null
+                    var content = entity.getContent(); // may be null
                     var entityPos = callback.getCachedEntityPosition(entityId);
                     var bounds = callback.getCachedEntityBounds(entityId);
                     var intersection = calculateFrustumEntityIntersection(frustum, cameraPosition, entityId, content,
@@ -533,10 +534,11 @@ implements FrustumCullProvider<Key, ID, Content> {
         var away = entities.entitiesAwayFromNodes();
         var visited = new HashSet<ID>();
         java.util.function.Consumer<ID> test = entityId -> {
-            if (!entities.containsEntity(entityId) || !visited.add(entityId)) {
+            var entity = entities.getEntity(entityId);
+            if (entity == null || !visited.add(entityId)) {
                 return;
             }
-            var content = entities.getEntityContent(entityId); // may be null
+            var content = entity.getContent(); // may be null
             var intersection = calculatePlaneEntityIntersection(plane, entityId, content,
                                                                 callback.getCachedEntityPosition(entityId),
                                                                 entities.getEntityBounds(entityId), tolerance);

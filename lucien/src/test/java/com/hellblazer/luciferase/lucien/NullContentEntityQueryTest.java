@@ -5,6 +5,9 @@
  */
 package com.hellblazer.luciferase.lucien;
 
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import java.util.Map;
+import com.hellblazer.luciferase.lucien.entity.EntityBounds;
 import com.hellblazer.luciferase.lucien.entity.LongEntityID;
 import com.hellblazer.luciferase.lucien.entity.SequentialLongIDGenerator;
 import com.hellblazer.luciferase.lucien.octree.MortonKey;
@@ -89,5 +92,60 @@ class NullContentEntityQueryTest {
 
         assertEquals(List.of(bare), everything.getCollectedEntities().stream().map(m -> m.entityId()).toList());
         assertEquals(List.of(), filtered.getCollectedEntities());
+    }
+
+    // No lock is held by a visibility search: an entity removed while it runs is not reported.
+
+    @Test
+    void theViewConeSearchLeavesOutAnEntityRemovedWhileItRuns() {
+        // the second snapshot is the line-of-sight test's, after the search has read where the entity is
+        var vanishing = new Vanishing(2, Integer.MAX_VALUE);
+
+        var visible = VisibilitySearch.findVisibleEntities(new Point3f(100, 100, 100), new Vector3f(1, 0, 0), 0.5f,
+                                                           1000, vanishing);
+
+        assertFalse(vanishing.containsEntity(vanishing.victim), "the entity was removed during the search");
+        assertEquals(List.of(), visible.stream().map(r -> r.id).toList());
+    }
+
+    @Test
+    void theOcclusionSearchLeavesOutAnEntityRemovedWhileItRuns() {
+        var vanishing = new Vanishing(Integer.MAX_VALUE, 1);
+
+        var occluders = VisibilitySearch.findOccludingEntities(new Point3f(100, 100, 100), new Point3f(400, 100, 100),
+                                                               vanishing);
+
+        assertFalse(vanishing.containsEntity(vanishing.victim), "the entity was removed during the search");
+        assertEquals(List.of(), occluders.stream().map(r -> r.id).toList());
+    }
+
+    /** Holds one entity, which it removes at the given call that snapshots positions, or that asks for bounds. */
+    private static final class Vanishing extends Octree<LongEntityID, String> {
+        private final LongEntityID victim;
+        private int                snapshotsLeft;
+        private int                boundsLeft;
+
+        Vanishing(int snapshots, int bounds) {
+            super(new SequentialLongIDGenerator());
+            victim = insert(new Point3f(200, 100, 100), LEVEL, "leaving");
+            this.snapshotsLeft = snapshots;
+            this.boundsLeft = bounds;
+        }
+
+        @Override
+        public Map<LongEntityID, Point3f> getEntitiesWithPositions() {
+            if (--snapshotsLeft == 0) {
+                removeEntity(victim);
+            }
+            return super.getEntitiesWithPositions();
+        }
+
+        @Override
+        public EntityBounds getEntityBounds(LongEntityID entityId) {
+            if (--boundsLeft == 0) {
+                removeEntity(victim);
+            }
+            return super.getEntityBounds(entityId);
+        }
     }
 }

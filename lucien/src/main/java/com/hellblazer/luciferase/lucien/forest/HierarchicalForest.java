@@ -403,7 +403,8 @@ public class HierarchicalForest<Key extends SpatialKey<Key>, ID extends EntityID
      * now asks for. One level move of an entity runs at a time: an update made while another is moving an entity skips
      * it, without waiting; the skipped move is made up at the next update, and not before. A move takes the entity's box,
      * movement history, collision shape and filing level with it, after applying any move DSOC has deferred; a tree that
-     * does not take all of it takes none, the failure comes out of this method, and the entity stays at its level.
+     * does not take all of it takes none, the failure comes out of this method, and the entity stays at its level. An
+     * entity that has no content moves as any other.
      */
     public void updateViewerPosition(Point3f position) {
         this.viewerPosition = new Point3f(position);

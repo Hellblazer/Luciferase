@@ -210,7 +210,8 @@ public interface SpatialIndex<Key extends SpatialKey<Key>, ID extends EntityID, 
      * Get content for multiple entity IDs
      *
      * @param entityIds list of entity IDs
-     * @return list of content in same order (null entries for not found)
+     * @return the content of each id that is held, in the order asked: an id that is not held is left out, so the list
+     * may be shorter than the ids, and an entity that has no content gives a null entry
      */
     List<Content> getEntities(List<ID> entityIds);
 
@@ -225,7 +226,8 @@ public interface SpatialIndex<Key extends SpatialKey<Key>, ID extends EntityID, 
      * Get content for a specific entity ID
      *
      * @param entityId the entity ID
-     * @return the content, or null if not found
+     * @return the content; null if the entity is not held, or if it is held and has no content, which
+     * {@link #containsEntity} tells apart
      */
     Content getEntity(ID entityId);
 
@@ -365,7 +367,8 @@ public interface SpatialIndex<Key extends SpatialKey<Key>, ID extends EntityID, 
      *
      * @param position the 3D position
      * @param level    the refinement level
-     * @param content  the content to store
+     * @param content  the content to store; may be null, which is an entity all the same: it is held, counted and
+     *                 answered by queries
      * @return the generated entity ID
      */
     ID insert(Point3f position, byte level, Content content);
@@ -380,7 +383,8 @@ public interface SpatialIndex<Key extends SpatialKey<Key>, ID extends EntityID, 
      * @param entityId the entity ID to use
      * @param position the 3D position
      * @param level    the refinement level
-     * @param content  the content to store
+     * @param content  the content to store; may be null, which is an entity all the same: it is held, counted and
+     *                 answered by queries
      */
     void insert(ID entityId, Point3f position, byte level, Content content);
 
@@ -390,7 +394,8 @@ public interface SpatialIndex<Key extends SpatialKey<Key>, ID extends EntityID, 
      * @param entityId the entity ID to use
      * @param position the 3D position
      * @param level    the refinement level
-     * @param content  the content to store
+     * @param content  the content to store; may be null, which is an entity all the same: it is held, counted and
+     *                 answered by queries
      * @param bounds   the entity bounds for spanning calculations
      */
     void insert(ID entityId, Point3f position, byte level, Content content, EntityBounds bounds);

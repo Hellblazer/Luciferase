@@ -977,9 +977,9 @@ public final class DsocController<Key extends SpatialKey<Key>, ID extends Entity
             return dx * dx + dy * dy + dz * dz;
         }));
         for (var id : ids) {
-            var content = core.entityManager().getEntityContent(id); // may be null
-            if (visited.add(id)) {
-                testEntity(frame, id, content, callback.getCachedEntityPosition(id),
+            var entity = core.entityManager().getEntity(id);
+            if (entity != null && visited.add(id)) {
+                testEntity(frame, id, entity.getContent(), callback.getCachedEntityPosition(id),
                            core.entityManager().getEntityBounds(id), frustum, cameraPosition, out);
             }
         }

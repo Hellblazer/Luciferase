@@ -18,7 +18,7 @@ package com.hellblazer.luciferase.lucien.migration;
 
 import com.hellblazer.luciferase.lucien.internal.TimingClocks;
 import com.hellblazer.luciferase.common.time.Clock;
-import com.hellblazer.luciferase.lucien.SpatialIndex;
+import com.hellblazer.luciferase.lucien.AbstractSpatialIndex;
 import com.hellblazer.luciferase.lucien.SpatialKey;
 import com.hellblazer.luciferase.lucien.entity.EntityID;
 import com.hellblazer.luciferase.lucien.entity.EntityIDGenerator;
@@ -301,8 +301,9 @@ public class SpatialIndexConverter {
     /**
      * Migrate entities from source to target, preserving all spanning locations.
      *
-     * <p>Content is what an entity carries and may be null: such an entity is migrated as it is. An entity the source no
-     * longer holds when it is reached is not inserted and does not increment {@code successfulEntities} (bead
+     * <p>Content is what an entity carries and may be null: such an entity is migrated as it is, and is not one of the
+     * skipped. Whether the source holds an entity is its record, not its content. An entity the source no longer holds
+     * when it is reached is not inserted and does not increment {@code successfulEntities} (bead
      * Luciferase-7wzml.16); it is counted in {@code skippedEntities} and logged.
      *
      * <p>Bead Luciferase-7wzml.17: spanning entities (present at multiple levels in the
@@ -329,38 +330,19 @@ public class SpatialIndexConverter {
 
         entitiesWithPositions.forEach((entityId, position) -> {
             try {
-                // Get entity content from source
-                Content content = null;
-
-                if (source instanceof Octree<?, ?>) {
-                    var octree = (Octree<ID, Content>) source;
-                    content = octree.getEntity(entityId);
-                } else if (source instanceof Tetree<?, ?>) {
-                    var tetree = (Tetree<ID, Content>) source;
-                    content = tetree.getEntity(entityId);
-                }
-
-                // Luciferase-7wzml.16: an entity that is gone is not counted as a success. Asked after the content is
-                // read: a removal before this may have left it null
-                if (!((SpatialIndex<?, ID, Content>) source).containsEntity(entityId)) {
+                var from = (AbstractSpatialIndex<?, ID, Content>) source;
+                // Presence and content in one lookup: an entity removed since the snapshot has no record
+                var entity = from.getEntityManager().getEntity(entityId);
+                // Luciferase-7wzml.17: preserve spanning — every key the source files the entity under, not only the
+                // deepest. Read after the record, so that a removal between the two leaves none
+                var locations = from.getEntityLocations(entityId);
+                // Luciferase-7wzml.16: an entity that is gone is not inserted and not counted as a success
+                if (entity == null || locations.isEmpty() && !from.containsEntity(entityId)) {
                     skippedCount.incrementAndGet();
                     log.warn("Skipping entity {} at {}: the source no longer holds it", entityId, position);
                     return;
                 }
-
-                // Luciferase-7wzml.17: preserve spanning — insert at EVERY location key, not just deepest.
-                // getEntityLocations returns all keys (levels) at which the source stores this entity.
-                // For a point entity this is a single key; for a spanning entity it is multiple.
-                final Content finalContent = content;
-                if (source instanceof Octree<?, ?>) {
-                    var octree = (Octree<ID, Content>) source;
-                    insertAtAllLocations(entityId, position, finalContent, octree.getEntityLocations(entityId),
-                                        octree.getMaxDepth(), target);
-                } else if (source instanceof Tetree<?, ?>) {
-                    var tetree = (Tetree<ID, Content>) source;
-                    insertAtAllLocations(entityId, position, finalContent, tetree.getEntityLocations(entityId),
-                                        tetree.getMaxDepth(), target);
-                }
+                insertAtAllLocations(entityId, position, entity.getContent(), locations, from.getMaxDepth(), target);
 
                 processedCount.incrementAndGet();
             } catch (Exception e) {
@@ -447,12 +429,14 @@ public class SpatialIndexConverter {
 
         entities.forEach((entityId, position) -> {
             try {
-                var content = source.getEntity(entityId);
-                if (!source.containsEntity(entityId)) {
+                // Presence and content in one lookup; the locations, read after it, are none once the entity is removed
+                var entity = source.getEntityManager().getEntity(entityId);
+                var locations = source.getEntityLocations(entityId);
+                if (entity == null || locations.isEmpty() && !source.containsEntity(entityId)) {
                     log.warn("Skipping entity {} in progress-conversion: the source no longer holds it", entityId);
                     return;
                 }
-                var locations = source.getEntityLocations(entityId);
+                var content = entity.getContent();
                 if (locations.isEmpty()) {
                     tetree.insert(entityId, position, (byte) Math.min(3, source.getMaxDepth()), content);
                 } else {
@@ -507,12 +491,14 @@ public class SpatialIndexConverter {
 
         entities.forEach((entityId, position) -> {
             try {
-                var content = source.getEntity(entityId);
-                if (!source.containsEntity(entityId)) {
+                // Presence and content in one lookup; the locations, read after it, are none once the entity is removed
+                var entity = source.getEntityManager().getEntity(entityId);
+                var locations = source.getEntityLocations(entityId);
+                if (entity == null || locations.isEmpty() && !source.containsEntity(entityId)) {
                     log.warn("Skipping entity {} in progress-conversion: the source no longer holds it", entityId);
                     return;
                 }
-                var locations = source.getEntityLocations(entityId);
+                var content = entity.getContent();
                 if (locations.isEmpty()) {
                     octree.insert(entityId, position, (byte) Math.min(3, source.getMaxDepth()), content);
                 } else {

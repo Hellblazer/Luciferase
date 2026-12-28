@@ -25,6 +25,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import javax.vecmath.Point3f;
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -168,6 +169,15 @@ public class OctreeTest {
         assertTrue(contents.contains("Entity1"));
         assertTrue(contents.contains("Entity2"));
         assertTrue(contents.contains("Entity3"));
+    }
+
+    @Test
+    void getEntitiesLeavesOutAnIdNotHeldAndKeepsAnEntityWithoutContent() {
+        var held = longIdOctree.insert(new Point3f(100, 100, 100), (byte) 10, "held");
+        var bare = longIdOctree.insert(new Point3f(200, 200, 200), (byte) 10, null);
+
+        assertEquals(java.util.Arrays.asList(null, "held"),
+                     longIdOctree.getEntities(List.of(bare, new LongEntityID(999_999L), held)));
     }
 
     @Test
