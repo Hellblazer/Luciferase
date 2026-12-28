@@ -158,6 +158,27 @@ public class ScaledCellViewsTest {
         assertRendersAt(nearMaxTet, scaledCellViews.createMeshView(nearMaxTet));
     }
 
+    /** CellViews (index units), ScaledCellViews and ScalingStrategy place the same unit cell at the same view place. */
+    @Test
+    void testViewClassesAgreeOnOneCell() {
+        var tet = new Tet(2048, 4096, 6144, (byte) 10, (byte) 0);
+        var strategy = scaledCellViews.getScalingStrategy();
+        var anchor = tet.anchor();
+        var fromStrategy = strategy.createTransform(tet.l(), strategy.normalize(anchor.x, anchor.y, anchor.z));
+        var fromScaled = scaledCellViews.calculateTransform(tet);
+        var inIndexSpace = new CellViews().calculateTransform(tet);
+
+        for (var unit : new javafx.geometry.Point3D[] { new javafx.geometry.Point3D(0, 0, 0),
+                                                       new javafx.geometry.Point3D(1, 0, 0),
+                                                       new javafx.geometry.Point3D(1, 1, 1) }) {
+            var index = inIndexSpace.transform(unit);
+            var expected = new javafx.geometry.Point3D(toView((int) index.getX()), toView((int) index.getY()),
+                                                       toView((int) index.getZ()));
+            assertEquals(0.0, expected.distance(fromScaled.transform(unit)), 1e-9, "ScaledCellViews at " + unit);
+            assertEquals(0.0, expected.distance(fromStrategy.transform(unit)), 1e-9, "ScalingStrategy at " + unit);
+        }
+    }
+
     /** The mesh's vertices are the tet's vertices, with the index domain [0, 2^21] mapped onto [-500, 500]. */
     private static void assertRendersAt(Tet tet, MeshView view) {
         var transform = view.getTransforms().get(0);
