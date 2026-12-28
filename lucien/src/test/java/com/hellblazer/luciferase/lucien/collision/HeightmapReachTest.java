@@ -266,6 +266,43 @@ class HeightmapReachTest {
         assertEquals(2.5f, result.penetrationDepth, 1e-4f);
     }
 
+    @Test
+    void aWalkWorksOutNoMoreLinesOfALargeGridThanOfASmallOne() {
+        // the same box and capsule, as far in from the far corner of each grid, over the same bump
+        var small = linesWorkedOut(65, 65);
+        // some hundreds: a dozen walks of the box's edges and faces and the capsule's two, over three cells each
+        assertTrue(small > 0 && small <= 1000, "lines worked out on a small grid: " + small);
+        assertEquals(small, linesWorkedOut(2049, 2049), "on a large one");
+        assertEquals(small, linesWorkedOut(100_001, 5), "on a long one");
+    }
+
+    /** The shares of grid lines worked out for a box and a capsule near the far corner of a grid of this many nodes. */
+    private static int linesWorkedOut(int nodesX, int nodesZ) {
+        var heights = new float[nodesX][nodesZ];
+        float x = nodesX - 1, z = nodesZ - 1;
+        heights[nodesX - 3][nodesZ - 3] = 0.75f;
+        var ground = new HeightmapShape(new Point3f(), heights, 1);
+
+        var corners = new Point3f[8];
+        for (var i = 0; i < 8; i++) {
+            corners[i] = new Point3f(x - 2 + ((i & 1) == 0 ? -1.5f : 1.5f), (i & 2) == 0 ? 0.5f : 1.5f,
+                                     z - 2 + ((i & 4) == 0 ? -1.5f : 1.5f));
+        }
+        var faces = new ArrayList<Point3f[]>();
+        for (var face : new int[][] { { 0, 1, 3, 2 }, { 4, 5, 7, 6 }, { 0, 1, 5, 4 }, { 2, 3, 7, 6 }, { 0, 2, 6, 4 },
+                                      { 1, 3, 7, 5 } }) {
+            faces.add(new Point3f[] { corners[face[0]], corners[face[1]], corners[face[2]] });
+            faces.add(new Point3f[] { corners[face[0]], corners[face[2]], corners[face[3]] });
+        }
+        var box = new HeightmapContact(ground);
+        assertTrue(box.faced(List.of(corners), faces).collides, "the box");
+
+        var capsule = new HeightmapContact(ground);
+        assertTrue(capsule.swept(new Point3f(x - 3, 0.5f, z - 3), new Point3f(x - 1, 0.5f, z - 1), 1).collides,
+                   "the capsule");
+        return box.linesWorkedOut + capsule.linesWorkedOut;
+    }
+
     /**
      * What a query of the ground answers, asked on a thread of its own that does not outlast this call: the rows of
      * heights are taken from under a walk that has not ended by then, which ends it.

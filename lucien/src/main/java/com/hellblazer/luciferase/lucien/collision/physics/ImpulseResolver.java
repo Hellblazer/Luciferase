@@ -52,6 +52,11 @@ public class ImpulseResolver {
      * the second. A result built by hand names its normal from {@code bodyA} toward {@code bodyB}.
      */
     public static void resolveCollision(RigidBody bodyA, RigidBody bodyB, CollisionResult collision) {
+        resolveCollision(bodyA, bodyB, collision, MOST_TOGETHER);
+    }
+
+    /** The same, solving no more than {@code most} points all at once: with none, the passes' answer stands. */
+    static void resolveCollision(RigidBody bodyA, RigidBody bodyB, CollisionResult collision, int most) {
         if (!collision.collides) {
             return;
         }
@@ -74,7 +79,7 @@ public class ImpulseResolver {
         // while the two close on each other
         var normal = collision.normalFromFirst();
 
-        solveTogether(bodyA, bodyB, points, normal, combinedMaterial);
+        solveTogether(bodyA, bodyB, points, normal, combinedMaterial, most);
 
         // Position correction to resolve penetration (once, along the contact normal).
         if (collision.penetrationDepth > PENETRATION_SLOP) {
@@ -127,7 +132,7 @@ public class ImpulseResolver {
      * Only the velocity of one body against the other at the contacts comes into any of it.
      */
     private static void solveTogether(RigidBody bodyA, RigidBody bodyB, java.util.List<Point3f> points, Vector3f normal,
-                                      PhysicsMaterial material) {
+                                      PhysicsMaterial material, int most) {
         var frame = frame(normal);
         var count = points.size();
         var contacts = new Contact[count];
@@ -141,7 +146,7 @@ public class ImpulseResolver {
         }
         var settled = SETTLED * fastest;
         var struckWith = velocities(bodyA, bodyB, points, frame);
-        settle(bodyA, bodyB, contacts, frame, material.friction(), settled, struckWith);
+        settle(bodyA, bodyB, contacts, frame, material.friction(), settled, struckWith, most);
         var work = 0f;
         var taken = 0f;
         for (var i = 0; i < count; i++) {
@@ -155,7 +160,7 @@ public class ImpulseResolver {
             contact.pushed += back;
             contact.floor = contact.pushed;
         }
-        settle(bodyA, bodyB, contacts, frame, material.friction(), settled, struckWith);
+        settle(bodyA, bodyB, contacts, frame, material.friction(), settled, struckWith, most);
     }
 
     /**
@@ -165,7 +170,7 @@ public class ImpulseResolver {
      * needs while the others stay as they are. Where the passes run out unsettled, the points are solved all at once.
      */
     private static void settle(RigidBody bodyA, RigidBody bodyB, Contact[] contacts, Vector3f[] frame,
-                               float friction, float settled, double[] struckWith) {
+                               float friction, float settled, double[] struckWith, int most) {
         var normal = frame[0];
         var part = 1.0; // of each step that is taken
         var least = Float.MAX_VALUE;
@@ -218,7 +223,9 @@ public class ImpulseResolver {
             }
             least = Math.min(least, changed);
         }
-        together(bodyA, bodyB, contacts, frame, friction, settled, struckWith);
+        if (contacts.length <= most) {
+            together(bodyA, bodyB, contacts, frame, friction, settled, struckWith);
+        }
     }
 
     /**
@@ -227,9 +234,6 @@ public class ImpulseResolver {
      */
     private static void together(RigidBody bodyA, RigidBody bodyB, Contact[] contacts, Vector3f[] frame,
                                  float friction, float settled, double[] struckWith) {
-        if (contacts.length > MOST_TOGETHER) {
-            return;
-        }
         var each = friction <= 0 ? 1 : 3;
         var unknowns = contacts.length * each;
         var w = new double[unknowns][unknowns];
@@ -307,7 +311,7 @@ public class ImpulseResolver {
      * with, or null. They are looked for from where the passes left the points, then from the least the points may be
      * given, and then with friction brought up to its value by steps, each answer the start of the next.
      */
-    private static double[] answer(double[][] w, double[] free, double[] floor, float friction, double[] given,
+    static double[] answer(double[][] w, double[] free, double[] floor, float friction, double[] given,
                                    double[] least, float settled, double[] struckWith) {
         var each = free.length / floor.length;
         for (var start : new double[][] { given, least }) {

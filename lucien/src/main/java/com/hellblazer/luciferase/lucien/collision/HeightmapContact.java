@@ -65,7 +65,10 @@ final class HeightmapContact {
     private boolean met;
     private double  nearestShare, onX, onY, onZ;
 
-    private HeightmapContact(HeightmapShape ground) {
+    /** How many shares of grid lines this query has worked out: what its walks cost, for the test of that. */
+    int linesWorkedOut;
+
+    HeightmapContact(HeightmapShape ground) {
         this.ground = ground;
         this.cell = ground.getCellSize();
         var origin = ground.getPosition();
@@ -140,7 +143,7 @@ final class HeightmapContact {
 
     // ---- shapes of flat faces ----
 
-    private CollisionResult faced(List<Point3f> samples, List<Point3f[]> faces) {
+    CollisionResult faced(List<Point3f> samples, List<Point3f[]> faces) {
         var sampled = -Double.MAX_VALUE;
         for (var point : samples) {
             sampled = Math.max(sampled, depthOf(point));
@@ -394,14 +397,27 @@ final class HeightmapContact {
 
     /** The share of the way at which a line of the grid is crossed; past every share where there is no such line. */
     private double shareAt(double from, double by, int line, int cells) {
+        linesWorkedOut++;
         return by == 0 || line < 0 || line > cells ? Double.MAX_VALUE : (line * cell - from) / by;
     }
 
-    /** The number of the first line of the grid crossed past {@code after}. */
+    /**
+     * The number of the first line of the grid crossed past {@code after}: past the grid's last where there is none.
+     * The shares of the lines never fall from one line to the next, so it is found from any line near it: the one past
+     * where the segment is at {@code after}, as near as the sum of that can say.
+     */
     private int firstLine(double from, double by, double after, int cells) {
-        var line = by > 0 ? 0 : cells;
-        while (by != 0 && shareAt(from, by, line, cells) <= after) {
-            line += by > 0 ? 1 : -1;
+        if (by == 0) {
+            return 0; // no line is crossed
+        }
+        var step = by > 0 ? 1 : -1;
+        var there = (from + after * by) / cell;
+        var line = (int) Math.max(0, Math.min(cells, by > 0 ? Math.ceil(there) : Math.floor(there)));
+        while (line - step >= 0 && line - step <= cells && shareAt(from, by, line - step, cells) > after) {
+            line -= step;
+        }
+        while (shareAt(from, by, line, cells) <= after) {
+            line += step;
         }
         return line;
     }
@@ -417,7 +433,7 @@ final class HeightmapContact {
 
     // ---- spheres and capsules ----
 
-    private CollisionResult swept(Point3f a, Point3f b, float radius) {
+    CollisionResult swept(Point3f a, Point3f b, float radius) {
         // clear above the highest of the ground, or clear to one side of the grid
         if (Math.min(a.y, b.y) - originY - radius > top || Math.max(a.x, b.x) - originX + radius < 0
             || Math.min(a.x, b.x) - originX - radius > width || Math.max(a.z, b.z) - originZ + radius < 0

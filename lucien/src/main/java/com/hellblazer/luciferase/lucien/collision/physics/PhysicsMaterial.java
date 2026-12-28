@@ -43,7 +43,9 @@ public record PhysicsMaterial(
      */
     public static PhysicsMaterial combine(PhysicsMaterial a, PhysicsMaterial b) {
         // Friction: use geometric mean (models surface interaction)
-        float combinedFriction = (float) Math.sqrt(a.friction * b.friction);
+        // In doubles, and each held finite, so that the greatest frictions do not combine to an infinite one
+        float combinedFriction = (float) Math.sqrt((double) Math.min(a.friction, Float.MAX_VALUE)
+                                                   * Math.min(b.friction, Float.MAX_VALUE));
         
         // Restitution: use minimum (models energy loss)
         float combinedRestitution = Math.min(a.restitution, b.restitution);
