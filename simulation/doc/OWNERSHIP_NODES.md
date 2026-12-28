@@ -44,8 +44,10 @@ Settings are given to `prepare` as `name=value`:
 | `checkpointDelta` | 1000 | views of the log between two checkpoints |
 
 Some settings of Delos cannot be given to `prepare`, and are the same on every node: a node holds the units of 50
-Ethereal epochs for one that is behind, a node with nothing to order does not slow down (`slowestPace` zero, where
-Delos's default is one unit a second), and it keeps Delos's default of 5 cached checkpoints.
+Ethereal epochs for one that is behind, it keeps Delos's default of 5 cached checkpoints, and a node with nothing to
+order does not slow down (`slowestPace` zero, where Delos's default is one unit a second). Delos 0.5.3 ran that way,
+and the in-process scenes of a restarted member need it: at the default pace their epochs go too slowly. What an idle
+node costs in processor time at this pace is not measured.
 
 The defaults are those of the simulation in one process, and suit nodes on one machine or a fast network. The gossip
 intervals also set how soon a silent node is taken for gone, so machines that are busy or far apart need longer ones.
@@ -79,10 +81,14 @@ never changed nodes are lost when the node that created them stops, since the lo
 state a stopped node still has to send stands still until that node comes back. If all nodes have stopped, prepare a new
 world. A world that ran with Delos 0.5.3 or earlier cannot be run again, since its block stores are refused.
 
-The nodes leave a stopped one out only while enough of those that vote on the view are still running; with four nodes,
-three. With fewer, the others say `The view cannot change` in their logs and take nobody back, not even the stopped
-nodes when they are started again. Stop all nodes and prepare a new world. Delos's recovery guide (S-03a, "A Group That
-Has Lost Too Many Voters") has the steps for keeping the log, which have not been tried with these nodes.
+A node that the others vote out while it runs, as one cut off from them may be, has to be stopped and started again:
+nothing here handles Delos's `View.votedOut()`.
+
+The nodes leave a stopped one out by a vote on the view, which with four nodes needs three of them. Once the others
+have voted on a view without the stopped ones and are too few to install it, they say `The view cannot change` in
+their logs and take nobody back, not even the stopped nodes when they are started again. Stop all nodes and prepare a
+new world. How many of five or more nodes may stop together is not established here. Delos's recovery guide (S-03a,
+"A Group That Has Lost Too Many Voters") has the steps for keeping the log, which have not been tried with these nodes.
 
 ## Check it
 

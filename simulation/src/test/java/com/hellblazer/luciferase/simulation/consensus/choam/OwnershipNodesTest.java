@@ -38,7 +38,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * Five {@link OwnershipNodeMain}s, each a process of its own, that talk mutual TLS over loopback. One of them is killed
- * while entities cross between the nodes, and the others go on without it.
+ * while entities cross between the nodes, the others go on without it, and it is started again in the same directory,
+ * with the block store and the view votes it had.
  *
  * @author hal.hildebrand
  */
@@ -65,7 +66,7 @@ class OwnershipNodesTest {
 
     @Test
     @Timeout(value = 600, unit = TimeUnit.SECONDS)
-    void entitiesCrossBetweenProcessesAndTheOthersGoOnAfterAKill() throws Exception {
+    void entitiesCrossBetweenProcessesAndANodeKilledAndStartedAgainIsTakenBack() throws Exception {
         var endpoints = IntStream.range(0, NODES).mapToObj(i -> EndpointProvider.allocatePort()).toList();
         OwnershipNodeMain.prepare(world, new HashMap<>(Map.of("nodes", String.join(",", endpoints), "entities", "100",
                                                               "speed", "0.2", "viewGossip", "50")));
@@ -82,8 +83,16 @@ class OwnershipNodesTest {
         var before = handedOver(records(0));
         await("entities to go on crossing without it", () -> handedOver(records(0)) > before);
 
+        start(killed);
+        await("the others to take it back", () -> all(i -> lastView(i).contains(killed)));
+        await("it to begin again", () -> records(killed, 1).stream().anyMatch(l -> l.contains("\"moving\"")));
+        // a node writes down every handover of the log, so these grow only while it applies the log
+        var seen = handedOver(records(killed, 1));
+        var others = handedOver(records(0));
+        await("entities to go on crossing with it back",
+              () -> handedOver(records(killed, 1)) > seen + 2 && handedOver(records(0)) > others + 2);
+
         var until = Instant.now().plusSeconds(3).toString();
-        processes.remove(killed);
         for (int i : processes.keySet()) {
             // moved into place, so that no node reads half of it
             var written = Files.writeString(world.resolve("until-" + i), until);
@@ -96,10 +105,10 @@ class OwnershipNodesTest {
         }
 
         var outcome = RecordCheck.check(WorldPlan.read(world), IntStream.range(0, NODES).mapToObj(this::directory).toList(),
-                                        Duration.ofMillis(100), Set.of(killed));
+                                        Duration.ofMillis(100), Set.of());
         System.out.println(outcome.report());
         assertEquals(List.of(), outcome.violations(), outcome.report());
-        assertEquals(Set.of(0, 1, 2, 4), outcome.finals(), outcome.report());
+        assertEquals(Set.of(0, 1, 2, 3, 4), outcome.finals(), outcome.report());
         assertTrue(outcome.handovers() > 10, outcome.report());
     }
 
@@ -122,8 +131,15 @@ class OwnershipNodesTest {
         return IntStream.range(0, NODES).allMatch(each::test);
     }
 
+    /** What the node wrote down in all of its starts, in their order. */
     private List<String> records(int index) {
-        var file = directory(index).resolve("records-0.jsonl");
+        var all = new ArrayList<>(records(index, 0));
+        all.addAll(records(index, 1));
+        return all;
+    }
+
+    private List<String> records(int index, int start) {
+        var file = directory(index).resolve("records-" + start + ".jsonl");
         try {
             return Files.exists(file) ? Files.readAllLines(file) : List.of();
         } catch (IOException e) {
