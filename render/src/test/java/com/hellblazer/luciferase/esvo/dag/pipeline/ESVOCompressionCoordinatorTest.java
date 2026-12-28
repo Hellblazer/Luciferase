@@ -159,17 +159,18 @@ class ESVOCompressionCoordinatorTest {
 
     @Test
     void testSetCompressionConfigurationUpdatesConfig() {
-        // Given: New configuration
+        // Given: a configuration that refuses anything over one byte
         var newConfig = CompressionConfiguration.builder()
-            .enableMetrics(false)
+            .memoryBudgetBytes(1)
+            .memoryPolicy(com.hellblazer.luciferase.esvo.dag.config.MemoryPolicy.STRICT)
             .build();
 
         // When: Update configuration
         coordinator.setCompressionConfiguration(newConfig);
 
-        // Then: Configuration is updated (verified by behavior)
-        // Subsequent compressions use new config
-        assertDoesNotThrow(() -> coordinator.compressOctree(mockScene, "octree1"));
+        // Then: subsequent compressions use the new configuration
+        assertThrows(com.hellblazer.luciferase.esvo.dag.DAGBuildException.MemoryBudgetExceededException.class,
+                     () -> coordinator.compressOctree(mockScene, "octree1"));
     }
 
     @Test
