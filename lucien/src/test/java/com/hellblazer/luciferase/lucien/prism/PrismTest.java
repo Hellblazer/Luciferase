@@ -449,8 +449,8 @@ class PrismTest {
      * Helper method to create a test frustum.
      */
     private Frustum3D createTestFrustum() {
-        // Looking along +z: createOrthographic yields an empty region for a camera looking along -z
-        var cameraPosition = new Point3f(0.5f, 0.5f, 0.0f);
+        // Looking down from above
+        var cameraPosition = new Point3f(0.5f, 0.5f, 2.0f);
         var lookAt = new Point3f(0.5f, 0.5f, 0.5f);
         var up = new Vector3f(0, 1, 0);
         
