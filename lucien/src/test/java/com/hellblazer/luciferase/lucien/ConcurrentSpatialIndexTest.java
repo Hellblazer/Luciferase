@@ -243,6 +243,7 @@ public class ConcurrentSpatialIndexTest {
         CountDownLatch endLatch = new CountDownLatch(THREAD_COUNT);
         AtomicInteger operationCount = new AtomicInteger(0);
         Queue<Throwable> failures = new ConcurrentLinkedQueue<>();
+        Set<LongEntityID> inserted = ConcurrentHashMap.newKeySet();
 
         // Create threads with mixed operations
         List<Thread> threads = new ArrayList<>();
@@ -261,6 +262,7 @@ public class ConcurrentSpatialIndexTest {
                                 LongEntityID id = new LongEntityID(1000 + threadId * 1000 + j);
                                 index.insert(id, new Point3f(random.nextFloat() * 1000, random.nextFloat() * 1000,
                                                              random.nextFloat() * 1000), (byte) 10, "Mixed-" + id);
+                                inserted.add(id);
                             } else if (operation < 60) { // 20% removes
                                 LongEntityID id = new LongEntityID(random.nextInt(1000));
                                 index.removeEntity(id);
@@ -309,7 +311,17 @@ public class ConcurrentSpatialIndexTest {
         assertEquals(THREAD_COUNT * OPERATIONS_PER_THREAD, operationCount.get(), "All operations should complete");
 
         // Verify index is still consistent
-        assertTrue(index.entityCount() >= 0, "Entity count should be non-negative");
-        assertTrue(index.nodeCount() >= 0, "Node count should be non-negative");
+        // Only the pre-populated ids are ever removed, so what is left is the survivors among them plus every insert
+        var survivors = 0;
+        for (int i = 0; i < 1000; i++) {
+            if (index.containsEntity(new LongEntityID(i))) {
+                survivors++;
+            }
+        }
+        for (var id : inserted) {
+            assertTrue(index.containsEntity(id), "Inserted entity lost: " + id);
+        }
+        assertEquals(survivors + inserted.size(), index.entityCount(), "Entity count should match the entities held");
+        assertTrue(index.nodeCount() > 0, "The held entities should occupy nodes");
     }
 }

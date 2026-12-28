@@ -188,8 +188,6 @@ public class SpatialIndexConcurrencyTest {
             // Verify operations were performed
             assertTrue(operationCounts.get("insert").get() > 0);
             assertTrue(operationCounts.get("update").get() > 0);
-            // Remove operations might not happen if conditions aren't met
-            assertTrue(operationCounts.get("remove").get() >= 0);
             assertTrue(operationCounts.get("query").get() > 0);
 
             // Total operations should be close to expected (some may fail due to concurrency)
