@@ -1072,29 +1072,15 @@ class CrossProcessMigrationTest {
             garbage = null;
         }
 
-        // Wait for all migrations to complete (those that didn't NPE)
-        var completedCount = 0;
-        for (var future : futures) {
-            if (future != null) {
-                try {
-                    future.get(60, TimeUnit.SECONDS);
-                    completedCount++;
-                } catch (Exception e) {
-                    // Migration failed, but that's OK - we're testing for NPE
-                }
-            }
-        }
-
         // Verify no NullPointerException occurred (BUG-004 fix validation)
         assertEquals(0, exceptions.get(),
                      "No NullPointerException should occur under GC pressure. " +
                      "If this fails, WeakReference GC race is present (BUG-004)");
 
-        // Verify at least some migrations completed successfully
-        assertTrue(completedCount > 0,
-                   "At least some migrations should complete (got " + completedCount + "/" + migrationCount + ")");
-
-        System.out.println("GC stress test: " + completedCount + "/" + migrationCount +
-                           " migrations completed, 0 NPEs (BUG-004 fix validated)");
+        // and every migration, of its own entity to a reachable bubble, succeeds: a failure here is a lost lock too
+        for (int i = 0; i < migrationCount; i++) {
+            var result = (MigrationResult) futures[i].get(60, TimeUnit.SECONDS);
+            assertTrue(result.success(), "migration " + i + ": " + result.reason());
+        }
     }
 }

@@ -151,29 +151,42 @@ class IntegrationInfrastructureTest {
 
         // Create load generator
         var requestCount = new java.util.concurrent.atomic.AtomicInteger(0);
+        var moved = new java.util.concurrent.atomic.AtomicInteger(0);
+        var failure = new java.util.concurrent.atomic.AtomicReference<Throwable>();
         loadGenerator = new EntityMigrationLoadGenerator(
             10, // 10 TPS target
             entities.size(),
             entityId -> {
-                requestCount.incrementAndGet();
                 try {
                     // Move from bubble1 to bubble2 (atomic check inside moveBetweenBubbles)
-                    accountant.moveBetweenBubbles(entityId, bubble1, bubble2);
-                } catch (Exception e) {
-                    // Handle unexpected errors
+                    // the generator has ids of its own: each request moves the next registered entity
+                    var entity = entities.get(requestCount.get() % entities.size());
+                    if (accountant.moveBetweenBubbles(entity, bubble1, bubble2)) {
+                        moved.incrementAndGet();
+                    }
+                } catch (Throwable t) {
+                    failure.set(t);
                 }
+                requestCount.incrementAndGet();
             }
         );
 
         // Start and let it generate some load
         loadGenerator.start();
-        Thread.sleep(500);
-        loadGenerator.stop();
+        var deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(60);
+        while (requestCount.get() == 0 && System.nanoTime() < deadline) {
+            Thread.sleep(10);
+        }
+        loadGenerator.stop(); // waits for the requests under way
 
         // Should have generated some requests
         assertTrue(requestCount.get() > 0, "Load generator should have made requests");
 
         // Validate entities are properly tracked
+        assertNull(failure.get(), () -> "a move threw: " + failure.get());
+        assertTrue(moved.get() > 0, "a request moved an entity");
+        assertEquals(moved.get(), accountant.entitiesInBubble(bubble2).size());
+        assertEquals(entities.size() - moved.get(), accountant.entitiesInBubble(bubble1).size());
         var result = accountant.validate();
         assertTrue(result.success(), "Entity tracking should be valid: " + result.details());
     }
@@ -200,24 +213,33 @@ class IntegrationInfrastructureTest {
 
         // Create load generator
         var migrationCount = new java.util.concurrent.atomic.AtomicInteger(0);
+        var moved = new java.util.concurrent.atomic.AtomicInteger(0);
+        var failure = new java.util.concurrent.atomic.AtomicReference<Throwable>();
         loadGenerator = new EntityMigrationLoadGenerator(
             5, // 5 TPS
             10, // 10 entities
             entityId -> {
-                migrationCount.incrementAndGet();
                 try {
                     // Move from bubble1 to bubble2 (atomic check inside moveBetweenBubbles)
-                    accountant.moveBetweenBubbles(entityId, bubble1, bubble2);
-                } catch (Exception e) {
-                    // Handle unexpected errors
+                    // the generator has ids of its own: each request moves the next registered entity
+                    var entity = entities.get(migrationCount.get() % entities.size());
+                    if (accountant.moveBetweenBubbles(entity, bubble1, bubble2)) {
+                        moved.incrementAndGet();
+                    }
+                } catch (Throwable t) {
+                    failure.set(t);
                 }
+                migrationCount.incrementAndGet();
             }
         );
 
         // Run load generator
         loadGenerator.start();
-        Thread.sleep(300);
-        loadGenerator.stop();
+        var deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(60);
+        while (migrationCount.get() == 0 && System.nanoTime() < deadline) {
+            Thread.sleep(10);
+        }
+        loadGenerator.stop(); // waits for the requests under way
         heapMonitor.stop();
 
         // Validate results
@@ -227,8 +249,10 @@ class IntegrationInfrastructureTest {
         var validation = accountant.validate();
         assertTrue(validation.success(), "Entity accounting should be valid: " + validation.details());
 
+        assertNull(failure.get(), () -> "a move threw: " + failure.get());
+        assertTrue(moved.get() > 0, "a request moved an entity");
+        assertEquals(moved.get(), accountant.entitiesInBubble(bubble2).size());
         var distribution = accountant.getDistribution();
-        assertNotNull(distribution);
 
         // Verify all entities are still tracked
         var totalEntities = distribution.values().stream()

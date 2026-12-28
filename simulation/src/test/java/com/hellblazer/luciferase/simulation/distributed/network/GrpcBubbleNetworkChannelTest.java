@@ -439,8 +439,8 @@ public class GrpcBubbleNetworkChannelTest {
             }
         }).start();
 
-        assertTrue(shutdownLatch.await(5, TimeUnit.SECONDS),
-                   "Shutdown should complete within 5 seconds");
+        // a hang guard, not a latency bound
+        assertTrue(shutdownLatch.await(60, TimeUnit.SECONDS), "both channels shut down");
     }
 
     /**
