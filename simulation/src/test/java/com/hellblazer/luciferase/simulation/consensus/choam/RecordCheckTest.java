@@ -304,6 +304,21 @@ class RecordCheckTest {
     }
 
     @Test
+    void aWaitThatNeverEndsBetweenTwoNodesIsFound() throws IOException {
+        try (var a = start(0, 0); var b = start(1, 0)) {
+            a.created(List.of("e"));
+            step(a, 0, 0, 0, A, B, 0);
+            step(b, 1, 0, 1, B, C, 250);
+            for (var records : List.of(a, b)) {
+                records.write("final", "height", 1, "maps", "same", "undecided", 0, "running",
+                              records == b ? List.of("e") : List.of(), "owners", Map.of("e", 1), "awaited", Map.of("e", 0),
+                              "outside", List.of());
+            }
+        }
+        assertViolation("still waits for the state of e from node 0");
+    }
+
+    @Test
     void anEndThatWasNoneIsNotTakenForOne() throws IOException {
         var a = start(0, 0);
         a.created(List.of("e"));

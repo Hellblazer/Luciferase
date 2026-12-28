@@ -85,7 +85,8 @@ node's into a directory of its own, and run:
 ./ownership-node check world absent=3             # node 3 was taken out before the end
 ```
 
-The records of days need memory: a few GB, as in `JAVA_OPTS=-Xmx8g`.
+Each node writes down every handover in the world, about 1 GB in three days at 10 handovers a second, and a node that
+starts again writes those of its log once more. The records of days need memory: a few GB, as in `JAVA_OPTS=-Xmx8g`.
 
 It reports whether an entity was lost, run by two nodes or changed on the way, and then the times. It ends with 0 if
 nothing was wrong. Every node has to have written what it held at the end, but for those named as `absent`; without
@@ -96,7 +97,8 @@ they are.
 What the figures are:
 
 - **decision**: from the submission of a batch to its being applied on the node that made it.
-- **pause**: from an entity's last step on one node to its first on the next.
+- **pause**: from an entity's last step on one node to its first on the next. An entity goes on moving while its move
+  waits for the log, up to a distance limit, so a pause is shorter than a decision, and less so the faster it moves.
 - **ticks late**: ticks that began more than 50 ms after they were due, from the moment the entities began to move.
 - **cpu, heap, network**: sampled every 5 s; the processor time as a share of all cores, the heap in use whether or not
   it is garbage, and the bytes on all interfaces but the loopback. Only Linux tells the last.

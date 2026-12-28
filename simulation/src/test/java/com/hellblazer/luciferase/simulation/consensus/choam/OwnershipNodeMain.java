@@ -177,6 +177,8 @@ final class OwnershipNodeMain {
         private volatile boolean               moving;
         private volatile NetworkNode           network;
         private volatile boolean               failed;
+        /** Why the file that ends the run could not be read the last time, so that it is said once. */
+        private       String                   unreadable;
         private       long                     sampledAt;
         private       long                     cpuAt;
         private       long[]                   trafficAt;
@@ -353,8 +355,11 @@ final class OwnershipNodeMain {
             } catch (Throwable failure) {
                 failure.printStackTrace();
                 failed = true;
-                stop.countDown();
-                records.violation("a task of the node failed: " + failure);
+                try {
+                    records.violation("a task of the node failed: " + failure);
+                } finally {
+                    stop.countDown(); // the records are closed after this
+                }
                 throw failure;
             }
         }
@@ -474,6 +479,10 @@ final class OwnershipNodeMain {
             try {
                 return Files.exists(file) ? Instant.parse(Files.readString(file).trim()) : null;
             } catch (IOException | DateTimeParseException e) {
+                if (!e.toString().equals(unreadable)) {
+                    unreadable = e.toString();
+                    System.err.println("Going on, as " + file + " has no instant in it: " + unreadable);
+                }
                 return null;
             }
         }

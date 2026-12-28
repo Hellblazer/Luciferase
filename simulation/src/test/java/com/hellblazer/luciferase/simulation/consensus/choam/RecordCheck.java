@@ -299,6 +299,12 @@ final class RecordCheck {
                                                            .add(node)));
         var owners = finals.firstEntry().getValue().get("owners");
         var awaited = finals.firstEntry().getValue().get("awaited");
+        awaited.fields().forEachRemaining(wait -> {
+            if (finals.containsKey(wait.getValue().asInt()) && finals.containsKey(owners.get(wait.getKey()).asInt())) {
+                violations.add("The log still waits for the state of %s from node %s at the end".formatted(wait.getKey(),
+                                                                                                         wait.getValue()));
+            }
+        });
         int waiting = 0, gone = 0;
         var known = new HashSet<String>();
         for (var run : runs) {
