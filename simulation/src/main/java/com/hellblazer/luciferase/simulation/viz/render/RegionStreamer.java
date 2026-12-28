@@ -128,6 +128,15 @@ public class RegionStreamer implements AutoCloseable {
     // --- Streaming State (Day 6) ---
     private final AtomicBoolean streaming;
     private volatile Thread streamingThread;
+
+    /** The wait between two streaming cycles. */
+    @FunctionalInterface
+    interface Pause {
+        void pause(long millis) throws InterruptedException;
+    }
+
+    /** Package-private so that a test can step the streaming loop instead of timing it. */
+    volatile Pause pause = Thread::sleep;
     private final AtomicBoolean closed;  // Luciferase-gzte: Idempotent close() support
 
     // --- Test seams (package-private, fire once): deterministic interleaving of two threads' steps ---
@@ -553,7 +562,7 @@ public class RegionStreamer implements AutoCloseable {
         while (streaming.get()) {
             try {
                 streamingCycle();
-                Thread.sleep(config.streamingIntervalMs());
+                pause.pause(config.streamingIntervalMs());
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 log.debug("Streaming loop interrupted");

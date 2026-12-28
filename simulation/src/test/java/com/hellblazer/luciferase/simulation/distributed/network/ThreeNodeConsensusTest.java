@@ -203,6 +203,14 @@ class ThreeNodeConsensusTest {
     @DisplayName("Conflicting migrations: different nodes propose different targets")
     void testConflictingMigrationRequests() {
         var entityId = UUID.randomUUID();
+        var proposals = new ArrayList<String>();
+        var rollbacks = new ArrayList<String>();
+        node2.getNetworkChannel().setEntityDepartureListener(
+            (sourceId, evt) -> proposals.add("N2 " + evt.getEntityId()));
+        node3.getNetworkChannel().setEntityDepartureListener(
+            (sourceId, evt) -> proposals.add("N3 " + evt.getEntityId()));
+        node1.getNetworkChannel().setEntityRollbackListener(
+            (sourceId, evt) -> rollbacks.add(sourceId + " " + evt.getEntityId() + " " + evt.getReason()));
 
         // Node 1 proposes migration to Node 2
         migrator1.initiateOptimisticMigration(entityId, bubbleId2);
@@ -219,17 +227,21 @@ class ThreeNodeConsensusTest {
             new float[]{1.1f, 2.1f, 3.1f}, new float[]{0.1f, 0.2f, 0.3f});
         migrator2.flushDeferredUpdates(entityId);
 
-        // Meanwhile, Node 3 proposes migration of same entity to itself from Node 1
-        // This should be detected as a conflict and rejected
+        // Meanwhile a proposal of the same entity reaches Node 3, which rolls it back. Nothing below this test
+        // detects the conflict: the rollback is the test's own, and what is checked is that it is delivered
         var conflictEvent = new EntityDepartureEvent(
             entityId, bubbleId1, bubbleId3,
             EntityMigrationState.MIGRATING_OUT, System.nanoTime());
-
-        // Node 3 receives conflict event but Node 2 already acknowledged
-        // This should trigger rollback on Node 3
+        node1.sendEntityDeparture(bubbleId3, conflictEvent);
         var rollback = new EntityRollbackEvent(
             entityId, bubbleId1, bubbleId3, "conflict_detected", 0L);
         node3.sendEntityRollback(bubbleId1, rollback);
+
+        assertEquals(List.of("N2 " + entityId, "N3 " + entityId), proposals, "each proposal reaches its target");
+        assertEquals(List.of(bubbleId3 + " " + entityId + " conflict_detected"), rollbacks,
+                     "the rollback reaches the proposer, from the node that refused");
+        assertEquals(1, migrator1.getDeferredQueueSize(entityId), "the source still holds its queued update");
+        assertEquals(0, migrator2.getDeferredQueueSize(entityId), "the accepting target applied its own");
 
         log.info("✓ Conflicting migrations handled: rollback issued for conflicting proposal");
     }

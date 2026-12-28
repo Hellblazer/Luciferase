@@ -116,19 +116,24 @@ class SimulationTickOrchestratorTest {
             }
         };
 
+        var updated = new java.util.ArrayList<EnhancedBubble>();
         var orchestrator = SimulationTickOrchestrator.create(
             testClock,
             gridConfig,
             bubbleGrid,
             simpleBehavior,
             metrics,
-            (bubble, deltaTime) -> {}
+            (bubble, deltaTime) -> updated.add(bubble)
         );
 
         // When: Execute tick
         orchestrator.executeTick();
 
-        // Then: No exception thrown (behavior doesn't support buffer swapping)
+        // Then: the tick completes without a buffer swap. executeTick logs and swallows what fails inside it, so the
+        // tick count is what shows it completed
+        assertEquals(1, orchestrator.getTickCount(), "the tick completed");
+        assertEquals(4, updated.size(), "one update per bubble");
+        assertEquals(4, new java.util.HashSet<>(updated).size(), "of four different bubbles");
     }
 
     @Test
@@ -241,7 +246,8 @@ class SimulationTickOrchestratorTest {
 
     @Test
     void testExceptionHandling() {
-        // Given: Entity update function that throws exception
+        // Given: Entity update function that throws on its first call
+        var attempts = new java.util.concurrent.atomic.AtomicInteger();
         var orchestrator = SimulationTickOrchestrator.create(
             testClock,
             gridConfig,
@@ -249,16 +255,21 @@ class SimulationTickOrchestratorTest {
             behavior,
             metrics,
             (bubble, deltaTime) -> {
-                throw new RuntimeException("Simulated entity update failure");
+                if (attempts.incrementAndGet() == 1) {
+                    throw new RuntimeException("Simulated entity update failure");
+                }
             }
         );
 
         // When: Execute tick with exception
-        orchestrator.executeTick();
+        assertDoesNotThrow(orchestrator::executeTick, "the orchestrator does not propagate the failure");
 
-        // Then: Exception was caught and logged, tick completed
-        // Metrics may not be fully recorded if exception occurs before metrics
-        // But orchestrator should not propagate exception
+        // Then: the failed tick is not counted, and the next one runs in full
+        assertEquals(1, attempts.get(), "the failure ends the tick");
+        assertEquals(0, orchestrator.getTickCount());
+        orchestrator.executeTick();
+        assertEquals(1, orchestrator.getTickCount());
+        assertEquals(5, attempts.get(), "all four bubbles are updated");
     }
 
     @Test

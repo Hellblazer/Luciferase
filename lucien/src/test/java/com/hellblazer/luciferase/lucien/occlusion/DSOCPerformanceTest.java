@@ -353,7 +353,7 @@ public class DSOCPerformanceTest {
      * The statistics snapshot carries the rate keys only once a frame has run. A scene whose Z-buffer never
      * activates runs no frame, so the rate is absent and reads as 0.
      */
-    private static double rate(Map<String, Object> stats, String key) {
+    static double rate(Map<String, Object> stats, String key) {
         var value = stats.get(key);
         return value instanceof Number n ? n.doubleValue() : 0.0;
     }

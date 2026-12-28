@@ -5,8 +5,13 @@
 
 package com.hellblazer.luciferase.simulation.distributed.network;
 
+import com.hellblazer.luciferase.common.time.TestClock;
 import com.hellblazer.luciferase.simulation.causality.EntityMigrationState;
 import com.hellblazer.luciferase.simulation.events.*;
+import io.grpc.CallOptions;
+import io.grpc.ClientCall;
+import io.grpc.ManagedChannel;
+import io.grpc.MethodDescriptor;
 import org.junit.jupiter.api.*;
 import java.util.*;
 import java.util.concurrent.*;
@@ -439,71 +444,235 @@ public class GrpcBubbleNetworkChannelTest {
 
     /**
      * Test 8: Network Latency Simulation
-     * Verify optional latency simulation works (backward compatibility with FakeNetworkChannel).
+     * A send with latency L is held until L has passed on the channel's clock; the caller is not held.
      */
     @Test
     void testNetworkLatencySimulation() throws Exception {
         sourceChannel.initialize(sourceNodeId, "localhost:0");
         targetChannel.initialize(targetNodeId, "localhost:0");
-
         sourceChannel.registerNode(targetNodeId, targetChannel.getLocalAddress());
-        targetChannel.registerNode(sourceNodeId, sourceChannel.getLocalAddress());
+        var clock = new TestClock(1_000L);
+        sourceChannel.setClock(clock);
+        var latency = TimeUnit.HOURS.toMillis(1);   // the channel's own timer cannot fire within the test
+        sourceChannel.setNetworkLatency(latency);
+        var arrived = new CountDownLatch(4);
+        targetChannel.setEntityDepartureListener((source, event) -> arrived.countDown());
+        targetChannel.setViewSynchronyAckListener((source, event) -> arrived.countDown());
+        targetChannel.setEntityRollbackListener((source, event) -> arrived.countDown());
 
-        // Set latency simulation
-        sourceChannel.setNetworkLatency(100); // 100ms latency
+        assertTrue(sourceChannel.sendEntityDeparture(targetNodeId, departure()));
+        assertTrue(sourceChannel.sendViewSynchronyAck(targetNodeId, ack()));
+        assertTrue(sourceChannel.sendEntityRollback(targetNodeId, rollback()));
+        var confirmed = sourceChannel.sendEntityDepartureConfirmed(targetNodeId, departure());
 
-        var receivedLatch = new CountDownLatch(1);
-        var receivedTime = new AtomicReference<Long>();
+        clock.advance(latency - 1);
+        sourceChannel.deliverPending();
+        assertEquals(4, sourceChannel.getPendingMessageCount(), "held until the latency has passed");
+        assertTrue(sourceChannel.remoteChannels.isEmpty(), "nothing is on the wire yet");
+        assertFalse(confirmed.isDone());
 
-        targetChannel.setEntityDepartureListener((sourceId, event) -> {
-            receivedTime.set(System.currentTimeMillis());
-            receivedLatch.countDown();
-        });
+        clock.advance(1);
+        sourceChannel.deliverPending();
+        assertEquals(0, sourceChannel.getPendingMessageCount());
+        assertTrue(arrived.await(10, TimeUnit.SECONDS), "missing: " + arrived.getCount());
+        assertTrue(confirmed.get(10, TimeUnit.SECONDS));
+    }
 
-        var sendTime = System.currentTimeMillis();
-        var event = new EntityDepartureEvent(
-            UUID.randomUUID(),
-            sourceNodeId,
-            targetNodeId,
-            EntityMigrationState.MIGRATING_OUT,
-            System.nanoTime()
-        );
+    @Test
+    void testDelayedSendGoesOutWithoutATick() throws Exception {
+        sourceChannel.initialize(sourceNodeId, "localhost:0");
+        targetChannel.initialize(targetNodeId, "localhost:0");
+        sourceChannel.registerNode(targetNodeId, targetChannel.getLocalAddress());
+        targetChannel.setEntityDepartureListener((source, event) -> { });
+        sourceChannel.setNetworkLatency(1);
 
-        sourceChannel.sendEntityDeparture(targetNodeId, event);
+        // nothing calls deliverPending: the channel's own scheduler sends it
+        assertTrue(sourceChannel.sendEntityDepartureConfirmed(targetNodeId, departure()).get(10, TimeUnit.SECONDS));
+    }
 
-        assertTrue(receivedLatch.await(5, TimeUnit.SECONDS),
-                   "Should receive event");
+    @Test
+    void testCloseDropsDelayedSends() throws Exception {
+        sourceChannel.initialize(sourceNodeId, "localhost:0");
+        targetChannel.initialize(targetNodeId, "localhost:0");
+        sourceChannel.registerNode(targetNodeId, targetChannel.getLocalAddress());
+        sourceChannel.setNetworkLatency(TimeUnit.HOURS.toMillis(1));
+        var confirmed = sourceChannel.sendEntityDepartureConfirmed(targetNodeId, departure());
+        assertTrue(sourceChannel.sendEntityRollback(targetNodeId, rollback()));
 
-        // Note: Latency simulation may not be exact in gRPC, this is optional
-        // Just verify it was received eventually
-        assertNotNull(receivedTime.get());
+        sourceChannel.close();
+
+        assertFalse(confirmed.get(10, TimeUnit.SECONDS), "a dropped send was not taken");
+        assertEquals(0, sourceChannel.getPendingMessageCount());
+        assertFalse(sourceChannel.sendEntityRollback(targetNodeId, rollback()), "nothing is queued after close");
+        assertTrue(sourceChannel.remoteChannels.isEmpty(), "nothing went on the wire");
+    }
+
+    /**
+     * close() has set closed but has not yet cleared the held sends while it shuts the cached channels down. A channel
+     * in the cache that moves the clock on and delivers from its shutdown() puts a send's due time inside that window.
+     */
+    @Test
+    void testHeldSendFallingDueDuringCloseIsDropped() throws Exception {
+        sourceChannel.initialize(sourceNodeId, "localhost:0");
+        targetChannel.initialize(targetNodeId, "localhost:0");
+        sourceChannel.registerNode(targetNodeId, targetChannel.getLocalAddress());
+        var clock = new TestClock(1_000L);
+        sourceChannel.setClock(clock);
+        var latency = TimeUnit.HOURS.toMillis(1);
+        sourceChannel.setNetworkLatency(latency);
+        var openedDuringClose = new AtomicReference<Boolean>();
+        sourceChannel.remoteChannels.put(UUID.randomUUID(), onShutdown(() -> {
+            clock.advance(latency);
+            sourceChannel.deliverPending();
+            openedDuringClose.set(sourceChannel.remoteChannels.containsKey(targetNodeId));
+        }));
+        var confirmed = sourceChannel.sendEntityDepartureConfirmed(targetNodeId, departure());
+        assertTrue(sourceChannel.sendEntityRollback(targetNodeId, rollback()));
+
+        sourceChannel.close();
+
+        assertEquals(Boolean.FALSE, openedDuringClose.get(), "a send that fell due during close() went on the wire");
+        assertFalse(confirmed.get(10, TimeUnit.SECONDS), "a dropped send was not taken");
+        assertEquals(0, sourceChannel.getPendingMessageCount());
+    }
+
+    /** A cached channel that carries nothing and runs {@code action} when it is shut down. */
+    private static ManagedChannel onShutdown(Runnable action) {
+        return new ManagedChannel() {
+            @Override
+            public ManagedChannel shutdown() {
+                action.run();
+                return this;
+            }
+
+            @Override
+            public ManagedChannel shutdownNow() {
+                return this;
+            }
+
+            @Override
+            public boolean awaitTermination(long timeout, TimeUnit unit) {
+                return true;
+            }
+
+            @Override
+            public boolean isShutdown() {
+                return true;
+            }
+
+            @Override
+            public boolean isTerminated() {
+                return true;
+            }
+
+            @Override
+            public <Q, R> ClientCall<Q, R> newCall(MethodDescriptor<Q, R> method, CallOptions options) {
+                throw new UnsupportedOperationException();
+            }
+
+            @Override
+            public String authority() {
+                return "none";
+            }
+        };
+    }
+
+    @Test
+    void testAckAndRollbackAfterCloseAreRefused() throws Exception {
+        sourceChannel.initialize(sourceNodeId, "localhost:0");
+        targetChannel.initialize(targetNodeId, "localhost:0");
+        sourceChannel.registerNode(targetNodeId, targetChannel.getLocalAddress());
+
+        sourceChannel.close();
+
+        assertFalse(sourceChannel.sendViewSynchronyAck(targetNodeId, ack()), "ack after close");
+        assertFalse(sourceChannel.sendEntityRollback(targetNodeId, rollback()), "rollback after close");
+        assertTrue(sourceChannel.remoteChannels.isEmpty(), "no channel is opened after close");
     }
 
     /**
      * Test 9: Packet Loss Simulation
-     * Verify optional packet loss simulation works (backward compatibility).
+     * With total loss every send is reported as not dispatched and nothing goes on the wire.
      */
     @Test
-    void testPacketLossSimulation() {
+    void testPacketLossSimulation() throws Exception {
         sourceChannel.initialize(sourceNodeId, "localhost:0");
         targetChannel.initialize(targetNodeId, "localhost:0");
-
         sourceChannel.registerNode(targetNodeId, targetChannel.getLocalAddress());
 
-        // Set 100% packet loss
         sourceChannel.setPacketLoss(1.0);
 
-        var event = new EntityDepartureEvent(
-            UUID.randomUUID(),
-            sourceNodeId,
-            targetNodeId,
-            EntityMigrationState.MIGRATING_OUT,
-            System.nanoTime()
-        );
+        for (int i = 0; i < 20; i++) {
+            assertFalse(sourceChannel.sendEntityDeparture(targetNodeId, departure()), "departure dropped");
+            assertFalse(sourceChannel.sendEntityDepartureConfirmed(targetNodeId, departure()).get(10, TimeUnit.SECONDS),
+                        "confirmed departure completes false");
+            assertFalse(sourceChannel.sendViewSynchronyAck(targetNodeId, ack()), "ack dropped");
+            assertFalse(sourceChannel.sendEntityRollback(targetNodeId, rollback()), "rollback dropped");
+        }
+        assertTrue(sourceChannel.remoteChannels.isEmpty(), "nothing went on the wire: no channel was opened");
+    }
 
-        // Note: In gRPC, packet loss simulation may work differently
-        // This test just ensures the API exists and doesn't crash
-        sourceChannel.sendEntityDeparture(targetNodeId, event);
+    @Test
+    void testNoPacketLossDropsNothing() throws Exception {
+        sourceChannel.initialize(sourceNodeId, "localhost:0");
+        targetChannel.initialize(targetNodeId, "localhost:0");
+        sourceChannel.registerNode(targetNodeId, targetChannel.getLocalAddress());
+        var sends = 20;
+        var departures = new CountDownLatch(sends);
+        var acks = new CountDownLatch(sends);
+        var rollbacks = new CountDownLatch(sends);
+        targetChannel.setEntityDepartureListener((source, event) -> departures.countDown());
+        targetChannel.setViewSynchronyAckListener((source, event) -> acks.countDown());
+        targetChannel.setEntityRollbackListener((source, event) -> rollbacks.countDown());
+
+        sourceChannel.setPacketLoss(0.0);
+
+        for (int i = 0; i < sends; i++) {
+            assertTrue(sourceChannel.sendEntityDeparture(targetNodeId, departure()));
+            assertTrue(sourceChannel.sendViewSynchronyAck(targetNodeId, ack()));
+            assertTrue(sourceChannel.sendEntityRollback(targetNodeId, rollback()));
+        }
+
+        assertTrue(departures.await(10, TimeUnit.SECONDS), "departures missing: " + departures.getCount());
+        assertTrue(acks.await(10, TimeUnit.SECONDS), "acks missing: " + acks.getCount());
+        assertTrue(rollbacks.await(10, TimeUnit.SECONDS), "rollbacks missing: " + rollbacks.getCount());
+    }
+
+    @Test
+    void testSeededPacketLossDropsAnExactPattern() {
+        sourceChannel.initialize(sourceNodeId, "localhost:0");
+        targetChannel.initialize(targetNodeId, "localhost:0");
+        sourceChannel.registerNode(targetNodeId, targetChannel.getLocalAddress());
+        sourceChannel.setSeed(42L);
+        sourceChannel.setPacketLoss(0.5);
+
+        var draws = new Random(42L);
+        var expected = new ArrayList<Boolean>();
+        var dispatched = new ArrayList<Boolean>();
+        for (int i = 0; i < 30; i++) {
+            expected.add(draws.nextDouble() >= 0.5);   // one draw per send, whatever its kind
+            dispatched.add(switch (i % 3) {
+                case 0 -> sourceChannel.sendEntityDeparture(targetNodeId, departure());
+                case 1 -> sourceChannel.sendViewSynchronyAck(targetNodeId, ack());
+                default -> sourceChannel.sendEntityRollback(targetNodeId, rollback());
+            });
+        }
+
+        assertEquals(expected, dispatched);
+        assertTrue(dispatched.contains(true) && dispatched.contains(false), "the pattern has both outcomes");
+    }
+
+    private EntityDepartureEvent departure() {
+        return new EntityDepartureEvent(UUID.randomUUID(), sourceNodeId, targetNodeId,
+                                        EntityMigrationState.MIGRATING_OUT, 1L);
+    }
+
+    private ViewSynchronyAck ack() {
+        return new ViewSynchronyAck(UUID.randomUUID(), sourceNodeId, targetNodeId, 3, 1L);
+    }
+
+    private EntityRollbackEvent rollback() {
+        return new EntityRollbackEvent(UUID.randomUUID(), sourceNodeId, targetNodeId, "view_change", 1L);
     }
 
     /**

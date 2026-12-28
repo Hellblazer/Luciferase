@@ -53,8 +53,9 @@ class ProcessAddressTest {
     @Test
     void testValidPort_Zero() {
         // Port 0 is valid for dynamic port allocation (standard Java practice)
-        assertDoesNotThrow(() -> new ProcessAddress("p1", "localhost", 0),
+        var address = assertDoesNotThrow(() -> new ProcessAddress("p1", "localhost", 0),
             "Port 0 should be accepted for dynamic allocation");
+        assertEquals(0, address.port());
     }
 
     @Test
@@ -92,10 +93,10 @@ class ProcessAddressTest {
     @Test
     void testPortBoundaryValues() {
         // Port 1 (minimum valid)
-        assertDoesNotThrow(() -> new ProcessAddress("p1", "localhost", 1));
+        assertEquals(1, assertDoesNotThrow(() -> new ProcessAddress("p1", "localhost", 1)).port());
 
         // Port 65535 (maximum valid)
-        assertDoesNotThrow(() -> new ProcessAddress("p1", "localhost", 65535));
+        assertEquals(65535, assertDoesNotThrow(() -> new ProcessAddress("p1", "localhost", 65535)).port());
     }
 
     @Test

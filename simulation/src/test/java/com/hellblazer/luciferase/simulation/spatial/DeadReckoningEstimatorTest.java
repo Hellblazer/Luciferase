@@ -466,6 +466,7 @@ class DeadReckoningEstimatorTest {
     void testConcurrentEntityUpdates() throws InterruptedException {
         int entityCount = 100;
         var threads = new Thread[entityCount];
+        var failures = new java.util.concurrent.ConcurrentLinkedQueue<Throwable>();
 
         for (int i = 0; i < entityCount; i++) {
             final int entityId = i;
@@ -480,15 +481,21 @@ class DeadReckoningEstimatorTest {
                 estimator.onAuthoritativeUpdate(ghost, ghost.position());
                 estimator.predict(ghost, 1100L);
             });
+            threads[i].setUncaughtExceptionHandler((thread, error) -> failures.add(error));
             threads[i].start();
         }
 
         for (var thread : threads) {
-            thread.join();
+            thread.join(10_000);
+            assertFalse(thread.isAlive(), "every update ends");
         }
 
-        // All entities should be tracked (thread-safe)
-        // No assertions here, just ensure no exceptions
+        assertEquals(java.util.List.of(), java.util.List.copyOf(failures));
+        assertEquals(entityCount, estimator.getTrackedEntityCount(), "All entities should be tracked");
+        for (int i = 0; i < entityCount; i++) {
+            var ghost = new TestGhostEntity("e" + i, new Point3f(i, 0, 0), new Vector3f(1, 0, 0), 1000L);
+            assertEquals(i + 0.1f, estimator.predict(ghost, 1100L).x, 1e-4f, "entity " + i);
+        }
     }
 
     @Test
@@ -643,9 +650,12 @@ class DeadReckoningEstimatorTest {
         assertEquals(1f, estimator.predict(update, update.timestamp()).x, 1e-3f);
     }
 
-    /** An error that grows two frames from the end gets thirty frames of its own, and is not taken in those two. */
+    /**
+     * An error that grows two frames from the end restarts the count, and is not taken in those two frames: the
+     * correction carries on at the step it was taking, which a thirtieth of the new error would be slower than.
+     */
     @Test
-    void testALargerErrorLateInACorrectionRestartsTheCount() {
+    void testALargerErrorLateInACorrectionIsTakenAtTheStepUnderWay() {
         var still = new Vector3f(0, 0, 0);
         estimator.onAuthoritativeUpdate(new TestGhostEntity("g", new Point3f(0, 0, 0), still, 1000L),
                                         new Point3f(0, 0, 0));
@@ -661,13 +671,36 @@ class DeadReckoningEstimatorTest {
         estimator.onAuthoritativeUpdate(second, second.position());
 
         assertEquals(drawn, estimator.predict(second, 1200L).x, 1e-4f, "no jump on the update");
-        for (int frame = 1; frame <= 30; frame++) {
+        // 17 thirtieths pending, a thirtieth a frame
+        for (int frame = 1; frame <= 17; frame++) {
             assertTrue(estimator.hasActiveCorrection(second.id()), "frame " + frame);
             estimator.advanceFrame();
-            assertEquals(drawn + (1.5f - drawn) * frame / 30, estimator.predict(second, 1200L).x, 1e-4f,
-                         "frame " + frame);
+            assertEquals(drawn + frame / 30f, estimator.predict(second, 1200L).x, 1e-4f, "frame " + frame);
         }
         assertFalse(estimator.hasActiveCorrection(second.id()));
+    }
+
+    /**
+     * A restart never slows a correction. A stream of new errors just over the millimetre that counts, on a large old
+     * error, restarts the thirty frames again and again; when each restart also cut the step to a thirtieth of what
+     * was left, 10 units at rest still had 3.56 to go after 30 frames.
+     */
+    @Test
+    void testAStreamOfSmallNewErrorsDoesNotSlowALargeCorrection() {
+        var still = new Vector3f(0, 0, 0);
+        estimator.onAuthoritativeUpdate(new TestGhostEntity("g", new Point3f(0, 0, 0), still, 1000L),
+                                        new Point3f(0, 0, 0));
+        var update = new TestGhostEntity("g", new Point3f(10, 0, 0), still, 1000L);
+        estimator.onAuthoritativeUpdate(update, update.position());
+
+        for (int frame = 1; frame <= 30; frame++) {
+            estimator.advanceFrame();
+            var reported = 10f + (frame % 2) * 0.0011f;     // every other update is 1.1 mm further out
+            update = new TestGhostEntity("g", new Point3f(reported, 0, 0), still, 1000L + 10L * frame);
+            estimator.onAuthoritativeUpdate(update, update.position());
+        }
+
+        assertEquals(10f, estimator.predict(update, update.timestamp()).x, 0.01f, "drawn after thirty frames");
     }
 
     /** An update that leaves less to correct keeps the frames already counted down. */

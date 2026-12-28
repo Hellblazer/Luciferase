@@ -16,6 +16,8 @@
  */
 package com.hellblazer.luciferase.lucien.balancing;
 
+import com.hellblazer.luciferase.lucien.Constants;
+import com.hellblazer.luciferase.lucien.forest.ghost.GhostElement;
 import com.hellblazer.luciferase.lucien.entity.LongEntityID;
 import com.hellblazer.luciferase.lucien.entity.SequentialLongIDGenerator;
 import com.hellblazer.luciferase.lucien.forest.Forest;
@@ -127,6 +129,24 @@ class ParallelViolationDetectorTest {
 
         // Verify detector is properly closed (executor shutdown)
         assertTrue(detector.isShutdown());
+    }
+
+    @Test
+    void aPairFoundByTwoChunksIsReportedOnce() {
+        var local = new Point3f(500, 10, 10);       // level 13: the cell [256, 512) x [0, 256) x [0, 256)
+        var remote = new Point3f(520, 10, 10);      // level 16: the cell beside it, 32 wide
+        forest.getAllTrees().get(0).getSpatialIndex().insert(new LongEntityID(1), local, (byte) 13, "local");
+        var ghostKey = new MortonKey(Constants.calculateMortonIndex(remote, (byte) 16), (byte) 16);
+        // two ghost entities in one cell, which two chunks of one take separately
+        for (long id = 2; id <= 3; id++) {
+            ghostLayer.addGhostElement(new GhostElement<>(ghostKey, new LongEntityID(id), "remote", remote, 1, 0L));
+        }
+        var serial = checker.findViolations(ghostLayer, forest);
+        assertEquals(1, serial.size());
+
+        detector = new ParallelViolationDetector<>(checker, 2);
+
+        assertEquals(serial, detector.detectViolations(ghostLayer, forest));
     }
 
     @Test

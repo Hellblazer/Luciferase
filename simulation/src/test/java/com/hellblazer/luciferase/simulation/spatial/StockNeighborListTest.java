@@ -160,10 +160,15 @@ class StockNeighborListTest {
 
     @Test
     void testRemoveNonexistentNeighbor() {
+        var held = UUID.randomUUID();
+        stockList.addStockNeighbor(held, 5L);
         var neighborId = UUID.randomUUID();
 
         assertDoesNotThrow(() -> stockList.removeStockNeighbor(neighborId),
                           "Removing nonexistent neighbor should not throw");
+
+        assertEquals(java.util.List.of(new StockNeighborList.StockEntry(held, 5L)), stockList.getStockNeighbors(),
+                     "and it removes nothing");
     }
 
     @Test

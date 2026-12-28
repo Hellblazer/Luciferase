@@ -677,8 +677,9 @@ class MultiBubbleSimulationGhostSyncTest {
      * bubble: the tick holds the snapshot lock across migration, ghost sync and reconciliation, and the queries take
      * it. A reader thread spins on {@code getAllEntities()} while the test thread ticks 150 times (the 384-bubble
      * partition, 500 entities, seed 7, which migrates entities from tick 12); a latch holds the ticks until the reader
-     * is running, and every wait is bounded. Without the lock the reader sees an entity in its new bubble next to its
-     * ghost from the old one, between the migration and the end of the ghost sync.
+     * is running, each tick waits for a query to finish so the reader cannot be starved, and every wait is bounded.
+     * Without the lock the reader sees an entity in its new bubble next to its ghost from the old one, between the
+     * migration and the end of the ghost sync.
      */
     @Test
     void testQueriesDuringTicksNeverListAnEntityTwiceInOneBubble() throws InterruptedException {
@@ -708,7 +709,17 @@ class MultiBubbleSimulationGhostSyncTest {
         reader.start();
         try {
             assertTrue(readerRunning.await(10, TimeUnit.SECONDS), "the reader must start");
-            tick(150);
+            for (int t = 1; t <= 150; t++) {
+                long before = queries.get();
+                tickOnce();
+                // The next tick waits for the reader to finish another query: the ticking thread retakes the snapshot
+                // lock at once, and on a loaded host it ran all 150 ticks while the reader got 76 queries in.
+                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+                while (queries.get() == before && reader.isAlive() && System.nanoTime() < deadline) {
+                    Thread.onSpinWait();
+                }
+                assertTrue(queries.get() > before, "the reader stopped querying at tick " + t + ": " + readerFailure.get());
+            }
         } finally {
             stop.set(true);
             reader.join(10_000);
@@ -717,7 +728,6 @@ class MultiBubbleSimulationGhostSyncTest {
         assertFalse(reader.isAlive(), "the reader must stop");
         assertNull(readerFailure.get(), "the reader must not fail");
         assertEquals(List.of(), twice.stream().limit(5).toList(), "an entity was listed twice in one bubble");
-        assertTrue(queries.get() >= 150, "the reader must have queried across the ticks, got " + queries.get());
         assertTrue(simulation.getMigrationMetrics().getTotalMigrations() > 0, "the run must migrate entities");
     }
 

@@ -121,7 +121,7 @@ public class TwoOneBalanceChecker<Key extends SpatialKey<Key>, ID extends Entity
      *
      * @param ghostLayer ghost elements to check (non-local boundary elements from adjacent partitions)
      * @param forest local forest containing local elements
-     * @return list of violations found (empty if none)
+     * @return the violations found, each pair of local and ghost element once (empty if none)
      * @throws IllegalArgumentException if ghostLayer or forest is null
      * @implNote MortonKey ghosts are probed in both directions: coarser ancestors (single masked-ancestor
      *           cell) AND finer descendants (the full descendant code range via {@code spatialKeysInRange};
@@ -186,7 +186,8 @@ public class TwoOneBalanceChecker<Key extends SpatialKey<Key>, ID extends Entity
         log.debug("Found {} violations in ghost layer with {} ghost elements",
                  violations.size(), ghostLayer.getNumGhostElements());
 
-        return violations;
+        // A coarse cell that lies beside the ghost in several directions was found once for each
+        return violations.stream().distinct().collect(Collectors.toCollection(ArrayList::new));
     }
 
     /**

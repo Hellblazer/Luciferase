@@ -17,8 +17,11 @@
 package com.hellblazer.luciferase.lucien.debug;
 
 import com.hellblazer.luciferase.lucien.entity.EntityID;
+import com.hellblazer.luciferase.lucien.prism.Line;
 import com.hellblazer.luciferase.lucien.prism.Prism;
+import com.hellblazer.luciferase.lucien.prism.PrismGeometry;
 import com.hellblazer.luciferase.lucien.prism.PrismKey;
+import com.hellblazer.luciferase.lucien.prism.Triangle;
 import com.hellblazer.luciferase.lucien.debug.SpatialIndexDebugger.TreeStats;
 
 import javax.vecmath.Point3f;
@@ -112,11 +115,9 @@ public class PrismDebugger<ID extends EntityID, Content>
                 var nodeLevel = extractLevel(key);
                 if (nodeLevel == level) {
                     var coords = parsePrismCoordinates(key);
-                    if (coords != null) {
-                        xDistribution.merge(coords[0], node.entityIds().size(), Integer::sum);
-                        yDistribution.merge(coords[1], node.entityIds().size(), Integer::sum);
-                        zDistribution.merge(coords[2], node.entityIds().size(), Integer::sum);
-                    }
+                    xDistribution.merge(coords[0], node.entityIds().size(), Integer::sum);
+                    yDistribution.merge(coords[1], node.entityIds().size(), Integer::sum);
+                    zDistribution.merge(coords[2], node.entityIds().size(), Integer::sum);
                 }
             } catch (Exception e) {
                 // Skip problematic nodes
@@ -147,49 +148,23 @@ public class PrismDebugger<ID extends EntityID, Content>
     @Override
     public PrismBalanceStats analyzeBalance() {
         var stats = new PrismBalanceStats();
-        var nodesByLevel = new HashMap<Byte, Integer>();
-        var entitiesByLevel = new HashMap<Byte, Integer>();
-        var horizontalNodes = new HashSet<String>();
-        var verticalLevels = new HashSet<Integer>();
+        describeNodes(stats);
 
+        // A prism is a triangle in x and y by a segment of z: count the distinct ones of each among the nodes
+        var triangles = new HashSet<Triangle>();
+        var segments = new HashSet<Line>();
         prism.nodes().forEach(node -> {
-            try {
-                var key = node.sfcIndex();
-                var level = extractLevel(key);
-                var coords = parsePrismCoordinates(key);
-                var entityCount = node.entityIds().size();
-
-                stats.totalNodes++;
-                stats.totalEntities += entityCount;
-                stats.maxDepth = Math.max(stats.maxDepth, level);
-
-                nodesByLevel.merge(level, 1, Integer::sum);
-                entitiesByLevel.merge(level, entityCount, Integer::sum);
-
-                if (coords != null) {
-                    horizontalNodes.add(coords[0] + "," + coords[1]);
-                    verticalLevels.add(coords[2]);
-                }
-
-                // Track entities - no maxEntitiesPerNode in TreeStats
-            } catch (Exception e) {
-                // Skip problematic nodes
-            }
+            triangles.add(node.sfcIndex().getTriangle());
+            segments.add(node.sfcIndex().getLine());
         });
 
         // Calculate anisotropic balance
-        stats.horizontalNodes = horizontalNodes.size();
-        stats.verticalLevels = verticalLevels.size();
-        
+        stats.horizontalNodes = triangles.size();
+        stats.verticalLevels = segments.size();
+
         if (stats.totalNodes > 0) {
             stats.horizontalDensity = (double) stats.horizontalNodes / stats.totalNodes;
             stats.verticalDensity = (double) stats.verticalLevels / stats.totalNodes;
-        }
-
-        // Calculate depth distribution
-        if (!nodesByLevel.isEmpty()) {
-            stats.avgBranchingFactor = stats.totalNodes > 1 ? 
-                stats.totalNodes / (double) nodesByLevel.size() : 0.0;
         }
 
         return stats;
@@ -211,43 +186,35 @@ public class PrismDebugger<ID extends EntityID, Content>
             prism.nodes().forEach(node -> {
                 try {
                     var key = node.sfcIndex();
-                    var bounds = getPrismBounds(key);
+                    writer.write(String.format("# Prism %s (%d entities)\n",
+                               key.toString(), node.entityIds().size()));
 
-                    if (bounds != null) {
-                        // Write vertices for this prism (triangular prism has 6 vertices)
-                        writer.write(String.format("# Prism %s (%d entities)\n", 
-                                   key.toString(), node.entityIds().size()));
-                        
-                        // Bottom triangle vertices
-                        writer.write(String.format("v %.6f %.6f %.6f\n", bounds[0], bounds[1], bounds[2]));  // v0
-                        writer.write(String.format("v %.6f %.6f %.6f\n", bounds[3], bounds[1], bounds[2]));  // v1
-                        writer.write(String.format("v %.6f %.6f %.6f\n", bounds[0], bounds[4], bounds[2]));  // v2
-                        
-                        // Top triangle vertices
-                        writer.write(String.format("v %.6f %.6f %.6f\n", bounds[0], bounds[1], bounds[5]));  // v3
-                        writer.write(String.format("v %.6f %.6f %.6f\n", bounds[3], bounds[1], bounds[5]));  // v4
-                        writer.write(String.format("v %.6f %.6f %.6f\n", bounds[0], bounds[4], bounds[5]));  // v5
-
-                        var baseIndex = vertexIndexRef[0];
-                        
-                        // Bottom triangle edges
-                        writer.write(String.format("l %d %d\n", baseIndex, baseIndex + 1));     // v0-v1
-                        writer.write(String.format("l %d %d\n", baseIndex + 1, baseIndex + 2)); // v1-v2
-                        writer.write(String.format("l %d %d\n", baseIndex + 2, baseIndex));     // v2-v0
-                        
-                        // Top triangle edges
-                        writer.write(String.format("l %d %d\n", baseIndex + 3, baseIndex + 4)); // v3-v4
-                        writer.write(String.format("l %d %d\n", baseIndex + 4, baseIndex + 5)); // v4-v5
-                        writer.write(String.format("l %d %d\n", baseIndex + 5, baseIndex + 3)); // v5-v3
-                        
-                        // Vertical edges
-                        writer.write(String.format("l %d %d\n", baseIndex, baseIndex + 3));     // v0-v3
-                        writer.write(String.format("l %d %d\n", baseIndex + 1, baseIndex + 4)); // v1-v4
-                        writer.write(String.format("l %d %d\n", baseIndex + 2, baseIndex + 5)); // v2-v5
-
-                        vertexIndexRef[0] += 6; // 6 vertices per triangular prism
-                        writer.write("\n");
+                    // Bottom triangle vertices v0-v2, then the top triangle v3-v5
+                    var scale = prism.getWorldSize();
+                    for (var vertex : PrismGeometry.getVertices(key)) {
+                        writer.write(String.format("v %.6f %.6f %.6f\n", vertex.x * scale, vertex.y * scale,
+                                                   vertex.z * scale));
                     }
+
+                    var baseIndex = vertexIndexRef[0];
+                    
+                    // Bottom triangle edges
+                    writer.write(String.format("l %d %d\n", baseIndex, baseIndex + 1));     // v0-v1
+                    writer.write(String.format("l %d %d\n", baseIndex + 1, baseIndex + 2)); // v1-v2
+                    writer.write(String.format("l %d %d\n", baseIndex + 2, baseIndex));     // v2-v0
+                    
+                    // Top triangle edges
+                    writer.write(String.format("l %d %d\n", baseIndex + 3, baseIndex + 4)); // v3-v4
+                    writer.write(String.format("l %d %d\n", baseIndex + 4, baseIndex + 5)); // v4-v5
+                    writer.write(String.format("l %d %d\n", baseIndex + 5, baseIndex + 3)); // v5-v3
+                    
+                    // Vertical edges
+                    writer.write(String.format("l %d %d\n", baseIndex, baseIndex + 3));     // v0-v3
+                    writer.write(String.format("l %d %d\n", baseIndex + 1, baseIndex + 4)); // v1-v4
+                    writer.write(String.format("l %d %d\n", baseIndex + 2, baseIndex + 5)); // v2-v5
+
+                    vertexIndexRef[0] += 6; // 6 vertices per triangular prism
+                    writer.write("\n");
 
                 } catch (Exception e) {
                     // Skip problematic nodes
@@ -284,9 +251,9 @@ public class PrismDebugger<ID extends EntityID, Content>
                 var key = node.sfcIndex();
                 var bounds = getPrismBounds(key);
                 
-                if (bounds != null && z >= bounds[2] && z <= bounds[5]) {
+                if (z >= bounds[2] && z <= bounds[5]) {
                     nodesAtZ.add(new SliceNode(
-                        bounds[0], bounds[1], bounds[3], bounds[4], 
+                        key.getTriangle(), bounds[0], bounds[1], bounds[3], bounds[4],
                         node.entityIds().size()
                     ));
                 }
@@ -324,8 +291,8 @@ public class PrismDebugger<ID extends EntityID, Content>
                 float x = minX + col * xStep;
                 float y = maxY - row * yStep; // Flip Y for display
                 
-                boolean hasNode = nodesAtZ.stream().anyMatch(node -> 
-                    x >= node.minX && x <= node.maxX && y >= node.minY && y <= node.maxY);
+                var scale = prism.getWorldSize();
+                boolean hasNode = nodesAtZ.stream().anyMatch(node -> node.triangle.contains(x / scale, y / scale));
                 
                 sb.append(hasNode ? cellChar : '.');
             }
@@ -352,28 +319,25 @@ public class PrismDebugger<ID extends EntityID, Content>
 
     private String getPrismCoordinates(PrismKey key) {
         var coords = parsePrismCoordinates(key);
-        return coords != null ? String.format("(%d,%d,%d)", coords[0], coords[1], coords[2]) : "unknown";
+        return String.format("(%d,%d,%d)", coords[0], coords[1], coords[2]);
     }
 
+    /** The cell of a prism on the grid of its level: column and row in x and y, and the layer in z. */
     private int[] parsePrismCoordinates(PrismKey key) {
-        try {
-            // Extract coordinates from the PrismKey
-            var toString = key.toString();
-            // Parse coordinate pattern if available
-            return new int[]{0, 0, 0}; // Default fallback
-        } catch (Exception e) {
-            return null;
-        }
+        var triangle = key.getTriangle();
+        // the second root stores its cells mirrored across the diagonal y = x
+        var mirrored = triangle.getHalf() == 1;
+        return new int[] { mirrored ? triangle.getY() : triangle.getX(),
+                           mirrored ? triangle.getX() : triangle.getY(), key.getLine().getZ() };
     }
 
+    /** World bounds of a prism: minX, minY, minZ, maxX, maxY, maxZ. */
     private float[] getPrismBounds(PrismKey key) {
-        try {
-            // Return bounds as [minX, minY, minZ, maxX, maxY, maxZ]
-            // This would need to be implemented based on PrismKey structure
-            return new float[]{0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 1.0f}; // Default unit cube
-        } catch (Exception e) {
-            return null;
+        var bounds = key.getWorldBounds();
+        for (int i = 0; i < bounds.length; i++) {
+            bounds[i] *= prism.getWorldSize();
         }
+        return bounds;
     }
 
     /**
@@ -416,10 +380,12 @@ public class PrismDebugger<ID extends EntityID, Content>
      * Slice node for 2D visualization
      */
     private static class SliceNode {
-        final float minX, minY, maxX, maxY;
-        final int entityCount;
+        final Triangle triangle;
+        final float    minX, minY, maxX, maxY;
+        final int      entityCount;
 
-        SliceNode(float minX, float minY, float maxX, float maxY, int entityCount) {
+        SliceNode(Triangle triangle, float minX, float minY, float maxX, float maxY, int entityCount) {
+            this.triangle = triangle;
             this.minX = minX;
             this.minY = minY;
             this.maxX = maxX;

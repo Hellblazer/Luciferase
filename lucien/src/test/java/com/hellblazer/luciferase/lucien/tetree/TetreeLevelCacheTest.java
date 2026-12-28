@@ -58,18 +58,16 @@ class TetreeLevelCacheTest {
 
     @Test
     void cacheMissRecorded() {
-        // Request a key that is definitely not in the slot (use a coord that won't collide)
+        int cellSize = 1 << (21 - 3); // 262144 at level 3
+        var key = new Tet(cellSize, cellSize, cellSize, (byte) 3, (byte) 0).tmIndex();
+        TetreeLevelCache.clearCaches(); // so the lookup cannot hit
         TetreeLevelCache.resetCacheStats();
-        var result = TetreeLevelCache.getCachedTetreeKey(0, 0, 0, (byte) 0, (byte) 0);
-        // may or may not be null depending on prior warm — check miss counting only when null
-        if (result == null) {
-            double rate = TetreeLevelCache.getCacheHitRate();
-            // 0 hits, 1 miss -> 0.0
-            assertEquals(0.0, rate, "cache miss with no prior hits -> 0% hit rate");
-        }
-        // If it hit (warm from static init), just verify rate is in [0,1]
-        double rate = TetreeLevelCache.getCacheHitRate();
-        assertTrue(rate >= 0.0 && rate <= 1.0, "hit rate must be in [0,1]: " + rate);
+
+        assertNull(TetreeLevelCache.getCachedTetreeKey(cellSize, cellSize, cellSize, (byte) 3, (byte) 0));
+        TetreeLevelCache.cacheTetreeKey(cellSize, cellSize, cellSize, (byte) 3, (byte) 0, key);
+        assertEquals(key, TetreeLevelCache.getCachedTetreeKey(cellSize, cellSize, cellSize, (byte) 3, (byte) 0));
+
+        assertEquals(0.5, TetreeLevelCache.getCacheHitRate(), 1e-9, "one miss then one hit");
     }
 
     @Test

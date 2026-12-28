@@ -21,6 +21,8 @@ import com.hellblazer.luciferase.lucien.balancing.InMemoryPartitionRegistry;
 import com.hellblazer.luciferase.lucien.balancing.ParallelBalancer;
 import com.hellblazer.luciferase.lucien.balancing.TwoOneBalanceChecker;
 import com.hellblazer.luciferase.lucien.entity.SequentialLongIDGenerator;
+import com.hellblazer.luciferase.lucien.Constants;
+import com.hellblazer.luciferase.lucien.forest.ghost.GhostElement;
 import com.hellblazer.luciferase.lucien.entity.LongEntityID;
 import com.hellblazer.luciferase.lucien.forest.Forest;
 import com.hellblazer.luciferase.lucien.forest.ForestConfig;
@@ -203,6 +205,39 @@ public class Phase44ForestIntegrationFixture {
         ghostManager.createDistributedGhostLayer();
         log.debug("Ghost layer synced: {} ghost elements",
                  ghostBoundaryDetector.getGhostLayer().getNumGhostElements());
+    }
+
+    /** The two cells of a violation {@link #addViolation} made. */
+    public record Violation(MortonKey localKey, MortonKey ghostKey) {}
+
+    /**
+     * Put a 2:1 violation into the forest: a local entity in a cell of {@code localLevel} below x = 512 and a ghost of
+     * rank {@code ownerRank} in a cell of {@code ghostLevel} above it. The fixture's forest is one rank's tree and its
+     * channel delivers nothing, so without this its ghost layer is empty and no check of it can find anything. Call
+     * after {@link #syncGhostLayer()}, on a forest created with no entities: the populated forest holds all of them in
+     * the root cell, which is itself two levels or more coarser than any ghost finer than level 1.
+     *
+     * @param ownerRank  the rank the ghost is of
+     * @param slot       the row of cells along y; two violations take different slots
+     * @param localLevel level of the local cell, at least two levels from {@code ghostLevel}
+     * @param ghostLevel level of the ghost's cell
+     * @return the two cells
+     */
+    public Violation addViolation(int ownerRank, int slot, byte localLevel, byte ghostLevel) {
+        var y = slot * 512 + 10.0f;
+        var local = new Point3f(500, y, 10);
+        var remote = new Point3f(520, y, 10);
+        forest.getAllTrees()
+              .get(0)
+              .getSpatialIndex()
+              .insert(new LongEntityID(100_000L + slot), local, localLevel,
+                      new TestEntity(UUID.randomUUID(), local, "local-" + slot), null);
+        var localKey = new MortonKey(Constants.calculateMortonIndex(local, localLevel), localLevel);
+        var ghostKey = new MortonKey(Constants.calculateMortonIndex(remote, ghostLevel), ghostLevel);
+        getGhostLayer().addGhostElement(new GhostElement<>(ghostKey, new LongEntityID(200_000L + slot),
+                                                           new TestEntity(UUID.randomUUID(), remote, "remote-" + slot),
+                                                           remote, ownerRank, 0L));
+        return new Violation(localKey, ghostKey);
     }
 
     /**

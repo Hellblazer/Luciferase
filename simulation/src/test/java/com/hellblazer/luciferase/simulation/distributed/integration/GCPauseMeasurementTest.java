@@ -88,8 +88,10 @@ class GCPauseMeasurementTest {
         var measurement = new GCPauseMeasurement();
 
         // When: Stop without starting
-        // Then: Should not throw
+        // Then: Should not throw, and nothing was measured
         assertDoesNotThrow(measurement::stop, "Stop without start should not throw");
+        assertEquals(0, measurement.getPauseCount());
+        assertEquals(0, measurement.getDurationMs());
     }
 
     /**

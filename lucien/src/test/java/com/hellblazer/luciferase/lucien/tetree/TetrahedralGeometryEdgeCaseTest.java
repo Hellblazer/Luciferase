@@ -320,14 +320,8 @@ public class TetrahedralGeometryEdgeCaseTest {
 
         var result = TetrahedralGeometry.rayIntersectsTetrahedron(ray, tetKey);
 
-        // For now, just verify the method doesn't crash
-        // The test might be expecting behavior that doesn't match the actual tetrahedral subdivision
-        assertNotNull(result, "Ray intersection result should not be null");
-
-        // If it intersects, verify basic properties
-        if (result.intersects) {
-            assertTrue(result.distance >= 0, "Distance should be non-negative");
-        }
+        // The ray runs along x at y = z = 400; the tet starts at 256 level-10 cells on every axis, so it misses
+        assertFalse(result.intersects, "A ray that never reaches the tet's y and z range cannot intersect it");
     }
 
     @Test

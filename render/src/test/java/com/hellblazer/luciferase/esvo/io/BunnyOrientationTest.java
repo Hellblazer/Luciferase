@@ -1,47 +1,48 @@
 package com.hellblazer.luciferase.esvo.io;
 
 import org.junit.jupiter.api.Test;
-import java.io.IOException;
 
+import java.io.IOException;
+import java.util.Arrays;
+
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+
+/**
+ * The orientation the loader gives the 64^3 bunny. Each figure differs between an axis and its neighbours, and between
+ * the two ends of an axis, so swapping or mirroring an axis changes it.
+ */
 class BunnyOrientationTest {
     @Test
     void analyzeBunnyOrientation() throws IOException {
-        var loader = new VOLLoader();
-        var data = loader.loadResource("/voxels/bunny-64.vol");
-        var voxels = data.voxels();
-        
-        int minX = Integer.MAX_VALUE, maxX = Integer.MIN_VALUE;
-        int minY = Integer.MAX_VALUE, maxY = Integer.MIN_VALUE;
-        int minZ = Integer.MAX_VALUE, maxZ = Integer.MIN_VALUE;
-        long sumX = 0, sumY = 0, sumZ = 0;
-        
+        var voxels = new VOLLoader().loadResource("/voxels/bunny-64.vol").voxels();
+
+        var min = new int[] { Integer.MAX_VALUE, Integer.MAX_VALUE, Integer.MAX_VALUE };
+        var max = new int[] { Integer.MIN_VALUE, Integer.MIN_VALUE, Integer.MIN_VALUE };
+        var sum = new long[3];
+        var slices = new int[3][64];
         for (var v : voxels) {
-            minX = Math.min(minX, v.x); maxX = Math.max(maxX, v.x);
-            minY = Math.min(minY, v.y); maxY = Math.max(maxY, v.y);
-            minZ = Math.min(minZ, v.z); maxZ = Math.max(maxZ, v.z);
-            sumX += v.x; sumY += v.y; sumZ += v.z;
+            var at = new int[] { v.x, v.y, v.z };
+            for (int axis = 0; axis < 3; axis++) {
+                min[axis] = Math.min(min[axis], at[axis]);
+                max[axis] = Math.max(max[axis], at[axis]);
+                sum[axis] += at[axis];
+                slices[axis][at[axis]]++;
+            }
         }
-        
-        int n = voxels.size();
-        System.out.println("Voxel count: " + n);
-        System.out.println("X range: " + minX + "-" + maxX + " (span=" + (maxX-minX+1) + ", centroid=" + (sumX/n) + ")");
-        System.out.println("Y range: " + minY + "-" + maxY + " (span=" + (maxY-minY+1) + ", centroid=" + (sumY/n) + ")");
-        System.out.println("Z range: " + minZ + "-" + maxZ + " (span=" + (maxZ-minZ+1) + ", centroid=" + (sumZ/n) + ")");
-        
-        int[] xCounts = new int[64], yCounts = new int[64], zCounts = new int[64];
-        for (var v : voxels) {
-            xCounts[v.x]++; yCounts[v.y]++; zCounts[v.z]++;
-        }
-        
-        System.out.println("\nSlice density (looking for thin ears at extremes):");
-        System.out.print("High X (55-63): "); for(int i=55;i<64;i++) System.out.print(xCounts[i]+" "); System.out.println();
-        System.out.print("High Y (55-63): "); for(int i=55;i<64;i++) System.out.print(yCounts[i]+" "); System.out.println();
-        System.out.print("High Z (55-63): "); for(int i=55;i<64;i++) System.out.print(zCounts[i]+" "); System.out.println();
-        System.out.print("Low X (0-8):    "); for(int i=0;i<9;i++) System.out.print(xCounts[i]+" "); System.out.println();
-        System.out.print("Low Y (0-8):    "); for(int i=0;i<9;i++) System.out.print(yCounts[i]+" "); System.out.println();
-        System.out.print("Low Z (0-8):    "); for(int i=0;i<9;i++) System.out.print(zCounts[i]+" "); System.out.println();
-        
-        // The axis with thin counts at high values and thick at low = ears at top, feet at bottom
-        System.out.println("\nConclusion: The axis with small high values and large low values should be 'up'");
+
+        assertEquals(47705, voxels.size());
+        assertArrayEquals(new int[] { 1, 1, 1 }, min, "lowest occupied x, y, z");
+        assertArrayEquals(new int[] { 61, 48, 62 }, max, "highest occupied x, y, z");
+        assertArrayEquals(new long[] { 22, 29, 29 },
+                          Arrays.stream(sum).map(s -> s / voxels.size()).toArray(), "centroid x, y, z");
+
+        // y is the short axis, and its low end is thin where the low ends of x and z fill quickly
+        assertArrayEquals(new int[] { 0, 239, 692, 1038, 1072, 1060, 1048, 1037, 1052 },
+                          Arrays.copyOf(slices[0], 9), "voxels in x slices 0-8");
+        assertArrayEquals(new int[] { 0, 5, 17, 20, 28, 30, 31, 35, 38 }, Arrays.copyOf(slices[1], 9),
+                          "voxels in y slices 0-8");
+        assertArrayEquals(new int[] { 0, 22, 121, 250, 378, 478, 552, 643, 752 }, Arrays.copyOf(slices[2], 9),
+                          "voxels in z slices 0-8");
     }
 }

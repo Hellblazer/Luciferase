@@ -268,12 +268,10 @@ public class DefaultParallelBalancerPhase1Test {
 
         // THEN: Ghost elements should have level information
         var ghosts = mockGhostManager.getReceivedGhosts();
-        assertFalse(ghosts.isEmpty(), "Should have received ghosts");
+        assertEquals(1, ghosts.size(), "One exchange delivers one ghost");
 
-        for (var ghost : ghosts) {
-            assertNotNull(ghost.getSpatialKey(), "Ghost should have spatial key");
-            assertTrue(ghost.getSpatialKey().getLevel() >= 0, "Ghost should have valid level");
-        }
+        assertEquals(new MortonKey(1L, (byte) 2), ghosts.get(0).getSpatialKey(),
+                     "The exchanged ghost should keep its key and level");
     }
 
     /**

@@ -247,12 +247,18 @@ public class CrossPartitionBalancePhaseTest {
     // TEST 12: Level-Based Efficiency
     @Test
     public void testLevelBasedRefinement() {
+        var ghostLayer = new com.hellblazer.luciferase.lucien.forest.ghost.GhostLayer<MortonKey, LongEntityID, String>(
+            com.hellblazer.luciferase.lucien.forest.ghost.GhostType.FACES);
+        // Ghost at level 2 beside a local element at level 5: the request carries the finer of the two levels
+        createProperViolation(ghostLayer, forest, (byte) 2, (byte) 5, 2);
+        phase.setForestContext(forest, ghostLayer);
+
         phase.execute(forest, 0, 4);
 
         var sentRequests = exchange.getSentRequests();
+        assertFalse(sentRequests.isEmpty(), "A violation should send a refinement request");
         for (var request : sentRequests) {
-            assertTrue(request.treeLevel() >= 0 && request.treeLevel() <= 21,
-                      "Request should have valid tree level (0-21)");
+            assertEquals(5, request.treeLevel(), "Request should carry the finest level of the violation");
         }
     }
 
@@ -523,8 +529,9 @@ public class CrossPartitionBalancePhaseTest {
     @Timeout(value = 60, unit = TimeUnit.SECONDS)
     public void testIdentifyRefinementNeeds_IntegrationWithRealChecker() throws Exception {
         var fixture = new com.hellblazer.luciferase.lucien.balancing.fault.Phase44ForestIntegrationFixture();
-        fixture.createForest();
+        fixture.createForest(0, 2);
         fixture.syncGhostLayer();
+        var violation = fixture.addViolation(1, 0, (byte) 13, (byte) 16);
 
         var realForest = fixture.getForest();
         var realGhostLayer = fixture.getGhostLayer();
@@ -564,8 +571,12 @@ public class CrossPartitionBalancePhaseTest {
         log.info("Integration test: {} violations found, {} requests sent",
                 result.refinementsApplied(), capturedRequests.size());
 
-        assertEquals(0, result.refinementsApplied(), "the checker reports no 2:1 violation in the fixture's forest");
-        assertEquals(List.of(), capturedRequests, "so nothing is requested");
+        assertEquals(1, result.refinementsApplied(), "the one 2:1 violation the fixture holds");
+        assertTrue(result.needsMoreRefinement(), "round 1 of 2");
+        assertEquals(1, capturedRequests.size(), "one request, for the one rank with a violation");
+        var request = capturedRequests.get(0);
+        assertEquals(16, request.treeLevel());
+        assertEquals(List.of(violation.localKey(), violation.ghostKey()), request.boundaryKeys());
     }
 
     /**

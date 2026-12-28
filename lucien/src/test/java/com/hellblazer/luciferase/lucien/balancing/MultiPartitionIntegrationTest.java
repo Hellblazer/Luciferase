@@ -130,10 +130,38 @@ public class MultiPartitionIntegrationTest {
 
         orchestrator.setupPartitions(1000, MultiPartitionTestOrchestrator.EntityDistributionPattern.BOUNDARY_HEAVY);
         orchestrator.executeBalancing();
-
         var tracker = orchestrator.getGhostTracker();
-        assertTrue(tracker.getTotalGhostsExtracted() >= 0, "Should track extracted ghosts");
-        assertTrue(tracker.getTotalGhostsExchanged() >= 0, "Should track exchanged ghosts");
+
+        // Counted from the positions alone. A partition owns a slab of the 256 columns of level-8 cells along x and
+        // publishes its entities in the columns that face another slab; it fetches what each neighbour published.
+        var positions = new TestEntityDistributor(partitionCount, 12345L).generateBoundaryHeavyDistribution(1000);
+        var published = new int[partitionCount];
+        for (var rankPositions : positions.values()) {
+            for (var position : rankPositions) {
+                var column = (int) (position.x / 8192);
+                var slab = column * partitionCount / 256;
+                var faces = column > 0 && (column - 1) * partitionCount / 256 != slab
+                || column < 255 && (column + 1) * partitionCount / 256 != slab;
+                if (faces) {
+                    published[slab]++;
+                }
+            }
+        }
+        var extracted = 0;
+        var exchanged = 0;
+        for (int rank = 0; rank < partitionCount; rank++) {
+            extracted += published[rank];
+            exchanged += published[rank] * (rank == 0 || rank == partitionCount - 1 ? 1 : 2);
+        }
+
+        assertTrue(extracted > 0, "the distribution puts entities on the seams");
+        assertEquals(extracted, tracker.getTotalGhostsExtracted());
+        assertEquals(exchanged, tracker.getTotalGhostsExchanged());
+        assertEquals(2 * (partitionCount - 1), tracker.getAllExchanges().size(), "one per neighbour, each way");
+        for (var exchange : tracker.getAllExchanges()) {
+            assertEquals(1, Math.abs(exchange.sourceRank() - exchange.targetRank()));
+            assertEquals(published[exchange.sourceRank()], exchange.ghostCount(), exchange.toString());
+        }
     }
 
     @ParameterizedTest(name = "Entity relocation correctness, {0} partitions")

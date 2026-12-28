@@ -174,15 +174,17 @@ class TetreeBubbleGridTest {
     void testNeighborRelations_Consistency() {
         grid.createBubbles(10, (byte) 2, 16L);
 
-        // Test neighbor symmetry if we can find two neighboring bubbles
-        var allBubbles = new ArrayList<>(grid.getAllBubbles());
-        if (allBubbles.size() >= 2) {
-            var bubble1 = allBubbles.get(0);
-            var bubble2 = allBubbles.get(1);
-
-            // Neighbor relationships should be consistent
-            // (This is a placeholder - actual validation requires knowing bubble keys)
+        var occupied = grid.getBubblesWithKeys();
+        int links = 0;
+        for (var entry : occupied.entrySet()) {
+            for (var neighbor : grid.getNeighbors(entry.getKey())) {
+                links++;
+                assertThat(grid.getNeighbors(grid.getKeyForBubble(neighbor.id())))
+                    .as("the neighbour relation of %s is symmetric", entry.getKey())
+                    .contains(entry.getValue());
+            }
         }
+        assertThat(links).isPositive();
     }
 
     @Test
@@ -231,12 +233,16 @@ class TetreeBubbleGridTest {
     void testMigrationNeighborTracking() {
         grid.createBubbles(12, (byte) 2, 16L);
 
-        // Migration requires tracking which neighbors an entity might move to
-        var allBubbles = new ArrayList<>(grid.getAllBubbles());
-        if (allBubbles.size() >= 2) {
-            var sourceBubble = allBubbles.get(0);
-            // In actual migration, we'd check neighboring bubbles for entity containment
+        // The neighbours are the occupied cells of the same level that touch the bubble's cell; the root has none
+        int tracked = 0;
+        for (var entry : grid.getBubblesWithKeys().entrySet()) {
+            var key = entry.getKey();
+            var touching = key.getLevel() == 0 ? java.util.Set.<TetreeKey<?>>of() : vertexSharing(key);
+            var expected = touching.stream().filter(grid::containsBubble).map(k -> grid.getBubble(k).id()).toList();
+            assertThat(grid.getNeighbors(entry.getValue().id())).containsExactlyInAnyOrderElementsOf(expected);
+            tracked += expected.size();
         }
+        assertThat(tracked).isPositive();
     }
 
     @Test
@@ -368,16 +374,15 @@ class TetreeBubbleGridTest {
     void testVariableNeighborCounts_Verify() {
         grid.createBubbles(20, (byte) 2, 16L);
 
-        // Verify that different bubbles can have different neighbor counts
-        var neighborCounts = new ArrayList<Integer>();
-
-        var allBubbles = new ArrayList<>(grid.getAllBubbles());
-        for (int i = 0; i < Math.min(10, allBubbles.size()); i++) {
-            // We can't easily get the key from the bubble, so this test is limited
-            // In production, BubbleLocation would be tracked separately
-        }
-
-        // Variable neighbor counts are expected (4-12 range)
+        // Different bubbles have different neighbour counts: the count follows the position of the cell. The root,
+        // which has none, is left out so that it cannot be the only difference
+        var counts = grid.getBubblesWithKeys()
+                         .keySet()
+                         .stream()
+                         .filter(k -> k.getLevel() > 0)
+                         .map(k -> grid.getNeighbors(k).size())
+                         .collect(java.util.stream.Collectors.toSet());
+        assertThat(counts).hasSizeGreaterThan(1);
     }
 
     @Test

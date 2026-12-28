@@ -65,11 +65,9 @@ public class PrismCollisionDetectorTest {
         
         var result = PrismCollisionDetector.testPrismPrismCollision(prism1, prism2);
         
-        // They might collide or not depending on exact geometry
-        assertNotNull(result);
-        if (result.collides) {
-            assertTrue(result.penetrationDepth >= 0);
-        }
+        // prism2 is a level-1 cell at the root's origin corner, so it lies inside prism1
+        assertTrue(result.collides);
+        assertTrue(result.penetrationDepth > 0);
     }
     
     @Test

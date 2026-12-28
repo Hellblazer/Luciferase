@@ -59,6 +59,7 @@ class VolumeAnimatorCloseTest {
         // in RealTimeController: returns early when running==false, does not set simulationEnd)
         var animator = new VolumeAnimator("va-no-start-" + System.nanoTime());
         assertDoesNotThrow(animator::close);
+        assertThrows(IllegalStateException.class, animator::start, "it is closed all the same");
     }
 
     @Test
@@ -69,6 +70,7 @@ class VolumeAnimatorCloseTest {
             animator.close();
             animator.close(); // second close must not throw
         });
+        assertThrows(IllegalStateException.class, animator::start, "a closed animator does not start again");
     }
 
     @Test

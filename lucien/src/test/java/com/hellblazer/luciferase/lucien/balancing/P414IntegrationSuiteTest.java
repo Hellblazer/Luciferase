@@ -255,7 +255,7 @@ public class P414IntegrationSuiteTest {
         }
 
         startLatch.countDown();
-        completeLatch.await(5, TimeUnit.SECONDS);
+        assertTrue(completeLatch.await(10, TimeUnit.SECONDS), "recoveries did not finish");
 
         // Then: All recoveries should complete
         assertEquals(3, recoveryAttempts.get(), "All recovery attempts should start");
