@@ -700,11 +700,15 @@ class LifecycleCoordinatorTest {
     @Test
     void testStopAndUnregister_nonExistentComponent_noOp() {
         // Arrange
+        var componentA = new MockComponent("A", Collections.synchronizedList(new ArrayList<>()),
+                                           Collections.synchronizedList(new ArrayList<>()));
+        coordinator.register(componentA);
         coordinator.start();
 
         // Act & Assert - Should not throw
         assertDoesNotThrow(() -> coordinator.stopAndUnregister("NonExistent"),
                           "stopAndUnregister should be no-op for non-existent component");
+        assertEquals(LifecycleState.RUNNING, coordinator.getState("A"), "no other component is touched");
     }
 
     /**
@@ -779,6 +783,8 @@ class LifecycleCoordinatorTest {
 
         stopThread.join(60_000);
         assertFalse(stopThread.isAlive(), "coordinator stop must finish");
+        assertNull(coordinator.getState("A"), "A is gone");
+        assertEquals(LifecycleState.STOPPED, coordinator.getState("B"));
     }
 
     // ========== Phase 1: Additional Tests from Plan Audit ==========

@@ -275,11 +275,8 @@ class BinaryFrameCodecTest {
     void encodeWithExtendedTetreeKeyThrows() {
         // ExtendedTetreeKey.create() returns an ExtendedTetreeKey for level > 10
         var key = com.hellblazer.luciferase.lucien.tetree.TetreeKey.create((byte) 15, 0L, 0L);
-        // Only proceed if we actually got an ExtendedTetreeKey
-        if (key instanceof com.hellblazer.luciferase.lucien.tetree.CompactTetreeKey) {
-            // Shouldn't happen at level 15, but skip if it does
-            return;
-        }
+        assertFalse(key instanceof com.hellblazer.luciferase.lucien.tetree.CompactTetreeKey,
+                    "a level 15 key must be the extended kind, or nothing is checked");
         byte[] data = {1};
         assertThrows(IllegalArgumentException.class,
             () -> BinaryFrameCodec.encodeWithKey(key, RegionBuilder.BuildType.ESVT, 1L, data),

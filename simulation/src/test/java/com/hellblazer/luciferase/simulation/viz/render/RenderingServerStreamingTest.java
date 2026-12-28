@@ -501,12 +501,9 @@ class RenderingServerStreamingTest {
             // May fail during send
         }
 
-        Thread.sleep(200);  // Allow rejection to process
-
-        // Verify 11th client was rejected (either didn't connect or was closed)
-        var actualCount = streamer.connectedClientCount();
-        assertTrue(actualCount <= 10,
-            "Should not exceed client limit of 10, got " + actualCount);
+        // the 11th is closed by the server, with its "server full" status, and is not counted
+        assertEquals(4001, rejectedFuture.get(60, TimeUnit.SECONDS).intValue());
+        assertEquals(10, streamer.connectedClientCount(), "the ten within the limit stay");
 
         // Cleanup
         for (var ws : clients) {

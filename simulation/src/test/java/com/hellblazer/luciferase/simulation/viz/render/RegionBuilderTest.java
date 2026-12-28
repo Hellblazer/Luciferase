@@ -612,6 +612,8 @@ class RegionBuilderTest {
             }
         }
 
+        assertFalse(futures.isEmpty(), "at least one build must be accepted");
+
         // Wait for all builds to complete
         for (var future : futures) {
             var result = future.get();

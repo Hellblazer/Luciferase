@@ -131,7 +131,6 @@ class EnhancedBubbleAdapterTest {
 
         // Manually start controller to simulate coordinator startup
         controller.start();
-        Thread.sleep(50); // Give controller time to start
         assertTrue(controller.isRunning(), "Controller should be running after manual start");
 
         // Start adapter (controller already running from RealTimeControllerAdapter in real usage)
