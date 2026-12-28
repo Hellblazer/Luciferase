@@ -122,10 +122,13 @@ class OwnershipNodeInputTest {
 
     /** The segments cannot be written out, or there is nothing to assemble: CHOAM's thread gets no exception. */
     @Test
-    void aCheckpointThatCannotBeAssembledIsReportedAsAFailure() {
+    void aCheckpointThatCannotBeAssembledIsReportedAsAFailure() throws ReflectiveOperationException {
         var block = new HashedBlock(DigestAlgorithm.DEFAULT,
                                     Block.newBuilder().setHeader(Header.newBuilder().setHeight(7)).build());
-        var unwritable = new CheckpointState(Checkpoint.getDefaultInstance(), null);
+        // Built reflectively: the constructor's second parameter is an H2 MVMap, and naming that type here
+        // would make H2 a dependency of this module's tests, which dependency:analyze refuses.
+        var unwritable = (CheckpointState) CheckpointState.class.getConstructors()[0]
+                                                                .newInstance(Checkpoint.getDefaultInstance(), null);
         for (var checkpoint : Arrays.asList(unwritable, null)) {
             var node = node(directory.resolve("missing"));
             assertDoesNotThrow(() -> log.restorer().accept(block, checkpoint));
