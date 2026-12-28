@@ -274,9 +274,9 @@ class Phase43GhostLayerValidatorTest {
     private static final MortonKey ASIDE = new MortonKey(7L, (byte) 4);
 
     @Test
-    void anEntityHeldTwiceInOneCellOrAtTwoPositionsIsADuplicate() {
-        var layer = layer(ghost(CELL, 1, 0, 7, 1), ghost(CELL, 1, 0, 7, 1), // twice in one cell
-                          ghost(CELL, 2, 0, 7, 1), ghost(ASIDE, 2, 0, 7, 9)); // at two positions
+    void anEntityHeldTwiceInOneCellIsADuplicate() {
+        var layer = layer(ghost(CELL, 1, 0, 7, 1), ghost(CELL, 1, 0, 7, 1),
+                          ghost(CELL, 2, 0, 7, 1), ghost(CELL, 2, 0, 7, 9)); // the second at another position too
 
         var result = new GhostLayerValidator().validate(layer, Set.of(0, 1), -1);
 
@@ -285,6 +285,24 @@ class Phase43GhostLayerValidatorTest {
         assertEquals(0, result.orphanCount());
         assertTrue(result.errors().get(0).contains("duplicate") && result.errors().get(0).contains("Entity 1"),
                    () -> result.errors().toString());
+    }
+
+    /**
+     * A copy of an entity at another position, in another cell, is one the entity has moved from or to: a pushed layer
+     * holds it until a complete answer retires it, so it is warned of and does not make the layer invalid.
+     */
+    @Test
+    void aCopyAtAnotherPositionInAnotherCellIsStaleAndNotADuplicate() {
+        var layer = layer(ghost(CELL, 1, 0, 7, 1), ghost(CHILD, 1, 0, 7, 9), // nested
+                          ghost(CELL, 2, 0, 7, 1), ghost(ASIDE, 2, 0, 7, 9));
+
+        var result = new GhostLayerValidator().validate(layer, Set.of(0, 1), -1);
+
+        assertTrue(result.valid(), () -> result.errors().toString());
+        assertEquals(0, result.duplicateCount());
+        assertEquals(2, result.warnings().size(), () -> result.warnings().toString());
+        assertTrue(result.warnings().stream().allMatch(w -> w.startsWith("Ghost stale copy: Entity ")),
+                   () -> result.warnings().toString());
     }
 
     /** A tree may hold an entity in several cells, nested ones too, and each rank and tree gives its own IDs. */
@@ -296,6 +314,7 @@ class Phase43GhostLayerValidatorTest {
         var result = new GhostLayerValidator().validate(layer, Set.of(0, 1), -1);
 
         assertTrue(result.valid(), () -> result.errors().toString());
+        assertEquals(List.of(), result.warnings(), "copies of a spanning entity are at one position");
     }
 
     @Test

@@ -449,7 +449,9 @@ public class DefaultPartitionRecovery implements PartitionRecovery {
     GhostLayerValidator.ValidationResult validateGhosts(
     com.hellblazer.luciferase.lucien.forest.ghost.DistributedGhostManager<Key, ID, Content> manager,
     java.util.Set<Integer> activeRanks, int failedRank) {
-        return validator.validate(manager.getGhostLayer(), activeRanks, failedRank, manager::registeredOwner,
-                                  java.util.Map.of());
+        var result = validator.validate(manager.getGhostLayer(), activeRanks, failedRank, manager::registeredOwner,
+                                        java.util.Map.of());
+        result.warnings().forEach(warning -> log.warn("{}", warning));
+        return result;
     }
 }

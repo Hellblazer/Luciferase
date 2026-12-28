@@ -22,6 +22,11 @@ import com.hellblazer.luciferase.lucien.entity.LongEntityID;
 import com.hellblazer.luciferase.lucien.forest.ghost.GhostElement;
 import com.hellblazer.luciferase.lucien.forest.ghost.GhostLayer;
 import com.hellblazer.luciferase.lucien.forest.ghost.GhostType;
+import com.hellblazer.luciferase.lucien.octree.Octree;
+import com.hellblazer.luciferase.lucien.forest.ghost.GhostChannel;
+import com.hellblazer.luciferase.lucien.forest.ghost.GhostBoundaryDetector;
+import com.hellblazer.luciferase.lucien.forest.ghost.GhostAlgorithm;
+import com.hellblazer.luciferase.lucien.entity.SequentialLongIDGenerator;
 import com.hellblazer.luciferase.lucien.octree.MortonKey;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -91,6 +96,29 @@ class DefaultPartitionRecoveryGhostIntegrationTest {
     @SuppressWarnings("unchecked")
     void aLayerWithAGhostInAnotherRanksCellFailsRecovery() throws Exception {
         var result = recoverWith(0, java.util.OptionalInt.of(1));
+
+        assertFalse(result.success(), result::toString);
+        assertTrue(result.statusMessage().contains("belongs to rank 1"), result::statusMessage);
+    }
+
+    /** The owner registered through a real manager, and held by its boundary detector, is the one validated against. */
+    @Test
+    @SuppressWarnings("unchecked")
+    void aCellRegisteredThroughTheRealManagerFailsRecovery() throws Exception {
+        var octree = new Octree<LongEntityID, String>(new SequentialLongIDGenerator());
+        var detector = new GhostBoundaryDetector<>(octree, octree.getNeighborDetector(), GhostType.FACES,
+                                                   GhostAlgorithm.MINIMAL);
+        GhostChannel<MortonKey, LongEntityID, String> channel = Mockito.mock(GhostChannel.class);
+        var manager = new DistributedGhostManager<>(octree, channel, detector);
+        var cell = new MortonKey(0L, (byte) 3);
+        manager.setElementOwner(cell, 1);
+        manager.getGhostLayer()
+               .addGhostElement(new GhostElement<>(cell, new LongEntityID(1L), "ghost", new javax.vecmath.Point3f(), 0,
+                                                   0L));
+        recovery.setGhostManager(manager);
+
+        var result = recovery.recover(partitionId, new SimpleFaultHandler(FaultConfiguration.defaultConfig()))
+                             .get(60, java.util.concurrent.TimeUnit.SECONDS);
 
         assertFalse(result.success(), result::toString);
         assertTrue(result.statusMessage().contains("belongs to rank 1"), result::statusMessage);

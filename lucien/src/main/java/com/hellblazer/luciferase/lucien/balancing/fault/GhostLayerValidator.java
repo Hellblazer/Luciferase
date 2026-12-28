@@ -56,14 +56,22 @@ public class GhostLayerValidator {
      * @param orphanCount number of orphaned ghost elements detected
      * @param boundaryGapCount number of missing boundary elements detected
      * @param errors list of human-readable error messages (empty if valid)
+     * @param warnings ghosts at a position their entity is no longer at, which do not make the layer invalid
      */
     public record ValidationResult(
         boolean valid,
         int duplicateCount,
         int orphanCount,
         int boundaryGapCount,
-        List<String> errors
+        List<String> errors,
+        List<String> warnings
     ) {
+        /** A result with no warnings. */
+        public ValidationResult(boolean valid, int duplicateCount, int orphanCount, int boundaryGapCount,
+                                List<String> errors) {
+            this(valid, duplicateCount, orphanCount, boundaryGapCount, errors, List.of());
+        }
+
         /**
          * Compact constructor with validation.
          */
@@ -80,8 +88,12 @@ public class GhostLayerValidator {
             if (errors == null) {
                 throw new IllegalArgumentException("errors cannot be null");
             }
-            // Make errors immutable
+            if (warnings == null) {
+                throw new IllegalArgumentException("warnings cannot be null");
+            }
+            // Make the lists immutable
             errors = List.copyOf(errors);
+            warnings = List.copyOf(warnings);
         }
 
         /**
@@ -152,7 +164,8 @@ public class GhostLayerValidator {
         }
 
         var ghosts = ghostLayer.getAllGhostElements();
-        var duplicates = duplicates(ghosts);
+        var stale = new ArrayList<String>();
+        var duplicates = duplicates(ghosts, stale);
         var orphans = orphans(ghosts, activeRanks, failedRank, ownerOf);
         var gaps = gaps(ghosts, heldByNeighbours);
 
@@ -160,7 +173,10 @@ public class GhostLayerValidator {
         list(errors, "duplicate", duplicates);
         list(errors, "orphan", orphans);
         list(errors, "boundary gap", gaps);
-        return new ValidationResult(errors.isEmpty(), duplicates.size(), orphans.size(), gaps.size(), errors);
+        var warnings = new ArrayList<String>();
+        list(warnings, "stale copy", stale);
+        return new ValidationResult(errors.isEmpty(), duplicates.size(), orphans.size(), gaps.size(), errors,
+                                    warnings);
     }
 
     /**
@@ -172,8 +188,15 @@ public class GhostLayerValidator {
         return validate(ghostLayer, activeRanks, -1);
     }
 
+    /**
+     * The entities held twice in one cell. One held in several cells is one entity that spans them, nested ones
+     * included, where its copies are at one position. A copy in another cell at another position was taken before the
+     * entity moved or after: it is put in {@code stale}. That is a state a pushed layer can be in, since an answer that
+     * is not complete retires nothing, and the next complete answer for the cell retires the copy that is gone; nothing
+     * in a ghost says which of the two that is.
+     */
     private static <Key extends SpatialKey<Key>, ID extends EntityID, Content> List<String> duplicates(
-    List<GhostElement<Key, ID, Content>> ghosts) {
+    List<GhostElement<Key, ID, Content>> ghosts, List<String> stale) {
         var found = new ArrayList<String>();
         var first = new HashMap<List<Object>, GhostElement<Key, ID, Content>>(); // by rank, tree and entity
         var cells = new HashMap<List<Object>, Integer>();                        // by rank, tree, entity and cell
@@ -186,7 +209,7 @@ public class GhostLayerValidator {
             }
             var other = first.putIfAbsent(held, ghost);
             if (other != null && !other.getPosition().equals(ghost.getPosition())) {
-                found.add(describe(ghost) + " is at " + ghost.getPosition() + " there and at " + other.getPosition()
+                stale.add(describe(ghost) + " is at " + ghost.getPosition() + " there and at " + other.getPosition()
                           + " in " + other.getSpatialKey());
             }
         }

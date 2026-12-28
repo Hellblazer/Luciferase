@@ -29,8 +29,8 @@ import java.util.function.Consumer;
  * </pre>
  * How many reports suspect a partition, and what confirms its failure, is the implementation's:
  * {@link SimpleFaultHandler} goes one step for each report; {@link DefaultFaultHandler} suspects after two consecutive
- * barrier timeouts or sync failures and fails a suspected partition only when {@link DefaultFaultHandler#checkTimeouts}
- * finds its confirmation time passed.
+ * barrier timeouts or sync failures. It fails a suspected partition when {@link DefaultFaultHandler#checkTimeouts}
+ * finds its confirmation time passed; {@link #reportPartitionFailed} and a recovery reported failed fail one too.
  * <p>
  * <b>Note</b>: Recovery phases are tracked separately via {@link RecoveryPhase}.
  * PartitionStatus only tracks fault detection state (HEALTHY, SUSPECTED, FAILED).

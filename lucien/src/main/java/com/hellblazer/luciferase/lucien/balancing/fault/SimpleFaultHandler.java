@@ -386,6 +386,13 @@ public class SimpleFaultHandler implements FaultHandler {
         log.debug("Registered recovery strategy for partition {}", partitionId);
     }
 
+    /**
+     * {@inheritDoc}
+     * <p>
+     * {@link FaultTolerantDistributedForest} does not call this: it calls {@link #startRecovery}, which this is built
+     * on, because it must tell a recovery that was not started, which it does not count, from one that failed. A
+     * subclass of another package cannot override that, and an override of this method is not run by the forest.
+     */
     @Override
     public CompletableFuture<Boolean> initiateRecovery(UUID partitionId) {
         var started = startRecovery(partitionId);
