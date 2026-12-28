@@ -22,6 +22,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -44,7 +45,8 @@ class E4RepeatsAndLossesTest {
     /**
      * A submission that the client gave up on with a {@code TimeoutException} can be queued at a member and applied
      * later. Not every one: what is still queued when its view ends is not offered again, as the client no longer waits.
-     * One that ends with {@code TransactionFailed}, when the timer beats the first offer, is never applied.
+     * One that ends with {@code TransactionFailed} is never applied. Here that takes the timer beating the first offer,
+     * which no run has shown; the next test has one end so.
      */
     @Test
     @Timeout(value = 60, unit = TimeUnit.SECONDS)
@@ -70,6 +72,24 @@ class E4RepeatsAndLossesTest {
             assertTrue(applied > 0, "no submission the client gave up on was applied: " + cluster.states());
             assertEquals(List.of(), failed.stream().filter(node.ledger()::contains).toList(),
                          "a submission no member can have taken was applied");
+        }
+    }
+
+    /**
+     * A submission that no member was offered ends with {@code TransactionFailed} and not {@code TimeoutException}, and
+     * is not applied. Its node is given no permit to submit, so this does not depend on which of two threads is first.
+     */
+    @Test
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
+    void aSubmissionNoMemberWasOfferedEndsWithTransactionFailed(@WorkDirectory Path dir) throws Exception {
+        try (var cluster = ChoamCluster.builder(dir).submitsNothing(0).start()) {
+            var end = gaveUp(cluster.node(0).submit(0, 64, Duration.ofMillis(100)));
+            assertInstanceOf(TransactionFailed.class, end);
+
+            // a later transaction, through another node, is applied by all: this one by none
+            var later = cluster.firstDecided(cluster.node(1), WAIT);
+            assertTrue(later >= 0 && cluster.awaitApplied(cluster.nodes(), List.of(later), WAIT), cluster.states());
+            assertTrue(cluster.nodes().stream().noneMatch(n -> n.ledger().contains(0L)), cluster.states());
         }
     }
 

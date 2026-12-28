@@ -156,6 +156,13 @@ final class ChoamCluster implements AutoCloseable {
                 params.setMvBuilder(new Parameters.MvStoreBuilder().setFileName(blocks));
             }
             params.getProducer().ethereal().setSigner(member);
+            if (index == submitsNothing) {
+                // no permit is ever given, so this node offers none of its transactions to any member
+                params.setTxnLimiterBuilder(new Parameters.LimiterBuilder().setInitialLimit(0)
+                                                                           .setMinLimit(0)
+                                                                           .setMaxLimit(0)
+                                                                           .setBacklogDuration(Duration.ofMillis(10)));
+            }
             return new CHOAM(params.build(GroupMember.runtime(executor)
                                                      .setMember(member)
                                                      .setCommunications(fireflies.communications(index))
@@ -261,12 +268,15 @@ final class ChoamCluster implements AutoCloseable {
     private final OpenServerCalls                openCalls = new OpenServerCalls();
     private       int                            incarnation;
     private final AtomicLong                     probes = new AtomicLong(1L << 40);
+    /** The index of the node whose submissions are offered to no member, or -1. */
+    private final int                            submitsNothing;
     private final Map<Long, Integer>             submissions = new ConcurrentHashMap<>();
 
     private ChoamCluster(Path workDirectory, ChoamSettings settings, List<ControlledIdentifierMember> identities,
                          KERL.AppendKERL kerl, ClusterRouters routers, boolean feedViews, int bias,
                          boolean blocksOnDisk, List<Digest> absent, Integer founderCount,
-                         ClusterExecutor.Factory executors) {
+                         ClusterExecutor.Factory executors, int submitsNothing) {
+        this.submitsNothing = submitsNothing;
         this.bias = bias;
         this.blocksOnDisk = blocksOnDisk;
         this.executors = executors;
@@ -362,6 +372,7 @@ final class ChoamCluster implements AutoCloseable {
         private       Duration                         firstStart = FIRST_START;
         private       ClusterExecutor.Factory          executors  = (member, directory) -> new LedgerExecutor(directory);
         private       Duration                         viewGossip = DEFAULT_VIEWS;
+        private       int                              submitsNothing = -1;
 
         private Builder(Path workDirectory) {
             this.workDirectory = workDirectory;
@@ -433,6 +444,12 @@ final class ChoamCluster implements AutoCloseable {
             return this;
         }
 
+        /** The submissions of the node at this index are offered to no member. */
+        Builder submitsNothing(int index) {
+            this.submitsNothing = index;
+            return this;
+        }
+
         /** Register no view change listener; the test feeds CHOAM itself. */
         Builder withoutViewFeed() {
             this.feedViews = false;
@@ -457,7 +474,7 @@ final class ChoamCluster implements AutoCloseable {
             var absent = absentFounder ? List.of(new ControlledIdentifierMember(stereotomy.newIdentifier()).getId())
                                        : List.<Digest>of();
             var cluster = new ChoamCluster(workDirectory, settings, identities, kerl, routers, feedViews, bias,
-                                           blocksOnDisk, absent, founderCount, executors);
+                                           blocksOnDisk, absent, founderCount, executors, submitsNothing);
             cluster.spares = stereotomy;
             cluster.viewGossip = viewGossip;
             return cluster;
