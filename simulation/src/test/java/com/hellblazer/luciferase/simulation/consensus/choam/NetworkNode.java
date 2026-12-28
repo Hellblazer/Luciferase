@@ -48,6 +48,7 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.stream.Collectors;
 
@@ -76,6 +77,7 @@ final class NetworkNode implements GroupMember, AutoCloseable {
     private final CHOAM                      choam;
     private final CompletableFuture<Void>    failure = new CompletableFuture<>();
     private final Consumer<Set<Digest>>      viewed;
+    private final StateMail                  mail;
     private volatile Set<Digest>             applied = Set.of();
 
     /**
@@ -83,9 +85,10 @@ final class NetworkNode implements GroupMember, AutoCloseable {
      * @param bind      the address to listen on, or null for the one the others call
      * @param executor  what the log is applied to
      * @param viewed    told of the members of each view that is handed to CHOAM
+     * @param states    told of each state message that comes, with the node it is from
      */
     NetworkNode(WorldPlan plan, int index, Path directory, String bind, ClusterExecutor executor,
-                Consumer<Set<Digest>> viewed) {
+                Consumer<Set<Digest>> viewed, BiConsumer<Digest, byte[]> states) {
         this.plan = plan;
         this.index = index;
         this.viewed = viewed;
@@ -121,6 +124,7 @@ final class NetworkNode implements GroupMember, AutoCloseable {
                                                                                        ChoamCluster.BIAS,
                                                                                        plan.sites().size()))
                                                        .build()));
+        this.mail = new StateMail(router, member, view.getContext().getId(), states);
         view.register("choam", this::feed);
     }
 
@@ -187,6 +191,14 @@ final class NetworkNode implements GroupMember, AutoCloseable {
                         .toList();
         view.start(() -> {
         }, Duration.ofMillis(plan.viewGossip()), seeds);
+    }
+
+    /** Send a state message, once, and do not wait for it. Nothing is sent to a node that is not in the view. */
+    void send(Digest target, byte[] message) {
+        var to = view.getContext().getMember(target);
+        if (to != null) {
+            mail.send(to, message);
+        }
     }
 
     Digest id() {

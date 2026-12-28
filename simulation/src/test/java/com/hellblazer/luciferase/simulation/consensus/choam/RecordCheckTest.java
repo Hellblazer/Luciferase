@@ -21,6 +21,7 @@ import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.time.Duration;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -238,6 +239,71 @@ class RecordCheckTest {
     }
 
     @Test
+    void aNodeThatCameBackMayGoOnFromTheSnapshotOnceTheLogHasTheArrival() throws IOException {
+        try (var a = start(0, 0)) {
+            a.created(List.of("e"));
+            step(a, 0, 0, 0, A, B, 0);
+        }
+        try (var b = start(1, 0)) {
+            b.moved("e", 1, A, true);
+            step(b, 1, 0, 1, B, C, 250);
+        }
+        try (var again = start(1, 1)) {
+            again.moved("e", 1, A, true);
+            again.settled("e", 1, false);
+            step(again, 1, 1, 1, A, A, 5_000);
+            finish(again, List.of("e"), 1, "same");
+        }
+        var outcome = check(0);
+        assertEquals(List.of(), outcome.violations());
+        assertEquals(1, outcome.rewound());
+    }
+
+    @Test
+    void anOwnerMayBeginAtTheSnapshotOnceTheSourceHasReleasedTheEntity() throws IOException {
+        try (var a = start(0, 0)) {
+            a.created(List.of("e"));
+            step(a, 0, 0, 0, A, C, 0);
+        }
+        try (var b = start(1, 0)) {
+            b.moved("e", 1, B, true);
+            b.settled("e", 1, true);
+            step(b, 1, 0, 1, B, B, 250);
+            finish(b, List.of("e"), 1, "same");
+        }
+        var outcome = check(0);
+        assertEquals(List.of(), outcome.violations());
+        assertEquals(1, outcome.rewound());
+    }
+
+    @Test
+    void anOwnerThatBeginsBeforeTheStateHasComeIsFound() throws IOException {
+        try (var a = start(0, 0); var b = start(1, 0)) {
+            a.created(List.of("e"));
+            step(a, 0, 0, 0, A, C, 0);
+            b.moved("e", 1, B, true);
+            step(b, 1, 0, 1, B, B, 250);
+            b.settled("e", 1, true); // too late
+        }
+        assertViolation("e jumped");
+    }
+
+    @Test
+    void anEntityWhoseStateIsOwedByANodeThatIsNotThereWaitsForIt() throws IOException {
+        try (var a = start(0, 0)) {
+            a.created(List.of("e"));
+            step(a, 0, 0, 0, A, B, 0);
+        }
+        try (var b = start(1, 0)) {
+            b.write("final", "height", 1, "maps", "same", "undecided", 0, "running", List.of(), "owners", Map.of("e", 1),
+                    "awaited", Map.of("e", 0), "outside", List.of());
+        }
+        var outcome = check(0);
+        assertEquals(List.of(), outcome.violations());
+        assertEquals(1, outcome.waiting());
+    }
+
+    @Test
     void anEndThatWasNoneIsNotTakenForOne() throws IOException {
         var a = start(0, 0);
         a.created(List.of("e"));
@@ -328,7 +394,8 @@ class RecordCheckTest {
      */
     private static void finish(NodeRecords records, List<String> running, Integer owner, String maps, int... outside) {
         records.write("final", "height", 1, "maps", maps, "undecided", 0, "running", running, "owners",
-                      Stream.ofNullable(owner).collect(Collectors.toMap(o -> "e", o -> o)), "outside", outside);
+                      Stream.ofNullable(owner).collect(Collectors.toMap(o -> "e", o -> o)), "awaited", Map.of(),
+                      "outside", outside);
     }
 
     private void step(NodeRecords records, int node, int start, long version, Point3d begin, Point3d end, long ms) {

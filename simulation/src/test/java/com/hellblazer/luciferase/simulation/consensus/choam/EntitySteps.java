@@ -12,12 +12,11 @@ import com.hellblazer.luciferase.simulation.consensus.choam.EntityHistory.Incarn
 import javax.vecmath.Point3d;
 
 /**
- * Told of every step a node computes for an entity: {@link EntityHistory} where all nodes share a process, and
+ * Told of every step a node computes for an entity, and of what the log says of its moves: {@link EntityHistory} where all nodes share a process, and
  * {@link NodeRecords} where each has its own.
  *
  * @author hal.hildebrand
  */
-@FunctionalInterface
 interface EntitySteps {
 
     /**
@@ -25,4 +24,21 @@ interface EntitySteps {
      * @param nanos   when the step was computed, from {@link System#nanoTime}
      */
     void step(String entityId, Incarnation by, long version, Point3d begin, Point3d end, long nanos);
+
+    /**
+     * The node applied a move.
+     *
+     * @param version  the entity's version after it
+     * @param snapshot where the entity was when the move was proposed
+     * @param awaited  whether the log waits for the entity's state from then on
+     */
+    void moved(String entityId, long version, Point3d snapshot, boolean awaited);
+
+    /**
+     * The node applied an arrival or a release: the log no longer waits for the state.
+     *
+     * @param version  the version for which the state was awaited
+     * @param released whether that is because the source has lost it
+     */
+    void settled(String entityId, long version, boolean released);
 }

@@ -100,7 +100,7 @@ class OwnershipNodesTest {
         System.out.println(outcome.report());
         assertEquals(List.of(), outcome.violations(), outcome.report());
         assertEquals(Set.of(0, 1, 2, 4), outcome.finals(), outcome.report());
-                assertTrue(outcome.handovers() > 10, outcome.report());
+        assertTrue(outcome.handovers() > 10, outcome.report());
     }
 
     private void start(int index) throws IOException {

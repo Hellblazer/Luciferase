@@ -539,6 +539,13 @@ final class OwnershipNode implements OwnershipLog.Subscriber, ChoamOwnershipLog.
         }
         var before = maps;
         maps = OwnershipMaps.restore(checkpoint, height);
+        // the moves before it are not applied here
+        maps.ownership().entities().forEach((id, owned) -> {
+            history.moved(id, owned.version(), owned.state().position(), owned.awaited() != null);
+            if (owned.awaited() == null) {
+                history.settled(id, owned.version(), false);
+            }
+        });
         states.restored(before, maps, outbox, this::state);
         outbox = outbox.restored(before, maps);
         build();

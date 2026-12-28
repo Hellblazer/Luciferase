@@ -3,10 +3,10 @@
 **Last Updated**: 2026-12-27
 **Status**: Current
 
-`OwnershipNodeMain` runs the world of `OwnershipSimulation` with each node in a process of its own. The nodes find each
-other with Fireflies, keep one CHOAM log, and hand entities to each other through it as RDR-025 describes, over Delos's
-mutual TLS server. It is test code: it shows how the ownership protocol behaves on a network, and is no server for a
-game.
+`OwnershipNodeMain` runs the world of `OwnershipSimulation` with each node in a process of its own. The nodes find
+each other with Fireflies, keep one CHOAM log, and hand entities to each other as RDR-025 describes: the log decides,
+and then the old owner sends the entity's state to the new one. All of it goes over Delos's mutual TLS server. It is
+test code: it shows how the ownership protocol behaves on a network, and is no server for a game.
 
 ## Pack it
 
@@ -56,8 +56,7 @@ JAVA_OPTS=-Xmx2g ./ownership-node run world 0
 
 The order does not matter: the nodes ask the first one until it answers. A node gives up if one of the steps to a
 running world takes longer than `starts=SECONDS` (120). For a run of days, start it as a service, or with `nohup`, so
-that it does not end with the login. `bind=HOST:PORT` listens on another address than the one in the
-plan.
+that it does not end with the login. `bind=HOST:PORT` listens on another address than the one in the plan.
 
 To end a run so that it can be checked in full, put one and the same instant, a little ahead, into the file `until` in
 every node's directory:
@@ -70,8 +69,10 @@ At that instant the entities stop. After `settle=SECONDS` (30) more, each node w
 
 To take a node out, send it TERM, or KILL for a crash. It may be started again with the same command, and is then the
 same member with the blocks it had. Wait until the others have left it out: the last `view` line of their records no
-longer names it. A node that is left out again soon after it came back has to be started once more. Entities that had never changed nodes are lost when the node that created them stops, since the log
-does not know of them. If all nodes have stopped, prepare a new world.
+longer names it. A node that is left out again soon after it came back has to be started once more. Entities that had
+never changed nodes are lost when the node that created them stops, since the log does not know of them. An entity whose
+state a stopped node still has to send stands still until that node comes back. If all nodes have stopped, prepare a new
+world.
 
 ## Check it
 
@@ -87,9 +88,10 @@ node's into a directory of its own, and run:
 The records of days need memory: a few GB, as in `JAVA_OPTS=-Xmx8g`.
 
 It reports whether an entity was lost, run by two nodes or changed on the way, and then the times. It ends with 0 if
-nothing was wrong. Every node has to have written what it held at the end, but for those named as `absent`; without that
-the check fails, since nobody knows where the entities are. `clocks=MS` (100) is by how much the machines' clocks may differ. Times on two machines are compared,
-so keep the clocks together with NTP; a pause is no more exact than they are.
+nothing was wrong. Every node has to have written what it held at the end, but for those named as `absent`; without
+that the check fails, since nobody knows where the entities are. `clocks=MS` (100) is by how much the machines' clocks
+may differ. Times on two machines are compared, so keep the clocks together with NTP; a pause is no more exact than
+they are.
 
 What the figures are:
 
@@ -98,5 +100,6 @@ What the figures are:
 - **ticks late**: ticks that began more than 50 ms after they were due, from the moment the entities began to move.
 - **cpu, heap, network**: sampled every 5 s; the processor time as a share of all cores, the heap in use whether or not
   it is garbage, and the bytes on all interfaces but the loopback. Only Linux tells the last.
+- **rewound**: how often an entity went on from an earlier place, because a node had stopped and lost what it had of it.
 
 A node that is killed leaves the last steps of its entities unwritten. The check counts those as `unchecked`.

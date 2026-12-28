@@ -175,6 +175,7 @@ final class OwnershipNodeMain {
         private final AtomicLong               latest   = new AtomicLong();
         private final AtomicLong               threadLate = new AtomicLong();
         private volatile boolean               moving;
+        private volatile NetworkNode           network;
         private volatile boolean               failed;
         private       long                     sampledAt;
         private       long                     cpuAt;
@@ -235,8 +236,11 @@ final class OwnershipNodeMain {
             NetworkNode member = null;
             try {
                 node = new OwnershipNode(records, new Incarnation(self, start), log, new SecureRandom().nextLong(),
-                                         OwnershipNode.Fault.NONE);
-                member = new NetworkNode(plan, index, directory, bind, log, this::viewed);
+                                         OwnershipNode.Fault.NONE, this::send);
+                var receiver = node;
+                member = new NetworkNode(plan, index, directory, bind, log, this::viewed,
+                                         (from, message) -> sound(() -> receiver.receive(from, message)));
+                network = member;
                 if (begin(node, member)) {
                     end(node);
                 }
@@ -256,6 +260,11 @@ final class OwnershipNodeMain {
                 }
             }
             return failed ? 1 : 0;
+        }
+
+        /** The node ticks and applies blocks only once there is a network. */
+        private void send(Digest from, Digest target, byte[] message) {
+            network.send(target, message);
         }
 
         private void viewed(Set<Digest> members) {
@@ -444,10 +453,16 @@ final class OwnershipNodeMain {
             }
             var glance = node.glance();
             var owners = new TreeMap<String, Integer>();
-            glance.owned().forEach((id, owned) -> owners.put(id, plan.members().indexOf(owned.owner())));
+            var awaited = new TreeMap<String, Integer>();
+            glance.owned().forEach((id, owned) -> {
+                owners.put(id, plan.members().indexOf(owned.owner()));
+                if (owned.awaited() != null) {
+                    awaited.put(id, plan.members().indexOf(owned.awaited().from()));
+                }
+            });
             records.write("final", "height", glance.height(), "maps",
                           DigestAlgorithm.DEFAULT.digest(glance.maps()).toString(), "undecided", glance.undecided(),
-                          "running", glance.running(), "owners", owners, "outside",
+                          "running", glance.running(), "owners", owners, "awaited", awaited, "outside",
                           glance.outside().stream().map(plan.members()::indexOf).distinct().toList());
             // the others have still to write theirs, and need a group until then
             stop.await(5, TimeUnit.SECONDS);

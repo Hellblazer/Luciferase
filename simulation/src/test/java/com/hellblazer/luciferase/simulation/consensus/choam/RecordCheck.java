@@ -47,10 +47,10 @@ final class RecordCheck {
      * @param violations what went wrong; empty if nothing did
      * @param handovers  how often an entity went from one node to another
      * @param unchecked  the stints without an end that another stint follows
-     * @param rewound    how often a node that had started again took an entity up from an earlier place
+     * @param rewound    how often an entity went on from an earlier place, as {@link EntityHistory#rewound} says
      * @param finals     the nodes that wrote what they held at the end
      * @param created    how many entities were created, of which at the end {@code running} were run by some node,
-     *                   {@code waiting} belonged to a node without a final and {@code gone} had never changed nodes when
+     *                   {@code waiting} belonged to a node without a final, or waited for its state from one, and {@code gone} had never changed nodes when
      *                   their creator stopped
      */
     record Outcome(List<String> violations, int handovers, int unchecked, int rewound, Set<Integer> finals, int created,
@@ -59,21 +59,33 @@ final class RecordCheck {
 
     private static final ObjectMapper JSON = new ObjectMapper();
 
+    /**
+     * What a node's copy of the log had said, so far, of the last move of an entity.
+     *
+     * @param settled  whether it no longer waited for the state
+     * @param released whether that was because the source had lost it
+     */
+    private record Said(long version, Point3d snapshot, boolean settled, boolean released) {
+    }
+
     private static final class Stint {
         private final int     start;
         private final int     node;
         private final long    version;
         private final long    beganAt;
         private final Point3d begin;
+        /** What the node knew of the version as it began; null for an entity that has never moved. */
+        private final Said    said;
         private       long    endedAt;
         private       Point3d end;
 
-        private Stint(int node, int start, JsonNode line) {
+        private Stint(int node, int start, JsonNode line, Said said) {
             this.node = node;
             this.start = start;
             this.version = line.get("version").asLong();
             this.beganAt = line.get("time").asLong();
             this.begin = place(line);
+            this.said = said != null && said.version == version ? said : null;
         }
     }
 
@@ -127,6 +139,7 @@ final class RecordCheck {
     private Run read(Path file) throws IOException {
         Run run = null;
         var present = new HashMap<String, Stint>();
+        var said = new HashMap<String, Said>();
         try (var in = Files.newBufferedReader(file)) {
             var number = 0;
             for (var text = in.readLine(); text != null; text = in.readLine()) {
@@ -148,7 +161,7 @@ final class RecordCheck {
                 }
                 switch (line.get("kind").asText()) {
                     case "begin" -> {
-                        var stint = new Stint(run.node, run.start, line);
+                        var stint = new Stint(run.node, run.start, line, said.get(line.get("entity").asText()));
                         present.put(line.get("entity").asText(), stint);
                         stints.computeIfAbsent(line.get("entity").asText(), id -> new ArrayList<>()).add(stint);
                     }
@@ -161,6 +174,13 @@ final class RecordCheck {
                             stint.endedAt = line.get("time").asLong();
                         }
                     }
+                    case "moved" -> said.put(line.get("entity").asText(),
+                                             new Said(line.get("version").asLong(), place(line),
+                                                      !line.get("awaited").asBoolean(), false));
+                    case "settled" -> said.computeIfPresent(line.get("entity").asText(), (id, was) ->
+                    was.version != line.get("version").asLong() ? was
+                                                                : new Said(was.version, was.snapshot, true,
+                                                                           was.released || line.get("released").asBoolean()));
                     case "resume" -> { // the end before it was none
                         var stint = present.get(line.get("entity").asText());
                         if (stint != null) {
@@ -205,6 +225,12 @@ final class RecordCheck {
                 } else {
                     unchecked++;
                     end = next.begin;
+                }
+            }
+            if (stint.said != null) {
+                history.moved(id, stint.version, stint.said.snapshot, true);
+                if (stint.said.settled) {
+                    history.settled(id, stint.version, stint.said.released);
                 }
             }
             history.step(id, by, stint.version, stint.begin, stint.begin, stint.beganAt);
@@ -272,6 +298,7 @@ final class RecordCheck {
                                      .forEach(id -> runners.computeIfAbsent(id.asText(), k -> new ArrayList<>())
                                                            .add(node)));
         var owners = finals.firstEntry().getValue().get("owners");
+        var awaited = finals.firstEntry().getValue().get("awaited");
         int waiting = 0, gone = 0;
         var known = new HashSet<String>();
         for (var run : runs) {
@@ -282,7 +309,8 @@ final class RecordCheck {
                     List<Integer> expected;
                     if (owners.has(id)) {
                         var owner = owners.get(id).asInt();
-                        expected = finals.containsKey(owner) ? List.of(owner) : List.of();
+                        expected = finals.containsKey(owner) && (!awaited.has(id) || finals.containsKey(awaited.get(id).asInt()))
+                                   ? List.of(owner) : List.of();
                         waiting += expected.isEmpty() ? 1 : 0;
                     } else if (run.start == last.get(run.node) && finals.containsKey(run.node)) {
                         expected = List.of(run.node);

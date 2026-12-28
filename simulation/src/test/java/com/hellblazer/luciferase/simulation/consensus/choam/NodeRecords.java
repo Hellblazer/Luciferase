@@ -94,6 +94,16 @@ final class NodeRecords implements EntitySteps, AutoCloseable {
         stints.put(id, new Stint(by, version, new Point3d(end), nanos));
     }
 
+    @Override
+    public void moved(String id, long version, Point3d snapshot, boolean awaited) {
+        write("moved", "entity", id, "version", version, "place", place(snapshot), "awaited", awaited);
+    }
+
+    @Override
+    public void settled(String id, long version, boolean released) {
+        write("settled", "entity", id, "version", version, "released", released);
+    }
+
     /** Write the ends of the stints whose entities have stood still; to be called about every second. */
     synchronized void sweep() {
         var now = System.nanoTime();

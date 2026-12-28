@@ -60,27 +60,20 @@ final class EntityHistory implements EntitySteps {
     private final ConcurrentLinkedQueue<String> rewound    = new ConcurrentLinkedQueue<>();
     private final Set<String>                   moved      = ConcurrentHashMap.newKeySet();
 
-    /**
-     * A node applied a move. Each of them says the same, so all but the first are ignored.
-     *
-     * @param version  the entity's version after it
-     * @param snapshot where the entity was when the move was proposed
-     * @param awaited  whether the log waits for the entity's state from then on
-     */
+    /** Each node says the same of a move, so all but the first are ignored. */
     @Override
     public void moved(String entityId, long version, Point3d snapshot, boolean awaited) {
         decided.putIfAbsent(key(entityId, version), new Decided(new Point3d(snapshot), !awaited, false));
     }
 
     /**
-     * A node applied an arrival or a release. It may be the first to, or a node that applies the log again.
-     *
-     * @param version the version for which the state was awaited
+     * The node may be the first to say so, or one that applies the log again. One that has only a checkpoint cannot tell
+     * a release from an arrival, and says that it was none; so a release that another one tells of counts.
      */
     @Override
     public void settled(String entityId, long version, boolean released) {
         decided.computeIfPresent(key(entityId, version),
-                                 (k, was) -> was.settled ? was : new Decided(was.snapshot, true, released));
+                                 (k, was) -> new Decided(was.snapshot, true, was.released || released));
     }
 
     private static String key(String entityId, long version) {
