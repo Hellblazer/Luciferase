@@ -32,8 +32,9 @@ import static org.junit.jupiter.api.Assertions.*;
  * every order, with either node stopping at any point.
  */
 // A guard against a search that does not end, not a bound on speed. The longest method takes about 40 s on a cloud machine
-// with four cores, where the searches of the version before took 28 s at most.
-@Timeout(60)
+// with four cores, and took 67 s on a slow one on 2026-12-28, which a guard of 60 s failed. The guard is several times
+// the honest time so that a slow machine does not look like a hang.
+@Timeout(300)
 class OwnershipExhaustiveScheduleTest {
 
     /** The one entity of a schedule, as minted: every replay of a world gives it the same identifier. */
