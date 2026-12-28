@@ -919,10 +919,7 @@ public final class DsocController<Key extends SpatialKey<Key>, ID extends Entity
                         if (!visitedEntities.add(entityId)) {
                             continue;
                         }
-                        var content = core.entityManager().getEntityContent(entityId);
-                        if (content == null) {
-                            continue;
-                        }
+                        var content = core.entityManager().getEntityContent(entityId); // may be null
                         testEntity(frame, entityId, content, positions.get(i), explicitBounds.get(i), frustum,
                                    cameraPosition, intersections);
                     }
@@ -939,7 +936,7 @@ public final class DsocController<Key extends SpatialKey<Key>, ID extends Entity
                     }
                     var entityPos = callback.getCachedEntityPosition(entityId);
                     var content = core.entityManager().getEntityContent(entityId);
-                    if (entityPos != null && content != null && visitedEntities.add(entityId)) {
+                    if (entityPos != null && visitedEntities.add(entityId)) {
                         testEntity(frame, entityId, content, entityPos, core.entityManager().getEntityBounds(entityId),
                                    frustum, cameraPosition, intersections);
                     }
@@ -980,8 +977,8 @@ public final class DsocController<Key extends SpatialKey<Key>, ID extends Entity
             return dx * dx + dy * dy + dz * dz;
         }));
         for (var id : ids) {
-            var content = core.entityManager().getEntityContent(id);
-            if (content != null && visited.add(id)) {
+            var content = core.entityManager().getEntityContent(id); // may be null
+            if (visited.add(id)) {
                 testEntity(frame, id, content, callback.getCachedEntityPosition(id),
                            core.entityManager().getEntityBounds(id), frustum, cameraPosition, out);
             }
@@ -1030,11 +1027,8 @@ public final class DsocController<Key extends SpatialKey<Key>, ID extends Entity
             if (move == null) {
                 continue;
             }
+            // pendingFor has established that the entity is held; its content may be null
             var content = core.entityManager().getEntityContent(id);
-            if (content == null) {
-                deferredMoves.remove(id);
-                continue;
-            }
             if (!visited.add(id)) {
                 continue;
             }
