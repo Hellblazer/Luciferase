@@ -89,7 +89,7 @@ class CrossProcessMigrationEntityLifecycleTest {
 
         // After completion, entity should be cleaned up
         // Note: Cleanup happens via future.whenComplete(), may be immediate
-        Thread.sleep(50); // Allow cleanup to complete
+        awaitIdle();
         assertEquals(0, migration.getActiveEntityCount(),
                     "Entity should be cleaned up after successful migration");
     }
@@ -112,7 +112,7 @@ class CrossProcessMigrationEntityLifecycleTest {
         assertFalse(result.success(), "Migration should fail (destination unreachable)");
 
         // After completion, entity should be cleaned up
-        Thread.sleep(50); // Allow cleanup to complete
+        awaitIdle();
         assertEquals(0, migration.getActiveEntityCount(),
                     "Entity should be cleaned up after failed migration");
     }
@@ -139,7 +139,7 @@ class CrossProcessMigrationEntityLifecycleTest {
         }
 
         // Allow cleanup to complete
-        Thread.sleep(100);
+        awaitIdle();
 
         // All entities should be cleaned up
         assertEquals(0, migration.getActiveEntityCount(),
@@ -168,7 +168,7 @@ class CrossProcessMigrationEntityLifecycleTest {
         }
 
         // All should be cleaned up
-        Thread.sleep(100);
+        awaitIdle();
         assertEquals(0, migration.getActiveEntityCount(),
                     "All entities should be cleaned up after concurrent migrations");
     }
@@ -180,16 +180,29 @@ class CrossProcessMigrationEntityLifecycleTest {
     void testGetActiveEntityCountAccuracy() throws Exception {
         assertEquals(0, migration.getActiveEntityCount(), "Initially no entities");
 
-        // Start migration
-        var entityId = "entity1";
-        var future = migration.migrate(entityId, source, dest);
+        // a source that holds the migration in its PREPARE step
+        var removing = new java.util.concurrent.CountDownLatch(1);
+        var release = new java.util.concurrent.CountDownLatch(1);
+        var held = new TestBubbleReference(UUID.randomUUID(), true) {
+            @Override
+            public boolean removeEntity(String entityId) {
+                removing.countDown();
+                try {
+                    release.await(60, TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+                return super.removeEntity(entityId);
+            }
+        };
 
-        // Complete migration
+        var future = migration.migrate("entity1", held, dest);
+        assertTrue(removing.await(60, TimeUnit.SECONDS), "the migration reached the source");
+        assertEquals(1, migration.getActiveEntityCount(), "one migration is under way");
+        release.countDown();
         future.get(60, TimeUnit.SECONDS);
 
-        // Count should return to 0 after cleanup
-        Thread.sleep(50);
-        assertEquals(0, migration.getActiveEntityCount(), "Count should return to 0 after completion");
+        awaitIdle();
     }
 
     /**
@@ -205,7 +218,7 @@ class CrossProcessMigrationEntityLifecycleTest {
         future.get(60, TimeUnit.SECONDS);
 
         // Cleanup should still occur despite failure
-        Thread.sleep(50);
+        awaitIdle();
         assertEquals(0, migration.getActiveEntityCount(),
                     "Entity should be cleaned up even after exceptional completion");
     }
@@ -227,7 +240,7 @@ class CrossProcessMigrationEntityLifecycleTest {
         var result1 = future1.get(60, TimeUnit.SECONDS);
         assertTrue(result1.success(), "First migration should succeed");
 
-        Thread.sleep(50);
+        awaitIdle();
         assertEquals(0, migration.getActiveEntityCount(), "First migration cleaned up");
 
         // Second migration of the same triple: the entity is already at the destination
@@ -237,7 +250,7 @@ class CrossProcessMigrationEntityLifecycleTest {
         assertEquals("PREPARE_FAILED", result2.reason(), "Entity is no longer at the source");
 
         // Cleanup should still occur
-        Thread.sleep(50);
+        awaitIdle();
         assertEquals(0, migration.getActiveEntityCount(),
                     "Repeated migration should also be cleaned up");
     }
@@ -266,9 +279,19 @@ class CrossProcessMigrationEntityLifecycleTest {
         assertEquals(1, successCount, "Exactly one migration should succeed");
 
         // Both should be cleaned up
-        Thread.sleep(100);
+        awaitIdle();
         assertEquals(0, migration.getActiveEntityCount(),
                     "Both concurrent attempts should be cleaned up");
+    }
+
+    /** The clean-up can run after the future completes: wait for it, with a hang guard. */
+    private void awaitIdle() throws InterruptedException {
+        var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60);
+        while (migration.getActiveEntityCount() != 0) {
+            assertTrue(System.nanoTime() < deadline,
+                       migration.getActiveEntityCount() + " migrations are still active");
+            Thread.sleep(5);
+        }
     }
 
     // ===== Luciferase-7wzml.41 tests =====

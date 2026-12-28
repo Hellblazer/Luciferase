@@ -117,10 +117,9 @@ class IntegrationInfrastructureTest {
         }
 
         // Let monitor collect some snapshots
-        try {
-            Thread.sleep(200);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
+        var deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(60);
+        while (heapMonitor.getPeakMemory() == 0 && System.nanoTime() < deadline) {
+            Thread.onSpinWait();
         }
 
         // Validate heap monitor collected data

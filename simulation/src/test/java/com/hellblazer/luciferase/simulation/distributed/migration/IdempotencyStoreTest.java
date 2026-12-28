@@ -114,6 +114,8 @@ class IdempotencyStoreTest {
     void testTTLExpiration() throws InterruptedException {
         // Create store with 100ms TTL for testing
         var shortTTLStore = new IdempotencyStore(100);
+        var clock = new com.hellblazer.luciferase.common.time.TestClock(1_000L);
+        shortTTLStore.setClock(clock);
 
         var token = new IdempotencyToken(
             "entity-1",
@@ -128,7 +130,7 @@ class IdempotencyStoreTest {
         assertTrue(shortTTLStore.isKnown(token.toUUID()));
 
         // Wait for TTL to expire
-        Thread.sleep(150);
+        clock.advance(150L);
 
         // Cleanup should remove expired token
         shortTTLStore.cleanup();
@@ -144,6 +146,8 @@ class IdempotencyStoreTest {
     @Test
     void testCleanupRemovesExpiredEntries() throws InterruptedException {
         var shortTTLStore = new IdempotencyStore(50);
+        var clock = new com.hellblazer.luciferase.common.time.TestClock(1_000L);
+        shortTTLStore.setClock(clock);
 
         // Add multiple tokens
         var tokens = new ArrayList<IdempotencyToken>();
@@ -163,7 +167,7 @@ class IdempotencyStoreTest {
         assertEquals(10, shortTTLStore.getStats().tokensStored());
 
         // Wait for expiration
-        Thread.sleep(100);
+        clock.advance(100L);
 
         // Add a fresh token after expiration
         var freshToken = new IdempotencyToken(
