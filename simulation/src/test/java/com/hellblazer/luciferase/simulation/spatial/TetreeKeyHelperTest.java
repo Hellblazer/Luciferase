@@ -98,12 +98,14 @@ class TetreeKeyHelperTest {
 
     @Test
     void testPositionToKey_LargeCoordinates() {
-        // Coordinates beyond unit cube
+        // Coordinates beyond unit cube are outside the tetree bounds
         var position = new Point3f(10.0f, 10.0f, 10.0f);
 
-        // May return null or handle based on Tet implementation
-        // Test that it doesn't throw
-        assertDoesNotThrow(() -> TetreeKeyHelper.positionToKey(position, (byte) 5));
+        assertNull(TetreeKeyHelper.positionToKey(position, (byte) 5), "no tetrahedron contains the point");
+        assertFalse(TetreeKeyHelper.isWithinBounds(position, (byte) 5));
+        assertNull(TetreeKeyHelper.positionToKey(0.5f, 1.5f, 0.5f, (byte) 5), "one coordinate is enough");
+        // the far face of the cube itself is inside
+        assertNotNull(TetreeKeyHelper.positionToKey(1.0f, 1.0f, 1.0f, (byte) 5));
     }
 
     @Test
