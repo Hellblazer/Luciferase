@@ -27,8 +27,8 @@ import static org.junit.jupiter.api.Assertions.*;
  * behind: it gets no block until it wakes, by catching up or by a checkpoint. While it is behind, the removals go for
  * what it holds and an identifier made again is sent to it, and the others may go on until nothing is left to do. The
  * search fails if a move or removal of one life takes effect on another in a schedule it reaches. State messages of an
- * earlier life are gone when the identifier is made again: one that came later would be taken for the new life's
- * ({@link HandoverStates}). It reassigns only
+ * earlier life are gone when the identifier is made again, and no node has a state of it left: either would be taken for
+ * the new life's ({@link HandoverStates}). It reassigns only
  * stopped hosts and gives each life its own mark, and with its names no seed reaches either case that {@link
  * SubmitRule} leaves open. That holds for those names only: with minted ones, which sort in another order, seed 170
  * reaches the first case ({@code

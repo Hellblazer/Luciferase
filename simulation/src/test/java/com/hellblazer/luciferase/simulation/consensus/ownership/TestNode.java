@@ -439,6 +439,10 @@ final class TestNode implements OwnershipLog.Subscriber {
         // A behaviour asks in the tick that carries the request: one about an earlier life of the identifier is not passed.
         removing.removeIf(id -> store.containsKey(id) && removingLife.containsKey(id)
                                 && removingLife.get(id) != World.mark(store.get(id).state()));
+        // The decision rule takes it for the entity as it is now, which may have come here since it was asked.
+        removing.stream()
+                .filter(askedRemovals::containsKey)
+                .forEach(id -> askedRemovals.put(id, maps.ownership().version(id)));
         var frozen = new ArrayList<SubmitRule.Frozen>();
         var cells = new TreeMap<String, TetreeKey<?>>();
         store.forEach((id, resident) -> {

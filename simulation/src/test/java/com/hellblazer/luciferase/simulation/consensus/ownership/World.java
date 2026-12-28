@@ -111,8 +111,11 @@ final class World {
      */
     boolean                           ageing;
     private final Map<String, Double> ages      = new HashMap<>();
-    /** The age in the state of each entity that was last handed over. */
-    private final Map<String, Double> sentAt    = new HashMap<>();
+    /**
+     * For each entity, the age in the state that was handed over under each handover version. By version, because a node
+     * that starts again may keep a late message of an older handover while the entity is long past it.
+     */
+    private final Map<String, TreeMap<Long, Double>> sentAt = new HashMap<>();
     /**
      * Entities that may begin again at their snapshot, or at the state their last source sent and still holds: a node
      * that had them has stopped, or restored a checkpoint.
@@ -150,7 +153,12 @@ final class World {
         }
         var kept = to.receive(letter.from(), OwnershipCodec.decodeState(OwnershipCodec.encode(letter.message())));
         if (kept && !letter.message().removed()) {
-            sentAt.put(letter.message().entityId(), letter.message().state().position().y);
+            var m = letter.message();
+            var age = m.state().position().y;
+            var was = sentAt.computeIfAbsent(m.entityId(), id -> new TreeMap<>()).put(m.version(), age);
+            assertTrue(repeated(m.entityId()) || was == null || was == age,
+                       () -> "two states of " + m.entityId() + " under handover version " + m.version() + ": " + was
+                             + " and " + age);
         }
         handed |= kept;
         return kept;
@@ -180,8 +188,11 @@ final class World {
             var state = resident.state();
             var last = ages.get(id);
             if (last != null && last != state.position().y) {
-                var snapshot = node.maps.ownership().owned(id).orElseThrow().state().position().y;
-                var sent = sentAt.get(id);
+                var entry = node.maps.ownership().owned(id).orElseThrow();
+                var snapshot = entry.state().position().y;
+                // The newest handover up to the entry: an arrival leaves the version as it is, a reassignment raises it.
+                var newest = sentAt.getOrDefault(id, new TreeMap<>()).floorEntry(entry.version());
+                var sent = newest == null ? null : newest.getValue();
                 assertTrue(goBack.contains(id) && (snapshot == state.position().y
                                                    || sent != null && sent == state.position().y),
                            () -> id + " stopped at " + last + " and goes on at " + state.position().y + " on " + node
@@ -207,6 +218,8 @@ final class World {
     /** The identifier is about to be made again, with a state of this mark. */
     void madeAgain(String entityId, double mark) {
         lives.put(entityId, mark);
+        // No node counts as having a state of the new life because it had one of the earlier.
+        nodes.values().forEach(n -> n.got.removeIf(w -> w.startsWith(entityId + "|")));
         ages.remove(entityId);
         sentAt.remove(entityId);
         mail.removeIf(m -> m.message().entityId().equals(entityId));
@@ -222,10 +235,14 @@ final class World {
         asked.add(node + "|" + entityId + "|" + mark);
     }
 
-    /** Whether the log has removed the node's entity of this identifier and dropped the tombstone since. */
+    /**
+     * Whether the log has removed the node's entity of this identifier and dropped the tombstone since, and no node has
+     * anything left of its state. What one has could be taken for the next life's ({@link HandoverStates}).
+     */
     boolean forgotten(String entityId, Digest node) {
         replay();
-        return ended.getOrDefault(entityId, Set.of()).contains(node) && whole.ownership().creator(entityId).isEmpty();
+        return ended.getOrDefault(entityId, Set.of()).contains(node) && whole.ownership().creator(entityId).isEmpty()
+               && nodes.values().stream().noneMatch(n -> n.states.knows(entityId));
     }
 
     static Digest digest(String name) {
@@ -282,7 +299,7 @@ final class World {
         handed = from.handed;
         ageing = from.ageing;
         ages.putAll(from.ages);
-        sentAt.putAll(from.sentAt);
+        from.sentAt.forEach((id, by) -> sentAt.put(id, new TreeMap<>(by)));
         goBack.addAll(from.goBack);
         wentBack = from.wentBack;
         departed.addAll(from.departed);
