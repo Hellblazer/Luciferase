@@ -50,8 +50,10 @@ class ViewportTrackerSmokeTest {
         var regionManager = new AdaptiveRegionManager(config);
         var streamingConfig = StreamingConfig.testing();
         var tracker = new ViewportTracker(regionManager, streamingConfig);
+        regionManager.updateEntity("e1", 128f, 128f, 128f, "PREY");
 
         tracker.registerClient("client1");
+        assertTrue(tracker.visibleRegions("client1").isEmpty(), "nothing is visible before the first viewport");
 
         // Create viewport
         var viewport = new ClientViewport(
@@ -66,6 +68,9 @@ class ViewportTrackerSmokeTest {
 
         // Update viewport - should not throw
         assertDoesNotThrow(() -> tracker.updateViewport("client1", viewport));
+
+        assertEquals(java.util.List.of(regionManager.regionForPosition(128f, 128f, 128f)),
+                     tracker.visibleRegions("client1").stream().map(v -> v.regionId()).toList());
     }
 
     @Test
@@ -194,11 +199,15 @@ class ViewportTrackerSmokeTest {
 
         // Add entities
         regionManager.updateEntity("e1", 128f, 128f, 128f, "PREY");
+        regionManager.updateEntity("e2", 900f, 900f, 900f, "PREY");
+        var near = regionManager.regionForPosition(128f, 128f, 128f);
+        var far = regionManager.regionForPosition(900f, 900f, 900f);
 
         // Two clients with different viewports
         tracker.registerClient("client1");
         tracker.registerClient("client2");
 
+        // From the origin, seeing no further than 600
         var viewport1 = new ClientViewport(
             new Point3f(0f, 0f, 0f),
             new Point3f(512f, 512f, 512f),
@@ -206,13 +215,14 @@ class ViewportTrackerSmokeTest {
             (float)(Math.PI / 4),
             16f / 9f,
             1f,
-            2000f
+            600f
         );
         tracker.updateViewport("client1", viewport1);
 
+        // From the middle, looking away from the origin
         var viewport2 = new ClientViewport(
             new Point3f(512f, 512f, 512f),
-            new Point3f(0f, 0f, 0f),
+            new Point3f(900f, 900f, 900f),
             new Vector3f(0f, 1f, 0f),
             (float)(Math.PI / 4),
             16f / 9f,
@@ -222,12 +232,13 @@ class ViewportTrackerSmokeTest {
         tracker.updateViewport("client2", viewport2);
 
         // Populate visible sets
-        tracker.visibleRegions("client1");
-        tracker.visibleRegions("client2");
+        assertEquals(java.util.List.of(near),
+                     tracker.visibleRegions("client1").stream().map(v -> v.regionId()).toList());
+        assertEquals(java.util.List.of(far),
+                     tracker.visibleRegions("client2").stream().map(v -> v.regionId()).toList());
 
         // Get union
-        var allVisible = tracker.allVisibleRegions();
-        assertNotNull(allVisible);
+        assertEquals(java.util.Set.of(near, far), tracker.allVisibleRegions());
     }
 
     @Test

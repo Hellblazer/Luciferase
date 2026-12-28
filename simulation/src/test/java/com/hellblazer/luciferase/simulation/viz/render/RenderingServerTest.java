@@ -1183,6 +1183,16 @@ class RenderingServerTest {
         server.start();
         server.stop();
 
-        assertDoesNotThrow(() -> server.setClock(new TestClock(2_000L)));
+        var later = new TestClock(2_000L);
+        assertDoesNotThrow(() -> server.setClock(later));
+        server.start();
+
+        var key = new RegionCache.CacheKey(new RegionId(1L, 0), 0);
+        var built = new RegionBuilder.BuiltRegion(key.regionId(), 0, RegionBuilder.BuildType.ESVO,
+                                                  new byte[100], false, 1L, 2_000L, 1L);
+        server.getRegionCache().put(key, RegionCache.CachedRegion.from(built, 2_000L));
+        assertTrue(server.getRegionCache().get(key).isPresent());
+        later.advance(RenderingServerConfig.testing().performance().regionCacheTtlMs() + 1);
+        assertTrue(server.getRegionCache().get(key).isEmpty(), "the later start expires entries on that clock");
     }
 }
