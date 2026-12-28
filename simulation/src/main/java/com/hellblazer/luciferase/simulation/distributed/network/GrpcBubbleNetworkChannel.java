@@ -102,6 +102,8 @@ public class GrpcBubbleNetworkChannel implements BubbleNetworkChannel, AutoClose
     // Sends waiting out the simulated latency, in the order they were made
     private final Queue<DelayedSend> delayedSends = new ConcurrentLinkedQueue<>();
     private volatile boolean closed;
+    // Held while a channel is made and while closed is set, so that close() sees every channel there will be
+    private final Object channelLock = new Object();
     // Incoming departures taken or being taken, by source, entity and lamportClock, which a retry repeats exactly
     private final Map<String, CompletableFuture<Boolean>> arrivals = new ConcurrentHashMap<>();
     // The ones taken, oldest first, with when they may be forgotten
@@ -773,7 +775,9 @@ public class GrpcBubbleNetworkChannel implements BubbleNetworkChannel, AutoClose
     @Override
     public void close() throws Exception {
         log.info("Shutting down gRPC channel: {}", localNodeId);
-        closed = true;
+        synchronized (channelLock) {
+            closed = true;
+        }
 
         // Deregister the JVM shutdown hook so it does not leak past close() (Luciferase-3l1b5). When close() is
         // itself running from the hook (JVM already shutting down), removeShutdownHook throws
@@ -837,53 +841,61 @@ public class GrpcBubbleNetworkChannel implements BubbleNetworkChannel, AutoClose
     }
 
     /**
-     * Get or create a gRPC channel to the target node (connection pooling).
+     * Get or create a gRPC channel to the target node (connection pooling). A send that passed the closed check before
+     * {@link #close()} may arrive here after it: none is made then, as nothing would shut it down.
      *
-     * @throws IllegalStateException if plaintext has not been explicitly opted into and
+     * @throws IllegalStateException if this channel is closed, or if plaintext has not been explicitly opted into and
      *                               TLS is not yet configured (see Luciferase-l9dny)
      */
     private ManagedChannel getOrCreateChannel(UUID targetNodeId) {
-        return remoteChannels.computeIfAbsent(targetNodeId, nodeId -> {
-            var address = nodeAddresses.get(nodeId);
-            if (address == null) {
-                throw new IllegalStateException("No address registered for node: " + nodeId);
+        synchronized (channelLock) {
+            if (closed) {
+                throw new IllegalStateException("Channel closed: no connection to node " + targetNodeId);
             }
+            return remoteChannels.computeIfAbsent(targetNodeId, this::newChannel);
+        }
+    }
 
-            var parts = address.split(":");
-            var host = parts[0];
-            var port = Integer.parseInt(parts[1]);
+    private ManagedChannel newChannel(UUID nodeId) {
+        var address = nodeAddresses.get(nodeId);
+        if (address == null) {
+            throw new IllegalStateException("No address registered for node: " + nodeId);
+        }
 
-            // mTLS takes precedence over the plaintext opt-in (Luciferase-l9dny / RDR-023): when outbound
-            // channel credentials are configured, build a mutual-TLS channel; the server's
-            // PeerAuthInterceptor then authenticates this client's certificate identity.
-            var creds = this.channelCredentials;
-            if (creds != null) {
-                log.debug("Creating mTLS gRPC channel to {}:{}", host, port);
-                TransportSecurity.requireChannelCredentials("GrpcBubbleNetworkChannel", creds);
-                return TlsTransport.channelBuilder(host + ":" + port, creds, channelClock)
-                    .maxInboundMessageSize(com.hellblazer.luciferase.common.grpc.GrpcServerHardening
-                                               .DEFAULT_MAX_INBOUND_MESSAGE_BYTES)
-                    .executor(executorService)
-                    .build();
-            }
+        var parts = address.split(":");
+        var host = parts[0];
+        var port = Integer.parseInt(parts[1]);
 
-            // Client-side plaintext gate (Luciferase-7wzml.200). Passing this gate is an explicit
-            // acknowledgement that plaintext is intentional, NOT a security guarantee — configure mTLS via
-            // setCredentials(...) for authenticated transport (Luciferase-l9dny).
-            if (!allowPlaintext) {
-                throw new IllegalStateException(
-                    "transport requires either mTLS (setCredentials(...)) or an explicit plaintext "
-                    + "opt-in: call setAllowPlaintext(true) or use GrpcBubbleNetworkChannel(true). "
-                    + "Mutual TLS with peer verification (the peer is an active member; ids and ranks in requests "
-                    + "are not bound to it, Luciferase-ah3) is Luciferase-l9dny (RDR-023/RDR-005 cert plumbing).");
-            }
-
-            log.debug("Creating plaintext gRPC channel to {}:{} (opt-in)", host, port);
-            return NettyChannelBuilder.forAddress(host, port)
-                .usePlaintext()
+        // mTLS takes precedence over the plaintext opt-in (Luciferase-l9dny / RDR-023): when outbound
+        // channel credentials are configured, build a mutual-TLS channel; the server's
+        // PeerAuthInterceptor then authenticates this client's certificate identity.
+        var creds = this.channelCredentials;
+        if (creds != null) {
+            log.debug("Creating mTLS gRPC channel to {}:{}", host, port);
+            TransportSecurity.requireChannelCredentials("GrpcBubbleNetworkChannel", creds);
+            return TlsTransport.channelBuilder(host + ":" + port, creds, channelClock)
+                .maxInboundMessageSize(com.hellblazer.luciferase.common.grpc.GrpcServerHardening
+                                           .DEFAULT_MAX_INBOUND_MESSAGE_BYTES)
                 .executor(executorService)
                 .build();
-        });
+        }
+
+        // Client-side plaintext gate (Luciferase-7wzml.200). Passing this gate is an explicit
+        // acknowledgement that plaintext is intentional, NOT a security guarantee — configure mTLS via
+        // setCredentials(...) for authenticated transport (Luciferase-l9dny).
+        if (!allowPlaintext) {
+            throw new IllegalStateException(
+                "transport requires either mTLS (setCredentials(...)) or an explicit plaintext "
+                + "opt-in: call setAllowPlaintext(true) or use GrpcBubbleNetworkChannel(true). "
+                + "Mutual TLS with peer verification (the peer is an active member; ids and ranks in requests "
+                + "are not bound to it, Luciferase-ah3) is Luciferase-l9dny (RDR-023/RDR-005 cert plumbing).");
+        }
+
+        log.debug("Creating plaintext gRPC channel to {}:{} (opt-in)", host, port);
+        return NettyChannelBuilder.forAddress(host, port)
+            .usePlaintext()
+            .executor(executorService)
+            .build();
     }
 
     /**

@@ -45,7 +45,8 @@ import com.hellblazer.luciferase.common.time.Clock;
  * In tests, inject a TestClock (Luciferase-d2nxe).
  *
  * <p><b>Thread-Safe</b>: Uses ConcurrentHashMap and CopyOnWriteArrayList
- * for concurrent access.
+ * for concurrent access. Listeners are called while the partition's lock is held, so the events of one partition arrive
+ * one at a time, in the order of its transitions.
  *
  * @author hal.hildebrand
  */
@@ -113,7 +114,8 @@ public class DefaultFaultHandler implements FaultHandler {
         }
 
         int healthyNodeCount() {
-            return nodeLastHeartbeat.size() - failedNodes.size();
+            // Nodes can be reported that this handler does not know of
+            return Math.max(0, nodeLastHeartbeat.size() - failedNodes.size());
         }
 
         int totalNodeCount() {
@@ -188,17 +190,18 @@ public class DefaultFaultHandler implements FaultHandler {
     }
 
     /**
-     * Stop monitoring (Phase 4.2 convenience method).
+     * Stop monitoring (Phase 4.2 convenience method). Drops every subscription.
      */
     public void stopMonitoring() {
         monitoring = false;
+        listeners.clear();
         log.info("Stopped monitoring");
     }
 
     @Override
     public PartitionStatus checkHealth(UUID partitionId) {
         var state = healthStates.get(partitionId);
-        return state != null ? state.status : PartitionStatus.HEALTHY;
+        return state != null ? state.status : null;
     }
 
     @Override
@@ -348,14 +351,29 @@ public class DefaultFaultHandler implements FaultHandler {
 
     @Override
     public void markHealthy(UUID partitionId) {
-        var state = healthStates.get(partitionId);
-        if (state != null) {
-            synchronized (state) {
-                state.status = PartitionStatus.HEALTHY;
-                state.consecutiveTimeouts = 0;
-                state.lastSeenAt = now();
+        var registered = new boolean[1];
+        var state = healthStates.computeIfAbsent(partitionId, uuid -> {
+            registered[0] = true;
+            return new PartitionHealthState(now());
+        });
+        synchronized (state) {
+            var previous = restore(state);
+            if (registered[0] || previous != PartitionStatus.HEALTHY) {
+                notifyListeners(new PartitionChangeEvent(partitionId, previous, PartitionStatus.HEALTHY, now(),
+                                                         registered[0] ? "Partition registered as healthy"
+                                                                       : "Partition marked healthy"));
             }
         }
+    }
+
+    /** Make a partition healthy, with no failures counted against it; the caller holds its lock. */
+    private PartitionStatus restore(PartitionHealthState state) {
+        var previous = state.status;
+        state.status = PartitionStatus.HEALTHY;
+        state.consecutiveTimeouts = 0;
+        state.consecutiveSyncFailures = 0;
+        state.lastSeenAt = now();
+        return previous;
     }
 
     @Override
@@ -392,6 +410,15 @@ public class DefaultFaultHandler implements FaultHandler {
         }
     }
 
+    /**
+     * {@inheritDoc}
+     * <p>
+     * The status follows from a majority of the partition's nodes. When this handler knows of no node of the partition
+     * there is no majority to form, and the report counts as one of {@link #reportHeartbeatFailure(UUID)} does, after
+     * the node is recorded. Every report counts, a repeated one of the same node included: what is counted is reports,
+     * not nodes. Nothing tells this handler which nodes a partition has, so that is every partition:
+     * {@link PartitionView#nodeCount()} and {@link PartitionView#healthyNodes()} are 0.
+     */
     @Override
     public void reportHeartbeatFailure(UUID partitionId, UUID nodeId) {
         var state = healthStates.computeIfAbsent(partitionId, uuid -> new PartitionHealthState(now()));
@@ -405,10 +432,15 @@ public class DefaultFaultHandler implements FaultHandler {
             log.debug("Partition {} (rank {}) node {} heartbeat failure, failed nodes: {}/{}",
                 partitionId, rank, nodeId, state.failedNodes.size(), state.totalNodeCount());
 
-            // If majority of nodes have failed, mark partition as suspected
             int failedCount = state.failedNodes.size();
             int totalCount = state.totalNodeCount();
-            boolean majorityFailed = totalCount > 0 && failedCount > totalCount / 2;
+            if (totalCount == 0) {
+                countHeartbeatTimeout(partitionId, state);
+                return;
+            }
+
+            // If majority of nodes have failed, mark partition as suspected
+            boolean majorityFailed = failedCount > totalCount / 2;
 
             if (state.status == PartitionStatus.HEALTHY && majorityFailed) {
                 state.status = PartitionStatus.SUSPECTED;
@@ -439,13 +471,12 @@ public class DefaultFaultHandler implements FaultHandler {
     public CompletableFuture<Boolean> initiateRecovery(UUID partitionId) {
         var recovery = recoveryStrategies.get(partitionId);
         if (recovery == null) {
-            log.warn("No recovery strategy registered for partition {}", partitionId);
-            return CompletableFuture.completedFuture(false);
+            throw new IllegalStateException("No recovery registered for partition: " + partitionId);
         }
 
         var state = healthStates.get(partitionId);
-        if (state == null) {
-            log.warn("No health state for partition {}", partitionId);
+        if (state == null || state.status == PartitionStatus.HEALTHY) {
+            log.warn("Partition {} is neither SUSPECTED nor FAILED: not recovering it", partitionId);
             return CompletableFuture.completedFuture(false);
         }
 
@@ -477,12 +508,11 @@ public class DefaultFaultHandler implements FaultHandler {
                 synchronized (state) {
                     state.lastRecoveryLatencyMs = recoveryEndTime - recoveryStartTime;
 
+                    // the outcome is counted when notifyRecoveryComplete reports it
                     if (result.success()) {
-                        state.successfulRecoveries++;
                         log.info("Recovery succeeded for partition {} in {}ms",
                             partitionId, state.lastRecoveryLatencyMs);
                     } else {
-                        state.failedRecoveries++;
                         log.error("Recovery failed for partition {}: {}",
                             partitionId, result.statusMessage());
                     }
@@ -493,7 +523,6 @@ public class DefaultFaultHandler implements FaultHandler {
                 long recoveryEndTime = now();
                 synchronized (state) {
                     state.lastRecoveryLatencyMs = recoveryEndTime - recoveryStartTime;
-                    state.failedRecoveries++;
                 }
                 log.error("Recovery threw exception for partition {}: {}", partitionId, ex.getMessage(), ex);
                 return false;
@@ -510,30 +539,41 @@ public class DefaultFaultHandler implements FaultHandler {
         var rank = topology.rankFor(partitionId).orElse(-1);
 
         if (success) {
-            var previousStatus = state.status;
-            markHealthy(partitionId);
-
-            // Also reset sync failures and clear failed nodes
             synchronized (state) {
-                state.consecutiveSyncFailures = 0;
+                var previousStatus = restore(state);
+                state.successfulRecoveries++;
                 state.failedNodes.clear();
                 state.detectionStartTime = 0;
+
+                log.info("Recovery complete for partition {} (rank {}), status: {} → HEALTHY",
+                    partitionId, rank, previousStatus);
+
+                notifyListeners(new PartitionChangeEvent(
+                    partitionId,
+                    previousStatus,
+                    PartitionStatus.HEALTHY,
+                    now(),
+                    "Recovery completed successfully"
+                ));
             }
-
-            log.info("Recovery complete for partition {} (rank {}), status: {} → HEALTHY",
-                partitionId, rank, previousStatus);
-
-            var event = new PartitionChangeEvent(
-                partitionId,
-                previousStatus,
-                PartitionStatus.HEALTHY,
-                now(),
-                "Recovery completed successfully"
-            );
-            notifyListeners(event);
         } else {
-            log.warn("Recovery failed for partition {} (rank {}), status remains: {}",
-                partitionId, rank, state.status);
+            synchronized (state) {
+                var previousStatus = state.status;
+                state.status = PartitionStatus.FAILED;
+                state.lastSeenAt = now();
+                state.failedRecoveries++;
+
+                log.warn("Recovery failed for partition {} (rank {}), status: {} → FAILED",
+                    partitionId, rank, previousStatus);
+
+                notifyListeners(new PartitionChangeEvent(
+                    partitionId,
+                    previousStatus,
+                    PartitionStatus.FAILED,
+                    now(),
+                    "Recovery failed"
+                ));
+            }
         }
     }
 
@@ -546,7 +586,7 @@ public class DefaultFaultHandler implements FaultHandler {
     public FaultMetrics getMetrics(UUID partitionId) {
         var state = healthStates.get(partitionId);
         if (state == null) {
-            return FaultMetrics.zero();
+            return null;
         }
 
         synchronized (state) {
@@ -592,9 +632,12 @@ public class DefaultFaultHandler implements FaultHandler {
     }
 
     /**
-     * Notify all listeners of a partition status change.
+     * Notify all listeners of a partition status change, if the handler is running.
      */
     private void notifyListeners(PartitionChangeEvent event) {
+        if (!monitoring) {
+            return;
+        }
         for (var listener : listeners) {
             try {
                 listener.accept(event);
@@ -611,19 +654,25 @@ public class DefaultFaultHandler implements FaultHandler {
             state.lastSeenAt = now();
             var rank = topology.rankFor(partitionId).orElse(-1);
             log.debug("Partition {} (rank {}) heartbeat failure (no node id)", partitionId, rank);
-            if (state.status == PartitionStatus.HEALTHY) {
-                state.consecutiveTimeouts++;
-                if (state.consecutiveTimeouts >= CONSECUTIVE_TIMEOUT_THRESHOLD) {
-                    state.status = PartitionStatus.SUSPECTED;
-                    state.suspectedAt = now();
-                    state.detectionStartTime = now();
-                    log.warn("Partition {} (rank {}) marked SUSPECTED after {} timeouts", partitionId, rank,
-                             state.consecutiveTimeouts);
-                    var event = new PartitionChangeEvent(partitionId, PartitionStatus.HEALTHY, PartitionStatus.SUSPECTED,
-                                                         now(), "Consecutive heartbeat timeouts");
-                    notifyListeners(event);
-                }
-            }
+            countHeartbeatTimeout(partitionId, state);
+        }
+    }
+
+    /** One more heartbeat timeout of a partition, suspecting it at the threshold; the caller holds its lock. */
+    private void countHeartbeatTimeout(UUID partitionId, PartitionHealthState state) {
+        if (state.status != PartitionStatus.HEALTHY) {
+            return;
+        }
+        state.consecutiveTimeouts++;
+        if (state.consecutiveTimeouts >= CONSECUTIVE_TIMEOUT_THRESHOLD) {
+            state.status = PartitionStatus.SUSPECTED;
+            state.suspectedAt = now();
+            state.detectionStartTime = now();
+            var rank = topology.rankFor(partitionId).orElse(-1);
+            log.warn("Partition {} (rank {}) marked SUSPECTED after {} timeouts", partitionId, rank,
+                     state.consecutiveTimeouts);
+            notifyListeners(new PartitionChangeEvent(partitionId, PartitionStatus.HEALTHY, PartitionStatus.SUSPECTED,
+                                                     now(), "Consecutive heartbeat timeouts"));
         }
     }
 

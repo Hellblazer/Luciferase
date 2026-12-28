@@ -30,10 +30,13 @@ import org.slf4j.LoggerFactory;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
@@ -70,6 +73,12 @@ import java.util.stream.Stream;
  * of theirs, so a silent neighbour does not use up its time. One that fails or is not complete in that time is counted
  * by rank in {@link BalanceMetrics#resyncsUnanswered()} and run again in the next round. A round that sent a request or
  * ran a re-synchronization is not locally balanced, so a silent neighbour never yields a convergence claim.
+ *
+ * <p>Where ghosts are pushed to this partition ({@link #setGhostRefetch} unset), nothing fetches a neighbour's ghosts
+ * again, so a response retires what it supersedes: a ghost of the responder held in a cell that strictly contains one
+ * of the response's cells, unless the response names that cell too. A responder therefore answers with all it now holds
+ * in the cells it was asked about, not only the elements beside the requester's; what it leaves out of a cell it has
+ * refined is no longer held here. A ghost of an entity the responder already has one of in that cell replaces it.
  *
  * <p>Where this partition has another's ghosts only as of its last fetch from it, {@link #setGhostRefetch} is set, and
  * every round after the first fetches before it looks for violations: a partition that subdivided in a round published
@@ -872,6 +881,8 @@ public class CrossPartitionBalancePhase<Key extends SpatialKey<Key>, ID extends 
         log.debug("Processing {} ghost elements from response (responder rank: {})",
                  ghosts.size(), response.responderRank());
 
+        retireSuperseded(ghosts);
+
         var addedCount = 0;
         var skippedCount = 0;
 
@@ -916,6 +927,7 @@ public class CrossPartitionBalancePhase<Key extends SpatialKey<Key>, ID extends 
             if (response.isEmpty()) {
                 continue;
             }
+            retireSuperseded(response.ghostElements());
             // Apply each already-deserialized domain ghost element with per-element guard
             for (var ghost : response.ghostElements()) {
                 try {
@@ -934,16 +946,52 @@ public class CrossPartitionBalancePhase<Key extends SpatialKey<Key>, ID extends 
     }
 
     /**
-     * Add a ghost that a response brought. Where ghosts are fetched ({@link #setGhostRefetch}), one of an entity its
-     * rank already has a ghost of in that cell is left out: the fetch has given it.
+     * Where ghosts are pushed, remove what a response's ghosts supersede: each ghost of their rank held in a cell that
+     * strictly contains one of theirs, unless the response names that cell too. A fetch replaces a rank's ghosts
+     * itself, so nothing is done where one is set.
+     */
+    private void retireSuperseded(List<GhostElement<Key, ID, Content>> ghosts) {
+        if (ghostRefetch != null) {
+            return;
+        }
+        var named = new HashMap<Integer, Set<Key>>();
+        for (var ghost : ghosts) {
+            named.computeIfAbsent(ghost.getOwnerRank(), rank -> new HashSet<>()).add(ghost.getSpatialKey());
+        }
+        named.forEach((rank, cells) -> {
+            var superseded = new HashSet<Key>();
+            for (var cell : cells) {
+                for (var above = cell.parent(); above != null; above = above.parent()) {
+                    if (!cells.contains(above)) {
+                        superseded.add(above);
+                    }
+                }
+            }
+            for (var key : superseded) {
+                for (var held : ghostLayer.getGhostElements(key)) {
+                    if (held.getOwnerRank() == rank) {
+                        ghostLayer.removeGhostElement(key, held);
+                    }
+                }
+            }
+        });
+    }
+
+    /**
+     * Add a ghost that a response brought. Where its rank already has a ghost of that entity in that cell, it is left
+     * out if ghosts are fetched ({@link #setGhostRefetch}), since the fetch has given it, and otherwise takes the place
+     * of the one held.
      */
     private boolean addResponseGhost(GhostElement<Key, ID, Content> ghost) {
-        if (ghostRefetch != null && ghostLayer.getGhostElements(ghost.getSpatialKey())
-                                              .stream()
-                                              .anyMatch(held -> held.getOwnerRank() == ghost.getOwnerRank()
-                                                                && held.getEntityId().equals(ghost.getEntityId()))) {
+        var held = ghostLayer.getGhostElements(ghost.getSpatialKey())
+                             .stream()
+                             .filter(g -> g.getOwnerRank() == ghost.getOwnerRank()
+                                          && g.getEntityId().equals(ghost.getEntityId()))
+                             .toList();
+        if (ghostRefetch != null && !held.isEmpty()) {
             return false;
         }
+        held.forEach(g -> ghostLayer.removeGhostElement(ghost.getSpatialKey(), g));
         ghostLayer.addGhostElement(ghost);
         return true;
     }

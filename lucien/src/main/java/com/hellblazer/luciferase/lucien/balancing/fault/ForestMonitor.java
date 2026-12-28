@@ -322,8 +322,9 @@ public class ForestMonitor {
 
         for (var rank : topology.activeRanks()) {
             topology.partitionFor(rank).ifPresent(partitionId -> {
+                // A partition the handler has heard nothing about has no status, and nothing is wrong with it
                 var status = faultHandler.checkHealth(partitionId);
-                partitionStatuses.put(partitionId, status);
+                partitionStatuses.put(partitionId, status == null ? PartitionStatus.HEALTHY : status);
             });
         }
 

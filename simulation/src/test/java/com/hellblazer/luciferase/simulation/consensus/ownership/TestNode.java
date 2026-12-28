@@ -86,6 +86,13 @@ final class TestNode implements OwnershipLog.Subscriber {
     int                            maxUndecided  = 16;
     int                            maxBatchBytes = 256 * 1024;
 
+    private final CheckpointCache  checkpoints    = new CheckpointCache();
+
+    /** {@code maps.checkpoint()}, serialised once for all the checks and keys of one state. */
+    byte[] checkpoint() {
+        return checkpoints.of(maps);
+    }
+
     TestNode(World world, Digest self, boolean padding) {
         this.world = world;
         this.self = self;

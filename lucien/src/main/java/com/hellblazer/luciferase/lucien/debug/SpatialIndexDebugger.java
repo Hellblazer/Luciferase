@@ -120,17 +120,19 @@ public class SpatialIndexDebugger<Key extends SpatialKey<Key>, ID extends Entity
 
     /**
      * Export spatial index structure to Wavefront OBJ format for 3D visualization: a vertex at the centre of each
-     * node's cell, a line from each node to each of its children, and each cell's box.
+     * node's cell ({@link #getNodeCentre}), a line from each node to each of its children, and each cell's box.
      *
      * @param filename Output filename
      * @throws IOException                   if file writing fails
      * @throws UnsupportedOperationException if {@link #getNodeBounds} cannot place a node's cell; no file is written
      */
     public void exportToObj(String filename) throws IOException {
-        // every box first, so that an index this class cannot place is refused before there is a file
+        // every box and centre first, so that an index this class cannot place is refused before there is a file
         var boxes = new LinkedHashMap<Key, NodeBounds>();
+        var centres = new HashMap<Key, float[]>();
         for (var key : spatialIndex.nodes().map(node -> node.sfcIndex()).toList()) {
             boxes.put(key, getNodeBounds(key));
+            centres.put(key, getNodeCentre(key));
         }
 
         try (var writer = new BufferedWriter(new FileWriter(filename))) {
@@ -145,10 +147,10 @@ public class SpatialIndexDebugger<Key extends SpatialKey<Key>, ID extends Entity
 
             // Export vertices (node centers)
             writer.write("# Vertices (Node Centers)\n");
-            for (var entry : boxes.entrySet()) {
-                var center = entry.getValue().getCenter();
+            for (var key : boxes.keySet()) {
+                var center = centres.get(key);
                 writer.write(String.format("v %.6f %.6f %.6f\n", center[0], center[1], center[2]));
-                nodeVertexMap.put(entry.getKey(), vertexIndex++);
+                nodeVertexMap.put(key, vertexIndex++);
             }
 
             writer.write("\n# Edges (Parent-Child Relationships)\n");
@@ -271,6 +273,28 @@ public class SpatialIndexDebugger<Key extends SpatialKey<Key>, ID extends Entity
         "No cell bounds for " + nodeKey.getClass().getSimpleName() + " keys: override getNodeBounds");
     }
 
+    /**
+     * The centre of the cell a key names, where {@link #exportToObj} puts the node's vertex: the centroid of a tetree
+     * key's tetrahedron, and otherwise the middle of {@link #getNodeBounds}. The box of a tetrahedron is its cube, so
+     * the middle of the box is one point for all six tetrahedra of a cube. A debugger of an index whose cells are not
+     * boxes overrides this.
+     *
+     * @throws UnsupportedOperationException if this class cannot place the key's cell
+     */
+    protected float[] getNodeCentre(Key nodeKey) {
+        Object key = nodeKey;
+        if (key instanceof TetreeKey<?> tetreeKey) {
+            var centroid = new float[3];
+            for (var vertex : Tet.tetrahedron(tetreeKey).coordinates()) {
+                centroid[0] += vertex.x / 4.0f;
+                centroid[1] += vertex.y / 4.0f;
+                centroid[2] += vertex.z / 4.0f;
+            }
+            return centroid;
+        }
+        return getNodeBounds(nodeKey).getCenter();
+    }
+
     private List<Key> findChildren(Key parentKey) {
         return spatialIndex.nodes()
                            .map(node -> node.sfcIndex())
@@ -364,8 +388,14 @@ public class SpatialIndexDebugger<Key extends SpatialKey<Key>, ID extends Entity
         }
     }
 
-    /** The axis-aligned box of a cell. */
+    /** The axis-aligned box of a cell: its least and greatest corners, x, y and z. */
     protected record NodeBounds(float[] min, float[] max) {
+        /** Public so that a debugger in another package can return one from {@link #getNodeBounds}. */
+        public NodeBounds {
+            Objects.requireNonNull(min, "min");
+            Objects.requireNonNull(max, "max");
+        }
+
         float[] getMin() {
             return min;
         }

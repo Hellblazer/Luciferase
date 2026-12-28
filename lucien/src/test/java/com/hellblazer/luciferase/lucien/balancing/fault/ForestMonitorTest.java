@@ -446,6 +446,25 @@ class ForestMonitorTest {
     }
 
     @Test
+    void aPartitionTheHandlerHasNotHeardOfIsCountedHealthy() {
+        setupPartitions(2);
+        faultHandler.startMonitoring();
+        // joins the topology after monitoring started, and nothing has been reported of it
+        var late = UUID.randomUUID();
+        topology.register(late, 2);
+        monitor = new ForestMonitor.Builder().withFaultHandler(faultHandler)
+                                             .withTopology(topology)
+                                             .withTimeSource(clock::get)
+                                             .build();
+
+        var snapshot = monitor.getHealthSnapshot();
+
+        assertThat(faultHandler.checkHealth(late)).isNull();
+        assertThat(snapshot.totalPartitions()).isEqualTo(3);
+        assertThat(snapshot.healthyPartitions()).isEqualTo(3);
+    }
+
+    @Test
     void aPollThatKeepsFailingIsLoggedOnce() {
         var failing = mock(PartitionTopology.class);
         when(failing.activeRanks()).thenThrow(new IllegalStateException("injected"));

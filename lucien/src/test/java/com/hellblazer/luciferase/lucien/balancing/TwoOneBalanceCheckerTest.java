@@ -415,11 +415,12 @@ public class TwoOneBalanceCheckerTest {
         // Deterministic fixture (coords verified offline):
         //   ghost    = cell (1,1,1) @ L2  -> origin (524288,524288,524288), cellSize(2)=524288
         //   +X nbr   = cell origin (1048576,524288,524288) @ L2
-        //   finer    = world (1048576+3*65536, 524288+2*65536, 524288+65536) @ L5 -> a NON-corner descendant
+        //   finer    = cell (1048576, 524288+2*65536, 524288+65536) @ L5 -> a NON-corner descendant on the shared face
         var ghostKey = MortonKey.fromCellIndices(1, 1, 1, (byte) 2);
 
         var octree = new Octree<LongEntityID, String>(new SequentialLongIDGenerator());
-        var finerPoint = new Point3f(1245184f, 655360f, 589824f); // inside the +X neighbor cell, not its corner
+        // on the face shared with the ghost, and off the min corner in y and z
+        var finerPoint = new Point3f(1048676f, 655360f, 589824f);
         octree.insert(new LongEntityID(1L), finerPoint, (byte) 5, "finer-local");
         var forest = new Forest<MortonKey, LongEntityID, String>();
         forest.addTree(octree);
@@ -449,6 +450,23 @@ public class TwoOneBalanceCheckerTest {
         assertEquals(2, v.ghostLevel());
         assertEquals(3, v.levelDifference());
         assertEquals(3, v.sourceRank(), "sourceRank propagates the ghost owner rank");
+    }
+
+    @Test
+    public void testFinerDescendantThatDoesNotTouchTheGhostIsNoViolation() {
+        // Inside the ghost's +X neighbor cell, three fine cells away from the face the ghost shares with it. 2:1 is a
+        // constraint between adjacent cells: the ghost's owner sees no violation here and would never refine.
+        var ghostKey = MortonKey.fromCellIndices(1, 1, 1, (byte) 2);
+        var octree = new Octree<LongEntityID, String>(new SequentialLongIDGenerator());
+        octree.insert(new LongEntityID(1L), new Point3f(1245184f, 655360f, 589824f), (byte) 5, "apart");
+        var forest = new Forest<MortonKey, LongEntityID, String>();
+        forest.addTree(octree);
+        var ghost = new GhostElement<MortonKey, LongEntityID, String>(
+            ghostKey, new LongEntityID(2L), "ghost",
+            new Point3f(524288f, 524288f, 524288f), 3, 0L);
+        when(mockGhostLayer.getAllGhostElements()).thenReturn(List.of(ghost));
+
+        assertEquals(List.of(), checker.findViolations(mockGhostLayer, forest));
     }
 
     @Test
