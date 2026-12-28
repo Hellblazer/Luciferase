@@ -172,44 +172,10 @@ public class CrossIndexDSOCTest {
     }
     
     @ParameterizedTest(name = "{0}")
-    @MethodSource("spatialIndexProvider")
+    @MethodSource("sceneKinds")
     @DisplayName("Frustum culling with DSOC")
-    void testFrustumCullingWithDSOC(String indexType, AbstractSpatialIndex<?, LongEntityID, String> index) {
-        // Insert entities
-        List<Point3f> positions = getCommonValidPositions();
-        for (int i = 0; i < positions.size(); i++) {
-            index.insert(new LongEntityID(i), positions.get(i), (byte) 10, "Entity" + i);
-        }
-        
-        // Create frustum
-        var frustum = Frustum3D.createPerspective(
-            new Point3f(0.5f, 0.5f, -1),
-            new Point3f(0.25f, 0.25f, 0.25f),
-            new Vector3f(0, 1, 0),
-            (float)Math.toRadians(60.0f), 1.0f, 0.1f, 10.0f
-        );
-        // no entity has bounds to occlude with, so DSOC must see what the standard cull sees
-        var standard = index.frustumCullVisible(frustum, new Point3f(0.5f, 0.5f, -1))
-                            .stream().map(v -> v.entityId()).collect(java.util.stream.Collectors.toSet());
-        index.enableDSOC(config, 512, 512);
-        
-        // Update camera
-        float[] viewMatrix = createViewMatrix(
-            new Point3f(0.5f, 0.5f, -1),
-            new Point3f(0.25f, 0.25f, 0.25f),
-            new Vector3f(0, 1, 0)
-        );
-        float[] projMatrix = createPerspectiveMatrix(60.0f, 1.0f, 0.1f, 10.0f);
-        index.updateCamera(viewMatrix, projMatrix, new Point3f(0.5f, 0.5f, -1));
-        
-        // Perform culling
-        index.nextFrame();
-        var visible = index.frustumCullVisible(frustum, new Point3f(0.5f, 0.5f, -1));
-        assertEquals(standard, visible.stream().map(v -> v.entityId()).collect(java.util.stream.Collectors.toSet()));
-        
-        // Check statistics reflect visibility updates
-        var stats = index.getDSOCStatistics();
-        assertNotNull(stats.get("visibleEntities"));
+    void testFrustumCullingWithDSOC(DsocOcclusionScene.Kind kind) {
+        cullWithActiveDsoc(kind);
     }
     
     @ParameterizedTest(name = "{0}")
@@ -294,39 +260,24 @@ public class CrossIndexDSOCTest {
     }
     
     @ParameterizedTest(name = "{0}")
-    @MethodSource("spatialIndexProvider")
+    @MethodSource("sceneKinds")
     @DisplayName("DSOC statistics consistency")
-    void testDSOCStatistics(String indexType, AbstractSpatialIndex<?, LongEntityID, String> index) {
-        index.enableDSOC(config, 512, 512);
-        
-        // Check initial statistics
+    void testDSOCStatistics(DsocOcclusionScene.Kind kind) {
+        var index = cullWithActiveDsoc(kind).scene().index;
         var stats = index.getDSOCStatistics();
-        assertNotNull(stats);
-        
-        // Required statistics fields
-        assertTrue(stats.containsKey("dsocEnabled"));
-        assertTrue(stats.containsKey("currentFrame"));
-        assertTrue(stats.containsKey("totalEntities"));
-        assertTrue(stats.containsKey("visibleEntities"));
-        assertTrue(stats.containsKey("hiddenWithTBV"));
-        assertTrue(stats.containsKey("activeTBVs"));
-        assertTrue(stats.containsKey("deferredUpdates"));
-        assertTrue(stats.containsKey("tbvUpdates"));
-        
-        // Insert entities and check stats update
-        List<Point3f> positions = getCommonValidPositions();
-        for (int i = 0; i < 10; i++) {
-            index.insert(new LongEntityID(i), positions.get(i % positions.size()), (byte) 10, "Entity" + i);
+        for (var key : new String[] { "dsocEnabled", "currentFrame", "totalEntities", "visibleEntities",
+                                      "hiddenWithTBV", "activeTBVs", "deferredUpdates", "tbvUpdates" }) {
+            assertTrue(stats.containsKey(key), key);
         }
-        
-        stats = index.getDSOCStatistics();
-        assertEquals(10L, stats.get("totalEntities"));
-        
-        // Reset statistics
+        assertEquals(105L, stats.get("totalEntities"));
+        assertTrue((Long) stats.get("entitiesTested") > 0, "counted by the DSOC cull: " + stats);
+
         index.resetDSOCStatistics();
         stats = index.getDSOCStatistics();
-        // Total entities should remain, but other counters reset
-        assertEquals(10L, stats.get("totalEntities"));
+        // the entities stay, the cull counters start again
+        assertEquals(105L, stats.get("totalEntities"));
+        assertEquals(0L, stats.get("nodesTested"));
+        assertEquals(0L, stats.get("entitiesTested"));
     }
     
     @ParameterizedTest(name = "{0}")
@@ -351,41 +302,58 @@ public class CrossIndexDSOCTest {
     @Test
     @DisplayName("DSOC behavior differences between indices")
     void testDSOCBehaviorDifferences() {
-        var octree = new Octree<LongEntityID, String>(new SequentialLongIDGenerator());
-        var tetree = new Tetree<LongEntityID, String>(new SequentialLongIDGenerator());
-        var prism = new Prism<LongEntityID, String>(new SequentialLongIDGenerator(), 1.0f, 21);
-        
-        // Enable DSOC on all
-        octree.enableDSOC(config, 512, 512);
-        tetree.enableDSOC(config, 512, 512);
-        prism.enableDSOC(config, 512, 512);
-        
-        // Insert same logical entities (adjusted for constraints)
-        var octreeId = new LongEntityID(1);
-        var tetreeId = new LongEntityID(1);
-        var prismId = new LongEntityID(1);
-        
-        octree.insert(octreeId, new Point3f(0.25f, 0.25f, 0.25f), (byte) 10, "TestEntity");
-        tetree.insert(tetreeId, new Point3f(0.25f, 0.25f, 0.25f), (byte) 10, "TestEntity");
-        prism.insert(prismId, new Point3f(0.25f, 0.25f, 0.25f), (byte) 10, "TestEntity");
-        
-        // Advance frames synchronously
-        assertEquals(1L, octree.nextFrame());
-        assertEquals(1L, tetree.nextFrame());
-        assertEquals(1L, prism.nextFrame());
-        
-        // Check statistics are similar
-        var octreeStats = octree.getDSOCStatistics();
-        var tetreeStats = tetree.getDSOCStatistics();
-        var prismStats = prism.getDSOCStatistics();
-        
-        assertEquals(octreeStats.get("currentFrame"), tetreeStats.get("currentFrame"));
-        assertEquals(tetreeStats.get("currentFrame"), prismStats.get("currentFrame"));
-        assertEquals(octreeStats.get("totalEntities"), tetreeStats.get("totalEntities"));
-        assertEquals(tetreeStats.get("totalEntities"), prismStats.get("totalEntities"));
+        var culls = sceneKinds().map(CrossIndexDSOCTest::cullWithActiveDsoc).toList();
+
+        for (var cull : culls) {
+            var index = cull.scene().index;
+            assertEquals(2L, index.getDSOCStatistics().get("currentFrame"));
+            assertEquals(105L, index.getDSOCStatistics().get("totalEntities"));
+            // whatever each index culled, it kept everything the brute-force oracle sees
+            var seen = new java.util.HashSet<>(cull.scene().truth().visible());
+            seen.retainAll(cull.standard());
+            assertFalse(seen.isEmpty());
+            assertTrue(cull.visible().containsAll(seen), cull.scene().kind.toString());
+        }
     }
     
     // Helper methods
+    
+    private static java.util.stream.Stream<DsocOcclusionScene.Kind> sceneKinds() {
+        return java.util.stream.Stream.of(DsocOcclusionScene.KINDS);
+    }
+
+    /** What a cull with DSOC active kept of a scene of 100 entities behind 5 occluders. */
+    private record DsocCull(DsocOcclusionScene scene, java.util.Set<LongEntityID> standard,
+                            java.util.Set<LongEntityID> visible) {
+    }
+
+    /**
+     * Cull an occluder scene twice with DSOC on. The first cull is the standard one, which finds the occluders and
+     * allocates the Z-buffer; the second takes the occlusion path, which this asserts.
+     */
+    private static DsocCull cullWithActiveDsoc(DsocOcclusionScene.Kind kind) {
+        var scene = new DsocOcclusionScene(kind, 100, 5, 20_261_220L);
+        var standard = DsocOcclusionCorrectnessTest.ids(scene.index.frustumCullVisible(scene.frustum, scene.eye));
+        scene.index.enableDSOC(scene.config(), 512, 512);
+        scene.applyCameraToIndex();
+        scene.index.nextFrame();
+        assertEquals(standard,
+                     DsocOcclusionCorrectnessTest.ids(scene.index.frustumCullVisible(scene.frustum, scene.eye)));
+        assertEquals(0L, scene.index.getDSOCStatistics().get("nodesTested"), kind + ": no Z-buffer yet");
+        scene.index.nextFrame();
+        var visible = DsocOcclusionCorrectnessTest.ids(scene.index.frustumCullVisible(scene.frustum, scene.eye));
+        var stats = scene.index.getDSOCStatistics();
+        assertTrue((Long) stats.get("nodesTested") > 0, kind + ": the occlusion path ran " + stats);
+
+        assertTrue(standard.containsAll(visible), kind + ": DSOC returned what the standard cull did not");
+        var dropped = new java.util.HashSet<>(standard);
+        dropped.removeAll(visible);
+        assertFalse(dropped.isEmpty(), kind + ": nothing was occluded");
+        assertEquals(java.util.List.of(), dropped.stream().filter(scene::denseVisible).toList(),
+                     kind + ": DSOC dropped entities with a visible point");
+        return new DsocCull(scene, standard, visible);
+    }
+
     
     private List<Point3f> getCommonValidPositions() {
         // Positions valid for all three index types (Prism S0 domain: y <= x)
