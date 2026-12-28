@@ -9,6 +9,7 @@ package com.hellblazer.luciferase.simulation.consensus.choam;
 
 import com.hellblazer.delos.choam.Session;
 import com.hellblazer.delos.choam.proto.SubmitResult;
+import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.utils.Utils;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.MethodOrderer;
@@ -39,7 +40,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * RDR-025 phase 1, E5: a member that restarts in the view that seated it, from the stores it kept and with empty ones.
- * These tests describe Delos 0.5.3 at its default settings (owner decision, 2026-12-26).
+ * These tests describe Delos 0.5.5 with five epochs held and otherwise at the settings of {@link ChoamSettings#standard}
+ * (owner decision of 2026-12-26: the default settings, which held five up to Delos 0.5.3).
  * <p>
  * A committee member signs its units with the consensus key it generated for the view. On Delos 0.5.1 the key was held
  * in memory only, so a restarted member had a new one, the view listed the old public key, and the member's first unit
@@ -47,7 +49,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * store (Delos ADR-0019), and a member restarted from those has its seat again by name.
  * <p>
  * Whether it then counts depends on how far the others have gone. They hold the units of {@code Config.epochsHeld}
- * epochs, five unless set otherwise (Delos ADR-0014). A member two to four epochs behind gets what it lacks and counts
+ * epochs (Delos ADR-0014), which CHOAM sets to 50 from Delos 0.5.5 and these tests set to five, so that a member can be
+ * left far enough behind within a test. A member two to four epochs behind gets what it lacks and counts
  * again; one five or more behind halts. It halts by either of two routes, or both: an epoch of its own is closed before
  * all of it is ordered, or more than f members send it the first units of an epoch out of its reach, which is logged.
  * Which comes first depends on timing, so the tests assert the halt and not the route. {@code CHOAM.halted()} then gives
@@ -90,19 +93,21 @@ class E5RejoinSignatureTest {
     private static final String   SHORT      = "closed before all of it was ordered";
     private static final Pattern  WHOLE      = Pattern.compile("Closing at last level: \\d+ at epoch: (\\d+) .*");
 
+    /** Five epochs held, see the class comment. */
+    private static final ChoamSettings HELD        = ChoamSettings.standard().withEpochsHeld(5);
     /** Enough epochs that the view which seated the member is still current when it is back. */
-    private static final ChoamSettings LONG_VIEWS  = ChoamSettings.standard().withEpochs(11, 264);
+    private static final ChoamSettings LONG_VIEWS  = HELD.withEpochs(11, 264);
     /** Epochs so long that the cluster does not leave the first one while a member is away. */
-    private static final ChoamSettings LONG_EPOCHS = ChoamSettings.standard().withEpochs(2_000, 3);
+    private static final ChoamSettings LONG_EPOCHS = HELD.withEpochs(2_000, 3);
     /**
      * Short epochs, so that the others can be held a chosen number of them on. 11 units is the shortest epoch Ethereal
      * allows. A wait for five of them has all that is left of {@link #BUDGET}, not {@link #WAIT}: it is there to catch a
      * hang, and how fast epochs go depends on the runner's CPU. A slow CI run did not get through five epochs of 15 units
      * in 20 s.
      */
-    private static final ChoamSettings STEPPED     = ChoamSettings.standard().withEpochs(11, 60);
+    private static final ChoamSettings STEPPED     = HELD.withEpochs(11, 60);
     /** Views that end while the test runs. */
-    private static final ChoamSettings SHORT_VIEWS = ChoamSettings.standard().withEpochs(11, 6);
+    private static final ChoamSettings SHORT_VIEWS = HELD.withEpochs(11, 6);
 
     /**
      * Every wait a method here makes ends by this deadline, counted from the method's start, so that it fails with its
@@ -431,8 +436,9 @@ class E5RejoinSignatureTest {
      * so this asks its committee directly and crosses no router.
      */
     private static SubmitResult offer(ChoamCluster.Node node) throws IOException {
-        var transaction = Session.transactionOf(node.member().getId(), 1, LedgerExecutor.message(-1, 64),
-                                                node.member());
+        // any view: a halted member refuses before it reads which view a transaction is of
+        var transaction = Session.transactionOf(node.member().getId(), 1, DigestAlgorithm.DEFAULT.getOrigin(),
+                                                LedgerExecutor.message(-1, 64), node.member());
         try (var link = node.choam().submissionComm().connect(node.member())) {
             return link.submit(transaction);
         }

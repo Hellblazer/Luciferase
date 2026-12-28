@@ -28,6 +28,7 @@ import com.hellblazer.delos.fireflies.Parameters;
 import com.hellblazer.delos.fireflies.View;
 import com.hellblazer.delos.fireflies.View.Participant;
 import com.hellblazer.delos.fireflies.View.Seed;
+import com.hellblazer.delos.fireflies.VoteFile;
 import com.hellblazer.delos.membership.Member;
 import com.hellblazer.delos.membership.stereotomy.ControlledIdentifierMember;
 import com.hellblazer.delos.stereotomy.EventValidation;
@@ -108,8 +109,10 @@ final class NetworkNode implements GroupMember, AutoCloseable {
                                            .setCardinality(plan.sites().size())
                                            .build(), member, site.endpoint(), EventValidation.NONE, verifiers, router,
                              Parameters.newBuilder().setMaxPending(20).setMaximumTxfr(5).build(),
-                             DigestAlgorithm.DEFAULT,
-                             new MicrometerFireflyMetrics(member.getId(), new SimpleMeterRegistry()));
+                             router, DigestAlgorithm.DEFAULT,
+                             new MicrometerFireflyMetrics(member.getId(), new SimpleMeterRegistry()),
+                             // what this node has voted on, so that it goes on from there when it is started again
+                             new VoteFile(directory.resolve("view.votes")));
         var founding = GroupMember.founding(GroupMember.founders(plan.members(), ChoamCluster.BIAS), plan.choam(),
                                             plan.nonce());
         var params = GroupMember.parameters(founding, plan.choam())

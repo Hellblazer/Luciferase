@@ -663,8 +663,9 @@ final class ChoamCluster implements AutoCloseable {
 
     /**
      * Submit transactions and wait until every observer has applied all of them, submitting the missing ones again
-     * every few seconds. One submission is not enough to rely on: CHOAM drops some at the end of a view. A transaction
-     * may therefore be applied more than once.
+     * every few seconds. One submission is not enough to rely on: it can time out, and a member that takes up a view
+     * without having executed all of the one before cancels what it had submitted. Each new submission is a
+     * transaction of its own, so one may be applied more than once.
      */
     boolean submitUntilApplied(List<Node> through, Collection<Node> observers, List<Long> ids, Duration within) {
         var deadline = System.nanoTime() + within.toNanos();

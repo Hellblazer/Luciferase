@@ -25,8 +25,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * RDR-025 phase 1, E4: what a client's timeout says about a transaction. The submissions use
- * {@code Session.submit(message, timeout)}, which sends one signed transaction, again if a member refuses it for the
- * moment, and never makes a second one. The counts under load are in {@code LoadMeasurementTest}.
+ * {@code Session.submit(message, timeout)}, which offers one signed transaction, again if a member refuses it for the
+ * moment, and signs it anew for the next view if the view it was of ends without it (Delos 0.5.4). It is executed once at
+ * most. A submission that no member may have taken ends with {@code TransactionFailed}, one that a member may have with
+ * {@code TimeoutException}. The counts under load are in {@code LoadMeasurementTest}.
  *
  * @author hal.hildebrand
  */
@@ -37,8 +39,8 @@ class E4RepeatsAndLossesTest {
     private static final Duration      GIVE_UP       = Duration.ofMillis(1);
 
     /**
-     * A submission that the client gave up on stays queued and is applied later. Not every one: CHOAM drops some at the
-     * end of a view.
+     * A submission that the client gave up on stays queued at the member that took it and can be applied later. Not
+     * every one: what is still queued when its view ends is not offered again, as the client no longer waits.
      */
     @Test
     @Timeout(value = 60, unit = TimeUnit.SECONDS)
