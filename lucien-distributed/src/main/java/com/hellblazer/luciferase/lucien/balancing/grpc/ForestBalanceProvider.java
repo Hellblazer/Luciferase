@@ -100,6 +100,12 @@ implements BalanceCoordinatorServer.BalanceProvider {
         return held(request, maxElements);
     }
 
+    /** Every element of every asked cell is given: a request whose answer cannot be built whole fails. */
+    @Override
+    public boolean answersEveryAskedCell(RefinementRequest request) {
+        return true;
+    }
+
     /** The ghosts of what is held in the asked cells, stopping at one past {@code maxElements}. */
     @SuppressWarnings("unchecked")
     private List<GhostElement> held(RefinementRequest request, int maxElements) {
@@ -117,14 +123,13 @@ implements BalanceCoordinatorServer.BalanceProvider {
                     continue;
                 }
                 for (var id : index.getEntityIdsAt(key)) {
-                    // Content is what the entity carries and may be null; the position says whether it is still there
-                    var content = index.getEntity(id);
-                    var position = index.getEntityPosition(id);
-                    if (position == null) {
+                    // Presence, content and position in one lookup; content may be null
+                    var entity = index.getEntityManager().getEntity(id);
+                    if (entity == null) {
                         continue; // removed since the cell was read
                     }
                     var ghost = new com.hellblazer.luciferase.lucien.forest.ghost.GhostElement<>(
-                    key, id, content, new Point3f(position), rank, treeId);
+                    key, id, entity.getContent(), new Point3f(entity.getPosition()), rank, treeId);
                     try {
                         held.add(ProtobufConverters.ghostElementToProtobuf(ghost, contentSerializer, now));
                     } catch (ContentSerializer.SerializationException e) {

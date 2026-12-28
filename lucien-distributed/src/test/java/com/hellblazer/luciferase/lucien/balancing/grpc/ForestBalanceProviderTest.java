@@ -171,6 +171,18 @@ class ForestBalanceProviderTest {
     }
 
     @Test
+    void itsAnswerSaysItIsComplete() throws Exception {
+        var owner = new Octree<LongEntityID, String>(new SequentialLongIDGenerator());
+        owner.insert(new Point3f(4000, 2060, 2060), (byte) 12, "held");
+
+        var answer = exchangeWith(forest(owner)).requestRefinementAsync(1, TREE_ID, 1, 10, List.of(cell(2100, 10)))
+                                                .get(60, TimeUnit.SECONDS);
+
+        assertTrue(answer.complete());
+        assertEquals(1, answer.ghostElements().size());
+    }
+
+    @Test
     void aDistributedForestTakesTheOwnersAnswerIntoItsGhostLayer() throws Exception {
         var owner = new Octree<LongEntityID, String>(new SequentialLongIDGenerator());
         var held = owner.insert(new Point3f(4000, 2060, 2060), (byte) 12, "held");

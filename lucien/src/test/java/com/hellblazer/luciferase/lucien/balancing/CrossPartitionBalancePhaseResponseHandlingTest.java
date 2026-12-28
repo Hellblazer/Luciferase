@@ -342,6 +342,34 @@ public class CrossPartitionBalancePhaseResponseHandlingTest {
         assertEquals(List.of(), ghostLayer.getAllGhostElements());
     }
 
+    // A response retires only of what was held when its request was sent: a ghost that arrives while the request is
+    // out was not part of what was asked about, and stays.
+    @Test
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
+    public void testExecuteKeepsAGhostThatArrivesWhileTheRequestIsOut() {
+        var local = new Octree<LongEntityID, String>(new SequentialLongIDGenerator());
+        local.insert(new Point3f(4097, 2060, 2060), (byte) 13, "fine");
+        forest.addTree(local);
+        var coarseKey = new MortonKey(Constants.calculateMortonIndex(new Point3f(4000, 2060, 2060), (byte) 10),
+                                      (byte) 10);
+        var lateKey = new MortonKey(Constants.calculateMortonIndex(new Point3f(4000, 2060, 2060), (byte) 12),
+                                    (byte) 12); // in the asked cell, and in balance with the local one
+        ghostLayer.addGhostElement(ghost(coarseKey, 7L, 1));
+        var requests = new AtomicInteger();
+        exchange.setResponseFactory((rank, treeId, round, level, keys) -> {
+            if (requests.incrementAndGet() == 1) {
+                ghostLayer.addGhostElement(ghost(lateKey, 8L, 1));
+            }
+            return CompletableFuture.completedFuture(
+            new RefinementResponse<>(0, rank, treeId, round, List.of(), false, 1L));
+        });
+
+        var result = phase.execute(forest, 0, 2);
+
+        assertTrue(result.successful(), result.message());
+        assertEquals(List.of(ghost(lateKey, 8L, 1)), ghostLayer.getAllGhostElements());
+    }
+
     // TEST 9: what a response retires. Only the responder's ghosts, and not those of a cell the response names too:
     // the owner still holds something in it.
     @Test
@@ -414,7 +442,7 @@ public class CrossPartitionBalancePhaseResponseHandlingTest {
     // retires the coarse ghosts it has finer cells for and no other
     @Test
     @Timeout(value = 60, unit = TimeUnit.SECONDS)
-    public void testAPartialResponseLeavesTheGhostsItHasNothingFinerFor() {
+    public void testAnIncompleteResponseRetiresNothing() {
         var coarse = new MortonKey(0L, (byte) 3);
         var child = new MortonKey(0L, (byte) 4);
         var grandchild = new MortonKey(0L, (byte) 5);
@@ -426,8 +454,8 @@ public class CrossPartitionBalancePhaseResponseHandlingTest {
         new RefinementResponse<>(0, 1, 0L, 1, List.of(ghost(child, 1L, 1), ghost(grandchild, 3L, 1)), false, 1L, false),
         List.of(coarse), coordinator);
 
-        assertEquals(Set.of(ghost(child, 1L, 1), ghost(coarse, 2L, 1), ghost(grandchild, 3L, 1)),
-                     Set.copyOf(ghostLayer.getAllGhostElements()));
+        assertEquals(Set.of(ghost(coarse, 1L, 1), ghost(coarse, 2L, 1), ghost(coarse, 3L, 1), ghost(child, 1L, 1),
+                            ghost(grandchild, 3L, 1)), Set.copyOf(ghostLayer.getAllGhostElements()));
     }
 
     // TEST 13: two trees of one rank can each hold an entity of one ID in one cell. They are two ghosts.

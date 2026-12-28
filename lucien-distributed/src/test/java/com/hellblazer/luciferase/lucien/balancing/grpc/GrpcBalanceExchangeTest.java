@@ -103,6 +103,7 @@ class GrpcBalanceExchangeTest {
             .addGhostElements(invalid)
             .addGhostElements(valid2)
             .setNeedsFurtherRefinement(false)
+            .setComplete(true)
             .setTimestamp(System.currentTimeMillis())
             .build();
 
@@ -114,6 +115,22 @@ class GrpcBalanceExchangeTest {
         assertEquals(new MortonKey(200L, (byte) 3), domain.ghostElements().get(1).getSpatialKey());
         assertEquals(1, domain.responderRank());
         assertFalse(domain.complete(), "a response with an element that could not be read says less than is held");
+    }
+
+    @Test
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
+    void requestRefinementIsCompleteOnlyWhereTheResponderSaysSo() throws Exception {
+        var answer = RefinementResponse.newBuilder()
+            .setResponderRank(1)
+            .setRoundNumber(1)
+            .addGhostElements(validGhostProto(new MortonKey(100L, (byte) 3), 1001L, "valid", 1));
+
+        client.refinementResponse = answer.build();
+        assertFalse(adapter.requestRefinementAsync(1, 0L, 1, 3, List.of()).get().complete(),
+                    "a responder that does not set the flag, as one that predates it, is not taken as complete");
+
+        client.refinementResponse = answer.setComplete(true).build();
+        assertTrue(adapter.requestRefinementAsync(1, 0L, 1, 3, List.of()).get().complete());
     }
 
     @Test

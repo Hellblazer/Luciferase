@@ -203,12 +203,13 @@ public class DistributedForestImpl<Key extends SpatialKey<Key>, ID extends Entit
         log.debug("Submitting refinement request: key={}, level={}, partition={}", refinementKey, level, partitionRank);
 
         var answers = new ArrayList<CompletableFuture<RefinementResponse<Key, ID, Content>>>();
+        var ghostsByRank = ResponseGhosts.byRank(ghostManager.getGhostLayer());
         for (var rank = 0; rank < totalPartitions; rank++) {
             if (rank == partitionRank) {
                 continue;
             }
             try {
-                var held = ResponseGhosts.heldIn(ghostManager.getGhostLayer(), rank, List.of(refinementKey));
+                var held = ResponseGhosts.heldIn(ghostsByRank.getOrDefault(rank, List.of()), List.of(refinementKey));
                 answers.add(exchange.requestRefinementAsync(rank, 0L, REQUEST_ROUND, level, List.of(refinementKey))
                                     .thenApply(answer -> take(answer, held)));
             } catch (RuntimeException e) {

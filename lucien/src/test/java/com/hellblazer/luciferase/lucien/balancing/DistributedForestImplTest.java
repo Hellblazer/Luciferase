@@ -229,6 +229,21 @@ public class DistributedForestImplTest {
 
     @Test
     @Timeout(value = 60, unit = TimeUnit.SECONDS)
+    public void anEmptyResponseRetiresNothing() throws Exception {
+        var layer = new GhostLayer<MortonKey, LongEntityID, String>(GhostType.FACES);
+        when(mockGhostManager.getGhostLayer()).thenReturn(layer);
+        var cell = new MortonKey(0L, (byte) 3);
+        layer.addGhostElement(ghost(cell, 1L, 0));
+        var forest = distributedForest(1, (rank, tree, round, level, keys) -> CompletableFuture.completedFuture(
+        RefinementResponse.empty()));
+
+        forest.submitRefinementRequest(cell, 3).get(60, TimeUnit.SECONDS);
+
+        assertEquals(Set.of(ghost(cell, 1L, 0)), Set.copyOf(layer.getAllGhostElements()));
+    }
+
+    @Test
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
     public void aGhostThatArrivesAfterTheRequestIsSentStays() throws Exception {
         var layer = new GhostLayer<MortonKey, LongEntityID, String>(GhostType.FACES);
         when(mockGhostManager.getGhostLayer()).thenReturn(layer);

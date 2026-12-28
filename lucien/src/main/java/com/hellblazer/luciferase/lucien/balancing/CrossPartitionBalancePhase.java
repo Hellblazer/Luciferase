@@ -76,13 +76,14 @@ import java.util.stream.Stream;
  * ran a re-synchronization is not locally balanced, so a silent neighbour never yields a convergence claim.
  *
  * <p>Where ghosts are pushed to this partition ({@link #setGhostRefetch} unset), nothing fetches a neighbour's ghosts
- * again, so a response retires what it supersedes: a ghost held in a cell that strictly contains one where the response
- * places the same entity, of the same rank and tree, unless the response places the entity there too. Everything else
- * stays. A response answers only for the cells asked, and can arrive short of elements that could not be read, so its
- * silence about an entity says nothing; the coarse ghost of an entity its owner no longer holds therefore stays. A
- * responder answers with all it holds in the cells it was asked about, not only the elements beside the requester's:
- * the ghost of an entity it leaves out stays coarse, and the violation against it stands. A ghost of an entity the
- * responder's tree already has one of in that cell replaces it.
+ * again, so the answers retire what is gone. A complete response ({@link RefinementResponse#complete()}) retires every
+ * ghost of its rank that was held, when the request was sent, in one of the asked cells or below one, and that it does
+ * not list in that cell, whether its entity has moved below, moved away or gone. A response that is not complete
+ * retires nothing: a ghost it has superseded stays beside the finer one until a complete answer for its cell. Nothing
+ * outside the asked cells is touched, and neither is a ghost that arrived after the request was sent. A responder
+ * therefore answers with all it holds in the cells it was asked about, not only the elements beside the requester's: a
+ * ghost it leaves out of a complete answer is dropped. A ghost of an entity the responder's tree already has one of in
+ * that cell replaces it.
  *
  * <p>Where this partition has another's ghosts only as of its last fetch from it, {@link #setGhostRefetch} is set, and
  * every round after the first fetches before it looks for violations: a partition that subdivided in a round published
@@ -472,12 +473,16 @@ public class CrossPartitionBalancePhase<Key extends SpatialKey<Key>, ID extends 
             // before waiting on any, so that a silent rank uses none of another's time.
             var pending = new LinkedHashMap<Integer, CompletableFuture<RefinementResponse<Key, ID, Content>>>();
             var heldWhenAsked = new HashMap<Integer, List<GhostElement<Key, ID, Content>>>();
+            // Taken as the requests are sent, once for all of them: what arrives after this is not retired
+            var ghostsByRank = requestsByRank.isEmpty() ? Map.<Integer, List<GhostElement<Key, ID, Content>>>of()
+                                                        : ghostsByRank();
             var unsent = new ArrayList<Integer>();
             for (var entry : requestsByRank.entrySet()) {
                 var targetRank = entry.getKey();
                 var req = entry.getValue();
                 try {
-                    heldWhenAsked.put(targetRank, heldIn(targetRank, req.boundaryKeys()));
+                    heldWhenAsked.put(targetRank, ResponseGhosts.heldIn(ghostsByRank.getOrDefault(targetRank, List.of()),
+                                                                        req.boundaryKeys()));
                     pending.put(targetRank, exchange.requestRefinementAsync(
                         targetRank, req.requesterTreeId(), req.roundNumber(), req.treeLevel(), req.boundaryKeys()));
                     metrics.recordRefinementRequested();
@@ -899,7 +904,8 @@ public class CrossPartitionBalancePhase<Key extends SpatialKey<Key>, ID extends 
         log.debug("Processing {} ghost elements from response (responder rank: {})",
                  ghosts.size(), response.responderRank());
 
-        retire(heldIn(response.responderRank(), asked), response);
+        retire(ResponseGhosts.heldIn(ghostsByRank().getOrDefault(response.responderRank(), List.of()), asked),
+               response);
 
         var addedCount = 0;
         var skippedCount = 0;
@@ -966,12 +972,11 @@ public class CrossPartitionBalancePhase<Key extends SpatialKey<Key>, ID extends 
     }
 
     /**
-     * What of {@code rank}'s is held in the asked cells, where ghosts are pushed. A fetch replaces a rank's ghosts
-     * itself, so where one is set nothing is retired.
+     * What is held of each rank's, where ghosts are pushed. A fetch replaces a rank's ghosts itself, so where one is
+     * set nothing is retired.
      */
-    private List<GhostElement<Key, ID, Content>> heldIn(int rank, Collection<Key> asked) {
-        return ghostRefetch == null && ghostLayer != null ? ResponseGhosts.heldIn(ghostLayer, rank, asked)
-                                                          : List.of();
+    private Map<Integer, List<GhostElement<Key, ID, Content>>> ghostsByRank() {
+        return ghostRefetch == null && ghostLayer != null ? ResponseGhosts.byRank(ghostLayer) : Map.of();
     }
 
     private void retire(List<GhostElement<Key, ID, Content>> held, RefinementResponse<Key, ID, Content> response) {
