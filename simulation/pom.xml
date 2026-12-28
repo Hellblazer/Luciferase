@@ -217,6 +217,12 @@
             <scope>test</scope>
         </dependency>
         <dependency>
+            <!-- NetworkNode makes the TLS contexts of its server and clients -->
+            <groupId>io.netty</groupId>
+            <artifactId>netty-handler</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
             <groupId>org.liquibase</groupId>
             <artifactId>liquibase-core</artifactId>
             <scope>test</scope>

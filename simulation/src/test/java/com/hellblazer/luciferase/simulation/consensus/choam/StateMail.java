@@ -7,9 +7,6 @@
  */
 package com.hellblazer.luciferase.simulation.consensus.choam;
 
-import com.google.protobuf.ByteString;
-import com.google.protobuf.BytesValue;
-import com.google.protobuf.Empty;
 import com.hellblazer.delos.archipelago.Link;
 import com.hellblazer.delos.archipelago.ManagedServerChannel;
 import com.hellblazer.delos.archipelago.RoutableService;
@@ -19,17 +16,23 @@ import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.membership.Member;
 import io.grpc.CallOptions;
 import io.grpc.MethodDescriptor;
+import io.grpc.MethodDescriptor.MethodType;
 import io.grpc.ServerServiceDefinition;
 import io.grpc.StatusRuntimeException;
-import io.grpc.protobuf.ProtoUtils;
 import io.grpc.stub.ClientCalls;
 import io.grpc.stub.ServerCalls;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.io.ByteArrayInputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.UncheckedIOException;
 import java.time.Duration;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BiConsumer;
+
+import static io.grpc.MethodDescriptor.generateFullMethodName;
 
 /**
  * Brings the state messages of an {@link OwnershipNode} to nodes in other processes, over the connections that Delos has
@@ -46,19 +49,30 @@ final class StateMail {
     /** After this the node will have sent the state again more than once. */
     private static final Duration WITHIN = Duration.ofSeconds(2);
 
-    private static final MethodDescriptor<BytesValue, Empty> SEND = MethodDescriptor.<BytesValue, Empty>newBuilder()
-                                                                                    .setType(
-                                                                                    MethodDescriptor.MethodType.UNARY)
-                                                                                    .setFullMethodName(
-                                                                                    MethodDescriptor.generateFullMethodName(
-                                                                                    NAME, "Send"))
-                                                                                    .setRequestMarshaller(
-                                                                                    ProtoUtils.marshaller(
-                                                                                    BytesValue.getDefaultInstance()))
-                                                                                    .setResponseMarshaller(
-                                                                                    ProtoUtils.marshaller(
-                                                                                    Empty.getDefaultInstance()))
-                                                                                    .build();
+    private static final byte[]                           RECEIVED = new byte[0];
+    private static final MethodDescriptor<byte[], byte[]> SEND     = MethodDescriptor.newBuilder(new Bytes(), new Bytes())
+                                                                                     .setType(MethodType.UNARY)
+                                                                                     .setFullMethodName(
+                                                                                     generateFullMethodName(NAME, "Send"))
+                                                                                     .build();
+
+    /** The bytes are the message, as the node has encoded them. */
+    private static final class Bytes implements MethodDescriptor.Marshaller<byte[]> {
+
+        @Override
+        public InputStream stream(byte[] message) {
+            return new ByteArrayInputStream(message);
+        }
+
+        @Override
+        public byte[] parse(InputStream stream) {
+            try {
+                return stream.readAllBytes();
+            } catch (IOException e) {
+                throw new UncheckedIOException(e);
+            }
+        }
+    }
 
     /** One use of the connection to a member. */
     private record Letter(ManagedServerChannel channel, Member member) implements Link {
@@ -66,8 +80,7 @@ final class StateMail {
         private void send(byte[] message) {
             ClientCalls.blockingUnaryCall(channel, SEND,
                                           CallOptions.DEFAULT.withDeadlineAfter(WITHIN.toNanos(), TimeUnit.NANOSECONDS)
-                                                             .withCallCredentials(channel.getCredentials()),
-                                          BytesValue.of(ByteString.copyFrom(message)));
+                                                             .withCallCredentials(channel.getCredentials()), message);
         }
 
         @Override
@@ -101,8 +114,8 @@ final class StateMail {
         return ServerServiceDefinition.builder(NAME).addMethod(SEND, ServerCalls.asyncUnaryCall((message, answer) -> {
             var from = router.getClientIdentityProvider().getFrom();
             routing.evaluate(answer, receiver -> {
-                receiver.accept(from, message.getValue().toByteArray());
-                answer.onNext(Empty.getDefaultInstance());
+                receiver.accept(from, message);
+                answer.onNext(RECEIVED);
                 answer.onCompleted();
             });
         })).build();
