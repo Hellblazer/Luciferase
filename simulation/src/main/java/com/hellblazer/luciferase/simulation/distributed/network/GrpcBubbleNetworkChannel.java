@@ -19,6 +19,7 @@ import com.hellblazer.luciferase.common.grpc.GrpcServerHardening;
 import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.lucien.distributed.TlsTransport;
 import com.hellblazer.luciferase.lucien.distributed.TransportSecurity;
+import com.hellblazer.luciferase.lucien.internal.DelegatingClock;
 import com.hellblazer.luciferase.lucien.internal.TimingClocks;
 import com.hellblazer.luciferase.simulation.events.EntityDepartureEvent;
 import com.hellblazer.luciferase.simulation.events.EntityRollbackEvent;
@@ -143,6 +144,8 @@ public class GrpcBubbleNetworkChannel implements BubbleNetworkChannel, AutoClose
     private volatile long networkLatencyMs = 0;
     private volatile double packetLossRate = 0.0;
     private volatile Clock clock = Clock.system();
+    // what a channel is built with, so that setClock reaches the channels already cached
+    private final Clock channelClock = new DelegatingClock(() -> clock);
 
     public GrpcBubbleNetworkChannel() {
         // allowPlaintext defaults to false; callers must opt in via setAllowPlaintext(true)
@@ -747,7 +750,7 @@ public class GrpcBubbleNetworkChannel implements BubbleNetworkChannel, AutoClose
             if (creds != null) {
                 log.debug("Creating mTLS gRPC channel to {}:{}", host, port);
                 TransportSecurity.requireChannelCredentials("GrpcBubbleNetworkChannel", creds);
-                return TlsTransport.channelBuilder(host + ":" + port, creds, clock)
+                return TlsTransport.channelBuilder(host + ":" + port, creds, channelClock)
                     .maxInboundMessageSize(com.hellblazer.luciferase.common.grpc.GrpcServerHardening
                                                .DEFAULT_MAX_INBOUND_MESSAGE_BYTES)
                     .executor(executorService)

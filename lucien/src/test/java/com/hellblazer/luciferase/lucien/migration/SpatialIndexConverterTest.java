@@ -21,7 +21,6 @@ import com.hellblazer.luciferase.lucien.entity.SequentialLongIDGenerator;
 import com.hellblazer.luciferase.lucien.octree.MortonKey;
 import com.hellblazer.luciferase.lucien.octree.Octree;
 import com.hellblazer.luciferase.lucien.tetree.Tetree;
-import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
 import javax.vecmath.Point3f;
@@ -36,15 +35,6 @@ import static org.junit.jupiter.api.Assertions.*;
  * Tests for SpatialIndexConverter
  */
 public class SpatialIndexConverterTest {
-
-    /**
-     * Restore the system clock after each test so injected clocks don't leak
-     * across test methods (static field in SpatialIndexConverter).
-     */
-    @AfterEach
-    void restoreSystemClock() {
-        SpatialIndexConverter.setClock(com.hellblazer.luciferase.common.time.Clock.system());
-    }
 
     @Test
     public void testOctreeToTetreeConversion() {
@@ -380,8 +370,7 @@ public class SpatialIndexConverterTest {
     // ---- Bead .128: clock injection for deterministic conversion duration ----
 
     /**
-     * Verifies that {@link SpatialIndexConverter#setClock} is honoured: when an injected
-     * clock is in place, the converter reads time from it and not from
+     * Verifies that the clock given to a conversion is honoured: the converter reads time from it and not from
      * {@link System#currentTimeMillis()}.  We use a counting wrapper to assert that
      * {@code currentTimeMillis()} is called at least twice (start + end) during the conversion.
      */
@@ -398,10 +387,8 @@ public class SpatialIndexConverterTest {
             return time.getAndAdd(50L);
         };
 
-        SpatialIndexConverter.setClock(countingClock);
-
         // Conversion should succeed and use the injected clock.
-        var tetree = SpatialIndexConverter.octreeToTetree(octree, idGenerator);
+        var tetree = SpatialIndexConverter.octreeToTetree(octree, idGenerator, countingClock);
 
         assertNotNull(tetree);
         // The converter calls clock.currentTimeMillis() twice: once for startTime, once for duration.
@@ -427,9 +414,7 @@ public class SpatialIndexConverterTest {
             return time.getAndAdd(100L);
         };
 
-        SpatialIndexConverter.setClock(countingClock);
-
-        var octree = SpatialIndexConverter.tetreeToOctree(tetree, idGenerator);
+        var octree = SpatialIndexConverter.tetreeToOctree(tetree, idGenerator, countingClock);
 
         assertNotNull(octree);
         assertTrue(callCount.get() >= 2,
