@@ -592,6 +592,25 @@ class RegionBuilderTest {
     }
 
     @Test
+    void keyedBuildsAreCountedInTheMetrics() throws Exception {
+        var world = new OctreeSpatialIndexFacade(4, 8);
+        world.put(1L, new Point3f(100, 100, 100));
+        var key = world.keysContaining(new Point3f(100, 100, 100), 4, 4).iterator().next();
+
+        regionBuilder.buildKeyed(key, world, 1L).get(60, java.util.concurrent.TimeUnit.SECONDS);
+        assertEquals(1, regionBuilder.getTotalBuilds());
+        assertEquals(0, regionBuilder.getFailedBuilds());
+
+        // a key type the builder has no bounds for
+        var unknown = regionBuilder.buildKeyed(new com.hellblazer.luciferase.lucien.pyramid.PyramidKey((byte) 0, 0L, 0L),
+                                               world, 1L);
+        assertThrows(java.util.concurrent.ExecutionException.class,
+                     () -> unknown.get(60, java.util.concurrent.TimeUnit.SECONDS));
+        assertEquals(2, regionBuilder.getTotalBuilds());
+        assertEquals(1, regionBuilder.getFailedBuilds());
+    }
+
+    @Test
     void testConcurrentBuilds_noCorruption() throws Exception {
         var positions = List.of(new Point3f(0.5f, 0.5f, 0.5f));
         var bounds = new RegionBounds(0, 0, 0, 1, 1, 1);
