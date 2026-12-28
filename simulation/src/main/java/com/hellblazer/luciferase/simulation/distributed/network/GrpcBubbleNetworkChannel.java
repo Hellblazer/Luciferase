@@ -617,6 +617,10 @@ public class GrpcBubbleNetworkChannel implements BubbleNetworkChannel, AutoClose
 
     @Override
     public boolean sendViewSynchronyAck(UUID sourceNodeId, ViewSynchronyAck event) {
+        if (closed) {
+            warnThrottled(sourceNodeId, "Channel closed: view synchrony ack to node {} not sent", sourceNodeId);
+            return false;
+        }
         if (!isNodeReachable(sourceNodeId)) {
             log.warn("Source node {} unreachable", sourceNodeId);
             return false;
@@ -647,6 +651,10 @@ public class GrpcBubbleNetworkChannel implements BubbleNetworkChannel, AutoClose
 
     @Override
     public boolean sendEntityRollback(UUID targetNodeId, EntityRollbackEvent event) {
+        if (closed) {
+            warnThrottled(targetNodeId, "Channel closed: rollback to node {} not sent", targetNodeId);
+            return false;
+        }
         if (!isNodeReachable(targetNodeId)) {
             log.warn("Target node {} unreachable", targetNodeId);
             return false;

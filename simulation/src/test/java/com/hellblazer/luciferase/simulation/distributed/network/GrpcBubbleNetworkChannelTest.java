@@ -503,6 +503,19 @@ public class GrpcBubbleNetworkChannelTest {
         assertTrue(sourceChannel.remoteChannels.isEmpty(), "nothing went on the wire");
     }
 
+    @Test
+    void testAckAndRollbackAfterCloseAreRefused() throws Exception {
+        sourceChannel.initialize(sourceNodeId, "localhost:0");
+        targetChannel.initialize(targetNodeId, "localhost:0");
+        sourceChannel.registerNode(targetNodeId, targetChannel.getLocalAddress());
+
+        sourceChannel.close();
+
+        assertFalse(sourceChannel.sendViewSynchronyAck(targetNodeId, ack()), "ack after close");
+        assertFalse(sourceChannel.sendEntityRollback(targetNodeId, rollback()), "rollback after close");
+        assertTrue(sourceChannel.remoteChannels.isEmpty(), "no channel is opened after close");
+    }
+
     /**
      * Test 9: Packet Loss Simulation
      * With total loss every send is reported as not dispatched and nothing goes on the wire.
