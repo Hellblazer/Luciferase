@@ -149,8 +149,7 @@ class GhostStreamRemoveIntegrationTest {
         var received             = new ArrayList<GhostAck>(1);
         var ackLatch             = new CountDownLatch(1);  // fires when the first ACK arrives
         var doneLatch            = new CountDownLatch(1);  // fires when the response stream completes
-        // AtomicReference so the lambda below can call onCompleted after the ackLatch fires
-        var requestObserverRef   = new AtomicReference<StreamObserver<GhostUpdate>>();
+        var failure              = new AtomicReference<Throwable>();
 
         var responseObserver = new StreamObserver<GhostAck>() {
             @Override
@@ -161,6 +160,7 @@ class GhostStreamRemoveIntegrationTest {
 
             @Override
             public void onError(Throwable t) {
+                failure.set(t);
                 ackLatch.countDown();
                 doneLatch.countDown();
             }
@@ -172,7 +172,6 @@ class GhostStreamRemoveIntegrationTest {
         };
 
         var requestObserver = asyncStub.streamGhostUpdates(responseObserver);
-        requestObserverRef.set(requestObserver);
 
         var removal = GhostRemoval.newBuilder()
                                   .setEntityId(entityId)
@@ -187,7 +186,8 @@ class GhostStreamRemoveIntegrationTest {
 
         // Now close the request half; server will call responseObserver.onCompleted()
         requestObserver.onCompleted();
-        doneLatch.await(2, TimeUnit.SECONDS);
+        assertTrue(doneLatch.await(30, TimeUnit.SECONDS), "the server did not close the response stream");
+        assertNull(failure.get(), "the response stream ended in an error");
 
         assertEquals(1, received.size(), "Expected exactly one ACK");
         return received.get(0);

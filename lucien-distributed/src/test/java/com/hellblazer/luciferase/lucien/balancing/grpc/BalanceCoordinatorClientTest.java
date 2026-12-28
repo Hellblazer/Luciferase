@@ -21,12 +21,16 @@ import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.common.time.TestClock;
 import com.hellblazer.luciferase.lucien.balancing.proto.*;
 import com.hellblazer.luciferase.lucien.forest.ghost.proto.GhostElement;
+import io.grpc.Grpc;
+import io.grpc.InsecureServerCredentials;
+import io.grpc.ManagedChannel;
 import io.grpc.Server;
 import io.grpc.inprocess.InProcessChannelBuilder;
 import io.grpc.inprocess.InProcessServerBuilder;
 import io.grpc.stub.StreamObserver;
 import org.junit.jupiter.api.*;
 
+import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicReference;
@@ -284,14 +288,79 @@ class BalanceCoordinatorClientTest {
     }
 
     @Test
-    void shutdown_completesCleanly_sharedSchedulerIsTerminated() {
+    void shutdown_completesCleanly_sharedSchedulerIsTerminated() throws Exception {
         // Warm up a batch queue
-        client.requestRefinementBatched(0, 1L, 1, 5, List.of());
+        var pending = client.requestRefinementBatched(0, 1L, 1, 5, List.of());
+        var scheduler = (ExecutorService) clientField(client, "batchScheduler");
+        var senders = (ExecutorService) clientField(client, "virtualExecutor");
 
         assertDoesNotThrow(() -> client.shutdown(),
             "client.shutdown() must not throw even with active batch queues");
 
+        assertTrue(scheduler.isTerminated(), "the shared batch scheduler is terminated");
+        assertTrue(senders.isTerminated(), "the sending executor is terminated");
+        assertTrue(pending.isDone(), "no batched request is left unanswered");
         client = null; // prevent double-shutdown in tearDown
+    }
+
+    @Test
+    void shutdown_sendsThePendingBatchBeforeItClosesTheChannels() throws Exception {
+        var firstReceived = new CountDownLatch(1);
+        var releaseFirst = new CountDownLatch(1);
+        var holding = new BalanceCoordinatorGrpc.BalanceCoordinatorImplBase() {
+            @Override
+            public void requestRefinement(RefinementRequest request, StreamObserver<RefinementResponse> observer) {
+                if (request.getRoundNumber() == 1) {
+                    firstReceived.countDown();
+                    try {
+                        releaseFirst.await(30, TimeUnit.SECONDS);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    }
+                }
+                observer.onNext(RefinementResponse.newBuilder().setRoundNumber(request.getRoundNumber()).build());
+                observer.onCompleted();
+            }
+        };
+        var server = Grpc.newServerBuilderForPort(0, InsecureServerCredentials.create())
+                         .addService(holding)
+                         .build()
+                         .start();
+        // batch size and timeout are such that only shutdown() flushes the two requests
+        var real = new BalanceCoordinatorClient(0, new FixedDiscovery("localhost:" + server.getPort()), 10,
+                                                60_000L, GrpcCredentialFactory.insecureChannel());
+        try {
+            assertNotNull(real.requestRefinement(1, 1L, 0, 5, List.of()), "the channel to rank 1 is open");
+            var channel = (ManagedChannel) ((Map<?, ?>) clientField(real, "channels")).get(1);
+            var senders = (ExecutorService) clientField(real, "virtualExecutor");
+            var first = real.requestRefinementBatched(1, 1L, 1, 5, List.of());
+            var second = real.requestRefinementBatched(1, 1L, 2, 5, List.of());
+
+            var closer = Thread.ofVirtual().start(real::shutdown);
+            assertTrue(firstReceived.await(30, TimeUnit.SECONDS), "shutdown sends the pending batch");
+            var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+            while (!channel.isShutdown() && !senders.isShutdown() && System.nanoTime() < deadline) {
+                Thread.sleep(5);
+            }
+            releaseFirst.countDown();
+            assertTrue(closer.join(Duration.ofSeconds(30)), "shutdown returns");
+
+            assertEquals(1, first.get(30, TimeUnit.SECONDS).getRoundNumber());
+            assertEquals(2, second.get(30, TimeUnit.SECONDS).getRoundNumber(),
+                         "the second request of the batch is sent too");
+            assertEquals(0, real.getClientStats().get("activeChannels"), "no channel is left open");
+        } finally {
+            releaseFirst.countDown();
+            real.shutdown();
+            server.shutdownNow();
+            server.awaitTermination(10, TimeUnit.SECONDS);
+        }
+    }
+
+    private static Object clientField(BalanceCoordinatorClient target, String name) throws Exception {
+        var field = BalanceCoordinatorClient.class.getDeclaredField(name);
+        field.setAccessible(true);
+        return field.get(target);
     }
 
     // ---------------------------------------------------------------------------
