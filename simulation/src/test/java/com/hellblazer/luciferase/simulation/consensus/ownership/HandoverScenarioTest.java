@@ -7,6 +7,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
+import javax.vecmath.Point3d;
 import java.util.List;
 
 import static com.hellblazer.luciferase.simulation.consensus.ownership.World.*;
@@ -286,6 +287,133 @@ class HandoverScenarioTest {
             assertTrue(world.a().maps.ownership().waiting().isEmpty());
             world.b().restart();
             world.settle();
+            assertEquals(0, world.wentBack);
+        }
+    }
+
+    /**
+     * Back at its source, the entity runs on from the state that the source held, and is given to a third node before the
+     * source's arrival is decided. The source owes the state as it is then, not the one it held.
+     */
+    @Test
+    void aSourceThatRanOnFromItsOwnStateSendsThePresentOne() {
+        for (boolean removed : new boolean[] { false, true }) {
+            for (boolean checkpoint : new boolean[] { false, true }) {
+                open();
+                if (removed) {
+                    world.decide(removalWhileTheMoveIsUndecided());
+                } else {
+                    decideTheMove();
+                }
+                world.deliverAll();
+                world.b().crash();
+                world.c().reassignment = Reassignment.start(B, A, world.c().maps);
+                world.c().tick();
+                world.decide(world.only(C));
+                world.deliverAll();
+                assertEquals(new OwnershipMap.Wait(A, 1), awaited(world.a()));
+                assertEquals(removed ? List.of() : List.of(world.a()), world.runners(entity));
+                var held = age(world.a(), entity);
+                tick(3);
+                assertTrue(removed || age(world.a(), entity) == held + 3);
+                var last = world.a().store.get(entity).state();
+
+                var now = world.a().maps.ownership().owned(entity).orElseThrow();
+                var run = SourceRun.of(world.a().maps.ownership().node(A).orElseThrow().run());
+                world.log.append(OwnershipCodec.encode(new Batch(Batch.FORMAT, new BatchId(B, 99, 0), false, List.of(),
+                                                                 null, 0, List.of(), List.of(), 0)));
+                world.log.append(OwnershipCodec.encode(
+                new Batch(Batch.FORMAT, new BatchId(B, 99, 1), false, List.of(), null, 0,
+                          List.of(new Move(entity, now.version(), A, C, BUBBLE_C, now.state(), run)), List.of(), 0)));
+                world.catchUp(world.c());
+                world.mail.clear();
+                if (checkpoint) {
+                    world.a().restartFrom(world.c().maps.checkpoint(), world.c().log.height());
+                } else {
+                    world.catchUp(world.a());
+                }
+                assertEquals(new OwnershipMap.Wait(A, 1), awaited(world.a()));
+                assertEquals(new HandoverState(entity, 1, removed ? null : last), onlyLetter().message());
+                world.settle();
+                assertEquals(removed ? List.of() : List.of(world.c()), world.runners(entity));
+                assertEquals(removed ? null : C, owner(world.c(), entity));
+                assertEquals(0, world.wentBack);
+            }
+        }
+    }
+
+    /** The operator's command goes on until nothing waits for the lost node: a move of it can be decided late. */
+    @Test
+    void anOperatorsCommandReleasesWhatALateMoveOfTheLostNodeMakesOthersWaitFor() {
+        world.a().cross(entity, BUBBLE_B);
+        world.a().tick();
+        var move = world.only(A);
+        world.c().reassignment = Reassignment.start(A, C, world.c().maps);
+        world.a().crash();
+        world.c().tick();
+        var first = world.only(C);
+        assertEquals(List.of(), first.batch.releases(), "the move is not in the map yet");
+        world.decide(move);
+        world.decide(first);
+        world.settle(world.a());
+        assertNull(world.c().reassignment);
+        assertEquals(Reassignment.Progress.DONE, world.c().progress);
+        assertTrue(world.c().maps.ownership().waiting().isEmpty());
+        assertEquals(List.of(world.b()), world.runners(entity));
+    }
+
+    /** RDR-025, the ownership map: "The owner starts from the snapshot in the map." */
+    @Test
+    void aStateThatWasNotTakenUpBeforeTheReleaseIsDropped() {
+        for (boolean removed : new boolean[] { false, true }) {
+            var a = new HandoverState("e", 1, removed ? null : TestNode.state(7));
+            var maps = world.p().maps.copy();
+            var run = maps.ownership().node(A).orElseThrow().run();
+            var states = new HandoverStates(B);
+            assertTrue(states.receive(A, a, maps), "early");
+            var move = new Batch(Batch.FORMAT, new BatchId(A, run, 1), false, List.of(), null, 0,
+                                 List.of(new Move("e", 0, A, B, BUBBLE_B, TestNode.state(1), null)), List.of(), 0);
+            var release = new Batch(Batch.FORMAT, new BatchId(A, run, 2), false, List.of(), null, 0, List.of(),
+                                    List.of(), List.of(), List.of(new Release("e", 1, null)), 0);
+            for (var batch : List.of(move, release)) {
+                states.applied(batch.id(), maps.apply(batch, 100), world.b().outbox, id -> TestNode.state(1));
+            }
+            assertTrue(maps.ownership().waiting().isEmpty());
+            assertEquals(List.of(), states.takeUp(maps));
+            assertFalse(states.removed("e"));
+        }
+    }
+
+    /**
+     * A's run is closed by a late opening of an older one, whose move of the entity then counts. A has a new run
+     * pending; it stops the entity and sends it as it was then, whether blocks or a checkpoint tell it.
+     */
+    @Test
+    void aSourceWhoseNewRunIsPendingStillHasTheStateItOwes() {
+        for (boolean checkpoint : new boolean[] { false, true }) {
+            open();
+            tick(3);
+            world.log.append(OwnershipCodec.encode(new Batch(Batch.FORMAT, new BatchId(A, 99, 0), false, List.of(),
+                                                             null, 0, List.of(), List.of(), 0)));
+            world.deliverAll();
+            tick(1);
+            assertEquals(1, world.log.pendingFrom(A).size(), "it asks for a new run");
+            assertEquals(List.of(), world.runners(entity));
+            var last = world.a().store.get(entity).state();
+            world.log.append(OwnershipCodec.encode(
+            new Batch(Batch.FORMAT, new BatchId(A, 99, 1), false, List.of(), null, 0,
+                      List.of(new Move(entity, 0, A, B, BUBBLE_B, new EntityState(new Point3d(last.position().x, 1, 0.5),
+                                                                                 null, last.type(), 0.1f, 1L, null, null,
+                                                                                 null), null)), List.of(), 0)));
+            world.catchUp(world.b());
+            if (checkpoint) {
+                world.a().restartFrom(world.b().maps.checkpoint(), world.b().log.height());
+            } else {
+                world.catchUp(world.a());
+            }
+            assertEquals(new HandoverState(entity, 1, last), onlyLetter().message());
+            world.settle();
+            assertEquals(List.of(world.b()), world.runners(entity));
             assertEquals(0, world.wentBack);
         }
     }

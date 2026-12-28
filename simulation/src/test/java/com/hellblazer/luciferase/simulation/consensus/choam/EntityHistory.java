@@ -29,7 +29,8 @@ import java.util.concurrent.ConcurrentLinkedQueue;
  * Two things lose motion by design (RDR-025, "The state message" and "Restart"). A node that starts again may take an
  * entity up where its present version began, if the source sends its state again, or else from the snapshot of the move
  * that made that version. And once the log says that the source has lost the state, the owner starts from that snapshot.
- * Those are counted. To know the snapshot, and whether the log still waits for the state, this is told what the log
+ * Those are counted. The second is allowed to any node that has ever started again, also one that had taken the state up
+ * since. To know the snapshot, and whether the log still waits for the state, this is told what the log
  * decided by every node that applies it.
  *
  * @author hal.hildebrand
