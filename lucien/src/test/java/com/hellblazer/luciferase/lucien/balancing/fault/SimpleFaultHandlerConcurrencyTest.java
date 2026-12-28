@@ -44,7 +44,7 @@ class SimpleFaultHandlerConcurrencyTest {
     void tearDown() throws InterruptedException {
         handler.stop();
         executor.shutdownNow();
-        executor.awaitTermination(5, TimeUnit.SECONDS);
+        assertThat(executor.awaitTermination(10, TimeUnit.SECONDS)).as("executor terminated").isTrue();
     }
 
     /**

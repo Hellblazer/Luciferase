@@ -503,10 +503,15 @@ class PhaseA2FaultTolerantDistributedForestTest {
         assertTrue(finalStats.totalFailuresDetected() > 0, "Should have detected failures");
 
         // Verify recovery metrics - automatic recovery may trigger multiple times
+        // The success is recorded on the recovery thread once the strategy has returned
+        var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while (faultHandler.getMetrics(failedPartition).successfulRecoveries() == 0 && System.nanoTime() < deadline) {
+            Thread.sleep(10);
+        }
         var recoveryMetrics = faultHandler.getMetrics(failedPartition);
         assertTrue(recoveryMetrics.recoveryAttempts() >= 1, "Should have at least 1 recovery attempt");
-        assertTrue(recoveryMetrics.successfulRecoveries() >= 1 || recoveryMetrics.failedRecoveries() >= 0,
-            "Recovery should have been attempted");
+        assertTrue(recoveryMetrics.successfulRecoveries() >= 1, "The successful strategy should be recorded");
+        assertEquals(0, recoveryMetrics.failedRecoveries(), "No recovery should have failed");
 
         // Verify quorum was maintained throughout
         assertTrue(ftForest.hasQuorum(), "Should maintain quorum at end");

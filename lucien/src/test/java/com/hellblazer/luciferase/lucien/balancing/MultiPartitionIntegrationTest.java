@@ -132,8 +132,9 @@ public class MultiPartitionIntegrationTest {
         orchestrator.executeBalancing();
 
         var tracker = orchestrator.getGhostTracker();
-        assertTrue(tracker.getTotalGhostsExtracted() >= 0, "Should track extracted ghosts");
-        assertTrue(tracker.getTotalGhostsExchanged() >= 0, "Should track exchanged ghosts");
+        // MultiPartitionTestOrchestrator does not exchange ghosts yet: it records none
+        assertEquals(0, tracker.getTotalGhostsExtracted(), "The orchestrator extracts no ghosts");
+        assertEquals(0, tracker.getTotalGhostsExchanged(), "The orchestrator exchanges no ghosts");
     }
 
     @ParameterizedTest(name = "Entity relocation correctness, {0} partitions")

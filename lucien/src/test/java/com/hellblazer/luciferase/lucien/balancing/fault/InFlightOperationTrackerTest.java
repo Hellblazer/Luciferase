@@ -138,7 +138,8 @@ class InFlightOperationTrackerTest {
 
         // Close the operation - pause should now succeed
         token.close();
-        pauseThread.join(1000);
+        pauseThread.join(10_000);
+        assertFalse(pauseThread.isAlive(), "the pause thread did not finish");
 
         assertTrue(pauseCompleted.get(), "Pause should have completed");
         assertEquals(0, tracker.getActiveCount());
@@ -207,7 +208,8 @@ class InFlightOperationTrackerTest {
         token.close();
         assertEquals(0, tracker.getActiveCount());
 
-        pauseThread.join(500);
+        pauseThread.join(10_000);
+        assertFalse(pauseThread.isAlive(), "the pause thread did not finish");
         assertTrue(pauseCompleted.get(), "Pause should complete after operation closes");
     }
 
@@ -306,7 +308,8 @@ class InFlightOperationTrackerTest {
         token3.close();
         assertEquals(0, tracker.getActiveCount());
 
-        pauseThread.join(500);
+        pauseThread.join(10_000);
+        assertFalse(pauseThread.isAlive(), "the pause thread did not finish");
         assertTrue(pauseCompleted.get(), "Pause should complete after all operations close");
     }
 }

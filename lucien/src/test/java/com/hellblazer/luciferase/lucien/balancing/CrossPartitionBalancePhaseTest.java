@@ -247,12 +247,18 @@ public class CrossPartitionBalancePhaseTest {
     // TEST 12: Level-Based Efficiency
     @Test
     public void testLevelBasedRefinement() {
+        var ghostLayer = new com.hellblazer.luciferase.lucien.forest.ghost.GhostLayer<MortonKey, LongEntityID, String>(
+            com.hellblazer.luciferase.lucien.forest.ghost.GhostType.FACES);
+        // Ghost at level 2 beside a local element at level 5: the request carries the finer of the two levels
+        createProperViolation(ghostLayer, forest, (byte) 2, (byte) 5, 2);
+        phase.setForestContext(forest, ghostLayer);
+
         phase.execute(forest, 0, 4);
 
         var sentRequests = exchange.getSentRequests();
+        assertFalse(sentRequests.isEmpty(), "A violation should send a refinement request");
         for (var request : sentRequests) {
-            assertTrue(request.treeLevel() >= 0 && request.treeLevel() <= 21,
-                      "Request should have valid tree level (0-21)");
+            assertEquals(5, request.treeLevel(), "Request should carry the finest level of the violation");
         }
     }
 
