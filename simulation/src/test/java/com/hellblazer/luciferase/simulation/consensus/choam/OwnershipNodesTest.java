@@ -1,0 +1,170 @@
+/*
+ * Copyright (C) 2026 Hal Hildebrand. All rights reserved.
+ *
+ * This file is part of the Luciferase.
+ *
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ */
+package com.hellblazer.luciferase.simulation.consensus.choam;
+
+import com.hellblazer.delos.archipelago.EndpointProvider;
+import com.hellblazer.delos.utils.Utils;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.io.CleanupMode;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.TimeUnit;
+import java.util.function.BooleanSupplier;
+import java.util.function.Predicate;
+import java.util.regex.Pattern;
+import java.util.stream.IntStream;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * Five {@link OwnershipNodeMain}s, each a process of its own, that talk mutual TLS over loopback. One of them is killed
+ * while entities cross between the nodes, and the others go on without it.
+ *
+ * @author hal.hildebrand
+ */
+class OwnershipNodesTest {
+
+    private static final int     NODES       = 5;
+    /** A hang guard for each wait: five JVMs share a CI runner's few cores. */
+    private static final Duration WITHIN     = Duration.ofSeconds(90);
+    private static final Pattern VIEW        = Pattern.compile("\"kind\":\"view\".*\"nodes\":\\[([0-9,]*)]");
+    private static final Pattern HANDED_OVER = Pattern.compile("\"kind\":\"begin\".*\"version\":[1-9]");
+
+    /** Kept if the test fails: what the nodes logged is in it. */
+    @TempDir(cleanup = CleanupMode.ON_SUCCESS)
+    private Path                     world;
+    private final Map<Integer, Process> processes = new HashMap<>();
+
+    @AfterEach
+    void endAll() throws InterruptedException {
+        processes.values().forEach(Process::destroyForcibly);
+        for (var process : processes.values()) {
+            process.waitFor();
+        }
+    }
+
+    @Test
+    @Timeout(value = 600, unit = TimeUnit.SECONDS)
+    void entitiesCrossBetweenProcessesAndTheOthersGoOnAfterAKill() throws Exception {
+        var endpoints = IntStream.range(0, NODES).mapToObj(i -> EndpointProvider.allocatePort()).toList();
+        OwnershipNodeMain.prepare(world, new HashMap<>(Map.of("nodes", String.join(",", endpoints), "entities", "100",
+                                                              "speed", "0.2", "viewGossip", "50")));
+        // the last one first: the others wait for the one that starts the group
+        for (int i = NODES - 1; i >= 0; i--) {
+            start(i);
+        }
+        await("the nodes to begin", () -> all(i -> records(i).stream().anyMatch(l -> l.contains("\"moving\""))));
+        await("entities to cross to every node", () -> all(i -> handedOver(records(i)) > 2));
+
+        var killed = NODES - 2;
+        processes.get(killed).destroyForcibly().waitFor();
+        await("the others to leave it out", () -> all(i -> i == killed || !lastView(i).contains(killed)));
+        var before = handedOver(records(0));
+        await("entities to go on crossing without it", () -> handedOver(records(0)) > before);
+
+        var until = Instant.now().plusSeconds(3).toString();
+        processes.remove(killed);
+        for (int i : processes.keySet()) {
+            // moved into place, so that no node reads half of it
+            var written = Files.writeString(world.resolve("until-" + i), until);
+            Files.move(written, directory(i).resolve(OwnershipNodeMain.UNTIL), StandardCopyOption.ATOMIC_MOVE);
+        }
+        for (var process : processes.entrySet()) {
+            assertTrue(process.getValue().waitFor(WITHIN.toSeconds(), TimeUnit.SECONDS),
+                       () -> "node " + process.getKey() + " did not end: " + output(process.getKey()));
+            assertEquals(0, process.getValue().exitValue(), () -> output(process.getKey()));
+        }
+
+        var outcome = RecordCheck.check(WorldPlan.read(world), IntStream.range(0, NODES).mapToObj(this::directory).toList(),
+                                        Duration.ofMillis(100));
+        System.out.println(outcome.report());
+        assertEquals(List.of(), outcome.violations(), outcome.report());
+        assertEquals(Set.of(0, 1, 2, 4), outcome.finals(), outcome.report());
+        assertEquals(100, outcome.created());
+        assertEquals(100, outcome.running() + outcome.waiting() + outcome.gone(), outcome.report());
+        assertTrue(outcome.handovers() > 10, outcome.report());
+    }
+
+    private void start(int index) throws IOException {
+        var log = directory(index).resolve("output.log").toFile();
+        processes.put(index, new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin", "java").toString(),
+                                                "-Xmx384m", "-cp", System.getProperty("java.class.path"),
+                                                OwnershipNodeMain.class.getName(), "run", world.toString(),
+                                                Integer.toString(index), "settle=20").redirectErrorStream(true)
+                                                                                    .redirectOutput(
+                                                                                    ProcessBuilder.Redirect.appendTo(log))
+                                                                                    .start());
+    }
+
+    private Path directory(int index) {
+        return world.resolve("node-" + index);
+    }
+
+    private boolean all(Predicate<Integer> each) {
+        return IntStream.range(0, NODES).allMatch(each::test);
+    }
+
+    private List<String> records(int index) {
+        var file = directory(index).resolve("records-0.jsonl");
+        try {
+            return Files.exists(file) ? Files.readAllLines(file) : List.of();
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
+    private static long handedOver(List<String> records) {
+        return records.stream().filter(l -> HANDED_OVER.matcher(l).find()).count();
+    }
+
+    private Set<Integer> lastView(int index) {
+        var views = new ArrayList<Set<Integer>>();
+        for (var line : records(index)) {
+            var view = VIEW.matcher(line);
+            if (view.find()) {
+                views.add(Set.copyOf(Pattern.compile(",").splitAsStream(view.group(1)).map(Integer::valueOf).toList()));
+            }
+        }
+        return views.isEmpty() ? Set.of() : views.getLast();
+    }
+
+    private void await(String what, BooleanSupplier condition) {
+        assertTrue(Utils.waitForCondition((int) WITHIN.toMillis(), 100, condition::getAsBoolean),
+                   () -> "Waited in vain for " + what + ", see " + world + outputs());
+    }
+
+    private String outputs() {
+        return IntStream.range(0, NODES).mapToObj(i -> "%n--- node %d%n%s".formatted(i, output(i))).reduce("", String::concat);
+    }
+
+    /** The end of what the node printed. */
+    private String output(int index) {
+        var file = directory(index).resolve("output.log");
+        try {
+            var lines = Files.exists(file) ? Files.readAllLines(file) : List.<String>of();
+            return String.join("\n", lines.subList(Math.max(0, lines.size() - 25), lines.size()));
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+}

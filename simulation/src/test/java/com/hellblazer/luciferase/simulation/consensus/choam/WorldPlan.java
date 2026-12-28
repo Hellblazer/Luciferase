@@ -1,0 +1,142 @@
+/*
+ * Copyright (C) 2026 Hal Hildebrand. All rights reserved.
+ *
+ * This file is part of the Luciferase.
+ *
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ */
+package com.hellblazer.luciferase.simulation.consensus.choam;
+
+import com.fasterxml.jackson.annotation.JsonIgnore;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.SerializationFeature;
+import com.hellblazer.delos.cryptography.Digest;
+import com.hellblazer.delos.cryptography.DigestAlgorithm;
+import com.hellblazer.delos.stereotomy.KERL;
+import com.hellblazer.delos.stereotomy.event.InceptionEvent;
+import com.hellblazer.delos.stereotomy.event.proto.KeyEvent_;
+import com.hellblazer.delos.stereotomy.event.protobuf.ProtobufEventFactory;
+import com.hellblazer.delos.stereotomy.identifier.SelfAddressingIdentifier;
+import com.hellblazer.delos.stereotomy.mem.MemKERL;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.security.SecureRandom;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.UUID;
+
+/**
+ * What every node of a world of {@link OwnershipNodeMain}s has to be given alike: who the nodes are, where they are
+ * reached, and the settings. It holds no secret; each node's keys are in a directory of its own.
+ *
+ * @param sites       the nodes. The first starts the group; the others join it
+ * @param entities    how many entities, over all nodes
+ * @param speed       the most an entity moves in a second, as a part of the world's edge
+ * @param tick        the milliseconds between two ticks of a node
+ * @param timeout     the milliseconds one submission may take before it is made again
+ * @param viewGossip  the milliseconds between two gossip rounds of Fireflies
+ * @param gossip      the milliseconds between two gossip rounds of CHOAM
+ * @param batch       see {@link ChoamSettings}, as the next four
+ * @param name        tells this world from another one by the same nodes
+ * @author hal.hildebrand
+ */
+record WorldPlan(List<Site> sites, int entities, double speed, int tick, int timeout, int viewGossip, int gossip,
+                 int batch, int epochLength, int epochs, int unitTimeout, int checkpointDelta, String name) {
+
+    /**
+     * @param endpoint  the host and port the others call
+     * @param inception the first event of the node's identity, by which the others check its signatures
+     */
+    record Site(String endpoint, byte[] inception) {
+
+        InceptionEvent event() {
+            try {
+                return (InceptionEvent) ProtobufEventFactory.from(KeyEvent_.parseFrom(inception));
+            } catch (IOException e) {
+                throw new IllegalArgumentException("Not a key event, for " + endpoint, e);
+            }
+        }
+
+        SelfAddressingIdentifier identifier() {
+            return (SelfAddressingIdentifier) event().getIdentifier();
+        }
+
+        Digest id() {
+            return identifier().getDigest();
+        }
+    }
+
+    private static final String       PLAN = "plan.json";
+    private static final ObjectMapper JSON = new ObjectMapper().enable(SerializationFeature.INDENT_OUTPUT);
+
+    /** The settings of {@link OwnershipSimulation}, so that the two can be compared. */
+    static WorldPlan of(List<Site> sites, int entities) {
+        var choam = ChoamSettings.standard();
+        return new WorldPlan(sites, entities, 0.1, 50, 5_000, (int) ChoamCluster.DEFAULT_VIEWS.toMillis(),
+                             (int) choam.gossip().toMillis(), (int) choam.batch().toMillis(), choam.epochLength(),
+                             choam.numberOfEpochs(), (int) choam.unitTimeout().toMillis(), choam.checkpointDelta(),
+                             UUID.randomUUID().toString());
+    }
+
+    WorldPlan withSites(List<Site> sites) {
+        return new WorldPlan(sites, entities, speed, tick, timeout, viewGossip, gossip, batch, epochLength, epochs,
+                             unitTimeout, checkpointDelta, name);
+    }
+
+    /** Makes the identities of the nodes at these endpoints, each in {@code node-<i>} of the directory. */
+    static List<Site> identities(Path directory, List<String> endpoints) {
+        var entropy = new SecureRandom();
+        var sites = new ArrayList<Site>();
+        for (int i = 0; i < endpoints.size(); i++) {
+            try (var disk = DiskIdentity.create(keys(directory.resolve("node-" + i)), entropy)) {
+                var event = disk.kerl().getKeyEvent(disk.member().getIdentifier().getCoordinates());
+                sites.add(new Site(endpoints.get(i), event.toKeyEvent_().toByteArray()));
+            }
+        }
+        return sites;
+    }
+
+    /** Where a node keeps its identity, in the node's directory. */
+    static Path keys(Path nodeDirectory) {
+        return nodeDirectory.resolve("identity");
+    }
+
+    void write(Path directory) throws IOException {
+        JSON.writeValue(directory.resolve(PLAN).toFile(), this);
+    }
+
+    static WorldPlan read(Path directory) throws IOException {
+        return JSON.readValue(directory.resolve(PLAN).toFile(), WorldPlan.class);
+    }
+
+    static boolean isIn(Path directory) {
+        return Files.exists(directory.resolve(PLAN));
+    }
+
+    @JsonIgnore
+    List<Digest> members() {
+        return sites.stream().map(Site::id).toList();
+    }
+
+    @JsonIgnore
+    ChoamSettings choam() {
+        return new ChoamSettings(Duration.ofMillis(gossip), Duration.ofMillis(batch), epochLength, epochs,
+                                 Duration.ofMillis(unitTimeout), checkpointDelta);
+    }
+
+    @JsonIgnore
+    Digest nonce() {
+        return DigestAlgorithm.DEFAULT.digest(name);
+    }
+
+    /** The first events of all identities, by which any node checks what another has signed. */
+    @JsonIgnore
+    KERL.AppendKERL kerl() {
+        var kerl = new MemKERL(DigestAlgorithm.DEFAULT);
+        sites.forEach(site -> kerl.append(site.event()));
+        return kerl;
+    }
+}

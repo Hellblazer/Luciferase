@@ -34,7 +34,7 @@ import java.util.concurrent.ConcurrentLinkedQueue;
  *
  * @author hal.hildebrand
  */
-final class EntityHistory {
+final class EntityHistory implements EntitySteps {
 
     /** One start of one node. */
     record Incarnation(Digest node, int start) {
@@ -67,7 +67,8 @@ final class EntityHistory {
      * @param snapshot where the entity was when the move was proposed
      * @param awaited  whether the log waits for the entity's state from then on
      */
-    void moved(String entityId, long version, Point3d snapshot, boolean awaited) {
+    @Override
+    public void moved(String entityId, long version, Point3d snapshot, boolean awaited) {
         decided.putIfAbsent(key(entityId, version), new Decided(new Point3d(snapshot), !awaited, false));
     }
 
@@ -76,7 +77,8 @@ final class EntityHistory {
      *
      * @param version the version for which the state was awaited
      */
-    void settled(String entityId, long version, boolean released) {
+    @Override
+    public void settled(String entityId, long version, boolean released) {
         decided.computeIfPresent(key(entityId, version),
                                  (k, was) -> was.settled ? was : new Decided(was.snapshot, true, released));
     }
@@ -85,11 +87,8 @@ final class EntityHistory {
         return entityId + "@" + version;
     }
 
-    /**
-     * @param version the entity's version in the maps of the node that ran it
-     * @param nanos   when the step was computed, from {@link System#nanoTime}
-     */
-    void step(String entityId, Incarnation by, long version, Point3d begin, Point3d end, long nanos) {
+    @Override
+    public void step(String entityId, Incarnation by, long version, Point3d begin, Point3d end, long nanos) {
         last.compute(entityId, (id, before) -> {
             if (before != null) {
                 check(id, before, by, version, begin, nanos);

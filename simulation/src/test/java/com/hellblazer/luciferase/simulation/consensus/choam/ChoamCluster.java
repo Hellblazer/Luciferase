@@ -11,16 +11,11 @@ import com.hellblazer.delos.archipelago.Router;
 import com.hellblazer.delos.choam.CHOAM;
 import com.hellblazer.delos.choam.Founding;
 import com.hellblazer.delos.choam.Parameters;
-import com.hellblazer.delos.choam.Parameters.BootstrapParameters;
-import com.hellblazer.delos.choam.Parameters.ProducerParameters;
-import com.hellblazer.delos.choam.Parameters.RuntimeParameters;
 import com.hellblazer.delos.choam.support.InvalidTransaction;
 import com.hellblazer.delos.choam.support.MVBlockStore;
-import com.hellblazer.delos.context.DynamicContext;
 import com.hellblazer.delos.context.ViewChange;
 import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
-import com.hellblazer.delos.ethereal.Config;
 import com.hellblazer.delos.fireflies.View;
 import com.hellblazer.delos.membership.Member;
 import com.hellblazer.delos.membership.stereotomy.ControlledIdentifierMember;
@@ -122,7 +117,7 @@ final class ChoamCluster implements AutoCloseable {
     private static final Digest   NONCE       = DigestAlgorithm.DEFAULT.getOrigin().prefix("phase-1".hashCode());
 
     /** One CHOAM node: a member, its Fireflies view, its CHOAM instance and its ledger. */
-    final class Node {
+    final class Node implements GroupMember {
         private final int                        index;
         private final ControlledIdentifierMember member;
         private final View                       view;
@@ -149,52 +144,22 @@ final class ChoamCluster implements AutoCloseable {
         }
 
         private CHOAM createChoam(ControlledIdentifierMember member, boolean keepStores) {
-            DynamicContext<Member> context = DynamicContext.<Member>newBuilder()
-                                                           .setId(view.getContext().getId())
-                                                           .setBias(bias)
-                                                           .setpByz(P_BYZ)
-                                                           .setCardinality(cardinality)
-                                                           .build();
-            var params = Parameters.newBuilder()
-                                   .setFounding(founding)
-                                   // a founder that keeps nothing would forget what it signed: allowed here, for the
-                                   // measurements declared on an in-memory block store
-                                   .setFoundWithoutStore(!blocksOnDisk)
-                                   .setGossipDuration(settings.gossip())
-                                   .setBootstrap(BootstrapParameters.newBuilder()
-                                                                    .setGossipDuration(Duration.ofMillis(10))
-                                                                    .setMaxSyncBlocks(1_000)
-                                                                    .setMaxViewBlocks(1_000)
-                                                                    .build())
-                                   .setProducer(ProducerParameters.newBuilder()
-                                                                  .setMaxBatchCount(15_000)
-                                                                  .setMaxBatchByteSize(8 * 1024 * 1024)
-                                                                  .setGossipDuration(settings.gossip())
-                                                                  .setBatchInterval(settings.batch())
-                                                                  .setEthereal(Config.newBuilder()
-                                                                                     .setEpochLength(
-                                                                                     settings.epochLength())
-                                                                                     .setNumberOfEpochs(
-                                                                                     settings.numberOfEpochs())
-                                                                                     .setUnitTimeoutMillis(
-                                                                                     settings.unitTimeout()
-                                                                                             .toMillis()))
-                                                                  .build())
-                                   .setCheckpointBlockDelta(settings.checkpointDelta());
+            var context = GroupMember.context(view.getContext().getId(), bias, cardinality);
+            var params = GroupMember.parameters(founding, settings)
+                                    // a founder that keeps nothing would forget what it signed: allowed here, for the
+                                    // measurements declared on an in-memory block store
+                                    .setFoundWithoutStore(!blocksOnDisk);
             if (blocksOnDisk) {
                 var blocks = keepStores ? keptBlockStore(member.getId()) : emptyStores(member.getId());
                 params.setMvBuilder(new Parameters.MvStoreBuilder().setFileName(blocks));
             }
             params.getProducer().ethereal().setSigner(member);
-            return new CHOAM(params.build(RuntimeParameters.newBuilder()
-                                                           .setMember(member)
-                                                           .setCommunications(fireflies.communications(index))
-                                                           .setProcessor(executor)
-                                                           .setRestorer(executor.restorer())
-                                                           .setCheckpointer(executor.checkpointer())
-                                                           .setOnFailure(failure)
-                                                           .setContext(context)
-                                                           .build()));
+            return new CHOAM(params.build(GroupMember.runtime(executor)
+                                                     .setMember(member)
+                                                     .setCommunications(fireflies.communications(index))
+                                                     .setOnFailure(failure)
+                                                     .setContext(context)
+                                                     .build()));
         }
 
         /** Synchronized: a change may not be handed to CHOAM after a newer one that was checked while it waited. */
@@ -220,11 +185,13 @@ final class ChoamCluster implements AutoCloseable {
             return member;
         }
 
-        CHOAM choam() {
+        @Override
+        public CHOAM choam() {
             return choam;
         }
 
-        View view() {
+        @Override
+        public View view() {
             return view;
         }
 
@@ -253,11 +220,6 @@ final class ChoamCluster implements AutoCloseable {
 
         boolean stopped() {
             return stopped;
-        }
-
-        /** The members of CHOAM's own context: those whose submissions this node accepts. */
-        Set<Digest> choamMembers() {
-            return members(choam.context());
         }
 
         /**
@@ -338,20 +300,14 @@ final class ChoamCluster implements AutoCloseable {
      * the cluster, take the places of the last of them.
      */
     private Founding founding(List<ControlledIdentifierMember> identities, List<Digest> absent, Integer founderCount) {
-        var seats = DynamicContext.<Member>newBuilder()
-                                  .setBias(bias)
-                                  .setpByz(P_BYZ)
-                                  .setCardinality(cardinality)
-                                  .build()
-                                  .getRingCount();
+        var seats = GroupMember.seats(bias, cardinality);
         var founders = new ArrayList<>(identities.stream()
                                                  .map(ControlledIdentifierMember::getId)
                                                  .sorted()
                                                  .limit((founderCount == null ? seats : founderCount) - absent.size())
                                                  .toList());
         founders.addAll(absent);
-        var genesisData = Founding.settings(DigestAlgorithm.DEFAULT, settings.checkpointDelta(), List.of());
-        return new Founding(founders, genesisData, NONCE);
+        return GroupMember.founding(founders, settings, NONCE);
     }
 
     /** The founding every node was given. */
