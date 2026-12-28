@@ -795,25 +795,28 @@ public class CrossPartitionBalancePhaseTest {
     // Clock injection tests (Luciferase-mt7hi / bead .105)
     // -------------------------------------------------------------------------
 
-    /**
-     * Verify that execute() uses the injected clock for timing rather than the wall clock.
-     * With a fixed TestClock the reported elapsed time must be exactly 0 ms (no real time passes
-     * in the injected clock between startTime capture and the elapsed calculation).
-     */
+    /** A round is timed by the injected clock: what that advances while the round runs is what the round took. */
     @Test
     @Timeout(value = 60, unit = TimeUnit.SECONDS)
     public void testClockInjectionDeterminesExecuteTiming() {
-        var testClock = new TestClock(1_000_000L); // arbitrary fixed millis
+        var testClock = new TestClock(1_000_000L);
         phase.setClock(testClock);
+        // The round reads the ghosts once, to look for violations
+        var ghostLayer = new com.hellblazer.luciferase.lucien.forest.ghost.GhostLayer<MortonKey, LongEntityID, String>(
+            com.hellblazer.luciferase.lucien.forest.ghost.GhostType.FACES) {
+            @Override
+            public List<com.hellblazer.luciferase.lucien.forest.ghost.GhostElement<MortonKey, LongEntityID, String>>
+            getAllGhostElements() {
+                testClock.advance(250L);
+                return super.getAllGhostElements();
+            }
+        };
+        phase.setForestContext(forest, ghostLayer);
 
-        // Execute without forest context so the phase trivially converges in one round
         var result = phase.execute(forest, 0, 1);
 
-        assertNotNull(result, "execute() must return a non-null BalanceResult");
-        // The testClock never advances, so any elapsed stored in the result comes from it
-        // (not wall time).  The important assertion is that no NPE / UnsupportedOperationException
-        // is thrown — which would happen if System.nanoTime() were called on Clock.fixed(), or if
-        // the clock field were absent.  A successful return proves the injected clock was used.
+        assertTrue(result.successful(), result.message());
+        assertEquals(Duration.ofMillis(250), result.finalMetrics().totalTime());
     }
 
     /**

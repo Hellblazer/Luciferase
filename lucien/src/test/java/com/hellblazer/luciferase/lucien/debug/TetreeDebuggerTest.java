@@ -208,15 +208,30 @@ public class TetreeDebuggerTest {
     public void testTypeDistributionAtDifferentLevels() {
         var tetree = createSampleTetree();
         var debugger = new TetreeDebugger<>(tetree);
-        
-        // Test distribution at different levels
+        var counted = 0;
+
         for (byte level = 1; level <= 4; level++) {
-            var distribution = debugger.visualizeTetTypeDistribution(level);
-            assertNotNull(distribution);
-            
-            System.out.println(String.format("\nType Distribution at Level %d:", level));
-            System.out.println(distribution);
+            var nodes = new int[6];
+            var entities = new int[6];
+            for (var key : tetree.getSpatialKeys()) {
+                if (key.getLevel() == level) {
+                    var type = Tet.tetrahedron(key).type();
+                    nodes[type]++;
+                    entities[type] += tetree.getEntityIdsAt(key).size();
+                    counted += tetree.getEntityIdsAt(key).size();
+                }
+            }
+            var all = java.util.Arrays.stream(nodes).sum();
+            var expected = new StringBuilder(String.format("Tetrahedral Type Distribution at Level %d\n", level))
+                           .append("==========================================\n");
+            for (var type = 0; type <= 5; type++) {
+                expected.append(String.format("Type %d (S%d): %3d nodes (%5.1f%%), %4d entities\n", type, type,
+                                              nodes[type], all == 0 ? 0.0 : nodes[type] * 100.0 / all, entities[type]));
+            }
+
+            assertEquals(expected.toString(), debugger.visualizeTetTypeDistribution(level));
         }
+        assertEquals(tetree.entityCount(), counted, "every entity is in the distribution of its level");
     }
 
     @Test

@@ -74,6 +74,8 @@ public class Phase44ForestIntegrationFixture {
     private static final float DOMAIN_SIZE = 1000.0f;
     private static final int DEFAULT_ENTITY_COUNT = 150;
     private static final int DEFAULT_PARTITION_COUNT = 4;
+    /** The level of the cells the populated forest holds its entities in: cubes 32 on a side. */
+    public static final byte ENTITY_LEVEL = 16;
 
     // Test entity record
     public record TestEntity(UUID id, Point3f location, String data) {}
@@ -214,8 +216,8 @@ public class Phase44ForestIntegrationFixture {
      * Put a 2:1 violation into the forest: a local entity in a cell of {@code localLevel} below x = 512 and a ghost of
      * rank {@code ownerRank} in a cell of {@code ghostLevel} above it. The fixture's forest is one rank's tree and its
      * channel delivers nothing, so without this its ghost layer is empty and no check of it can find anything. Call
-     * after {@link #syncGhostLayer()}, on a forest created with no entities: the populated forest holds all of them in
-     * the root cell, which is itself two levels or more coarser than any ghost finer than level 1.
+     * after {@link #syncGhostLayer()}. A populated forest's clusters are around z = 500 and these cells at z = 10, so
+     * neither meets a cluster where the cells are level 13 or finer.
      *
      * @param ownerRank  the rank the ghost is of
      * @param slot       the row of cells along y; two violations take different slots
@@ -417,7 +419,7 @@ public class Phase44ForestIntegrationFixture {
                 octree.insert(
                     idGenerator.generateID(),
                     location,
-                    (byte) 0,  // Level 0
+                    ENTITY_LEVEL,
                     entity,
                     null       // No custom bounds
                 );

@@ -51,9 +51,17 @@ class P441IntegrationTestFixtureTest {
         // When: Configure fault handler
         var handler = fixture.configureFaultHandler();
 
-        // Then: Should create handler
-        assertNotNull(handler, "Handler should be created");
-        assertNotNull(handler.getConfiguration(), "Handler should have configuration");
+        // Then: it has the default configuration, and it is started: a failure put into it reaches a subscriber
+        assertEquals(com.hellblazer.luciferase.lucien.balancing.fault.FaultConfiguration.defaultConfig(),
+                     handler.getConfiguration());
+        var events = new java.util.concurrent.CopyOnWriteArrayList<
+            com.hellblazer.luciferase.lucien.balancing.fault.PartitionChangeEvent>();
+        handler.subscribeToChanges(events::add);
+        var partitionId = java.util.UUID.randomUUID();
+        handler.injectFailure(partitionId);
+        assertEquals(java.util.List.of(partitionId), events.stream().map(e -> e.partitionId()).toList());
+        assertEquals(com.hellblazer.luciferase.lucien.balancing.fault.PartitionStatus.SUSPECTED,
+                     handler.checkHealth(partitionId));
     }
 
     @Test

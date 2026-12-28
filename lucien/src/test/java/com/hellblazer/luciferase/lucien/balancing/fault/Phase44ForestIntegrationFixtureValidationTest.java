@@ -22,7 +22,11 @@ import org.junit.jupiter.api.Test;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import com.hellblazer.luciferase.lucien.Constants;
+import com.hellblazer.luciferase.lucien.octree.MortonKey;
+
 import javax.vecmath.Point3f;
+import java.util.List;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -56,10 +60,25 @@ public class Phase44ForestIntegrationFixtureValidationTest {
     }
 
     @Test
-    void testFixtureClassExists() {
-        // D.2 Acceptance: Fixture compiles without errors
-        assertNotNull(fixture, "Fixture should be instantiated");
-        log.info("✓ D.2: Phase44ForestIntegrationFixture class exists and compiles");
+    void theForestHoldsEveryEntityInALeafCellOfItsOwnPartition() {
+        fixture.createForest();
+
+        var index = fixture.getForest().getAllTrees().get(0).getSpatialIndex();
+        var held = 0;
+        for (var key : index.getSpatialKeys()) {
+            assertEquals(Phase44ForestIntegrationFixture.ENTITY_LEVEL, key.getLevel(), "no entity is held coarser");
+            for (var id : index.getEntityIdsAt(key)) {
+                var entity = index.getEntity(id);
+                var at = entity.location();
+                assertEquals(new MortonKey(Constants.calculateMortonIndex(at, key.getLevel()), key.getLevel()), key,
+                             "the cell holds its entity's location");
+                var region = fixture.getPartitionBoundaries().get(fixture.getPartitionForEntity(entity));
+                assertTrue(region.contains(at), () -> at + " is outside " + region);
+                held++;
+            }
+        }
+        assertEquals(148, held, "37 entities in each of four partitions");
+        assertEquals(148, fixture.getAllEntities().size());
     }
 
     @Test
@@ -166,21 +185,20 @@ public class Phase44ForestIntegrationFixtureValidationTest {
     }
 
     @Test
-    void testAcceptanceCriteriaDocumented() {
-        // Meta-test: Verify this test file validates D.2 acceptance criteria
+    void violationDetectionFindsTheViolationPutIntoAPopulatedForestAndNothingElse() {
+        fixture.createForest();
+        fixture.syncGhostLayer();
+        assertEquals(0, fixture.getGhostLayer().getNumGhostElements(), "one rank's tree has no ghost of another");
+        assertEquals(List.of(), fixture.findCurrentViolations());
+        fixture.assertBalanceInvariant();
 
-        var acceptanceCriteria = new String[] {
-            "Fixture compiles without errors",
-            "Forest creation works with real entities",  // Validated by method existence
-            "Ghost layer syncs correctly",                // Validated by method existence
-            "Violation detection returns expected results", // Validated by method existence
-            "All required helper methods exist"           // Validated explicitly
-        };
+        var violation = fixture.addViolation(1, 0, (byte) 13, (byte) 16);
 
-        for (var criterion : acceptanceCriteria) {
-            assertNotNull(criterion, "Each criterion should be testable");
-        }
-
-        log.info("✓ D.2: All acceptance criteria are validated by this test suite");
+        var found = fixture.findCurrentViolations();
+        assertEquals(1, found.size(), found::toString);
+        assertEquals(violation.localKey(), found.get(0).localKey());
+        assertEquals(violation.ghostKey(), found.get(0).ghostKey());
+        assertEquals(1, found.get(0).sourceRank());
+        assertThrows(AssertionError.class, fixture::assertBalanceInvariant);
     }
 }

@@ -554,88 +554,64 @@ public class TwoOneBalanceCheckerTest {
                    + distantTree.probes + " near=" + nearTree.probes);
     }
 
+    /**
+     * The fixture's own cells against a remote element three levels finer, just past a face of one of them: the
+     * violations are the cells whose cubes meet the remote one's.
+     */
     @Test
     public void testFindViolations_WithRealForestData() {
-        // Real integration test using Phase44ForestIntegrationFixture
         var fixture = new com.hellblazer.luciferase.lucien.balancing.fault.Phase44ForestIntegrationFixture();
-
-        // Create real distributed forest with Octree spatial structure
-        var distributedForest = fixture.createForest();
+        fixture.createForest();
         fixture.syncGhostLayer();
-
-        var ghostLayer = fixture.getGhostLayer();
         var forest = fixture.getForest();
+        var cells = forest.getAllTrees().get(0).getSpatialIndex().getSpatialKeys();
 
-        // Create a checker instance with the correct generic type for TestEntity
-        var testChecker = new TwoOneBalanceChecker<MortonKey, LongEntityID,
+        var at = fixture.getAllEntities().get(0).location();
+        byte level = com.hellblazer.luciferase.lucien.balancing.fault.Phase44ForestIntegrationFixture.ENTITY_LEVEL;
+        var side = com.hellblazer.luciferase.lucien.Constants.lengthAtLevel(level);
+        var past = new javax.vecmath.Point3f(((int) at.x / side + 1) * side, at.y, at.z);
+        var ghostKey = cell(past, (byte) (level + 3));
+        var meeting = cells.stream()
+                           .filter(key -> cubesMeet(key, ghostKey))
+                           .collect(java.util.stream.Collectors.toSet());
+        assertTrue(meeting.contains(cell(at, level)), "precondition: the remote cell is beside the entity's");
+
+        var checker = new TwoOneBalanceChecker<MortonKey, LongEntityID,
             com.hellblazer.luciferase.lucien.balancing.fault.Phase44ForestIntegrationFixture.TestEntity>();
-
-        // Create 2:1 balance violation by inserting elements at different levels
-        // Get first entity to find a location
-        var entities = fixture.getAllEntities();
-        assertFalse(entities.isEmpty(), "Should have test entities");
-
-        var firstEntity = entities.get(0);
-        var location = firstEntity.location();
-
-        // Insert a deep element (level 5) near existing elements
-        var octree = forest.getAllTrees().get(0).getSpatialIndex();
-        var deepLocation = new javax.vecmath.Point3f(
-            location.x + 10.0f,
-            location.y + 10.0f,
-            location.z + 10.0f
-        );
-        octree.insert(
-            new LongEntityID(9999L),
-            deepLocation,
-            (byte) 5,  // Deep level
-            new com.hellblazer.luciferase.lucien.balancing.fault.Phase44ForestIntegrationFixture.TestEntity(
-                java.util.UUID.randomUUID(),
-                deepLocation,
-                "deep-element"
-            ),
-            null
-        );
-
-        // Insert a shallow neighboring element (level 1) - this creates violation
-        var shallowLocation = new javax.vecmath.Point3f(
-            location.x + 15.0f,
-            location.y + 15.0f,
-            location.z + 15.0f
-        );
-        octree.insert(
-            new LongEntityID(9998L),
-            shallowLocation,
-            (byte) 1,  // Shallow level - difference of 4 levels
-            new com.hellblazer.luciferase.lucien.balancing.fault.Phase44ForestIntegrationFixture.TestEntity(
-                java.util.UUID.randomUUID(),
-                shallowLocation,
-                "shallow-element"
-            ),
-            null
-        );
-
-        // A remote element at level 5 beside the level-1 cell. The fixture holds a single tree, so it has no
-        // remote partition to make one; the local cells are the fixture's own.
-        var remoteLayer = new GhostLayer<MortonKey, LongEntityID,
+        var remote = new GhostLayer<MortonKey, LongEntityID,
             com.hellblazer.luciferase.lucien.balancing.fault.Phase44ForestIntegrationFixture.TestEntity>(
             com.hellblazer.luciferase.lucien.forest.ghost.GhostType.FACES);
-        var ghostKey = new MortonKey(
-            com.hellblazer.luciferase.lucien.Constants.calculateMortonIndex(shallowLocation, (byte) 5), (byte) 5);
-        remoteLayer.addGhostElement(new GhostElement<>(
+        remote.addGhostElement(new GhostElement<>(
             ghostKey, new LongEntityID(1000L),
             new com.hellblazer.luciferase.lucien.balancing.fault.Phase44ForestIntegrationFixture.TestEntity(
-                java.util.UUID.randomUUID(), shallowLocation, "remote-element"),
-            shallowLocation, 1, 0L));
+                java.util.UUID.randomUUID(), past, "remote-element"), past, 1, 0L));
 
-        var violations = testChecker.findViolations(remoteLayer, forest);
+        var violations = checker.findViolations(remote, forest);
 
-        assertTrue(violations.stream().anyMatch(v -> v.localKey().getLevel() == 1 && v.levelDifference() == 4),
-                   "the level-1 cell is four levels above the level-5 ghost: " + violations);
+        assertEquals(meeting, violations.stream().map(v -> v.localKey()).collect(java.util.stream.Collectors.toSet()));
+        assertEquals(meeting.size(), violations.size(), "each cell once");
         for (var violation : violations) {
             assertEquals(ghostKey, violation.ghostKey());
-            assertTrue(violation.levelDifference() > 1, "Level difference must be > 1");
+            assertEquals(3, violation.levelDifference());
             assertEquals(1, violation.sourceRank(), "Source rank is the ghost's owner");
         }
+    }
+
+    private static MortonKey cell(javax.vecmath.Point3f at, byte level) {
+        return new MortonKey(com.hellblazer.luciferase.lucien.Constants.calculateMortonIndex(at, level), level);
+    }
+
+    /** Whether the closed cubes of two Morton cells have a point in common. */
+    private static boolean cubesMeet(MortonKey one, MortonKey other) {
+        var a = com.hellblazer.luciferase.geometry.MortonCurve.decode(one.getMortonCode());
+        var b = com.hellblazer.luciferase.geometry.MortonCurve.decode(other.getMortonCode());
+        var sideA = com.hellblazer.luciferase.lucien.Constants.lengthAtLevel(one.getLevel());
+        var sideB = com.hellblazer.luciferase.lucien.Constants.lengthAtLevel(other.getLevel());
+        for (var axis = 0; axis < 3; axis++) {
+            if (a[axis] + sideA < b[axis] || b[axis] + sideB < a[axis]) {
+                return false;
+            }
+        }
+        return true;
     }
 }
