@@ -107,7 +107,11 @@ public class GCPauseMeasurement {
         running = false;
         if (pollingThread != null) {
             try {
-                pollingThread.join(5000);
+                pollingThread.join(10_000);
+                if (pollingThread.isAlive()) {
+                    // it still writes pauseDurations, so no figure read after this call would be final
+                    throw new AssertionError("the GC pause polling thread did not stop");
+                }
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
             }
