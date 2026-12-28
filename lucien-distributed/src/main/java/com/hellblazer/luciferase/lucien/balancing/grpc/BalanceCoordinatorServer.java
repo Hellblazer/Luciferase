@@ -241,7 +241,9 @@ public class BalanceCoordinatorServer extends BalanceCoordinatorGrpc.BalanceCoor
                     .setResponderRank(balanceProvider.getCurrentRank())
                     .setResponderTreeId(request.getRequesterTreeId())
                     .setRoundNumber(request.getRoundNumber())
-                    .setTimestamp(clock.currentTimeMillis());
+                    .setTimestamp(clock.currentTimeMillis())
+                    // an answer over the cap has been refused above, so no element is cut from this one
+                    .setComplete(balanceProvider.answersEveryAskedCell(request));
 
                 // Add ghost elements
                 for (var element : ghostElements) {
@@ -595,9 +597,13 @@ public class BalanceCoordinatorServer extends BalanceCoordinatorGrpc.BalanceCoor
      * Interface for providing access to balance state and related operations.
      * <p>
      * A provider's answer to a refinement request has to hold what the requester takes it to hold: every ghost this
-     * partition now has in the cells asked about, under the rank and tree ID it publishes them with, since a requester
-     * that is pushed its ghosts drops a coarser one only for an entity the answer places below it. The contract is stated
-     * at {@link com.hellblazer.luciferase.lucien.balancing.RefinementExchange#requestRefinementAsync} and in
+     * partition now has in the cells asked about, under the rank and tree ID it publishes them with. A requester that is
+     * pushed its ghosts retires, of those of this rank it held in the cells, or below one: on any answer, one in a cell
+     * that strictly contains a cell where the answer places the same entity, unless the answer also lists it in its own
+     * cell (an entity that spans both); on a complete answer, also every other one the answer does not list in its
+     * cell. An answer is complete when {@link #answersEveryAskedCell} is true. The
+     * contract is stated at
+     * {@link com.hellblazer.luciferase.lucien.balancing.RefinementExchange#requestRefinementAsync} and in
      * {@link com.hellblazer.luciferase.lucien.balancing.CrossPartitionBalancePhase}; {@link ForestBalanceProvider}
      * honours it from a partition's forest.
      */
@@ -632,6 +638,20 @@ public class BalanceCoordinatorServer extends BalanceCoordinatorGrpc.BalanceCoor
         default List<GhostElement> getGhostElementsForRefinement(RefinementRequest request, int maxElements) {
             var all = getGhostElementsForRefinement(request);
             return all.size() > maxElements + 1L ? all.subList(0, maxElements + 1) : all;
+        }
+
+        /**
+         * Whether the elements given for {@code request} are everything this partition holds in every cell it names. The
+         * requester then retires the ghosts of this rank it holds there that are not among them, so a provider that can
+         * leave one out, for any reason but failing the request, says false. The default is false: the requester then
+         * retires only the ghosts that a finer element of the same entity supersedes, and the ghost of an entity that
+         * has left a cell or this partition stays, with whatever violation stands against it.
+         *
+         * @param request the refinement request
+         * @return true if the answer is everything held in the asked cells
+         */
+        default boolean answersEveryAskedCell(RefinementRequest request) {
+            return false;
         }
 
         /**

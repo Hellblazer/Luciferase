@@ -299,6 +299,8 @@ public class CrossPartitionBalancePhaseTest {
         // owner (rank 2) is the side that must refine, so a remote request is warranted (D3).
         createProperViolation(ghostLayer, forest, (byte) 1, (byte) 3, 2);
         phase.setForestContext(forest, ghostLayer);
+        // The owner does not refine: what it answers it still holds is the coarse ghost
+        exchange.addMockResponse(2, new RefinementResponse<>(0, 2, 0L, 1, ghostLayer.getAllGhostElements(), false, 1L));
 
         var result = phase.execute(forest, 0, 4);
 

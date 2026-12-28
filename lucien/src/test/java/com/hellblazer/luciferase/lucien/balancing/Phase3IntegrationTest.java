@@ -369,6 +369,9 @@ public class Phase3IntegrationTest {
         var violation = fixture.addViolation(1, 0, (byte) 16, (byte) 13);
 
         var exchange = new MockRefinementExchange();
+        // The owner has not refined: what it answers it holds in the asked cells is still the coarse ghost
+        exchange.mockResponses.put(1, new RefinementResponse<>(0, 1, 0L, 1,
+                                                               fixture.getGhostLayer().getAllGhostElements(), false, 1L));
         var registry = new MockPartitionRegistry(4);
         var phase = new CrossPartitionBalancePhase<MortonKey, LongEntityID,
                 Phase44ForestIntegrationFixture.TestEntity>(exchange, registry, config);

@@ -43,9 +43,14 @@ public interface RefinementExchange<Key extends SpatialKey<Key>, ID extends Enti
      * future; an implementation releases the call to the remote partition when that happens.
      * <p>
      * The response carries the ghosts the remote partition now holds in the cells asked about, at or below them, each
-     * stamped with the rank and tree ID that partition publishes its ghosts under. Where ghosts are pushed, a ghost held
-     * of an entity is retired when the response places that entity, of that rank and tree, in a cell its own strictly
-     * contains. What a response leaves out stays as it is held.
+     * stamped with the rank and tree ID that partition publishes its ghosts under. A response that left one of them out,
+     * as one whose element could not be read does, or one from a partition that does not claim it left none out, says
+     * so with {@link RefinementResponse#complete()} false.
+     * <p>
+     * Where ghosts are pushed, a ghost of the target rank that was held in an asked cell, or below one, when the request
+     * was sent, and that the response does not hold in that cell, is retired if the response is complete, or if it
+     * places the same entity, of that tree, in a cell the ghost's cell strictly contains. Ghosts outside the asked
+     * cells, of other ranks, and those that arrived after the request was sent stay as they are.
      *
      * @param targetRank the rank of the target partition
      * @param treeId the tree ID to request refinement for

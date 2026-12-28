@@ -56,6 +56,22 @@ class ForestLoadBalancerMigrationTest {
         return new Fixture(new ForestLoadBalancer<>(), source, target, trees, positions);
     }
 
+    /** Content is what an entity carries and may be null: the entity moves all the same. */
+    @Test
+    void anEntityWithoutContentIsMigrated() {
+        var f = fixture(0);
+        var id = new LongEntityID(0);
+        var pos = new Point3f(100, 100, 100);
+        f.positions().put(id, pos);
+        f.source().insert(id, pos, LEVEL, null);
+        var plan = new ForestLoadBalancer.MigrationPlan<>(0, 1, java.util.Set.of(id), 0.5);
+
+        f.balancer().executeMigration(plan, f.trees(), (e, pt) -> pt.set(f.positions().get(e)));
+
+        assertTrue(f.target().containsEntity(id), "migrated to the target");
+        assertFalse(f.source().containsEntity(id), "and gone from the source");
+    }
+
     @Test
     void migrationPreservesEntityLevel() {
         var f = fixture(20);

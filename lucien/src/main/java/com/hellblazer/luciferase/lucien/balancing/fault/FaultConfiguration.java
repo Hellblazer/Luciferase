@@ -18,6 +18,9 @@ package com.hellblazer.luciferase.lucien.balancing.fault;
  * @param recoveryTimeoutMs Maximum time for a single recovery attempt (default 30000ms)
  * @param autoRecoveryEnabled Whether recovery initiates automatically on failure detection (default true)
  * @param maxConcurrentRecoveries Maximum number of concurrent partition recoveries (default 3)
+ * @param maxRecoveryDeclines How often a recovery its strategy declines is asked again before it is given up; not one
+ *                            of the retries (default 3). It applies only while other recoveries are in flight: one
+ *                            declined with none in flight is given up at once
  */
 public record FaultConfiguration(
     long suspectTimeoutMs,
@@ -25,8 +28,19 @@ public record FaultConfiguration(
     int maxRecoveryRetries,
     long recoveryTimeoutMs,
     boolean autoRecoveryEnabled,
-    int maxConcurrentRecoveries
+    int maxConcurrentRecoveries,
+    int maxRecoveryDeclines
 ) {
+
+    /** The default {@code maxRecoveryDeclines}. */
+    private static final int DEFAULT_MAX_DECLINES = 3;
+
+    /** A configuration with the default {@code maxRecoveryDeclines}. */
+    public FaultConfiguration(long suspectTimeoutMs, long failureConfirmationMs, int maxRecoveryRetries,
+                              long recoveryTimeoutMs, boolean autoRecoveryEnabled, int maxConcurrentRecoveries) {
+        this(suspectTimeoutMs, failureConfirmationMs, maxRecoveryRetries, recoveryTimeoutMs, autoRecoveryEnabled,
+             maxConcurrentRecoveries, DEFAULT_MAX_DECLINES);
+    }
 
     /**
      * Compact constructor with validation.
@@ -59,6 +73,11 @@ public record FaultConfiguration(
                 "maxConcurrentRecoveries must be at least 1, got: " + maxConcurrentRecoveries
             );
         }
+        if (maxRecoveryDeclines < 0) {
+            throw new IllegalArgumentException(
+                "maxRecoveryDeclines must be non-negative, got: " + maxRecoveryDeclines
+            );
+        }
     }
 
     /**
@@ -71,6 +90,7 @@ public record FaultConfiguration(
      *   <li>recoveryTimeoutMs: 30000 (30 seconds)</li>
      *   <li>autoRecoveryEnabled: true</li>
      *   <li>maxConcurrentRecoveries: 3</li>
+     *   <li>maxRecoveryDeclines: 3</li>
      * </ul>
      *
      * @return default configuration
@@ -99,7 +119,8 @@ public record FaultConfiguration(
             this.maxRecoveryRetries,
             this.recoveryTimeoutMs,
             this.autoRecoveryEnabled,
-            this.maxConcurrentRecoveries
+            this.maxConcurrentRecoveries,
+            this.maxRecoveryDeclines
         );
     }
 
@@ -116,7 +137,8 @@ public record FaultConfiguration(
             this.maxRecoveryRetries,
             this.recoveryTimeoutMs,
             this.autoRecoveryEnabled,
-            this.maxConcurrentRecoveries
+            this.maxConcurrentRecoveries,
+            this.maxRecoveryDeclines
         );
     }
 
@@ -133,7 +155,8 @@ public record FaultConfiguration(
             maxRecoveryRetries,
             this.recoveryTimeoutMs,
             this.autoRecoveryEnabled,
-            this.maxConcurrentRecoveries
+            this.maxConcurrentRecoveries,
+            this.maxRecoveryDeclines
         );
     }
 
@@ -150,7 +173,8 @@ public record FaultConfiguration(
             this.maxRecoveryRetries,
             recoveryTimeoutMs,
             this.autoRecoveryEnabled,
-            this.maxConcurrentRecoveries
+            this.maxConcurrentRecoveries,
+            this.maxRecoveryDeclines
         );
     }
 
@@ -167,7 +191,26 @@ public record FaultConfiguration(
             this.maxRecoveryRetries,
             this.recoveryTimeoutMs,
             autoRecoveryEnabled,
-            this.maxConcurrentRecoveries
+            this.maxConcurrentRecoveries,
+            this.maxRecoveryDeclines
+        );
+    }
+
+    /**
+     * Returns a new configuration with updated max recovery declines.
+     *
+     * @param maxRecoveryDeclines new max declines count
+     * @return new configuration instance
+     */
+    public FaultConfiguration withMaxDeclines(int maxRecoveryDeclines) {
+        return new FaultConfiguration(
+            this.suspectTimeoutMs,
+            this.failureConfirmationMs,
+            this.maxRecoveryRetries,
+            this.recoveryTimeoutMs,
+            this.autoRecoveryEnabled,
+            this.maxConcurrentRecoveries,
+            maxRecoveryDeclines
         );
     }
 
@@ -184,7 +227,8 @@ public record FaultConfiguration(
             this.maxRecoveryRetries,
             this.recoveryTimeoutMs,
             this.autoRecoveryEnabled,
-            maxConcurrentRecoveries
+            maxConcurrentRecoveries,
+            this.maxRecoveryDeclines
         );
     }
 }

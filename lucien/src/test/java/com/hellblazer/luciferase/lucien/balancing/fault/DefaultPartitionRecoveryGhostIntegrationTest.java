@@ -18,7 +18,16 @@
 package com.hellblazer.luciferase.lucien.balancing.fault;
 
 import com.hellblazer.luciferase.lucien.forest.ghost.DistributedGhostManager;
+import com.hellblazer.luciferase.lucien.entity.LongEntityID;
+import com.hellblazer.luciferase.lucien.forest.ghost.GhostElement;
 import com.hellblazer.luciferase.lucien.forest.ghost.GhostLayer;
+import com.hellblazer.luciferase.lucien.forest.ghost.GhostType;
+import com.hellblazer.luciferase.lucien.octree.Octree;
+import com.hellblazer.luciferase.lucien.forest.ghost.GhostChannel;
+import com.hellblazer.luciferase.lucien.forest.ghost.GhostBoundaryDetector;
+import com.hellblazer.luciferase.lucien.forest.ghost.GhostAlgorithm;
+import com.hellblazer.luciferase.lucien.entity.SequentialLongIDGenerator;
+import com.hellblazer.luciferase.lucien.octree.MortonKey;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
@@ -72,6 +81,61 @@ class DefaultPartitionRecoveryGhostIntegrationTest {
         assertFalse(result.success(), result::toString);
         assertTrue(result.statusMessage().contains("Ghost layer is null"), result::statusMessage);
         Mockito.verify(ghostManager).getGhostLayer();
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void aLayerWithAGhostOfAnUnknownRankFailsRecovery() throws Exception {
+        var result = recoverWith(9, java.util.OptionalInt.empty());
+
+        assertFalse(result.success(), result::toString);
+        assertTrue(result.statusMessage().contains("rank 9 is not in the topology"), result::statusMessage);
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void aLayerWithAGhostInAnotherRanksCellFailsRecovery() throws Exception {
+        var result = recoverWith(0, java.util.OptionalInt.of(1));
+
+        assertFalse(result.success(), result::toString);
+        assertTrue(result.statusMessage().contains("belongs to rank 1"), result::statusMessage);
+    }
+
+    /** The owner registered through a real manager, and held by its boundary detector, is the one validated against. */
+    @Test
+    @SuppressWarnings("unchecked")
+    void aCellRegisteredThroughTheRealManagerFailsRecovery() throws Exception {
+        var octree = new Octree<LongEntityID, String>(new SequentialLongIDGenerator());
+        var detector = new GhostBoundaryDetector<>(octree, octree.getNeighborDetector(), GhostType.FACES,
+                                                   GhostAlgorithm.MINIMAL);
+        GhostChannel<MortonKey, LongEntityID, String> channel = Mockito.mock(GhostChannel.class);
+        var manager = new DistributedGhostManager<>(octree, channel, detector);
+        var cell = new MortonKey(0L, (byte) 3);
+        manager.setElementOwner(cell, 1);
+        manager.getGhostLayer()
+               .addGhostElement(new GhostElement<>(cell, new LongEntityID(1L), "ghost", new javax.vecmath.Point3f(), 0,
+                                                   0L));
+        recovery.setGhostManager(manager);
+
+        var result = recovery.recover(partitionId, new SimpleFaultHandler(FaultConfiguration.defaultConfig()))
+                             .get(60, java.util.concurrent.TimeUnit.SECONDS);
+
+        assertFalse(result.success(), result::toString);
+        assertTrue(result.statusMessage().contains("belongs to rank 1"), result::statusMessage);
+    }
+
+    /** Recover with a layer of one ghost of {@code rank}, in a cell the manager has registered to {@code owner}. */
+    @SuppressWarnings("unchecked")
+    private RecoveryResult recoverWith(int rank, java.util.OptionalInt owner) throws Exception {
+        var layer = new GhostLayer<MortonKey, LongEntityID, String>(GhostType.FACES);
+        layer.addGhostElement(new GhostElement<>(new MortonKey(0L, (byte) 3), new LongEntityID(1L), "ghost",
+                                                 new javax.vecmath.Point3f(), rank, 0L));
+        DistributedGhostManager<MortonKey, LongEntityID, String> manager = Mockito.mock(DistributedGhostManager.class);
+        Mockito.when(manager.getGhostLayer()).thenReturn(layer);
+        Mockito.when(manager.registeredOwner(Mockito.any())).thenReturn(owner);
+        recovery.setGhostManager(manager);
+        return recovery.recover(partitionId, new SimpleFaultHandler(FaultConfiguration.defaultConfig()))
+                       .get(60, java.util.concurrent.TimeUnit.SECONDS);
     }
 
     /**

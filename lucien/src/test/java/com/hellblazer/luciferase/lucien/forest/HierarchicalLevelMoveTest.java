@@ -77,6 +77,19 @@ class HierarchicalLevelMoveTest extends ForestLockFixture {
         hierarchy.getTree(trees.get(level)).getSpatialIndex().getEntityManager().addChangeListener(told::accept);
     }
 
+    /** Content is what an entity carries and may be null: the entity changes level all the same. */
+    @Test
+    void anEntityWithoutContentChangesLevel() {
+        createLevels();
+        var moving = idGenerator.generateID();
+        hierarchy.insertAtLevel(moving, null, new Point3f(10, 10, 10), 2, null);
+
+        hierarchy.updateViewerPosition(NEAR);
+
+        assertEquals(List.of(0), heldAt(moving));
+        assertEquals(0, hierarchy.getEntityLevel(moving));
+    }
+
     /**
      * A second update made while the first is between its insert into the target and its removal from the source skips
      * the entity, without waiting for the first.

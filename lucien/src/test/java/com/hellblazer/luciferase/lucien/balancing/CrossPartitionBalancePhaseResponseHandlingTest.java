@@ -321,6 +321,55 @@ public class CrossPartitionBalancePhaseResponseHandlingTest {
         assertFalse(ghostLayer.getAllGhostElements().stream().anyMatch(g -> g.getSpatialKey().equals(coarseKey)));
     }
 
+    // The owner no longer holds the entity whose coarse ghost makes the violation. Its answer for the cell carries
+    // nothing, and the ghost has to go, or the violation stands until the rounds run out.
+    @Test
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
+    public void testPushModeRetiresTheGhostOfAnEntityTheOwnerNoLongerHolds() {
+        var local = new Octree<LongEntityID, String>(new SequentialLongIDGenerator());
+        local.insert(new Point3f(4097, 2060, 2060), (byte) 13, "fine");
+        forest.addTree(local);
+        var coarseKey = new MortonKey(Constants.calculateMortonIndex(new Point3f(4000, 2060, 2060), (byte) 10),
+                                      (byte) 10);
+        ghostLayer.addGhostElement(ghost(coarseKey, 7L, 1));
+        exchange.setResponseFactory((rank, treeId, round, level, keys) -> CompletableFuture.completedFuture(
+        RefinementResponse.ofAllHeld(0, rank, treeId, round, List.of(), false, 1L)));
+
+        var result = phase.execute(forest, 0, 2);
+
+        assertTrue(result.successful(), result.message());
+        assertEquals(2, result.finalMetrics().roundCount(), "one round to ask, one to find it balanced");
+        assertEquals(List.of(), ghostLayer.getAllGhostElements());
+    }
+
+    // A response retires only of what was held when its request was sent: a ghost that arrives while the request is
+    // out was not part of what was asked about, and stays.
+    @Test
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
+    public void testExecuteKeepsAGhostThatArrivesWhileTheRequestIsOut() {
+        var local = new Octree<LongEntityID, String>(new SequentialLongIDGenerator());
+        local.insert(new Point3f(4097, 2060, 2060), (byte) 13, "fine");
+        forest.addTree(local);
+        var coarseKey = new MortonKey(Constants.calculateMortonIndex(new Point3f(4000, 2060, 2060), (byte) 10),
+                                      (byte) 10);
+        var lateKey = new MortonKey(Constants.calculateMortonIndex(new Point3f(4000, 2060, 2060), (byte) 12),
+                                    (byte) 12); // in the asked cell, and in balance with the local one
+        ghostLayer.addGhostElement(ghost(coarseKey, 7L, 1));
+        var requests = new AtomicInteger();
+        exchange.setResponseFactory((rank, treeId, round, level, keys) -> {
+            if (requests.incrementAndGet() == 1) {
+                ghostLayer.addGhostElement(ghost(lateKey, 8L, 1));
+            }
+            return CompletableFuture.completedFuture(
+            RefinementResponse.ofAllHeld(0, rank, treeId, round, List.of(), false, 1L));
+        });
+
+        var result = phase.execute(forest, 0, 2);
+
+        assertTrue(result.successful(), result.message());
+        assertEquals(List.of(ghost(lateKey, 8L, 1)), ghostLayer.getAllGhostElements());
+    }
+
     // TEST 9: what a response retires. Only the responder's ghosts, and not those of a cell the response names too:
     // the owner still holds something in it.
     @Test
@@ -334,13 +383,13 @@ public class CrossPartitionBalancePhaseResponseHandlingTest {
         ghostLayer.addGhostElement(ghost(other, 3L, 1));
 
         phase.applyRefinementResponses(
-        new RefinementResponse<>(0, 1, 0L, 1, List.of(ghost(finer, 1L, 1)), false, 1L), coordinator);
+        RefinementResponse.ofAllHeld(0, 1, 0L, 1, List.of(ghost(finer, 1L, 1)), false, 1L), List.of(cell), coordinator);
         assertEquals(Set.of(ghost(finer, 1L, 1), ghost(cell, 2L, 2), ghost(other, 3L, 1)),
                      Set.copyOf(ghostLayer.getAllGhostElements()));
 
         phase.applyRefinementResponses(
         new RefinementResponse<>(0, 1, 0L, 2, List.of(ghost(other, 3L, 1), ghost(
-        new MortonKey(other.getMortonCode(), (byte) 4), 4L, 1)), false, 1L), coordinator);
+        new MortonKey(other.getMortonCode(), (byte) 4), 4L, 1)), false, 1L), List.of(other), coordinator);
         assertTrue(ghostLayer.getAllGhostElements().contains(ghost(other, 3L, 1)),
                    "a cell the response names is one the owner still holds");
     }
@@ -382,7 +431,7 @@ public class CrossPartitionBalancePhaseResponseHandlingTest {
         ghostLayer.addGhostElement(ghost(asked, 1L, 1));
 
         phase.applyRefinementResponses(
-        new RefinementResponse<>(0, 1, 0L, 1, List.of(ghost(asked, 1L, 1)), false, 1L), coordinator);
+        new RefinementResponse<>(0, 1, 0L, 1, List.of(ghost(asked, 1L, 1)), false, 1L), List.of(asked), coordinator);
 
         assertEquals(Set.of(ghost(coarse, 9L, 1), ghost(asked, 1L, 1)),
                      Set.copyOf(ghostLayer.getAllGhostElements()),
@@ -393,7 +442,7 @@ public class CrossPartitionBalancePhaseResponseHandlingTest {
     // retires the coarse ghosts it has finer cells for and no other
     @Test
     @Timeout(value = 60, unit = TimeUnit.SECONDS)
-    public void testAPartialResponseLeavesTheGhostsItHasNothingFinerFor() {
+    public void testAnIncompleteResponseRetiresOnlyWhatItSupersedes() {
         var coarse = new MortonKey(0L, (byte) 3);
         var child = new MortonKey(0L, (byte) 4);
         var grandchild = new MortonKey(0L, (byte) 5);
@@ -402,11 +451,31 @@ public class CrossPartitionBalancePhaseResponseHandlingTest {
         ghostLayer.addGhostElement(ghost(coarse, 3L, 1));
 
         phase.applyRefinementResponses(
-        new RefinementResponse<>(0, 1, 0L, 1, List.of(ghost(child, 1L, 1), ghost(grandchild, 3L, 1)), false, 1L),
-        coordinator);
+        new RefinementResponse<>(0, 1, 0L, 1, List.of(ghost(child, 1L, 1), ghost(grandchild, 3L, 1)), false, 1L, false),
+        List.of(coarse), coordinator);
 
         assertEquals(Set.of(ghost(child, 1L, 1), ghost(coarse, 2L, 1), ghost(grandchild, 3L, 1)),
                      Set.copyOf(ghostLayer.getAllGhostElements()));
+    }
+
+    // An answer that does not claim to carry all its responder holds says nothing of a ghost it leaves out, and one
+    // built without saying which claims nothing.
+    @Test
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
+    public void testOnlyAResponseOfAllHeldRetiresAGhostItLeavesOut() {
+        var cell = new MortonKey(0L, (byte) 3);
+        ghostLayer.addGhostElement(ghost(cell, 1L, 1));
+        var unsaid = new RefinementResponse<MortonKey, LongEntityID, String>(0, 1, 0L, 1, List.of(), false, 1L);
+
+        phase.applyRefinementResponses(unsaid, List.of(cell), coordinator);
+
+        assertFalse(unsaid.complete());
+        assertEquals(List.of(ghost(cell, 1L, 1)), ghostLayer.getAllGhostElements());
+
+        phase.applyRefinementResponses(
+        RefinementResponse.ofAllHeld(0, 1, 0L, 2, List.of(), false, 1L), List.of(cell), coordinator);
+
+        assertEquals(List.of(), ghostLayer.getAllGhostElements());
     }
 
     // TEST 13: two trees of one rank can each hold an entity of one ID in one cell. They are two ghosts.
@@ -418,12 +487,14 @@ public class CrossPartitionBalancePhaseResponseHandlingTest {
         ghostLayer.addGhostElement(treeGhost(cell, 7L));
 
         phase.applyRefinementResponses(
-        new RefinementResponse<>(0, 1, 0L, 1, List.of(treeGhost(cell, 8L)), false, 1L), coordinator);
+        new RefinementResponse<>(0, 1, 0L, 1, List.of(treeGhost(cell, 7L), treeGhost(cell, 8L)), false, 1L),
+        List.of(cell), coordinator);
         assertEquals(Set.of(treeGhost(cell, 7L), treeGhost(cell, 8L)), Set.copyOf(ghostLayer.getAllGhostElements()));
 
-        // What one tree split says nothing of the other's entity
+        // Tree 8 split its cell; tree 7 still holds its entity where it was
         phase.applyRefinementResponses(
-        new RefinementResponse<>(0, 1, 0L, 2, List.of(treeGhost(finer, 8L)), false, 1L), coordinator);
+        new RefinementResponse<>(0, 1, 0L, 2, List.of(treeGhost(cell, 7L), treeGhost(finer, 8L)), false, 1L),
+        List.of(cell), coordinator);
         assertEquals(Set.of(treeGhost(cell, 7L), treeGhost(finer, 8L)),
                      Set.copyOf(ghostLayer.getAllGhostElements()));
     }

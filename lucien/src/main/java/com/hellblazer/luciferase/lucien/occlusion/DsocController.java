@@ -919,12 +919,12 @@ public final class DsocController<Key extends SpatialKey<Key>, ID extends Entity
                         if (!visitedEntities.add(entityId)) {
                             continue;
                         }
-                        var content = core.entityManager().getEntityContent(entityId);
-                        if (content == null) {
-                            continue;
+                        var entity = core.entityManager().getEntity(entityId);
+                        if (entity == null) {
+                            continue; // removed since the node was read
                         }
-                        testEntity(frame, entityId, content, positions.get(i), explicitBounds.get(i), frustum,
-                                   cameraPosition, intersections);
+                        testEntity(frame, entityId, entity.getContent(), positions.get(i), explicitBounds.get(i),
+                                   frustum, cameraPosition, intersections);
                     }
                 }
 
@@ -938,10 +938,11 @@ public final class DsocController<Key extends SpatialKey<Key>, ID extends Entity
                         continue;
                     }
                     var entityPos = callback.getCachedEntityPosition(entityId);
-                    var content = core.entityManager().getEntityContent(entityId);
-                    if (entityPos != null && content != null && visitedEntities.add(entityId)) {
-                        testEntity(frame, entityId, content, entityPos, core.entityManager().getEntityBounds(entityId),
-                                   frustum, cameraPosition, intersections);
+                    var entity = core.entityManager().getEntity(entityId); // null once removed
+                    if (entityPos != null && entity != null && visitedEntities.add(entityId)) {
+                        testEntity(frame, entityId, entity.getContent(), entityPos,
+                                   core.entityManager().getEntityBounds(entityId), frustum, cameraPosition,
+                                   intersections);
                     }
                 }
 
@@ -972,17 +973,23 @@ public final class DsocController<Key extends SpatialKey<Key>, ID extends Entity
                                      Frustum3D frustum, Point3f cameraPosition,
                                      List<FrustumIntersection<ID, Content>> out, Set<ID> visited) {
         ids.sort(Comparator.comparingDouble(id -> {
-            var bounds = core.entityManager().getEntityBounds(id);
-            var box = bounds != null ? bounds : EntityBounds.point(callback.getCachedEntityPosition(id));
+            var box = core.entityManager().getEntityBounds(id);
+            if (box == null) {
+                var position = callback.getCachedEntityPosition(id);
+                if (position == null) {
+                    return Double.MAX_VALUE; // removed since its node was read
+                }
+                box = EntityBounds.point(position);
+            }
             var dx = cameraPosition.x - Math.max(box.getMinX(), Math.min(cameraPosition.x, box.getMaxX()));
             var dy = cameraPosition.y - Math.max(box.getMinY(), Math.min(cameraPosition.y, box.getMaxY()));
             var dz = cameraPosition.z - Math.max(box.getMinZ(), Math.min(cameraPosition.z, box.getMaxZ()));
             return dx * dx + dy * dy + dz * dz;
         }));
         for (var id : ids) {
-            var content = core.entityManager().getEntityContent(id);
-            if (content != null && visited.add(id)) {
-                testEntity(frame, id, content, callback.getCachedEntityPosition(id),
+            var entity = core.entityManager().getEntity(id);
+            if (entity != null && visited.add(id)) {
+                testEntity(frame, id, entity.getContent(), callback.getCachedEntityPosition(id),
                            core.entityManager().getEntityBounds(id), frustum, cameraPosition, out);
             }
         }
@@ -1030,11 +1037,8 @@ public final class DsocController<Key extends SpatialKey<Key>, ID extends Entity
             if (move == null) {
                 continue;
             }
+            // pendingFor has established that the entity is held; its content may be null
             var content = core.entityManager().getEntityContent(id);
-            if (content == null) {
-                deferredMoves.remove(id);
-                continue;
-            }
             if (!visited.add(id)) {
                 continue;
             }

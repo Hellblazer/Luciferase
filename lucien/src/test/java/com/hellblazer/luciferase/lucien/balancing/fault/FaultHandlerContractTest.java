@@ -9,6 +9,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -265,12 +266,79 @@ class FaultHandlerContractTest {
         assertEquals(List.of(), delivered, "so none is announced");
     }
 
+    /** The status is decided with the start: one marked healthy while its strategy was being asked is left alone. */
+    @ParameterizedTest
+    @MethodSource("handlers")
+    void aPartitionMarkedHealthyWhileItsRecoveryIsBeingStartedIsNotRecovered(Supplier<FaultHandler> supplier)
+    throws Exception {
+        var handler = supplier.get();
+        handler.start();
+        var id = UUID.randomUUID();
+        var asked = new CountDownLatch(1);
+        var answer = new CountDownLatch(1);
+        var recovery = new CountingRecovery(true);
+        recovery.whenAsked = () -> {
+            asked.countDown();
+            try {
+                assertTrue(answer.await(10, TimeUnit.SECONDS));
+            } catch (InterruptedException e) {
+                throw new IllegalStateException(e);
+            }
+        };
+        handler.registerRecovery(id, recovery);
+        handler.reportPartitionFailed(id);
+        var delivered = subscribe(handler);
+
+        var starting = new CompletableFuture<Boolean>();
+        var starter = new Thread(() -> handler.initiateRecovery(id).whenComplete((ran, thrown) -> {
+            if (thrown == null) {
+                starting.complete(ran);
+            } else {
+                starting.completeExceptionally(thrown);
+            }
+        }));
+        starter.setDaemon(true);
+        starter.start();
+        assertTrue(asked.await(10, TimeUnit.SECONDS));
+        handler.markHealthy(id);
+        answer.countDown();
+
+        assertFalse(starting.get(10, TimeUnit.SECONDS));
+        assertEquals(0, recovery.runs.get());
+        assertEquals(0, handler.getMetrics(id).recoveryAttempts());
+        assertEquals(List.of("FAILED -> HEALTHY"), delivered, "nothing announced after it was marked healthy");
+    }
+
+    /** What a listener raises on its own partition is delivered after the event it was given, in order. */
+    @ParameterizedTest
+    @MethodSource("handlers")
+    void anEventAListenerRaisesIsDeliveredAfterTheOneItWasGiven(Supplier<FaultHandler> supplier) {
+        var handler = supplier.get();
+        handler.start();
+        var id = UUID.randomUUID();
+        handler.markHealthy(id);
+        var seen = new ArrayList<String>();
+        handler.subscribeToChanges(event -> {
+            seen.add("in " + event.newStatus());
+            if (event.newStatus() == PartitionStatus.FAILED) {
+                handler.markHealthy(id);
+            }
+            seen.add("out " + event.newStatus());
+        });
+
+        handler.reportPartitionFailed(id);
+
+        assertEquals(List.of("in FAILED", "out FAILED", "in HEALTHY", "out HEALTHY"), seen);
+    }
+
     /** A recovery that ends at once, or declines, and counts how often it ran. */
     private static final class CountingRecovery implements PartitionRecovery {
         private final AtomicInteger runs = new AtomicInteger();
         private final boolean       accepts;
 
         private final boolean       succeeds;
+        private volatile Runnable   whenAsked = () -> {
+        };
 
         private CountingRecovery() {
             this(true);
@@ -295,6 +363,7 @@ class FaultHandlerContractTest {
 
         @Override
         public boolean canRecover(UUID partitionId, FaultHandler handler) {
+            whenAsked.run();
             return accepts;
         }
 

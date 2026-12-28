@@ -4054,6 +4054,20 @@ implements SpatialIndex<Key, ID, Content>,
     // RDR-008 P6: shouldUseStackBasedBuilder moved into EntityLifecycleManager.
 
     /**
+     * Show one entity of a node's list to the visitor. An ID whose entity is gone (removed since the list was read, or
+     * directly from the entity manager, which leaves the ID in its nodes) is not shown.
+     */
+    private void visitEntity(TreeVisitor<Key, ID, Content> visitor, ID entityId, Key nodeIndex, int level,
+                             TraversalContext<Key, ID> context) {
+        var entity = entityManager.getEntity(entityId);
+        if (entity == null) {
+            return;
+        }
+        visitor.visitEntity(entityId, entity.getContent(), nodeIndex, level);
+        context.incrementEntitiesVisited();
+    }
+
+    /**
      * Traverse a single node and its children recursively.
      *
      * @param level      the level reported to the visitor for this node
@@ -4099,8 +4113,7 @@ implements SpatialIndex<Key, ID, Content>,
             if (visitor.visitNode(spatialNode, level, parentIndex)) {
                 if (visitor.shouldVisitEntities()) {
                     for (ID entityId : node.getEntityIds()) {
-                        visitor.visitEntity(entityId, entityManager.getEntityContent(entityId), nodeIndex, level);
-                        context.incrementEntitiesVisited();
+                        visitEntity(visitor, entityId, nodeIndex, level, context);
                     }
                 }
                 visitor.leaveNode(spatialNode, level, childCount);
@@ -4114,9 +4127,7 @@ implements SpatialIndex<Key, ID, Content>,
         // Visit entities if requested
         if (shouldContinue && visitor.shouldVisitEntities()) {
             for (ID entityId : node.getEntityIds()) {
-                Content content = entityManager.getEntityContent(entityId);
-                visitor.visitEntity(entityId, content, nodeIndex, level);
-                context.incrementEntitiesVisited();
+                visitEntity(visitor, entityId, nodeIndex, level, context);
             }
         }
 

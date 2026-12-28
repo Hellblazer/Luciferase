@@ -16,6 +16,10 @@
  */
 package com.hellblazer.luciferase.lucien.migration;
 
+import org.slf4j.LoggerFactory;
+import ch.qos.logback.core.read.ListAppender;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.classic.Level;
 import com.hellblazer.luciferase.lucien.entity.LongEntityID;
 import com.hellblazer.luciferase.lucien.entity.SequentialLongIDGenerator;
 import com.hellblazer.luciferase.lucien.octree.MortonKey;
@@ -264,63 +268,45 @@ public class SpatialIndexConverterTest {
         assertEquals(size, tetree.entityCount());
     }
 
-    // ---- Bead .16: null-content entity must not inflate processedCount ----
+    // ---- an entity without content is an entity (Luciferase-nojc7) ----
 
     @Test
-    public void testNullContentEntityNotCountedAsSuccess() {
-        // Build an octree with one real entity, then manually poison a second entity whose
-        // content lookup will return null (simulated via a subclass that returns null for one ID).
+    public void testEntityWithoutContentIsConverted() {
         var idGenerator = new SequentialLongIDGenerator();
+        var source = new Octree<LongEntityID, String>(idGenerator, 5, (byte) 4);
+        var real = source.insert(new Point3f(50, 50, 50), (byte) 2, "present");
+        var bare = source.insert(new Point3f(80, 80, 80), (byte) 2, null);
 
-        // We cannot easily inject a null from the real Octree API, so we test via batchConvert
-        // with an EntityData carrying null content — the target index receives null content.
-        // The deeper null-content path in migrateEntities is exercised by verifying that
-        // the converter's success counter only counts the non-null entity.
+        var tetree = SpatialIndexConverter.octreeToTetree(source, idGenerator);
 
-        // Insert one entity with non-null content and one with null content via EntityData batch
-        var goodId = idGenerator.generateID();
-        var nullId = idGenerator.generateID();
-        var entities = new java.util.ArrayList<SpatialIndexConverter.EntityData<LongEntityID, String>>();
-        entities.add(new SpatialIndexConverter.EntityData<>(goodId, new Point3f(10, 10, 10), (byte) 2, "valid"));
-        entities.add(new SpatialIndexConverter.EntityData<>(nullId, new Point3f(20, 20, 20), (byte) 2, null));
-
-        // batchConvert inserts unconditionally — this tests the EntityData path, not migrateEntities.
-        // To test migrateEntities we use a NullContentOctree helper that returns null for one entity.
-        var nullOctree = new NullContentOctree(idGenerator);
-        var realId = nullOctree.insert(new Point3f(50, 50, 50), (byte) 2, "present");
-        var ghostId = nullOctree.insertGhostWithNullContent(new Point3f(80, 80, 80), (byte) 2, idGenerator);
-
-        var tetree = SpatialIndexConverter.octreeToTetree(nullOctree, idGenerator);
-
-        // Only the entity with real content should be in the target
-        assertTrue(tetree.containsEntity(realId), "Real entity must survive conversion");
-        assertFalse(tetree.containsEntity(ghostId), "Null-content entity must NOT appear in target");
-        // Entity count reflects only successful (non-null) migrations
-        assertEquals(1, tetree.entityCount(),
-                     "processedCount / entityCount must equal number of entities with non-null content");
+        assertEquals(2, tetree.entityCount());
+        assertTrue(tetree.containsEntity(bare), "the entity without content must survive conversion");
+        assertNull(tetree.getEntity(bare));
+        assertEquals("present", tetree.getEntity(real));
     }
 
-    /** Octree subclass that can produce a null-content entity for testing .16 */
-    private static class NullContentOctree extends Octree<LongEntityID, String> {
-        private LongEntityID nullContentId;
+    @Test
+    public void testEntityWithoutContentIsConvertedToTetreeWithProgress() {
+        var idGenerator = new SequentialLongIDGenerator();
+        var source = new Octree<LongEntityID, String>(idGenerator, 5, (byte) 4);
+        var bare = source.insert(new Point3f(80, 80, 80), (byte) 2, null);
 
-        NullContentOctree(SequentialLongIDGenerator gen) {
-            super(gen, 5, (byte) 4);
-        }
+        var converted = (Tetree<LongEntityID, String>) SpatialIndexConverter.<LongEntityID, String>convertWithProgress(
+        source, SpatialIndexConverter.SpatialIndexType.TETREE, idGenerator, null);
 
-        /** Insert a position into the tree but record its ID so getEntity returns null. */
-        LongEntityID insertGhostWithNullContent(Point3f pos, byte level, SequentialLongIDGenerator gen) {
-            nullContentId = insert(pos, level, "__SENTINEL__");
-            return nullContentId;
-        }
+        assertTrue(converted.containsEntity(bare));
+    }
 
-        @Override
-        public String getEntity(LongEntityID entityId) {
-            if (entityId.equals(nullContentId)) {
-                return null;
-            }
-            return super.getEntity(entityId);
-        }
+    @Test
+    public void testEntityWithoutContentIsConvertedToOctreeWithProgress() {
+        var idGenerator = new SequentialLongIDGenerator();
+        var source = new Tetree<LongEntityID, String>(idGenerator, 5, (byte) 4);
+        var bare = source.insert(new Point3f(80, 80, 80), (byte) 2, null);
+
+        var converted = (Octree<LongEntityID, String>) SpatialIndexConverter.<LongEntityID, String>convertWithProgress(
+        source, SpatialIndexConverter.SpatialIndexType.OCTREE, idGenerator, null);
+
+        assertTrue(converted.containsEntity(bare));
     }
 
     // ---- Bead .17: spanning entity must be preserved at all source levels ----
@@ -638,4 +624,148 @@ public class SpatialIndexConverterTest {
         return octree;
     }
 
+    // ---- an entity gone from the source is not migrated, and not counted as migrated (Luciferase-7wzml.16) ----
+
+    /** When a source loses an entity: before it is reached, or between the reading of its record and its locations. */
+    private enum Loses { AFTER_THE_SNAPSHOT, AT_ITS_LOCATIONS }
+
+    private static final int ENTITIES = 100;
+
+    @Test
+    public void testAnEntityGoneDuringConversionIsSkipped() {
+        for (var when : Loses.values()) {
+            var source = new LosingOctree(when);
+            var victim = fill(source);
+            source.victim = victim;
+            var logger = (ch.qos.logback.classic.Logger) LoggerFactory.getLogger(SpatialIndexConverter.class);
+            var level = logger.getLevel();
+            var appender = new ListAppender<ILoggingEvent>();
+            appender.start();
+            logger.setLevel(Level.INFO);
+            logger.addAppender(appender);
+            try {
+                var tetree = SpatialIndexConverter.octreeToTetree(source, new SequentialLongIDGenerator());
+
+                assertEquals(ENTITIES - 1, tetree.entityCount(), when::toString);
+                assertFalse(tetree.containsEntity(victim), when::toString);
+                var counted = "Total entities: 100, Successful: 99, Skipped (gone from the source): 1, Failed: 0";
+                assertTrue(appender.list.stream().anyMatch(e -> e.getFormattedMessage().equals(counted)),
+                           () -> when + ": " + appender.list.stream().map(ILoggingEvent::getFormattedMessage).toList());
+            } finally {
+                logger.detachAppender(appender);
+                logger.setLevel(level);
+            }
+        }
+    }
+
+    @Test
+    public void testAnEntityGoneDuringConversionToTetreeWithProgressIsSkipped() {
+        for (var when : Loses.values()) {
+            var source = new LosingOctree(when);
+            var victim = fill(source);
+            source.victim = victim;
+            var progress = new Progress();
+
+            var tetree = (Tetree<LongEntityID, String>) SpatialIndexConverter.<LongEntityID, String>convertWithProgress(
+            source, SpatialIndexConverter.SpatialIndexType.TETREE, new SequentialLongIDGenerator(), progress);
+
+            assertEquals(ENTITIES - 1, tetree.entityCount(), when::toString);
+            assertFalse(tetree.containsEntity(victim), when::toString);
+            assertEquals(List.of(), progress.processed, () -> when + ": the hundredth was not processed");
+        }
+    }
+
+    @Test
+    public void testAnEntityGoneDuringConversionToOctreeWithProgressIsSkipped() {
+        for (var when : Loses.values()) {
+            var source = new LosingTetree(when);
+            var victim = fill(source);
+            source.victim = victim;
+            var progress = new Progress();
+
+            var octree = (Octree<LongEntityID, String>) SpatialIndexConverter.<LongEntityID, String>convertWithProgress(
+            source, SpatialIndexConverter.SpatialIndexType.OCTREE, new SequentialLongIDGenerator(), progress);
+
+            assertEquals(ENTITIES - 1, octree.entityCount(), when::toString);
+            assertFalse(octree.containsEntity(victim), when::toString);
+            assertEquals(List.of(), progress.processed, () -> when + ": the hundredth was not processed");
+        }
+    }
+
+    /** Put {@link #ENTITIES} entities in {@code source} and answer with the last. */
+    private static LongEntityID fill(com.hellblazer.luciferase.lucien.SpatialIndex<?, LongEntityID, String> source) {
+        LongEntityID last = null;
+        for (var i = 0; i < ENTITIES; i++) {
+            last = source.insert(new Point3f(100 + 40 * i, 100, 100), (byte) 10, "entity " + i);
+        }
+        return last;
+    }
+
+    private static final class Progress implements SpatialIndexConverter.ProgressCallback {
+        private final List<Integer> processed = new ArrayList<>();
+
+        @Override
+        public void onProgress(int count, int total) {
+            processed.add(count);
+        }
+
+        @Override
+        public void onComplete(int total) {
+        }
+    }
+
+    private static final class LosingOctree extends Octree<LongEntityID, String> {
+        private final Loses  when;
+        private LongEntityID victim;
+
+        LosingOctree(Loses when) {
+            super(new SequentialLongIDGenerator());
+            this.when = when;
+        }
+
+        @Override
+        public Map<LongEntityID, Point3f> getEntitiesWithPositions() {
+            var snapshot = super.getEntitiesWithPositions();
+            if (when == Loses.AFTER_THE_SNAPSHOT) {
+                removeEntity(victim);
+            }
+            return snapshot;
+        }
+
+        @Override
+        public java.util.Set<MortonKey> getEntityLocations(LongEntityID entityId) {
+            if (when == Loses.AT_ITS_LOCATIONS && entityId.equals(victim) && containsEntity(victim)) {
+                removeEntity(victim);
+            }
+            return super.getEntityLocations(entityId);
+        }
+    }
+
+    private static final class LosingTetree extends Tetree<LongEntityID, String> {
+        private final Loses  when;
+        private LongEntityID victim;
+
+        LosingTetree(Loses when) {
+            super(new SequentialLongIDGenerator());
+            this.when = when;
+        }
+
+        @Override
+        public Map<LongEntityID, Point3f> getEntitiesWithPositions() {
+            var snapshot = super.getEntitiesWithPositions();
+            if (when == Loses.AFTER_THE_SNAPSHOT) {
+                removeEntity(victim);
+            }
+            return snapshot;
+        }
+
+        @Override
+        public java.util.Set<com.hellblazer.luciferase.lucien.tetree.TetreeKey<? extends com.hellblazer.luciferase.lucien.tetree.TetreeKey<?>>> getEntityLocations(
+        LongEntityID entityId) {
+            if (when == Loses.AT_ITS_LOCATIONS && entityId.equals(victim) && containsEntity(victim)) {
+                removeEntity(victim);
+            }
+            return super.getEntityLocations(entityId);
+        }
+    }
 }

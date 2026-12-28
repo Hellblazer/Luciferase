@@ -354,7 +354,7 @@ public class ForestEntityManager<Key extends SpatialKey<Key>, ID extends EntityI
      * entity goes into the leaf below it for its position.
      *
      * @param entityId the entity ID
-     * @param content  the entity content
+     * @param content  the entity content, which may be null
      * @param position the entity position
      * @param bounds   optional entity bounds
      * @return the tree ID where the entity was inserted, or null if insertion failed
@@ -398,7 +398,7 @@ public class ForestEntityManager<Key extends SpatialKey<Key>, ID extends EntityI
      *
      * @param namedTreeId the tree to insert into
      * @param entityId the entity ID
-     * @param content  the entity content
+     * @param content  the entity content, which may be null
      * @param position the entity position
      * @param bounds   optional entity bounds
      * @return the ID of the tree that took the entity, or null if the entity already exists or the tree is not in the
@@ -950,7 +950,7 @@ public class ForestEntityManager<Key extends SpatialKey<Key>, ID extends EntityI
      * Get entity content by ID.
      *
      * @param entityId the entity ID
-     * @return the entity content, or null if not found
+     * @return the entity content; null if the entity is not held, or if it is held and has no content
      */
     public Content getEntityContent(ID entityId) {
         lock.readLock().lock();

@@ -376,7 +376,8 @@ public class ForestLoadBalancer<Key extends SpatialKey<Key>, ID extends com.hell
      *
      * <p>Entities are re-inserted at their <em>source refinement level</em> (recovered from
      * {@link SpatialIndex#getEntityLocations}), not a hardcoded level 0 — preserving each entity's level
-     * across the migration. A spanned entity takes the level it was spanned at with it.
+     * across the migration. A spanned entity takes the level it was spanned at with it. An entity that has no content
+     * moves as any other; one passed over for being gone is one its source no longer holds.
      *
      * <p>Each entity goes into the target before it leaves its source, so one the target refuses, or whose ID the target
      * already holds, stays in its source. It takes its bounds, movement history and collision shape with it; a target
@@ -430,8 +431,8 @@ public class ForestLoadBalancer<Key extends SpatialKey<Key>, ID extends com.hell
                                  plan.getSourceTreeId(), plan.getTargetTreeId(), closed);
                         continue;
                     }
-                    var content = sourceTree.getEntity(entityId);
-                    if (content == null) {
+                    // Content may be null: whether the source holds the entity is asked for itself
+                    if (!sourceTree.containsEntity(entityId)) {
                         continue;
                     }
                     // A move DSOC has deferred is pending in the source's index, and would be dropped with the entity

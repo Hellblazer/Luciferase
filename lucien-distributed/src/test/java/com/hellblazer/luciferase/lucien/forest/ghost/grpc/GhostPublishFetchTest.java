@@ -123,6 +123,26 @@ class GhostPublishFetchTest {
     private record Ghost(int owner, MortonKey key, long id, Point3f position, String content) {
     }
 
+    @Test
+    void aFetchCarriesAnEntityThatHasNoContent() throws Exception {
+        var publisher = node(0, new Text());
+        var asker = node(1, new Text());
+        publisher.insert(1, 0, 0, 0, "a");
+        publisher.insert(2, 0, 0, 0, null);
+        publisher.ownedBy(1, 1);
+        publisher.manager.publish();
+        asker.manager.addKnownProcess(0);
+
+        assertTrue(asker.sync().complete());
+
+        assertEquals(Set.of("1=a", "2=null"),
+                     asker.manager.getGhostLayer()
+                                  .getAllGhostElements()
+                                  .stream()
+                                  .map(g -> g.getEntityId().getValue() + "=" + g.getContent())
+                                  .collect(Collectors.toSet()));
+    }
+
     /** The transport loses and alters nothing: an in-process exchange of the same scan gives the same ghosts. */
     @Test
     void publishAndFetchGivesEveryRankTheGhostsThatAnInProcessExchangeGivesIt() throws Exception {
@@ -674,11 +694,14 @@ class GhostPublishFetchTest {
         @Override
         public byte[] serialize(String content) {
             onSerialize.get().accept(content);
-            return content.getBytes(StandardCharsets.UTF_8);
+            return content == null ? new byte[0] : content.getBytes(StandardCharsets.UTF_8);
         }
 
         @Override
         public String deserialize(byte[] bytes) {
+            if (bytes.length == 0) {
+                return null;
+            }
             var content = new String(bytes, StandardCharsets.UTF_8);
             if (content.equals(poison)) {
                 throw new IllegalStateException("cannot read " + content);

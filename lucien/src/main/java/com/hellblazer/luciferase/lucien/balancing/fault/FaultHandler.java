@@ -9,7 +9,7 @@ import java.util.function.Consumer;
  * <p>
  * FaultHandler provides a unified contract for:
  * <ul>
- *   <li><b>Fault Detection</b>: Monitor partition health via heartbeats, barriers, and ghost sync</li>
+ *   <li><b>Fault Detection</b>: Take reports of heartbeat, barrier and ghost sync failures</li>
  *   <li><b>Health Marking</b>: Track partition status transitions (HEALTHY, SUSPECTED, FAILED)</li>
  *   <li><b>Failure Reporting</b>: Accept barrier timeout, sync failure, and heartbeat failure reports</li>
  *   <li><b>Recovery Coordination</b>: Trigger and monitor partition recovery processes</li>
@@ -23,10 +23,14 @@ import java.util.function.Consumer;
  * <pre>
  * HEALTHY → SUSPECTED (barrier timeout, sync failure, heartbeat miss)
  * HEALTHY → FAILED (definitive failure: {@link #reportPartitionFailed})
- * SUSPECTED → HEALTHY (false alarm, partition recovers)
- * SUSPECTED → FAILED (failure confirmation threshold exceeded)
- * FAILED → HEALTHY (recovery successful - coordinated by PartitionRecovery)
+ * SUSPECTED → HEALTHY ({@link #markHealthy}, or a recovery reported successful)
+ * SUSPECTED → FAILED (failure confirmed, definitive failure, or a recovery reported failed)
+ * FAILED → HEALTHY ({@link #markHealthy}, or a recovery reported successful)
  * </pre>
+ * How many reports suspect a partition, and what confirms its failure, is the implementation's:
+ * {@link SimpleFaultHandler} goes one step for each report; {@link DefaultFaultHandler} suspects after two consecutive
+ * barrier timeouts or sync failures. It fails a suspected partition when {@link DefaultFaultHandler#checkTimeouts}
+ * finds its confirmation time passed; {@link #reportPartitionFailed} and a recovery reported failed fail one too.
  * <p>
  * <b>Note</b>: Recovery phases are tracked separately via {@link RecoveryPhase}.
  * PartitionStatus only tracks fault detection state (HEALTHY, SUSPECTED, FAILED).
@@ -65,8 +69,7 @@ public interface FaultHandler {
      * Check health of a specific partition.
      * <p>
      * Returns current status WITHOUT changing state (pure query operation).
-     * Status is determined from recent heartbeats, barrier synchronization,
-     * and ghost layer communication.
+     * The status is what the reports and recovery outcomes so far have made it.
      *
      * @param partitionId partition to check
      * @return current PartitionStatus, or null if partition unknown
@@ -87,7 +90,9 @@ public interface FaultHandler {
     /**
      * Subscribe to partition state changes.
      * <p>
-     * Callback is invoked whenever status transitions occur (e.g., HEALTHY → SUSPECTED).
+     * Callback is invoked whenever status transitions occur (e.g., HEALTHY → SUSPECTED), and for a partition's
+     * registration by {@link #markHealthy}, the outcome of a recovery and, in {@link SimpleFaultHandler}, its start;
+     * those may be from a status to the same one.
      * <p>
      * Multiple subscriptions are supported. Events are delivered to all active subscribers.
      * <p>
@@ -100,7 +105,10 @@ public interface FaultHandler {
      * made it returns, unless that partition's events are being delivered already, by another thread or further up this
      * one's stack. The call then returns at once, and the thread delivering gives the event out after those before it.
      * So a listener may wait for another thread's report on the same partition, or report itself; it should return
-     * quickly, since the events behind it wait. Different partitions' events are delivered concurrently.
+     * quickly, since the events behind it wait. What it raises on that partition is delivered after the event it was
+     * given, in order, not inside it. Delivery is not bounded: a listener that raises a new event of the partition for
+     * every one it is given (one that marks it healthy and reports it failed again, say) keeps the delivering thread for
+     * ever, and that is the listener's defect. Different partitions' events are delivered concurrently.
      *
      * @param consumer receives PartitionChangeEvent for each transition
      * @return subscription handle for unsubscribe
@@ -132,8 +140,8 @@ public interface FaultHandler {
      * Report barrier timeout for a partition.
      * <p>
      * Indicates synchronization failure, not necessarily node failure (may be
-     * temporary network delay or system load). If repeated timeouts occur,
-     * partition transitions HEALTHY → SUSPECTED → FAILED.
+     * temporary network delay or system load). Repeated timeouts move the partition
+     * towards FAILED, as the state transitions above say.
      * <p>
      * Called by barrier coordination layer (e.g., FaultAwarePartitionRegistry).
      *
@@ -145,8 +153,7 @@ public interface FaultHandler {
      * Report ghost sync failure for a partition.
      * <p>
      * Indicates ghost element synchronization failed (network error, serialization
-     * failure, or partition unreachable). May trigger cascading failure detection
-     * if multiple syncs fail across partitions.
+     * failure, or partition unreachable). It is counted against this partition alone.
      * <p>
      * Called by ghost manager during boundary synchronization.
      *
@@ -202,8 +209,12 @@ public interface FaultHandler {
     /**
      * Register recovery strategy for a partition.
      * <p>
-     * Called by RecoveryCoordinator to bind partition-specific recovery logic.
-     * When partition fails, registered recovery is invoked automatically.
+     * Binds partition-specific recovery logic. The handler does not run it by itself
+     * when the partition fails: {@link #initiateRecovery} does.
+     * {@link FaultTolerantDistributedForest} runs it for the failures it is told of,
+     * through {@link SimpleFaultHandler}'s {@code startRecovery}, which
+     * {@code initiateRecovery} is built on: an override of {@code initiateRecovery}
+     * is not run by the forest.
      * <p>
      * Overwrites any previously registered recovery for this partition.
      *
@@ -223,7 +234,8 @@ public interface FaultHandler {
      * if recovery failed, the strategy declines, or the partition is HEALTHY or
      * unknown, in which case the strategy is not run. A recovery attempt is counted, and announced by an
      * implementation that announces one, only when the recovery is started: not when the strategy declines. A recovery
-     * so started is in progress until {@link #notifyRecoveryComplete} reports it.
+     * so started is in progress until {@link #notifyRecoveryComplete} reports it. The status is decided as the recovery
+     * starts: a partition marked healthy before that, while its strategy was being asked, is not recovered.
      *
      * @param partitionId partition to recover
      * @return CompletableFuture&lt;Boolean&gt; - true if recovery completed successfully
@@ -235,7 +247,7 @@ public interface FaultHandler {
     /**
      * Notify recovery complete (success or failure).
      * <p>
-     * Called by recovery implementations to signal recovery outcome. Updates
+     * Called by whoever started the recovery, to report its outcome. Updates
      * partition status and metrics, and this is where an outcome is counted:
      * <ul>
      *   <li>Success: the partition is HEALTHY</li>
@@ -287,8 +299,9 @@ public interface FaultHandler {
     /**
      * Start fault monitoring (after construction).
      * <p>
-     * Begins heartbeat verification, barrier timeout detection, and event
-     * dispatching. Must be called before using handler.
+     * Events are delivered from now on. No implementation starts a thread of its
+     * own: a partition's health is what is reported to it. {@link DefaultFaultHandler}
+     * also registers the topology's partitions as healthy.
      * <p>
      * Idempotent - multiple calls have no effect.
      */
@@ -297,8 +310,8 @@ public interface FaultHandler {
     /**
      * Stop fault monitoring (on shutdown).
      * <p>
-     * Cancels all pending operations, closes subscriptions, and stops
-     * background threads.
+     * Drops every subscription; no event is delivered after. Statuses and counts
+     * are kept, and a recovery that is running is not cancelled.
      * <p>
      * Idempotent - multiple calls have no effect.
      */

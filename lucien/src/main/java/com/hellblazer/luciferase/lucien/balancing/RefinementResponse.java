@@ -32,6 +32,10 @@ import java.util.List;
  * @param <Key> the spatial key type (MortonKey, TetreeKey, etc.)
  * @param <ID> the entity ID type
  * @param <Content> the content type stored with entities
+ * @param complete whether this is everything the responder holds in the cells it was asked about: it claimed so, and
+ *                 every element it sent was read. A complete response retires every ghost of its rank that the requester
+ *                 held in those cells and that it does not list there; one that is not complete retires only those it
+ *                 supersedes with a finer one of the same entity
  * @author hal.hildebrand
  */
 public record RefinementResponse<Key extends SpatialKey<Key>, ID extends EntityID, Content>(
@@ -41,16 +45,42 @@ public record RefinementResponse<Key extends SpatialKey<Key>, ID extends EntityI
     int roundNumber,
     List<GhostElement<Key, ID, Content>> ghostElements,
     boolean needsFurtherRefinement,
-    long timestamp
+    long timestamp,
+    boolean complete
 ) {
     public RefinementResponse {
         ghostElements = List.copyOf(ghostElements);
     }
 
     /**
+     * A response that does not claim to carry everything its responder holds in the asked cells: {@code complete} is
+     * false. One that does is made with {@link #ofAllHeld}.
+     */
+    public RefinementResponse(int requesterRank, int responderRank, long responderTreeId, int roundNumber,
+                              List<GhostElement<Key, ID, Content>> ghostElements, boolean needsFurtherRefinement,
+                              long timestamp) {
+        this(requesterRank, responderRank, responderTreeId, roundNumber, ghostElements, needsFurtherRefinement,
+             timestamp, false);
+    }
+
+    /**
+     * A response whose {@code ghostElements} are everything its responder holds in every cell it was asked about:
+     * {@code complete} is true, so the requester retires the ghosts of that rank it holds there that are not among
+     * them.
+     */
+    public static <Key extends SpatialKey<Key>, ID extends EntityID, Content>
+    RefinementResponse<Key, ID, Content> ofAllHeld(int requesterRank, int responderRank, long responderTreeId,
+                                                   int roundNumber,
+                                                   List<GhostElement<Key, ID, Content>> ghostElements,
+                                                   boolean needsFurtherRefinement, long timestamp) {
+        return new RefinementResponse<>(requesterRank, responderRank, responderTreeId, roundNumber, ghostElements,
+                                        needsFurtherRefinement, timestamp, true);
+    }
+
+    /**
      * An empty response carrying proto3-default field values. Replaces the proto
      * {@code RefinementResponse.getDefaultInstance()} used as the coordinator's exceptionally-fallback:
-     * no ghost elements and {@code needsFurtherRefinement == false}.
+     * no ghost elements, {@code needsFurtherRefinement == false} and not {@code complete}, so that it retires nothing.
      *
      * @return an empty refinement response
      */

@@ -214,6 +214,12 @@ public class GhostBoundaryDetector<Key extends SpatialKey<Key>, ID extends Entit
         return elementOwners.getOrDefault(key, 0);
     }
 
+    /** The rank registered for {@code key} with {@link #setElementOwner}, empty where none is. */
+    public OptionalInt registeredOwner(Key key) {
+        var owner = elementOwners.get(key);
+        return owner == null ? OptionalInt.empty() : OptionalInt.of(owner);
+    }
+
     /**
      * Number of elements with an explicitly-registered owner (Luciferase-9m31). The owner map is the single
      * source of truth shared with {@link DistributedGhostManager} after owner-map unification.
@@ -490,15 +496,10 @@ public class GhostBoundaryDetector<Key extends SpatialKey<Key>, ID extends Entit
         // Defensive: should not be reached in practice (caller guard ensures absence).
         // Retained to handle any future call sites that bypass the standard guard.
         for (var entityId : entityIds) {
+            var content = spatialIndex.getEntity(entityId); // may be null
             var position = spatialIndex.getEntityPosition(entityId);
             if (position == null) {
                 log.warn("Entity {} at key {} has no position — skipping ghost materialization", entityId, neighborKey);
-                continue;
-            }
-            var content = spatialIndex.getEntity(entityId);
-            if (content == null) {
-                log.warn("Entity {} at key {} has no content (removed mid-flight) — skipping ghost", entityId,
-                         neighborKey);
                 continue;
             }
             var ghost = new GhostElement<>(neighborKey, entityId, content, position, ownerRank, 0L);
