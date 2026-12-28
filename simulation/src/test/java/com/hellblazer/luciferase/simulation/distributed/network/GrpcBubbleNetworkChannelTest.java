@@ -481,29 +481,87 @@ public class GrpcBubbleNetworkChannelTest {
 
     /**
      * Test 9: Packet Loss Simulation
-     * Verify optional packet loss simulation works (backward compatibility).
+     * With total loss every send is reported as not dispatched and nothing goes on the wire.
      */
     @Test
-    void testPacketLossSimulation() {
+    void testPacketLossSimulation() throws Exception {
         sourceChannel.initialize(sourceNodeId, "localhost:0");
         targetChannel.initialize(targetNodeId, "localhost:0");
-
         sourceChannel.registerNode(targetNodeId, targetChannel.getLocalAddress());
 
-        // Set 100% packet loss
         sourceChannel.setPacketLoss(1.0);
 
-        var event = new EntityDepartureEvent(
-            UUID.randomUUID(),
-            sourceNodeId,
-            targetNodeId,
-            EntityMigrationState.MIGRATING_OUT,
-            System.nanoTime()
-        );
+        for (int i = 0; i < 20; i++) {
+            assertFalse(sourceChannel.sendEntityDeparture(targetNodeId, departure()), "departure dropped");
+            assertFalse(sourceChannel.sendEntityDepartureConfirmed(targetNodeId, departure()).get(10, TimeUnit.SECONDS),
+                        "confirmed departure completes false");
+            assertFalse(sourceChannel.sendViewSynchronyAck(targetNodeId, ack()), "ack dropped");
+            assertFalse(sourceChannel.sendEntityRollback(targetNodeId, rollback()), "rollback dropped");
+        }
+        assertTrue(sourceChannel.remoteChannels.isEmpty(), "nothing went on the wire: no channel was opened");
+    }
 
-        // Note: In gRPC, packet loss simulation may work differently
-        // This test just ensures the API exists and doesn't crash
-        sourceChannel.sendEntityDeparture(targetNodeId, event);
+    @Test
+    void testNoPacketLossDropsNothing() throws Exception {
+        sourceChannel.initialize(sourceNodeId, "localhost:0");
+        targetChannel.initialize(targetNodeId, "localhost:0");
+        sourceChannel.registerNode(targetNodeId, targetChannel.getLocalAddress());
+        var sends = 20;
+        var departures = new CountDownLatch(sends);
+        var acks = new CountDownLatch(sends);
+        var rollbacks = new CountDownLatch(sends);
+        targetChannel.setEntityDepartureListener((source, event) -> departures.countDown());
+        targetChannel.setViewSynchronyAckListener((source, event) -> acks.countDown());
+        targetChannel.setEntityRollbackListener((source, event) -> rollbacks.countDown());
+
+        sourceChannel.setPacketLoss(0.0);
+
+        for (int i = 0; i < sends; i++) {
+            assertTrue(sourceChannel.sendEntityDeparture(targetNodeId, departure()));
+            assertTrue(sourceChannel.sendViewSynchronyAck(targetNodeId, ack()));
+            assertTrue(sourceChannel.sendEntityRollback(targetNodeId, rollback()));
+        }
+
+        assertTrue(departures.await(10, TimeUnit.SECONDS), "departures missing: " + departures.getCount());
+        assertTrue(acks.await(10, TimeUnit.SECONDS), "acks missing: " + acks.getCount());
+        assertTrue(rollbacks.await(10, TimeUnit.SECONDS), "rollbacks missing: " + rollbacks.getCount());
+    }
+
+    @Test
+    void testSeededPacketLossDropsAnExactPattern() {
+        sourceChannel.initialize(sourceNodeId, "localhost:0");
+        targetChannel.initialize(targetNodeId, "localhost:0");
+        sourceChannel.registerNode(targetNodeId, targetChannel.getLocalAddress());
+        sourceChannel.setSeed(42L);
+        sourceChannel.setPacketLoss(0.5);
+
+        var draws = new Random(42L);
+        var expected = new ArrayList<Boolean>();
+        var dispatched = new ArrayList<Boolean>();
+        for (int i = 0; i < 30; i++) {
+            expected.add(draws.nextDouble() >= 0.5);   // one draw per send, whatever its kind
+            dispatched.add(switch (i % 3) {
+                case 0 -> sourceChannel.sendEntityDeparture(targetNodeId, departure());
+                case 1 -> sourceChannel.sendViewSynchronyAck(targetNodeId, ack());
+                default -> sourceChannel.sendEntityRollback(targetNodeId, rollback());
+            });
+        }
+
+        assertEquals(expected, dispatched);
+        assertTrue(dispatched.contains(true) && dispatched.contains(false), "the pattern has both outcomes");
+    }
+
+    private EntityDepartureEvent departure() {
+        return new EntityDepartureEvent(UUID.randomUUID(), sourceNodeId, targetNodeId,
+                                        EntityMigrationState.MIGRATING_OUT, 1L);
+    }
+
+    private ViewSynchronyAck ack() {
+        return new ViewSynchronyAck(UUID.randomUUID(), sourceNodeId, targetNodeId, 3, 1L);
+    }
+
+    private EntityRollbackEvent rollback() {
+        return new EntityRollbackEvent(UUID.randomUUID(), sourceNodeId, targetNodeId, "view_change", 1L);
     }
 
     /**

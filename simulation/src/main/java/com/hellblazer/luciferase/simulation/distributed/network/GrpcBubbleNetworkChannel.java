@@ -42,6 +42,7 @@ import java.io.IOException;
 import java.util.ArrayDeque;
 import java.util.Deque;
 import java.util.Map;
+import java.util.Random;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.*;
@@ -143,6 +144,7 @@ public class GrpcBubbleNetworkChannel implements BubbleNetworkChannel, AutoClose
     // Optional simulation parameters (for backward compatibility with FakeNetworkChannel)
     private volatile long networkLatencyMs = 0;
     private volatile double packetLossRate = 0.0;
+    private final Random lossRandom = new Random();
     private volatile Clock clock = Clock.system();
     // what a channel is built with, so that setClock reaches the channels already cached
     private final Clock channelClock = new DelegatingClock(() -> clock);
@@ -343,6 +345,9 @@ public class GrpcBubbleNetworkChannel implements BubbleNetworkChannel, AutoClose
         }
         if (!isNodeReachable(targetNodeId) && !probeDue(targetNodeId)) {
             warnThrottled(targetNodeId, "Target node {} unreachable", targetNodeId);
+            return false;
+        }
+        if (lost("EntityDepartureEvent", targetNodeId)) {
             return false;
         }
 
@@ -546,6 +551,9 @@ public class GrpcBubbleNetworkChannel implements BubbleNetworkChannel, AutoClose
             log.warn("Source node {} unreachable", sourceNodeId);
             return false;
         }
+        if (lost("ViewSynchronyAck", sourceNodeId)) {
+            return false;
+        }
 
         try {
             var protoAck = convertToProto(event);
@@ -571,6 +579,9 @@ public class GrpcBubbleNetworkChannel implements BubbleNetworkChannel, AutoClose
     public boolean sendEntityRollback(UUID targetNodeId, EntityRollbackEvent event) {
         if (!isNodeReachable(targetNodeId)) {
             log.warn("Target node {} unreachable", targetNodeId);
+            return false;
+        }
+        if (lost("EntityRollbackEvent", targetNodeId)) {
             return false;
         }
 
@@ -619,7 +630,25 @@ public class GrpcBubbleNetworkChannel implements BubbleNetworkChannel, AutoClose
     @Override
     public void setPacketLoss(double lossRate) {
         this.packetLossRate = Math.max(0.0, Math.min(1.0, lossRate));
-        log.debug("Packet loss simulation set to {} (note: gRPC may not honor this)", packetLossRate);
+        log.debug("Packet loss simulation set to {}", packetLossRate);
+    }
+
+    /** Whether the simulated network loses this send: it is then not dispatched, and the caller is told false. */
+    private boolean lost(String label, UUID peerId) {
+        if (lossRandom.nextDouble() >= packetLossRate) {
+            return false;
+        }
+        log.debug("Simulated packet loss: {} to {}", label, peerId);
+        return true;
+    }
+
+    /**
+     * Seed the packet-loss draws, so that the same sends are dropped on every run.
+     *
+     * @param seed RNG seed
+     */
+    public void setSeed(long seed) {
+        lossRandom.setSeed(seed);
     }
 
     @Override
