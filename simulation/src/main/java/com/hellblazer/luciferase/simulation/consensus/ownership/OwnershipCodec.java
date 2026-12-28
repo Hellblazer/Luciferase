@@ -41,6 +41,8 @@ public final class OwnershipCodec {
         batch.placement().forEach(e -> record.addPlacement(placement(e)));
         batch.moves().forEach(m -> record.addMoves(move(m)));
         batch.removals().forEach(r -> record.addRemovals(removal(r)));
+        batch.arrivals().forEach(a -> record.addArrivals(arrival(a)));
+        batch.releases().forEach(r -> record.addReleases(release(r)));
         return record.build().toByteArray();
     }
 
@@ -64,7 +66,45 @@ public final class OwnershipCodec {
                          record.getPlacementList().stream().map(OwnershipCodec::placement).toList(),
                          record.hasViewId() ? digest(record.getViewId()) : null, record.getTick(),
                          record.getMovesList().stream().map(OwnershipCodec::move).toList(),
-                         record.getRemovalsList().stream().map(OwnershipCodec::removal).toList(), record.getSeen());
+                         record.getRemovalsList().stream().map(OwnershipCodec::removal).toList(),
+                         record.getArrivalsList().stream().map(OwnershipCodec::arrival).toList(),
+                         record.getReleasesList().stream().map(OwnershipCodec::release).toList(), record.getSeen());
+    }
+
+    /** The bytes of a state message: what a source sends to the owner, beside the log. */
+    public static byte[] encode(HandoverState message) {
+        var record = HandoverStateRecord.newBuilder()
+                                        .setFormat(Batch.FORMAT)
+                                        .setEntityId(message.entityId())
+                                        .setVersion(message.version())
+                                        .setRemoved(message.removed());
+        if (!message.removed()) {
+            record.setState(state(message.state()));
+        }
+        return record.build().toByteArray();
+    }
+
+    /**
+     * @throws UnknownBatchFormatException the message is of a format this build does not know
+     * @throws IllegalArgumentException    the bytes are not a state message
+     */
+    public static HandoverState decodeState(byte[] bytes) {
+        HandoverStateRecord record;
+        try {
+            record = HandoverStateRecord.parseFrom(bytes);
+        } catch (InvalidProtocolBufferException e) {
+            throw new IllegalArgumentException("not a state message", e);
+        }
+        if (record.getFormat() != Batch.FORMAT) {
+            throw new UnknownBatchFormatException(record.getFormat());
+        }
+        if (record.getRemoved() == record.hasState()) {
+            // Never read as a removal because something is missing: the owner would take the entity out of the world.
+            throw new IllegalArgumentException("a state message with a state and a removal, or neither: "
+                                               + record.getEntityId());
+        }
+        return new HandoverState(record.getEntityId(), record.getVersion(),
+                                 record.hasState() ? state(record.getState()) : null);
     }
 
     /** The bytes a move adds to a batch, for the size limit. */
@@ -75,6 +115,16 @@ public final class OwnershipCodec {
     /** The bytes a removal adds to a batch, for the size limit. */
     static int sizeOf(Removal removal) {
         return removal(removal).getSerializedSize() + 4;
+    }
+
+    /** The bytes an arrival adds to a batch, for the size limit. */
+    static int sizeOf(Arrival arrival) {
+        return arrival(arrival).getSerializedSize() + 4;
+    }
+
+    /** The bytes a release adds to a batch, for the size limit. */
+    static int sizeOf(Release release) {
+        return release(release).getSerializedSize() + 4;
     }
 
     static MemberDigest digest(Digest digest) {
@@ -171,6 +221,27 @@ public final class OwnershipCodec {
 
     private static Removal removal(RemovalRecord record) {
         return new Removal(record.getEntityId(), record.getVersion());
+    }
+
+    private static ArrivalRecord arrival(Arrival arrival) {
+        return ArrivalRecord.newBuilder().setEntityId(arrival.entityId()).setVersion(arrival.version()).build();
+    }
+
+    private static Arrival arrival(ArrivalRecord record) {
+        return new Arrival(record.getEntityId(), record.getVersion());
+    }
+
+    private static ReleaseRecord release(Release release) {
+        var record = ReleaseRecord.newBuilder().setEntityId(release.entityId()).setVersion(release.version());
+        if (release.sourceRun() != null) {
+            record.setSourceRun(sourceRun(release.sourceRun()));
+        }
+        return record.build();
+    }
+
+    private static Release release(ReleaseRecord record) {
+        return new Release(record.getEntityId(), record.getVersion(),
+                           record.hasSourceRun() ? sourceRun(record.getSourceRun()) : null);
     }
 
     static EntityStateRecord state(EntityState state) {

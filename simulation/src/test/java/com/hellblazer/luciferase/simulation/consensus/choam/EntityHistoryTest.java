@@ -58,7 +58,7 @@ class EntityHistoryTest {
         violated("ran twice");
     }
 
-    /** As when the source runs on between its proposal and the decision. */
+    /** As when the target starts from the snapshot in the log, without the state that the source has sent. */
     @Test
     void motionThatTheTargetDoesNotHaveIsAViolation() {
         step(a, 0, 0, 1, 10);
@@ -83,6 +83,58 @@ class EntityHistoryTest {
         step(new Incarnation(NODE_A, 1), 1, 1, 2, 30);
         violated("wrong place");
         assertEquals(0, history.rewound());
+    }
+
+    @Test
+    void theTargetMayBeginAtTheSnapshotOnceTheLogHasReleasedTheEntity() {
+        step(a, 0, 0, 1, 10);
+        step(a, 0, 1, 2, 20);
+        history.moved("e", 1, new Point3d(1, 0, 0), true);
+        history.settled("e", 1, true);
+        step(b, 1, 1, 2, 30);
+        assertEquals(List.of(), history.violations());
+        assertEquals(1, history.rewound());
+        assertEquals(List.of(10L), history.pauses());
+    }
+
+    @Test
+    void theTargetMayNotBeginAtTheSnapshotWhileTheLogWaitsForTheState() {
+        step(a, 0, 0, 1, 10);
+        step(a, 0, 1, 2, 20);
+        history.moved("e", 1, new Point3d(1, 0, 0), true);
+        step(b, 1, 1, 2, 30);
+        violated("jumped");
+    }
+
+    @Test
+    void theTargetMayNotBeginAtTheSnapshotOnceTheStateHasCome() {
+        step(a, 0, 0, 1, 10);
+        step(a, 0, 1, 2, 20);
+        history.moved("e", 1, new Point3d(1, 0, 0), true);
+        history.settled("e", 1, false);
+        step(b, 1, 1, 2, 30);
+        violated("jumped");
+    }
+
+    @Test
+    void aTargetThatHasStartedAgainMayBeginAtTheSnapshotOnceTheLogNoLongerWaits() {
+        step(a, 0, 0, 1, 10);
+        step(a, 0, 1, 2, 20);
+        history.moved("e", 1, new Point3d(1, 0, 0), true);
+        step(b, 1, 2, 3, 30);
+        history.settled("e", 1, false);
+        step(new Incarnation(NODE_B, 1), 1, 1, 2, 40);
+        assertEquals(List.of(), history.violations());
+        assertEquals(1, history.rewound());
+    }
+
+    @Test
+    void aNodeThatRunsOnMayNotGoBackToTheSnapshotOfItsWithdrawal() {
+        step(a, 0, 0, 1, 10);
+        step(a, 0, 1, 2, 20);
+        history.moved("e", 1, new Point3d(1, 0, 0), false);
+        step(a, 1, 1, 2, 30);
+        violated("jumped");
     }
 
     @Test

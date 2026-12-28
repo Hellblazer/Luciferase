@@ -72,6 +72,11 @@ final class OwnershipSpace {
         return List.copyOf(placement);
     }
 
+    /** The edge of the cube that holds a bubble's cell. */
+    double cellEdge() {
+        return Constants.lengthAtLevel(level);
+    }
+
     TetreeKey<?> cellAt(Point3d position) {
         return Tet.locatePointS0Tree((float) position.x, (float) position.y, (float) position.z, level).tmIndex();
     }

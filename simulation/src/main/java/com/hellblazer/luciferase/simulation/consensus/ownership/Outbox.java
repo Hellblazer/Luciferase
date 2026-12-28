@@ -30,12 +30,17 @@ import java.util.stream.Stream;
  * be proposed again if its run closes, and no withdrawal is made for it. {@link SubmitRule} counts what is given up in
  * {@link SubmitRule.Refusals#overtaken}.
  * <p>
+ * Two changes do not overtake a removal that is held because a move of its entity is undecided. If the move gives the
+ * entity away, {@link HandoverStates} hands the removal on. If it is a withdrawal, the entity is still the node's, one
+ * version higher, and the removal follows it. Arrivals and releases are not kept here: {@link SubmitRule} reads from the
+ * maps what is due, so one whose wait has ended is not made again.
+ * <p>
  * A class rather than a record, for the index of {@link #freezes}: a node asks it of every entity, every tick.
  */
 public final class Outbox {
 
     /** A move or removal of an entity at a version that waits: in {@code batch}, or held for the next one. */
-    private record Waiting(long version, BatchId batch) {
+    private record Waiting(long version, BatchId batch, boolean removal) {
     }
 
     /** The move or removal of an entity in an undecided batch, whose entry in the map has changed since. */
@@ -60,8 +65,8 @@ public final class Outbox {
      * @param undecided    batches that the node did not yet know as applied or closed when it last decided, in the
      *                     order they were made. A closed run's stay until the new run opens
      * @param heldMoves    moves of a closed run's batches that have not gone into a batch of the new run
-     * @param heldRemovals removals that are not in a batch yet: held back at the limit, cut for size, or taken out of
-     *                     a closed run's batch
+     * @param heldRemovals removals that are not in a batch yet: of an entity with an undecided move, held back at the
+     *                     limit, cut for size, or taken out of a closed run's batch
      */
     public Outbox(long run, long nextSequence, long reports, List<Batch> undecided, List<Move> heldMoves,
                   List<Removal> heldRemovals) {
@@ -80,15 +85,15 @@ public final class Outbox {
         this.givenUp = givenUp;
         this.waiting = new HashMap<>();
         for (var batch : this.undecided) {
-            batch.moves().forEach(m -> waits(m.entityId(), m.version(), batch.id()));
-            batch.removals().forEach(r -> waits(r.entityId(), r.version(), batch.id()));
+            batch.moves().forEach(m -> index(m.entityId(), m.version(), batch.id(), false));
+            batch.removals().forEach(r -> index(r.entityId(), r.version(), batch.id(), true));
         }
-        this.heldMoves.forEach(m -> waits(m.entityId(), m.version(), null));
-        this.heldRemovals.forEach(r -> waits(r.entityId(), r.version(), null));
+        this.heldMoves.forEach(m -> index(m.entityId(), m.version(), null, false));
+        this.heldRemovals.forEach(r -> index(r.entityId(), r.version(), null, true));
     }
 
-    private void waits(String entityId, long version, BatchId batch) {
-        waiting.computeIfAbsent(entityId, id -> new ArrayList<>(1)).add(new Waiting(version, batch));
+    private void index(String entityId, long version, BatchId batch, boolean removal) {
+        waiting.computeIfAbsent(entityId, id -> new ArrayList<>(1)).add(new Waiting(version, batch, removal));
     }
 
     /** The same batches and held items, their index shared, with another count of reports. */
@@ -128,7 +133,8 @@ public final class Outbox {
      * so a run that a later block closes would otherwise leave the batch among the undecided, to be proposed again:
      * and an entity that has since been removed, and forgotten, would come back.
      * <p>
-     * What waits for an entity that the batch moved or removed is overtaken: its entry has changed.
+     * What waits for an entity that the batch moved or removed is overtaken: its entry has changed. The end of a wait
+     * alone overtakes nothing, since the entity has the owner and the version it had.
      */
     public Outbox report(BatchId id, ApplyResult result) {
         var rest = undecided;
@@ -140,7 +146,15 @@ public final class Outbox {
                       result.removed().stream().map(ApplyResult.Removed::entityId))
               .filter(waiting::containsKey)
               .forEach(changed::add);
-        return after(rest, reports + 1, changed);
+        // Of the held removals, those that a move of the node's own takes along, and whether to where it is.
+        var following = new HashMap<String, Move>();
+        for (var moved : result.moved()) {
+            var move = moved.move();
+            if (move.sourceRun() == null && holdsRemoval(move.entityId(), move.version())) {
+                following.put(move.entityId(), move);
+            }
+        }
+        return after(rest, reports + 1, changed, following);
     }
 
     /**
@@ -152,8 +166,8 @@ public final class Outbox {
      * again.
      * <p>
      * It delivers no effects either. What waits for an entity whose entry differs between the two maps, its tombstone
-     * included, is overtaken. That includes what the item's own batch did, if that took effect unseen. Two entities of
-     * one identifier that leave the same entry cannot be told apart.
+     * included, is overtaken; a wait that began or ended is no difference here. That includes what the item's own batch
+     * did, if that took effect unseen. Two entities of one identifier that leave the same entry cannot be told apart.
      * <p>
      * Every report of a batch applied before the restore is passed before this call. One passed after it is counted
      * against the new maps, and {@link SubmitRule#decide} throws until another restore.
@@ -164,22 +178,33 @@ public final class Outbox {
         var changed = new HashSet<String>();
         waiting.keySet()
                .stream()
-               .filter(id -> !was.owned(id).equals(now.owned(id)) || !was.tombstone(id).equals(now.tombstone(id)))
+               .filter(id -> !was.owned(id).map(e -> e.waitingFor(null)).equals(
+               now.owned(id).map(e -> e.waitingFor(null))) || !was.tombstone(id).equals(now.tombstone(id)))
                .forEach(changed::add);
-        return after(undecided, after.applications(), changed);
+        return after(undecided, after.applications(), changed, Map.of());
     }
 
     /**
      * This outbox with the undecided batches {@code rest} and {@code reportsNow} reports, after the entries of the
-     * entities {@code changed} have changed.
+     * entities {@code changed} have changed. The held removals of those in {@code following} go where the move went.
      */
-    private Outbox after(List<Batch> rest, long reportsNow, Set<String> changed) {
+    private Outbox after(List<Batch> rest, long reportsNow, Set<String> changed, Map<String, Move> following) {
         if (changed.isEmpty() && rest == undecided) {
             return new Outbox(this, reportsNow);
         }
         var moves = heldMoves.stream().filter(m -> !changed.contains(m.entityId())).toList();
-        var removals = heldRemovals.stream().filter(r -> !changed.contains(r.entityId())).toList();
-        int dropped = heldMoves.size() - moves.size() + heldRemovals.size() - removals.size();
+        var removals = new ArrayList<Removal>();
+        int dropped = heldMoves.size() - moves.size();
+        for (var removal : heldRemovals) {
+            var move = following.get(removal.entityId());
+            if (!changed.contains(removal.entityId())) {
+                removals.add(removal);
+            } else if (move == null || move.version() != removal.version()) {
+                dropped++;
+            } else if (move.target().equals(move.source())) {
+                removals.add(new Removal(removal.entityId(), removal.version() + 1));
+            }
+        }
         return new Outbox(run, nextSequence, reportsNow, rest, moves, removals, marks(rest, changed),
                           givenUp + dropped);
     }
@@ -243,22 +268,40 @@ public final class Outbox {
     }
 
     /**
-     * Whether a move or a removal of the entity at {@code version} is waiting for the log: in an undecided batch that
-     * the map does not record as applied, or held for the next batch.
+     * Whether a removal of the entity at {@code version} is waiting for the log, which stops the entity: in an undecided
+     * batch that the map does not record as applied, or held for a later one. A held removal is not yet in a batch and
+     * freezes the entity all the same, because the behaviour already asked for it.
      * <p>
-     * A held removal or move is not yet in a batch. It freezes the entity all the same: the behaviour already asked
-     * for the removal, and a closed run's entities stay frozen until they are proposed again.
-     * <p>
-     * An overtaken item in an undecided batch still counts: the batch is in flight, and the log goes by identifier,
-     * version and owner.
+     * An overtaken item in an undecided batch still counts, here and in {@link #moves}: the batch is in flight, and the
+     * log goes by identifier, version and owner.
      */
     public boolean freezes(String entityId, long version, OwnershipMaps maps) {
+        return waits(entityId, version, maps, true);
+    }
+
+    /**
+     * Whether a move of the entity at {@code version} is waiting for the log, in a batch or held. It does not stop the
+     * entity, but another one is not proposed, and the entity runs no further than the distance limit.
+     */
+    public boolean moves(String entityId, long version, OwnershipMaps maps) {
+        return waits(entityId, version, maps, false);
+    }
+
+    private boolean waits(String entityId, long version, OwnershipMaps maps, boolean removal) {
         for (var item : waiting.getOrDefault(entityId, List.of())) {
-            if (item.version() == version && (item.batch() == null || !maps.ownership().isApplied(item.batch()))) {
+            if (item.removal() == removal && item.version() == version
+                && (item.batch() == null || !maps.ownership().isApplied(item.batch()))) {
                 return true;
             }
         }
         return false;
+    }
+
+    /** Whether a removal of the entity at {@code version} is held and in no batch. */
+    boolean holdsRemoval(String entityId, long version) {
+        return waiting.getOrDefault(entityId, List.of())
+                      .stream()
+                      .anyMatch(i -> i.removal() && i.batch() == null && i.version() == version);
     }
 
     @Override

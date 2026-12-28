@@ -85,6 +85,115 @@ final class World {
     /** Removals that nodes' behaviours asked for: node, identifier and the mark of the entity asked about. */
     private final Set<String>         asked = new HashSet<>();
 
+    /** A state message on its way. */
+    record Mail(Digest from, Digest to, HandoverState message) {
+    }
+
+    /**
+     * Whether state messages wait in {@link #mail} until the test hands them over. If not, each arrives when it is sent,
+     * provided that both nodes are up.
+     */
+    boolean                           holdMail;
+    final List<Mail>                  mail      = new ArrayList<>();
+    /** Nodes that no message reaches or leaves. */
+    private Set<TestNode>             absent    = Set.of();
+    private boolean                   handed;
+
+    /**
+     * Whether running an entity changes it: the y of its position counts the ticks for which it has run, on any node.
+     * Each tick then has to begin where the last one ended, wherever that was.
+     */
+    boolean                           ageing;
+    private final Map<String, Double> ages      = new HashMap<>();
+    /** The age in the state of each entity that was last handed over. */
+    private final Map<String, Double> sentAt    = new HashMap<>();
+    /**
+     * Entities that may begin again at their snapshot, or at the state their last source sent and still holds: a node
+     * that had them has stopped, or restored a checkpoint.
+     */
+    private final Set<String>         goBack    = new HashSet<>();
+    /** How often one did. */
+    int                               wentBack;
+    /** Entities that never moved and left the world when the undecided move that held their removal was skipped. */
+    final Set<String>                 departed  = new HashSet<>();
+
+    static String wait(String entityId, OwnershipMap.Wait wait) {
+        return entityId + "|" + wait.version() + "|" + wait.from();
+    }
+
+    /** What the node owes goes on its way; the same message is not there twice. */
+    void send(TestNode node) {
+        for (var send : node.states.toSend(node.maps)) {
+            var letter = new Mail(node.self, send.target(), send.message());
+            if (holdMail) {
+                if (!mail.contains(letter)) {
+                    mail.add(letter);
+                }
+            } else if (!absent.contains(node) && !absent.contains(node(send.target()))) {
+                hand(letter);
+            }
+        }
+    }
+
+    /** The message arrives, if its receiver is up; whether it was kept. */
+    boolean hand(Mail letter) {
+        mail.remove(letter);
+        var to = node(letter.to());
+        if (!to.alive || to.failure != null) {
+            return false;
+        }
+        var kept = to.receive(letter.from(), OwnershipCodec.decodeState(OwnershipCodec.encode(letter.message())));
+        if (kept && !letter.message().removed()) {
+            sentAt.put(letter.message().entityId(), letter.message().state().position().y);
+        }
+        handed |= kept;
+        return kept;
+    }
+
+    void mayGoBack(Collection<String> entityIds) {
+        goBack.addAll(entityIds);
+    }
+
+    /** The states a node had go with it; those that the log still waits for count. */
+    void mayGoBackIfAwaited(Set<String> waits) {
+        replay();
+        var map = whole.ownership();
+        map.waiting().stream().filter(id -> waits.contains(wait(id, map.awaited(id).orElseThrow()))).forEach(goBack::add);
+    }
+
+    /** The node's tick runs what it may run: see {@link #ageing}. */
+    void run(TestNode node) {
+        if (!ageing) {
+            return;
+        }
+        for (var id : node.running()) {
+            if (repeated(id) || cutOff.contains(node.self)) {
+                continue;
+            }
+            var resident = node.store.get(id);
+            var state = resident.state();
+            var last = ages.get(id);
+            if (last != null && last != state.position().y) {
+                var snapshot = node.maps.ownership().owned(id).orElseThrow().state().position().y;
+                var sent = sentAt.get(id);
+                assertTrue(goBack.contains(id) && (snapshot == state.position().y
+                                                   || sent != null && sent == state.position().y),
+                           () -> id + " stopped at " + last + " and goes on at " + state.position().y + " on " + node
+                                 + ", where the snapshot has " + snapshot + " and its last source sent " + sent);
+                wentBack++;
+            }
+            goBack.remove(id);
+            var position = state.position();
+            position.y += 1;
+            ages.put(id, position.y);
+            node.store.put(id, new TestNode.Resident(resident.cell(),
+                                                     new EntityState(position, state.velocity(), state.type(),
+                                                                     state.sensingRadius(), state.addedBucket(),
+                                                                     state.memory(), state.contentKind(),
+                                                                     state.content())));
+        }
+    }
+
     static double mark(EntityState state) {
         return state.position().x;
     }
@@ -92,6 +201,9 @@ final class World {
     /** The identifier is about to be made again, with a state of this mark. */
     void madeAgain(String entityId, double mark) {
         lives.put(entityId, mark);
+        ages.remove(entityId);
+        sentAt.remove(entityId);
+        mail.removeIf(m -> m.message().entityId().equals(entityId));
     }
 
     /** Whether the identifier has been made again since the entity of this mark was. */
@@ -394,7 +506,17 @@ final class World {
      */
     void settle(TestNode... absent) {
         var out = Set.of(absent);
+        this.absent = out;
+        try {
+            settle(out);
+        } finally {
+            this.absent = Set.of();
+        }
+    }
+
+    private void settle(Set<TestNode> out) {
         for (int round = 0; round < 200; round++) {
+            handed = false;
             tick++;
             nodes.values().stream().filter(n -> !out.contains(n)).forEach(TestNode::tick);
             var mine = log.pending()
@@ -411,8 +533,12 @@ final class World {
                     }
                 }
             }
+            List.copyOf(mail)
+                .stream()
+                .filter(m -> !out.contains(node(m.from())) && !out.contains(node(m.to())))
+                .forEach(this::hand);
             check();
-            if (mine.isEmpty() && !delivered) {
+            if (mine.isEmpty() && !delivered && !handed) {
                 return;
             }
         }
@@ -426,10 +552,10 @@ final class World {
 
     /**
      * The invariants of RDR-025's "Test Plan" that hold between any two steps. I1: at most one node runs an entity.
-     * I2: an entity is run, or there is a listed reason why not. I5: a node that applied the whole log has the maps the
-     * log gives. I6: a node whose run is not open runs nothing: one that has not applied its first batch, and one whose
-     * run a late opening closed and that has not applied the batch 0 of its new run. I4 is checked in
-     * {@link #deliver}.
+     * I2: an entity is run, or there is a listed reason why not; that a move of it is undecided is none. I5: a node
+     * that applied the whole log has the maps the log gives. I6: a node whose run is not open runs nothing: one that
+     * has not applied its first batch, and one whose run a late opening closed and that has not applied the batch 0 of
+     * its new run. I4 is checked in {@link #deliver}.
      * <p>
      * Which batches a node has applied, whether its run is open and what it has asked for come from the world's own
      * record ({@link #open}, {@link TestNode#appliedIds} and the fields beside it), not from the functions under test.
@@ -486,14 +612,15 @@ final class World {
                 assertEquals(whole, node.maps, () -> "I5: " + node + " differs from a replay of the log");
             }
         }
-        // In the map and not removed: run, or frozen at the owner, or the owner cannot run it now.
+        // In the map and not removed: run, or waited for, or frozen at the owner, or the owner cannot run it now.
         map.entities().forEach((id, entry) -> {
             var owner = node(entry.owner());
             if (run.contains(id) || owner == null || !owner.alive || owner.failure != null || owner.log.behind()
                 || !open(owner) || map.isPadding(owner.self)) {
                 return;
             }
-            assertTrue(waitsForTheLog(owner, id, entry.version()) || placedElsewhere(whole, owner, id),
+            var waits = entry.awaited() != null && !owner.got.contains(wait(id, entry.awaited()));
+            assertTrue(waits || waitsForTheLog(owner, id, entry.version()) || placedElsewhere(whole, owner, id),
                        () -> "I2: " + id + " is owned by " + owner + ", which does not run it and has no listed reason");
         });
         // Never in the map: run or frozen by its creator, held there by a padding member, or waiting for its run to open.
@@ -513,11 +640,17 @@ final class World {
         }
     }
 
-    /** Whether the node has a batch or a removal for the entity at this version that has not taken effect in its maps. */
+    /**
+     * Whether the node has a removal for the entity at this version that has not taken effect in its maps, or the entity
+     * stands at the distance limit and a batch with a move of it has not.
+     */
     private static boolean waitsForTheLog(TestNode node, String entityId, long version) {
         return Long.valueOf(version).equals(node.askedRemovals.get(entityId)) || node.submitted.stream()
         .filter(b -> !node.appliedIds.contains(b.id()))
-        .anyMatch(b -> b.moves().stream().anyMatch(m -> m.entityId().equals(entityId) && m.version() == version)
+        .anyMatch(b -> node.atLimit.contains(entityId) && b.moves()
+                                                                  .stream()
+                                                                  .anyMatch(m -> m.entityId().equals(entityId)
+                                                                                 && m.version() == version)
                        || b.removals()
                            .stream()
                            .anyMatch(r -> r.entityId().equals(entityId) && r.version() == version));

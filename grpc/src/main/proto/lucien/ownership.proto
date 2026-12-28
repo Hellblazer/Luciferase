@@ -86,6 +86,20 @@ message RemovalRecord {
     uint64 version = 2;
 }
 
+// The sender owns the entity and has its state. `version` is the handover version, the one that the move produced
+// whose state was awaited.
+message ArrivalRecord {
+    string entity_id = 1;
+    uint64 version = 2;
+}
+
+// Nobody will send the state any more. `source_run` is present only in an operator's release.
+message ReleaseRecord {
+    string entity_id = 1;
+    uint64 version = 2;
+    SourceRun source_run = 3;
+}
+
 message PlacementChange {
     MemberDigest lost = 1;
     SourceRun source_run = 2;
@@ -111,6 +125,24 @@ message BatchRecord {
     repeated MoveRecord moves = 9;
     repeated RemovalRecord removals = 10;
     uint64 seen = 11;
+    repeated ArrivalRecord arrivals = 12;
+    repeated ReleaseRecord releases = 13;
+}
+
+// The state message. It goes from the node that gave the entity away to its owner and is not in the log. Either
+// `state` or `removed` is set. `format` is that of the batches.
+message HandoverStateRecord {
+    uint32 format = 1;
+    string entity_id = 2;
+    uint64 version = 3;
+    EntityStateRecord state = 4;
+    bool removed = 5;
+}
+
+// The owner waits for the state that `from` owes it. `version` is the handover version.
+message WaitRecord {
+    MemberDigest from = 1;
+    uint64 version = 2;
 }
 
 message OwnedRecord {
@@ -120,6 +152,7 @@ message OwnedRecord {
     uint64 version = 4;
     MemberDigest creator = 5;
     EntityStateRecord state = 6;
+    WaitRecord awaited = 7;                 // absent: the owner waits for nothing
 }
 
 message TombstoneRecord {

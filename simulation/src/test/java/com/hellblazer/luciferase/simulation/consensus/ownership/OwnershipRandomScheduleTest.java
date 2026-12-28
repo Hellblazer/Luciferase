@@ -26,11 +26,13 @@ import static org.junit.jupiter.api.Assertions.*;
  * removals, and an identifier made again by its creator once the log has forgotten it. Now and then one host falls
  * behind: it gets no block until it wakes, by catching up or by a checkpoint. While it is behind, the removals go for
  * what it holds and an identifier made again is sent to it, and the others may go on until nothing is left to do. The
- * search fails if a move or removal of one life takes effect on another in a schedule it reaches. It reassigns only
+ * search fails if a move or removal of one life takes effect on another in a schedule it reaches. State messages of an
+ * earlier life are gone when the identifier is made again: one that came later would be taken for the new life's
+ * ({@link HandoverStates}). It reassigns only
  * stopped hosts and gives each life its own mark, and with its names no seed reaches either case that {@link
  * SubmitRule} leaves open. That holds for those names only: with minted ones, which sort in another order, seed 170
  * reaches the first case ({@code
- * OwnershipScenarioTest.limitAWithdrawalOutlivedByItsMoveTakesTheNextLifeBackToTheEarlierState}). No search runs minted
+ * OwnershipScenarioTest.limitAWithdrawalOutlivedByItsMoveWritesTheEarlierSnapshotOverTheNextLifes}). No search runs minted
  * names with an identifier made again.
  * <p>
  * The first two searches name their entities themselves ({@link TestNode#createPastTheMinter}), "e0", "e1" and so on,
@@ -69,6 +71,16 @@ class OwnershipRandomScheduleTest {
     private long forALaterLife;
     private long closings;
     private long liveRestores;
+    private long arrivals;
+    private long releases;
+    private long stoppedAtLimit;
+    private long wentBack;
+    /** State messages that came a second time, and those of them that were refused. */
+    private long repeatedMail;
+    private long refusedMail;
+    private long lostMail;
+    /** Copies of state messages that may come again at any time. */
+    private List<World.Mail> copies;
     /** The host that gets no block, in the second search; or null. */
     private TestNode behind;
 
@@ -88,9 +100,13 @@ class OwnershipRandomScheduleTest {
 
     private void run(long seed) {
         var random = new Random(seed);
+        var post = new Random(~seed);
         world = World.unopened(seed);
         world.settle();
         world.livesKeptApart = reusing || minting;
+        world.ageing = true;
+        world.holdMail = true;
+        copies = new ArrayList<>();
         hosts = List.of(world.a(), world.b(), world.c());
         goneWithACrash = new HashSet<>();
         behind = null;
@@ -120,7 +136,7 @@ class OwnershipRandomScheduleTest {
                 if (!running.isEmpty()) {
                     var id = running.get(random.nextInt(running.size()));
                     host.crossing.remove(id);
-                    if (host.maps.ownership().creator(id).isEmpty()) {
+                    if (host.maps.ownership().creator(id).isEmpty() && !host.outbox.moves(id, 0, host.maps)) {
                         removed.add(id);
                     }
                     host.remove(id);
@@ -145,7 +161,7 @@ class OwnershipRandomScheduleTest {
                         ids.add(id);
                         afterForgetting++;
                     } else {
-                        world.madeAgain(id, mark);
+                        madeAgain(id, mark);
                         host.crossing.remove(id);
                         host.createPastTheMinter(id, cell(hosts.indexOf(host) + 1), TestNode.state(mark));
                         again.add(id);
@@ -264,6 +280,10 @@ class OwnershipRandomScheduleTest {
                     restarts++;
                 }
             }
+            deliverMail(post);
+            if (post.nextInt(20) == 0 && host.alive) {
+                toggleTheLimit(post, host);
+            }
             world.check();
             assertNoBatchIsForgotten();
             if (step % 100 == 0) {
@@ -285,6 +305,7 @@ class OwnershipRandomScheduleTest {
             }
         });
         // A removal asked of a node that then stopped may never reach the log; one that did is final.
+        removed.addAll(world.departed);
         world.p().applied.forEach(result -> result.removed().forEach(r -> removed.add(r.entityId())));
         for (var id : ids) {
             // Of one made again, "removed" and "lost" speak of a life that is over: the steps have checked it.
@@ -312,7 +333,15 @@ class OwnershipRandomScheduleTest {
                 }
             }
             removals += result.removed().size();
+            for (var settled : result.settled()) {
+                if (settled.released()) {
+                    releases++;
+                } else {
+                    arrivals++;
+                }
+            }
         }
+        wentBack += world.wentBack;
         duplicates += world.p().reports.stream().filter(r -> r.startsWith("duplicate ")).count();
         hosts.forEach(h -> {
             cuts += h.cuts;
@@ -321,6 +350,48 @@ class OwnershipRandomScheduleTest {
             forALaterLife += h.givenUpForALaterLife;
         });
         late += world.repeatedOrLate();
+    }
+
+    private void madeAgain(String entityId, double mark) {
+        world.madeAgain(entityId, mark);
+        copies.removeIf(m -> m.message().entityId().equals(entityId));
+    }
+
+    /** State messages are lost, come late, and come twice, also long after they were of use. */
+    private void deliverMail(Random post) {
+        if (!world.mail.isEmpty() && post.nextInt(4) == 0) {
+            var letter = world.mail.get(post.nextInt(world.mail.size()));
+            var fate = post.nextInt(100);
+            if (fate < 25) {
+                world.mail.remove(letter);
+                lostMail++;
+                return;
+            }
+            if (fate < 50) {
+                copies.add(letter);
+            }
+            world.hand(letter);
+        } else if (!copies.isEmpty() && post.nextInt(20) == 0) {
+            repeatedMail++;
+            if (!world.hand(copies.get(post.nextInt(copies.size())))) {
+                refusedMail++;
+            }
+        }
+    }
+
+    /** An entity comes to stand at the distance limit, or is back from it. */
+    private void toggleTheLimit(Random post, TestNode host) {
+        var held = List.copyOf(host.store.keySet());
+        if (held.isEmpty()) {
+            return;
+        }
+        var id = held.get(post.nextInt(held.size()));
+        if (!host.atLimit.remove(id)) {
+            host.atLimit.add(id);
+            if (host.verdict(id) == RunRule.Verdict.AT_LIMIT) {
+                stoppedAtLimit++;
+            }
+        }
     }
 
     /**
@@ -385,7 +456,7 @@ class OwnershipRandomScheduleTest {
             }
             var holder = creator.get();
             var mark = 1000.0 + ++madeAgain;
-            world.madeAgain(id, mark);
+            madeAgain(id, mark);
             holder.crossing.remove(id);
             holder.createPastTheMinter(id, cell(hosts.indexOf(holder) + 1), TestNode.state(mark));
             again.add(id);
@@ -433,6 +504,7 @@ class OwnershipRandomScheduleTest {
         for (var node : world.nodes.values()) {
             node.view.addAll(all);
             node.crossing.clear();
+            node.atLimit.clear();
             node.maxBatchBytes = 256 * 1024;
             node.maxUndecided = 16;
         }
@@ -446,6 +518,9 @@ class OwnershipRandomScheduleTest {
         world.settle();
         world.assertMapsEqual();
         for (var node : world.nodes.values()) {
+            assertTrue(node.maps.ownership().waiting().isEmpty(),
+                       () -> "I3: the map still waits for the states of " + node.maps.ownership().waiting());
+            assertEquals(0, node.states.held(), () -> "I3: " + node + " still holds " + node.states);
             assertTrue(node.outbox.undecided().isEmpty(), () -> "I3: " + node + " " + node.outbox.undecided());
             assertTrue(node.outbox.heldMoves().isEmpty() && node.outbox.heldRemovals().isEmpty(),
                        () -> "I3: " + node + " holds " + node.outbox);
@@ -498,7 +573,9 @@ class OwnershipRandomScheduleTest {
         return "moves " + moves + " removals " + removals + " restarts " + restarts + " lost " + lost
                + " withdrawals " + withdrawals + " reassigned " + reassigned + " placementProposals "
                + placementProposals + " duplicates " + duplicates + " checkpoints " + checkpoints + " cuts " + cuts
-               + " viewChanges " + viewChanges + " late " + late;
+               + " viewChanges " + viewChanges + " late " + late + " arrivals " + arrivals + " releases " + releases
+               + " wentBack " + wentBack + " stoppedAtLimit " + stoppedAtLimit + " lostMail " + lostMail
+               + " repeatedMail " + repeatedMail + " refusedMail " + refusedMail;
     }
 
     @Test
@@ -508,7 +585,8 @@ class OwnershipRandomScheduleTest {
         System.out.println("RANDOM " + counts);
         assertTrue(moves > 600 && removals > 100 && restarts > 200 && withdrawals > 0 && reassigned > 0
                    && placementProposals > 0 && duplicates > 0 && checkpoints > 0 && cuts > 0 && viewChanges > 0
-                   && late > 0, counts);
+                   && late > 0 && arrivals > 500 && releases > 50 && wentBack > 50 && stoppedAtLimit > 0
+                   && lostMail > 0 && refusedMail > 0, counts);
     }
 
     @Test

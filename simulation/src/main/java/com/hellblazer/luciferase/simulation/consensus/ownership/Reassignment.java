@@ -15,6 +15,10 @@ import java.util.UUID;
  * entities"): what goes into the next batch, and when the command ends. The command's checks of the Fireflies view are
  * not here: the node makes them when it starts the command and again before its first batch.
  * <p>
+ * Besides its moves the command releases the entities whose state the lost node owes to others, in any batch: their
+ * owners start them from the snapshots in the map. It does not end while an entity waits for the lost node, because a
+ * late move of that node's can start another wait. Its moves leave a wait for a third node as it is.
+ * <p>
  * The first batch holds every placement entry and as many moves as fit. Nothing further is made until it is applied.
  * Each later one holds moves only: every entity the map still gives the lost node whose bubble is on the receiving node,
  * as far as they fit. A bubble that somebody else places on the lost node after the first batch is not moved again, so
@@ -35,7 +39,7 @@ public record Reassignment(Digest lost, Digest receiver, SourceRun sourceRun, Li
         CONTINUE,
         /** A batch of this command is undecided. */
         WAITING,
-        /** No move is left to make: every entity the map still gives the lost node is left out. */
+        /** No move and no release is left to make: every entity the map still gives the lost node is left out. */
         DONE,
         /** The lost node opened another run: what is left was not reassigned. */
         LOST_NODE_RETURNED,
@@ -47,11 +51,13 @@ public record Reassignment(Digest lost, Digest receiver, SourceRun sourceRun, Li
      * @param progress     where the command stands
      * @param entries      placement entries for the next batch
      * @param moves        moves for the next batch
+     * @param releases     releases for the next batch
      * @param leftOut      entities of the lost node whose bubble the command cannot move them to: on a third node, or
      *                     placed on the lost node again after the first batch
      * @param reassignment the command from here on
      */
-    public record Step(Progress progress, List<PlacementEntry> entries, List<Move> moves, List<String> leftOut,
+    public record Step(Progress progress, List<PlacementEntry> entries, List<Move> moves,
+                       List<Release> releases, List<String> leftOut,
                        Reassignment reassignment) {
     }
 
@@ -114,16 +120,31 @@ public record Reassignment(Digest lost, Digest receiver, SourceRun sourceRun, Li
             var host = maps.placement().get(entry.bubble()).map(PlacementEntry::node).orElse(null);
             if (!receiver.equals(host) && !(entering && lost.equals(host))) {
                 leftOut.add(item.getKey());
-            } else if (outbox.freezes(item.getKey(), entry.version(), maps)) {
+            } else if (outbox.freezes(item.getKey(), entry.version(), maps)
+                       || outbox.moves(item.getKey(), entry.version(), maps)) {
                 waiting = true;
             } else {
                 moves.add(new Move(item.getKey(), entry.version(), lost, receiver, entry.bubble(), entry.state(),
                                    sourceRun));
             }
         }
-        var progress = !entries.isEmpty() || !moves.isEmpty() ? Progress.CONTINUE
+        var releases = new ArrayList<Release>();
+        for (var id : ownership.waiting()) {
+            var wait = ownership.awaited(id).orElseThrow();
+            if (!wait.from().equals(lost)) {
+                continue;
+            }
+            var release = new Release(id, wait.version(), sourceRun);
+            if (outbox.undecided().stream().anyMatch(b -> b.releases().contains(release))) {
+                waiting = true;
+            } else {
+                releases.add(release);
+            }
+        }
+        var progress = !entries.isEmpty() || !moves.isEmpty() || !releases.isEmpty() ? Progress.CONTINUE
                        : waiting ? Progress.WAITING : Progress.DONE;
-        return new Step(progress, List.copyOf(entries), List.copyOf(moves), List.copyOf(leftOut), current);
+        return new Step(progress, List.copyOf(entries), List.copyOf(moves), List.copyOf(releases), List.copyOf(leftOut),
+                        current);
     }
 
     /** After {@link SubmitRule} filled {@code batch}: the one with the entries is the first. */
@@ -135,6 +156,6 @@ public record Reassignment(Digest lost, Digest receiver, SourceRun sourceRun, Li
     }
 
     private Step end(Progress progress, List<String> leftOut, Reassignment reassignment) {
-        return new Step(progress, List.of(), List.of(), leftOut, reassignment);
+        return new Step(progress, List.of(), List.of(), List.of(), leftOut, reassignment);
     }
 }

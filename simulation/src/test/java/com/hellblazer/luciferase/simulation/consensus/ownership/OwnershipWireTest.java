@@ -9,6 +9,7 @@ import com.hellblazer.luciferase.lucien.ownership.proto.BatchRecord;
 import com.hellblazer.luciferase.lucien.ownership.proto.Checkpoint;
 import com.hellblazer.luciferase.lucien.ownership.proto.ContentKind;
 import com.hellblazer.luciferase.lucien.ownership.proto.EntityStateRecord;
+import com.hellblazer.luciferase.lucien.ownership.proto.HandoverStateRecord;
 import com.hellblazer.luciferase.simulation.behavior.BehaviourMemory;
 import com.hellblazer.luciferase.simulation.entity.EntityType;
 import org.junit.jupiter.api.Test;
@@ -46,7 +47,10 @@ class OwnershipWireTest {
         var never = new Move("g", 1, A, C, BUBBLE_C, BARE, SourceRun.none());
         var change = new PlacementEntry(BUBBLE_A, cell(1), B, new PlacementEntry.Change(A, SourceRun.none()));
         var batch = new Batch(Batch.FORMAT, new BatchId(A, Long.MIN_VALUE, 9), false, List.of(change), C, 42,
-                              List.of(move, bare, never), List.of(new Removal("h", 2)), 17);
+                              List.of(move, bare, never), List.of(new Removal("h", 2)),
+                              List.of(new Arrival("i", 1), new Arrival("j", Long.MAX_VALUE)),
+                              List.of(new Release("k", 4, null), new Release("l", 5, SourceRun.of(-6)),
+                                      new Release("m", 6, SourceRun.none())), 17);
         var back = OwnershipCodec.decode(OwnershipCodec.encode(batch));
         assertEquals(batch, back);
         var opening = new Batch(Batch.FORMAT, new BatchId(B, 1, 0), true, seed(), null, 0, List.of(), List.of(), 0);
@@ -124,6 +128,85 @@ class OwnershipWireTest {
     private static Batch moving(Digest source, Move... moves) {
         return new Batch(Batch.FORMAT, new BatchId(source, 1, 1), false, List.of(), null, 0, List.of(moves), List.of(),
                          3);
+    }
+
+    @Test
+    void aWaitComesBackFromACheckpointAsPartOfItsEntry() throws Exception {
+        var maps = new OwnershipMaps();
+        maps.apply(opening(A, seed()), 1);
+        maps.apply(opening(B, List.of()), 2);
+        maps.apply(moving(A, new Move("waits", 0, A, B, BUBBLE_B, FULL, null),
+                          new Move("stays", 0, A, A, BUBBLE_A, BARE, null)), 3);
+        var restored = OwnershipMaps.restore(maps.checkpoint(), 3);
+        assertEquals(maps, restored);
+        assertArrayEquals(maps.checkpoint(), restored.checkpoint());
+        assertEquals(maps.ownership().entities(), restored.ownership().entities());
+        assertEquals(new OwnershipMap.Wait(A, 1), restored.ownership().awaited("waits").orElseThrow());
+        assertEquals(java.util.Set.of("waits"), restored.ownership().waiting());
+
+        // The arrival ends it on both, and shows in the bytes.
+        var before = maps.checkpoint();
+        var arrival = new Batch(Batch.FORMAT, new BatchId(B, 1, 1), false, List.of(), null, 0, List.of(), List.of(),
+                                List.of(new Arrival("waits", 1)), List.of(), 3);
+        assertEquals(maps.apply(arrival, 4), restored.apply(arrival, 4));
+        assertArrayEquals(maps.checkpoint(), restored.checkpoint());
+        assertFalse(java.util.Arrays.equals(before, maps.checkpoint()));
+
+        var good = Checkpoint.parseFrom(before);
+        var at = good.getOwnedList().stream().map(e -> e.getEntityId()).toList().indexOf("waits");
+        var entry = good.getOwned(at);
+        var broken = new LinkedHashMap<String, Checkpoint>();
+        broken.put("for no node",
+                   good.toBuilder()
+                       .setOwned(at, entry.toBuilder().setAwaited(entry.getAwaited().toBuilder().clearFrom()))
+                       .build());
+        for (var version : List.of(0L, 2L)) {
+            broken.put("version " + version,
+                       good.toBuilder()
+                           .setOwned(at, entry.toBuilder()
+                                              .setAwaited(entry.getAwaited().toBuilder().setVersion(version)))
+                           .build());
+        }
+        broken.forEach((what, bytes) -> assertThrows(IllegalArgumentException.class,
+                                                     () -> OwnershipMaps.restore(bytes.toByteArray(), 3), what));
+    }
+
+    @Test
+    void aStateMessageComesBackFromItsBytesAndAMalformedOneIsRefused() throws Exception {
+        for (var message : List.of(new HandoverState("e", 1, FULL), new HandoverState("f", 7, BARE),
+                                   new HandoverState("gone", 2, null))) {
+            assertEquals(message, OwnershipCodec.decodeState(OwnershipCodec.encode(message)));
+        }
+        var good = HandoverStateRecord.parseFrom(OwnershipCodec.encode(new HandoverState("e", 1, FULL)));
+        var gone = HandoverStateRecord.parseFrom(OwnershipCodec.encode(new HandoverState("e", 1, null)));
+        assertTrue(gone.getRemoved() && !gone.hasState());
+        var broken = new LinkedHashMap<String, HandoverStateRecord>();
+        broken.put("no state and not removed", good.toBuilder().clearState().build());
+        broken.put("a state and removed", good.toBuilder().setRemoved(true).build());
+        broken.put("no identifier", good.toBuilder().clearEntityId().build());
+        broken.put("a version no move produces", good.toBuilder().setVersion(0).build());
+        broken.forEach((what, record) -> assertThrows(IllegalArgumentException.class,
+                                                      () -> OwnershipCodec.decodeState(record.toByteArray()), what));
+        assertThrows(UnknownBatchFormatException.class, () -> OwnershipCodec.decodeState(
+        good.toBuilder().setFormat(Batch.FORMAT + 1).build().toByteArray()));
+        assertThrows(IllegalArgumentException.class, () -> OwnershipCodec.decodeState(new byte[] { 1, 2, 3 }));
+    }
+
+    @Test
+    void anArrivalOrAReleaseThatNoNodeCouldMakeIsRefused() throws Exception {
+        for (var version : List.of(0L, -1L)) {
+            assertThrows(IllegalArgumentException.class, () -> new Arrival("e", version));
+            assertThrows(IllegalArgumentException.class, () -> new Release("e", version, null));
+        }
+        assertThrows(IllegalArgumentException.class, () -> new Arrival("", 1));
+        assertThrows(IllegalArgumentException.class, () -> new Release("half\uD800", 1, null));
+        var record = BatchRecord.parseFrom(OwnershipCodec.encode(
+        new Batch(Batch.FORMAT, new BatchId(A, 1, 1), false, List.of(), null, 0, List.of(), List.of(),
+                  List.of(new Arrival("e", 1)), List.of(new Release("f", 1, null)), 0)));
+        var broken = List.of(record.toBuilder().setArrivals(0, record.getArrivals(0).toBuilder().clearVersion()).build(),
+                             record.toBuilder().setReleases(0, record.getReleases(0).toBuilder().clearEntityId()).build());
+        broken.forEach(bytes -> assertThrows(IllegalArgumentException.class,
+                                             () -> OwnershipCodec.decode(bytes.toByteArray()), bytes::toString));
     }
 
     @Test

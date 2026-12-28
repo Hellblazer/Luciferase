@@ -30,6 +30,9 @@ final class TestNode implements OwnershipLog.Subscriber {
 
     OwnershipMaps                  maps     = new OwnershipMaps();
     Outbox                         outbox;
+    HandoverStates                 states;
+    /** Entities whose next step would pass the distance limit; the test says which. */
+    final Set<String>              atLimit  = new TreeSet<>();
     final TreeMap<String, Resident> store   = new TreeMap<>();
     /** The minter of this incarnation, and the entities it created: a restarted node has new ones. */
     private Minter                 minter;
@@ -54,6 +57,8 @@ final class TestNode implements OwnershipLog.Subscriber {
     /** Every batch it has submitted, and the ones among all batches that took effect in its maps. */
     final List<Batch>              submitted      = new ArrayList<>();
     final Set<BatchId>             appliedIds     = new HashSet<>();
+    /** Waits this node has the state for since it started: those it received, and those it owes itself. */
+    final Set<String>              got            = new HashSet<>();
     /** Batches whose application the node does not report to its outbox: a caller that breaks the contract. */
     final Set<BatchId>             unreported     = new HashSet<>();
     /** Removals its behaviour asked for, with the version the entity had then. */
@@ -85,6 +90,7 @@ final class TestNode implements OwnershipLog.Subscriber {
         this.padding = padding;
         this.log = world.log.port(self);
         this.outbox = Outbox.start(world.freshRun());
+        this.states = new HandoverStates(self);
         this.nextRun = world.freshRun();
         startCreating();
         log.subscribe(this);
@@ -117,7 +123,12 @@ final class TestNode implements OwnershipLog.Subscriber {
     /** The process stops: everything in memory is gone. */
     void crash() {
         alive = false;
+        world.mayGoBack(store.keySet());
+        world.mayGoBackIfAwaited(got);
         maps = new OwnershipMaps();
+        states = new HandoverStates(self);
+        got.clear();
+        atLimit.clear();
         store.clear();
         startCreating();
         rejected.clear();
@@ -152,6 +163,14 @@ final class TestNode implements OwnershipLog.Subscriber {
         alive = true;
         var before = maps;
         maps = OwnershipMaps.restore(checkpoint, height);
+        world.mayGoBack(store.keySet());
+        states.restored(before, maps, outbox, this::current);
+        for (var id : maps.ownership().waiting()) {
+            var wait = maps.ownership().awaited(id).orElseThrow();
+            if (wait.from().equals(self) && store.containsKey(id)) {
+                got.add(World.wait(id, wait));
+            }
+        }
         var held = outbox;
         outbox = outbox.restored(before, maps);
         countGivenUpHeld(held, outbox);
@@ -173,6 +192,44 @@ final class TestNode implements OwnershipLog.Subscriber {
         }
         built = false;
         build();
+        exchange();
+    }
+
+    private EntityState current(String entityId) {
+        var resident = store.get(entityId);
+        return resident == null ? null : resident.state();
+    }
+
+    /** Takes up the states that the maps now let this node go on from, and sends those it owes. */
+    private void exchange() {
+        takeUp();
+        world.send(this);
+    }
+
+    private void takeUp() {
+        for (var state : states.takeUp(maps)) {
+            var id = state.entityId();
+            var entry = maps.ownership().owned(id).orElseThrow();
+            if (state.removed()) {
+                // As a behaviour of this node's asking for it.
+                askedRemovals.put(id, entry.version());
+                world.asked(self, id, World.mark(entry.state()));
+                continue;
+            }
+            var resident = store.get(id);
+            var cell = resident == null ? maps.placement().get(entry.bubble()).orElseThrow().cell() : resident.cell();
+            store.put(id, new Resident(cell, state.state()));
+        }
+    }
+
+    /** A state message has come, from the node whose TLS identity is {@code from}. */
+    boolean receive(Digest from, HandoverState message) {
+        var kept = states.receive(from, message, maps);
+        if (kept) {
+            got.add(World.wait(message.entityId(), new OwnershipMap.Wait(from, message.version())));
+        }
+        takeUp();
+        return kept;
     }
 
     /** An entity of this node's that has been removed, by whichever node held it: it need not be remembered. */
@@ -255,12 +312,12 @@ final class TestNode implements OwnershipLog.Subscriber {
     }
 
     /**
-     * The entity leaves the world. One that never moved and runs is deleted at once; any other is the decision rule's
-     * to take up or refuse.
+     * The entity leaves the world. One that never moved, is in no batch and runs is deleted at once; any other is the
+     * decision rule's to take up or refuse.
      */
     void remove(String entityId) {
         boolean runs = running().contains(entityId);
-        if (runs && maps.ownership().creator(entityId).isEmpty()) {
+        if (runs && maps.ownership().creator(entityId).isEmpty() && !outbox.moves(entityId, 0, maps)) {
             store.remove(entityId);
             creations.forget(entityId, maps, outbox);
             return;
@@ -277,13 +334,13 @@ final class TestNode implements OwnershipLog.Subscriber {
     }
 
     RunRule.NodeView nodeView() {
-        return new RunRule.NodeView(true, self, maps, outbox, rejected);
+        return new RunRule.NodeView(true, self, maps, outbox, states, rejected);
     }
 
     RunRule.Verdict verdict(String entityId) {
         var resident = store.get(entityId);
         return resident == null ? null : RunRule.mayRun(entityId, creations.contains(entityId), resident.cell(),
-                                                        nodeView());
+                                                        atLimit.contains(entityId), nodeView());
     }
 
     /** The entities this node runs now. */
@@ -301,6 +358,8 @@ final class TestNode implements OwnershipLog.Subscriber {
             return null;
         }
         build();
+        exchange();
+        world.run(this);
         // A behaviour asks in the tick that carries the request: one about an earlier life of the identifier is not passed.
         removing.removeIf(id -> store.containsKey(id) && removingLife.containsKey(id)
                                 && removingLife.get(id) != World.mark(store.get(id).state()));
@@ -324,7 +383,9 @@ final class TestNode implements OwnershipLog.Subscriber {
             progress = step.progress();
         }
         var offered = crossings.stream()
-                               .filter(c -> verdict(c.entityId()) == RunRule.Verdict.RUN && maps.placement()
+                               .filter(c -> verdict(c.entityId()) == RunRule.Verdict.RUN
+                                            && !outbox.moves(c.entityId(), maps.ownership().version(c.entityId()), maps)
+                                            && maps.ownership().awaited(c.entityId()).isEmpty() && maps.placement()
                                                                                                 .get(c.targetBubble())
                                                                                                 .map(e -> !e.node()
                                                                                                            .equals(self))
@@ -332,12 +393,13 @@ final class TestNode implements OwnershipLog.Subscriber {
                                .map(SubmitRule.Crossing::entityId)
                                .toList();
         // As the tick does (RDR-025, "The node's tick"): it decides on a copy of the maps.
-        var copied = new RunRule.NodeView(true, self, maps.copy(), outbox, rejected);
+        var copied = new RunRule.NodeView(true, self, maps.copy(), outbox, states, rejected);
         var decision = SubmitRule.decide(new SubmitRule.Inputs(
         copied, creations.snapshot(), cells, padding, seed == null ? List.of() : seed, nextRun, null, world.tick,
         crossings,
         List.copyOf(removing), frozen, step == null ? List.of() : step.entries(),
-        step == null ? List.of() : step.moves(), Set.copyOf(ended), view, log.members(),
+        step == null ? List.of() : step.moves(), step == null ? List.of() : step.releases(), Set.copyOf(ended), view,
+        log.members(),
         maxUndecided, maxBatchBytes));
         if (!outbox.isOpen(self, maps)) {
             // Refused, every one: none of them waits for the log. What was taken up before stays frozen.
@@ -353,6 +415,13 @@ final class TestNode implements OwnershipLog.Subscriber {
             }
         }
         countGivenUpWithAClosedRun(previous, outbox);
+        for (var id : decision.departed()) {
+            world.departed.add(id);
+            store.remove(id);
+            crossing.remove(id);
+            askedRemovals.remove(id);
+            creations.forget(id, maps, outbox);
+        }
         if (outbox.run() == nextRun) {
             nextRun = world.freshRun();
         }
@@ -461,6 +530,7 @@ final class TestNode implements OwnershipLog.Subscriber {
         if (result.status() == ApplyResult.Status.APPLIED) {
             appliedIds.add(batch.id());
         }
+        states.applied(batch.id(), result, outbox, this::current);
         if (!unreported.contains(batch.id())) {
             var held = outbox;
             outbox = outbox.report(batch.id(), result);
@@ -472,10 +542,23 @@ final class TestNode implements OwnershipLog.Subscriber {
             written.add(id);
             if (moved.now().owner().equals(self)) {
                 var cell = maps.placement().get(moved.now().bubble()).orElseThrow().cell();
-                store.put(id, new Resident(cell, moved.now().state()));
+                var resident = store.get(id);
+                if (resident != null && moved.move().source().equals(self) && batch.id().run() == outbox.run()) {
+                    // To itself: the node has the entity, and it goes on from where it is. Not so in the blocks of an
+                    // earlier process, which come again after a restart.
+                    store.put(id, new Resident(hosts(resident.cell()) ? resident.cell() : cell, resident.state()));
+                    if (Long.valueOf(moved.move().version()).equals(askedRemovals.get(id))) {
+                        askedRemovals.put(id, moved.now().version());
+                    }
+                } else {
+                    store.put(id, new Resident(cell, moved.now().state()));
+                }
                 crossing.remove(id);
             } else if (moved.move().source().equals(self)) {
-                store.remove(id);
+                if (store.remove(id) != null && moved.now().awaited() != null
+                    && openedRuns.contains(batch.id().run())) {
+                    got.add(World.wait(id, moved.now().awaited()));
+                }
                 crossing.remove(id);
             }
         }
@@ -491,10 +574,18 @@ final class TestNode implements OwnershipLog.Subscriber {
                 reports.add("duplicate " + id + " here and at " + maps.ownership().creator(id).orElseThrow());
             }
         }
+        // What the map no longer waits for may be awaited again only in another life of the identifier.
+        result.settled().forEach(s -> got.remove(World.wait(s.entityId(), s.awaited())));
+        result.removed().forEach(r -> got.removeIf(wait -> wait.startsWith(r.entityId() + "|")));
         result.removed().forEach(removed -> forgetRemoved(removed.entityId()));
         result.duplicates().forEach(d -> reports.add("duplicate " + d.entityId() + " of " + d.claimant()));
         result.paddingConflicts().forEach(c -> reports.add("padding " + c.bubble()));
         build();
+        exchange();
+    }
+
+    private boolean hosts(TetreeKey<?> cell) {
+        return maps.placement().covering(cell).map(e -> e.node().equals(self)).orElse(false);
     }
 
     @Override

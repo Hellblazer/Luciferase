@@ -10,6 +10,7 @@ package com.hellblazer.luciferase.simulation.consensus.choam;
 import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.utils.Utils;
 import com.hellblazer.luciferase.simulation.consensus.choam.EntityHistory.Incarnation;
+import com.hellblazer.luciferase.simulation.consensus.ownership.OwnershipMap;
 
 import javax.vecmath.Point3d;
 import javax.vecmath.Vector3f;
@@ -75,7 +76,11 @@ final class OwnershipSimulation implements AutoCloseable {
         }
     }
 
-    /** What the entities came to, once nothing waits for the log. */
+    /**
+     * What the entities came to, once nothing waits for the log.
+     *
+     * @param waitingForAStoppedNode those whose owner has stopped, or the node that still owes their state
+     */
     record Tally(int created, int inMap, int run, int waitingForAStoppedNode, int neverMovedAndGone) {
     }
 
@@ -126,8 +131,31 @@ final class OwnershipSimulation implements AutoCloseable {
         var before = nodes.get(member);
         var incarnation = new Incarnation(member, before == null ? 0 : before.incarnation().start() + 1);
         nodes.put(member, new OwnershipNode(history, incarnation, log, seeds.getAndIncrement(),
-                                            settings.fault()));
+                                            settings.fault(), this::carry));
         return log;
+    }
+
+    /**
+     * Brings a state message to the node that runs as the target when it arrives, half a round trip later. A split loses
+     * it, as does a target that has stopped. Messages are not kept in order.
+     */
+    private void carry(Digest from, Digest target, byte[] message) {
+        if (network.separates(from, target)) {
+            return;
+        }
+        Thread.ofVirtual().start(() -> {
+            try {
+                Thread.sleep(settings.roundTrip().dividedBy(2));
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return;
+            }
+            try {
+                nodes.get(target).receive(from, message);
+            } catch (Throwable failure) {
+                broken.add(failure);
+            }
+        });
     }
 
     private void start() throws InterruptedException {
@@ -294,8 +322,17 @@ final class OwnershipSimulation implements AutoCloseable {
                                                                           .allMatch(g -> g.undecided() == 0 && g.ticked()
                                                                                          && Arrays.equals(g.maps(),
                                                                                                           first.maps()))
+               // the state that a stopped node owes, or is owed, comes when it has started again
+               && first.owned().values().stream()
+                       .map(OwnershipSimulation::between)
+                       .noneMatch(b -> !b.isEmpty() && glances.keySet().containsAll(b))
                // an entity in the region of a stopped node stays with its source
                && glances.values().stream().noneMatch(g -> g.outside().stream().anyMatch(glances::containsKey));
+    }
+
+    /** The nodes between which the state of an entity is on its way; none if no state is awaited. */
+    private static List<Digest> between(OwnershipMap.Owned owned) {
+        return owned.awaited() == null ? List.of() : List.of(owned.awaited().from(), owned.owner());
     }
 
     private Tally tally(Map<Digest, OwnershipNode.Glance> glances) {
@@ -311,7 +348,7 @@ final class OwnershipSimulation implements AutoCloseable {
             var by = each.getValue();
             var owned = map.get(id);
             var owner = owned == null ? by.node() : owned.owner();
-            var held = glances.containsKey(owner);
+            var held = glances.containsKey(owner) && (owned == null || glances.keySet().containsAll(between(owned)));
             List<Digest> expected;
             if (owned == null && !by.equals(nodes.get(by.node()).incarnation()) || owned == null && !held) {
                 expected = List.of(); // it never moved, and its creator has stopped since (D6)
@@ -361,6 +398,7 @@ final class OwnershipSimulation implements AutoCloseable {
             lines.append("%n%s open=%s height=%d undecided=%d outside=%s running=%d".formatted(
             n.incarnation(), n.open(), glance.height(), glance.undecided(), glance.outside(),
             glance.running().size()));
+            lines.append(" awaited=").append(glance.owned().values().stream().filter(o -> o.awaited() != null).count());
         });
         return lines + cluster.states();
     }

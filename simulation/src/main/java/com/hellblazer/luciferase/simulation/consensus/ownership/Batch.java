@@ -11,7 +11,7 @@ import java.util.Objects;
 /**
  * One batch: one CHOAM transaction (RDR-025, "The transaction").
  * <p>
- * Batch 0 of a run holds no moves and no removals and <em>opens</em> the run; its placement entries are the seed, and
+ * Batch 0 of a run holds placement entries only and <em>opens</em> the run; its placement entries are the seed, and
  * it alone says whether the node is a padding member. Every other batch's placement entries are the changes of a
  * reassignment. {@code viewId} and {@code tick} are for logs and reports: no rule reads them.
  *
@@ -23,22 +23,27 @@ import java.util.Objects;
  * @param tick      the source's tick
  * @param moves     moves of entities to another owner, or to the source itself (a withdrawal)
  * @param removals  entities that left the world
+ * @param arrivals  entities whose state the node has received, or has kept itself
+ * @param releases  entities whose state nobody will send any more
  * @param seen      height of the last applied block in the copy of the maps the batch was filled from
  */
 public record Batch(int format, BatchId id, boolean padding, List<PlacementEntry> placement, Digest viewId, long tick,
-                    List<Move> moves, List<Removal> removals, long seen) {
+                    List<Move> moves, List<Removal> removals, List<Arrival> arrivals, List<Release> releases,
+                    long seen) {
 
     /** The format this build writes and the only one it applies. */
-    public static final int FORMAT = 1;
+    public static final int FORMAT = 2;
 
     public Batch {
         Objects.requireNonNull(id, "id");
         placement = List.copyOf(placement);
         moves = List.copyOf(moves);
         removals = List.copyOf(removals);
+        arrivals = List.copyOf(arrivals);
+        releases = List.copyOf(releases);
         boolean opening = id.sequence() == 0;
-        if (opening && !(moves.isEmpty() && removals.isEmpty())) {
-            throw new IllegalArgumentException("batch 0 holds no moves and no removals: " + id);
+        if (opening && !(moves.isEmpty() && removals.isEmpty() && arrivals.isEmpty() && releases.isEmpty())) {
+            throw new IllegalArgumentException("batch 0 holds placement entries only: " + id);
         }
         if (!opening && padding) {
             throw new IllegalArgumentException("only batch 0 marks a padding member: " + id);
@@ -48,6 +53,12 @@ public record Batch(int format, BatchId id, boolean padding, List<PlacementEntry
                 throw new IllegalArgumentException("batch 0 holds a seed, every other batch reassignment changes: " + id);
             }
         }
+    }
+
+    /** A batch with no arrivals and no releases. */
+    public Batch(int format, BatchId id, boolean padding, List<PlacementEntry> placement, Digest viewId, long tick,
+                 List<Move> moves, List<Removal> removals, long seen) {
+        this(format, id, padding, placement, viewId, tick, moves, removals, List.of(), List.of(), seen);
     }
 
     /** Whether this batch opens its run. */

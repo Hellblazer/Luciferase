@@ -15,6 +15,10 @@ import java.util.Set;
  * To run an entity is to compute its behaviour, move it, or let anything act on it. A node asks about the entities
  * its stores hold. It deletes an entity from a store when it applies a move that gives it to another node, or a
  * removal of an entity it owns; the rule does not stand in for that.
+ * <p>
+ * A move that waits for the log does not stop the entity: the source runs it until it applies the decision. Then the
+ * rule stops it there, since the map names another owner, and lets it run at that owner once its state has come
+ * ({@link HandoverStates}) or a release has been applied.
  */
 public final class RunRule {
 
@@ -33,8 +37,15 @@ public final class RunRule {
         REMOVED,
         /** This node has the padding mark. */
         PADDING,
-        /** A move or removal of the entity at its current version waits for the log. */
-        UNDECIDED,
+        /** The map waits for the entity's state, and this node, the owner, does not have it. */
+        AWAITED,
+        /**
+         * The entity is to leave the world: a removal at its current version waits for the log, or its source removed it
+         * while the move to this node was undecided.
+         */
+        REMOVING,
+        /** A move of the entity waits for the log, and the entity stands as far outside its region as it may go. */
+        AT_LIMIT,
         /** The placement map gives the entity's bubble to another node, or to none. */
         PLACED_ELSEWHERE
     }
@@ -46,13 +57,16 @@ public final class RunRule {
      * @param self     the node's member digest
      * @param maps     the two maps
      * @param outbox   the node's run and its undecided batches
+     * @param states   the states it has received, and those it holds for sending
      * @param rejected identifiers this node has rejected
      */
-    public record NodeView(boolean hasLog, Digest self, OwnershipMaps maps, Outbox outbox, Set<String> rejected) {
+    public record NodeView(boolean hasLog, Digest self, OwnershipMaps maps, Outbox outbox, HandoverStates states,
+                           Set<String> rejected) {
         public NodeView {
             Objects.requireNonNull(self, "self");
             Objects.requireNonNull(maps, "maps");
             Objects.requireNonNull(outbox, "outbox");
+            Objects.requireNonNull(states, "states");
             Objects.requireNonNull(rejected, "rejected");
         }
     }
@@ -64,8 +78,11 @@ public final class RunRule {
      * @param entityId    the entity
      * @param createdHere whether this node created it since it started
      * @param cell        the cell of the bubble that holds it; its own position does not count
+     * @param atLimit     whether its next step would take it past the distance limit. That stops it only while a move of
+     *                    it is undecided
      */
-    public static Verdict mayRun(String entityId, boolean createdHere, TetreeKey<?> cell, NodeView node) {
+    public static Verdict mayRun(String entityId, boolean createdHere, TetreeKey<?> cell, boolean atLimit,
+                                 NodeView node) {
         if (!node.hasLog()) {
             return Verdict.RUN;
         }
@@ -95,8 +112,15 @@ public final class RunRule {
         if (ownership.isPadding(node.self())) {
             return Verdict.PADDING;
         }
-        if (node.outbox().freezes(entityId, ownership.version(entityId), node.maps())) {
-            return Verdict.UNDECIDED;
+        var version = ownership.version(entityId);
+        if (node.outbox().freezes(entityId, version, node.maps()) || node.states().removed(entityId)) {
+            return Verdict.REMOVING;
+        }
+        if (entry != null && entry.awaited() != null && !node.states().arrived(entityId, entry.awaited())) {
+            return Verdict.AWAITED;
+        }
+        if (atLimit && node.outbox().moves(entityId, version, node.maps())) {
+            return Verdict.AT_LIMIT;
         }
         var placed = node.maps().placement().covering(cell);
         if (placed.isEmpty() || !placed.get().node().equals(node.self())) {

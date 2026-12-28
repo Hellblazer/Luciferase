@@ -121,9 +121,15 @@ final class ScriptedLog {
         return blocks.size();
     }
 
+    /** What the world and the tests read of the blocks; a node decodes each block itself. */
+    private final List<List<Batch>> decoded = new ArrayList<>();
+
     /** The batches in the block at {@code height}, in order. */
     List<Batch> batches(long height) {
-        return blocks.get((int) height - 1).stream().map(OwnershipCodec::decode).toList();
+        while (decoded.size() < height) {
+            decoded.add(blocks.get(decoded.size()).stream().map(OwnershipCodec::decode).toList());
+        }
+        return decoded.get((int) height - 1);
     }
 
     /** The batch in the block at {@code height}, which holds one. */
