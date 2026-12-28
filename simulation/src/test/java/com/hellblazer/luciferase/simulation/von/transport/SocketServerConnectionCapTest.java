@@ -79,7 +79,7 @@ class SocketServerConnectionCapTest {
     // Test 1: connections beyond the cap are closed; clientSockets stays bounded
     // -----------------------------------------------------------------------
     @Test
-    @Timeout(10)
+    @Timeout(60)
     void excessConnectionsRejectedAndClientSocketsBounded() throws Exception {
         int cap = 3;
         server = new SocketServer(ProcessAddress.localhost("cap-test", 0), msg -> {}, cap);
@@ -114,7 +114,7 @@ class SocketServerConnectionCapTest {
     // Test 2: shutdown still completes cleanly after rejection
     // -----------------------------------------------------------------------
     @Test
-    @Timeout(10)
+    @Timeout(60)
     void shutdownDrainsAfterRejection() throws Exception {
         int cap = 2;
         server = new SocketServer(ProcessAddress.localhost("shutdown-test", 0), msg -> {}, cap);

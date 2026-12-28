@@ -509,9 +509,12 @@ public class GrpcBubbleNetworkChannel implements BubbleNetworkChannel, AutoClose
         }
     }
 
-    /** Make a held send, once: taking it off the queue is the claim. */
+    /**
+     * Make a held send, once: taking it off the queue is the claim. One that falls due once close() has begun is
+     * dropped; close() answers a confirmed one with false.
+     */
     private void release(DelayedSend held) {
-        if (delayedSends.remove(held)) {
+        if (delayedSends.remove(held) && !closed) {
             held.send.run();
         }
     }

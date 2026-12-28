@@ -8,6 +8,10 @@ package com.hellblazer.luciferase.simulation.distributed.network;
 import com.hellblazer.luciferase.common.time.TestClock;
 import com.hellblazer.luciferase.simulation.causality.EntityMigrationState;
 import com.hellblazer.luciferase.simulation.events.*;
+import io.grpc.CallOptions;
+import io.grpc.ClientCall;
+import io.grpc.ManagedChannel;
+import io.grpc.MethodDescriptor;
 import org.junit.jupiter.api.*;
 import java.util.*;
 import java.util.concurrent.*;
@@ -501,6 +505,76 @@ public class GrpcBubbleNetworkChannelTest {
         assertEquals(0, sourceChannel.getPendingMessageCount());
         assertFalse(sourceChannel.sendEntityRollback(targetNodeId, rollback()), "nothing is queued after close");
         assertTrue(sourceChannel.remoteChannels.isEmpty(), "nothing went on the wire");
+    }
+
+    /**
+     * close() has set closed but has not yet cleared the held sends while it shuts the cached channels down. A channel
+     * in the cache that moves the clock on and delivers from its shutdown() puts a send's due time inside that window.
+     */
+    @Test
+    void testHeldSendFallingDueDuringCloseIsDropped() throws Exception {
+        sourceChannel.initialize(sourceNodeId, "localhost:0");
+        targetChannel.initialize(targetNodeId, "localhost:0");
+        sourceChannel.registerNode(targetNodeId, targetChannel.getLocalAddress());
+        var clock = new TestClock(1_000L);
+        sourceChannel.setClock(clock);
+        var latency = TimeUnit.HOURS.toMillis(1);
+        sourceChannel.setNetworkLatency(latency);
+        var openedDuringClose = new AtomicReference<Boolean>();
+        sourceChannel.remoteChannels.put(UUID.randomUUID(), onShutdown(() -> {
+            clock.advance(latency);
+            sourceChannel.deliverPending();
+            openedDuringClose.set(sourceChannel.remoteChannels.containsKey(targetNodeId));
+        }));
+        var confirmed = sourceChannel.sendEntityDepartureConfirmed(targetNodeId, departure());
+        assertTrue(sourceChannel.sendEntityRollback(targetNodeId, rollback()));
+
+        sourceChannel.close();
+
+        assertEquals(Boolean.FALSE, openedDuringClose.get(), "a send that fell due during close() went on the wire");
+        assertFalse(confirmed.get(10, TimeUnit.SECONDS), "a dropped send was not taken");
+        assertEquals(0, sourceChannel.getPendingMessageCount());
+    }
+
+    /** A cached channel that carries nothing and runs {@code action} when it is shut down. */
+    private static ManagedChannel onShutdown(Runnable action) {
+        return new ManagedChannel() {
+            @Override
+            public ManagedChannel shutdown() {
+                action.run();
+                return this;
+            }
+
+            @Override
+            public ManagedChannel shutdownNow() {
+                return this;
+            }
+
+            @Override
+            public boolean awaitTermination(long timeout, TimeUnit unit) {
+                return true;
+            }
+
+            @Override
+            public boolean isShutdown() {
+                return true;
+            }
+
+            @Override
+            public boolean isTerminated() {
+                return true;
+            }
+
+            @Override
+            public <Q, R> ClientCall<Q, R> newCall(MethodDescriptor<Q, R> method, CallOptions options) {
+                throw new UnsupportedOperationException();
+            }
+
+            @Override
+            public String authority() {
+                return "none";
+            }
+        };
     }
 
     @Test
