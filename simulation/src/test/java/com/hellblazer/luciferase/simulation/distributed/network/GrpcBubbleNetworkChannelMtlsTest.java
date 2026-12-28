@@ -20,6 +20,7 @@ package com.hellblazer.luciferase.simulation.distributed.network;
 import com.hellblazer.luciferase.common.grpc.GrpcCredentialFactory;
 import com.hellblazer.luciferase.common.testing.TestCredentials;
 import com.hellblazer.luciferase.common.grpc.PeerVerifier;
+import com.hellblazer.luciferase.common.time.TestClock;
 import com.hellblazer.luciferase.lucien.distributed.migration.proto.BubbleMigrationServiceGrpc;
 import com.hellblazer.luciferase.lucien.distributed.migration.proto.HealthCheckRequest;
 import com.hellblazer.luciferase.simulation.causality.EntityMigrationState;
@@ -29,6 +30,7 @@ import io.grpc.ManagedChannel;
 import io.grpc.Status;
 import io.grpc.StatusRuntimeException;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 
 import java.security.PrivateKey;
 import java.security.cert.X509Certificate;
@@ -36,6 +38,7 @@ import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -108,6 +111,66 @@ class GrpcBubbleNetworkChannelMtlsTest {
         } finally {
             source.close();
             target.close();
+        }
+    }
+
+    /**
+     * The hold a channel puts on a server it refuses is timed by the clock the bubble channel has now, not the one it
+     * had when the channel to that peer was built (Luciferase-mt7hi).
+     */
+    @Test
+    @Timeout(60)
+    void aClockSetAfterAPeerIsCachedTimesThatPeersChannel() throws Exception {
+        var key = key();
+        var cert = cert();
+        var targetIsMember = new AtomicBoolean(true);
+        PeerVerifier accept = peerCert -> Optional.of("authorized-peer");
+        PeerVerifier targetVerifier = peerCert -> targetIsMember.get() ? Optional.of("target") : Optional.empty();
+
+        var sourceId = UUID.randomUUID();
+        var targetId = UUID.randomUUID();
+        var source = new GrpcBubbleNetworkChannel();
+        var server = new GrpcBubbleNetworkChannel();
+        source.setCredentials(GrpcCredentialFactory.serverAuth(key, cert, accept),
+                              GrpcCredentialFactory.mtlsChannel(key, cert, targetVerifier));
+        server.setCredentials(GrpcCredentialFactory.serverAuth(key, cert, accept),
+                              GrpcCredentialFactory.mtlsChannel(key, cert));
+        source.setClock(new TestClock(1_000));
+        try {
+            source.initialize(sourceId, "localhost:0");
+            server.initialize(targetId, "localhost:0");
+            source.registerNode(targetId, server.getLocalAddress());
+            server.registerNode(sourceId, source.getLocalAddress());
+            var received = new CountDownLatch(1);
+            server.setEntityDepartureListener((sid, ev) -> received.countDown());
+            assertTrue(source.sendEntityDeparture(targetId, new EntityDepartureEvent(
+            UUID.randomUUID(), sourceId, targetId, EntityMigrationState.MIGRATING_OUT, 1_000L)));
+            assertTrue(received.await(30, TimeUnit.SECONDS), "precondition: the channel to the peer is built");
+            var stub = BubbleMigrationServiceGrpc.newBlockingStub(source.remoteChannels.get(targetId));
+
+            var replacement = new TestClock(10_000_000);
+            source.setClock(replacement);
+            targetIsMember.set(false);
+            assertEquals(Status.Code.UNAVAILABLE, healthCheck(stub), "the server left the view and is refused");
+            targetIsMember.set(true);
+            assertEquals(Status.Code.UNAVAILABLE, healthCheck(stub), "and held off while no time passes");
+
+            replacement.advance(TimeUnit.MINUTES.toMillis(1));
+
+            assertEquals(Status.Code.OK, healthCheck(stub), "the hold has passed on the clock the channel has now");
+        } finally {
+            source.close();
+            server.close();
+        }
+    }
+
+    private static Status.Code healthCheck(BubbleMigrationServiceGrpc.BubbleMigrationServiceBlockingStub stub) {
+        try {
+            stub.withDeadlineAfter(30, TimeUnit.SECONDS)
+                .healthCheck(HealthCheckRequest.newBuilder().setVersion(1).build());
+            return Status.Code.OK;
+        } catch (StatusRuntimeException e) {
+            return e.getStatus().getCode();
         }
     }
 

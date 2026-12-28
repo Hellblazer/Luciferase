@@ -16,6 +16,7 @@
  */
 package com.hellblazer.luciferase.lucien;
 
+import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.common.time.TestClock;
 import com.hellblazer.luciferase.lucien.entity.LongEntityID;
 import com.hellblazer.luciferase.lucien.entity.SequentialLongIDGenerator;
@@ -31,6 +32,7 @@ import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * The index and the parts it builds read time through the clock the index was given (Luciferase-mt7hi).
@@ -164,6 +166,29 @@ class SpatialIndexClockInjectionTest {
     private static FineGrainedLockingStrategy<LongEntityID, String> locking(TestClock clock) {
         return new FineGrainedLockingStrategy<>(new Octree<>(new SequentialLongIDGenerator()),
                                                 FineGrainedLockingStrategy.defaultConfig(), clock);
+    }
+
+    @Test
+    void subdivisionCandidateIsStampedByTheClockItIsGiven() {
+        var clock = new TestClock(1_000);
+
+        var candidate = new DeferredSubdivisionManager.SubdivisionCandidate<>(
+        new MortonKey(1), new SpatialNodeImpl<LongEntityID>(), 1, (byte) 5, clock);
+
+        assertEquals(1_000_000_000L, candidate.timestamp);
+    }
+
+    @Test
+    void subdivisionCandidateGivenNoClockIsStampedByTheSystemClock() {
+        var system = Clock.system();
+
+        var before = system.nanoTime();
+        var candidate = new DeferredSubdivisionManager.SubdivisionCandidate<>(
+        new MortonKey(1), new SpatialNodeImpl<LongEntityID>(), 1, (byte) 5);
+        var after = system.nanoTime();
+
+        assertTrue(candidate.timestamp - before >= 0 && after - candidate.timestamp >= 0,
+                   () -> before + " <= " + candidate.timestamp + " <= " + after);
     }
 
     @Test
