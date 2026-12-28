@@ -237,7 +237,11 @@ class E5RejoinSignatureTest {
             assertTrue(cluster.awaitViews(left()), "not admitted again: " + cluster.states());
             cluster.stop(seats.second().index());
 
-            assertTrue(cluster.firstDecided(survivor, left()) >= 0,
+            // Workaround, owner's decision of 2026-12-28: this wait has what is left of BUDGET (about 30 s), not WAIT
+            // (20 s). On Delos 0.5.5 with no rest between units, a member that comes back has to make a unit for each
+            // level it missed before the group decides again, and under load that took 22.5 s once. Put left() back
+            // when a Delos release ends that pause.
+            assertTrue(cluster.firstDecided(survivor, remaining()) >= 0,
                        "two seats and the restarted member decide nothing: " + cluster.states());
             assertEquals(List.of(), order.containing(LOST), "a member lost an epoch");
             assertNotShutDown(node, true);
