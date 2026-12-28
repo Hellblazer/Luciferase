@@ -344,14 +344,21 @@ class P43RecoveryCoordinatorTest {
         recovery.enableSimulatedRecovery();
         recovery.setClock(testClock);
         testClock.setTime(5000L); // Set to t=5000ms
+        // Listeners run on the recovery thread as each phase starts, so the clock moves by a known amount in it
+        recovery.subscribe(phase -> {
+            if (phase == RecoveryPhase.REDISTRIBUTING) {
+                testClock.advance(100);
+            } else if (phase == RecoveryPhase.VALIDATING) {
+                testClock.advance(150);
+            }
+        });
 
         // When: Execute recovery
         var result = recovery.recover(partitionId, mockHandler).get(5, TimeUnit.SECONDS);
 
         // Then: Duration should be calculated correctly
         assertRecovered(result, "result should succeed");
-        assertTrue(result.durationMs() >= 0,
-            "Duration should be non-negative");
+        assertEquals(250L, result.durationMs(), "Duration should be the clock time from start to completion");
     }
 
     /**

@@ -597,33 +597,27 @@ public class TwoOneBalanceCheckerTest {
             null
         );
 
-        // Re-sync ghost layer after insertions
-        fixture.syncGhostLayer();
+        // A remote element at level 5 beside the level-1 cell. The fixture holds a single tree, so it has no
+        // remote partition to make one; the local cells are the fixture's own.
+        var remoteLayer = new GhostLayer<MortonKey, LongEntityID,
+            com.hellblazer.luciferase.lucien.balancing.fault.Phase44ForestIntegrationFixture.TestEntity>(
+            com.hellblazer.luciferase.lucien.forest.ghost.GhostType.FACES);
+        var ghostKey = new MortonKey(
+            com.hellblazer.luciferase.lucien.Constants.calculateMortonIndex(shallowLocation, (byte) 5), (byte) 5);
+        remoteLayer.addGhostElement(new GhostElement<>(
+            ghostKey, new LongEntityID(1000L),
+            new com.hellblazer.luciferase.lucien.balancing.fault.Phase44ForestIntegrationFixture.TestEntity(
+                java.util.UUID.randomUUID(), shallowLocation, "remote-element"),
+            shallowLocation, 1, 0L));
 
-        // Find violations using real forest data
-        var violations = testChecker.findViolations(ghostLayer, forest);
+        var violations = testChecker.findViolations(remoteLayer, forest);
 
-        // Verify violations are detected
-        assertNotNull(violations, "Should return violations list");
-        assertTrue(violations instanceof List, "Should return List type");
-
-        // Log violations for debugging (even if none found)
-        System.out.println("Integration test: Found " + violations.size() + " violations");
-        if (!violations.isEmpty()) {
-            for (var violation : violations.subList(0, Math.min(3, violations.size()))) {
-                System.out.println("  " + violation);
-            }
-        }
-
-        // Verify violation structure if any found
+        assertTrue(violations.stream().anyMatch(v -> v.localKey().getLevel() == 1 && v.levelDifference() == 4),
+                   "the level-1 cell is four levels above the level-5 ghost: " + violations);
         for (var violation : violations) {
-            assertNotNull(violation.localKey(), "Violation should have localKey");
-            assertNotNull(violation.ghostKey(), "Violation should have ghostKey");
+            assertEquals(ghostKey, violation.ghostKey());
             assertTrue(violation.levelDifference() > 1, "Level difference must be > 1");
-            assertTrue(violation.sourceRank() >= 0, "Source rank must be >= 0");
+            assertEquals(1, violation.sourceRank(), "Source rank is the ghost's owner");
         }
-
-        // The test passes if it doesn't throw - violation detection working with real data
-        // Actual violations depend on spatial structure and ghost layer configuration
     }
 }

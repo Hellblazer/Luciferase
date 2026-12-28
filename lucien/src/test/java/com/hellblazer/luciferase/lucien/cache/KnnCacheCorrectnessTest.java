@@ -53,6 +53,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -929,6 +930,8 @@ class KnnCacheCorrectnessTest {
         resume.countDown();
         reader.join(10_000);
         writer.join(10_000);
+        assertFalse(reader.isAlive(), "the reader did not finish");
+        assertFalse(writer.isAlive(), "the writer did not finish");
 
         assertNull(failure.get());
         assertEquals(List.of(old), answer.get());
@@ -964,6 +967,8 @@ class KnnCacheCorrectnessTest {
         resume.countDown();
         writer.join(10_000);
         reader.join(10_000);
+        assertFalse(writer.isAlive(), "the writer did not finish");
+        assertFalse(reader.isAlive(), "the reader did not finish");
 
         assertNull(failure.get());
         assertEquals(List.of(mover), answer.get());

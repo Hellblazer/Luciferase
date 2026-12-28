@@ -198,7 +198,8 @@ public class HierarchicalZBufferTest {
         Thread.sleep(500);
         stop.set(true);
         for (Thread t : threads) {
-            t.join(2000);
+            t.join(10_000);
+            assertFalse(t.isAlive(), () -> t.getName() + " did not finish");
         }
         assertFalse(failed.get(), "Concurrent renderOccluder + updateHierarchy threw an exception (torn pyramid)");
     }
@@ -263,7 +264,8 @@ public class HierarchicalZBufferTest {
             threads[i].start();
         }
         for (Thread t : threads) {
-            t.join(2000);
+            t.join(10_000);
+            assertFalse(t.isAlive(), () -> t.getName() + " did not finish");
         }
 
         assertFalse(errors.get(), "No thread should throw during concurrent adaptResolution");

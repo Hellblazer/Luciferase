@@ -198,7 +198,7 @@ public class P411BarrierIntegrationTest {
 
             // Let operations start
             startSignal.countDown();
-            completeSignal.await(5, TimeUnit.SECONDS);
+            assertTrue(completeSignal.await(10, TimeUnit.SECONDS), "operations did not finish");
 
             // Then: All operations should have succeeded (not paused yet)
             assertEquals(3, operationCount.get(), "All operations should succeed before pause");
@@ -230,7 +230,7 @@ public class P411BarrierIntegrationTest {
             }
 
             startSignal2.countDown();
-            completeSignal2.await(5, TimeUnit.SECONDS);
+            assertTrue(completeSignal2.await(10, TimeUnit.SECONDS), "operations did not finish");
 
             // Then: All operations should be blocked
             assertEquals(0, operationCount.get(), "All operations should be blocked during pause");
@@ -261,7 +261,7 @@ public class P411BarrierIntegrationTest {
             }
 
             startSignal3.countDown();
-            completeSignal3.await(5, TimeUnit.SECONDS);
+            assertTrue(completeSignal3.await(10, TimeUnit.SECONDS), "operations did not finish");
 
             // Then: All operations should succeed again
             assertEquals(3, operationCount.get(), "All operations should succeed after resume");

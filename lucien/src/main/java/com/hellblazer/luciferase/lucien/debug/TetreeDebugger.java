@@ -140,42 +140,15 @@ public class TetreeDebugger<ID extends EntityID, Content>
     @Override
     public TreeBalanceStats analyzeBalance() {
         var stats = new TreeBalanceStats();
-        var nodesByLevel = new HashMap<Byte, Integer>();
-        var entitiesByLevel = new HashMap<Byte, Integer>();
-        var typeDistribution = new HashMap<Integer, Integer>();
-
-        tetree.nodes().forEach(node -> {
-            try {
-                var key = node.sfcIndex();
-                var level = extractLevel(key);
-                var tetType = getTetType(key);
-                var entityCount = node.entityIds().size();
-
-                stats.totalNodes++;
-                stats.totalEntities += entityCount;
-                stats.maxDepth = Math.max(stats.maxDepth, level);
-
-                nodesByLevel.merge(level, 1, Integer::sum);
-                entitiesByLevel.merge(level, entityCount, Integer::sum);
-                typeDistribution.merge(tetType, 1, Integer::sum);
-
-                // Track entities - no maxEntitiesPerNode in TreeStats
-            } catch (Exception e) {
-                // Skip problematic nodes
-            }
-        });
+        describeNodes(stats);
 
         // Calculate tetrahedral balance
+        var typeDistribution = new HashMap<Integer, Integer>();
+        tetree.nodes().forEach(node -> typeDistribution.merge(getTetType(node.sfcIndex()), 1, Integer::sum));
         if (!typeDistribution.isEmpty()) {
             var maxTypeCount = typeDistribution.values().stream().mapToInt(Integer::intValue).max().orElse(0);
             var minTypeCount = typeDistribution.values().stream().mapToInt(Integer::intValue).min().orElse(0);
             stats.tetTypeBalance = minTypeCount > 0 ? (double) minTypeCount / maxTypeCount : 0.0;
-        }
-
-        // Calculate depth distribution
-        if (!nodesByLevel.isEmpty()) {
-            stats.avgBranchingFactor = stats.totalNodes > 1 ? 
-                stats.totalNodes / (double) nodesByLevel.size() : 0.0;
         }
 
         return stats;
@@ -287,33 +260,15 @@ public class TetreeDebugger<ID extends EntityID, Content>
     // Private helper methods
 
     private byte extractLevel(TetreeKey<? extends TetreeKey<?>> key) {
-        try {
-            // Use reflection to get level from key
-            var method = key.getClass().getMethod("getLevel");
-            return (byte) method.invoke(key);
-        } catch (Exception e) {
-            return 0;
-        }
+        return key.getLevel();
     }
 
     private int getTetType(TetreeKey<? extends TetreeKey<?>> key) {
-        try {
-            var tet = getTetFromKey(key);
-            return tet.type();
-        } catch (Exception e) {
-            return 0;
-        }
+        return getTetFromKey(key).type();
     }
 
     private Tet getTetFromKey(TetreeKey<? extends TetreeKey<?>> key) {
-        try {
-            // Access the underlying Tet from the TetreeKey
-            var method = key.getClass().getMethod("getTet");
-            return (Tet) method.invoke(key);
-        } catch (Exception e) {
-            // Fallback: create a basic Tet from available information
-            return new Tet(0, 0, 0, (byte) 0, (byte) 0); // Default coordinates, level 0, type 0
-        }
+        return Tet.tetrahedron(key);
     }
 
     /**

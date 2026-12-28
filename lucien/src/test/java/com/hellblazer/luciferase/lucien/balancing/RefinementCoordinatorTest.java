@@ -177,8 +177,8 @@ public class RefinementCoordinatorTest {
 
         var result = coordinator.executeRefinementRound(1, 2);
 
-        assertTrue(result.refinementsApplied() >= 0,
-                  "Should track refinements applied from responses");
+        assertEquals(5, result.refinementsApplied(),
+                     "The one request to the round's partner returns five ghost elements");
         assertNotNull(result, "Should return valid result");
     }
 
@@ -342,7 +342,12 @@ public class RefinementCoordinatorTest {
 
             var response = new RefinementResponse<MortonKey, LongEntityID, String>(
                 targetRank, targetRank, treeId, roundNumber,
-                List.of(), false, System.currentTimeMillis()
+                java.util.stream.IntStream.range(0, ghostElementCount)
+                    .mapToObj(n -> new com.hellblazer.luciferase.lucien.forest.ghost.GhostElement<MortonKey, LongEntityID, String>(
+                        new MortonKey(n, (byte) 3), new LongEntityID(n), "ghost", new javax.vecmath.Point3f(),
+                        targetRank, treeId))
+                    .toList(),
+                false, System.currentTimeMillis()
             );
 
             return CompletableFuture.completedFuture(response);

@@ -448,6 +448,7 @@ class ForestRetiredTreeLockTest extends ForestLockFixture {
             held.unlock();
         }
         splitter.join(10_000);
+        assertFalse(splitter.isAlive(), "the splitter did not finish");
     }
 
     @Test
@@ -831,6 +832,7 @@ class ForestRetiredTreeLockTest extends ForestLockFixture {
             stop.set(true);
             other.join(10_000);
         }
+        assertFalse(other.isAlive(), "the other thread did not stop");
     }
 
     // ----- what runs under a lock and would wait for a gate -----

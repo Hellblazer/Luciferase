@@ -42,17 +42,13 @@ class SIMDMortonIntegrationTest {
     void testConstantsUseSIMDEncoder() {
         // Test that Constants.calculateMortonIndex produces correct results
         var point = new Point3f(100.5f, 200.3f, 300.7f);
-        byte level = 10;
+        byte level = 15; // cell size 64
         
         long mortonCode = Constants.calculateMortonIndex(point, level);
         
-        // Verify it's a valid Morton code (non-negative)
-        assertTrue(mortonCode >= 0, "Morton code should be non-negative");
-        
-        // Verify we can decode it back
-        int[] decoded = MortonCurve.decode(mortonCode);
-        assertNotNull(decoded);
-        assertEquals(3, decoded.length);
+        // The code is that of the level-15 cell holding the point
+        assertEquals(MortonCurve.encode(64, 192, 256), mortonCode);
+        assertArrayEquals(new int[] { 64, 192, 256 }, MortonCurve.decode(mortonCode));
     }
     
     @Test
@@ -61,8 +57,8 @@ class SIMDMortonIntegrationTest {
         var key = MortonKey.fromCoordinates(100, 200, 300, (byte) 10);
         
         assertNotNull(key);
-        // Note: MortonKey calculates level from the morton code, not from the input level
-        assertTrue(key.getLevel() >= 0);
+        // All three coordinates are inside the first level-10 cell, and the key keeps the level asked for
+        assertEquals(new MortonKey(0L, (byte) 10), key);
         assertTrue(key.isValid());
     }
     
@@ -96,8 +92,8 @@ class SIMDMortonIntegrationTest {
             var point = new Point3f(coord[0], coord[1], coord[2]);
             long mortonCode = Constants.calculateMortonIndex(point, (byte) 15);
             
-            // Verify encoding succeeded
-            assertTrue(mortonCode >= 0);
+            // The code is that of the level-15 cell (size 64) holding the point
+            assertEquals(MortonCurve.encode(coord[0] / 64 * 64, coord[1] / 64 * 64, coord[2] / 64 * 64), mortonCode);
             
             // Verify SIMD matches scalar
             long scalarCode = MortonCurve.encode(
@@ -124,7 +120,7 @@ class SIMDMortonIntegrationTest {
         
         // Regardless of availability, encoding should work
         long code = SIMDMortonEncoder.encode(100, 200, 300);
-        assertTrue(code >= 0);
+        assertEquals(MortonCurve.encode(100, 200, 300), code);
         
         System.out.println("SIMD Available: " + simdAvailable);
         if (simdAvailable) {
@@ -140,7 +136,8 @@ class SIMDMortonIntegrationTest {
         var point = new Point3f(maxCoord, maxCoord, maxCoord);
         long mortonCode = Constants.calculateMortonIndex(point, (byte) 0);
         
-        assertTrue(mortonCode >= 0);
+        // The level-0 cell holds every coordinate, so its corner is the origin
+        assertEquals(0L, mortonCode);
         
         // Verify SIMD matches scalar at boundaries
         long scalarCode = MortonCurve.encode(maxCoord, maxCoord, maxCoord);

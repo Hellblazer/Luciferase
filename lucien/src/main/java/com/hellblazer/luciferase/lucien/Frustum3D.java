@@ -41,6 +41,12 @@ public class Frustum3D {
 
     /**
      * Create an orthographic frustum from parameters All coordinates must be positive
+     * <p>
+     * For a camera looking along z, either way and within about 8 degrees, with its up vector along y, either way,
+     * {@code left} and {@code right} are world x coordinates and {@code bottom} and {@code top} world y coordinates.
+     * For any other camera the window is {@code right - left} wide and {@code top - bottom} high, centred where the
+     * point ((left + right) / 2, (bottom + top) / 2, camera z) projects onto the camera's right and up axes. An up
+     * vector along the view direction leaves the roll open, and one is chosen.
      *
      * @param cameraPosition camera position (positive coordinates only)
      * @param lookAt         target point to look at (positive coordinates only)
@@ -52,7 +58,7 @@ public class Frustum3D {
      * @param nearDistance   distance to near plane (positive)
      * @param farDistance    distance to far plane (positive, must be > near)
      * @return the orthographic frustum
-     * @throws IllegalArgumentException if any coordinate is negative or parameters are invalid
+     * @throws IllegalArgumentException if the parameters are invalid or {@code lookAt} is the camera position
      */
     public static Frustum3D createOrthographic(Point3f cameraPosition, Point3f lookAt, Vector3f up, float left,
                                                float right, float bottom, float top, float nearDistance,
@@ -77,16 +83,8 @@ public class Frustum3D {
         }
 
         // Calculate camera coordinate system
-        Vector3f forward = new Vector3f(lookAt.x - cameraPosition.x, lookAt.y - cameraPosition.y,
-                                        lookAt.z - cameraPosition.z);
-        forward.normalize();
-
-        Vector3f upNorm = new Vector3f(up);
-        upNorm.normalize();
-
-        Vector3f rightVec = new Vector3f();
-        rightVec.cross(forward, upNorm);
-        rightVec.normalize();
+        Vector3f forward = viewDirection(cameraPosition, lookAt);
+        Vector3f rightVec = rightAxis(forward, up);
 
         // Recalculate up to ensure orthogonality
         Vector3f actualUp = new Vector3f();
@@ -102,37 +100,11 @@ public class Frustum3D {
                                         cameraPosition.y + forward.y * farDistance,
                                         cameraPosition.z + forward.z * farDistance);
 
-        // Create the six planes using axis-aligned approach for orthographic
-        // Normals need to be set so that points inside the frustum have negative distance
-        Vector3f nearNormal = new Vector3f(-forward.x, -forward.y, -forward.z);  // Points toward camera (inward)
-        Vector3f farNormal = new Vector3f(forward.x, forward.y, forward.z);      // Points away from camera (inward)
-        Vector3f leftNormal = new Vector3f(rightVec.x, rightVec.y, rightVec.z);  // Points rightward (inward from left)
-        Vector3f rightNormal = new Vector3f(-rightVec.x, -rightVec.y,
-                                            -rightVec.z); // Points leftward (inward from right)
-        // For orthographic, top/bottom normals point inward to frustum
-        Vector3f topNormal = new Vector3f(actualUp.x, actualUp.y, actualUp.z);        // Points upward (inward from top)
-        Vector3f bottomNormal = new Vector3f(-actualUp.x, -actualUp.y,
-                                             -actualUp.z);  // Points downward (inward from bottom)
-
-        // Create the six frustum planes
-        // Near and far planes are straightforward
+        // Inside is the negative side of every plane, so every normal points out of the volume
+        Vector3f nearNormal = new Vector3f(-forward.x, -forward.y, -forward.z);
+        Vector3f farNormal = new Vector3f(forward);
         Plane3D nearPlane = Plane3D.fromPointAndNormal(nearCenter, nearNormal);
         Plane3D farPlane = Plane3D.fromPointAndNormal(farCenter, farNormal);
-
-        // For orthographic frustum, when camera is axis-aligned (common case),
-        // the left/right/bottom/top parameters define world-space boundaries
-        // We create planes at these boundaries with normals pointing inward
-
-        // For a camera looking along Z-axis with Y as up:
-        // - Left/right boundaries are at X = left and X = right
-        // - Bottom/top boundaries are at Y = bottom and Y = top
-        // - Near/far boundaries are along the view direction
-
-        // Since we have arbitrary camera orientation, we need to handle this more generally
-        // The boundaries form a box in world space that we need to transform
-
-        // For the general case, we'll place the side planes using the world-space boundaries
-        // but oriented according to the camera's coordinate system
 
         Point3f leftPoint, rightPoint, bottomPoint, topPoint;
 
@@ -141,10 +113,10 @@ public class Frustum3D {
         float dotZNeg = forward.dot(new Vector3f(0, 0, -1));
         float dotY = Math.abs(actualUp.dot(new Vector3f(0, 1, 0)));
 
-        if ((Math.abs(dotZPos) > 0.99f || Math.abs(dotZNeg) > 0.99f) && dotY > 0.99f) {
+        var worldWindow = (Math.abs(dotZPos) > 0.99f || Math.abs(dotZNeg) > 0.99f) && dotY > 0.99f;
+
+        if (worldWindow) {
             // Camera is axis-aligned, use world coordinates directly
-            // For the test case: camera at (500,500,100) looking at (500,500,1000)
-            // So forward is along +Z, right is along +X, up is along +Y
             leftPoint = new Point3f(left, (bottom + top) / 2.0f, nearCenter.z);
             rightPoint = new Point3f(right, (bottom + top) / 2.0f, nearCenter.z);
             bottomPoint = new Point3f((left + right) / 2.0f, bottom, nearCenter.z);
@@ -181,6 +153,19 @@ public class Frustum3D {
                                    nearCenter.z + actualUp.z * (upOffset + halfHeight));
         }
 
+        // The right and top planes face up their axis and the left and bottom ones down it. A world window has its
+        // right at the greater x and its top at the greater y, whichever way the camera's axes run along those.
+        var rightSign = worldWindow ? Math.signum(rightVec.x) : 1f;
+        var upSign = worldWindow ? Math.signum(actualUp.y) : 1f;
+        var rightNormal = new Vector3f(rightVec);
+        rightNormal.scale(rightSign);
+        var leftNormal = new Vector3f(rightVec);
+        leftNormal.scale(-rightSign);
+        var topNormal = new Vector3f(actualUp);
+        topNormal.scale(upSign);
+        var bottomNormal = new Vector3f(actualUp);
+        bottomNormal.scale(-upSign);
+
         Plane3D leftPlane = Plane3D.fromPointAndNormal(leftPoint, leftNormal);
         Plane3D rightPlane = Plane3D.fromPointAndNormal(rightPoint, rightNormal);
         Plane3D topPlane = Plane3D.fromPointAndNormal(topPoint, topNormal);
@@ -200,7 +185,7 @@ public class Frustum3D {
      * @param nearDistance   distance to near plane (positive)
      * @param farDistance    distance to far plane (positive)
      * @return the perspective frustum
-     * @throws IllegalArgumentException if any coordinate is negative or distances are invalid
+     * @throws IllegalArgumentException if the parameters are invalid or {@code lookAt} is the camera position
      */
     public static Frustum3D createPerspective(Point3f cameraPosition, Point3f lookAt, Vector3f up, float fovy,
                                               float aspectRatio, float nearDistance, float farDistance) {
@@ -221,16 +206,8 @@ public class Frustum3D {
         }
 
         // Calculate camera coordinate system
-        Vector3f forward = new Vector3f(lookAt.x - cameraPosition.x, lookAt.y - cameraPosition.y,
-                                        lookAt.z - cameraPosition.z);
-        forward.normalize();
-
-        Vector3f upNorm = new Vector3f(up);
-        upNorm.normalize();
-
-        Vector3f right = new Vector3f();
-        right.cross(forward, upNorm);
-        right.normalize();
+        Vector3f forward = viewDirection(cameraPosition, lookAt);
+        Vector3f right = rightAxis(forward, up);
 
         // Recalculate up to ensure orthogonality
         Vector3f actualUp = new Vector3f();
@@ -247,9 +224,9 @@ public class Frustum3D {
                                         cameraPosition.z + forward.z * farDistance);
 
         // Create the six planes
-        // Near and far planes - normals must point inward to frustum
-        Vector3f nearNormal = new Vector3f(-forward.x, -forward.y, -forward.z); // Points towards camera (inward)
-        Vector3f farNormal = new Vector3f(forward.x, forward.y, forward.z);     // Points away from camera (inward)
+        // Near and far planes, facing out of the volume
+        Vector3f nearNormal = new Vector3f(-forward.x, -forward.y, -forward.z);
+        Vector3f farNormal = new Vector3f(forward);
 
         Plane3D nearPlane = Plane3D.fromPointAndNormal(nearCenter, nearNormal);
         Plane3D farPlane = Plane3D.fromPointAndNormal(farCenter, farNormal);
@@ -268,6 +245,32 @@ public class Frustum3D {
         Plane3D bottomPlane = sidePlane(cameraPosition, actualUp, forward, -1f, -tanH);
 
         return new Frustum3D(nearPlane, farPlane, leftPlane, rightPlane, topPlane, bottomPlane);
+    }
+
+    private static Vector3f viewDirection(Point3f camera, Point3f lookAt) {
+        var forward = new Vector3f(lookAt.x - camera.x, lookAt.y - camera.y, lookAt.z - camera.z);
+        if (!(forward.lengthSquared() > 0)) {
+            throw new IllegalArgumentException("lookAt must differ from the camera position: " + camera);
+        }
+        forward.normalize();
+        return forward;
+    }
+
+    /**
+     * The camera's right axis for a view along {@code forward}. An up vector along the view, or a zero one, names no
+     * roll: the world z axis then stands in for it, or y for a view along z. Without this the axes, and every plane
+     * built on them, are NaN.
+     */
+    private static Vector3f rightAxis(Vector3f forward, Vector3f up) {
+        var upNorm = new Vector3f(up);
+        upNorm.normalize();
+        var right = new Vector3f();
+        right.cross(forward, upNorm);
+        if (!(right.lengthSquared() > 1e-10f)) {
+            right.cross(forward, Math.abs(forward.z) < 0.9f ? new Vector3f(0, 0, 1) : new Vector3f(0, 1, 0));
+        }
+        right.normalize();
+        return right;
     }
 
     /**

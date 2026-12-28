@@ -143,9 +143,10 @@ public class TestEntityDistributor {
         float partitionWidth = DOMAIN_RANGE / partitionCount;
 
         // Place 70% at boundaries between partitions
-        var boundaryEntities = totalEntities * 70 / 100;
+        var boundaryEntities = partitionCount > 1 ? totalEntities * 70 / 100 : 0;
         for (int i = 0; i < boundaryEntities; i++) {
-            int partitionIndex = random.nextInt(partitionCount);
+            // P partitions have P - 1 boundaries between them; the domain's own high face is not one
+            int partitionIndex = random.nextInt(partitionCount - 1);
             float boundaryX = DOMAIN_MIN + (partitionIndex + 1) * partitionWidth;
             // Add small jitter around boundary
             boundaryX += (random.nextFloat() - 0.5f) * partitionWidth * 0.1f;

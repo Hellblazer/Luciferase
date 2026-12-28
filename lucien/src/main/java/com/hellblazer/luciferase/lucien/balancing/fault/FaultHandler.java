@@ -90,6 +90,9 @@ public interface FaultHandler {
      * Events are delivered on internal handler threads; listeners should avoid blocking.
      * <p>
      * Multiple subscriptions are supported. Events are delivered to all active subscribers.
+     * <p>
+     * Event dispatching begins at {@link #start()}. A subscription made before then is kept, but whether a transition
+     * made before then is delivered is the implementation's to say.
      *
      * @param consumer receives PartitionChangeEvent for each transition
      * @return subscription handle for unsubscribe

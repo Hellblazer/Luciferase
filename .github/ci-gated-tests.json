@@ -568,14 +568,14 @@
    "annotations": 0,
    "env_reads": 0,
    "disabled": 0,
-   "enabled_if_env": 1,
+   "enabled_if_env": 3,
    "requires_javafx": 0,
    "assumes": 1,
    "conditions": 0,
    "reasons": [
     "OpenCL not available"
    ],
-   "decision": "proposed: needs a device (OpenCL or OpenGL) or a vendor that GitHub runners lack. 1 @EnabledIfEnvironmentVariable gate(s) on the class: RUN_GPU_TESTS (1); a gated test skips unless that variable is set to the named value. 1 hardware assumption(s) skip a test again when no device opens. The maven.yml test jobs set none of these variables; gpu-shader-validation.yml sets RUN_GPU_TESTS=true for its Mesa steps (the gl-software group and ESVTGPUIntegrationTest only), and the vendor jobs of gpu-vendor-tests.yml are commented out. History: the CI guard came in under Luciferase-41a and the macOS fork crash that device probing causes under Luciferase-vkl96 (both closed)."
+   "decision": "proposed: needs a device (OpenCL or OpenGL) or a vendor that GitHub runners lack. 3 @EnabledIfEnvironmentVariable gate(s) on the three render methods: RUN_GPU_TESTS (3); the ray trace and CPU camera methods of the class run everywhere; a gated test skips unless that variable is set to the named value. 1 hardware assumption(s) skip a test again when no device opens. The maven.yml test jobs set none of these variables; gpu-shader-validation.yml sets RUN_GPU_TESTS=true for its Mesa steps (the gl-software group and ESVTGPUIntegrationTest only), and the vendor jobs of gpu-vendor-tests.yml are commented out. History: the CI guard came in under Luciferase-41a and the macOS fork crash that device probing causes under Luciferase-vkl96 (both closed)."
   },
   "render/src/test/java/com/hellblazer/luciferase/esvt/gpu/ESVTOpenCLRendererFarPointerTest.java": {
    "annotations": 0,

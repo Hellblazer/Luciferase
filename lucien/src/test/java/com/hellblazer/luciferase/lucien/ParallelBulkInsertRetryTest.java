@@ -145,6 +145,7 @@ class ParallelBulkInsertRetryTest {
             returned.set(true);
         }
         releaser.join(TimeUnit.SECONDS.toMillis(30));
+        assertFalse(releaser.isAlive(), "the releasing thread did not finish");
 
         assertEquals(COUNT, ids.stream().filter(Objects::nonNull).count(), "the region that had begun reports its ids");
         drain(index);
@@ -279,6 +280,7 @@ class ParallelBulkInsertRetryTest {
             interrupted = Thread.interrupted();
         }
         interrupter.join(TimeUnit.SECONDS.toMillis(30));
+        assertFalse(interrupter.isAlive(), "the interrupting thread did not finish");
 
         assertTrue(waitedOn.get(), "the call was still waiting after the interrupt");
         assertTrue(interrupted, "the interrupt status is left set");
@@ -307,6 +309,7 @@ class ParallelBulkInsertRetryTest {
             index.lock.readLock().unlock();
         }
         interrupter.join(TimeUnit.SECONDS.toMillis(30));
+        assertFalse(interrupter.isAlive(), "the interrupting thread did not finish");
         drain(index);
 
         assertTrue(interrupted, "the interrupt status is left set");
@@ -858,6 +861,7 @@ class ParallelBulkInsertRetryTest {
         } catch (InterruptedException e) {
             throw new AssertionError(e);
         }
+        assertFalse(thread.isAlive(), () -> thread.getName() + " did not finish");
     }
 
     /** In the timed wait for a region. */

@@ -258,6 +258,6 @@ public class TetreeTest {
         assertEquals(2, stats.nodeCount()); // Two different positions
         assertEquals(3, stats.entityCount()); // Three entities total
         assertEquals(3, stats.totalEntityReferences()); // No spanning yet
-        assertTrue(stats.maxDepth() >= 0);
+        assertEquals(10, stats.maxDepth()); // every entity was inserted at level 10
     }
 }

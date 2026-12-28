@@ -189,73 +189,44 @@ public class SpatialIndexDebugger<Key extends SpatialKey<Key>, ID extends Entity
      */
     public TreeStats analyzeBalance() {
         var stats = new TreeStats();
-        
-        // Collect nodes by level
-        var nodesByLevel = new TreeMap<Integer, List<NodeInfo>>();
-        var totalEntities = 0;
-        var leafNodes = 0;
-        var maxDepth = 0;
-
-        for (var node : spatialIndex.nodes().toList()) {
-            var level = getNodeLevel(node.sfcIndex());
-            maxDepth = Math.max(maxDepth, level);
-            
-            nodesByLevel.computeIfAbsent(level, k -> new ArrayList<>())
-                       .add(new NodeInfo(node.sfcIndex(), node.entityIds()));
-            
-            totalEntities += node.entityIds().size();
-            
-            // Check if leaf node (no children)
-            if (findChildren(node.sfcIndex()).isEmpty()) {
-                leafNodes++;
-            }
-        }
-
-        stats.totalNodes = spatialIndex.nodeCount();
-        stats.totalEntities = totalEntities;
-        stats.maxDepth = maxDepth;
-        stats.leafNodes = leafNodes;
-        stats.internalNodes = stats.totalNodes - leafNodes;
-
-        // Calculate balance metrics
-        if (!nodesByLevel.isEmpty()) {
-            // Perfect balance would have all leaf nodes at the same level
-            var leafLevels = new HashSet<Integer>();
-            for (var entry : nodesByLevel.entrySet()) {
-                var level = entry.getKey();
-                var nodes = entry.getValue();
-                
-                for (var node : nodes) {
-                    if (findChildren((Key) node.key).isEmpty()) {
-                        leafLevels.add(level);
-                    }
-                }
-            }
-            
-            stats.minLeafDepth = leafLevels.stream().mapToInt(Integer::intValue).min().orElse(0);
-            stats.maxLeafDepth = leafLevels.stream().mapToInt(Integer::intValue).max().orElse(0);
-            stats.balanceFactor = stats.maxLeafDepth - stats.minLeafDepth;
-            
-            // Calculate average branching factor
-            var totalChildren = 0;
-            var nodesWithChildren = 0;
-            for (var node : spatialIndex.nodes().toList()) {
-                var children = findChildren(node.sfcIndex());
-                if (!children.isEmpty()) {
-                    totalChildren += children.size();
-                    nodesWithChildren++;
-                }
-            }
-            stats.avgBranchingFactor = nodesWithChildren > 0 ? 
-                                      (double) totalChildren / nodesWithChildren : 0.0;
-            
-            // Distribution by level
-            stats.nodesByLevel = new TreeMap<>();
-            nodesByLevel.forEach((level, nodes) -> 
-                stats.nodesByLevel.put(level, nodes.size()));
-        }
-
+        describeNodes(stats);
         return stats;
+    }
+
+    /**
+     * Fill the node figures of {@code stats} from the index's nodes. A node's children are the stored nodes whose key's
+     * parent it is, so a node is a leaf when the level below holds none of them, whatever lies deeper.
+     */
+    protected void describeNodes(TreeStats stats) {
+        var keys = spatialIndex.nodes().map(node -> node.sfcIndex()).collect(Collectors.toSet());
+        var children = new HashMap<Key, Integer>();
+        for (var key : keys) {
+            var parent = key.parent();
+            if (parent != null && keys.contains(parent)) {
+                children.merge(parent, 1, Integer::sum);
+            }
+        }
+
+        stats.totalNodes = keys.size();
+        stats.totalEntities = spatialIndex.entityCount();
+        stats.internalNodes = children.size();
+        stats.leafNodes = keys.size() - children.size();
+        stats.nodesByLevel = new TreeMap<>();
+        var minLeafDepth = Integer.MAX_VALUE;
+        for (var key : keys) {
+            int level = key.getLevel();
+            stats.nodesByLevel.merge(level, 1, Integer::sum);
+            stats.maxDepth = Math.max(stats.maxDepth, level);
+            if (!children.containsKey(key)) {
+                minLeafDepth = Math.min(minLeafDepth, level);
+                stats.maxLeafDepth = Math.max(stats.maxLeafDepth, level);
+            }
+        }
+        stats.minLeafDepth = stats.leafNodes == 0 ? 0 : minLeafDepth;
+        stats.balanceFactor = stats.maxLeafDepth - stats.minLeafDepth;
+        stats.avgBranchingFactor = children.isEmpty() ? 0.0
+                                                      : children.values().stream().mapToInt(Integer::intValue).sum()
+                                                        / (double) children.size();
     }
 
     // Helper methods
@@ -287,22 +258,10 @@ public class SpatialIndexDebugger<Key extends SpatialKey<Key>, ID extends Entity
     }
 
     private List<Key> findChildren(Key parentKey) {
-        // Find all nodes that are children of this node
-        // This is a simplified implementation - actual would be more efficient
-        var children = new ArrayList<Key>();
-        var parentLevel = getNodeLevel(parentKey);
-        
-        spatialIndex.nodes().forEach(node -> {
-            var nodeLevel = getNodeLevel(node.sfcIndex());
-            if (nodeLevel == parentLevel + 1) {
-                // Check if this node is a child of parent
-                // This would need proper parent-child relationship checking
-                // based on the key structure
-                children.add(node.sfcIndex());
-            }
-        });
-        
-        return children;
+        return spatialIndex.nodes()
+                           .map(node -> node.sfcIndex())
+                           .filter(key -> parentKey.equals(key.parent()))
+                           .collect(Collectors.toList());
     }
 
     private void exportBoundsAsWireframe(BufferedWriter writer, NodeBounds bounds, 

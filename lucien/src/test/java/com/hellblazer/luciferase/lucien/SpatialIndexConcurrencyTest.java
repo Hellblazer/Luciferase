@@ -35,19 +35,18 @@ import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.*;
-import org.junit.jupiter.api.Tag;
 
 /**
- * Tests for concurrent access to spatial indices
+ * Tests for concurrent access to spatial indices. They assert results, not times, so they run in the default build; the
+ * timeouts guard against a hang.
  *
  * @author hal.hildebrand
  */
-@Tag("performance")
 public class SpatialIndexConcurrencyTest {
 
     private static final int THREAD_COUNT          = 8;
     private static final int OPERATIONS_PER_THREAD = 1000;
-    private static final int TEST_TIMEOUT_SECONDS  = 30;
+    private static final int TEST_TIMEOUT_SECONDS  = 60;
 
     static Stream<SpatialIndex<?, LongEntityID, String>> spatialIndexProvider() {
         var spanningPolicy = EntitySpanningPolicy.withSpanning();
@@ -115,6 +114,10 @@ public class SpatialIndexConcurrencyTest {
         operationCounts.put("update", new AtomicInteger(0));
         operationCounts.put("remove", new AtomicInteger(0));
         operationCounts.put("query", new AtomicInteger(0));
+        // updates of an entity another thread had removed in the meantime
+        operationCounts.put("lostRace", new AtomicInteger(0));
+        var removedIds = ConcurrentHashMap.<LongEntityID>newKeySet();
+        var failures = new ConcurrentLinkedQueue<AssertionError>();
 
         try {
             var futures = IntStream.range(0, THREAD_COUNT).mapToObj(threadId -> executor.submit(() -> {
@@ -142,8 +145,16 @@ public class SpatialIndexConcurrencyTest {
                                         var newPosition = new Point3f(random.nextFloat() * 1000,
                                                                       random.nextFloat() * 1000,
                                                                       random.nextFloat() * 1000);
-                                        index.updateEntity(id, newPosition, (byte) 10);
-                                        operationCounts.get("update").incrementAndGet();
+                                        try {
+                                            index.updateEntity(id, newPosition, (byte) 10);
+                                            operationCounts.get("update").incrementAndGet();
+                                        } catch (IllegalArgumentException e) {
+                                            // the index refuses an unknown id; any other refusal is a failure
+                                            if (!removedIds.contains(id)) {
+                                                throw e;
+                                            }
+                                            operationCounts.get("lostRace").incrementAndGet();
+                                        }
                                     }
                                 }
                             }
@@ -152,7 +163,8 @@ public class SpatialIndexConcurrencyTest {
                                 if (!sharedIds.isEmpty() && random.nextFloat() < 0.1) { // Only remove 10% of the time
                                     var id = sharedIds.poll();
                                     if (id != null) {
-                                        index.removeEntity(id);
+                                        removedIds.add(id);
+                                        assertTrue(index.removeEntity(id), () -> "not removed: " + id);
                                         operationCounts.get("remove").incrementAndGet();
                                     }
                                 } else {
@@ -171,11 +183,9 @@ public class SpatialIndexConcurrencyTest {
                                 operationCounts.get("query").incrementAndGet();
                             }
                         }
-                    } catch (Exception e) {
-                        // Log but continue - some operations may fail due to concurrent modifications
-                        System.err.println("Operation " + operation + " failed: " + e.getClass().getSimpleName() + " - " + e.getMessage());
-                        // Count failed operations as attempted
-                        operationCounts.get("query").incrementAndGet(); // Default to query for accounting
+                    } catch (Throwable t) {
+                        failures.add(new AssertionError(
+                        "operation " + operation + " of thread " + threadId + " (seed " + threadId + "), step " + i, t));
                     }
                 }
             })).toList();
@@ -185,16 +195,23 @@ public class SpatialIndexConcurrencyTest {
                 future.get(TEST_TIMEOUT_SECONDS, TimeUnit.SECONDS);
             }
 
+            if (!failures.isEmpty()) {
+                var first = failures.peek();
+                fail(failures.size() + " operations threw; the first: " + first.getMessage(), first.getCause());
+            }
+
             // Verify operations were performed
             assertTrue(operationCounts.get("insert").get() > 0);
             assertTrue(operationCounts.get("update").get() > 0);
-            // Remove operations might not happen if conditions aren't met
-            assertTrue(operationCounts.get("remove").get() >= 0);
             assertTrue(operationCounts.get("query").get() > 0);
+            assertEquals(THREAD_COUNT * OPERATIONS_PER_THREAD,
+                         operationCounts.values().stream().mapToInt(AtomicInteger::get).sum());
 
-            // Total operations should be close to expected (some may fail due to concurrency)
-            var totalOps = operationCounts.values().stream().mapToInt(AtomicInteger::get).sum();
-            assertTrue(totalOps >= THREAD_COUNT * OPERATIONS_PER_THREAD * 0.9); // Allow 10% failure rate
+            // The index holds what was inserted and not removed
+            assertEquals(1000 + operationCounts.get("insert").get() - removedIds.size(), index.entityCount());
+            for (var id : removedIds) {
+                assertFalse(index.containsEntity(id), () -> "removed and still held: " + id);
+            }
 
         } finally {
             executor.shutdownNow();
@@ -206,10 +223,10 @@ public class SpatialIndexConcurrencyTest {
     void testConcurrentQueries(SpatialIndex<?, LongEntityID, String> index)
     throws InterruptedException, ExecutionException, TimeoutException {
         // Pre-populate index with entities
+        var placement = new Random(20_261_228L);
         for (int i = 0; i < 10000; i++) {
-            index.insert(
-            new Point3f((float) Math.random() * 1000, (float) Math.random() * 1000, (float) Math.random() * 1000),
-            (byte) 10, "entity" + i);
+            index.insert(new Point3f(placement.nextFloat() * 1000, placement.nextFloat() * 1000,
+                                     placement.nextFloat() * 1000), (byte) 10, "entity" + i);
         }
 
         var executor = Executors.newFixedThreadPool(THREAD_COUNT);

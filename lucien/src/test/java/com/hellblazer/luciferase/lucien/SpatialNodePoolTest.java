@@ -266,8 +266,6 @@ public class SpatialNodePoolTest {
         int reportedSize = stressPool.size();
         int queueDepth   = stressPool.getQueueDepth();
 
-        assertTrue(reportedSize >= 0,
-                   "currentSize " + reportedSize + " must not be negative");
         assertEquals(reportedSize, queueDepth,
                      "currentSize " + reportedSize + " drifted from actual queue depth " + queueDepth);
     }

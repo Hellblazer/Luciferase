@@ -278,6 +278,13 @@ public class SimpleFaultHandler implements FaultHandler {
         return state != null ? new SimplePartitionView(state) : null;
     }
 
+    /**
+     * {@inheritDoc}
+     * <p>
+     * This handler delivers only between {@link #start()} and {@link #stop()}, on the thread that made the change. A
+     * transition made outside that time changes the partition's status and is never delivered. {@link #stop()} drops
+     * every subscription, so a restarted handler has none.
+     */
     @Override
     public Subscription subscribeToChanges(Consumer<PartitionChangeEvent> consumer) {
         Objects.requireNonNull(consumer, "consumer must not be null");
