@@ -19,7 +19,9 @@ package com.hellblazer.luciferase.simulation.consensus.committee;
 
 import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
+import com.hellblazer.luciferase.simulation.consensus.committee.proto.CommitteeServiceGrpc;
 import io.grpc.Server;
+import io.grpc.netty.shaded.io.grpc.netty.NettyChannelBuilder;
 import io.grpc.netty.shaded.io.grpc.netty.NettyServerBuilder;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -135,16 +137,29 @@ public class CommitteeP2PIntegrationTest {
 
     @Test
     public void testSendVoteViaGrpc() throws Exception {
-        // Create a vote
-        var vote = new Vote(
-            UUID.randomUUID(),
-            DigestAlgorithm.DEFAULT.digest("voter"),
-            true,
-            DigestAlgorithm.DEFAULT.digest("view1")
-        );
+        var view = DigestAlgorithm.DEFAULT.digest("view1");
+        var committee = new java.util.LinkedHashSet<Digest>();
+        for (var name : new String[] { "voter", "second", "third" }) {
+            committee.add(DigestAlgorithm.DEFAULT.digest(name));
+        }
+        var proposal = new MigrationProposal(UUID.randomUUID(), UUID.randomUUID(),
+                                             DigestAlgorithm.DEFAULT.digest("source"),
+                                             DigestAlgorithm.DEFAULT.digest("target"), view,
+                                             System.currentTimeMillis());
+        var decided = memberVotingProtocol.requestConsensus(proposal, committee);
+        var voters = committee.iterator();
 
-        // This should not throw
-        memberVotingProtocol.recordVote(vote);
+        var channel = NettyChannelBuilder.forAddress("localhost", memberServer.getPort()).usePlaintext().build();
+        try {
+            var stub = CommitteeServiceGrpc.newBlockingStub(channel).withDeadlineAfter(60, TimeUnit.SECONDS);
+            stub.submitVote(CommitteeProtoConverter.toProto(new Vote(proposal.proposalId(), voters.next(), true, view)));
+            assertFalse(decided.isDone(), "one vote of three is no quorum");
+            stub.submitVote(CommitteeProtoConverter.toProto(new Vote(proposal.proposalId(), voters.next(), true, view)));
+            assertTrue(decided.get(60, TimeUnit.SECONDS), "the votes sent over gRPC approve it");
+        } finally {
+            channel.shutdownNow();
+            assertTrue(channel.awaitTermination(60, TimeUnit.SECONDS), "timed out");
+        }
     }
 
     @Test
@@ -261,6 +276,7 @@ public class CommitteeP2PIntegrationTest {
         var mockContext = Mockito.mock(com.hellblazer.delos.context.DynamicContext.class);
         when(mockContext.size()).thenReturn(3);
         when(mockContext.toleranceLevel()).thenReturn(1);
+        when(mockContext.isActive(Mockito.any(Digest.class))).thenReturn(true);
         when(mockContext.bftSubset(Mockito.any(Digest.class)))
             .thenReturn(new java.util.LinkedHashSet<>());
 

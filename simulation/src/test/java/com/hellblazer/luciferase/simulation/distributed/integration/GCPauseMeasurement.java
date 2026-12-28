@@ -124,7 +124,7 @@ public class GCPauseMeasurement {
      * @return duration in ms
      */
     public long getDurationMs() {
-        return clock.currentTimeMillis() - measurementStartTime;
+        return pollingThread == null ? 0 : clock.currentTimeMillis() - measurementStartTime;   // 0: never started
     }
 
     /**
