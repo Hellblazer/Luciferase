@@ -41,10 +41,19 @@ public record RefinementResponse<Key extends SpatialKey<Key>, ID extends EntityI
     int roundNumber,
     List<GhostElement<Key, ID, Content>> ghostElements,
     boolean needsFurtherRefinement,
-    long timestamp
+    long timestamp,
+    boolean complete
 ) {
     public RefinementResponse {
         ghostElements = List.copyOf(ghostElements);
+    }
+
+    /** A response that carries every ghost its responder sent: {@code complete} is true. */
+    public RefinementResponse(int requesterRank, int responderRank, long responderTreeId, int roundNumber,
+                              List<GhostElement<Key, ID, Content>> ghostElements, boolean needsFurtherRefinement,
+                              long timestamp) {
+        this(requesterRank, responderRank, responderTreeId, roundNumber, ghostElements, needsFurtherRefinement,
+             timestamp, true);
     }
 
     /**

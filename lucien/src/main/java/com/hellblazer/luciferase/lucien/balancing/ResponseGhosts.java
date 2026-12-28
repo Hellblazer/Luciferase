@@ -21,14 +21,15 @@ import com.hellblazer.luciferase.lucien.entity.EntityID;
 import com.hellblazer.luciferase.lucien.forest.ghost.GhostElement;
 import com.hellblazer.luciferase.lucien.forest.ghost.GhostLayer;
 
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 
 /**
- * How the ghosts of a refinement response go into a ghost layer: what they supersede is retired, and each takes the
- * place of one already held of the same entity, rank and tree in the same cell.
+ * How a refinement response goes into a ghost layer: what it shows is gone from the cells asked about is retired, and
+ * each of its ghosts takes the place of one already held of the same entity, rank and tree in the same cell.
  */
 final class ResponseGhosts {
 
@@ -36,29 +37,68 @@ final class ResponseGhosts {
     }
 
     /**
-     * Remove what a response's ghosts supersede: a ghost held in a cell that strictly contains one where the response
-     * places the same entity, of the same rank and tree, unless the response places the entity there too.
+     * The ghosts of {@code rank} that the layer holds in one of the {@code asked} cells, or below one, now: by
+     * identity, so that one which arrives after this, in place of one of these or beside them, is not among them.
+     * Taken as a request is sent, for {@link #retire}.
      */
-    static <Key extends SpatialKey<Key>, ID extends EntityID, Content> void retireSuperseded(
-    GhostLayer<Key, ID, Content> layer, List<GhostElement<Key, ID, Content>> ghosts) {
+    static <Key extends SpatialKey<Key>, ID extends EntityID, Content> List<GhostElement<Key, ID, Content>> heldIn(
+    GhostLayer<Key, ID, Content> layer, int rank, Collection<Key> asked) {
+        var cells = new HashSet<>(asked);
+        if (cells.isEmpty()) {
+            return List.of();
+        }
+        return layer.getAllGhostElements()
+                    .stream()
+                    .filter(ghost -> ghost.getOwnerRank() == rank && within(ghost.getSpatialKey(), cells))
+                    .toList();
+    }
+
+    /**
+     * Remove the ghosts that an answer shows are gone. {@code asked} are those {@link #heldIn} found when the request
+     * was sent, and {@code answered} what the response holds. A response carries everything its rank holds in the
+     * cells asked about, so one of them that it does not place in its own cell is no longer there. A response that is
+     * not {@code complete} shows that only of an entity it places, of the same tree, in a cell that the ghost's cell
+     * strictly contains. Nothing outside the asked cells is touched: the response says nothing of it, not even of an
+     * entity it places below, which its rank may hold at both.
+     */
+    static <Key extends SpatialKey<Key>, ID extends EntityID, Content> void retire(
+    GhostLayer<Key, ID, Content> layer, List<GhostElement<Key, ID, Content>> asked,
+    List<GhostElement<Key, ID, Content>> answered, boolean complete) {
         var placed = new HashMap<Holding, Set<Key>>();
-        for (var ghost : ghosts) {
+        for (var ghost : answered) {
             placed.computeIfAbsent(Holding.of(ghost), holding -> new HashSet<>()).add(ghost.getSpatialKey());
         }
-        placed.forEach((holding, cells) -> {
-            for (var cell : cells) {
-                for (var above = cell.parent(); above != null; above = above.parent()) {
-                    if (cells.contains(above)) {
-                        continue;
-                    }
-                    for (var held : layer.getGhostElements(above)) {
-                        if (holding.equals(Holding.of(held))) {
-                            layer.removeGhostElement(above, held);
-                        }
-                    }
-                }
+        for (var held : asked) {
+            var key = held.getSpatialKey();
+            var cells = placed.getOrDefault(Holding.of(held), Set.of());
+            if (cells.contains(key) || !complete && cells.stream().noneMatch(cell -> below(cell, key))) {
+                continue;
             }
-        });
+            // By identity: GhostElement equality would also take one that arrived since
+            if (layer.getGhostElements(key).stream().anyMatch(current -> current == held)) {
+                layer.removeGhostElement(key, held);
+            }
+        }
+    }
+
+    /** Whether {@code key} is one of {@code cells} or lies in one. */
+    private static <Key extends SpatialKey<Key>> boolean within(Key key, Set<Key> cells) {
+        for (var k = key; k != null; k = k.parent()) {
+            if (cells.contains(k)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Whether {@code cell} lies strictly inside {@code above}. */
+    private static <Key extends SpatialKey<Key>> boolean below(Key cell, Key above) {
+        for (var k = cell.parent(); k != null; k = k.parent()) {
+            if (k.equals(above)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**

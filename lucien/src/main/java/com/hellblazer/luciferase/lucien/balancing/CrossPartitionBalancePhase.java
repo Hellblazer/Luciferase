@@ -29,6 +29,7 @@ import org.slf4j.LoggerFactory;
 
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -470,11 +471,13 @@ public class CrossPartitionBalancePhase<Key extends SpatialKey<Key>, ID extends 
             // Phase 3: send each request to its target (ghost-owner) rank carrying REAL boundary keys, all of them
             // before waiting on any, so that a silent rank uses none of another's time.
             var pending = new LinkedHashMap<Integer, CompletableFuture<RefinementResponse<Key, ID, Content>>>();
+            var heldWhenAsked = new HashMap<Integer, List<GhostElement<Key, ID, Content>>>();
             var unsent = new ArrayList<Integer>();
             for (var entry : requestsByRank.entrySet()) {
                 var targetRank = entry.getKey();
                 var req = entry.getValue();
                 try {
+                    heldWhenAsked.put(targetRank, heldIn(targetRank, req.boundaryKeys()));
                     pending.put(targetRank, exchange.requestRefinementAsync(
                         targetRank, req.requesterTreeId(), req.roundNumber(), req.treeLevel(), req.boundaryKeys()));
                     metrics.recordRefinementRequested();
@@ -495,7 +498,7 @@ public class CrossPartitionBalancePhase<Key extends SpatialKey<Key>, ID extends 
 
             // Phase 4: apply returned domain ghost elements (the remote's refined children become finer local
             // ghosts). This stays ghost-only — the LOCAL SpatialIndex refinement is Phase 5.
-            applyRefinementResponses(responses);
+            applyRefinementResponses(answers.byRank(), heldWhenAsked);
 
             // Phase 5 (Luciferase-m27q, B10c): consume the local refinement queue — for violations where the LOCAL
             // element is the coarser side (createRefinementRequests routed these to the queue, not the wire),
@@ -569,7 +572,7 @@ public class CrossPartitionBalancePhase<Key extends SpatialKey<Key>, ID extends 
             interrupted = true;
         }
 
-        var responses = new ArrayList<RefinementResponse<Key, ID, Content>>();
+        var responses = new LinkedHashMap<Integer, RefinementResponse<Key, ID, Content>>();
         var unanswered = new ArrayList<Integer>();
         var failed = new ArrayList<Integer>();
         for (var entry : pending.entrySet()) {
@@ -585,7 +588,7 @@ public class CrossPartitionBalancePhase<Key extends SpatialKey<Key>, ID extends 
                 continue;
             }
             try {
-                responses.add(future.join());
+                responses.put(rank, future.join());
             } catch (CompletionException | CancellationException e) {
                 log.warn("Round {}: request to rank {} failed: {}", roundNumber, rank, e.getMessage());
                 failed.add(rank);
@@ -850,11 +853,9 @@ public class CrossPartitionBalancePhase<Key extends SpatialKey<Key>, ID extends 
     }
 
     /**
-     * Process a single refinement response and apply domain ghost elements to the ghost layer.
-     *
-     * <p>Ghost elements are already deserialized domain objects (deserialization happens in the
-     * grpc adapter, not here). Each element is applied individually with a per-element guard so
-     * a single bad element does not abort the whole batch.
+     * {@link #applyRefinementResponses(RefinementResponse, Collection, RefinementCoordinator)} for a response whose
+     * request is not at hand: its ghosts are taken in, and nothing held is retired, since a response does not say what
+     * it was asked about.
      *
      * @param response the domain refinement response from a remote partition (null is a no-op)
      * @param coordinator the refinement coordinator (for context/logging)
@@ -862,10 +863,28 @@ public class CrossPartitionBalancePhase<Key extends SpatialKey<Key>, ID extends 
     public void applyRefinementResponses(
             RefinementResponse<Key, ID, Content> response,
             RefinementCoordinator<Key, ID, Content> coordinator) {
+        applyRefinementResponses(response, List.of(), coordinator);
+    }
+
+    /**
+     * Process a single refinement response: retire what it shows is gone from the cells asked about (see
+     * {@link RefinementExchange#requestRefinementAsync}) and apply its ghost elements to the ghost layer.
+     *
+     * <p>Ghost elements are already deserialized domain objects (deserialization happens in the
+     * grpc adapter, not here). Each element is applied individually with a per-element guard so
+     * a single bad element does not abort the whole batch.
+     *
+     * @param response the domain refinement response from a remote partition (null and the empty sentinel are no-ops)
+     * @param asked the cells the request asked about
+     * @param coordinator the refinement coordinator (for context/logging)
+     */
+    public void applyRefinementResponses(
+            RefinementResponse<Key, ID, Content> response, Collection<Key> asked,
+            RefinementCoordinator<Key, ID, Content> coordinator) {
 
         // Validate input
-        if (response == null) {
-            log.debug("Received null response, skipping ghost element application");
+        if (response == null || response.isEmpty()) {
+            log.debug("Received no response, skipping ghost element application");
             return;
         }
 
@@ -876,15 +895,11 @@ public class CrossPartitionBalancePhase<Key extends SpatialKey<Key>, ID extends 
 
         // Extract already-deserialized domain ghost elements from response
         var ghosts = response.ghostElements();
-        if (ghosts.isEmpty()) {
-            log.debug("Response contains no ghost elements, returning");
-            return;
-        }
 
         log.debug("Processing {} ghost elements from response (responder rank: {})",
                  ghosts.size(), response.responderRank());
 
-        retireSuperseded(ghosts);
+        retire(heldIn(response.responderRank(), asked), response);
 
         var addedCount = 0;
         var skippedCount = 0;
@@ -916,7 +931,8 @@ public class CrossPartitionBalancePhase<Key extends SpatialKey<Key>, ID extends 
      *
      * @param responses the domain refinement responses from neighbors
      */
-    private void applyRefinementResponses(List<RefinementResponse<Key, ID, Content>> responses) {
+    private void applyRefinementResponses(Map<Integer, RefinementResponse<Key, ID, Content>> responses,
+                                          Map<Integer, List<GhostElement<Key, ID, Content>>> heldWhenAsked) {
         if (ghostLayer == null) {
             log.debug("No ghost layer context, skipping response processing");
             return;
@@ -924,13 +940,14 @@ public class CrossPartitionBalancePhase<Key extends SpatialKey<Key>, ID extends 
 
         int appliedCount = 0;
 
-        for (var response : responses) {
+        for (var answer : responses.entrySet()) {
+            var response = answer.getValue();
             // Skip empty/sentinel responses (unreachable peers) for symmetry with the convergence-vote
             // filter. They carry no ghost elements so this is a no-op, but keeps the two paths aligned.
             if (response.isEmpty()) {
                 continue;
             }
-            retireSuperseded(response.ghostElements());
+            retire(heldWhenAsked.getOrDefault(answer.getKey(), List.of()), response);
             // Apply each already-deserialized domain ghost element with per-element guard
             for (var ghost : response.ghostElements()) {
                 try {
@@ -949,13 +966,16 @@ public class CrossPartitionBalancePhase<Key extends SpatialKey<Key>, ID extends 
     }
 
     /**
-     * Where ghosts are pushed, remove what a response's ghosts supersede ({@link ResponseGhosts#retireSuperseded}). A
-     * fetch replaces a rank's ghosts itself, so nothing is done where one is set.
+     * What of {@code rank}'s is held in the asked cells, where ghosts are pushed. A fetch replaces a rank's ghosts
+     * itself, so where one is set nothing is retired.
      */
-    private void retireSuperseded(List<GhostElement<Key, ID, Content>> ghosts) {
-        if (ghostRefetch == null) {
-            ResponseGhosts.retireSuperseded(ghostLayer, ghosts);
-        }
+    private List<GhostElement<Key, ID, Content>> heldIn(int rank, Collection<Key> asked) {
+        return ghostRefetch == null && ghostLayer != null ? ResponseGhosts.heldIn(ghostLayer, rank, asked)
+                                                          : List.of();
+    }
+
+    private void retire(List<GhostElement<Key, ID, Content>> held, RefinementResponse<Key, ID, Content> response) {
+        ResponseGhosts.retire(ghostLayer, held, response.ghostElements(), response.complete());
     }
 
     private boolean addResponseGhost(GhostElement<Key, ID, Content> ghost) {
@@ -982,6 +1002,10 @@ public class CrossPartitionBalancePhase<Key extends SpatialKey<Key>, ID extends 
 
     /** What the requests of a round brought back. */
     private record Answers<Key extends SpatialKey<Key>, ID extends EntityID, Content>(
-        List<RefinementResponse<Key, ID, Content>> responses, List<Integer> unanswered, List<Integer> failed,
-        boolean interrupted) {}
+        Map<Integer, RefinementResponse<Key, ID, Content>> byRank, List<Integer> unanswered, List<Integer> failed,
+        boolean interrupted) {
+        List<RefinementResponse<Key, ID, Content>> responses() {
+            return List.copyOf(byRank.values());
+        }
+    }
 }

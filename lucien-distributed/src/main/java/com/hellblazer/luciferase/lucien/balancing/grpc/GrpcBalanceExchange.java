@@ -130,7 +130,9 @@ public class GrpcBalanceExchange<Key extends SpatialKey<Key>, ID extends EntityI
             proto.getRoundNumber(),
             ghostElements,
             proto.getNeedsFurtherRefinement(),
-            proto.getTimestamp());
+            proto.getTimestamp(),
+            // An element skipped here makes the response say less than its rank holds
+            ghostElements.size() == proto.getGhostElementsCount());
     }
 
     @Override

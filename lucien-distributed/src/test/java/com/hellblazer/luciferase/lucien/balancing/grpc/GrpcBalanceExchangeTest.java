@@ -113,6 +113,7 @@ class GrpcBalanceExchangeTest {
         assertEquals("valid-1", domain.ghostElements().get(0).getContent());
         assertEquals(new MortonKey(200L, (byte) 3), domain.ghostElements().get(1).getSpatialKey());
         assertEquals(1, domain.responderRank());
+        assertFalse(domain.complete(), "a response with an element that could not be read says less than is held");
     }
 
     @Test

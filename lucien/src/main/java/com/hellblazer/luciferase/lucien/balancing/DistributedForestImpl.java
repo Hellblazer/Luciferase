@@ -20,6 +20,7 @@ import com.hellblazer.luciferase.lucien.SpatialKey;
 import com.hellblazer.luciferase.lucien.entity.EntityID;
 import com.hellblazer.luciferase.lucien.forest.Forest;
 import com.hellblazer.luciferase.lucien.forest.ghost.DistributedGhostManager;
+import com.hellblazer.luciferase.lucien.forest.ghost.GhostElement;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -182,9 +183,10 @@ public class DistributedForestImpl<Key extends SpatialKey<Key>, ID extends Entit
     }
 
     /**
-     * Ask every other partition what it holds in a cell, and take what they answer into the ghost layer: a finer ghost
-     * retires the coarser one of the same entity, and a ghost already held of an entity in a cell is replaced. Each
-     * partition is asked once; one that has only itself asks nobody.
+     * Ask every other partition what it holds in a cell, and take what they answer into the ghost layer: a ghost of a
+     * partition that its answer no longer has in the cell, or below it, is retired (see
+     * {@link RefinementExchange#requestRefinementAsync}), and a ghost already held of an entity in a cell is replaced.
+     * Each partition is asked once; one that has only itself asks nobody.
      *
      * @param refinementKey the cell asked about
      * @param level         the tree level requiring refinement
@@ -206,8 +208,9 @@ public class DistributedForestImpl<Key extends SpatialKey<Key>, ID extends Entit
                 continue;
             }
             try {
+                var held = ResponseGhosts.heldIn(ghostManager.getGhostLayer(), rank, List.of(refinementKey));
                 answers.add(exchange.requestRefinementAsync(rank, 0L, REQUEST_ROUND, level, List.of(refinementKey))
-                                    .thenApply(this::take));
+                                    .thenApply(answer -> take(answer, held)));
             } catch (RuntimeException e) {
                 answers.add(CompletableFuture.failedFuture(e));
             }
@@ -216,10 +219,11 @@ public class DistributedForestImpl<Key extends SpatialKey<Key>, ID extends Entit
                                 .thenApply(all -> answers.stream().map(CompletableFuture::join).toList());
     }
 
-    /** Put an answer's ghosts into the ghost layer. */
-    private RefinementResponse<Key, ID, Content> take(RefinementResponse<Key, ID, Content> answer) {
+    /** Retire what an answer shows is gone, of what was held when it was asked for, and put its ghosts in. */
+    private RefinementResponse<Key, ID, Content> take(RefinementResponse<Key, ID, Content> answer,
+                                                      List<GhostElement<Key, ID, Content>> held) {
         var layer = ghostManager.getGhostLayer();
-        ResponseGhosts.retireSuperseded(layer, answer.ghostElements());
+        ResponseGhosts.retire(layer, held, answer.ghostElements(), answer.complete());
         answer.ghostElements().forEach(ghost -> ResponseGhosts.add(layer, ghost, false));
         return answer;
     }

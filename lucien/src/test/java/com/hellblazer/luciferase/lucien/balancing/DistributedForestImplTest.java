@@ -16,6 +16,7 @@
  */
 package com.hellblazer.luciferase.lucien.balancing;
 
+import com.hellblazer.luciferase.lucien.Constants;
 import com.hellblazer.luciferase.lucien.entity.LongEntityID;
 import com.hellblazer.luciferase.lucien.forest.Forest;
 import com.hellblazer.luciferase.lucien.forest.ghost.DistributedGhostManager;
@@ -186,6 +187,63 @@ public class DistributedForestImplTest {
         assertEquals(List.of(0, 2, 3), responses.stream().map(RefinementResponse::responderRank).toList());
         assertEquals(Set.of(ghost(finer, 1L, 2)), Set.copyOf(layer.getAllGhostElements()),
                      "the finer ghost takes the place of the coarse one");
+    }
+
+    @Test
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
+    public void aGhostTheOwnersAnswerNoLongerHasIsRetired() throws Exception {
+        var layer = new GhostLayer<MortonKey, LongEntityID, String>(GhostType.FACES);
+        when(mockGhostManager.getGhostLayer()).thenReturn(layer);
+        var cell = new MortonKey(0L, (byte) 3);
+        var finer = new MortonKey(0L, (byte) 4);
+        var elsewhere = new MortonKey(Constants.calculateMortonIndex(new Point3f(1 << 20, 0, 0), (byte) 3), (byte) 3);
+        layer.addGhostElement(ghost(cell, 1L, 2));      // gone from rank 2
+        layer.addGhostElement(ghost(finer, 2L, 2));     // gone too, from below the asked cell
+        layer.addGhostElement(ghost(cell, 3L, 2));      // still there
+        layer.addGhostElement(ghost(elsewhere, 4L, 2)); // in a cell not asked about
+        var forest = distributedForest(1, (rank, tree, round, level, keys) -> CompletableFuture.completedFuture(
+        response(rank, rank == 2 ? List.of(ghost(cell, 3L, 2)) : List.of())));
+
+        forest.submitRefinementRequest(cell, 3).get(60, TimeUnit.SECONDS);
+
+        assertEquals(Set.of(ghost(cell, 3L, 2), ghost(elsewhere, 4L, 2)), Set.copyOf(layer.getAllGhostElements()),
+                     "rank 2 holds only entity 3 in the asked cell; what it holds elsewhere it was not asked");
+    }
+
+    @Test
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
+    public void aGhostHeldAboveTheAskedCellStaysThoughTheAnswerPlacesTheEntityBelow() throws Exception {
+        var layer = new GhostLayer<MortonKey, LongEntityID, String>(GhostType.FACES);
+        when(mockGhostManager.getGhostLayer()).thenReturn(layer);
+        var above = new MortonKey(0L, (byte) 3);
+        var asked = new MortonKey(0L, (byte) 4);
+        layer.addGhostElement(ghost(above, 1L, 2)); // the owner holds it here and in the asked cell
+        var forest = distributedForest(1, (rank, tree, round, level, keys) -> CompletableFuture.completedFuture(
+        response(rank, rank == 2 ? List.of(ghost(asked, 1L, 2)) : List.of())));
+
+        forest.submitRefinementRequest(asked, 4).get(60, TimeUnit.SECONDS);
+
+        assertEquals(Set.of(ghost(above, 1L, 2), ghost(asked, 1L, 2)), Set.copyOf(layer.getAllGhostElements()),
+                     "the answer for the cell below says nothing of the cell above it");
+    }
+
+    @Test
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
+    public void aGhostThatArrivesAfterTheRequestIsSentStays() throws Exception {
+        var layer = new GhostLayer<MortonKey, LongEntityID, String>(GhostType.FACES);
+        when(mockGhostManager.getGhostLayer()).thenReturn(layer);
+        var cell = new MortonKey(0L, (byte) 3);
+        layer.addGhostElement(ghost(cell, 1L, 2));
+        var forest = distributedForest(1, (rank, tree, round, level, keys) -> {
+            if (rank == 2) {
+                layer.addGhostElement(ghost(cell, 5L, 2)); // pushed while the request is out
+            }
+            return CompletableFuture.completedFuture(response(rank, List.of()));
+        });
+
+        forest.submitRefinementRequest(cell, 3).get(60, TimeUnit.SECONDS);
+
+        assertEquals(Set.of(ghost(cell, 5L, 2)), Set.copyOf(layer.getAllGhostElements()));
     }
 
     @Test
