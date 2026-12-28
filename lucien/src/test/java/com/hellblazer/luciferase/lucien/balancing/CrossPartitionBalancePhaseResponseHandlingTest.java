@@ -16,13 +16,16 @@
  */
 package com.hellblazer.luciferase.lucien.balancing;
 
+import com.hellblazer.luciferase.lucien.Constants;
 import com.hellblazer.luciferase.lucien.entity.LongEntityID;
+import com.hellblazer.luciferase.lucien.entity.SequentialLongIDGenerator;
 import com.hellblazer.luciferase.lucien.forest.Forest;
 import com.hellblazer.luciferase.lucien.forest.ForestConfig;
 import com.hellblazer.luciferase.lucien.forest.ghost.GhostElement;
 import com.hellblazer.luciferase.lucien.forest.ghost.GhostLayer;
 import com.hellblazer.luciferase.lucien.forest.ghost.GhostType;
 import com.hellblazer.luciferase.lucien.octree.MortonKey;
+import com.hellblazer.luciferase.lucien.octree.Octree;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -30,9 +33,14 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import javax.vecmath.Point3f;
+import java.util.Collection;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -267,6 +275,98 @@ public class CrossPartitionBalancePhaseResponseHandlingTest {
             "Per-element guard must not let one throwing element abort the batch");
         assertEquals(2, throwingLayer.getNumGhostElements(),
             "The two good elements must be added; the throwing one skipped (per-element guard)");
+    }
+
+    // TEST 8: push mode converges. Nothing fetches the owner's ghosts again, so a response has to retire the ghost of a
+    // cell it reports finer cells of, or the violation against that ghost stands until the rounds run out.
+    @Test
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
+    public void testPushModeRetiresTheGhostsARefinedResponseSupersedes() {
+        var local = new Octree<LongEntityID, String>(new SequentialLongIDGenerator());
+        var fineKey = new MortonKey(Constants.calculateMortonIndex(new Point3f(4097, 2060, 2060), (byte) 13), (byte) 13);
+        local.insert(new Point3f(4097, 2060, 2060), (byte) 13, "fine");
+        forest.addTree(local);
+
+        // Rank 1's tree: two entities in one level-10 cell, [2048, 4096) on each axis, one of them beside the fine cell
+        var owner = new Octree<LongEntityID, String>(new SequentialLongIDGenerator());
+        var beside = owner.insert(new Point3f(4000, 2060, 2060), (byte) 10, "beside");
+        var apart = owner.insert(new Point3f(2100, 2060, 2060), (byte) 10, "apart");
+        ghostsOf(owner, owner.getSpatialKeys(), 1).forEach(ghostLayer::addGhostElement);
+        var coarseKey = owner.getSpatialKeys().iterator().next();
+
+        var requests = new AtomicInteger();
+        exchange.setResponseFactory((rank, treeId, round, level, keys) -> {
+            requests.incrementAndGet();
+            var asked = keys.stream().filter(owner::containsSpatialKey).toList();
+            asked.stream().filter(key -> !owner.hasChildren(key)).forEach(owner::subdivide);
+            var held = owner.nodes()
+                            .map(node -> node.sfcIndex())
+                            .filter(key -> asked.stream().anyMatch(cell -> within(key, cell)))
+                            .toList();
+            return CompletableFuture.completedFuture(
+            new RefinementResponse<>(0, rank, treeId, round, ghostsOf(owner, held, 1), false, 1L));
+        });
+
+        var result = phase.execute(forest, 0, 2);
+
+        assertTrue(result.successful(), result.message());
+        assertEquals(3, result.finalMetrics().roundCount(), "two splits of the owner's cell, then a balanced round");
+        assertEquals(2, requests.get());
+        assertEquals(0, result.refinementsApplied(), "the local cell is the fine one");
+        assertFalse(ghostLayer.getAllGhostElements().stream().anyMatch(g -> within(fineKey, g.getSpatialKey())));
+        var held = ghostLayer.getAllGhostElements()
+                             .stream()
+                             .collect(Collectors.toMap(GhostElement::getEntityId, g -> (int) g.getSpatialKey().getLevel()));
+        assertEquals(Map.of(beside, 12, apart, 11), held, "one ghost an entity, at the level the owner holds it");
+        assertFalse(ghostLayer.getAllGhostElements().stream().anyMatch(g -> g.getSpatialKey().equals(coarseKey)));
+    }
+
+    // TEST 9: what a response retires. Only the responder's ghosts, and not those of a cell the response names too:
+    // the owner still holds something in it.
+    @Test
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
+    public void testAResponseRetiresOnlyTheRespondersSupersededCells() {
+        var cell = new MortonKey(0L, (byte) 3);
+        var finer = new MortonKey(0L, (byte) 4);
+        var other = new MortonKey(Constants.calculateMortonIndex(new Point3f(1 << 20, 0, 0), (byte) 3), (byte) 3);
+        ghostLayer.addGhostElement(ghost(cell, 1L, 1));
+        ghostLayer.addGhostElement(ghost(cell, 2L, 2));
+        ghostLayer.addGhostElement(ghost(other, 3L, 1));
+
+        phase.applyRefinementResponses(
+        new RefinementResponse<>(0, 1, 0L, 1, List.of(ghost(finer, 1L, 1)), false, 1L), coordinator);
+        assertEquals(Set.of(ghost(finer, 1L, 1), ghost(cell, 2L, 2), ghost(other, 3L, 1)),
+                     Set.copyOf(ghostLayer.getAllGhostElements()));
+
+        phase.applyRefinementResponses(
+        new RefinementResponse<>(0, 1, 0L, 2, List.of(ghost(other, 3L, 1), ghost(
+        new MortonKey(other.getMortonCode(), (byte) 4), 4L, 1)), false, 1L), coordinator);
+        assertTrue(ghostLayer.getAllGhostElements().contains(ghost(other, 3L, 1)),
+                   "a cell the response names is one the owner still holds");
+    }
+
+    private static GhostElement<MortonKey, LongEntityID, String> ghost(MortonKey key, long entity, int rank) {
+        return new GhostElement<>(key, new LongEntityID(entity), "ghost", new Point3f(0, 0, 0), rank, 0L);
+    }
+
+    /** A ghost of {@code rank} for each entity {@code tree} holds in one of {@code cells}. */
+    private static List<GhostElement<MortonKey, LongEntityID, String>> ghostsOf(Octree<LongEntityID, String> tree,
+                                                                               Collection<MortonKey> cells, int rank) {
+        return cells.stream()
+                    .flatMap(key -> tree.getEntityIdsAt(key)
+                                        .stream()
+                                        .map(id -> new GhostElement<>(key, id, tree.getEntity(id),
+                                                                      tree.getEntityPosition(id), rank, 0L)))
+                    .toList();
+    }
+
+    private static boolean within(MortonKey key, MortonKey cell) {
+        for (var k = key; k != null; k = k.parent()) {
+            if (k.equals(cell)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     // Mock implementations
