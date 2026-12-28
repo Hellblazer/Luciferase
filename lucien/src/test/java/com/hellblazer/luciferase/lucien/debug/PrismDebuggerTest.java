@@ -55,18 +55,10 @@ public class PrismDebuggerTest {
         
         var stats = debugger.analyzeBalance();
         assertNotNull(stats);
-        assertTrue(stats.totalNodes > 0);
-        assertTrue(stats.totalEntities > 0);
-        assertTrue(stats.maxDepth >= 0);
-        assertTrue(stats.avgBranchingFactor >= 0);
-        
-        // Prism-specific stats
-        if (stats instanceof PrismDebugger.PrismBalanceStats prismStats) {
-            assertTrue(prismStats.horizontalNodes >= 0);
-            assertTrue(prismStats.verticalLevels >= 0);
-            assertTrue(prismStats.horizontalDensity >= 0.0);
-            assertTrue(prismStats.verticalDensity >= 0.0);
-        }
+        assertEquals(5, stats.totalNodes);
+        assertEquals(13, stats.totalEntities);
+        assertEquals(3, stats.maxDepth);
+        assertEquals(5.0, stats.avgBranchingFactor); // nodes per occupied level
         
         System.out.println("\nPrism Balance Analysis:");
         System.out.println(stats);

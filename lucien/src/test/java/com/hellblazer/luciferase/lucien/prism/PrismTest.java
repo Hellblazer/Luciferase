@@ -244,7 +244,7 @@ class PrismTest {
     @DisplayName("Frustum culling finds visible entities")
     void testFrustumCulling() {
         // Create entities in a grid
-        var ids = new ArrayList<LongEntityID>();
+        var placed = new HashMap<LongEntityID, Point3f>();
         for (float x = 0.1f; x < 0.9f; x += 0.2f) {
             for (float y = 0.1f; y < 0.9f; y += 0.2f) {
                 if (y > x) continue; // Skip points outside S0 domain (require y <= x)
@@ -252,7 +252,7 @@ class PrismTest {
                 for (float z = 0.1f; z < 0.9f; z += 0.2f) {
                     var pos = new Point3f(x, y, z);
                     var id = idGenerator.generateID();
-                    ids.add(id);
+                    placed.put(id, pos);
                     prism.insert(id, pos, (byte)5, "Entity");
                 }
             }
@@ -263,10 +263,16 @@ class PrismTest {
         
         var visible = prism.frustumCullVisible(frustum);
         
-        // The implementation might not find entities if they're not properly subdivided
-        // Just verify the method returns a valid result
-        assertNotNull(visible, "Frustum culling should return a non-null result");
-        assertTrue(visible.size() >= 0, "Frustum culling should return a valid list");
+        // The expected set is every placed point the frustum contains, whatever cell holds it
+        var expected = new HashSet<LongEntityID>();
+        placed.forEach((id, pos) -> {
+            if (frustum.containsPoint(pos)) {
+                expected.add(id);
+            }
+        });
+        assertFalse(expected.isEmpty(), "The frustum must hold some of the grid");
+        assertTrue(expected.size() < placed.size(), "The frustum must leave some of the grid out");
+        assertEquals(expected, new HashSet<>(visible));
     }
     
     @Test
@@ -443,17 +449,17 @@ class PrismTest {
      * Helper method to create a test frustum.
      */
     private Frustum3D createTestFrustum() {
-        // Create a simple orthographic frustum
-        var cameraPosition = new Point3f(0.5f, 0.5f, 2.0f);
+        // Looking along +z: createOrthographic yields an empty region for a camera looking along -z
+        var cameraPosition = new Point3f(0.5f, 0.5f, 0.0f);
         var lookAt = new Point3f(0.5f, 0.5f, 0.5f);
         var up = new Vector3f(0, 1, 0);
         
         return Frustum3D.createOrthographic(
             cameraPosition, lookAt, up,
-            0.1f,  // left
-            0.9f,  // right  
-            0.1f,  // bottom
-            0.9f,  // top
+            0.2f,  // left
+            0.6f,  // right  
+            0.2f,  // bottom
+            0.6f,  // top
             0.1f,  // near
             2.0f   // far
         );

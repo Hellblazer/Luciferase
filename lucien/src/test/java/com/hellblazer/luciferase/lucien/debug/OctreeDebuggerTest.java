@@ -59,10 +59,11 @@ public class OctreeDebuggerTest {
         
         var stats = debugger.analyzeBalance();
         assertNotNull(stats);
-        assertTrue(stats.totalNodes > 0);
-        assertTrue(stats.totalEntities > 0);
-        assertTrue(stats.maxDepth >= 0);
-        assertTrue(stats.avgBranchingFactor >= 0);
+        // All thirteen points are in the one level-3 cell at the origin
+        assertEquals(1, stats.totalNodes);
+        assertEquals(13, stats.totalEntities);
+        assertEquals(3, stats.maxDepth);
+        assertEquals(0.0, stats.avgBranchingFactor); // a single node has no children
         
         System.out.println("\nTree Balance Analysis:");
         System.out.println(stats);

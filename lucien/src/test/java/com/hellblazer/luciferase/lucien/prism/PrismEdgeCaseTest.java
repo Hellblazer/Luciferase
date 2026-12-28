@@ -180,28 +180,22 @@ public class PrismEdgeCaseTest {
         var id = idGenerator.generateID();
         prism.insert(id, pos, (byte)10, "Target", bounds);
         
-        // Ray with zero-length direction - should handle gracefully
-        var zeroDirection = new Vector3f(0, 0, 0);
-        // Avoid creating invalid ray
-        if (zeroDirection.length() == 0) {
-            // Can't create ray with zero direction
-            assertTrue(true, "Zero direction correctly prevented");
-        }
+        // A ray cannot be built with a zero-length direction
+        assertThrows(IllegalArgumentException.class, () -> new Ray3D(pos, new Vector3f(0, 0, 0)));
         
-        // Ray starting inside entity bounds
+        // Ray starting inside entity bounds hits that entity at distance zero
         var insideRay = new Ray3D(pos, new Vector3f(1, 0, 0));
         var insideHits = prism.rayIntersectAll(insideRay);
-        // Without collision shapes, ray intersection returns empty
-        assertTrue(insideHits.isEmpty() || insideHits.size() >= 0,
-                  "Ray intersection should handle gracefully");
+        assertEquals(1, insideHits.size());
+        assertEquals(id, insideHits.get(0).entityId());
+        assertEquals(0.0f, insideHits.get(0).distance());
         
-        // Ray parallel to triangular constraint boundary
+        // Ray parallel to triangular constraint boundary, in the z = 0 plane below the bounds
         var parallelRay = new Ray3D(
             new Point3f(0, worldSize, 0),
             new Vector3f(1, -1, 0) // Parallel to x+y=worldSize line
         );
-        var parallelHits = prism.rayIntersectAll(parallelRay);
-        assertTrue(parallelHits.isEmpty() || parallelHits.size() >= 0);
+        assertEquals(List.of(), prism.rayIntersectAll(parallelRay));
     }
     
     @Test

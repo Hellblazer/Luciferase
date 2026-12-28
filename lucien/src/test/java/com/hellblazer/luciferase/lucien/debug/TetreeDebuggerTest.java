@@ -55,10 +55,10 @@ public class TetreeDebuggerTest {
         
         var stats = debugger.analyzeBalance();
         assertNotNull(stats);
-        assertTrue(stats.totalNodes > 0);
-        assertTrue(stats.totalEntities > 0);
-        assertTrue(stats.maxDepth >= 0);
-        assertTrue(stats.avgBranchingFactor >= 0);
+        assertEquals(4, stats.totalNodes);
+        assertEquals(13, stats.totalEntities);
+        assertEquals(3, stats.maxDepth);
+        assertEquals(4.0, stats.avgBranchingFactor); // nodes per occupied level
         
         // Tetree-specific stats
         if (stats instanceof TetreeDebugger.TreeBalanceStats tetStats) {
