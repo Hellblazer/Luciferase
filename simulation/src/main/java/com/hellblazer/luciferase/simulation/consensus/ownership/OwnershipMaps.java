@@ -103,6 +103,13 @@ public final class OwnershipMaps {
 
         var effects = new Effects();
         boolean seeded = applyPlacement(batch, effects);
+        // Before the moves: an owner may move an entity in the batch that says it has it. An opening ends no wait.
+        for (var arrival : batch.arrivals()) {
+            applyArrival(batch, arrival, effects);
+        }
+        for (var release : batch.releases()) {
+            applyRelease(batch, release, effects);
+        }
         for (var move : batch.moves()) {
             applyMove(move, effects);
         }
@@ -116,6 +123,7 @@ public final class OwnershipMaps {
         dropTombstones(batch, effects);
         var conflicts = seeded || batch.opens() ? paddingConflicts() : List.<ApplyResult.PaddingConflict>of();
         return new ApplyResult(ApplyResult.Status.APPLIED, List.copyOf(effects.moved), List.copyOf(effects.removed),
+                               List.copyOf(effects.settled),
                                List.copyOf(effects.skipped), List.copyOf(effects.duplicates),
                                List.copyOf(effects.placed), List.copyOf(effects.placementSkipped), conflicts,
                                List.copyOf(effects.dropped));
@@ -158,7 +166,46 @@ public final class OwnershipMaps {
         return false;
     }
 
-    /** Rule 2. */
+    /** Rule 1: the owner has the state. That its run is current is checked for the batch. */
+    private void applyArrival(Batch batch, Arrival arrival, Effects effects) {
+        var entry = ownership.owned(arrival.entityId()).orElse(null);
+        if (entry == null || entry.awaited() == null || entry.awaited().version() != arrival.version()) {
+            effects.skipped.add(new ApplyResult.Skipped(arrival.entityId(), ApplyResult.SkipReason.NOT_AWAITED));
+        } else if (!entry.owner().equals(batch.id().node())) {
+            effects.skipped.add(new ApplyResult.Skipped(arrival.entityId(), ApplyResult.SkipReason.NOT_OWNER));
+        } else {
+            settle(arrival.entityId(), entry, false, effects);
+        }
+    }
+
+    /** Rule 1: the node that owes the state will not send it, by its own word or an operator's. */
+    private void applyRelease(Batch batch, Release release, Effects effects) {
+        var entry = ownership.owned(release.entityId()).orElse(null);
+        ApplyResult.SkipReason reason = null;
+        if (entry == null || entry.awaited() == null || entry.awaited().version() != release.version()) {
+            reason = ApplyResult.SkipReason.NOT_AWAITED;
+        } else if (release.sourceRun() == null) {
+            reason = entry.awaited().from().equals(batch.id().node()) ? null : ApplyResult.SkipReason.NOT_OWING;
+        } else if (!ownership.matches(entry.awaited().from(), release.sourceRun())) {
+            reason = ApplyResult.SkipReason.SOURCE_RUN_CHANGED;
+        }
+        if (reason != null) {
+            effects.skipped.add(new ApplyResult.Skipped(release.entityId(), reason));
+            return;
+        }
+        settle(release.entityId(), entry, true, effects);
+    }
+
+    private void settle(String entityId, OwnershipMap.Owned entry, boolean released, Effects effects) {
+        ownership.put(entityId, entry.waitingFor(null));
+        effects.settled.add(new ApplyResult.Settled(entityId, entry.owner(), entry.awaited(), released));
+    }
+
+    /**
+     * Rule 2. What becomes of the wait is there for "at most one owner": the node that owes the state may still run the
+     * entity, however long ago the log gave it away. So an owner that does not have the entity yet cannot move it, not
+     * even to itself, and an operator's move hands the wait on to the new owner.
+     */
     private void applyMove(Move move, Effects effects) {
         var entry = ownership.owned(move.entityId()).orElse(null);
         var creator = ownership.creator(move.entityId()).orElse(null);
@@ -172,6 +219,8 @@ public final class OwnershipMaps {
             reason = ApplyResult.SkipReason.VERSION;
         } else if (entry != null && !entry.owner().equals(move.source())) {
             reason = ApplyResult.SkipReason.NOT_OWNER;
+        } else if (move.sourceRun() == null && entry != null && entry.awaited() != null) {
+            reason = ApplyResult.SkipReason.AWAITED;
         } else if (!placement.get(move.targetBubble()).map(e -> e.node().equals(move.target())).orElse(false)) {
             reason = ApplyResult.SkipReason.TARGET_NOT_HOSTING;
         } else if (ownership.isPadding(move.target())) {
@@ -183,8 +232,15 @@ public final class OwnershipMaps {
             effects.skipped.add(new ApplyResult.Skipped(move.entityId(), reason));
             return;
         }
+        OwnershipMap.Wait wait;
+        if (move.sourceRun() != null) {
+            wait = entry == null ? null : entry.awaited();
+        } else {
+            wait = move.target().equals(move.source()) ? null
+                                                       : new OwnershipMap.Wait(move.source(), move.version() + 1);
+        }
         var now = new OwnershipMap.Owned(move.target(), move.targetBubble(), move.version() + 1,
-                                         entry == null ? move.source() : entry.creator(), move.state());
+                                         entry == null ? move.source() : entry.creator(), move.state(), wait);
         ownership.put(move.entityId(), now);
         effects.moved.add(new ApplyResult.Moved(move, now));
     }
@@ -223,6 +279,7 @@ public final class OwnershipMaps {
     private static final class Effects {
         final List<ApplyResult.Moved>     moved            = new ArrayList<>();
         final List<ApplyResult.Removed>   removed          = new ArrayList<>();
+        final List<ApplyResult.Settled>   settled          = new ArrayList<>();
         final List<ApplyResult.Skipped>   skipped          = new ArrayList<>();
         final List<ApplyResult.Duplicate> duplicates       = new ArrayList<>();
         final List<PlacementEntry>        placed           = new ArrayList<>();
@@ -235,13 +292,21 @@ public final class OwnershipMaps {
     public byte[] checkpoint() {
         var checkpoint = Checkpoint.newBuilder().setFormat(Batch.FORMAT);
         ownership.entities()
-                 .forEach((id, e) -> checkpoint.addOwned(OwnedRecord.newBuilder()
-                                                                    .setEntityId(id)
-                                                                    .setOwner(OwnershipCodec.digest(e.owner()))
-                                                                    .setBubble(OwnershipCodec.bubble(e.bubble()))
-                                                                    .setVersion(e.version())
-                                                                    .setCreator(OwnershipCodec.digest(e.creator()))
-                                                                    .setState(OwnershipCodec.state(e.state()))));
+                 .forEach((id, e) -> {
+                     var record = OwnedRecord.newBuilder()
+                                             .setEntityId(id)
+                                             .setOwner(OwnershipCodec.digest(e.owner()))
+                                             .setBubble(OwnershipCodec.bubble(e.bubble()))
+                                             .setVersion(e.version())
+                                             .setCreator(OwnershipCodec.digest(e.creator()))
+                                             .setState(OwnershipCodec.state(e.state()));
+                     if (e.awaited() != null) {
+                         record.setAwaited(WaitRecord.newBuilder()
+                                                     .setFrom(OwnershipCodec.digest(e.awaited().from()))
+                                                     .setVersion(e.awaited().version()));
+                     }
+                     checkpoint.addOwned(record);
+                 });
         ownership.tombstones()
                  .forEach((id, t) -> checkpoint.addTombstones(TombstoneRecord.newBuilder()
                                                                              .setEntityId(id)
@@ -294,10 +359,18 @@ public final class OwnershipMaps {
             var id = EntityIds.require(e.getEntityId());
             require(entities.add(id), "an entity twice");
             require(e.getVersion() >= 1, "an owned entity that never moved");
+            OwnershipMap.Wait wait = null;
+            if (e.hasAwaited()) {
+                var awaited = e.getAwaited();
+                require(awaited.hasFrom(), "a wait for no node");
+                require(awaited.getVersion() >= 1 && awaited.getVersion() <= e.getVersion(),
+                        "a wait for a move that was not applied");
+                wait = new OwnershipMap.Wait(OwnershipCodec.digest(awaited.getFrom()), awaited.getVersion());
+            }
             maps.ownership.put(id, new OwnershipMap.Owned(OwnershipCodec.digest(e.getOwner()),
                                                           OwnershipCodec.bubble(e.getBubble()), e.getVersion(),
                                                           OwnershipCodec.digest(e.getCreator()),
-                                                          OwnershipCodec.state(e.getState())));
+                                                          OwnershipCodec.state(e.getState()), wait));
         }
         for (var t : checkpoint.getTombstonesList()) {
             require(t.hasCreator(), "a tombstone without a creator");

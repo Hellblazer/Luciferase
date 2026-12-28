@@ -107,7 +107,8 @@ public final class CreatedEntities {
         if (maps.ownership().owned(entityId).isPresent()) {
             throw new IllegalStateException("the entity is still in the world: " + entityId);
         }
-        if (outbox.freezes(entityId, maps.ownership().version(entityId), maps)) {
+        if (outbox.freezes(entityId, maps.ownership().version(entityId), maps)
+            || outbox.moves(entityId, maps.ownership().version(entityId), maps)) {
             throw new IllegalStateException("a move or removal of the entity waits for the log: " + entityId);
         }
         ids.remove(entityId);

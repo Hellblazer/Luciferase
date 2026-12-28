@@ -145,7 +145,7 @@ class SubmitRuleTest {
         assertNull(decision.newBatch());
         assertEquals(1, decision.refusals().atLimit());
         assertEquals(List.of(new Removal("goes", 1)), world.b().outbox.heldRemovals());
-        assertEquals(RunRule.Verdict.UNDECIDED, world.b().verdict("goes"), "removed, so it does not run");
+        assertEquals(RunRule.Verdict.REMOVING, world.b().verdict("goes"), "removed, so it does not run");
         assertNull(world.b().tick().newBatch());
 
         world.decide(first);
@@ -220,15 +220,21 @@ class SubmitRuleTest {
     }
 
     @Test
-    void aRemovalOfAFrozenEntityIsRefused() {
+    void aRemovalWaitsForAnUndecidedMoveAndIsRefusedForAnEntityPlacedElsewhere() {
         var world = World.open();
         world.moveToB("moving");
         world.moveToB("placed");
         world.b().cross("moving", BUBBLE_C);
         world.b().tick();
         world.b().remove("moving");
-        assertNull(world.b().tick().newBatch(), "frozen by its undecided move");
-        assertTrue(world.b().outbox.heldRemovals().isEmpty());
+        assertNull(world.b().tick().newBatch(), "decided after the move, it would be skipped");
+        assertEquals(List.of(new Removal("moving", 1)), world.b().outbox.heldRemovals());
+        assertEquals(RunRule.Verdict.REMOVING, world.b().verdict("moving"));
+        assertEquals(0, world.b().refusals.mayNotRun());
+        world.b().remove("moving");
+        assertNull(world.b().tick().newBatch());
+        assertEquals(1, world.b().outbox.heldRemovals().size(), "asked twice, held once");
+        assertEquals(0, world.b().refusals.mayNotRun());
 
         placeBsBubbleOnC(world);
         assertEquals(RunRule.Verdict.PLACED_ELSEWHERE, world.b().verdict("placed"));
@@ -236,7 +242,7 @@ class SubmitRuleTest {
         var batch = world.b().tick().newBatch();
         assertTrue(batch.removals().isEmpty(), () -> "removed while frozen for placement: " + batch.removals());
         assertEquals(List.of("placed"), moved(batch));
-        assertTrue(world.b().outbox.heldRemovals().isEmpty());
+        assertEquals(List.of(new Removal("moving", 1)), world.b().outbox.heldRemovals(), "the refused one is not held");
     }
 
     @Test
@@ -456,25 +462,30 @@ class SubmitRuleTest {
         };
         view.addAll(a.view);
         return SubmitRule.decide(new SubmitRule.Inputs(
-        new RunRule.NodeView(true, A, a.maps, a.outbox, Set.of()), a.creations.snapshot(), Map.of("e", cell(1)), false,
+        new RunRule.NodeView(true, A, a.maps, a.outbox, a.states, Set.of()), a.creations.snapshot(), Map.of("e", cell(1)),
+        false,
         List.of(),
         1, null, 1, List.of(new SubmitRule.Crossing("e", BUBBLE_B, TestNode.state(1))), List.of(), List.of(), List.of(),
-        List.of(), Set.of(), view, view, 16, 1 << 20));
+        List.of(), List.of(), Set.of(), view, view, 16, 1 << 20));
     }
 
     @Test
     void aRefusedRemovalIsCountedOnAnOpenNodeAndOnTheOneThatStops() {
         for (boolean stopped : new boolean[] { false, true }) {
             var world = World.open();
-            world.moveToB("e");
-            // Frozen by a move that the log has not decided.
-            world.b().cross("e", BUBBLE_A);
-            world.b().tick();
+            // One whose state is still on its way.
+            world.holdMail = true;
+            world.a().createPastTheMinter("waits", cell(1));
+            world.a().cross("waits", BUBBLE_B);
+            world.a().tick();
+            world.log.decideAll();
+            world.deliverAll();
+            assertEquals(RunRule.Verdict.AWAITED, world.b().verdict("waits"));
             if (stopped) {
                 world.closeRun(B);
                 world.catchUp(world.b());
             }
-            world.b().remove("e");
+            world.b().remove("waits");
             var decision = world.b().tick();
             assertEquals(1, decision.refusals().mayNotRun(), () -> "stopped: " + stopped);
             assertTrue(decision.outbox().heldRemovals().isEmpty());
@@ -531,10 +542,10 @@ class SubmitRuleTest {
         var none = world.a().creations.snapshot();
         assertThrows(NullPointerException.class, () -> new SubmitRule.Inputs(
         null, none, Map.of(), false, List.of(), 1, null, 1, List.of(), List.of(), List.of(), List.of(), List.of(),
-        Set.of(), Set.of(), Set.of(), 1, 1));
+        List.of(), Set.of(), Set.of(), Set.of(), 1, 1));
         assertThrows(NullPointerException.class, () -> new SubmitRule.Inputs(
         node, none, Map.of(), false, List.of(), 1, null, 1, List.of(), List.of(), List.of(), List.of(), List.of(),
-        null, Set.of(), Set.of(), 1, 1));
+        List.of(), null, Set.of(), Set.of(), 1, 1));
     }
 
     @Test

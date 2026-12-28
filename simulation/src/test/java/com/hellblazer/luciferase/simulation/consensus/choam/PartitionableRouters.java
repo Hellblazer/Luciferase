@@ -46,6 +46,12 @@ final class PartitionableRouters implements ClusterRouters {
         side = Set.of();
     }
 
+    /** Whether the split keeps these two members from calling each other. */
+    boolean separates(Digest from, Digest to) {
+        var current = side;
+        return current.contains(from) != current.contains(to);
+    }
+
     @Override
     public Router router(String prefix, ControlledIdentifierMember member, ServerInterceptor held) {
         var to = member.getId();
@@ -55,8 +61,7 @@ final class PartitionableRouters implements ClusterRouters {
             public <ReqT, RespT> ServerCall.Listener<ReqT> interceptCall(ServerCall<ReqT, RespT> call, Metadata headers,
                                                                          ServerCallHandler<ReqT, RespT> next) {
                 var from = headers.get(Constants.METADATA_CLIENT_ID_KEY);
-                var current = side;
-                if (from != null && !current.isEmpty() && current.contains(digest(from)) != current.contains(to)) {
+                if (from != null && separates(digest(from), to)) {
                     call.close(Status.UNAVAILABLE.withDescription("the network is split"), new Metadata());
                     return new ServerCall.Listener<ReqT>() {
                     };

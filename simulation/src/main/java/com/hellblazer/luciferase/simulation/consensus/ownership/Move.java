@@ -16,7 +16,8 @@ import java.util.UUID;
  * @param source       the node the entity leaves
  * @param target       the node that gets it; equal to {@code source} in a withdrawal
  * @param targetBubble the bubble, as the placement map names it
- * @param state        what the target starts from
+ * @param state        the entity when the move was proposed: what the target starts from if the source's last state
+ *                     never comes
  * @param sourceRun    null, except in a move made by an operator's reassignment: the lost node's run
  */
 public record Move(String entityId, long version, Digest source, Digest target, UUID targetBubble, EntityState state,

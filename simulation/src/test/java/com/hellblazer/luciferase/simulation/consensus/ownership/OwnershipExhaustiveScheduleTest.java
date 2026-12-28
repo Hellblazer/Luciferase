@@ -27,10 +27,12 @@ import static org.junit.jupiter.api.Assertions.*;
  * of a state is everything that decides how a schedule can go on from it, so a state that many schedules reach is
  * expanded once, and the schedules are counted over the graph: they are not run one by one. {@link World#check} holds
  * I1, I2, I5 and I6 after every step taken and {@link World#deliver} holds I4 on every delivery; at every end the test
- * also says who has the entity.
+ * also says who has the entity. Further searches take a late opening with several blocks applied between two ticks, a node
+ * that is asked for things while its run closes, and one handover with its state message, its arrival and its release in
+ * every order, with either node stopping at any point.
  */
-// A guard against a search that does not end, not a bound on speed. The longest method takes about 8 s on a laptop and is
-// estimated at 20 to 30 s on a CI runner, whose speed varies by about two.
+// A guard against a search that does not end, not a bound on speed. The longest method takes about 40 s on a cloud machine
+// with four cores, where the searches of the version before took 28 s at most.
 @Timeout(60)
 class OwnershipExhaustiveScheduleTest {
 
@@ -108,13 +110,45 @@ class OwnershipExhaustiveScheduleTest {
         }
         world.a().tick();
         world.b().tick();
+        settleWaits(world);
         world.check();
     }
 
-    /** Everything that decides how the schedule can go on, and what its end must look like. */
-    private String key(World world, Kind crash) {
-        var key = new StringBuilder().append(crash);
-        for (long h = 1; h <= world.log.height(); h++) {
+    /** Whether the batch does nothing but end waits. */
+    private static boolean onlySettles(Batch batch) {
+        return !(batch.arrivals().isEmpty() && batch.releases().isEmpty()) && batch.moves().isEmpty()
+               && batch.removals().isEmpty();
+    }
+
+    /**
+     * In the searches that are not about them, an arrival or a release is decided as soon as it is submitted, and A and B
+     * apply it as soon as they come to it. The fourth search takes them in any order.
+     */
+    private static void settleWaits(World world) {
+        for (boolean busy = true; busy; ) {
+            var said = world.log.pending().stream().filter(s -> onlySettles(s.batch)).toList();
+            said.forEach(world::decide);
+            busy = !said.isEmpty();
+            for (var node : List.of(world.a(), world.b())) {
+                while (node.log.behind() && onlySettles(world.log.block(node.log.height() + 1))) {
+                    world.deliver(node);
+                    node.tick();
+                    busy = true;
+                }
+            }
+        }
+    }
+
+    /**
+     * Everything that decides how the schedule can go on, and what its end must look like.
+     *
+     * @param restarts whether A or B may still start again: it then reads the whole log, and else only what it has not
+     *                 applied, since the rest is in its maps
+     */
+    private String key(World world, Object label, boolean restarts) {
+        var key = new StringBuilder().append(label);
+        long read = restarts ? 0 : Math.min(world.a().log.height(), world.b().log.height());
+        for (long h = read + 1; h <= world.log.height(); h++) {
             key.append('|').append(world.log.block(h).id());
         }
         var pending = world.log.pending().stream().map(s -> s.batch.id().toString()).sorted().toList();
@@ -123,6 +157,7 @@ class OwnershipExhaustiveScheduleTest {
             key.append(node.log.height())
                .append(Arrays.toString(node.maps.checkpoint()))
                .append(node.outbox)
+               .append(node.states)
                .append(node.store)
                .append(node.built)
                .append(world.open(node))
@@ -178,12 +213,23 @@ class OwnershipExhaustiveScheduleTest {
         return world;
     }
 
+    /**
+     * The world after {@code path}: {@code before}, which has taken all of it but the last step and which nobody needs
+     * any more, or a new one if that is null.
+     */
+    private <S> World goOn(World before, List<S> path, Function<Boolean, World> setup, BiConsumer<World, S> take) {
+        if (before == null) {
+            return replay(path, setup, take);
+        }
+        take.accept(before, path.getLast());
+        return before;
+    }
+
     /** @return how many schedules continue from the state that {@code path} reaches */
-    private long search(boolean movedBefore, List<Step> path, Kind crash) {
+    private long search(boolean movedBefore, List<Step> path, Kind crash, World before) {
         assertTrue(path.size() < 60, () -> "a schedule does not end: " + path);
-        var world = replay(path, checking -> start(movedBefore, checking),
-                           this::take);
-        var key = key(world, crash);
+        var world = goOn(before, path, checking -> start(movedBefore, checking), this::take);
+        var key = key(world, crash, crash == null);
         var known = memo.get(key);
         if (known != null) {
             return known;
@@ -200,7 +246,8 @@ class OwnershipExhaustiveScheduleTest {
             var longer = new ArrayList<>(path);
             longer.add(step);
             schedules += search(movedBefore, longer,
-                                step.kind == Kind.CRASH_A || step.kind == Kind.CRASH_B ? step.kind : crash);
+                                step.kind == Kind.CRASH_A || step.kind == Kind.CRASH_B ? step.kind : crash,
+                                step == next.getLast() ? world : null);
         }
         memo.put(key, schedules);
         return schedules;
@@ -210,7 +257,7 @@ class OwnershipExhaustiveScheduleTest {
         memo.clear();
         outcomes.clear();
         ends = 0;
-        var schedules = search(movedBefore, List.of(), null);
+        var schedules = search(movedBefore, List.of(), null, null);
         return new Count(memo.size(), schedules, ends);
     }
 
@@ -302,11 +349,11 @@ class OwnershipExhaustiveScheduleTest {
     private long removedEnds;
 
     /** @return how many schedules continue from the state, or -1 if the last step left the state as it was */
-    private long searchLagging(List<LagStep> path, boolean disturbed, String before) {
+    private long searchLagging(List<LagStep> path, boolean disturbed, String before, World reached) {
         assertTrue(path.size() < 60, () -> "a schedule does not end: " + path);
-        var world = replay(path, this::lagging, this::take);
+        var world = goOn(reached, path, this::lagging, this::take);
         var removed = removedForGood(world);
-        var key = key(world, null) + disturbed;
+        var key = key(world, removed, false) + disturbed;
         if (key.equals(before)) {
             return -1;
         }
@@ -315,10 +362,13 @@ class OwnershipExhaustiveScheduleTest {
             return known;
         }
         long schedules = 0;
-        for (var step : lagSteps(world, disturbed)) {
+        var next = lagSteps(world, disturbed);
+        for (var step : next) {
             var longer = new ArrayList<>(path);
             longer.add(step);
-            var more = searchLagging(longer, disturbed || step.kind == Lag.LOSE || step.kind == Lag.CANCEL, key);
+            // If the last step leaves the state as it was, the world still stands for it below.
+            var more = searchLagging(longer, disturbed || step.kind == Lag.LOSE || step.kind == Lag.CANCEL, key,
+                                     step == next.getLast() ? world : null);
             schedules += Math.max(0, more);
         }
         if (schedules == 0) {
@@ -341,7 +391,7 @@ class OwnershipExhaustiveScheduleTest {
         memo.clear();
         ends = 0;
         removedEnds = 0;
-        var schedules = searchLagging(List.of(), false, "");
+        var schedules = searchLagging(List.of(), false, "", null);
         System.out.println("LAGGING states=" + memo.size() + " schedules=" + schedules + " ends=" + ends
                            + " removedEnds=" + removedEnds);
         assertTrue(memo.size() > 100 && removedEnds > 0, () -> "states " + memo.size() + ", removals " + removedEnds);
@@ -392,6 +442,11 @@ class OwnershipExhaustiveScheduleTest {
                     busy = true;
                 }
             }
+            // That B or C has an entity is no news that A can act on: it is applied as soon as A comes to it.
+            while (world.a().log.behind() && onlySettles(world.log.block(world.a().log.height() + 1))) {
+                world.deliver(world.a());
+                busy = true;
+            }
         }
     }
 
@@ -435,7 +490,7 @@ class OwnershipExhaustiveScheduleTest {
     }
 
     private String gapKey(World world, List<GapStep> path, boolean refusal) {
-        return key(world, null) + world.a().askedRemovals + refusal + world.a().refusals.mayNotRun()
+        return key(world, null, false) + world.a().askedRemovals + refusal + world.a().refusals.mayNotRun()
                + asked(path, Gap.REMOVE) + asked(path, Gap.CROSS);
     }
 
@@ -467,12 +522,13 @@ class OwnershipExhaustiveScheduleTest {
     private final Map<String, Continuations> closingMemo = new HashMap<>();
 
     /** @return the schedules that continue from the state, or null if the last step left the state as it was */
-    private Continuations searchClosing(List<GapStep> path, String before) {
+    private Continuations searchClosing(List<GapStep> path, String before, World reached,
+                                        boolean refusedBefore) {
         assertTrue(path.size() < 60, () -> "a schedule does not end: " + path);
         // Whether the tick that was handed the removal found A's run not open. World.open says so from the log and A's
         // own submissions: it asks nothing of the maps, the outbox or the decision rule.
-        boolean[] refusedByTheRule = new boolean[1];
-        var world = replay(path, this::closing, (w, step) -> {
+        boolean[] refusedByTheRule = { reached != null && refusedBefore };
+        var world = goOn(reached, path, this::closing, (w, step) -> {
             if (step.kind == Gap.TICK_A && w.a().removing.contains(removed)) {
                 refusedByTheRule[0] = !w.open(w.a());
             }
@@ -499,10 +555,11 @@ class OwnershipExhaustiveScheduleTest {
         long schedules = 0;
         long refused = 0;
         boolean quiet = world.log.pending().isEmpty() && !world.a().log.behind();
-        for (var step : gapSteps(world, path)) {
+        var next = gapSteps(world, path);
+        for (var step : next) {
             var longer = new ArrayList<>(path);
             longer.add(step);
-            var more = searchClosing(longer, key);
+            var more = searchClosing(longer, key, step == next.getLast() ? world : null, refusal);
             if (step.kind == Gap.TICK_A && more == null && quiet) {
                 // A has nothing left to do: the schedule may end here, or go on with something more asked of A.
                 gapEnd(world, path, refusal);
@@ -526,7 +583,7 @@ class OwnershipExhaustiveScheduleTest {
         ends = 0;
         stoppedStates = 0;
         stoppedWith.clear();
-        var all = searchClosing(List.of(), "");
+        var all = searchClosing(List.of(), "", null, false);
         System.out.println("CLOSING states=" + closingMemo.size() + " schedules=" + all.schedules + " refused="
                            + all.refused + " ends=" + ends + " stopped=" + stoppedStates + " " + stoppedWith);
         assertTrue(all.refused > 0, "no schedule reached the refusal of a removal asked of a stopped node");
@@ -537,14 +594,206 @@ class OwnershipExhaustiveScheduleTest {
                      "A was stopped with each of the three asked for and not");
     }
 
+    /**
+     * The steps of the fourth search: one handover from A to B, whose state message arrives when the schedule says so,
+     * and any number of times.
+     */
+    private enum Hand {
+        DECIDE, DELIVER_A, DELIVER_B, MAIL, REMOVE, CRASH_A, CRASH_B
+    }
+
+    private record HandStep(Hand kind, BatchId batch, World.Mail letter) {
+    }
+
+    /** What a schedule of the fourth search may do besides the handover itself. */
+    private record Trouble(boolean movedBefore, int crashesOfA, int crashesOfB, boolean removal) {
+    }
+
+    private World handover(Trouble trouble, boolean checking) {
+        var world = World.open(checking);
+        if (trouble.movedBefore) {
+            entity = world.c().create(cell(3));
+            world.c().cross(entity, BUBBLE_A);
+            world.settle();
+        } else {
+            entity = world.a().create(cell(1));
+        }
+        world.holdMail = true;
+        world.a().cross(entity, BUBBLE_B);
+        world.a().tick();
+        world.a().crossing.clear();
+        return world;
+    }
+
+    private void take(World world, HandStep step) {
+        switch (step.kind) {
+            case DECIDE -> world.decide(world.log.pending()
+                                                 .stream()
+                                                 .filter(s -> s.batch.id().equals(step.batch))
+                                                 .findFirst()
+                                                 .orElseThrow());
+            case DELIVER_A -> world.deliver(world.a());
+            case DELIVER_B -> world.deliver(world.b());
+            case MAIL -> world.hand(step.letter);
+            case REMOVE -> world.a().remove(entity);
+            case CRASH_A, CRASH_B -> {
+                var node = step.kind == Hand.CRASH_A ? world.a() : world.b();
+                node.crash();
+                node.restart();
+            }
+        }
+        world.a().tick();
+        world.b().tick();
+        world.check();
+    }
+
+    private static long count(List<HandStep> path, Hand kind) {
+        return path.stream().filter(s -> s.kind == kind).count();
+    }
+
+    private List<HandStep> handSteps(World world, List<HandStep> path, Trouble trouble) {
+        var steps = new ArrayList<HandStep>();
+        var ids = new LinkedHashSet<BatchId>();
+        world.log.pending().forEach(s -> ids.add(s.batch.id()));
+        ids.forEach(id -> steps.add(new HandStep(Hand.DECIDE, id, null)));
+        if (world.a().log.behind()) {
+            steps.add(new HandStep(Hand.DELIVER_A, null, null));
+        }
+        if (world.b().log.behind()) {
+            steps.add(new HandStep(Hand.DELIVER_B, null, null));
+        }
+        world.mail.forEach(letter -> steps.add(new HandStep(Hand.MAIL, null, letter)));
+        if (trouble.removal && count(path, Hand.REMOVE) == 0 && world.a().running().contains(entity)) {
+            steps.add(new HandStep(Hand.REMOVE, null, null));
+        }
+        if (count(path, Hand.CRASH_A) < trouble.crashesOfA) {
+            steps.add(new HandStep(Hand.CRASH_A, null, null));
+        }
+        if (count(path, Hand.CRASH_B) < trouble.crashesOfB) {
+            steps.add(new HandStep(Hand.CRASH_B, null, null));
+        }
+        return steps;
+    }
+
+    /** I2 and I3 at an end: the owner runs the entity, nobody waits, and nothing is kept for sending. */
+    private void handEnd(World world, List<HandStep> path) {
+        var a = world.a();
+        assertEquals(a.maps, world.b().maps, "I5: A and B applied the same blocks");
+        assertTrue(a.maps.ownership().waiting().isEmpty(), () -> "B waits for ever after " + path);
+        var owner = owner(a, entity);
+        var gone = owner == null;
+        if (gone && !world.runners(entity).isEmpty()) {
+            assertEquals(List.of(a), world.runners(entity), "it never moved");
+            gone = false;
+        } else {
+            assertEquals(gone ? List.of() : List.of(world.node(owner)), world.runners(entity), () -> "after " + path);
+        }
+        // Only a removal, or the crash of a creator before the move is decided, takes it out of the world.
+        assertTrue(!gone || count(path, Hand.REMOVE) > 0 || count(path, Hand.CRASH_A) > 0, () -> "lost after " + path);
+        var troubled = path.stream().anyMatch(s -> s.kind.compareTo(Hand.REMOVE) >= 0);
+        if (!troubled) {
+            assertEquals(B, owner, () -> "nothing went wrong in " + path);
+            assertTrue(releasedIn(world) == 0, () -> "released after " + path);
+        }
+        outcomes.add((gone ? "gone" : owner == null ? "never moved" : world.name(owner))
+                     + (releasedIn(world) > 0 ? " released" : ""));
+    }
+
+    private static long releasedIn(World world) {
+        return world.b().applied.stream()
+                                .flatMap(r -> r.settled().stream())
+                                .filter(ApplyResult.Settled::released)
+                                .count();
+    }
+
+    /** @return how many schedules continue from the state, or -1 if the last step left the state as it was */
+    private long searchHandover(Trouble trouble, List<HandStep> path, String before, World reached) {
+        assertTrue(path.size() < 60, () -> "a schedule does not end: " + path);
+        var world = goOn(reached, path, checking -> handover(trouble, checking), this::take);
+        boolean restarts = count(path, Hand.CRASH_A) < trouble.crashesOfA
+                           || count(path, Hand.CRASH_B) < trouble.crashesOfB;
+        var key = key(world, null, restarts) + world.mail + world.a().askedRemovals + world.b().askedRemovals
+                  + count(path, Hand.REMOVE) + count(path, Hand.CRASH_A) + count(path, Hand.CRASH_B);
+        if (key.equals(before)) {
+            return -1;
+        }
+        var known = memo.get(key);
+        if (known != null) {
+            return known;
+        }
+        long schedules = 0;
+        boolean over = true;
+        var next = handSteps(world, path, trouble);
+        for (var step : next) {
+            var longer = new ArrayList<>(path);
+            longer.add(step);
+            var more = searchHandover(trouble, longer, key, step == next.getLast() ? world : null);
+            if (more >= 0) {
+                schedules += more;
+                over &= step.kind.compareTo(Hand.REMOVE) >= 0;
+            }
+        }
+        if (over) {
+            // Nothing is left to decide, apply or receive: the schedule may end here, or go on through more trouble.
+            handEnd(replay(path, checking -> handover(trouble, checking), this::take), path);
+            ends++;
+            schedules++;
+        }
+        memo.put(key, schedules);
+        return schedules;
+    }
+
+    private Set<String> everyHandover(Trouble trouble) {
+        memo.clear();
+        outcomes.clear();
+        ends = 0;
+        var schedules = searchHandover(trouble, List.of(), "", null);
+        System.out.println("HANDOVER " + trouble + " states=" + memo.size() + " schedules=" + schedules + " ends="
+                           + ends + " " + outcomes);
+        return Set.copyOf(outcomes);
+    }
+
+    /** The source stopped once and twice, the target once, and each once. */
+    private void everyHandoverWithCrashes(boolean movedBefore, Set<String> sourceStopped) {
+        assertEquals(Set.of("B"), everyHandover(new Trouble(movedBefore, 0, 0, false)));
+        assertEquals(sourceStopped, everyHandover(new Trouble(movedBefore, 1, 0, false)));
+        assertEquals(sourceStopped, everyHandover(new Trouble(movedBefore, 2, 0, false)));
+        assertEquals(Set.of("B"), everyHandover(new Trouble(movedBefore, 0, 1, false)),
+                     "the source still has the state");
+        assertEquals(sourceStopped, everyHandover(new Trouble(movedBefore, 1, 1, false)));
+    }
+
     @Test
-    void everyOrderOfTwoBatchesAtOneVersionWithRepeatsAndACrash() {
-        var neverMoved = explore(false);
-        var neverMovedOutcomes = Set.copyOf(outcomes);
-        var moved = explore(true);
-        assertEquals(new Count(8_161, 856_332_996L, 66), neverMoved, "never moved: states, schedules, ends");
-        assertEquals(Set.of("A", "B", "gone"), neverMovedOutcomes, "who has the entity at an end");
-        assertEquals(new Count(9_027, 1_555_809_972L, 66), moved, "moved once before: states, schedules, ends");
+    void everyOrderOfAHandoverAndItsStateMessageWithCrashesOfAnEntityThatNeverMoved() {
+        everyHandoverWithCrashes(false, Set.of("B", "B released", "gone"));
+    }
+
+    @Test
+    void everyOrderOfAHandoverAndItsStateMessageWithCrashesOfAnEntityThatMovedOnceBefore() {
+        everyHandoverWithCrashes(true, Set.of("A", "B", "B released"));
+    }
+
+    /** With the source stopped, the word that the entity left is lost with it, and the owner goes on from the snapshot. */
+    @Test
+    void everyOrderOfAHandoverAndARemovalAskedAtTheSourceWithACrashOfEither() {
+        for (boolean movedBefore : new boolean[] { false, true }) {
+            assertEquals(Set.of("B", "gone"), everyHandover(new Trouble(movedBefore, 0, 0, true)));
+            assertEquals(movedBefore ? Set.of("A", "B", "B released", "gone", "gone released")
+                                     : Set.of("B", "B released", "gone", "gone released"),
+                         everyHandover(new Trouble(movedBefore, 1, 0, true)));
+            assertEquals(Set.of("B", "gone"), everyHandover(new Trouble(movedBefore, 0, 1, true)));
+        }
+    }
+
+    @Test
+    void everyOrderOfTwoBatchesAtOneVersionWithRepeatsAndACrashOfAnEntityThatNeverMoved() {
+        assertEquals(new Count(21_451, 856_332_996L, 53), explore(false), "states, schedules, ends");
+        assertEquals(Set.of("A", "B", "gone"), outcomes, "who has the entity at an end");
+    }
+
+    @Test
+    void everyOrderOfTwoBatchesAtOneVersionWithRepeatsAndACrashOfAnEntityThatMovedOnceBefore() {
+        assertEquals(new Count(23_670, 1_555_809_972L, 53), explore(true), "states, schedules, ends");
         assertEquals(Set.of("A", "B"), outcomes, "who has the entity at an end");
     }
 }

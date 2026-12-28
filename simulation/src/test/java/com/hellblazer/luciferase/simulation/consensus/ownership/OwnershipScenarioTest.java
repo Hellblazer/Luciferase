@@ -42,6 +42,19 @@ class OwnershipScenarioTest {
                                      .orElseThrow());
     }
 
+    /**
+     * A is cut off, and still runs what the log has moved away from it. An operator names it as lost: C gets its bubbles
+     * and entities and releases what it owes, so that the others go on without A's state. Then they give the bubbles
+     * back.
+     */
+    private static void goOnWithoutTheStateThatAOwes(World world) {
+        world.cutOff.add(A);
+        world.settle(world.a());
+        reassignWithoutA(world, world.c(), A, C);
+        assertTrue(world.c().maps.ownership().waiting().isEmpty(), "released");
+        reassignWithoutA(world, world.b(), C, A);
+    }
+
     @Test
     void aMoveThatComesOutOfTheLogAgainAfterTheEntityWasRemovedDoesNotBringItBack() {
         var world = World.open();
@@ -122,6 +135,7 @@ class OwnershipScenarioTest {
                     world.b().remove(entity);
                 } else {
                     world.b().cross(entity, BUBBLE_A);
+                    world.cutOff.add(B);        // it goes on running the entity: its move is undecided
                 }
                 world.b().tick();
                 var stale = world.only(B);
@@ -256,7 +270,7 @@ class OwnershipScenarioTest {
     }
 
     @Test
-    void aCancelledSubmissionLeavesTheEntityFrozenUntilTheBatchIsDecided() {
+    void aCancelledSubmissionLeavesTheEntityWithItsSourceUntilTheBatchIsDecided() {
         var world = World.open();
         entity = world.a().create(cell(1));
         world.a().cross(entity, BUBBLE_B);
@@ -265,7 +279,7 @@ class OwnershipScenarioTest {
         world.log.cancel(first);
         for (int tick = 0; tick < 5; tick++) {
             world.tickAll();
-            assertTrue(world.runners(entity).isEmpty(), "no timer gives the entity back");
+            assertEquals(List.of(world.a()), world.runners(entity), "undecided: it stays with its source");
         }
         var again = world.log.pendingFrom(A);
         assertEquals(2, again.size(), "the same batch is submitted again once");
@@ -322,7 +336,7 @@ class OwnershipScenarioTest {
             world.deliver(early);
             for (int tick = 0; tick < 20; tick++) {
                 world.tickAll();
-                assertEquals(targetFirst ? List.of(world.b()) : List.of(), world.runners(entity), "tick " + tick);
+                assertEquals(targetFirst ? List.of(world.a()) : List.of(), world.runners(entity), "tick " + tick);
             }
             world.deliver(late);
             assertEquals(List.of(world.b()), world.runners(entity));
@@ -343,7 +357,7 @@ class OwnershipScenarioTest {
         world.b().cross(entity, BUBBLE_C);
         decideNewBatch(world, world.b());
         world.catchUp(world.c());
-        assertEquals(List.of(world.c()), world.runners(entity));
+        assertEquals(List.of(world.b()), world.runners(entity), "B has not applied the move, and C waits for its state");
 
         world.b().crash();
         world.b().restart();
@@ -445,7 +459,7 @@ class OwnershipScenarioTest {
     }
 
     @Test
-    void whenTheLogStopsDecidingNoNewBatchIsMadeAtTheLimitAndTheOthersKeepRunning() {
+    void whenTheLogStopsDecidingNoNewBatchIsMadeAtTheLimitAndAllKeepRunning() {
         var world = World.open();
         world.a().maxUndecided = 3;
         var es = new ArrayList<String>();
@@ -460,17 +474,20 @@ class OwnershipScenarioTest {
             assertEquals(Math.min(i + 1, 3), world.a().outbox.undecided().size());
             if (i >= 3) {
                 assertTrue(world.a().refusals.atLimit() > refused, "tick " + i);
-                assertEquals(List.of(world.a()), world.runners(es.get(i)), "not proposed, so it keeps running");
-            } else {
-                assertTrue(world.runners(es.get(i)).isEmpty());
             }
+            assertEquals(List.of(world.a()), world.runners(es.get(i)), "proposed or not, it keeps running");
         }
         assertEquals(List.of(world.a()), world.runners(stays));
+        // Only a proposed one that has come to the distance limit stops there.
+        world.a().atLimit.addAll(List.of(es.get(0), es.get(9), stays));
+        assertEquals(RunRule.Verdict.AT_LIMIT, world.a().verdict(es.get(0)));
+        assertEquals(RunRule.Verdict.RUN, world.a().verdict(es.get(9)));
+        assertEquals(RunRule.Verdict.RUN, world.a().verdict(stays));
         assertEquals(3, world.log.pendingFrom(A).size());
     }
 
     @Test
-    void belowFourMembersNoNewMoveIsMadeAndUndecidedEntitiesStayFrozen() {
+    void belowFourMembersNoNewMoveIsMadeAndAnUndecidedOneStaysUndecided() {
         for (int members : new int[] { 2, 3 }) {
             var world = World.open();
             var present = List.of(A, B, C, P).subList(0, members);
@@ -508,7 +525,7 @@ class OwnershipScenarioTest {
         var decision = world.a().tick();
         assertNull(decision.newBatch());
         assertEquals(1, decision.refusals().fewerThanFour());
-        assertEquals(RunRule.Verdict.UNDECIDED, world.a().verdict(entity));
+        assertEquals(RunRule.Verdict.RUN, world.a().verdict(entity));
         assertEquals(RunRule.Verdict.RUN, world.a().verdict(other));
         assertEquals(1, world.a().outbox.undecided().size(), "it is what the operator is told about");
     }
@@ -657,8 +674,8 @@ class OwnershipScenarioTest {
         world.decide(opening);
         world.deliverAll();
         assertEquals(List.of(world.b()), world.runners(idle), "it runs again");
-        assertEquals(RunRule.Verdict.UNDECIDED, world.b().verdict(moves), "held for the new run");
-        assertEquals(RunRule.Verdict.UNDECIDED, world.b().verdict(goes), "held for the new run");
+        assertEquals(List.of(world.b()), world.runners(moves), "its move is held for the new run");
+        assertEquals(RunRule.Verdict.REMOVING, world.b().verdict(goes), "held for the new run");
         var again = world.b().tick().newBatch();
         assertEquals(moves, again.moves().getFirst().entityId());
         assertEquals(goes, again.removals().getFirst().entityId());
@@ -851,12 +868,14 @@ class OwnershipScenarioTest {
         world.decide(move);
         world.decide(older);
         world.catchUp(world.b());
-        assertEquals(List.of(world.b()), world.runners(entity));
+        assertEquals(List.of(world.a()), world.runners(entity));
+        world.deliver(world.a());
+        assertEquals(List.of(world.b()), world.runners(entity), "A applied the move and sent the state");
         world.b().remove(entity);
         decideNewBatch(world, world.b());
         world.catchUp(world.b());
 
-        // A applies the move, the late opening and the removal before it ticks again.
+        // A applies the late opening and the removal before it ticks again.
         world.catchUp(world.a());
         world.settle();
         assertNull(owner(world.a(), entity), "it came back");
@@ -865,7 +884,7 @@ class OwnershipScenarioTest {
     }
 
     @Test
-    void aHeldMoveThatCannotBeProposedIsGivenUpAndTheEntityRunsAgain() {
+    void aHeldMoveThatCannotBeProposedIsGivenUpAndTheEntityStays() {
         var world = World.open();
         entity = world.a().create(cell(1));
         world.a().cross(entity, BUBBLE_B);
@@ -877,7 +896,8 @@ class OwnershipScenarioTest {
         assertStopped(world.a(), entity, idle);
         openTheNewRun(world, world.a());
         assertEquals(List.of(world.a()), world.runners(idle));
-        assertTrue(world.runners(entity).isEmpty(), "its move is held until the node ticks");
+        assertEquals(List.of(world.a()), world.runners(entity));
+        assertTrue(world.a().outbox.moves(entity, 0, world.a().maps), "its move is kept until the node ticks");
         world.a().view.remove(B);
         assertNull(world.a().tick().newBatch());
         assertTrue(world.a().outbox.heldMoves().isEmpty());
@@ -1408,12 +1428,13 @@ class OwnershipScenarioTest {
         world.a().tick();
         world.decide(world.only(A));
         world.closeRun(A);
-        world.catchUp(world.b());
+        goOnWithoutTheStateThatAOwes(world);
+        assertTrue(world.a().store.containsKey(entity));
         world.b().remove(entity);
         decideNewBatch(world, world.b());
         world.catchUp(world.b());
 
-        // A takes B's maps in place of the three blocks, and drops from its store what they took away.
+        // A takes B's maps in place of the blocks it missed, and drops from its store what they took away.
         world.a().restartFrom(world.b().maps.checkpoint(), world.b().log.height());
         world.settle();
         assertNull(owner(world.a(), entity), "it came back");
@@ -1432,7 +1453,7 @@ class OwnershipScenarioTest {
         world.a().cross(entity, BUBBLE_B);
         world.a().tick();
         world.decide(world.only(A));
-        world.catchUp(world.b());
+        goOnWithoutTheStateThatAOwes(world);
         world.b().remove(entity);
         decideNewBatch(world, world.b());
         world.catchUp(world.b());
@@ -1463,7 +1484,7 @@ class OwnershipScenarioTest {
         world.a().cross(entity, BUBBLE_B);
         world.a().tick();
         world.decide(world.only(A));
-        world.catchUp(world.b());
+        goOnWithoutTheStateThatAOwes(world);
         // B runs it on and sends it back. A, which has applied neither move, still holds it as it left.
         world.b().store.put(entity, new TestNode.Resident(cell(2), TestNode.state(99)));
         world.b().cross(entity, BUBBLE_A);
@@ -1573,7 +1594,7 @@ class OwnershipScenarioTest {
         var world = cMadeItAndARunsIt();
         world.a().cross(entity, BUBBLE_B);
         decideThenClose(world);
-        world.b().tick();
+        goOnWithoutTheStateThatAOwes(world);
         world.b().remove(entity);
         decideNewBatch(world, world.b());
         world.catchUp(world.b());
@@ -1603,6 +1624,7 @@ class OwnershipScenarioTest {
 
     /** The same, with the second life made with {@code state}. */
     private void endTheLifeAndBringTheNextBack(World world, EntityState state) {
+        world.cutOff.add(A);
         world.settle(world.a());
         reassignWithoutA(world, world.b(), A, B);
         assertEquals(B, owner(world.b(), entity));
@@ -1626,7 +1648,8 @@ class OwnershipScenarioTest {
         world.log.lose(world.only(A));
         world.closeRun(A);
         endTheLifeAndBringTheNextBack(world);
-        assertEquals(first, world.b().maps.ownership().owned(entity).orElseThrow(), "the entry does not tell the lives");
+        assertEquals(first, world.b().maps.ownership().owned(entity).orElseThrow().waitingFor(null),
+                     "the entry does not tell the lives");
 
         world.catchUp(world.a());
         world.settle();
@@ -1697,7 +1720,8 @@ class OwnershipScenarioTest {
         assertEquals(List.of(entity), world.a().outbox.heldMoves().stream().map(Move::entityId).toList());
         world.a().crossing.clear();
         endTheLifeAndBringTheNextBack(world);
-        assertEquals(first, world.b().maps.ownership().owned(entity).orElseThrow(), "the entry does not tell the lives");
+        assertEquals(first, world.b().maps.ownership().owned(entity).orElseThrow().waitingFor(null),
+                     "the entry does not tell the lives");
 
         world.a().maxUndecided = 16;
         world.catchUp(world.a());
@@ -1786,6 +1810,7 @@ class OwnershipScenarioTest {
         endTheLifeAndBringTheNextBack(world, TestNode.state(99));
 
         world.catchUp(world.a());
+        world.settle();                                     // C's state arrives, and the map waits for it no more
         world.a().view.remove(C);
         world.a().view.add(World.digest("fifth"));
         var decision = world.a().tick();
@@ -1848,10 +1873,11 @@ class OwnershipScenarioTest {
      * used twice, here forced past the minter. C's move to A and C's withdrawal of it are both on their way, and the
      * move is decided first, so the withdrawal has lost and stays undecided. A removes the entity, makes the identifier
      * again and moves it to C, which gives it the version that the withdrawal names. The withdrawal, decided then,
-     * writes the earlier entity's snapshot over the later one, and no refusal is counted.
+     * writes the earlier entity's snapshot into the later one's entry, and no refusal is counted. The running entity
+     * goes on as it is: the snapshot counts only if C is lost.
      */
     @Test
-    void limitAWithdrawalOutlivedByItsMoveTakesTheNextLifeBackToTheEarlierState() {
+    void limitAWithdrawalOutlivedByItsMoveWritesTheEarlierSnapshotOverTheNextLifes() {
         var world = World.open();
         entity = world.a().create(cell(1));
         world.a().cross(entity, BUBBLE_C);
@@ -1889,7 +1915,7 @@ class OwnershipScenarioTest {
         assertEquals(C, later.owner());
         assertEquals(2, later.version(), "the limit: the withdrawal takes effect on the later entity");
         assertEquals(first.state(), later.state(), "the limit: with the earlier entity's snapshot, not its own");
-        assertEquals(first.state(), world.c().store.get(entity).state(), "the limit: in the running entity too");
+        assertEquals(TestNode.state(99), world.c().store.get(entity).state(), "the running entity goes on");
         assertEquals(List.of(world.c()), world.runners(entity));
         assertEquals(SubmitRule.Refusals.NONE, world.c().refusals);
         world.assertMapsEqual();
@@ -1906,7 +1932,7 @@ class OwnershipScenarioTest {
         entity = world.a().create(cell(1));
         world.a().cross(entity, BUBBLE_B);
         decideThenClose(world);
-        world.b().tick();
+        goOnWithoutTheStateThatAOwes(world);
         world.b().remove(entity);
         decideNewBatch(world, world.b());
         world.catchUp(world.b());

@@ -9,8 +9,8 @@ import java.util.*;
 
 /**
  * The ownership map (RDR-025, "The ownership map"): for each entity that was ever moved its owner, bubble, version,
- * creator and last snapshot, or a tombstone; and for each node its current run, the padding mark of that run, which of
- * its batches have been applied, and its closed runs.
+ * creator, last snapshot and what it waits for, or a tombstone; and for each node its current run, the padding mark of
+ * that run, which of its batches have been applied, and its closed runs.
  * <p>
  * Read-only outside this package. {@link OwnershipMaps} applies the rules that change it. Every collection is sorted,
  * so nothing that is computed from the map depends on a hash seed or on the order of insertion. Not thread-safe.
@@ -22,8 +22,35 @@ public final class OwnershipMap {
                                                                   .thenComparing(Digest::getLongs,
                                                                                  Arrays::compareUnsigned);
 
-    /** An entity that was moved and not removed. */
-    public record Owned(Digest owner, UUID bubble, long version, Digest creator, EntityState state) {
+    /**
+     * The owner of an entity still has to get its state from the node that ran it before.
+     *
+     * @param from    the node that owes the state
+     * @param version the handover version: the one that the move produced by which {@code from} gave the entity away. A
+     *                reassignment leaves it as it is, so it can be lower than the entry's
+     */
+    public record Wait(Digest from, long version) {
+        public Wait {
+            Objects.requireNonNull(from, "from");
+        }
+    }
+
+    /**
+     * An entity that was moved and not removed.
+     *
+     * @param state   the last snapshot from the log
+     * @param awaited what the owner waits for before it runs the entity, or null
+     */
+    public record Owned(Digest owner, UUID bubble, long version, Digest creator, EntityState state, Wait awaited) {
+
+        /** An entry that waits for nothing. */
+        public Owned(Digest owner, UUID bubble, long version, Digest creator, EntityState state) {
+            this(owner, bubble, version, creator, state, null);
+        }
+
+        Owned waitingFor(Wait wait) {
+            return new Owned(owner, bubble, version, creator, state, wait);
+        }
     }
 
     /** What is left of a removed entity: it has no owner. {@code height} is that of the block with the removal. */
@@ -50,6 +77,8 @@ public final class OwnershipMap {
 
     private final TreeMap<String, Owned>            owned      = new TreeMap<>();
     private final TreeMap<String, Tombstone>        tombstones = new TreeMap<>();
+    /** The owned entities whose entry has a wait: what a node asks for every tick. */
+    private final TreeSet<String>                   waiting    = new TreeSet<>();
     private final TreeMap<Digest, NavigableSet<String>> byCreator = new TreeMap<>(NODE_ORDER);
     private final TreeMap<Digest, NodeRun>          nodes      = new TreeMap<>(NODE_ORDER);
 
@@ -59,6 +88,7 @@ public final class OwnershipMap {
     OwnershipMap copy() {
         var copy = new OwnershipMap();
         copy.owned.putAll(owned);
+        copy.waiting.addAll(waiting);
         tombstones.forEach(copy::putTombstone);
         copy.nodes.putAll(nodes);
         return copy;
@@ -94,6 +124,16 @@ public final class OwnershipMap {
     /** Every entity that was moved and not removed, in identifier order. */
     public SortedMap<String, Owned> entities() {
         return Collections.unmodifiableSortedMap(owned);
+    }
+
+    /** Those of {@link #entities} whose owner waits for their state, in identifier order. */
+    public SortedSet<String> waiting() {
+        return Collections.unmodifiableSortedSet(waiting);
+    }
+
+    /** What the entity's owner waits for; empty if nothing, and for an entity that is not in the map or was removed. */
+    public Optional<Wait> awaited(String entityId) {
+        return owned(entityId).map(Owned::awaited);
     }
 
     /** Every tombstone, in identifier order. */
@@ -159,10 +199,16 @@ public final class OwnershipMap {
 
     void put(String entityId, Owned entry) {
         owned.put(entityId, entry);
+        if (entry.awaited() == null) {
+            waiting.remove(entityId);
+        } else {
+            waiting.add(entityId);
+        }
     }
 
     void bury(String entityId, Tombstone tombstone) {
         owned.remove(entityId);
+        waiting.remove(entityId);
         putTombstone(entityId, tombstone);
     }
 

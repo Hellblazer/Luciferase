@@ -24,9 +24,14 @@ import java.util.concurrent.ConcurrentLinkedQueue;
  * An entity's version counts its applied moves, so the versions it is run at tell the order in which nodes owned it. Two
  * things are then wrong at the moment they happen: a step by another node at a version that has been run already, which
  * is an entity run twice, and a step that does not begin where the last one ended, which is motion lost or made up on the
- * way between nodes. A node that starts again takes its entities up from the log's snapshots, so its first step may
- * begin at an earlier place (RDR-025, "Restart"): where the entity's present version began, and nowhere else. Those are
- * counted.
+ * way between nodes.
+ * <p>
+ * Two things lose motion by design (RDR-025, "The state message" and "Restart"). A node that starts again may take an
+ * entity up where its present version began, if the source sends its state again, or else from the snapshot of the move
+ * that made that version. And once the log says that the source has lost the state, the owner starts from that snapshot.
+ * Those are counted. The second is allowed to any node that has ever started again, also one that had taken the state up
+ * since. To know the snapshot, and whether the log still waits for the state, this is told what the log
+ * decided by every node that applies it.
  *
  * @author hal.hildebrand
  */
@@ -36,15 +41,50 @@ final class EntityHistory {
     record Incarnation(Digest node, int start) {
     }
 
-    /** @param origin where the first step at this version began, which is the snapshot of the move that made it */
+    /**
+     * What the log says of one version of an entity.
+     *
+     * @param settled  whether the log no longer waits for the state
+     * @param released whether that is because the source has lost it
+     */
+    private record Decided(Point3d snapshot, boolean settled, boolean released) {
+    }
+
+    /** @param origin where the first step at this version began */
     private record Step(Incarnation by, long version, Point3d origin, Point3d end, long nanos) {
     }
 
     private final Map<String, Step>             last       = new ConcurrentHashMap<>();
+    private final Map<String, Decided>          decided    = new ConcurrentHashMap<>();
     private final ConcurrentLinkedQueue<String> violations = new ConcurrentLinkedQueue<>();
     private final ConcurrentLinkedQueue<Long>   pauses     = new ConcurrentLinkedQueue<>();
     private final ConcurrentLinkedQueue<String> rewound    = new ConcurrentLinkedQueue<>();
     private final Set<String>                   moved      = ConcurrentHashMap.newKeySet();
+
+    /**
+     * A node applied a move. Each of them says the same, so all but the first are ignored.
+     *
+     * @param version  the entity's version after it
+     * @param snapshot where the entity was when the move was proposed
+     * @param awaited  whether the log waits for the entity's state from then on
+     */
+    void moved(String entityId, long version, Point3d snapshot, boolean awaited) {
+        decided.putIfAbsent(key(entityId, version), new Decided(new Point3d(snapshot), !awaited, false));
+    }
+
+    /**
+     * A node applied an arrival or a release. It may be the first to, or a node that applies the log again.
+     *
+     * @param version the version for which the state was awaited
+     */
+    void settled(String entityId, long version, boolean released) {
+        decided.computeIfPresent(key(entityId, version),
+                                 (k, was) -> was.settled ? was : new Decided(was.snapshot, true, released));
+    }
+
+    private static String key(String entityId, long version) {
+        return entityId + "@" + version;
+    }
 
     /**
      * @param version the entity's version in the maps of the node that ran it
@@ -69,13 +109,13 @@ final class EntityHistory {
         } else if (sameNode && by.start() < before.by.start()) {
             violations.add("%s ran on %s after that node had started again as %s".formatted(id, by, before.by));
         } else if (!begin.equals(before.end)) {
-            if (sameNode && by.start() > before.by.start()) {
-                if (version == before.version && begin.equals(before.origin)) {
-                    rewound.add(id);
-                } else {
-                    violations.add("%s was taken up at the wrong place: version %d on %s begins at %s, version %d began at %s and ended at %s".formatted(
-                    id, version, by, begin, before.version, before.origin, before.end));
-                }
+            boolean restarted = sameNode && by.start() > before.by.start();
+            if (restarted && version == before.version && begin.equals(before.origin)
+                || !by.equals(before.by) && mayBeginAtTheSnapshot(id, by, version, begin)) {
+                rewound.add(id);
+            } else if (restarted) {
+                violations.add("%s was taken up at the wrong place: version %d on %s begins at %s, version %d began at %s and ended at %s".formatted(
+                id, version, by, begin, before.version, before.origin, before.end));
             } else {
                 violations.add("%s jumped: version %d on %s begins at %s, version %d on %s ended at %s".formatted(
                 id, version, by, begin, before.version, before.by, before.end));
@@ -85,6 +125,11 @@ final class EntityHistory {
             pauses.add(nanos - before.nanos);
             moved.add(id);
         }
+    }
+
+    private boolean mayBeginAtTheSnapshot(String id, Incarnation by, long version, Point3d begin) {
+        var log = decided.get(key(id, version));
+        return log != null && log.settled && (log.released || by.start() > 0) && begin.equals(log.snapshot);
     }
 
     /** What went wrong, in the order it happened; empty if nothing did. */
@@ -102,7 +147,7 @@ final class EntityHistory {
         return new ArrayList<>(pauses);
     }
 
-    /** How often a node that had started again took an entity up from an earlier place. */
+    /** How often an entity went on from an earlier place, because a node had stopped and lost what it had of it. */
     int rewound() {
         return rewound.size();
     }

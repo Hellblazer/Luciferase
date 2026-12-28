@@ -2056,14 +2056,15 @@ that phase 3 calls and does not write again:
 No CHOAM, no threads, no `DistributedBubbleNode`. The minimum viable validation
 passes at the end. It loses submissions, so it needs the second function.
 
-Phase 2 was built and merged before the amendment of 2026-12-27, for the design
-that freezes the entity (Alternative 6). What the amendment changes in it is all
-pure logic and can be tested on the scripted log: the wait, the arrived and
-release entries, the run rule, what the node submits and gives up, the
-reassignment, `ownership.proto`, the codec and the checkpoint form, and a store
-of states received and held. This comes before the node of phase 3. The change
-alters the batch format and the checkpoint, and made later it would take a full
-stop and a new world.
+Phase 2 was first built and merged for the design that freezes the entity
+(Alternative 6), and was changed on 2026-12-28 to follow the amendment of
+2026-12-27. The change is all pure logic, tested on the scripted log: the wait,
+the arrived and release entries, the run rule, what the node submits and gives
+up, the reassignment, `ownership.proto`, the codec and the checkpoint form, and
+a store of states received and held. The simulation of several nodes on one
+CHOAM log runs crossings, withdrawals, node restarts and a network split with
+it, and no removals, reassignments or changes of placement. The batch and
+checkpoint formats of before are not read.
 
 ### Phase 3: The node
 
@@ -3180,3 +3181,5 @@ because the owner decides on them.
   7, and scenarios for them. Alternative 5 is adopted with two repairs. The
   section on drift is removed. Phase 2 as merged implements the design before
   this amendment; no code changes with it.
+- 2026-12-28: "Phase 2" says that its code now follows the amendment of
+  2026-12-27 (`Luciferase-ut59r`). No decision changes.
