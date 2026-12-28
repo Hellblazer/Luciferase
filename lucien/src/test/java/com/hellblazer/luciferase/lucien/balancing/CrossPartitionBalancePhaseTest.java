@@ -529,8 +529,9 @@ public class CrossPartitionBalancePhaseTest {
     @Timeout(value = 60, unit = TimeUnit.SECONDS)
     public void testIdentifyRefinementNeeds_IntegrationWithRealChecker() throws Exception {
         var fixture = new com.hellblazer.luciferase.lucien.balancing.fault.Phase44ForestIntegrationFixture();
-        fixture.createForest();
+        fixture.createForest(0, 2);
         fixture.syncGhostLayer();
+        var violation = fixture.addViolation(1, 0, (byte) 13, (byte) 16);
 
         var realForest = fixture.getForest();
         var realGhostLayer = fixture.getGhostLayer();
@@ -570,8 +571,12 @@ public class CrossPartitionBalancePhaseTest {
         log.info("Integration test: {} violations found, {} requests sent",
                 result.refinementsApplied(), capturedRequests.size());
 
-        assertEquals(0, result.refinementsApplied(), "the checker reports no 2:1 violation in the fixture's forest");
-        assertEquals(List.of(), capturedRequests, "so nothing is requested");
+        assertEquals(1, result.refinementsApplied(), "the one 2:1 violation the fixture holds");
+        assertTrue(result.needsMoreRefinement(), "round 1 of 2");
+        assertEquals(1, capturedRequests.size(), "one request, for the one rank with a violation");
+        var request = capturedRequests.get(0);
+        assertEquals(16, request.treeLevel());
+        assertEquals(List.of(violation.localKey(), violation.ghostKey()), request.boundaryKeys());
     }
 
     /**

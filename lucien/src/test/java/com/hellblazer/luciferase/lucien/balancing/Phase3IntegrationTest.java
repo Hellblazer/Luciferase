@@ -63,11 +63,14 @@ public class Phase3IntegrationTest {
     public void testTwoPartitionSingleRound_ConvergesQuickly() {
         log.info("=== SCENARIO 1: Two-Partition Single Round Convergence ===");
 
-        var distributedForest = fixture.createForest(100, 2);
+        var distributedForest = fixture.createForest(0, 2);
         fixture.syncGhostLayer();
 
         var forest = fixture.getForest();
         var ghostLayer = fixture.getGhostLayer();
+        // local level 13 beside a level-16 ghost of rank 1: two splits of the local cell balance it
+        var violation = fixture.addViolation(1, 0, (byte) 13, (byte) 16);
+        assertThat(fixture.findCurrentViolations()).extracting(v -> v.localKey()).containsExactly(violation.localKey());
 
         var exchange = new MockRefinementExchange();
         var registry = new MockPartitionRegistry(2);
@@ -82,16 +85,14 @@ public class Phase3IntegrationTest {
             .as("Phase 3 should complete successfully for 2 partitions")
             .isTrue();
 
-        assertThat(result.finalMetrics().roundCount())
-            .as("Should execute exactly 1 refinement round for 2 partitions (O(log 2) = 1)")
-            .isEqualTo(1);
-
-        var violations = fixture.findCurrentViolations();
-        log.info("Violations after convergence: {}", violations.size());
+        assertThat(result.refinementsApplied()).as("one split a round").isEqualTo(2);
+        assertThat(result.finalMetrics().roundCount()).as("two splits, then a balanced round").isEqualTo(3);
+        assertThat(exchange.getSentRequests()).as("the local side is the coarse one").isEmpty();
+        assertThat(fixture.findCurrentViolations()).isEmpty();
 
         assertThat(registry.getBarrierCount())
-            .as("Should synchronize at barrier after round 1")
-            .isGreaterThanOrEqualTo(1);
+            .as("One barrier per executed round")
+            .isEqualTo(3);
 
         log.info("Scenario 1 PASSED: Converged in {} rounds with {} refinements",
                 result.finalMetrics().roundCount(), result.refinementsApplied());
@@ -146,11 +147,16 @@ public class Phase3IntegrationTest {
     public void testAsymmetricViolations_PartialRecovery() {
         log.info("=== SCENARIO 3: Asymmetric Violations Partial Recovery ===");
 
-        var distributedForest = fixture.createForest(150, 4);
+        var distributedForest = fixture.createForest(0, 4);
         fixture.syncGhostLayer();
 
         var forest = fixture.getForest();
         var ghostLayer = fixture.getGhostLayer();
+
+        // two splits for rank 1's ghost, three for rank 3's
+        fixture.addViolation(1, 0, (byte) 13, (byte) 16);
+        fixture.addViolation(3, 1, (byte) 13, (byte) 17);
+        assertThat(fixture.findCurrentViolations()).hasSize(2);
 
         var exchange = new MockRefinementExchange();
         var registry = new MockPartitionRegistry(4);
@@ -159,27 +165,16 @@ public class Phase3IntegrationTest {
 
         phase.setForestContext(forest, ghostLayer);
 
-        // Inject asymmetric responses
-        exchange.addMockResponse(1, createMockResponse(1, 1, 3));
-        exchange.addMockResponse(3, createMockResponse(3, 1, 2));
-
         var result = phase.execute(forest, 0, 4);
 
         assertThat(result.successful())
             .as("Phase 3 should complete successfully even with asymmetric violations")
             .isTrue();
 
-        assertThat(result.finalMetrics().roundCount())
-            .as("Should complete within expected rounds for 4 partitions")
-            .isGreaterThanOrEqualTo(1)
-            .isLessThanOrEqualTo(2);
-
-        var ghostElementCount = ghostLayer.getNumGhostElements();
-        log.info("Ghost layer contains {} elements after asymmetric recovery", ghostElementCount);
-
-        assertThat(ghostElementCount)
-            .as("Ghost layer should contain elements from asymmetric boundaries")
-            .isGreaterThanOrEqualTo(0);
+        assertThat(result.refinementsApplied()).isEqualTo(5);
+        assertThat(result.finalMetrics().roundCount()).as("three splits deep, then a balanced round").isEqualTo(4);
+        assertThat(fixture.findCurrentViolations()).isEmpty();
+        assertThat(ghostLayer.getNumGhostElements()).as("the two ghosts stay").isEqualTo(2);
 
         log.info("Scenario 3 PASSED: Asymmetric violations handled in {} rounds",
                 result.finalMetrics().roundCount());
@@ -283,7 +278,7 @@ public class Phase3IntegrationTest {
     public void testEndToEndCorrectness_FullPhase3Protocol() {
         log.info("=== SCENARIO 6: End-to-End Correctness Full Phase 3 Protocol ===");
 
-        var distributedForest = fixture.createForest(150, 4);
+        var distributedForest = fixture.createForest(0, 4);
         fixture.syncGhostLayer();
 
         var forest = fixture.getForest();
@@ -297,8 +292,11 @@ public class Phase3IntegrationTest {
         phase.setForestContext(forest, ghostLayer);
 
         // STEP 1: Identify violations before execution
+        var violation = fixture.addViolation(2, 0, (byte) 13, (byte) 16);
         var initialViolations = fixture.findCurrentViolations();
-        log.info("Initial violations detected: {}", initialViolations.size());
+        assertThat(initialViolations).extracting(v -> v.localKey()).containsExactly(violation.localKey());
+        assertThat(initialViolations.get(0).sourceRank()).isEqualTo(2);
+        assertThat(initialViolations.get(0).levelDifference()).isEqualTo(3);
 
         // STEP 2: Execute complete Phase 3 workflow
         var result = phase.execute(forest, 0, 4);
@@ -313,27 +311,10 @@ public class Phase3IntegrationTest {
             .as("Data-driven convergence within [1, maxRounds]")
             .isBetween(1, config.maxRounds());
 
-        // STEP 4: Inspect any requests that were sent (a balanced fixture may legitimately send none).
+        // STEP 4/5: the local side is the coarse one, so it is split here and nothing is asked of rank 2
         var sentRequests = exchange.getSentRequests();
-
-        // STEP 5: Verify domain request structure (record accessors, not proto getters)
-        for (var request : sentRequests) {
-            assertThat(request.requesterRank())
-                .as("Request should have valid requester rank")
-                .isBetween(0, 3);
-
-            assertThat(request.roundNumber())
-                .as("Request should have valid round number")
-                .isGreaterThan(0);
-
-            assertThat(request.treeLevel())
-                .as("Request should have valid tree level")
-                .isBetween(0, 21);
-
-            assertThat(request.timestamp())
-                .as("Request should have timestamp")
-                .isGreaterThan(0L);
-        }
+        assertThat(sentRequests).isEmpty();
+        assertThat(result.refinementsApplied()).isEqualTo(2);
 
         // STEP 6: Verify synchronization — one barrier per executed round (data-driven convergence).
         assertThat(registry.getBarrierCount())
@@ -354,13 +335,9 @@ public class Phase3IntegrationTest {
             .as("Should track max round time")
             .isGreaterThan(0L);
 
-        // STEP 8: Verify ghost layer updates
-        var finalGhostCount = ghostLayer.getNumGhostElements();
-        log.info("Ghost layer final count: {} elements", finalGhostCount);
-
-        // STEP 9: Verify final violations
-        var finalViolations = fixture.findCurrentViolations();
-        log.info("Final violations remaining: {}", finalViolations.size());
+        // STEP 8/9: the ghost stays and nothing violates against it
+        assertThat(ghostLayer.getNumGhostElements()).isEqualTo(1);
+        assertThat(fixture.findCurrentViolations()).isEmpty();
 
         log.info("Scenario 6 PASSED: Full Phase 3 protocol executed successfully");
         log.info("  - Rounds: {}", result.finalMetrics().roundCount());
@@ -371,13 +348,39 @@ public class Phase3IntegrationTest {
         log.info("  - Avg round time: {}ms", metrics.averageRoundTime().toMillis());
     }
 
-    // ========== Helper Methods ==========
+    /**
+     * SCENARIO 7: a coarse ghost over a fine local cell is for the ghost's owner to refine. It is asked, with the two
+     * cells, and until its ghost is finer the balance reports that it did not converge.
+     */
+    @Test
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
+    public void testGhostCoarser_AsksTheOwnerAndReportsNoConvergence() {
+        fixture.createForest(0, 4);
+        fixture.syncGhostLayer();
+        var violation = fixture.addViolation(1, 0, (byte) 16, (byte) 13);
 
-    private RefinementResponse<MortonKey, LongEntityID, Phase44ForestIntegrationFixture.TestEntity>
-    createMockResponse(int responderRank, int roundNumber, int ghostElementCount) {
-        return new RefinementResponse<>(0, responderRank, 0L, roundNumber,
-                                        List.of(), ghostElementCount > 0, System.currentTimeMillis());
+        var exchange = new MockRefinementExchange();
+        var registry = new MockPartitionRegistry(4);
+        var phase = new CrossPartitionBalancePhase<MortonKey, LongEntityID,
+                Phase44ForestIntegrationFixture.TestEntity>(exchange, registry, config);
+        phase.setForestContext(fixture.getForest(), fixture.getGhostLayer());
+
+        var result = phase.execute(fixture.getForest(), 0, 4);
+
+        assertThat(result.successful()).isFalse();
+        assertThat(result.refinementsApplied()).isZero();
+        var requests = exchange.getSentRequests();
+        assertThat(requests).hasSize(config.maxRounds());
+        for (int round = 1; round <= config.maxRounds(); round++) {
+            var request = requests.get(round - 1);
+            assertThat(request.roundNumber()).isEqualTo(round);
+            assertThat(request.treeLevel()).isEqualTo(16);
+            assertThat(request.boundaryKeys()).containsExactlyInAnyOrder(violation.localKey(), violation.ghostKey());
+            assertThat(request.timestamp()).isGreaterThan(0L);
+        }
     }
+
+    // ========== Helper Methods ==========
 
     // ========== Mock Infrastructure ==========
 
@@ -424,11 +427,6 @@ public class Phase3IntegrationTest {
                 createDefaultResponse(targetRank, roundNumber));
 
             return CompletableFuture.completedFuture(response);
-        }
-
-        public void addMockResponse(int targetRank,
-                RefinementResponse<MortonKey, LongEntityID, Phase44ForestIntegrationFixture.TestEntity> response) {
-            mockResponses.put(targetRank, response);
         }
 
         public void setPartitionFailed(int rank, boolean failed) {
