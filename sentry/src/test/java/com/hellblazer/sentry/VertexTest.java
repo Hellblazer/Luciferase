@@ -23,6 +23,7 @@ import org.junit.jupiter.api.Test;
 import javax.vecmath.Point3f;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
@@ -45,11 +46,19 @@ public class VertexTest {
         // Create a TetrahedronPool for the test
         TetrahedronPool pool = new TetrahedronPool(1024);
         
+        var corners = Set.of(U.getVertices());
+
         // Wrap the flip operations in pool context
-        TetrahedronPoolContext.withPool(pool, () -> {
+        Tetrahedron merged = TetrahedronPoolContext.withPool(pool, () -> {
             U.flip1to4(N, unlinkedFacets);
-            tetrahedralization.flip4to1(N);
+            return tetrahedralization.flip4to1(N);
         });
+
+        // 4->1 undoes 1->4: one tetrahedron of the original corners, with no neighbors
+        Assertions.assertEquals(corners, Set.of(merged.getVertices()));
+        for (var face : Grid.VERTICES) {
+            Assertions.assertNull(merged.getNeighbor(face));
+        }
     }
 
     @Test
