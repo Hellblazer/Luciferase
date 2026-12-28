@@ -211,13 +211,15 @@ class EntityStreamConsumerTest {
             assertTrue(health.circuitBreakerOpen(), "open after ten reconnects");
             assertEquals(300_000L, check.delayMs(), "checked again in five minutes");
 
+            // A check that finds the clock short of the timeout, which the scheduler's own timer can be, comes back
             clock.advance(299_999L);
             check.run();
             assertTrue(consumer.getUpstreamHealth(upstream.uri()).circuitBreakerOpen(), "still within the timeout");
-            assertNull(scheduler.scheduled.poll(), "so nothing is tried");
+            var again = scheduler.next();
+            assertEquals(1L, again.delayMs(), "for what is left of it");
 
             clock.advance(1L);
-            check.run();
+            again.run();
             health = consumer.getUpstreamHealth(upstream.uri());
             assertFalse(health.circuitBreakerOpen(), "closed once the timeout has passed");
             assertEquals(1, health.reconnectAttempts(), "and the attempts start again");
