@@ -2008,4 +2008,16 @@ class OwnershipScenarioTest {
         assertNull(decision.newBatch(), () -> "proposed again: " + decision.newBatch().moves());
         assertEquals(List.of(world.a()), world.runners(entity));
     }
+
+    /** The check keeps what it has serialised of a node's maps: a batch applied since must be seen. */
+    @Test
+    void theCheckSeesMapsThatLeftTheLogAfterItFoundThemEqualToIt() {
+        var world = World.open();
+        world.check();
+        world.a().maps.apply(new Batch(Batch.FORMAT, new BatchId(A, 777, 0), false, List.of(), null, 0, List.of(),
+                                       List.of(), 0), world.log.height() + 1);
+
+        var failure = assertThrows(AssertionError.class, world::check);
+        assertTrue(failure.getMessage().startsWith("I5: "), failure.getMessage());
+    }
 }

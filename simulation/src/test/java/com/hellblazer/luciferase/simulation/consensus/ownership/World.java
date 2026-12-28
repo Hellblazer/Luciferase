@@ -52,6 +52,7 @@ final class World {
 
     /** The maps the whole log gives: what I2 calls "the map". Replayed as blocks come. */
     private final OwnershipMaps       whole    = new OwnershipMaps();
+    private final CheckpointCache     wholeCheckpoint = new CheckpointCache();
     private int                       replayed;
     private boolean                   unreadable;
     /**
@@ -332,11 +333,11 @@ final class World {
         byte[] before = null;
         var height = node.log.height() + 1;
         if (node.alive && node.log.behind() && dead.contains(height)) {
-            before = node.maps.checkpoint();
+            before = node.checkpoint();
         }
         node.log.deliver();
         if (before != null) {
-            assertArrayEquals(before, node.maps.checkpoint(),
+            assertArrayEquals(before, node.checkpoint(),
                               () -> "I4: " + node + " changed on the batch at height " + height);
         }
         check();
@@ -609,7 +610,10 @@ final class World {
         var map = whole.ownership();
         for (var node : nodes.values()) {
             if (node.alive && node.failure == null && !node.log.behind()) {
-                assertEquals(whole, node.maps, () -> "I5: " + node + " differs from a replay of the log");
+                // Maps are equal when their checkpoints are; assertEquals is left to say how they are not.
+                if (!Arrays.equals(wholeCheckpoint.of(whole), node.checkpoint())) {
+                    assertEquals(whole, node.maps, () -> "I5: " + node + " differs from a replay of the log");
+                }
             }
         }
         // In the map and not removed: run, or waited for, or frozen at the owner, or the owner cannot run it now.

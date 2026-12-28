@@ -36,6 +36,8 @@ import static org.junit.jupiter.api.Assertions.*;
 @Timeout(60)
 class OwnershipExhaustiveScheduleTest {
 
+    private final MessageDigest digest = sha256();
+
     /** The one entity of a schedule, as minted: every replay of a world gives it the same identifier. */
     private String entity;
 
@@ -154,9 +156,12 @@ class OwnershipExhaustiveScheduleTest {
         var pending = world.log.pending().stream().map(s -> s.batch.id().toString()).sorted().toList();
         key.append(pending);
         for (var node : List.of(world.a(), world.b())) {
-            key.append(node.log.height())
-               .append(Arrays.toString(node.maps.checkpoint()))
-               .append(node.outbox)
+            // The checkpoint goes into the digest as the bytes it is, after its length.
+            var checkpoint = node.checkpoint();
+            key.append(node.log.height()).append('#').append(checkpoint.length).append(':');
+            add(key);
+            digest.update(checkpoint);
+            key.append(node.outbox)
                .append(node.states)
                .append(node.store)
                .append(node.copies)
@@ -168,9 +173,19 @@ class OwnershipExhaustiveScheduleTest {
                .append(node.ended)
                .append(node.removing);
         }
+        add(key);
+        return HexFormat.of().formatHex(digest.digest());
+    }
+
+    /** Feeds what {@code text} holds to the digest and empties it. */
+    private void add(StringBuilder text) {
+        digest.update(text.toString().getBytes(StandardCharsets.UTF_8));
+        text.setLength(0);
+    }
+
+    private static MessageDigest sha256() {
         try {
-            var digest = MessageDigest.getInstance("SHA-256");
-            return HexFormat.of().formatHex(digest.digest(key.toString().getBytes(StandardCharsets.UTF_8)));
+            return MessageDigest.getInstance("SHA-256");
         } catch (NoSuchAlgorithmException e) {
             throw new IllegalStateException(e);
         }
