@@ -17,6 +17,7 @@ import com.hellblazer.delos.context.ViewChange;
 import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.fireflies.View;
+import com.hellblazer.delos.fireflies.VoteFile;
 import com.hellblazer.delos.membership.Member;
 import com.hellblazer.delos.membership.stereotomy.ControlledIdentifierMember;
 import com.hellblazer.delos.stereotomy.KERL;
@@ -62,7 +63,8 @@ import java.util.stream.IntStream;
  * Each member's block store is a file in a directory of its own, so that Delos keeps the member's consensus keys beside
  * it, in a second directory named after the store. The two are kept or removed together, never one alone (Delos 0.5.2):
  * {@link #restart} removes both, which is a node that joins with an empty block store (RDR-025, "Restart"), and
- * {@link #restartFromStores} keeps both. A measurement whose conditions were declared on an in-memory block store asks
+ * {@link #restartFromStores} keeps both. The votes of a member's view are in a third file, which both keep, as Delos's
+ * recovery guide has it. A measurement whose conditions were declared on an in-memory block store asks
  * for one with {@link Builder#inMemoryBlockStores()}; Delos then keeps the keys in memory too.
  * <p>
  * The founders of the group are named before it starts (Delos ADR-0020): {@link Founding} is worked out once, when the
@@ -277,7 +279,12 @@ final class ChoamCluster implements AutoCloseable {
         this.previousHome = System.setProperty("user.home", workDirectory.toString());
         try {
             this.threadsBefore = ClusterThreads.mark();
-            var builder = new TestClusterBuilder().identities(identities, kerl).bias(bias).pByz(P_BYZ);
+            var builder = new TestClusterBuilder().identities(identities, kerl)
+                                                  .bias(bias)
+                                                  .pByz(P_BYZ)
+                                                  // as a node keeps them: with its stores, and not removed with them
+                                                  .voteStores(member -> new VoteFile(
+                                                  blockStore(member.getId()).resolveSibling("view.votes")));
             var made = routers != null ? routers : ClusterRouters.local();
             builder.routers((prefix, member) -> made.router(prefix, member, openCalls));
             this.fireflies = builder.build();
@@ -598,6 +605,11 @@ final class ChoamCluster implements AutoCloseable {
      */
     Node rejoin(int index, ControlledIdentifierMember member) throws InterruptedException {
         return rejoin(index, member, false);
+    }
+
+    /** As {@link #rejoin}, keeping the block store and the consensus keys beside it. */
+    Node rejoinFromStores(int index, ControlledIdentifierMember member) throws InterruptedException {
+        return rejoin(index, member, true);
     }
 
     private Node rejoin(int index, ControlledIdentifierMember member, boolean keepStores)
