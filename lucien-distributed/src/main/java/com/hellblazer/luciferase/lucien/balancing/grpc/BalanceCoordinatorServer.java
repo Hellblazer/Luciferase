@@ -599,8 +599,9 @@ public class BalanceCoordinatorServer extends BalanceCoordinatorGrpc.BalanceCoor
      * A provider's answer to a refinement request has to hold what the requester takes it to hold: every ghost this
      * partition now has in the cells asked about, under the rank and tree ID it publishes them with. A requester that is
      * pushed its ghosts retires, of those of this rank it held in the cells, or below one: on any answer, one in a cell
-     * that strictly contains a cell where the answer places the same entity; on a complete answer, also every other one
-     * the answer does not list in its cell. An answer is complete when {@link #answersEveryAskedCell} is true. The
+     * that strictly contains a cell where the answer places the same entity, unless the answer also lists it in its own
+     * cell (an entity that spans both); on a complete answer, also every other one the answer does not list in its
+     * cell. An answer is complete when {@link #answersEveryAskedCell} is true. The
      * contract is stated at
      * {@link com.hellblazer.luciferase.lucien.balancing.RefinementExchange#requestRefinementAsync} and in
      * {@link com.hellblazer.luciferase.lucien.balancing.CrossPartitionBalancePhase}; {@link ForestBalanceProvider}

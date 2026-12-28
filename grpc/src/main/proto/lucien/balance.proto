@@ -30,8 +30,9 @@ message RefinementResponse {
     int64 timestamp = 7;
   // Set by a responder whose elements are everything it holds in every cell it was asked about. A requester that reads
   // the flag and every element retires each ghost of the responder's rank that it held in those cells, or below one,
-  // and that is not listed there. An answer without the flag, as from a responder that predates it, retires only a
-  // ghost it supersedes: one in a cell that strictly contains one where the answer places the same entity.
+  // and that is not listed there; a ghost the answer lists in its own cell stays. An answer without the flag, as from
+  // a responder that predates it, retires only a ghost it supersedes: one in a cell that strictly contains one where
+  // the answer places the same entity, and that the answer does not also list in its own cell.
   bool complete = 8;
 }
 

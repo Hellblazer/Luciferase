@@ -194,7 +194,8 @@ public class GhostLayerValidator {
      * The entities held twice in one cell. One held in several cells is one entity that spans them, nested ones
      * included, where its copies are at one position. A copy in another cell at another position was taken before the
      * entity moved or after: it is put in {@code stale}. That is a state a pushed layer can be in, since an answer that
-     * is not complete retires nothing, and the next complete answer for the cell retires the copy that is gone; nothing
+     * is not complete retires only what it supersedes, and the next complete answer for the cell retires the copy that is
+     * gone; nothing
      * in a ghost says which of the two that is.
      */
     private static <Key extends SpatialKey<Key>, ID extends EntityID, Content> List<String> duplicates(

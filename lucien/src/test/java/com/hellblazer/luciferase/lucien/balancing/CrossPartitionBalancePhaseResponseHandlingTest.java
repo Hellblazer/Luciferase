@@ -383,7 +383,7 @@ public class CrossPartitionBalancePhaseResponseHandlingTest {
         ghostLayer.addGhostElement(ghost(other, 3L, 1));
 
         phase.applyRefinementResponses(
-        new RefinementResponse<>(0, 1, 0L, 1, List.of(ghost(finer, 1L, 1)), false, 1L), List.of(cell), coordinator);
+        RefinementResponse.ofAllHeld(0, 1, 0L, 1, List.of(ghost(finer, 1L, 1)), false, 1L), List.of(cell), coordinator);
         assertEquals(Set.of(ghost(finer, 1L, 1), ghost(cell, 2L, 2), ghost(other, 3L, 1)),
                      Set.copyOf(ghostLayer.getAllGhostElements()));
 
