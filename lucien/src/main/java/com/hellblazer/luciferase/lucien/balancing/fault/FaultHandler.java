@@ -239,8 +239,9 @@ public interface FaultHandler {
      * partition status and metrics, and this is where an outcome is counted:
      * <ul>
      *   <li>Success: the partition is HEALTHY</li>
-     *   <li>Failure: the partition is FAILED, unless it has been marked healthy since the recovery started, in which
-     *       case it stays HEALTHY; the failed recovery is counted either way</li>
+     *   <li>Failure: the partition is FAILED, unless it is HEALTHY when the outcome is reported (it was marked
+     *       healthy during the recovery and has not been suspected again), in which case it stays HEALTHY; the failed
+     *       recovery is counted either way</li>
      * </ul>
      * Either outcome is delivered as an event from the status it had to the new one, even where they are equal. A failure
      * reported of a partition with no recovery in progress is ignored: {@code false} from {@link #initiateRecovery} also

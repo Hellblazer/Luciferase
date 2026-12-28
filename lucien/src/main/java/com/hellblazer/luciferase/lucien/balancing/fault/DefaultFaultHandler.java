@@ -45,8 +45,10 @@ import com.hellblazer.luciferase.common.time.Clock;
  * In tests, inject a TestClock (Luciferase-d2nxe).
  *
  * <p><b>Thread-Safe</b>: Uses ConcurrentHashMap and CopyOnWriteArrayList
- * for concurrent access. Listeners are called while the partition's lock is held, so the events of one partition arrive
- * one at a time, in the order of its transitions.
+ * for concurrent access. An event is queued while the partition's lock is held and delivered after the lock is released,
+ * so the events of one partition arrive one at a time, in the order of its transitions, and a listener may call back
+ * into this handler. A call can return before its event is delivered, when another thread is already delivering for
+ * that partition.
  *
  * @author hal.hildebrand
  */
@@ -428,8 +430,9 @@ public class DefaultFaultHandler implements FaultHandler {
      * The status follows from a majority of the partition's nodes. When this handler knows of no node of the partition
      * there is no majority to form, and the report counts as one of {@link #reportHeartbeatFailure(UUID)} does, after
      * the node is recorded. Every report counts, a repeated one of the same node included: what is counted is reports,
-     * not nodes. Nothing tells this handler which nodes a partition has, so that is every partition:
-     * {@link PartitionView#nodeCount()} and {@link PartitionView#healthyNodes()} are 0.
+     * not nodes. A node becomes known through {@link #recordNodeHeartbeat(UUID, UUID)}, which no main code calls yet;
+     * until it is called for a partition, {@link PartitionView#nodeCount()} and {@link PartitionView#healthyNodes()}
+     * are 0 for it. Once a partition has known nodes, only reports of known nodes count, toward the majority.
      */
     @Override
     public void reportHeartbeatFailure(UUID partitionId, UUID nodeId) {
