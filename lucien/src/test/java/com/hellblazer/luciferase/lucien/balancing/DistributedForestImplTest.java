@@ -19,6 +19,9 @@ package com.hellblazer.luciferase.lucien.balancing;
 import com.hellblazer.luciferase.lucien.entity.LongEntityID;
 import com.hellblazer.luciferase.lucien.forest.Forest;
 import com.hellblazer.luciferase.lucien.forest.ghost.DistributedGhostManager;
+import com.hellblazer.luciferase.lucien.forest.ghost.GhostElement;
+import com.hellblazer.luciferase.lucien.forest.ghost.GhostLayer;
+import com.hellblazer.luciferase.lucien.forest.ghost.GhostType;
 import com.hellblazer.luciferase.lucien.octree.MortonKey;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -26,6 +29,12 @@ import org.junit.jupiter.api.Timeout;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import javax.vecmath.Point3f;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -157,14 +166,64 @@ public class DistributedForestImplTest {
 
     @Test
     @Timeout(value = 60, unit = TimeUnit.SECONDS)
-    public void testSubmitRefinementRequest() {
-        log.info("Testing submitRefinementRequest()");
+    public void aRefinementRequestAsksEveryOtherPartitionAndTakesTheirGhosts() throws Exception {
+        var layer = new GhostLayer<MortonKey, LongEntityID, String>(GhostType.FACES);
+        when(mockGhostManager.getGhostLayer()).thenReturn(layer);
+        var cell = new MortonKey(0L, (byte) 3);
+        var finer = new MortonKey(0L, (byte) 4);
+        layer.addGhostElement(ghost(cell, 1L, 2));
+        var asked = new ArrayList<List<Object>>();
+        var forest = distributedForest(1, (rank, tree, round, level, keys) -> {
+            asked.add(List.of(rank, round, level, keys));
+            return CompletableFuture.completedFuture(response(rank, rank == 2 ? List.of(ghost(finer, 1L, 2))
+                                                                              : List.of()));
+        });
 
-        var key = new MortonKey(12345L, (byte) 5);
-        // Should not throw
-        distributedForest.submitRefinementRequest(key, 5);
+        var responses = forest.submitRefinementRequest(cell, 3).get(60, TimeUnit.SECONDS);
 
-        log.info("Refinement request submitted successfully");
+        assertEquals(List.of(List.of(0, 1, 3, List.of(cell)), List.of(2, 1, 3, List.of(cell)),
+                             List.of(3, 1, 3, List.of(cell))), asked);
+        assertEquals(List.of(0, 2, 3), responses.stream().map(RefinementResponse::responderRank).toList());
+        assertEquals(Set.of(ghost(finer, 1L, 2)), Set.copyOf(layer.getAllGhostElements()),
+                     "the finer ghost takes the place of the coarse one");
+    }
+
+    @Test
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
+    public void aPartitionThatDoesNotAnswerFailsTheRequestAndTheOthersAreStillTaken() {
+        var layer = new GhostLayer<MortonKey, LongEntityID, String>(GhostType.FACES);
+        when(mockGhostManager.getGhostLayer()).thenReturn(layer);
+        var cell = new MortonKey(0L, (byte) 3);
+        var forest = distributedForest(0, (rank, tree, round, level, keys) -> rank == 1
+        ? CompletableFuture.failedFuture(new IllegalStateException("unreachable"))
+        : CompletableFuture.completedFuture(response(rank, List.of(ghost(cell, rank, rank)))));
+
+        var request = forest.submitRefinementRequest(cell, 3);
+
+        var thrown = assertThrows(ExecutionException.class, () -> request.get(60, TimeUnit.SECONDS));
+        assertEquals("unreachable", thrown.getCause().getMessage());
+        assertEquals(Set.of(ghost(cell, 2L, 2), ghost(cell, 3L, 3)), Set.copyOf(layer.getAllGhostElements()));
+    }
+
+    @Test
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
+    public void withoutAnExchangeARefinementRequestIsRefused() {
+        assertThrows(IllegalStateException.class,
+                     () -> distributedForest.submitRefinementRequest(new MortonKey(12345L, (byte) 5), 5));
+    }
+
+    private DistributedForestImpl<MortonKey, LongEntityID, String> distributedForest(
+    int rank, RefinementExchange<MortonKey, LongEntityID, String> exchange) {
+        return new DistributedForestImpl<>(mockLocalForest, mockGhostManager, mockRegistry, rank, 4, exchange);
+    }
+
+    private static RefinementResponse<MortonKey, LongEntityID, String> response(
+    int responder, List<GhostElement<MortonKey, LongEntityID, String>> ghosts) {
+        return new RefinementResponse<>(0, responder, 0L, 1, ghosts, false, 0L);
+    }
+
+    private static GhostElement<MortonKey, LongEntityID, String> ghost(MortonKey key, long entity, int rank) {
+        return new GhostElement<>(key, new LongEntityID(entity), "ghost", new Point3f(), rank, 0L);
     }
 
     @Test

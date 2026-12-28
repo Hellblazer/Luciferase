@@ -371,6 +371,67 @@ public class CrossPartitionBalancePhaseResponseHandlingTest {
         assertEquals(3, ghostLayer.getNumGhostElements());
     }
 
+    // TEST 11: a ghost is retired only for an entity the response places in a finer cell. A response answers for the
+    // cells asked and no cell above them, and a tree holds entities at more than one level of one branch.
+    @Test
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
+    public void testAResponseKeepsACoarserGhostOfAnEntityItDoesNotPlaceBelowIt() {
+        var coarse = new MortonKey(0L, (byte) 3);
+        var asked = new MortonKey(0L, (byte) 4);
+        ghostLayer.addGhostElement(ghost(coarse, 9L, 1)); // held above the asked cell, and unchanged
+        ghostLayer.addGhostElement(ghost(asked, 1L, 1));
+
+        phase.applyRefinementResponses(
+        new RefinementResponse<>(0, 1, 0L, 1, List.of(ghost(asked, 1L, 1)), false, 1L), coordinator);
+
+        assertEquals(Set.of(ghost(coarse, 9L, 1), ghost(asked, 1L, 1)),
+                     Set.copyOf(ghostLayer.getAllGhostElements()),
+                     "an answer for the cell below says nothing about the entity held above it");
+    }
+
+    // TEST 12: a response that gives only part of what was split, as one whose unreadable elements were skipped does,
+    // retires the coarse ghosts it has finer cells for and no other
+    @Test
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
+    public void testAPartialResponseLeavesTheGhostsItHasNothingFinerFor() {
+        var coarse = new MortonKey(0L, (byte) 3);
+        var child = new MortonKey(0L, (byte) 4);
+        var grandchild = new MortonKey(0L, (byte) 5);
+        ghostLayer.addGhostElement(ghost(coarse, 1L, 1));
+        ghostLayer.addGhostElement(ghost(coarse, 2L, 1));
+        ghostLayer.addGhostElement(ghost(coarse, 3L, 1));
+
+        phase.applyRefinementResponses(
+        new RefinementResponse<>(0, 1, 0L, 1, List.of(ghost(child, 1L, 1), ghost(grandchild, 3L, 1)), false, 1L),
+        coordinator);
+
+        assertEquals(Set.of(ghost(child, 1L, 1), ghost(coarse, 2L, 1), ghost(grandchild, 3L, 1)),
+                     Set.copyOf(ghostLayer.getAllGhostElements()));
+    }
+
+    // TEST 13: two trees of one rank can each hold an entity of one ID in one cell. They are two ghosts.
+    @Test
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
+    public void testGhostsOfDifferentTreesAreDistinct() {
+        var cell = new MortonKey(0L, (byte) 3);
+        var finer = new MortonKey(0L, (byte) 4);
+        ghostLayer.addGhostElement(treeGhost(cell, 7L));
+
+        phase.applyRefinementResponses(
+        new RefinementResponse<>(0, 1, 0L, 1, List.of(treeGhost(cell, 8L)), false, 1L), coordinator);
+        assertEquals(Set.of(treeGhost(cell, 7L), treeGhost(cell, 8L)), Set.copyOf(ghostLayer.getAllGhostElements()));
+
+        // What one tree split says nothing of the other's entity
+        phase.applyRefinementResponses(
+        new RefinementResponse<>(0, 1, 0L, 2, List.of(treeGhost(finer, 8L)), false, 1L), coordinator);
+        assertEquals(Set.of(treeGhost(cell, 7L), treeGhost(finer, 8L)),
+                     Set.copyOf(ghostLayer.getAllGhostElements()));
+    }
+
+    private static GhostElement<MortonKey, LongEntityID, String> treeGhost(MortonKey key, long tree) {
+        return new GhostElement<>(key, new LongEntityID(1L), "ghost", new Point3f(0, 0, 0), 1, tree);
+    }
+
     private static GhostElement<MortonKey, LongEntityID, String> ghost(MortonKey key, long entity, int rank) {
         return new GhostElement<>(key, new LongEntityID(entity), "ghost", new Point3f(0, 0, 0), rank, 0L);
     }

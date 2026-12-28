@@ -75,10 +75,13 @@ import java.util.stream.Stream;
  * ran a re-synchronization is not locally balanced, so a silent neighbour never yields a convergence claim.
  *
  * <p>Where ghosts are pushed to this partition ({@link #setGhostRefetch} unset), nothing fetches a neighbour's ghosts
- * again, so a response retires what it supersedes: a ghost of the responder held in a cell that strictly contains one
- * of the response's cells, unless the response names that cell too. A responder therefore answers with all it now holds
- * in the cells it was asked about, not only the elements beside the requester's; what it leaves out of a cell it has
- * refined is no longer held here. A ghost of an entity the responder already has one of in that cell replaces it.
+ * again, so a response retires what it supersedes: a ghost held in a cell that strictly contains one where the response
+ * places the same entity, of the same rank and tree, unless the response places the entity there too. Everything else
+ * stays. A response answers only for the cells asked, and can arrive short of elements that could not be read, so its
+ * silence about an entity says nothing; the coarse ghost of an entity its owner no longer holds therefore stays. A
+ * responder answers with all it holds in the cells it was asked about, not only the elements beside the requester's:
+ * the ghost of an entity it leaves out stays coarse, and the violation against it stands. A ghost of an entity the
+ * responder's tree already has one of in that cell replaces it.
  *
  * <p>Where this partition has another's ghosts only as of its last fetch from it, {@link #setGhostRefetch} is set, and
  * every round after the first fetches before it looks for violations: a partition that subdivided in a round published
@@ -946,54 +949,17 @@ public class CrossPartitionBalancePhase<Key extends SpatialKey<Key>, ID extends 
     }
 
     /**
-     * Where ghosts are pushed, remove what a response's ghosts supersede: each ghost of their rank held in a cell that
-     * strictly contains one of theirs, unless the response names that cell too. A fetch replaces a rank's ghosts
-     * itself, so nothing is done where one is set.
+     * Where ghosts are pushed, remove what a response's ghosts supersede ({@link ResponseGhosts#retireSuperseded}). A
+     * fetch replaces a rank's ghosts itself, so nothing is done where one is set.
      */
     private void retireSuperseded(List<GhostElement<Key, ID, Content>> ghosts) {
-        if (ghostRefetch != null) {
-            return;
+        if (ghostRefetch == null) {
+            ResponseGhosts.retireSuperseded(ghostLayer, ghosts);
         }
-        var named = new HashMap<Integer, Set<Key>>();
-        for (var ghost : ghosts) {
-            named.computeIfAbsent(ghost.getOwnerRank(), rank -> new HashSet<>()).add(ghost.getSpatialKey());
-        }
-        named.forEach((rank, cells) -> {
-            var superseded = new HashSet<Key>();
-            for (var cell : cells) {
-                for (var above = cell.parent(); above != null; above = above.parent()) {
-                    if (!cells.contains(above)) {
-                        superseded.add(above);
-                    }
-                }
-            }
-            for (var key : superseded) {
-                for (var held : ghostLayer.getGhostElements(key)) {
-                    if (held.getOwnerRank() == rank) {
-                        ghostLayer.removeGhostElement(key, held);
-                    }
-                }
-            }
-        });
     }
 
-    /**
-     * Add a ghost that a response brought. Where its rank already has a ghost of that entity in that cell, it is left
-     * out if ghosts are fetched ({@link #setGhostRefetch}), since the fetch has given it, and otherwise takes the place
-     * of the one held.
-     */
     private boolean addResponseGhost(GhostElement<Key, ID, Content> ghost) {
-        var held = ghostLayer.getGhostElements(ghost.getSpatialKey())
-                             .stream()
-                             .filter(g -> g.getOwnerRank() == ghost.getOwnerRank()
-                                          && g.getEntityId().equals(ghost.getEntityId()))
-                             .toList();
-        if (ghostRefetch != null && !held.isEmpty()) {
-            return false;
-        }
-        held.forEach(g -> ghostLayer.removeGhostElement(ghost.getSpatialKey(), g));
-        ghostLayer.addGhostElement(ghost);
-        return true;
+        return ResponseGhosts.add(ghostLayer, ghost, ghostRefetch != null);
     }
 
     /**

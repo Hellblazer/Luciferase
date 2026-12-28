@@ -595,10 +595,11 @@ public class BalanceCoordinatorServer extends BalanceCoordinatorGrpc.BalanceCoor
      * Interface for providing access to balance state and related operations.
      * <p>
      * A provider's answer to a refinement request has to hold what the requester takes it to hold: every ghost this
-     * partition now has in the cells asked about, since a requester that is pushed its ghosts drops a coarser ghost when
-     * the answer names finer cells. The contract is stated at
-     * {@link com.hellblazer.luciferase.lucien.balancing.RefinementExchange#requestRefinement} and in
-     * {@link com.hellblazer.luciferase.lucien.balancing.CrossPartitionBalancePhase}.
+     * partition now has in the cells asked about, under the rank and tree ID it publishes them with, since a requester
+     * that is pushed its ghosts drops a coarser one only for an entity the answer places below it. The contract is stated
+     * at {@link com.hellblazer.luciferase.lucien.balancing.RefinementExchange#requestRefinementAsync} and in
+     * {@link com.hellblazer.luciferase.lucien.balancing.CrossPartitionBalancePhase}; {@link ForestBalanceProvider}
+     * honours it from a partition's forest.
      */
     public interface BalanceProvider {
 
