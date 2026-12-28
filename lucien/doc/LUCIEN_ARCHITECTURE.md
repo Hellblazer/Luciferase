@@ -30,7 +30,7 @@ lucien/                      38  Root: abstractions, spatial types, geometry hel
 ├── cache/                    5  KNNCache, KNNQueryKey, KnnProvider, KnnSearcher, KnnGeometry
 ├── collision/               19  CollisionSystem, CollisionEngine, shape classes
 │   ├── ccd/                  4  ContinuousCollisionDetector, SweptSphere, MovingShape
-│   ├── physics/              4  RigidBody, ImpulseResolver, PhysicsMaterial, InertiaTensor
+│   ├── physics/              6  RigidBody, ImpulseResolver, CoulombContact, ContactNewton, PhysicsMaterial, InertiaTensor
 │   └── physics/constraints/  3  Constraint, ContactConstraint, DistanceConstraint
 ├── cull/                     3  Culler, CullGeometry, FrustumCullProvider
 ├── debug/                    4  SpatialIndexDebugger, OctreeDebugger, TetreeDebugger, PrismDebugger

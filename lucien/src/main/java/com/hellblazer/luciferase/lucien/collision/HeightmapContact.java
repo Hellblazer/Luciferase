@@ -35,8 +35,11 @@ final class HeightmapContact {
     private static final int    NARROWED = 32;
     private static final double GOLDEN   = 0.6180339887498949;
 
-    /** A place in reach of the ground: how far into it, the point of the ground met there, and the way out. */
-    private record Touch(double reach, Point3f on, Vector3f normal) {
+    /**
+     * A place in reach of the ground: how far into it, the point of the ground met there, in the heightmap's own frame,
+     * and the way out.
+     */
+    private record Touch(double reach, double x, double y, double z, Vector3f normal) {
     }
 
     /** What is done with each place found along a segment: how far along, and how deep the ground stands there. */
@@ -62,7 +65,10 @@ final class HeightmapContact {
     private boolean met;
     private double  nearestShare, onX, onY, onZ;
 
-    private HeightmapContact(HeightmapShape ground) {
+    /** How many shares of grid lines this query has worked out: what its walks cost, for the test of that. */
+    int linesWorkedOut;
+
+    HeightmapContact(HeightmapShape ground) {
         this.ground = ground;
         this.cell = ground.getCellSize();
         var origin = ground.getPosition();
@@ -95,8 +101,8 @@ final class HeightmapContact {
         return new HeightmapContact(heightmap).faced(samples, faces);
     }
 
-    private static float largest(Point3f point) {
-        return Math.max(Math.abs(point.x), Math.max(Math.abs(point.y), Math.abs(point.z)));
+    private static double largest(double[] point) {
+        return Math.max(Math.abs(point[0]), Math.max(Math.abs(point[1]), Math.abs(point[2])));
     }
 
     // ---- the surface ----
@@ -137,7 +143,7 @@ final class HeightmapContact {
 
     // ---- shapes of flat faces ----
 
-    private CollisionResult faced(List<Point3f> samples, List<Point3f[]> faces) {
+    CollisionResult faced(List<Point3f> samples, List<Point3f[]> faces) {
         var sampled = -Double.MAX_VALUE;
         for (var point : samples) {
             sampled = Math.max(sampled, depthOf(point));
@@ -352,15 +358,15 @@ final class HeightmapContact {
             return;
         }
         var at = span[0];
-        // the next line crossed each way, and the share between one line and the next
-        var nextX = nextLine(ax, dx, at);
-        var nextZ = nextLine(az, dz, at);
-        var everyX = dx == 0 ? 0 : cell / Math.abs(dx);
-        var everyZ = dz == 0 ? 0 : cell / Math.abs(dz);
-        // No more stretches than this lie between the lines of the grid. With the ends very far apart, the shares of the
-        // way at two lines are the same number, so each step is also made to move on.
+        // The line crossed next each way, by its number: the share at a line is worked out from the number, never added
+        // up from the one before, so that there are no more stretches than lines, however far apart the ends are and
+        // however few doubles lie between two lines' shares.
+        var lineX = firstLine(ax, dx, at, cellsX);
+        var lineZ = firstLine(az, dz, at, cellsZ);
         for (var stretch = 0; stretch < cellsX + cellsZ + 3; stretch++) {
-            var to = Math.min(span[1], Math.min(nextX, nextZ));
+            var nextX = shareAt(ax, dx, lineX, cellsX);
+            var nextZ = shareAt(az, dz, lineZ, cellsZ);
+            var to = Math.max(at, Math.min(span[1], Math.min(nextX, nextZ)));
             var middle = (at + to) / 2;
             var i = cellOf(ax + middle * dx, cell, cellsX);
             var j = cellOf(az + middle * dz, cell, cellsZ);
@@ -380,24 +386,40 @@ final class HeightmapContact {
                 return;
             }
             if (nextX <= to) {
-                nextX = Math.max(nextX + everyX, Math.nextUp(to));
+                lineX += dx > 0 ? 1 : -1;
             }
             if (nextZ <= to) {
-                nextZ = Math.max(nextZ + everyZ, Math.nextUp(to));
+                lineZ += dz > 0 ? 1 : -1;
             }
             at = to;
         }
     }
 
-    /** The share of the way at which the next line of the grid past {@code after} is crossed. */
-    private double nextLine(double from, double by, double after) {
+    /** The share of the way at which a line of the grid is crossed; past every share where there is no such line. */
+    private double shareAt(double from, double by, int line, int cells) {
+        linesWorkedOut++;
+        return by == 0 || line < 0 || line > cells ? Double.MAX_VALUE : (line * cell - from) / by;
+    }
+
+    /**
+     * The number of the first line of the grid crossed past {@code after}: past the grid's last where there is none.
+     * The shares of the lines never fall from one line to the next, so it is found from any line near it: the one past
+     * where the segment is at {@code after}, as near as the sum of that can say.
+     */
+    private int firstLine(double from, double by, double after, int cells) {
         if (by == 0) {
-            return Double.MAX_VALUE;
+            return 0; // no line is crossed
         }
-        var here = (from + after * by) / cell;
-        var line = by > 0 ? Math.floor(here) + 1 : Math.ceil(here) - 1;
-        var share = (line * cell - from) / by;
-        return share > after ? share : Math.max(share + cell / Math.abs(by), Math.nextUp(after));
+        var step = by > 0 ? 1 : -1;
+        var there = (from + after * by) / cell;
+        var line = (int) Math.max(0, Math.min(cells, by > 0 ? Math.ceil(there) : Math.floor(there)));
+        while (line - step >= 0 && line - step <= cells && shareAt(from, by, line - step, cells) > after) {
+            line -= step;
+        }
+        while (shareAt(from, by, line, cells) <= after) {
+            line += step;
+        }
+        return line;
     }
 
     /** How far the ground of a cell stands above the segment at a share of the way along it. */
@@ -411,11 +433,11 @@ final class HeightmapContact {
 
     // ---- spheres and capsules ----
 
-    private CollisionResult swept(Point3f a, Point3f b, float radius) {
+    CollisionResult swept(Point3f a, Point3f b, float radius) {
         // clear above the highest of the ground, or clear to one side of the grid
-        if (Math.min(a.y, b.y) - radius - originY > top || Math.max(a.x, b.x) + radius - originX < 0
-            || Math.min(a.x, b.x) - radius - originX > width || Math.max(a.z, b.z) + radius - originZ < 0
-            || Math.min(a.z, b.z) - radius - originZ > length) {
+        if (Math.min(a.y, b.y) - originY - radius > top || Math.max(a.x, b.x) - originX + radius < 0
+            || Math.min(a.x, b.x) - originX - radius > width || Math.max(a.z, b.z) - originZ + radius < 0
+            || Math.min(a.z, b.z) - originZ - radius > length) {
             return CollisionResult.noCollision();
         }
         var from = new double[] { a.x - originX, a.y - originY, a.z - originZ };
@@ -439,7 +461,8 @@ final class HeightmapContact {
             return met(touch, List.of());
         }
         var size = Math.max(radius, Math.sqrt(squared(to[0] - from[0], to[1] - from[1], to[2] - from[2])));
-        var tolerance = 1e-5 * size + 4 * Math.ulp(Math.max(largest(a), largest(b)));
+        // what rounding may have done to the ends, as floats of the heightmap's own frame: the same wherever it stands
+        var tolerance = 1e-5 * size + 4 * Math.ulp((float) Math.max(largest(from), largest(to)));
         var first = touch(between(from, to, span[0]), radius, tolerance);
         var last = touch(between(from, to, span[1]), radius, tolerance);
         touch = amidst(from, to, radius, touch, span, first, last);
@@ -457,22 +480,21 @@ final class HeightmapContact {
         }
         var share = ((low ? span[0] : foot(from, to, deepest)) + (high ? span[1] : foot(from, to, deepest))) / 2;
         var middle = touch(between(from, to, share), radius, AS_DEEP);
-        return middle != null && middle.reach() >= asDeep ? new Touch(deepest.reach(), middle.on(), middle.normal())
-                                                          : deepest;
+        return middle != null && middle.reach() >= asDeep
+               ? new Touch(deepest.reach(), middle.x(), middle.y(), middle.z(), middle.normal()) : deepest;
     }
 
     /** The share of the way along the segment abreast of the point met. */
     private double foot(double[] from, double[] to, Touch touch) {
         double x = to[0] - from[0], y = to[1] - from[1], z = to[2] - from[2];
-        var on = touch.on();
-        return share(((on.x - originX - from[0]) * x + (on.y - originY - from[1]) * y
-                      + (on.z - originZ - from[2]) * z) / squared(x, y, z));
+        return share(((touch.x() - from[0]) * x + (touch.y() - from[1]) * y + (touch.z() - from[2]) * z)
+                     / squared(x, y, z));
     }
 
-    private static CollisionResult met(Touch touch, List<Point3f> ends) {
-        return ends.isEmpty() ? CollisionResult.collisionTowardFirst(touch.on(), touch.normal(), (float) touch.reach())
-                              : CollisionResult.collisionTowardFirst(touch.on(), touch.normal(), (float) touch.reach(),
-                                                                     ends);
+    private CollisionResult met(Touch touch, List<Point3f> ends) {
+        var on = world(touch.x(), touch.y(), touch.z());
+        return ends.isEmpty() ? CollisionResult.collisionTowardFirst(on, touch.normal(), (float) touch.reach())
+                              : CollisionResult.collisionTowardFirst(on, touch.normal(), (float) touch.reach(), ends);
     }
 
     /** A heightmap of one row has no cell to be near: straight down, at a few places. */
@@ -538,19 +560,18 @@ final class HeightmapContact {
     }
 
     private Touch under(double[] p, double reach) {
-        return new Touch(reach, world(p[0], height(p[0], p[2]), p[2]), ground.normalOver(p[0], p[2]));
+        return new Touch(reach, p[0], height(p[0], p[2]), p[2], ground.normalOver(p[0], p[2]));
     }
 
     /** What the search found, seen from the point {@code p} of the segment it is nearest. */
     private Touch above(double[] p, float radius) {
         var away = new Vector3f((float) (p[0] - onX), (float) (p[1] - onY), (float) (p[2] - onZ));
-        var on = world(onX, onY, onZ);
         if (nearest > 1e-6 * radius) {
             away.normalize();
         } else {
             away = ground.normalOver(onX, onZ);
         }
-        return new Touch(radius - nearest, on, away);
+        return new Touch(radius - nearest, onX, onY, onZ, away);
     }
 
     /**
@@ -581,14 +602,16 @@ final class HeightmapContact {
      * The contacts at the two ends of the part of the segment over the grid: both in reach of the ground and held much
      * the way the capsule is, and, where one is only just in reach, the two level.
      */
-    private static List<Point3f> ends(Touch first, Touch last, float radius, double tolerance, Vector3f normal) {
+    private List<Point3f> ends(Touch first, Touch last, float radius, double tolerance, Vector3f normal) {
         if (first == null || last == null || first.normal().dot(normal) < SAME_WAY
             || last.normal().dot(normal) < SAME_WAY) {
             return List.of();
         }
         var least = Math.min(first.reach(), last.reach());
         var held = least > tolerance || Math.abs(first.reach() - last.reach()) <= tolerance && least >= -tolerance;
-        return held && first.on().distance(last.on()) > 1e-3f * radius ? List.of(first.on(), last.on()) : List.of();
+        var apart = Math.sqrt(squared(first.x() - last.x(), first.y() - last.y(), first.z() - last.z()));
+        return held && apart > 1e-3f * radius ? List.of(world(first.x(), first.y(), first.z()),
+                                                        world(last.x(), last.y(), last.z())) : List.of();
     }
 
     // ---- the nearest point of the ground to a segment ----
