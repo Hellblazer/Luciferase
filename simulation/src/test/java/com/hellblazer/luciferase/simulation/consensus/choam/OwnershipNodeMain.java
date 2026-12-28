@@ -129,7 +129,8 @@ final class OwnershipNodeMain {
                                      number(options, "epochLength", usual.epochLength()),
                                      number(options, "epochs", usual.epochs()),
                                      number(options, "unitTimeout", usual.unitTimeout()),
-                                     number(options, "checkpointDelta", usual.checkpointDelta()), usual.name());
+                                     number(options, "checkpointDelta", usual.checkpointDelta()),
+                                     number(options, "slowestPace", usual.slowestPace()), usual.name());
         nothingLeft(options);
         Files.createDirectories(directory);
         settings.withSites(WorldPlan.identities(directory, endpoints)).write(directory);

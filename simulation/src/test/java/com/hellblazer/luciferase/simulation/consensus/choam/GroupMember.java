@@ -89,11 +89,7 @@ interface GroupMember {
                                                                            .setUnitTimeoutMillis(
                                                                            settings.unitTimeout().toMillis())
                                                                            .setEpochsHeld(settings.epochsHeld())
-                                                                           // Members with nothing to order do not rest:
-                                                                           // the next view of an idle group would take
-                                                                           // the minutes of its epochs, at a unit a
-                                                                           // second (Delos 0.5.5)
-                                                                           .setSlowestPace(Duration.ZERO))
+                                                                           .setSlowestPace(settings.slowestPace()))
                                                         .build())
                          .setCheckpointBlockDelta(settings.checkpointDelta());
     }

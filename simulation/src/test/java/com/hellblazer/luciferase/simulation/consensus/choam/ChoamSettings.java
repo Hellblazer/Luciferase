@@ -19,11 +19,12 @@ import java.time.Duration;
  * @param unitTimeout     Ethereal's unit timeout
  * @param checkpointDelta how many views there are between checkpoints
  * @param epochsHeld      how many epochs a member holds before it drops the oldest
+ * @param slowestPace     how long a member with nothing to order rests between two units; zero for one that does not
  *
  * @author hal.hildebrand
  */
 record ChoamSettings(Duration gossip, Duration batch, int epochLength, int numberOfEpochs, Duration unitTimeout,
-                     int checkpointDelta, int epochsHeld) {
+                     int checkpointDelta, int epochsHeld, Duration slowestPace) {
 
     /**
      * What Delos's CHOAM holds by default from 0.5.5. A member is given its Ethereal settings here, so it has to be set:
@@ -33,7 +34,7 @@ record ChoamSettings(Duration gossip, Duration batch, int epochLength, int numbe
 
     ChoamSettings(Duration gossip, Duration batch, int epochLength, int numberOfEpochs, Duration unitTimeout,
                   int checkpointDelta) {
-        this(gossip, batch, epochLength, numberOfEpochs, unitTimeout, checkpointDelta, EPOCHS_HELD);
+        this(gossip, batch, epochLength, numberOfEpochs, unitTimeout, checkpointDelta, EPOCHS_HELD, Duration.ZERO);
     }
 
     /** Delos's TestCHOAM epoch shape, gossiping every 5 ms, with no checkpoint in the life of a test. */
@@ -42,33 +43,45 @@ record ChoamSettings(Duration gossip, Duration batch, int epochLength, int numbe
     }
 
     ChoamSettings withGossip(Duration gossip) {
-        return new ChoamSettings(gossip, batch, epochLength, numberOfEpochs, unitTimeout, checkpointDelta, epochsHeld);
+        return new ChoamSettings(gossip, batch, epochLength, numberOfEpochs, unitTimeout, checkpointDelta, epochsHeld,
+                                 slowestPace);
     }
 
     ChoamSettings withBatch(Duration batch) {
-        return new ChoamSettings(gossip, batch, epochLength, numberOfEpochs, unitTimeout, checkpointDelta, epochsHeld);
+        return new ChoamSettings(gossip, batch, epochLength, numberOfEpochs, unitTimeout, checkpointDelta, epochsHeld,
+                                 slowestPace);
     }
 
     ChoamSettings withEpochs(int epochLength, int numberOfEpochs) {
-        return new ChoamSettings(gossip, batch, epochLength, numberOfEpochs, unitTimeout, checkpointDelta, epochsHeld);
+        return new ChoamSettings(gossip, batch, epochLength, numberOfEpochs, unitTimeout, checkpointDelta, epochsHeld,
+                                 slowestPace);
     }
 
     ChoamSettings withUnitTimeout(Duration unitTimeout) {
-        return new ChoamSettings(gossip, batch, epochLength, numberOfEpochs, unitTimeout, checkpointDelta, epochsHeld);
+        return new ChoamSettings(gossip, batch, epochLength, numberOfEpochs, unitTimeout, checkpointDelta, epochsHeld,
+                                 slowestPace);
     }
 
     ChoamSettings withCheckpointDelta(int checkpointDelta) {
-        return new ChoamSettings(gossip, batch, epochLength, numberOfEpochs, unitTimeout, checkpointDelta, epochsHeld);
+        return new ChoamSettings(gossip, batch, epochLength, numberOfEpochs, unitTimeout, checkpointDelta, epochsHeld,
+                                 slowestPace);
     }
 
     ChoamSettings withEpochsHeld(int epochsHeld) {
-        return new ChoamSettings(gossip, batch, epochLength, numberOfEpochs, unitTimeout, checkpointDelta, epochsHeld);
+        return new ChoamSettings(gossip, batch, epochLength, numberOfEpochs, unitTimeout, checkpointDelta, epochsHeld,
+                                 slowestPace);
+    }
+
+    ChoamSettings withSlowestPace(Duration slowestPace) {
+        return new ChoamSettings(gossip, batch, epochLength, numberOfEpochs, unitTimeout, checkpointDelta, epochsHeld,
+                                 slowestPace);
     }
 
     @Override
     public String toString() {
-        return "gossip=%dms batch=%dms epochLength=%d epochs=%d unitTimeout=%dms checkpointDelta=%d epochsHeld=%d".formatted(
+        return "gossip=%dms batch=%dms epochLength=%d epochs=%d unitTimeout=%dms checkpointDelta=%d epochsHeld=%d slowestPace=%dms"
+        .formatted(
         gossip.toMillis(), batch.toMillis(), epochLength, numberOfEpochs, unitTimeout.toMillis(), checkpointDelta,
-        epochsHeld);
+        epochsHeld, slowestPace.toMillis());
     }
 }

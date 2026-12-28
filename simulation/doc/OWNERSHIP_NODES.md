@@ -42,12 +42,15 @@ Settings are given to `prepare` as `name=value`:
 | `epochLength`, `epochs` | 33, 12 | Ethereal's epochs |
 | `unitTimeout` | 5000 | ms Ethereal waits for a unit |
 | `checkpointDelta` | 1000 | views of the log between two checkpoints |
+| `slowestPace` | 0 | ms a node with nothing to order rests between two units of Ethereal; 0 is no rest |
+
+With `slowestPace` 0 a node with nothing to order goes through its epochs as fast as it can, as Delos 0.5.3 did. What
+that costs in processor time while idle is not measured. With Delos's own default, `slowestPace=1000`, it rests, and an
+idle epoch of these settings was seen to take some 16 s, so that a view change or a member that has to catch up in a
+quiet log waits for minutes. The hellmini measurements were made without rest.
 
 Some settings of Delos cannot be given to `prepare`, and are the same on every node: a node holds the units of 50
-Ethereal epochs for one that is behind, it keeps Delos's default of 5 cached checkpoints, and a node with nothing to
-order does not slow down (`slowestPace` zero, where Delos's default is one unit a second). Delos 0.5.3 ran that way,
-and the in-process scenes of a restarted member need it: at the default pace their epochs go too slowly. What an idle
-node costs in processor time at this pace is not measured.
+Ethereal epochs for one that is behind, and it keeps Delos's default of 5 cached checkpoints.
 
 The defaults are those of the simulation in one process, and suit nodes on one machine or a fast network. The gossip
 intervals also set how soon a silent node is taken for gone, so machines that are busy or far apart need longer ones.
@@ -81,8 +84,12 @@ never changed nodes are lost when the node that created them stops, since the lo
 state a stopped node still has to send stands still until that node comes back. If all nodes have stopped, prepare a new
 world. A world that ran with Delos 0.5.3 or earlier cannot be run again, since its block stores are refused.
 
-A node that the others vote out while it runs, as one cut off from them may be, has to be stopped and started again:
-nothing here handles Delos's `View.votedOut()`.
+The others may also vote out a node that runs but has not answered them for a while, as one cut off from them may be.
+Once it reaches them again they tell it, and it joins them with a new view while its log goes on; its records get a
+`votedOut` line. They tell it only until their view has changed once more. A node that reaches them later than that is
+not told, stays out, and has to be stopped and started again. The process test covers one node of five that is suspended
+until the others have left it out. It does not cover a node behind a network partition, nor one that was away for more
+than the 50 epochs.
 
 The nodes leave a stopped one out by a vote on the view, which with four nodes needs three of them. Once the others
 have voted on a view without the stopped ones and are too few to install it, they say `The view cannot change` in

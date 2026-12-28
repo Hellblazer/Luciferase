@@ -66,6 +66,25 @@ class OwnershipNodesTest {
     }
 
     @Test
+    @Timeout(60)
+    void theSlowestPaceThatPrepareIsGivenIsWhatANodesEtherealIsSetTo() throws IOException {
+        assertEquals(Duration.ZERO, paceAfter("usual", Map.of()), "no rest unless asked for");
+        assertEquals(Duration.ofSeconds(1), paceAfter("resting", Map.of("slowestPace", "1000")));
+    }
+
+    /** Prepare a world with these options, and read what a node of it would give its CHOAM. */
+    private Duration paceAfter(String name, Map<String, String> options) throws IOException {
+        var directory = world.resolve(name);
+        var given = new HashMap<>(options);
+        given.put("nodes", "a:1,b:2,c:3,d:4");
+        OwnershipNodeMain.prepare(directory, given);
+        var plan = WorldPlan.read(directory);
+        var founding = GroupMember.founding(GroupMember.founders(plan.members(), ChoamCluster.BIAS), plan.choam(),
+                                            plan.nonce());
+        return GroupMember.parameters(founding, plan.choam()).getProducer().ethereal().getSlowestPace();
+    }
+
+    @Test
     @Timeout(value = 600, unit = TimeUnit.SECONDS)
     void entitiesCrossBetweenProcessesAndNodesKilledOrVotedOutAreTakenBack() throws Exception {
         var endpoints = IntStream.range(0, NODES).mapToObj(i -> EndpointProvider.allocatePort()).toList();
