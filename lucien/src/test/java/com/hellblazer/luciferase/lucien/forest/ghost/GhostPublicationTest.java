@@ -10,6 +10,7 @@ import com.hellblazer.luciferase.lucien.AbstractSpatialIndex;
 import com.hellblazer.luciferase.lucien.BulkOperationConfig;
 import com.hellblazer.luciferase.lucien.SpatialKey;
 import com.hellblazer.luciferase.lucien.balancing.fault.GhostSyncCallback;
+import com.hellblazer.luciferase.lucien.entity.EntityView;
 import com.hellblazer.luciferase.lucien.entity.LongEntityID;
 import com.hellblazer.luciferase.lucien.entity.SequentialLongIDGenerator;
 import com.hellblazer.luciferase.lucien.forest.ghost.PublishingGhostChannel.Publication;
@@ -20,6 +21,7 @@ import com.hellblazer.luciferase.lucien.pyramid.PyramidIndex;
 import com.hellblazer.luciferase.lucien.sfc.SFCArrayIndex;
 import com.hellblazer.luciferase.lucien.tetree.Tetree;
 import com.hellblazer.luciferase.lucien.tetree.TetreeKey;
+import java.util.Optional;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -441,8 +443,9 @@ class GhostPublicationTest {
         var writerStateInPublish = new AtomicReference<Thread.State>();
         var write = new AtomicReference<Runnable>();
         var octree = new Octree<LongEntityID, String>(new SequentialLongIDGenerator()) {
+            // The read a publication makes of each boundary entity
             @Override
-            public String getEntity(LongEntityID entityId) {
+            public Optional<EntityView<String>> getEntityView(LongEntityID entityId) {
                 var task = write.getAndSet(null);
                 if (task != null) {
                     // A write starts with the boundary half read: it has to wait for the publication
@@ -450,7 +453,7 @@ class GhostPublicationTest {
                     writer.set(thread);
                     writerStateInPublish.set(parkedOrEnded(thread));
                 }
-                return super.getEntity(entityId);
+                return super.getEntityView(entityId);
             }
         };
         var positions = List.of(new Point3f(10_000, 10_000, 10_000), new Point3f(30_000, 10_000, 10_000),
@@ -467,6 +470,7 @@ class GhostPublicationTest {
 
         octree.publishDistributedGhosts();
 
+        assertNotNull(writer.get(), "the publication read no entity through the hook, so nothing was written during it");
         assertEquals(Thread.State.WAITING, writerStateInPublish.get(), "the write waits for the publication");
         assertEquals(List.of("before", "before", "before"), contents(channel.published.getLast()));
         assertTrue(writer.get().join(Duration.ofSeconds(30)));
