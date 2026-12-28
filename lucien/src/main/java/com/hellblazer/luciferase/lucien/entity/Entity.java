@@ -205,7 +205,7 @@ public class Entity<Key extends SpatialKey<Key>, Content> {
      * Set the entity's bounds. Not public: bounds are given through {@link EntityManager}, which records that some
      * entity now has them ({@link EntityManager#mayHaveBoundedEntities()}).
      */
-    void setBounds(EntityBounds bounds) {
+    synchronized void setBounds(EntityBounds bounds) {
         this.bounds = bounds;
     }
 
@@ -215,16 +215,18 @@ public class Entity<Key extends SpatialKey<Key>, Content> {
      * collision; a box given after the shape was set is left.
      */
     void setCollisionShape(CollisionShape shape) {
-        this.collisionShape = shape;
-        if (shape != null) {
-            var box = shape.getAABB();
-            this.shapeBox = box;
-            this.bounds = box;
-        } else {
-            if (bounds == shapeBox) {
-                this.bounds = null;
+        var box = shape == null ? null : shape.getAABB(); // the shape's own code runs outside the monitor
+        synchronized (this) {
+            this.collisionShape = shape;
+            if (shape != null) {
+                this.shapeBox = box;
+                this.bounds = box;
+            } else {
+                if (bounds == shapeBox) {
+                    this.bounds = null;
+                }
+                this.shapeBox = null;
             }
-            this.shapeBox = null;
         }
     }
 

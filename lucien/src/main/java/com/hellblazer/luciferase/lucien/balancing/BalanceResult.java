@@ -32,9 +32,12 @@ import java.util.Objects;
  * @param finalMetrics a snapshot of the final metrics
  * @param refinementsApplied the total number of refinements applied
  * @param message a diagnostic message describing the result
- * @param unconfirmedGhosts ghosts pushed to this partition that no answer of their owner listed in
- *        {@link BalanceConfiguration#unconfirmedGhostRounds()} or more rounds of the balance that asked about their
- *        cells. They are still held: nothing is removed on this account. The owner may no longer have the entity
+ * @param unconfirmedGhosts ghosts pushed to this partition that requests of the balance asked about in
+ *        {@link BalanceConfiguration#unconfirmedGhostRounds()} or more rounds and that no answer listed. They are still
+ *        held: nothing is removed on this account. The owner may no longer have the entity. An empty list proves
+ *        nothing about the ghosts held: a ghost is counted only if it is in, or below, a cell a request asked about, a
+ *        request is sent only for a violation where a ghost is the coarser side, and nothing is counted where ghosts
+ *        are fetched over a publishing channel
  * @author hal.hildebrand
  */
 public record BalanceResult(

@@ -131,25 +131,28 @@ class TetreeBubbleGridTest {
         assertThat(boundaryNeighbors).containsExactlyInAnyOrderElementsOf(expected);
     }
 
+    /** The method rebuilds from the entities; the bounds handed to it are not applied. */
     @Test
-    void testUpdateBubbleBounds() {
+    void updateBubbleBoundsRebuildsFromTheEntitiesAndIgnoresTheBoundsGiven() {
         grid.createBubbles(4, (byte) 1, 16L);
-
         var bubble = grid.getAllBubbles().iterator().next();
         var key = grid.getKeyForBubble(bubble.id());
 
-        // Add entities to bubble to change bounds
-        var first = new Point3f(100f, 100f, 100f);
-        var second = new Point3f(200f, 200f, 200f);
+        // Two entities far apart: the box grown by adds keeps the first one's root key, a rebuild picks its own
+        var first = new Point3f(100f, 200f, 300f);
+        var second = new Point3f(1_000_000f, 10f, 20f);
         bubble.addEntity("entity1", first, "content1");
         bubble.addEntity("entity2", second, "content2");
+        var grown = bubble.bounds();
+        var rebuilt = BubbleBounds.fromEntityPositions(List.of(first, second), grown.level());
+        assertThat(grown).as("the fixture tells a rebuild from no rebuild").isNotEqualTo(rebuilt);
+        var given = BubbleBounds.fromEntityPositions(List.of(new Point3f(5f, 5f, 5f)), grown.level());
 
-        grid.updateBubbleBounds(key, bubble.bounds());
+        grid.updateBubbleBounds(key, given);
 
-        assertThat(bubble.bounds().contains(first)).isTrue();
-        assertThat(bubble.bounds().contains(second)).isTrue();
+        assertThat(bubble.bounds()).isEqualTo(rebuilt).isNotEqualTo(given);
         var absent = TetreeKey.create((byte) 7, 0L, 0L);
-        assertThatThrownBy(() -> grid.updateBubbleBounds(absent, bubble.bounds()))
+        assertThatThrownBy(() -> grid.updateBubbleBounds(absent, given))
             .isInstanceOf(java.util.NoSuchElementException.class);
     }
 

@@ -266,6 +266,43 @@ class FaultHandlerContractTest {
         assertEquals(RecoveryOutcome.FAILED, outcome(handler, throwing, true), "a strategy that throws");
     }
 
+    @ParameterizedTest
+    @MethodSource("handlers")
+    void aRecoveryThatThrowsOnTheCallingThreadIsAStartedRecoveryThatFailed(Supplier<FaultHandler> supplier) {
+        var throwing = new CountingRecovery();
+        throwing.throwsOnCall = true;
+        assertStartedAndFailed(supplier, throwing);
+    }
+
+    @ParameterizedTest
+    @MethodSource("handlers")
+    void aStrategyThatThrowsWhenAskedWhetherItCanIsAStartedRecoveryThatFailed(Supplier<FaultHandler> supplier) {
+        var throwing = new CountingRecovery();
+        throwing.whenAsked = () -> {
+            throw new IllegalStateException("configured to throw");
+        };
+        assertStartedAndFailed(supplier, throwing);
+        assertEquals(0, throwing.runs.get(), "a strategy that could not say is not run");
+    }
+
+    /** The attempt completes with FAILED, and reporting that is counted and delivered once, as for a failed future. */
+    private static void assertStartedAndFailed(Supplier<FaultHandler> supplier, PartitionRecovery recovery) {
+        var handler = supplier.get();
+        handler.start();
+        var id = UUID.randomUUID();
+        handler.registerRecovery(id, recovery);
+        handler.reportPartitionFailed(id);
+
+        assertEquals(RecoveryOutcome.FAILED, handler.attemptRecovery(id).join());
+        var delivered = subscribe(handler);
+        handler.notifyRecoveryComplete(id, false);
+        handler.notifyRecoveryComplete(id, false);
+
+        assertEquals(1, handler.getMetrics(id).recoveryAttempts());
+        assertEquals(1, handler.getMetrics(id).failedRecoveries());
+        assertEquals(List.of("FAILED -> FAILED"), delivered, "one recovery, one outcome");
+    }
+
     /** What becomes of {@code recovery} for a partition of its own, failed or healthy. */
     private static RecoveryOutcome outcome(FaultHandler handler, PartitionRecovery recovery, boolean failed) {
         var id = UUID.randomUUID();
@@ -369,6 +406,7 @@ class FaultHandlerContractTest {
         private volatile Runnable   whenAsked = () -> {
         };
         private volatile boolean    throwsFromRecover;
+        private volatile boolean    throwsOnCall;
 
         private CountingRecovery() {
             this(true);
@@ -386,6 +424,9 @@ class FaultHandlerContractTest {
         @Override
         public CompletableFuture<RecoveryResult> recover(UUID partitionId, FaultHandler handler) {
             runs.incrementAndGet();
+            if (throwsOnCall) {
+                throw new IllegalStateException("configured to throw");
+            }
             if (throwsFromRecover) {
                 return CompletableFuture.failedFuture(new IllegalStateException("configured to throw"));
             }

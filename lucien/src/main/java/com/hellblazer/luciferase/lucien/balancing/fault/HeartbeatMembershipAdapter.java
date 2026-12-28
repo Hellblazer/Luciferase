@@ -16,8 +16,15 @@ import java.util.concurrent.ConcurrentHashMap;
  * Turns partition membership into the node heartbeats of a {@link DefaultFaultHandler}: each present node is recorded
  * as heard from, and each node seen before and now absent is reported as failed, so the handler suspects a partition
  * when most of its known nodes are absent. An absent node is reported again at each change while it stays absent, so
- * that it still counts after {@link FaultHandler#markHealthy} forgot the reports. The return of nodes does not restore a
- * suspected partition: that is {@link FaultHandler#markHealthy}'s.
+ * that it still counts after {@link FaultHandler#markHealthy} forgot the reports.
+ * <p>
+ * The return of nodes does not restore a suspected partition, even when every known node is present again: a partition
+ * is also suspected for barrier timeouts and sync failures, which membership says nothing about. It stays SUSPECTED,
+ * and {@link DefaultFaultHandler#checkTimeouts} fails it once its confirmation time has passed, unless
+ * {@link FaultHandler#markHealthy} is called.
+ * <p>
+ * Nothing in main code constructs this class yet. Whatever wires it also has to call
+ * {@link DefaultFaultHandler#checkTimeouts} on a schedule, or a suspected partition is never failed by time.
  * <p>
  * A node once seen stays known, here and in the handler, so one that leaves for good keeps counting against its
  * partition.

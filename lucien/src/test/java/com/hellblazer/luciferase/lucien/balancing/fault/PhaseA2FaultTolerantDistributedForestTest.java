@@ -870,6 +870,30 @@ class PhaseA2FaultTolerantDistributedForestTest {
         assertEquals(0, faultHandler.getMetrics(failed).failedRecoveries(), "a decline is not a failure");
     }
 
+    /** The boolean is not what the forest calls: a handler that overrides only it recovers as if it had not. */
+    @Test
+    void anOverrideOfTheBooleanAloneIsNotWhatTheForestRuns() throws Exception {
+        var booleans = new AtomicInteger();
+        var strategyAsked = new AtomicInteger();
+        faultHandler = new SimpleFaultHandler(FaultConfiguration.defaultConfig()) {
+            @Override
+            public CompletableFuture<Boolean> initiateRecovery(UUID partitionId) {
+                booleans.incrementAndGet();
+                return CompletableFuture.completedFuture(true);
+            }
+        };
+        var partitions = partitionsWith(declining(strategyAsked::incrementAndGet));
+        var failed = partitions.get(2);
+
+        faultHandler.reportBarrierTimeout(failed);
+        faultHandler.reportBarrierTimeout(failed);
+        awaitAtLeast(() -> (int) ftForest.recoveriesGivenUp(), 1);
+        ftForest.stop();
+
+        assertEquals(0, booleans.get());
+        assertEquals(1, strategyAsked.get(), "the handler's own recovery was attempted, and the strategy declined it");
+    }
+
     /** While other recoveries keep asking it again, a declining one is given up after maxRecoveryDeclines. */
     @Test
     void aRecoveryThatKeepsDecliningIsGivenUpAfterTheConfiguredDeclines() throws Exception {

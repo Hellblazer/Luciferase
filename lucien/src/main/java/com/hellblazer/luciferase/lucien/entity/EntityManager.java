@@ -605,9 +605,11 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
                     recordAway(entityId);
                 }
                 entity.writeManaged(position);
+                if (bounds != null) {
+                    entity.setBounds(bounds); // with the position: the two are one write to a reader of the monitor
+                }
             }
             if (bounds != null) {
-                entity.setBounds(bounds);
                 rebox(entityId);
                 boundsChanged(entityId);
             }
@@ -714,15 +716,20 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
     }
 
     /**
-     * The content, position and bounds of an entity as they stand together, or empty for an ID that is not held. A write
-     * of the position or the bounds, a direct one included, does not come between the reads.
+     * The content, position and bounds of an entity, or empty for an ID that is not held. They are read under the
+     * entity's monitor, which every write of a position, bounds or shape takes, so no one write is seen half done,
+     * and a caller that holds the monitor over several writes is not seen between them. Writes made one after another
+     * without it, as a direct {@link #updateEntityPosition} and then {@link #setEntityBounds}, are separate states,
+     * and the view can be of the one between them. An index's {@code getEntityView} also holds its read lock, which
+     * keeps it out of the index's own moves.
      */
     public Optional<EntityView<Content>> getEntityView(ID entityId) {
-        synchronized (awayFromNodes) {
-            var entity = entities.get(entityId);
-            return entity == null ? Optional.empty()
-                                  : Optional.of(new EntityView<>(entity.getContent(), entity.getPosition(),
-                                                                 entity.getBounds()));
+        var entity = entities.get(entityId);
+        if (entity == null) {
+            return Optional.empty();
+        }
+        synchronized (entity) {
+            return Optional.of(new EntityView<>(entity.getContent(), entity.getPosition(), entity.getBounds()));
         }
     }
 
@@ -890,8 +897,8 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
         }
         synchronized (entity) {
             entity.writeManaged(records.position());
+            entity.setBounds(records.bounds());
         }
-        entity.setBounds(records.bounds());
         // Quietly: the index has listed the entity in the nodes of records.locations() and no others, so no node is left
         // to hear of a location forgotten
         entity.leftNodes();

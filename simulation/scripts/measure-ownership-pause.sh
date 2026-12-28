@@ -47,9 +47,28 @@ EOF
 )"
 
 PIDS=()
-stop_nodes() {
+# The nodes of this run that are still there.
+running_nodes() {
+    local pid
     for pid in "${PIDS[@]:-}"; do
-        [ -n "$pid" ] && kill "$pid" 2> /dev/null || true
+        if [ -n "$pid" ] && kill -0 "$pid" 2> /dev/null; then
+            echo "$pid"
+        fi
+    done
+}
+# TERM first; what is still there a few seconds later is killed.
+stop_nodes() {
+    local pid waited
+    for pid in $(running_nodes); do
+        kill "$pid" 2> /dev/null || true
+    done
+    for ((waited = 0; waited < 5; waited++)); do
+        [ -n "$(running_nodes)" ] || return 0
+        sleep 1
+    done
+    for pid in $(running_nodes); do
+        echo "node process $pid did not end on TERM: killing it" >&2
+        kill -9 "$pid" 2> /dev/null || true
     done
 }
 trap stop_nodes EXIT
@@ -67,21 +86,19 @@ for ((i = 0; i < NODES; i++)); do
     echo "$UNTIL" > "$WORLD/node-$i/until"
 done
 
-# A node gives up on its start after 120 s and settles for 30 s, so this is the longest a run takes.
+# A node gives up on its start after 120 s and settles for 30 s, so this is the longest a run takes: one deadline for
+# all of them together.
 DEADLINE=$((SECONDS_TO_RUN + 240))
+END=$((SECONDS + DEADLINE))
 FAILED=0
 for pid in "${PIDS[@]}"; do
-    waited=0
-    while kill -0 "$pid" 2> /dev/null; do
-        if [ "$waited" -ge "$DEADLINE" ]; then
-            echo "node process $pid still runs after $DEADLINE s" >&2
-            FAILED=1
-            break
-        fi
-        sleep 5
-        waited=$((waited + 5))
+    while kill -0 "$pid" 2> /dev/null && [ "$SECONDS" -lt "$END" ]; do
+        sleep 1
     done
-    if [ "$FAILED" = 0 ]; then
+    if kill -0 "$pid" 2> /dev/null; then
+        echo "node process $pid still runs after $DEADLINE s" >&2
+        FAILED=1
+    else
         wait "$pid" || FAILED=1
     fi
 done

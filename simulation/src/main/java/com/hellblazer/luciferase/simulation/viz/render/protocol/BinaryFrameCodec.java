@@ -26,7 +26,7 @@ import java.nio.ByteOrder;
  *   0    |  4   | magic          | 0x45535652 ("ESVR" little-endian)
  *   4    |  1   | format         | 0x01=ESVO, 0x02=ESVT
  *   5    |  1   | keyType        | 0x01=MortonKey, 0x02=TetreeKey
- *   6    |  1   | level          | Region octree/tetree level (0-21)
+ *   6    |  1   | level          | Region level: 0-21 for MortonKey, 0-10 for TetreeKey
  *   7    |  1   | reserved       | Reserved (0x00)
  *   8    |  8   | key            | Spatial key (Morton code or TetreeKey low bits)
  *  16    |  4   | buildVersion   | Build version counter (LOW 32 bits; see note)
@@ -334,7 +334,7 @@ public final class BinaryFrameCodec {
      * @param magic        Magic number (0x45535652)
      * @param format       Format code (0x01=ESVO, 0x02=ESVT)
      * @param keyType      Key type byte (0x01=MortonKey, 0x02=TetreeKey)
-     * @param level        Region octree/tetree level (0-21)
+     * @param level        Region level: 0-21 for MortonKey, 0-10 for TetreeKey
      * @param key          Spatial key value (Morton code or TetreeKey low bits)
      * @param buildVersion Build version counter
      * @param dataSize     Payload size in bytes

@@ -53,7 +53,8 @@ index.insert(buildingId, new Point3f(25, 50, 25), (byte) 8, building, footprint)
 | Method | Returns |
 | ------ | ------- |
 | `boolean containsEntity(ID)` | whether the ID is in the index |
-| `Content getEntity(ID)` | the stored content |
+| `Content getEntity(ID)` | the stored content; null both for an ID that is not held and for one held without content |
+| `Optional<EntityView<Content>> getEntityView(ID)` | content, position and bounds read together; empty for an ID that is not held |
 | `List<Content> getEntities(List<ID>)` | content for each ID, in order |
 | `List<ID> lookup(Point3f position, byte level)` | entity IDs at that position and level |
 

@@ -5,6 +5,7 @@
  */
 package com.hellblazer.luciferase.lucien.balancing.fault;
 
+import com.hellblazer.luciferase.common.time.TestClock;
 import org.junit.jupiter.api.Test;
 
 import java.util.Set;
@@ -40,6 +41,34 @@ class HeartbeatMembershipAdapterTest {
 
         adapter.membershipChanged(partition, Set.of(a));
         assertNodes(3, 1, PartitionStatus.SUSPECTED);
+    }
+
+    // The present nodes are recorded before the absent ones are reported: the newcomers count toward the majority
+    @Test
+    void nodesThatReplaceOthersCountTowardTheMajorityBeforeTheDepartedAreReported() {
+        var d = UUID.randomUUID();
+        var e = UUID.randomUUID();
+        adapter.membershipChanged(partition, Set.of(a, b, c));
+
+        adapter.membershipChanged(partition, Set.of(a, d, e));
+
+        assertNodes(5, 3, PartitionStatus.HEALTHY);
+    }
+
+    // The return of its nodes does not restore a suspected partition, so its confirmation time still runs out
+    @Test
+    void aSuspectedPartitionWhoseNodesAllReturnStillFailsUnlessMarkedHealthy() {
+        var clock = new TestClock(1000L);
+        handler.setClock(clock);
+        handler.start();
+        adapter.membershipChanged(partition, Set.of(a, b, c));
+        adapter.membershipChanged(partition, Set.of(a));
+        adapter.membershipChanged(partition, Set.of(a, b, c));
+
+        clock.advance(FaultConfiguration.defaultConfig().failureConfirmationMs());
+        handler.checkTimeouts();
+
+        assertNodes(3, 3, PartitionStatus.FAILED);
     }
 
     @Test

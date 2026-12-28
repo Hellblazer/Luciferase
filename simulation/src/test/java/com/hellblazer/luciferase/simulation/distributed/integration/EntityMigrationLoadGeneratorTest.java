@@ -106,7 +106,8 @@ class EntityMigrationLoadGeneratorTest {
 
         generator.setTargetTPS(20); // restarts at the new rate
         assertTrue(generator.isRunning());
-        awaitRequests(before + 3);
+        // Read after the restart: a tick at the old rate can come between reading "before" and the restart
+        awaitRequests(requestCount.get() + 3);
         generator.stop();
         clock.advance(1_000L);
 

@@ -405,8 +405,16 @@ public class SimpleFaultHandler implements FaultHandler {
         var oldStatus = state.status;
         if (oldStatus == PartitionStatus.FAILED || oldStatus == PartitionStatus.SUSPECTED) {
             // Honor the strategy's own precondition gate before counting or announcing an attempt, matching
-            // DefaultFaultHandler.attemptRecovery.
-            if (!recovery.canRecover(partitionId, this)) {
+            // DefaultFaultHandler.attemptRecovery. One that throws instead of answering is a recovery started and
+            // failed.
+            RuntimeException refusal = null;
+            boolean accepted = true;
+            try {
+                accepted = recovery.canRecover(partitionId, this);
+            } catch (RuntimeException e) {
+                refusal = e;
+            }
+            if (!accepted) {
                 log.warn("Partition {} recovery declined by strategy {} (canRecover=false)",
                     partitionId, recovery.getStrategyName());
                 return CompletableFuture.completedFuture(RecoveryOutcome.DECLINED);
@@ -440,7 +448,7 @@ public class SimpleFaultHandler implements FaultHandler {
             // so the prior call meant NO recovery strategy could ever succeed through this handler.
             // Mirror DefaultFaultHandler.attemptRecovery, which uses recover(...).success() and
             // contains exceptions so the returned future never completes exceptionally to callers.
-            return recovery.recover(partitionId, this)
+            return recover(recovery, partitionId, refusal)
                 .thenApply(result -> result.success() ? RecoveryOutcome.SUCCEEDED : RecoveryOutcome.FAILED)
                 .exceptionally(ex -> {
                     log.error("Partition {} recovery threw via strategy {}: {}",
@@ -450,6 +458,19 @@ public class SimpleFaultHandler implements FaultHandler {
         } else {
             return CompletableFuture.completedFuture(oldStatus == PartitionStatus.HEALTHY ? RecoveryOutcome.NOT_RUN
                                                                                          : RecoveryOutcome.DECLINED);
+        }
+    }
+
+    /** The strategy's recovery as a future: what it throws on this thread, or {@code refusal}, fails the future. */
+    private CompletableFuture<RecoveryResult> recover(PartitionRecovery recovery, UUID partitionId,
+                                                      RuntimeException refusal) {
+        if (refusal != null) {
+            return CompletableFuture.failedFuture(refusal);
+        }
+        try {
+            return Objects.requireNonNull(recovery.recover(partitionId, this), "the strategy returned no future");
+        } catch (RuntimeException e) {
+            return CompletableFuture.failedFuture(e);
         }
     }
 

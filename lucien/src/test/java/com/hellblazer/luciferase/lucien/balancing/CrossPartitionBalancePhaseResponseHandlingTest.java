@@ -386,6 +386,28 @@ public class CrossPartitionBalancePhaseResponseHandlingTest {
         assertEquals(List.of(), patient.execute(forest, 0, 2).unconfirmedGhosts());
     }
 
+    // A round in which the request never reached its rank has asked nothing
+    @Test
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
+    public void testARequestThatCouldNotBeSentIsNotARoundThatAsked() {
+        aViolatingPushedGhost();
+        exchange.setResponseFactory((rank, treeId, round, level, keys) -> {
+            throw new IllegalStateException("cannot send");
+        });
+
+        assertEquals(List.of(), phase.execute(forest, 0, 2).unconfirmedGhosts());
+    }
+
+    @Test
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
+    public void testAFailedRequestIsNotARoundThatAsked() {
+        aViolatingPushedGhost();
+        exchange.setResponseFactory((rank, treeId, round, level, keys) -> CompletableFuture.failedFuture(
+        new IllegalStateException("rank unreachable")));
+
+        assertEquals(List.of(), phase.execute(forest, 0, 2).unconfirmedGhosts());
+    }
+
     /** A pushed ghost of rank 1, coarser than a local element beside it, so that every round asks rank 1 of it. */
     private GhostElement<MortonKey, LongEntityID, String> aViolatingPushedGhost() {
         var local = new Octree<LongEntityID, String>(new SequentialLongIDGenerator());

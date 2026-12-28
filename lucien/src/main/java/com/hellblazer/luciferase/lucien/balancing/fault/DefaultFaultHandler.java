@@ -484,7 +484,7 @@ public class DefaultFaultHandler implements FaultHandler {
      * the reports against the nodes. A node once known stays known.
      * <p>
      * This handler learns a partition's membership from these calls only. Whoever knows the membership, the Fireflies
-     * view, tells a {@link HeartbeatMembershipAdapter}, which makes them.
+     * view, is expected to tell a {@link HeartbeatMembershipAdapter}, which makes them.
      *
      * @param partitionId partition the node belongs to
      * @param nodeId      the node
@@ -521,8 +521,15 @@ public class DefaultFaultHandler implements FaultHandler {
             return CompletableFuture.completedFuture(RecoveryOutcome.NOT_RUN);
         }
 
-        // Check if recovery is possible
-        if (!recovery.canRecover(partitionId, this)) {
+        // Check if recovery is possible. A strategy that throws instead of answering is a recovery started and failed
+        RuntimeException refusal = null;
+        boolean accepted = true;
+        try {
+            accepted = recovery.canRecover(partitionId, this);
+        } catch (RuntimeException e) {
+            refusal = e;
+        }
+        if (!accepted) {
             log.warn("Recovery not possible for partition {} (canRecover=false)", partitionId);
             return CompletableFuture.completedFuture(RecoveryOutcome.DECLINED);
         }
@@ -549,7 +556,7 @@ public class DefaultFaultHandler implements FaultHandler {
             partitionId, recovery.getStrategyName());
 
         // Delegate to recovery strategy
-        return recovery.recover(partitionId, this)
+        return recover(recovery, partitionId, refusal)
             .thenApply(result -> {
                 long recoveryEndTime = now();
                 synchronized (state) {
@@ -574,6 +581,19 @@ public class DefaultFaultHandler implements FaultHandler {
                 log.error("Recovery threw exception for partition {}: {}", partitionId, ex.getMessage(), ex);
                 return RecoveryOutcome.FAILED;
             });
+    }
+
+    /** The strategy's recovery as a future: what it throws on this thread, or {@code refusal}, fails the future. */
+    private CompletableFuture<RecoveryResult> recover(PartitionRecovery recovery, UUID partitionId,
+                                                      RuntimeException refusal) {
+        if (refusal != null) {
+            return CompletableFuture.failedFuture(refusal);
+        }
+        try {
+            return Objects.requireNonNull(recovery.recover(partitionId, this), "the strategy returned no future");
+        } catch (RuntimeException e) {
+            return CompletableFuture.failedFuture(e);
+        }
     }
 
     @Override

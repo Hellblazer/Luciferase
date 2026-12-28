@@ -233,8 +233,9 @@ public interface FaultHandler {
      * starts: a partition marked healthy before that, while its strategy was being asked, is not recovered.
      *
      * @param partitionId partition to recover
-     * @return completes with what became of the recovery ({@link RecoveryOutcome}); a strategy that throws completes it
-     *         with {@link RecoveryOutcome#FAILED}
+     * @return completes with what became of the recovery ({@link RecoveryOutcome}). A strategy that throws, from
+     *         {@code canRecover} or from {@code recover}, on the calling thread or through its future, is a recovery
+     *         started that completes with {@link RecoveryOutcome#FAILED}, to be reported like any other
      * @throws IllegalStateException if no recovery registered for partition; thrown by this call, not through the
      *                               future
      */

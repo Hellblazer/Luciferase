@@ -87,12 +87,18 @@ import java.util.stream.Stream;
  * requester's: a ghost it leaves out of a complete answer is dropped. A ghost of an entity the responder's tree already
  * has one of in that cell replaces it.
  *
- * <p>So where a responder's answers are not complete, no answer retires the ghost of an entity that has gone. A round
- * asks about its cell while it causes a violation, and after {@link BalanceConfiguration#unconfirmedGhostRounds()} such
- * rounds of one balance without an answer listing it, the result names it
- * ({@link BalanceResult#unconfirmedGhosts()}). It stays held: over a publishing channel every round already fetches the
- * owner's whole set, which drops such a ghost (next paragraph), and over a channel that only pushes there is nothing
- * to ask for it again with. A ghost that causes no violation is not asked about, so it is neither counted nor named.
+ * <p>So where a responder's answers are not complete, no answer retires the ghost of an entity that has gone. The
+ * result may name it ({@link BalanceResult#unconfirmedGhosts()}), but only if this partition asks about it often
+ * enough. A request is sent only for a violation where the ghost is the coarser side, and asks about that ghost's
+ * cell and the local one, so a ghost is counted only if it is held in a cell so asked, or below one. A round counts
+ * when that request went out and was not reported failed, and no answer listed the ghost; after
+ * {@link BalanceConfiguration#unconfirmedGhostRounds()} such rounds of one balance it is named. Much is not named: a
+ * departed ghost finer than the local element beside it makes this partition refine its own element and sends no
+ * request, a ghost that causes no violation is not asked about for its own sake, over a publishing channel nothing is
+ * counted, and a balance with fewer asking rounds names nothing. An empty list is therefore no evidence that the
+ * ghosts held are current. A named ghost stays held: over a publishing channel every round already fetches the
+ * owner's whole set, which drops a departed entity's ghost (next paragraph), and over a channel that only pushes
+ * there is nothing to ask for it again with.
  *
  * <p>Where this partition has another's ghosts only as of its last fetch from it, {@link #setGhostRefetch} is set, and
  * every round after the first fetches before it looks for violations: a partition that subdivided in a round published
@@ -524,7 +530,10 @@ public class CrossPartitionBalancePhase<Key extends SpatialKey<Key>, ID extends 
             // Phase 4: apply returned domain ghost elements (the remote's refined children become finer local
             // ghosts). This stays ghost-only — the LOCAL SpatialIndex refinement is Phase 5.
             applyRefinementResponses(answers.byRank(), heldWhenAsked);
-            countUnconfirmed(unconfirmed, heldWhenAsked, answers.byRank());
+            var asked = new HashMap<>(heldWhenAsked);
+            asked.keySet().removeAll(unsent);
+            asked.keySet().removeAll(answers.failed());
+            countUnconfirmed(unconfirmed, asked, answers.byRank());
 
             // Phase 5 (Luciferase-m27q, B10c): consume the local refinement queue — for violations where the LOCAL
             // element is the coarser side (createRefinementRequests routed these to the queue, not the wire),
@@ -1004,12 +1013,18 @@ public class CrossPartitionBalancePhase<Key extends SpatialKey<Key>, ID extends 
         ResponseGhosts.retire(ghostLayer, held, response.ghostElements(), response.complete());
     }
 
-    /** One more round for each ghost that was asked about and that its rank's answer, if any, does not list. */
+    /**
+     * One more round for each ghost of a rank that {@code heldWhenAsked} names, the ranks whose request went out and
+     * was not reported failed, unless that rank's answer lists it. The empty response stands for a rank not reached.
+     */
     private void countUnconfirmed(Map<GhostElement<Key, ID, Content>, Integer> unconfirmed,
                                   Map<Integer, List<GhostElement<Key, ID, Content>>> heldWhenAsked,
                                   Map<Integer, RefinementResponse<Key, ID, Content>> answers) {
         heldWhenAsked.forEach((rank, held) -> {
             var answer = answers.get(rank);
+            if (answer != null && answer.isEmpty()) {
+                return;
+            }
             var listed = ResponseGhosts.listedIn(answer == null ? List.<GhostElement<Key, ID, Content>>of()
                                                                 : answer.ghostElements());
             for (var ghost : held) {
