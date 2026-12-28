@@ -26,6 +26,7 @@ import org.junit.jupiter.api.Test;
 import javax.vecmath.Point3f;
 import java.io.IOException;
 import java.nio.file.Files;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
@@ -75,16 +76,38 @@ public class TetreeDebuggerTest {
 
     @Test
     public void testTetTypeDistribution() {
-        var tetree = createSampleTetree();
-        var debugger = new TetreeDebugger<>(tetree);
-        
-        var distribution = debugger.visualizeTetTypeDistribution((byte) 3);
-        assertNotNull(distribution);
-        assertTrue(distribution.contains("Type Distribution"));
-        assertTrue(distribution.contains("Type 0") || distribution.contains("nodes"));
-        
-        System.out.println("\nTetree Type Distribution:");
-        System.out.println(distribution);
+        // In a cube of level 3 the six tetrahedra are told apart by the order of a point's offsets from the cube's
+        // anchor: type 0 is x>z>y, 1 is x>y>z, 2 is y>x>z, 3 is y>z>x, 4 is z>y>x, 5 is z>x>y. Both cubes here lie
+        // wholly in the root tetrahedron (x>z>y by whole cubes).
+        var side = 1 << 18;
+        var offsets = new int[][] { { 3, 1, 2 }, { 3, 2, 1 }, { 2, 3, 1 }, { 1, 3, 2 }, { 1, 2, 3 }, { 2, 1, 3 } };
+        var cubes = new int[][] { { 5, 1, 3 }, { 7, 0, 4 } };
+        var tetree = new Tetree<LongEntityID, String>(new SequentialLongIDGenerator(), 100, (byte) 4);
+        var nodes = new int[6];
+        var entities = new int[6];
+        for (var type = 0; type < 6; type++) {
+            for (var cube = 0; cube <= type % 2; cube++) { // odd types are in two cells, even types in one
+                nodes[type]++;
+                for (var i = 0; i <= type; i++) {
+                    var at = cubes[cube];
+                    var offset = offsets[type];
+                    tetree.insert(new Point3f(at[0] * side + offset[0] * 60_000 + i, at[1] * side + offset[1] * 60_000 + i,
+                                              at[2] * side + offset[2] * 60_000 + i), (byte) 3, "e");
+                    entities[type]++;
+                }
+            }
+        }
+
+        var distribution = new TetreeDebugger<>(tetree).visualizeTetTypeDistribution((byte) 3);
+
+        var total = Arrays.stream(nodes).sum();
+        var expected = new StringBuilder("Tetrahedral Type Distribution at Level 3\n")
+        .append("==========================================\n");
+        for (var type = 0; type < 6; type++) {
+            expected.append(String.format("Type %d (S%d): %3d nodes (%5.1f%%), %4d entities\n", type, type,
+                                          nodes[type], nodes[type] * 100.0 / total, entities[type]));
+        }
+        assertEquals(expected.toString(), distribution);
     }
 
     @Test

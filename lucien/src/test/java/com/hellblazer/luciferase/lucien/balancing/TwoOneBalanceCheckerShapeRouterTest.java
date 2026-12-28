@@ -232,6 +232,25 @@ class TwoOneBalanceCheckerShapeRouterTest {
         assertTrue(meetingPairs > 0 && apartPairs > 0, meetingPairs + " meeting, " + apartPairs + " apart");
     }
 
+    @Test
+    void aPairIsReportedOnceThoughTwoTreesHoldItsLocalCell() {
+        var coarse = descendants(new Tet(0, 0, 0, (byte) 0, (byte) 0), 1).get(0);
+        var own = descendants(coarse, 3).stream().map(Tet::tmIndex).collect(Collectors.toSet());
+        var fine = descendants(new Tet(0, 0, 0, (byte) 0, (byte) 0), 3).stream()
+                                                                       .filter(t -> !own.contains(t.tmIndex()))
+                                                                       .toList();
+        var meeting = fine.stream().filter(t -> meet(coarse, t)).count();
+        var forest = new Forest<TetreeKey<?>, LongEntityID, String>();
+        forest.addTree(tetreeOf(fine));
+        forest.addTree(tetreeOf(fine));
+
+        var violations = new TwoOneBalanceChecker<TetreeKey<?>, LongEntityID, String>().findViolations(
+        tetGhostLayer(coarse.tmIndex(), 2), forest);
+
+        assertTrue(meeting > 0, "precondition");
+        assertEquals(meeting, violations.size(), "one for each pair of cells, not one for each tree");
+    }
+
     /** The descendants of {@code tet} at {@code level}. */
     private static List<Tet> descendants(Tet tet, int level) {
         var cells = List.of(tet);

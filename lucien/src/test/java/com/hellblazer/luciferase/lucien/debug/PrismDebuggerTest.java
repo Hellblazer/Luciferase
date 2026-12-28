@@ -27,6 +27,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.util.Map;
 import java.util.Random;
+import java.util.TreeMap;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -74,16 +75,31 @@ public class PrismDebuggerTest {
 
     @Test
     public void testTriangularDistribution() {
-        var prism = createSamplePrism();
-        var debugger = new PrismDebugger<>(prism);
-        
-        var distribution = debugger.visualizeTriangularDistribution((byte) 3);
-        assertNotNull(distribution);
-        assertTrue(distribution.contains("Triangular Subdivision Distribution"));
-        assertTrue(distribution.contains("X-Axis") || distribution.contains("Distribution"));
-        
-        System.out.println("\nPrism Triangular Distribution:");
-        System.out.println(distribution);
+        // Cells of level 3 are 125 wide. Each cell (i, j, k) has j < i, so its points have y < x and lie in the lower
+        // half of the world, where a triangle's anchor is (i, j) and a segment's is k.
+        var cells = new int[][] { { 1, 0, 0 }, { 1, 0, 0 }, { 1, 0, 5 }, { 4, 0, 2 }, { 4, 2, 2 }, { 4, 2, 2 },
+                                  { 6, 2, 7 }, { 6, 5, 5 }, { 7, 5, 0 } };
+        var prism = new Prism<LongEntityID, String>(new SequentialLongIDGenerator(), 1000.0f, 8);
+        var x = new TreeMap<Integer, Integer>();
+        var y = new TreeMap<Integer, Integer>();
+        var z = new TreeMap<Integer, Integer>();
+        for (var cell : cells) {
+            prism.insert(new Point3f(cell[0] * 125 + 90, cell[1] * 125 + 30, cell[2] * 125 + 60), (byte) 3, "e");
+            x.merge(cell[0], 1, Integer::sum);
+            y.merge(cell[1], 1, Integer::sum);
+            z.merge(cell[2], 1, Integer::sum);
+        }
+
+        var distribution = new PrismDebugger<>(prism).visualizeTriangularDistribution((byte) 3);
+
+        var expected = new StringBuilder("Triangular Subdivision Distribution at Level 3\n")
+        .append("===============================================\n").append("X-Axis Distribution:\n");
+        x.forEach((at, n) -> expected.append(String.format("  X=%d: %d entities\n", at, n)));
+        expected.append("\nY-Axis Distribution:\n");
+        y.forEach((at, n) -> expected.append(String.format("  Y=%d: %d entities\n", at, n)));
+        expected.append("\nZ-Axis Distribution:\n");
+        z.forEach((at, n) -> expected.append(String.format("  Z=%d: %d entities\n", at, n)));
+        assertEquals(expected.toString(), distribution);
     }
 
     @Test
