@@ -416,8 +416,12 @@ public class ForestMonitor {
         private FaultTolerantDistributedForest<?, ?, ?> faultTolerantForest;
         private ForestHealthSnapshot.AlertThresholds alertThresholds;
         private int historySize = 100;
-        private LongSupplier timeSource = Clock.system()::currentTimeMillis;
+        private LongSupplier timeSource = millisOf(Clock.system());
         private final List<Consumer<ForestHealthSnapshot>> alertCallbacks = new ArrayList<>();
+
+        private static LongSupplier millisOf(Clock clock) {
+            return clock::currentTimeMillis;
+        }
 
         /**
          * Set the fault handler (required).
@@ -492,7 +496,7 @@ public class ForestMonitor {
          * (monitor + fault handler + failure detector) in deterministic tests (Luciferase-d2nxe).
          */
         public Builder withClock(Clock clock) {
-            this.timeSource = clock::currentTimeMillis;
+            this.timeSource = millisOf(clock);
             return this;
         }
 

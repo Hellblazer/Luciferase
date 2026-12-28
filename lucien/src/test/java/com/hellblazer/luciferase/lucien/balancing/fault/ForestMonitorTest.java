@@ -405,6 +405,34 @@ class ForestMonitorTest {
         assertThat(summary).contains("Latency:");
     }
 
+    // ========== Time Source Tests ==========
+
+    @Test
+    void snapshotsAreStampedByTheClockGivenToTheBuilder() {
+        var testClock = new com.hellblazer.luciferase.common.time.TestClock(42_000);
+        monitor = new ForestMonitor.Builder().withFaultHandler(faultHandler)
+                                             .withTopology(topology)
+                                             .withClock(testClock)
+                                             .build();
+
+        assertThat(monitor.getHealthSnapshot().timestampMs()).isEqualTo(42_000L);
+        testClock.advance(17);
+        monitor.poll();
+        assertThat(monitor.getHealthSnapshot().timestampMs()).isEqualTo(42_017L);
+    }
+
+    @Test
+    void snapshotsAreStampedByTheSystemClockWhenNoneIsGiven() {
+        monitor = new ForestMonitor.Builder().withFaultHandler(faultHandler).withTopology(topology).build();
+        var system = com.hellblazer.luciferase.common.time.Clock.system();
+
+        var before = system.currentTimeMillis();
+        var stamped = monitor.getHealthSnapshot().timestampMs();
+        var after = system.currentTimeMillis();
+
+        assertThat(stamped).isBetween(before, after);
+    }
+
     // ========== Helper Methods ==========
 
     private java.util.List<UUID> setupPartitions(int count) {
