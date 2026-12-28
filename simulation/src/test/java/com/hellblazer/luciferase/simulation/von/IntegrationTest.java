@@ -284,10 +284,13 @@ public class IntegrationTest {
             }
         }
 
-        // Verify remaining cluster is consistent
-        for (int i = 5; i < bubbles.size(); i++) {
+        // Verify remaining cluster is consistent: the five crashed are gone, the five others are not
+        for (int i = 0; i < bubbles.size(); i++) {
             Node bubble = bubbles.get(i);
-            if (index.get(bubble.id()) != null) {  // Still in index
+            if (i < 5) {
+                assertNull(index.get(bubble.id()), "bubble " + i + " crashed");
+            } else {
+                assertNotNull(index.get(bubble.id()), "bubble " + i + " did not crash");
                 float nc = calculateNC(bubble);
                 assertTrue(nc >= 0.8f,  // Relaxed during partition
                           String.format("NC %.2f should be >= 0.8 during partition", nc));
@@ -307,12 +310,12 @@ public class IntegrationTest {
         }
 
         // Verify cluster converges to consistent state
+        assertEquals(10, index.size(), "all ten are back");
         for (Node bubble : bubbles) {
-            if (index.get(bubble.id()) != null) {
-                float nc = calculateNC(bubble);
-                assertTrue(nc >= 0.85f,  // May take time to fully converge
-                          String.format("NC %.2f should be >= 0.85 after partition recovery", nc));
-            }
+            assertNotNull(index.get(bubble.id()));
+            float nc = calculateNC(bubble);
+            assertTrue(nc >= 0.85f,  // May take time to fully converge
+                      String.format("NC %.2f should be >= 0.85 after partition recovery", nc));
         }
     }
 
