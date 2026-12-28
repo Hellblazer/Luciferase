@@ -75,8 +75,8 @@ public class TemporalBoundingVolumeTest {
         assertEquals(originalBounds, tbv.getOriginalBounds());
         assertEquals(velocity, tbv.getVelocity());
         assertEquals(creationFrame, tbv.getCreationFrame());
-        assertTrue(tbv.getValidityDuration() > 0);
-        assertTrue(tbv.getExpansionFactor() >= 0);
+        assertEquals(60, tbv.getValidityDuration());
+        assertEquals(0.6f, tbv.getExpansionFactor(), 1e-6f); // base 0.1 plus 0.1 times the speed of 5
     }
 
     @Test

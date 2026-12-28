@@ -28,6 +28,7 @@ import javax.vecmath.Point3f;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static com.hellblazer.luciferase.lucien.forest.ForestTestUtil.awaitAdaptation;
 import static org.junit.jupiter.api.Assertions.*;
@@ -45,6 +46,8 @@ class AdaptiveForestQuiescenceTest {
     private final Semaphore held    = new Semaphore(0);
     /** One permit lets one held subdivision go on. */
     private final Semaphore release = new Semaphore(0);
+    /** Set when a held subdivision gave up waiting: the test then did not have the subdivision it thought it held. */
+    private final AtomicBoolean holdExpired = new AtomicBoolean();
 
     private AdaptiveForest<MortonKey, LongEntityID, String> forest;
 
@@ -54,6 +57,7 @@ class AdaptiveForestQuiescenceTest {
         if (forest != null) {
             forest.shutdown();
         }
+        assertFalse(holdExpired.get(), "a held subdivision was never released");
     }
 
     private AdaptiveForest<MortonKey, LongEntityID, String> forest(boolean autoSubdivision) {
@@ -89,7 +93,9 @@ class AdaptiveForestQuiescenceTest {
             if (event instanceof ForestEvent.TreeSubdivided) {
                 held.release();
                 try {
-                    release.tryAcquire(60, TimeUnit.SECONDS);
+                    if (!release.tryAcquire(60, TimeUnit.SECONDS)) {
+                        holdExpired.set(true);
+                    }
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
                 }

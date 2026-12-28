@@ -118,7 +118,7 @@ class ForestQueryLockTest {
         onNextWrite(far, NEW_B, () -> {
             writing.countDown();
             try {
-                release.await(20, TimeUnit.SECONDS);
+                assertTrue(release.await(20, TimeUnit.SECONDS), "the writer was never released");
             } catch (InterruptedException e) {
                 throw new AssertionError(e);
             }
