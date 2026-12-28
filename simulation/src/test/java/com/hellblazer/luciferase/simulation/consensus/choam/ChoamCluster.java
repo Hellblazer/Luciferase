@@ -126,7 +126,7 @@ final class ChoamCluster implements AutoCloseable {
         private final int                        index;
         private final ControlledIdentifierMember member;
         private final View                       view;
-        private final LedgerExecutor             ledger;
+        private final ClusterExecutor            executor;
         private final CHOAM                      choam;
         private final CompletableFuture<Void>    failure  = new CompletableFuture<>();
         private final List<ViewChange>           received = new CopyOnWriteArrayList<>();
@@ -143,7 +143,7 @@ final class ChoamCluster implements AutoCloseable {
             } catch (IOException e) {
                 throw new UncheckedIOException(e);
             }
-            this.ledger = new LedgerExecutor(directory);
+            this.executor = executors.make(member.getId(), directory);
             this.choam = createChoam(member, keepStores);
             view.register("choam-" + member.getId(), this::feed);
         }
@@ -189,9 +189,9 @@ final class ChoamCluster implements AutoCloseable {
             return new CHOAM(params.build(RuntimeParameters.newBuilder()
                                                            .setMember(member)
                                                            .setCommunications(fireflies.communications(index))
-                                                           .setProcessor(ledger)
-                                                           .setRestorer(ledger.restorer())
-                                                           .setCheckpointer(ledger.checkpointer())
+                                                           .setProcessor(executor)
+                                                           .setRestorer(executor.restorer())
+                                                           .setCheckpointer(executor.checkpointer())
                                                            .setOnFailure(failure)
                                                            .setContext(context)
                                                            .build()));
@@ -228,8 +228,12 @@ final class ChoamCluster implements AutoCloseable {
             return view;
         }
 
+        /** The ledger of a cluster built without {@link Builder#executors}. */
         LedgerExecutor ledger() {
-            return ledger;
+            if (executor instanceof LedgerExecutor ledger) {
+                return ledger;
+            }
+            throw new IllegalStateException("This cluster's nodes keep no ledger");
         }
 
         /** Completes if CHOAM reports that it has failed. */
@@ -282,6 +286,7 @@ final class ChoamCluster implements AutoCloseable {
     private final Founding                       founding;
     private final boolean                        feedViews;
     private final boolean                        blocksOnDisk;
+    private final ClusterExecutor.Factory        executors;
     private       Duration                       viewGossip = DEFAULT_VIEWS;
     private final TestClusterBuilder.TestCluster fireflies;
     private final int                            bias;
@@ -296,9 +301,11 @@ final class ChoamCluster implements AutoCloseable {
 
     private ChoamCluster(Path workDirectory, ChoamSettings settings, List<ControlledIdentifierMember> identities,
                          KERL.AppendKERL kerl, ClusterRouters routers, boolean feedViews, int bias,
-                         boolean blocksOnDisk, List<Digest> absent, Integer founderCount) {
+                         boolean blocksOnDisk, List<Digest> absent, Integer founderCount,
+                         ClusterExecutor.Factory executors) {
         this.bias = bias;
         this.blocksOnDisk = blocksOnDisk;
+        this.executors = executors;
         this.workDirectory = workDirectory;
         this.settings = settings;
         this.cardinality = identities.size();
@@ -390,6 +397,7 @@ final class ChoamCluster implements AutoCloseable {
         private       boolean                          absentFounder;
         private       Integer                          founderCount;
         private       Duration                         firstStart = FIRST_START;
+        private       ClusterExecutor.Factory          executors  = (member, directory) -> new LedgerExecutor(directory);
         private       Duration                         viewGossip = DEFAULT_VIEWS;
 
         private Builder(Path workDirectory) {
@@ -450,6 +458,12 @@ final class ChoamCluster implements AutoCloseable {
             return this;
         }
 
+        /** What each node applies the log to, in place of a {@link LedgerExecutor}. */
+        Builder executors(ClusterExecutor.Factory executors) {
+            this.executors = executors;
+            return this;
+        }
+
         /** Keep each block store, and with it the consensus keys, in memory. */
         Builder inMemoryBlockStores() {
             this.blocksOnDisk = false;
@@ -480,7 +494,7 @@ final class ChoamCluster implements AutoCloseable {
             var absent = absentFounder ? List.of(new ControlledIdentifierMember(stereotomy.newIdentifier()).getId())
                                        : List.<Digest>of();
             var cluster = new ChoamCluster(workDirectory, settings, identities, kerl, routers, feedViews, bias,
-                                           blocksOnDisk, absent, founderCount);
+                                           blocksOnDisk, absent, founderCount, executors);
             cluster.spares = stereotomy;
             cluster.viewGossip = viewGossip;
             return cluster;
@@ -534,8 +548,13 @@ final class ChoamCluster implements AutoCloseable {
 
     /** Start the Fireflies views and wait until every node has been told of the full view. */
     void startViews() throws InterruptedException {
-        fireflies.bootstrapAndStart(viewGossip, 30);
-        require(awaitViews(Duration.ofSeconds(30)), "The nodes were not given the full view");
+        startViews(Duration.ofSeconds(30));
+    }
+
+    /** As {@link #startViews()}, with more time for a large cluster. */
+    void startViews(Duration within) throws InterruptedException {
+        fireflies.bootstrapAndStart(viewGossip, (int) within.toSeconds());
+        require(awaitViews(within), "The nodes were not given the full view");
     }
 
     /** Start CHOAM on every node that has not been stopped. */
@@ -650,8 +669,13 @@ final class ChoamCluster implements AutoCloseable {
      * names exactly the running members.
      */
     boolean awaitViews(Duration timeout) {
-        var expected = running().stream().map(n -> n.member.getId()).collect(Collectors.toSet());
-        return Utils.waitForCondition((int) timeout.toMillis(), 20, () -> running().stream().allMatch(n -> {
+        return awaitViews(running(), timeout);
+    }
+
+    /** As {@link #awaitViews(Duration)}, for the nodes on one side of a split: their views name them and no other. */
+    boolean awaitViews(Collection<Node> on, Duration timeout) {
+        var expected = on.stream().map(n -> n.member.getId()).collect(Collectors.toSet());
+        return Utils.waitForCondition((int) timeout.toMillis(), 20, () -> on.stream().allMatch(n -> {
             var changes = feedViews ? n.applied : n.received;
             return !changes.isEmpty() && members(changes.getLast().context()).equals(expected);
         }));
@@ -669,14 +693,14 @@ final class ChoamCluster implements AutoCloseable {
     /** Wait until each of the nodes has applied every one of the transactions. */
     boolean awaitApplied(Collection<Node> on, Collection<Long> ids, Duration timeout) {
         return Utils.waitForCondition((int) timeout.toMillis(), 10,
-                                      () -> on.stream().allMatch(n -> ids.stream().allMatch(n.ledger::contains)));
+                                      () -> on.stream().allMatch(n -> ids.stream().allMatch(n.ledger()::contains)));
     }
 
     /** Wait until the nodes have applied the same transactions in the same order. */
     boolean awaitSameState(Collection<Node> on, Duration timeout) {
         return Utils.waitForCondition((int) timeout.toMillis(), 20, () -> on.stream()
-                                                                           .map(n -> n.ledger.chain() + "/"
-                                                                           + n.ledger.distinct())
+                                                                           .map(n -> n.ledger().chain() + "/"
+                                                                           + n.ledger().distinct())
                                                                            .distinct()
                                                                            .count() == 1);
     }
@@ -691,7 +715,7 @@ final class ChoamCluster implements AutoCloseable {
         var next = 0;
         while (System.nanoTime() < deadline) {
             var missing = ids.stream()
-                             .filter(id -> !observers.stream().allMatch(n -> n.ledger.contains(id)))
+                             .filter(id -> !observers.stream().allMatch(n -> n.ledger().contains(id)))
                              .toList();
             if (missing.isEmpty()) {
                 return true;
@@ -719,7 +743,7 @@ final class ChoamCluster implements AutoCloseable {
             var future = via.submit(txn, 64, within);
             asked.add(txn);
             Utils.waitForCondition(1_000, 10, () -> {
-                asked.stream().filter(via.ledger::contains).findFirst().ifPresent(first::set);
+                asked.stream().filter(via.ledger()::contains).findFirst().ifPresent(first::set);
                 return first.get() >= 0;
             });
             if (future.state() == Future.State.FAILED) {
