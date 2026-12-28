@@ -237,7 +237,8 @@ public final class BinaryFrameCodec {
      * Encode a frame using a SpatialKey directly.
      * <p>
      * MortonKey  uses {@code getMortonCode()} as the key long value.
-     * TetreeKey  uses {@code getLowBits()} as the key long value (CompactTetreeKey wire representation).
+     * TetreeKey  uses {@code getLowBits()} as the key long value, which holds the whole key only up to level
+     * {@value #MAX_TET_LEVEL}: see {@link #canEncode}.
      *
      * @param key          the spatial key to encode
      * @param type         the build type (ESVO or ESVT)
@@ -254,6 +255,24 @@ public final class BinaryFrameCodec {
         buffer.put(data);
         buffer.position(0);
         return buffer;
+    }
+
+    /** The deepest TetreeKey level the 64-bit key field holds: 6 bits a level. */
+    private static final int MAX_TET_LEVEL = 10;
+
+    /**
+     * Whether a frame can carry {@code key}. A TetreeKey below level {@value #MAX_TET_LEVEL} takes up to 126 bits
+     * and the key field has 64, so those keys cannot be sent; {@link #encodeWithKey} refuses them.
+     *
+     * @param key the spatial key
+     * @return true for a MortonKey, and for a TetreeKey of level {@value #MAX_TET_LEVEL} or less
+     */
+    public static boolean canEncode(SpatialKey<?> key) {
+        return switch (key) {
+            case com.hellblazer.luciferase.lucien.octree.MortonKey mk -> true;
+            case com.hellblazer.luciferase.lucien.tetree.TetreeKey<?> tk -> tk.getLevel() <= MAX_TET_LEVEL;
+            default -> false;
+        };
     }
 
     /**
@@ -288,12 +307,14 @@ public final class BinaryFrameCodec {
      * Extract the 64-bit wire representation of a SpatialKey.
      */
     private static long keyLong(SpatialKey<?> key) {
+        if (!canEncode(key)) {
+            throw new IllegalArgumentException("Key not representable in the 64-bit wire key field (a TetreeKey is up "
+                                               + "to level " + MAX_TET_LEVEL + "): " + key);
+        }
         return switch (key) {
             case com.hellblazer.luciferase.lucien.octree.MortonKey mk -> mk.getMortonCode();
-            // ExtendedTetreeKey extends CompactTetreeKey: refused first, or its high bits would be dropped silently
-            case com.hellblazer.luciferase.lucien.tetree.ExtendedTetreeKey tk -> throw new IllegalArgumentException(
-                "ExtendedTetreeKey not supported at wire level (use level 0-10 only): " + key.getClass());
-            case com.hellblazer.luciferase.lucien.tetree.CompactTetreeKey tk -> tk.getLowBits();
+            // by level, not class: an ExtendedTetreeKey this shallow (a level 11 key's parent) has no high bits
+            case com.hellblazer.luciferase.lucien.tetree.TetreeKey<?> tk -> tk.getLowBits();
             default -> throw new IllegalArgumentException("Unknown key type: " + key.getClass());
         };
     }

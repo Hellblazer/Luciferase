@@ -268,6 +268,22 @@ class BinaryFrameCodecTest {
     }
 
     /**
+     * An ExtendedTetreeKey at level 10 or less, as the parent of a level 11 key is, fits the 64-bit key field.
+     */
+    @Test
+    void anExtendedKeyAtACarriableLevelIsEncoded() {
+        var parent = com.hellblazer.luciferase.lucien.tetree.TetreeKey.create((byte) 11, 5L << 6, 0L).parent();
+        assertInstanceOf(com.hellblazer.luciferase.lucien.tetree.ExtendedTetreeKey.class, parent);
+        assertEquals(10, parent.getLevel());
+
+        var header = BinaryFrameCodec.decodeHeader(
+            BinaryFrameCodec.encodeWithKey(parent, RegionBuilder.BuildType.ESVT, 1L, new byte[] { 1 }));
+
+        assertEquals(10, header.level());
+        assertEquals(parent, com.hellblazer.luciferase.lucien.tetree.TetreeKey.create(header.level(), header.key(), 0L));
+    }
+
+    /**
      * Test 11: encodeWithKey using ExtendedTetreeKey must throw IllegalArgumentException.
      * ExtendedTetreeKey (levels 11-21) is not representable in the 64-bit wire key field.
      */
