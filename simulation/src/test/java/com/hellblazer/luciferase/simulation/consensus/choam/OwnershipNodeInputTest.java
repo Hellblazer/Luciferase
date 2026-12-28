@@ -12,6 +12,7 @@ import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.luciferase.lucien.ownership.proto.HandoverStateRecord;
 import com.hellblazer.luciferase.simulation.consensus.choam.EntityHistory.Incarnation;
+import com.hellblazer.luciferase.simulation.consensus.ownership.Arrival;
 import com.hellblazer.luciferase.simulation.consensus.ownership.Batch;
 import com.hellblazer.luciferase.simulation.consensus.ownership.BatchId;
 import com.hellblazer.luciferase.simulation.consensus.ownership.EntityState;
@@ -31,6 +32,7 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Random;
 import java.util.Set;
+import java.util.UUID;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
@@ -52,6 +54,7 @@ class OwnershipNodeInputTest {
 
     private static final Digest      SELF   = DigestAlgorithm.DEFAULT.digest("A");
     private static final Digest      SENDER = DigestAlgorithm.DEFAULT.digest("B");
+    private static final Digest      OTHER  = DigestAlgorithm.DEFAULT.digest("C");
     private static final EntityState STATE  = new EntityState(new Point3d(1, 1, 1), new Vector3f(1, 0, 0),
                                                               EntityType.PREY, 0, 0, null, null, null);
 
@@ -131,6 +134,36 @@ class OwnershipNodeInputTest {
         assertEquals(entities.stream().collect(Collectors.toSet()), node.glance().running());
     }
 
+    /**
+     * The entity went to the node, back and to it again, and the map waits for the state of the third move. While the lock
+     * is held its sender's late copy of the first move's state comes, then the state that is waited for, and then one from
+     * a node that owes nothing. What is kept is the newest from each sender: the oldest, or the last to come from anyone,
+     * would leave the entity waiting.
+     */
+    @Test
+    void ofTheStatesThatWaitTheNewestOfEachSenderIsKept() throws InterruptedException {
+        var node = attached();
+        var run = applyMoves(node, List.of("e")); // to the node: version 1
+        sayItHasAndGiveBack(node, new BatchId(SELF, run, 1), SENDER, 1);
+        sayItHasAndGiveBack(node, new BatchId(SENDER, 5, 2), SELF, 2);
+        assertEquals(3, node.glance().owned().get("e").awaited().version());
+
+        log.lock().lock();
+        try {
+            var sender = Thread.ofVirtual().start(() -> {
+                node.receive(SENDER, state("e", 1));
+                node.receive(SENDER, state("e", 3));
+                node.receive(OTHER, state("e", 3));
+            });
+            assertTrue(sender.join(Duration.ofSeconds(10)), "a message waits for the lock");
+            assertEquals(2, node.statesToTakeIn(), "one from each sender");
+        } finally {
+            log.lock().unlock();
+        }
+        node.receive(SENDER, state("unrelated"));
+        assertEquals(Set.of("e"), node.glance().running());
+    }
+
     /** The block that applies the move takes the state in: it does not wait for another message. */
     @Test
     void aStateThatCameBeforeItsMoveWhileTheLockWasHeldIsTakenUpWhenTheMoveIsApplied() throws InterruptedException {
@@ -173,7 +206,11 @@ class OwnershipNodeInputTest {
     }
 
     private static byte[] state(String entity) {
-        return OwnershipCodec.encode(new HandoverState(entity, 1, STATE));
+        return state(entity, 1);
+    }
+
+    private static byte[] state(String entity, long version) {
+        return OwnershipCodec.encode(new HandoverState(entity, version, STATE));
     }
 
     private OwnershipSpace space;
@@ -186,10 +223,25 @@ class OwnershipNodeInputTest {
         return node;
     }
 
-    /** Moves of these entities to the node are applied, and their states have not come. */
-    private void applyMoves(OwnershipNode node, List<String> entities) {
+    /** The owner of {@code e} says in this batch that it has the state of that version, and moves it to the other. */
+    private void sayItHasAndGiveBack(OwnershipNode node, BatchId batch, Digest to, long version) {
+        node.decided(new Batch(Batch.FORMAT, batch, false, List.of(), null, 0,
+                               List.of(new Move("e", version, batch.node(), to, bubbleOf(to), STATE, null)), List.of(),
+                               List.of(new Arrival("e", version)), List.of(), 0), version + 3);
+    }
+
+    private UUID bubbleOf(Digest owner) {
+        return space.placement().stream().filter(e -> e.node().equals(owner)).findFirst().orElseThrow().bubble();
+    }
+
+    /**
+     * Moves of these entities to the node are applied, and their states have not come.
+     *
+     * @return the node's run
+     */
+    private long applyMoves(OwnershipNode node, List<String> entities) {
         var run = new Random(1L).nextLong(); // the node's, from its seed
-        var bubble = space.placement().stream().filter(e -> e.node().equals(SELF)).findFirst().orElseThrow().bubble();
+        var bubble = bubbleOf(SELF);
         node.decided(new Batch(Batch.FORMAT, new BatchId(SENDER, 5, 0), false, space.placement(), null, 0, List.of(),
                                List.of(), 0), 1);
         node.decided(new Batch(Batch.FORMAT, new BatchId(SELF, run, 0), false, List.of(), null, 0, List.of(),
@@ -197,6 +249,7 @@ class OwnershipNodeInputTest {
         var moves = entities.stream().map(id -> new Move(id, 0, SENDER, SELF, bubble, STATE, null)).toList();
         node.decided(new Batch(Batch.FORMAT, new BatchId(SENDER, 5, 1), false, List.of(), null, 0, moves, List.of(),
                                0), 3);
+        return run;
     }
 
     @Test
