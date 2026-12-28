@@ -64,7 +64,8 @@ import java.util.stream.Collectors;
  * its consensus keys and what it has voted on. It may start again only after the others have left it out of their views.
  * <p>
  * The others may also vote it out while it runs, when it has not answered them for a while. Its view takes no more part
- * then ({@link View#votedOut()}), so it stops that one and joins them with a new one. Its CHOAM keeps running.
+ * then, and if they tell it ({@link View#votedOut()}), it stops that one and joins them with a new one. Its CHOAM keeps
+ * running.
  *
  * @author hal.hildebrand
  */
@@ -220,8 +221,11 @@ final class NetworkNode implements GroupMember, AutoCloseable {
         }, Duration.ofMillis(plan.viewGossip()), seeds);
     }
 
-    /** A view that was voted out takes no more part. A new one joins as a node does that starts again. */
-    private synchronized void comeBack() {
+    /**
+     * A view that was voted out takes no more part. A new one joins as a node does that starts again. The view calls this;
+     * a test calls it to make it fail.
+     */
+    synchronized void comeBack() {
         if (closed) {
             return;
         }

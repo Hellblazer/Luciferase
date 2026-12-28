@@ -31,9 +31,12 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
 import java.util.function.Predicate;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -70,6 +73,31 @@ class OwnershipNodesTest {
     void theSlowestPaceThatPrepareIsGivenIsWhatANodesEtherealIsSetTo() throws IOException {
         assertEquals(Duration.ZERO, paceAfter("usual", Map.of()), "no rest unless asked for");
         assertEquals(Duration.ofSeconds(1), paceAfter("resting", Map.of("slowestPace", "1000")));
+    }
+
+    /**
+     * The node is told that it was voted out, and what it does first to come back throws. The check that a running node
+     * makes then ends it, and says why.
+     */
+    @Test
+    @Timeout(60)
+    void aNodeThatCannotJoinAgainFailsAndSaysWhy() throws IOException {
+        var home = System.getProperty("user.home"); // a NetworkNode makes its directory the home
+        var endpoints = IntStream.range(0, 4).mapToObj(i -> EndpointProvider.allocatePort())
+                                 .collect(Collectors.joining(","));
+        OwnershipNodeMain.prepare(world, new HashMap<>(Map.of("nodes", endpoints)));
+        Runnable votedOut = () -> {
+            throw new IllegalStateException("it cannot be written down");
+        };
+        try (var node = new NetworkNode(WorldPlan.read(world), 0, directory(0), null, new LedgerExecutor(directory(0)),
+                                        members -> { }, (from, message) -> { }, votedOut)) {
+            assertDoesNotThrow(() -> OwnershipNodeMain.requireUp(node));
+            node.comeBack();
+            var ended = assertThrows(IllegalStateException.class, () -> OwnershipNodeMain.requireUp(node));
+            assertTrue(ended.getMessage().contains("it cannot be written down"), ended.getMessage());
+        } finally {
+            System.setProperty("user.home", home);
+        }
     }
 
     /** Prepare a world with these options, and read what a node of it would give its CHOAM. */
