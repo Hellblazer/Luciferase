@@ -165,16 +165,21 @@ class PyramidIndexConstructionTest {
     void doesFrustumIntersectNode_phaseE_implemented() {
         // Phase E: doesFrustumIntersectNode must not throw (real implementation active)
         var frustum = minimalFrustum();
-        assertDoesNotThrow(() -> index.doesFrustumIntersectNode(PyramidKey.getRoot(), frustum),
-                           "Phase E: doesFrustumIntersectNode must not throw");
+        // every point of the root cell has x >= 0, on the outer side of the plane at x = -50 whose normal is +x
+        assertFalse(assertDoesNotThrow(() -> index.doesFrustumIntersectNode(PyramidKey.getRoot(), frustum),
+                                       "Phase E: doesFrustumIntersectNode must not throw"));
     }
 
     @Test
     void getFrustumTraversalOrder_phaseE_implemented() {
         // Phase E: getFrustumTraversalOrder must not throw (real implementation active)
         var frustum = minimalFrustum();
-        assertDoesNotThrow(() -> index.getFrustumTraversalOrder(frustum, new Point3f(0, 0, 0)),
-                           "Phase E: getFrustumTraversalOrder must not throw");
+        index.insert(new Point3f(100, 100, 100), (byte) 5, "entity");
+
+        var order = assertDoesNotThrow(() -> index.getFrustumTraversalOrder(frustum, new Point3f(0, 0, 0)),
+                                       "Phase E: getFrustumTraversalOrder must not throw");
+
+        assertEquals(1, order.count(), "the one occupied node");
     }
 
     @Test
@@ -213,9 +218,13 @@ class PyramidIndexConstructionTest {
     @Test
     void addNeighboringNodes_phaseE_doesNotThrow() {
         // Phase E: addNeighboringNodes must not throw (real implementation active)
-        assertDoesNotThrow(() -> index.addNeighboringNodes(PyramidKey.getRoot(), new java.util.LinkedList<>(),
-                                                           new java.util.HashSet<>()),
+        var toVisit = new java.util.LinkedList<PyramidKey>();
+        assertDoesNotThrow(() -> index.addNeighboringNodes(PyramidKey.getRoot(), toVisit, new java.util.HashSet<>()),
                            "Phase E: addNeighboringNodes must not throw");
+        // a pyramid refines into six pyramids and four tets, and the root has two pyramids
+        assertEquals(12, java.util.Set.copyOf(toVisit).size(), "the level-1 pyramid cells: " + toVisit);
+        assertEquals(12, toVisit.size());
+        assertTrue(toVisit.stream().allMatch(k -> k.getLevel() == 1), "all at level 1: " + toVisit);
     }
 
     // ===== 4. Sub-interface compile-time conformance (cast checks — no runtime assertion needed) =====

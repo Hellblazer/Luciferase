@@ -614,12 +614,24 @@ public class BalanceCoordinatorClient {
     public void shutdown() {
         log.info("Shutting down BalanceCoordinatorClient for rank {}", currentRank);
 
-        // Close all active streams
-        activeStreams.keySet().forEach(this::closeStream);
-
-        // Shutdown all batch queues
+        // Shutdown all batch queues: their pending requests are submitted to the virtual executor
         batchQueues.values().forEach(BatchQueue::shutdown);
         batchQueues.clear();
+
+        // Let what was submitted be sent while the channels and stubs are still there
+        // (long window: virtual threads may be mid-call)
+        virtualExecutor.shutdown();
+        try {
+            if (!virtualExecutor.awaitTermination(10, TimeUnit.SECONDS)) {
+                virtualExecutor.shutdownNow();
+            }
+        } catch (InterruptedException e) {
+            virtualExecutor.shutdownNow();
+            Thread.currentThread().interrupt();
+        }
+
+        // Close all active streams
+        activeStreams.keySet().forEach(this::closeStream);
 
         // Shutdown all channels
         channels.values().forEach(channel -> {
@@ -646,17 +658,6 @@ public class BalanceCoordinatorClient {
             }
         } catch (InterruptedException e) {
             batchScheduler.shutdownNow();
-            Thread.currentThread().interrupt();
-        }
-
-        // Shutdown virtual thread executor (longer window — virtual threads may be mid-submit)
-        virtualExecutor.shutdown();
-        try {
-            if (!virtualExecutor.awaitTermination(10, TimeUnit.SECONDS)) {
-                virtualExecutor.shutdownNow();
-            }
-        } catch (InterruptedException e) {
-            virtualExecutor.shutdownNow();
             Thread.currentThread().interrupt();
         }
     }

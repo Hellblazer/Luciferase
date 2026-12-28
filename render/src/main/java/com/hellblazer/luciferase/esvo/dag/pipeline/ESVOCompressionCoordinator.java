@@ -59,7 +59,7 @@ public class ESVOCompressionCoordinator {
     private static final Logger log = LoggerFactory.getLogger(ESVOCompressionCoordinator.class);
 
     private CompressionConfiguration config;
-    private final DAGPipelineAdapter adapter;
+    private       DAGPipelineAdapter       adapter;
 
     // State tracking
     private final Map<String, CompressibleOctreeData> compressedCache = new ConcurrentHashMap<>();
@@ -212,6 +212,7 @@ public class ESVOCompressionCoordinator {
             throw new IllegalArgumentException("Configuration must not be null");
         }
         this.config = newConfig;
+        this.adapter = new DAGPipelineAdapter(newConfig);
         log.info("Updated compression configuration");
     }
 

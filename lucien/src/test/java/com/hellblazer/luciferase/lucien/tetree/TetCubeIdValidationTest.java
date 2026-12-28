@@ -83,18 +83,21 @@ public class TetCubeIdValidationTest {
         int z = 0x10000000;
 
         // Can only test at valid coordinates for root tetrahedron
-        Tet tet = new Tet(0, 0, 0, (byte) 0, (byte) 0);
+        // one coordinate bit per level: x at level 1, y at level 2, z at level 3
+        Tet tet = new Tet(1 << 20, 1 << 19, 1 << 18, (byte) 3, (byte) 0);
+        byte[] expected = { 0, 1, 2, 4 };
 
         System.out.printf("\nTesting coordinate (%d, %d, %d) across levels:\n", 0, 0, 0);
         System.out.println("Level | h         | cubeId | Binary");
         System.out.println("------|-----------|--------|-------");
 
-        for (byte level = 0; level < 10; level++) {
+        for (byte level = 0; level < 4; level++) {
             int h = 1 << (MortonCurve.MAX_REFINEMENT_LEVEL - level);
             byte cubeId = tet.cubeId(level);
 
             System.out.printf("%5d | %9d | %6d | %s\n", level, h, cubeId,
                               String.format("%3s", Integer.toBinaryString(cubeId)).replace(' ', '0'));
+            org.junit.jupiter.api.Assertions.assertEquals(expected[level], cubeId, "level " + level);
         }
     }
 

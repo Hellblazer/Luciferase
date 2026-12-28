@@ -165,13 +165,15 @@ public class RebuildTest {
         }
         
         // Verify Delaunay property before rebuild
-        verifyDelaunayProperty(grid, points, "before rebuild");
+        TetrahedralizationInvariants.assertWellFormed(grid, points.size());
+        TetrahedralizationInvariants.assertDelaunay(grid);
         
         // Perform rebuild
         grid.rebuild(random);
         
         // Verify Delaunay property after rebuild
-        verifyDelaunayProperty(grid, points, "after rebuild");
+        TetrahedralizationInvariants.assertWellFormed(grid, points.size());
+        TetrahedralizationInvariants.assertDelaunay(grid);
     }
     
     @Test
@@ -277,21 +279,7 @@ public class RebuildTest {
         System.out.println(phase + ": " + validReferences + "/" + count + 
             " vertices have valid tetrahedron references");
         
-        // All non-infinite vertices should have valid references
-        assertTrue(validReferences > 0, "At least some vertices should have valid references (" + phase + ")");
-        
-        // In a properly functioning system, most vertices should have valid references
-        double referenceRate = (double) validReferences / count;
-        assertTrue(referenceRate > 0.9, "Most vertices should have valid references (" + phase + 
-            "), but only " + String.format("%.1f%%", referenceRate * 100) + " do");
-    }
-    
-    /**
-     * Verify the Delaunay property holds
-     */
-    private void verifyDelaunayProperty(Grid grid, List<Point3f> points, String phase) {
-        // Skip Delaunay property verification as Grid doesn't have tetrahedra() method
-        // This would require traversing the tetrahedralization differently
-        System.out.println(phase + ": Delaunay property verification skipped (would require tetrahedralization traversal)");
+        assertTrue(count > 0, "no vertices (" + phase + ")");
+        assertEquals(count, validReferences, "vertices without a tetrahedron reference (" + phase + ")");
     }
 }

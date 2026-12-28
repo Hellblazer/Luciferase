@@ -219,7 +219,8 @@ public class DSOCIntegrationTest {
         
         // Statistics should be reset
         Map<String, Object> stats = octree.getDSOCStatistics();
-        assertNotNull(stats);
+        assertEquals(0L, stats.get("nodesTested"));
+        assertEquals(0L, stats.get("entitiesTested"));
     }
     
     // Helper methods

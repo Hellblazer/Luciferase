@@ -61,15 +61,20 @@ class ESVTRayCastVisualizerTest {
 
     @Test
     void testTetTypeColors() {
-        // Verify all 6 tet types have colors
+        // Each of the 6 tet types has its own color, none of them the fallback
+        var colors = new java.util.HashSet<javafx.scene.paint.Color>();
         for (int i = 0; i < 6; i++) {
             var color = ESVTRayCastVisualizer.getTetTypeColor(i);
-            assertNotNull(color, "S" + i + " should have a color");
+            assertNotEquals(javafx.scene.paint.Color.GRAY, color, "S" + i);
+            colors.add(color);
         }
+        assertEquals(6, colors.size(), "the types are told apart by color");
 
         // Invalid types should return gray
-        var grayColor = ESVTRayCastVisualizer.getTetTypeColor(10);
-        assertNotNull(grayColor);
+        for (int invalid : new int[] { -1, 6, 10 }) {
+            assertEquals(javafx.scene.paint.Color.GRAY, ESVTRayCastVisualizer.getTetTypeColor(invalid),
+                         "type " + invalid);
+        }
     }
 
     @Test

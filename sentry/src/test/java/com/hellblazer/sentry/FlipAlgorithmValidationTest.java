@@ -283,6 +283,9 @@ public class FlipAlgorithmValidationTest {
         
         System.out.printf("Degenerate tetrahedra: %d out of %d%n", 
             degenerateCount, tets.size());
+        // 4 near-coplanar, 1 above, 5 on a line and 2 off it
+        TetrahedralizationInvariants.assertWellFormed(grid, 12);
+        TetrahedralizationInvariants.assertDelaunay(grid);
     }
     
     // Helper method to verify topological consistency

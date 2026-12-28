@@ -112,19 +112,16 @@ class BeamMetricsOverlayTest extends JavaFXTestBase {
         runOnFxThreadAndWait(() -> {
             var overlay = new BeamMetricsOverlay();
 
-            // Test all positions
-            overlay.setPosition(OverlayPosition.TOP_LEFT);
-            // No direct way to verify alignment, but should not throw
-            assertDoesNotThrow(() -> overlay.setPosition(OverlayPosition.TOP_LEFT));
-
-            overlay.setPosition(OverlayPosition.TOP_RIGHT);
-            assertDoesNotThrow(() -> overlay.setPosition(OverlayPosition.TOP_RIGHT));
-
-            overlay.setPosition(OverlayPosition.BOTTOM_LEFT);
-            assertDoesNotThrow(() -> overlay.setPosition(OverlayPosition.BOTTOM_LEFT));
-
-            overlay.setPosition(OverlayPosition.BOTTOM_RIGHT);
-            assertDoesNotThrow(() -> overlay.setPosition(OverlayPosition.BOTTOM_RIGHT));
+            var content = overlay.getChildren().get(0);
+            var expected = java.util.Map.of(OverlayPosition.TOP_LEFT, javafx.geometry.Pos.TOP_LEFT,
+                                            OverlayPosition.TOP_RIGHT, javafx.geometry.Pos.TOP_RIGHT,
+                                            OverlayPosition.BOTTOM_LEFT, javafx.geometry.Pos.BOTTOM_LEFT,
+                                            OverlayPosition.BOTTOM_RIGHT, javafx.geometry.Pos.BOTTOM_RIGHT);
+            for (var position : OverlayPosition.values()) {
+                overlay.setPosition(position);
+                assertEquals(expected.get(position), javafx.scene.layout.StackPane.getAlignment(content),
+                             position.name());
+            }
         });
     }
 

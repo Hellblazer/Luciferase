@@ -130,75 +130,46 @@ public class HilbertCurveComparator implements Comparator<Vector3f> {
     }
     
     /**
-     * Convert 3D coordinates to Hilbert curve index.
-     * Based on the algorithm from "Compact Hilbert Indices" by Chris Hamilton.
+     * Convert 3D coordinates to Hilbert curve index: the transpose form of J. Skilling, "Programming the Hilbert
+     * curve" (AIP Conference Proceedings 707, 2004), with its bits interleaved, x first.
      */
     private long coordinatesToHilbert(long x, long y, long z) {
-        long hilbert = 0;
-        
-        // Process each bit level
-        for (int i = bitsPerDim - 1; i >= 0; i--) {
-            long mask = 1L << i;
-            
-            // Extract current bits
-            long xBit = (x & mask) != 0 ? 1 : 0;
-            long yBit = (y & mask) != 0 ? 1 : 0;
-            long zBit = (z & mask) != 0 ? 1 : 0;
-            
-            // Compute the 3-bit index for this level
-            long index = (xBit << 2) | (yBit << 1) | zBit;
-            
-            // Apply Hilbert curve transformation
-            long h = hilbertPattern(index);
-            hilbert = (hilbert << 3) | h;
-            
-            // Transform coordinates for next level based on current subcube
-            long[] transformed = transformCoordinates(x, y, z, index, mask);
-            x = transformed[0];
-            y = transformed[1];
-            z = transformed[2];
+        long[] axes = { x, y, z };
+        long top = 1L << (bitsPerDim - 1);
+
+        // Undo, from the coarsest level down, the reflections and exchanges of the sub-cubes
+        for (long q = top; q > 1; q >>= 1) {
+            long low = q - 1;
+            for (int i = 0; i < 3; i++) {
+                if ((axes[i] & q) != 0) {
+                    axes[0] ^= low;
+                } else {
+                    long swap = (axes[0] ^ axes[i]) & low;
+                    axes[0] ^= swap;
+                    axes[i] ^= swap;
+                }
+            }
         }
-        
+
+        // Gray encode
+        axes[1] ^= axes[0];
+        axes[2] ^= axes[1];
+        long flip = 0;
+        for (long q = top; q > 1; q >>= 1) {
+            if ((axes[2] & q) != 0) {
+                flip ^= q - 1;
+            }
+        }
+
+        long hilbert = 0;
+        for (int bit = bitsPerDim - 1; bit >= 0; bit--) {
+            for (int i = 0; i < 3; i++) {
+                hilbert = (hilbert << 1) | (((axes[i] ^ flip) >>> bit) & 1);
+            }
+        }
         return hilbert;
     }
-    
-    /**
-     * Get the Hilbert pattern for a 3-bit index.
-     * This defines the order in which subcubes are visited.
-     */
-    private long hilbertPattern(long index) {
-        // Standard 3D Hilbert curve traversal pattern
-        long[] pattern = {0, 1, 3, 2, 7, 6, 4, 5};
-        return pattern[(int)index];
-    }
-    
-    /**
-     * Transform coordinates based on which subcube we're in.
-     * This implements the rotation and reflection operations of the Hilbert curve.
-     */
-    private long[] transformCoordinates(long x, long y, long z, long index, long mask) {
-        switch ((int)index) {
-            case 0: // No transformation
-                return new long[]{x, y, z};
-            case 1: // Swap X and Z
-                return new long[]{z, y, x};
-            case 2: // Swap X and Z
-                return new long[]{z, y, x};
-            case 3: // Rotate around Y
-                return new long[]{mask - 1 - x, y, mask - 1 - z};
-            case 4: // Rotate around Y
-                return new long[]{mask - 1 - x, y, mask - 1 - z};
-            case 5: // Swap X and Z, invert
-                return new long[]{mask - 1 - z, y, mask - 1 - x};
-            case 6: // Swap X and Z, invert
-                return new long[]{mask - 1 - z, y, mask - 1 - x};
-            case 7: // No transformation
-                return new long[]{x, y, z};
-            default:
-                throw new IllegalStateException("Invalid index: " + index);
-        }
-    }
-    
+
     /**
      * Create a comparator for points in a cube centered at origin.
      * 

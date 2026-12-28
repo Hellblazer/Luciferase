@@ -179,36 +179,27 @@ public class VisibilityStateManagerTest {
     
     @Test
     void testTBVPruning() {
-        var config = DSOCConfiguration.defaultConfig();
-        manager = new VisibilityStateManager<>(config);
-        
-        // Create multiple entities with TBVs
         var bounds = new EntityBounds(new Point3f(0, 0, 0), new Point3f(10, 10, 10));
-        var shortStrategy = new FixedDurationTBVStrategy(20);
-        var longStrategy = new FixedDurationTBVStrategy(100);
-        
-        for (int i = 1; i <= 3; i++) {
-            var entityId = new LongEntityID(i);
-            manager.updateVisibility(entityId, true, 100);
-            
-            var dynamics = new EntityDynamics();
-            dynamics.updatePosition(new Point3f(0, 0, 0), 100);
-            dynamics.updatePosition(new Point3f(10, 0, 0), 101);
-            
-            // Use different strategies
-            var strategy = i <= 2 ? shortStrategy : longStrategy;
-            config = DSOCConfiguration.defaultConfig()
-                .withTBVStrategy(strategy);
-            manager = new VisibilityStateManager<>(config);
-            
-            manager.updateVisibility(entityId, true, 100);
-            manager.createTBV(entityId, dynamics, bounds, 100);
+
+        // TBVs made at frame 100: those lasting 20 frames are gone by 125, those lasting 100 are not
+        for (int duration : new int[] { 20, 100 }) {
+            manager = new VisibilityStateManager<>(
+            DSOCConfiguration.defaultConfig().withTBVStrategy(new FixedDurationTBVStrategy(duration)));
+            for (int i = 1; i <= 3; i++) {
+                var entityId = new LongEntityID(i);
+                manager.updateVisibility(entityId, true, 100);
+
+                var dynamics = new EntityDynamics();
+                dynamics.updatePosition(new Point3f(0, 0, 0), 100);
+                dynamics.updatePosition(new Point3f(10, 0, 0), 101);
+                org.junit.jupiter.api.Assertions.assertNotNull(manager.createTBV(entityId, dynamics, bounds, 100));
+            }
+
+            var expired = manager.pruneExpiredTBVs(125);
+
+            org.junit.jupiter.api.Assertions.assertEquals(duration == 20 ? 3 : 0, expired.size(),
+                                                          "expired at duration " + duration);
         }
-        
-        // Prune at frame 125 - should expire short TBVs
-        var expired = manager.pruneExpiredTBVs(125);
-        // Note: Since we recreated manager, this test needs adjustment
-        // In practice, you'd have one manager with multiple TBVs
     }
     
     @Test
@@ -220,7 +211,8 @@ public class VisibilityStateManagerTest {
         // Entity 1: HIDDEN_EXPIRED
         manager.updateVisibility(entityId1, true, 100);
         manager.updateVisibility(entityId1, false, 110);
-        // Simulate expired state
+        // a second unseen frame with no TBV expires it
+        manager.updateVisibility(entityId1, false, 111);
         var info = manager.getVisibilityInfo(entityId1);
         // Would need to expose state setting for testing
         
@@ -237,7 +229,8 @@ public class VisibilityStateManagerTest {
         
         // Get entities needing update
         var needingUpdate = manager.getEntitiesNeedingUpdate(130);
-        // This would include expired entities and low-quality TBVs
+        // entity 1 was hidden without a TBV, so it is expired; entity 2 has a fresh TBV and entity 3 is visible
+        org.junit.jupiter.api.Assertions.assertEquals(java.util.List.of(entityId1), needingUpdate);
     }
     
     @Test

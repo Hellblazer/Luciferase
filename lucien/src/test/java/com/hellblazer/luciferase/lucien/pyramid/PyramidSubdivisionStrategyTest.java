@@ -109,6 +109,8 @@ class PyramidSubdivisionStrategyTest {
                 smallIndex.insert(pos, (byte) 3, "entity-" + i);
             }
         }, "Inserting beyond entity threshold must not throw UnsupportedOperationException");
+
+        assertEquals(6, smallIndex.entityCount(), "all six entities are held");
     }
 
     @Test

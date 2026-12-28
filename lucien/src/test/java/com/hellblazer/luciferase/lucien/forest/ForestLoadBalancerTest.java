@@ -397,6 +397,8 @@ public class ForestLoadBalancerTest {
     
     @Test
     void testLoadBalancingStrategies() {
+        var clock = new TestClock(1_000L);
+        loadBalancer.setClock(clock);
         loadBalancer.collectMetrics(treeIndexMap);
         var trees = new ArrayList<>(treeIndexMap.values());
         
@@ -415,6 +417,7 @@ public class ForestLoadBalancerTest {
         loadBalancer.collectMetrics(treeIndexMap);
         
         var config = loadBalancer.getConfig();
+        clock.advance(1_000L); // the 50 queries are 50 a second
         
         // Test entity count strategy
         config.setStrategy(ForestLoadBalancer.LoadBalancingStrategy.ENTITY_COUNT);
@@ -428,9 +431,10 @@ public class ForestLoadBalancerTest {
         config.setStrategy(ForestLoadBalancer.LoadBalancingStrategy.COMPOSITE);
         var overloadedByComposite = loadBalancer.identifyOverloadedTrees();
         
-        // Results may vary based on strategy
-        assertNotNull(overloadedByCount);
-        assertNotNull(overloadedByQuery);
-        assertNotNull(overloadedByComposite);
+        // Overloaded is above 1.5 times the average load of the four trees
+        assertEquals(List.of(0), overloadedByCount, "tree 0 holds all 100 entities");
+        assertEquals(List.of(1), overloadedByQuery, "tree 1 took all the queries");
+        // tree 0 scores 0.4 * 100 + 0.2 * 0.1024 = 40.02, tree 1 scores 0.4 * 50 = 20; the threshold is 22.5
+        assertEquals(List.of(0), overloadedByComposite);
     }
 }

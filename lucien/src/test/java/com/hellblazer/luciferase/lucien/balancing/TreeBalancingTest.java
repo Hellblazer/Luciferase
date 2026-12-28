@@ -70,7 +70,7 @@ public class TreeBalancingTest {
 
         // Auto-balancing should have been checked during insertions
         var stats = octree.getBalancingStats();
-        assertNotNull(stats, "Should have statistics after insertions");
+        assertEquals(octree.nodeCount(), stats.totalNodes(), "statistics cover every node");
     }
 
     @Test
@@ -139,6 +139,9 @@ public class TreeBalancingTest {
         System.out.println("After removals:");
         System.out.println("  Underpopulated percentage: " + stats.underpopulatedPercentage());
         System.out.println("  Empty nodes: " + stats.emptyNodes());
+
+        assertEquals(20, octree.entityCount());
+        assertEquals(0, stats.emptyNodes(), "removal leaves no empty node behind");
     }
 
     @Test

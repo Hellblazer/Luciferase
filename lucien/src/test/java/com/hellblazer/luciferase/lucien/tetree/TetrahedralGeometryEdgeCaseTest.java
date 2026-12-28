@@ -56,8 +56,8 @@ public class TetrahedralGeometryEdgeCaseTest {
 
         var result = TetrahedralGeometry.rayIntersectsTetrahedron(ray, tetKey);
 
-        // For now, just verify the method works
-        assertNotNull(result, "Ray intersection result should not be null");
+        // The tet starts at 524288 in every axis; the ray stays at y = z = 900
+        assertFalse(result.intersects);
     }
 
     @Test
@@ -164,7 +164,8 @@ public class TetrahedralGeometryEdgeCaseTest {
         }
 
         // Ray that just grazes the bounding box
-        Point3f origin = new Point3f(minX - 10, maxY + 0.001f, (minZ + maxZ) / 2);
+        // a whole unit above the box: a float near 524288 cannot hold a smaller step
+        Point3f origin = new Point3f(minX - 10, maxY + 1.0f, (minZ + maxZ) / 2);
         Vector3f direction = new Vector3f(1, 0, 0);
         Ray3D ray = new Ray3D(origin, direction);
 
@@ -172,6 +173,7 @@ public class TetrahedralGeometryEdgeCaseTest {
         // This may or may not intersect depending on exact tetrahedron shape
         // The test is that it doesn't crash or give incorrect results
         assertNotNull(result);
+        assertFalse(result.intersects, "the ray stays above the tet's bounding box");
     }
 
     @Test
@@ -227,6 +229,11 @@ public class TetrahedralGeometryEdgeCaseTest {
         Vector3f normal = new Vector3f();
         normal.cross(edge1, edge2);
         normal.normalize();
+        // turn the normal away from the fourth vertex, so that the offset leaves the tet
+        var toOpposite = new Vector3f(coords[3].x - v0.x, coords[3].y - v0.y, coords[3].z - v0.z);
+        if (normal.dot(toOpposite) > 0) {
+            normal.negate();
+        }
 
         // Ray parallel to face, clearly outside
         Point3f origin = new Point3f(v0);
@@ -239,12 +246,7 @@ public class TetrahedralGeometryEdgeCaseTest {
         Ray3D ray = new Ray3D(origin, direction);
 
         var result = TetrahedralGeometry.rayIntersectsTetrahedron(ray, tetKey);
-        // This test may intersect due to spatial index mapping all positions to root tetrahedron
-        // TODO: This is a limitation of the current spatial subdivision, not a geometry bug
-        // assertFalse(result.intersects, "Parallel ray outside should not intersect");
-
-        // Instead, just verify the method doesn't crash
-        assertNotNull(result);
+        assertFalse(result.intersects, "parallel to the face and outside it");
     }
 
     @Test
@@ -294,6 +296,9 @@ public class TetrahedralGeometryEdgeCaseTest {
         var result = TetrahedralGeometry.rayIntersectsTetrahedron(farRay, tetKey);
         // Should handle large distances without numerical issues
         assertNotNull(result);
+        // the ray runs up the main diagonal and reaches the tet at its anchor vertex
+        assertTrue(result.intersects);
+        assertEquals((cellSize8 * 16 + 10000) * (float) Math.sqrt(3), result.distance, 0.5f);
     }
 
     @Test

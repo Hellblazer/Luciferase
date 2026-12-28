@@ -179,6 +179,8 @@ class DAGPipelineAdapterTest {
         // When: Validate
         // Then: No exception (valid compression)
         assertDoesNotThrow(() -> adapter.validateAfterCompression(compressed));
+        assertThrows(com.hellblazer.luciferase.esvo.dag.DAGBuildException.ValidationFailedException.class,
+                     () -> adapter.validateAfterCompression(null));
     }
 
     @Test

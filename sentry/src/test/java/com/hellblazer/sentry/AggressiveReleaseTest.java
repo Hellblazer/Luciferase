@@ -150,10 +150,12 @@ public class AggressiveReleaseTest {
         }
         
         // Verify grid integrity
-        assertTrue(grid.size() > 190, "Most points should be successfully inserted");
+        assertEquals(200, grid.size(), "Every point is inside the universe, so every point is inserted");
         
         // Do a rebuild to stress test the release mechanism
         assertDoesNotThrow(() -> grid.rebuild(random));
+        TetrahedralizationInvariants.assertWellFormed(grid, 200);
+        TetrahedralizationInvariants.assertDelaunay(grid);
         
         System.out.println("Successfully inserted " + grid.size() + " points without crashes");
     }

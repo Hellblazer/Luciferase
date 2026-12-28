@@ -128,18 +128,15 @@ class GPUMemoryPaneTest extends JavaFXTestBase {
 
             // Low usage: should be green
             pane.updateMemoryUsage(256 * MB, 1 * GB);  // 25%
-            var color = pane.getBarColor();
-            assertNotNull(color, "Bar should have color for low usage");
+            assertEquals(javafx.scene.paint.Color.GREEN, pane.getBarColor(), "low usage");
 
             // Medium usage: should be yellow
             pane.updateMemoryUsage(650 * MB, 1 * GB);  // 65%
-            color = pane.getBarColor();
-            assertNotNull(color, "Bar should have color for medium usage");
+            assertEquals(javafx.scene.paint.Color.YELLOW, pane.getBarColor(), "medium usage");
 
             // High usage: should be red
             pane.updateMemoryUsage(900 * MB, 1 * GB);  // 90%
-            color = pane.getBarColor();
-            assertNotNull(color, "Bar should have color for high usage");
+            assertEquals(javafx.scene.paint.Color.RED, pane.getBarColor(), "high usage");
         });
     }
 }

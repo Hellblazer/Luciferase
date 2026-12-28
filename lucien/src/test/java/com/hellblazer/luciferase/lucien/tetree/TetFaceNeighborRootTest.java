@@ -48,7 +48,9 @@ class TetFaceNeighborRootTest {
         var root = new Tet(0, 0, 0, (byte) 0, (byte) 0);
         for (int face = 0; face < 4; face++) {
             int f = face;
-            assertDoesNotThrow(() -> root.faceNeighbor(f), "root faceNeighbor must not throw for face " + f);
+            var neighbor = assertDoesNotThrow(() -> root.faceNeighbor(f),
+                                              "root faceNeighbor must not throw for face " + f);
+            assertNull(neighbor, "the root has no neighbor across face " + f);
         }
     }
 }

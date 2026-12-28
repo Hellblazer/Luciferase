@@ -103,6 +103,8 @@ public class AdvancedSpanningPolicyTest {
 
             System.out.printf("Entity size %.1f: Empty=%b, Medium=%b, Heavy=%b%n", entitySize, shouldSpanEmpty,
                               shouldSpanMedium, shouldSpanHeavy);
+            // every size here is at least twice the 0.05 ratio, and none of these states raises the threshold
+            assertTrue(shouldSpanEmpty && shouldSpanMedium && shouldSpanHeavy, "size " + entitySize);
         }
     }
 
@@ -120,6 +122,9 @@ public class AdvancedSpanningPolicyTest {
         for (byte level = 0; level <= 10; level++) {
             boolean shouldSpan = policy.shouldSpanAdvanced(entitySize, nodeSize, nodeCount, entityCount, level);
             System.out.printf("Level %d: should span = %b%n", level, shouldSpan);
+            // a ratio of 0.06 clears the 0.05 threshold except where coarse levels raise it to 0.075
+            assertEquals(level >= 3, policy.shouldSpanAdvanced(3f, nodeSize, nodeCount, entityCount, level),
+                         "level " + level);
         }
     }
 

@@ -280,12 +280,11 @@ public class SFCArrayIndexValidationTest {
         var random = new Random(42);
 
         // Insert entities
+        var points = new java.util.ArrayList<Point3f>(entityCount);
         for (var i = 0; i < entityCount; i++) {
-            sfcIndex.insert(new Point3f(
-                random.nextFloat() * 10000,
-                random.nextFloat() * 10000,
-                random.nextFloat() * 10000
-            ), LEVEL, "Entity-" + i);
+            var point = new Point3f(random.nextFloat() * 10000, random.nextFloat() * 10000, random.nextFloat() * 10000);
+            points.add(point);
+            sfcIndex.insert(point, LEVEL, "Entity-" + i);
         }
 
         // Run range queries
@@ -298,7 +297,16 @@ public class SFCArrayIndexValidationTest {
             var y = random.nextFloat() * 8000;
             var z = random.nextFloat() * 8000;
             var region = new Spatial.Cube((int) x, (int) y, (int) z, 2000);
-            totalFound += sfcIndex.entitiesInRegion(region).size();
+            var found = sfcIndex.entitiesInRegion(region).size();
+            totalFound += found;
+
+            // every point of the cube, and no other
+            var inside = points.stream()
+                               .filter(p -> p.x >= region.originX() && p.x <= region.originX() + region.extent()
+                                            && p.y >= region.originY() && p.y <= region.originY() + region.extent()
+                                            && p.z >= region.originZ() && p.z <= region.originZ() + region.extent())
+                               .count();
+            org.junit.jupiter.api.Assertions.assertEquals(inside, found, "query " + i);
         }
 
         var duration = System.nanoTime() - startTime;

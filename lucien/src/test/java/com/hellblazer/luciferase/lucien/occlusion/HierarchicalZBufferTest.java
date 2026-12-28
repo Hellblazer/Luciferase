@@ -66,6 +66,12 @@ public class HierarchicalZBufferTest {
             projMatrix[i] = (i % 5 == 0) ? 1.0f : 0.0f;
         }
         assertDoesNotThrow(() -> zBuffer.updateCamera(viewMatrix, projMatrix, 0.1f, 1000.0f));
+
+        // identity matrices: world coordinates are clip coordinates, and the smaller z is nearer
+        zBuffer.renderOccluder(new EntityBounds(new Point3f(-0.5f, -0.5f, 0.0f), new Point3f(0.5f, 0.5f, 0.1f)));
+        zBuffer.updateHierarchy();
+        assertTrue(zBuffer.isOccluded(new EntityBounds(new Point3f(-0.2f, -0.2f, 0.5f), new Point3f(0.2f, 0.2f, 0.6f))),
+                   "a box behind the occluder is hidden by the camera just set");
     }
 
     @Test
@@ -89,17 +95,26 @@ public class HierarchicalZBufferTest {
         var occluderBounds = new EntityBounds(new Point3f(0, 0, -20), new Point3f(50, 50, -10));
         zBuffer.renderOccluder(occluderBounds);
         zBuffer.updateHierarchy();
-        // Smoke test only - actual occlusion depends on projection implementation
+
+        assertTrue(zBuffer.isOccluded(new EntityBounds(new Point3f(20, 20, -50), new Point3f(30, 30, -40))),
+                   "a box behind the middle of the occluder");
     }
 
     @Test
     void testHierarchyUpdate() {
-        var bounds = new EntityBounds(new Point3f(0, 0, -20), new Point3f(10, 10, -10));
+        // wide enough to cover whole cells of the coarsest level, which is where a small box is tested
+        var bounds = new EntityBounds(new Point3f(-20, -20, -20), new Point3f(30, 30, -10));
+        
         float[] viewMatrix = createIdentityMatrix();
         float[] projMatrix = createRowMajorOrthographic(-100, 100, -100, 100, 0.1f, 1000);
         zBuffer.updateCamera(viewMatrix, projMatrix, 0.1f, 1000);
         zBuffer.renderOccluder(bounds);
         assertDoesNotThrow(zBuffer::updateHierarchy);
+
+        assertTrue(zBuffer.isOccluded(new EntityBounds(new Point3f(4, 4, -50), new Point3f(6, 6, -40))),
+                   "behind the occluder");
+        assertFalse(zBuffer.isOccluded(new EntityBounds(new Point3f(4, 4, -8), new Point3f(6, 6, -5))),
+                    "in front of the occluder");
     }
 
     @Test
@@ -138,7 +153,7 @@ public class HierarchicalZBufferTest {
             threads[i] = new Thread(() -> {
                 for (int j = 0; j < 100; j++) {
                     float offset = threadId * 20;
-                    var b = new EntityBounds(new Point3f(offset, offset, -20), new Point3f(offset + 10, offset + 10, -10));
+                    var b = new EntityBounds(new Point3f(offset, offset, -20), new Point3f(offset + 20, offset + 20, -10));
                     zBuffer.renderOccluder(b);
                 }
             });
@@ -147,9 +162,18 @@ public class HierarchicalZBufferTest {
             thread.start();
         }
         for (Thread thread : threads) {
-            thread.join();
+            thread.join(java.util.concurrent.TimeUnit.SECONDS.toMillis(30));
+            assertFalse(thread.isAlive(), "the renderer thread finished");
         }
         assertDoesNotThrow(zBuffer::updateHierarchy);
+
+        // threads 0 to 4 rendered inside the view, at x and y from 0 to 90
+        for (int i = 0; i < 5; i++) {
+            float offset = i * 20;
+            assertTrue(zBuffer.isOccluded(new EntityBounds(new Point3f(offset + 8, offset + 8, -50),
+                                                           new Point3f(offset + 10, offset + 10, -40))),
+                       "behind the occluder of thread " + i);
+        }
     }
 
     /**
