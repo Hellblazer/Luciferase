@@ -18,8 +18,9 @@ package com.hellblazer.luciferase.lucien.balancing.fault;
  * @param recoveryTimeoutMs Maximum time for a single recovery attempt (default 30000ms)
  * @param autoRecoveryEnabled Whether recovery initiates automatically on failure detection (default true)
  * @param maxConcurrentRecoveries Maximum number of concurrent partition recoveries (default 3)
- * @param maxRecoveryDeclines How often a recovery its strategy declines is asked again while another recovery can still
- *                            wake it, before it is given up; not one of the retries (default 3)
+ * @param maxRecoveryDeclines How often a recovery its strategy declines is asked again before it is given up; not one
+ *                            of the retries (default 3). It applies only while other recoveries are in flight: one
+ *                            declined with none in flight is given up at once
  */
 public record FaultConfiguration(
     long suspectTimeoutMs,

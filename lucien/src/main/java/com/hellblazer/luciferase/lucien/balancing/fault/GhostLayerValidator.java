@@ -19,10 +19,12 @@ import java.util.function.Function;
  * <p>
  * Each check reads the layer as it is, with what the caller says it knows of the partitions:
  * <ul>
- *   <li><b>Duplicates</b>: an entity of one owner rank and tree that is held twice in one cell, or at two positions.
+ *   <li><b>Duplicates</b>: an entity of one owner rank and tree that is held twice in one cell, at one position or two.
  *   A tree may hold an entity in several cells, nested ones included (an entity with bounds spans them), so ghosts of
- *   one entity in different cells at one position are not duplicates. Ghosts of one entity ID from different ranks or
- *   trees are different ghosts: each tree gives its own IDs, so nothing says they are one entity.</li>
+ *   one entity in different cells are not duplicates. Ghosts of one entity ID from different ranks or trees are
+ *   different ghosts: each tree gives its own IDs, so nothing says they are one entity.</li>
+ *   <li><b>Stale copies</b>: ghosts of one entity in different cells at two positions. These are warnings
+ *   ({@link ValidationResult#warnings}) and leave the layer valid.</li>
  *   <li><b>Orphans</b>: a ghost whose owner rank is not in the topology, or whose cell, or the nearest cell containing
  *   it that has a registered owner, is registered to another rank.</li>
  *   <li><b>Boundary gaps</b>: a cell that a neighbouring partition is known to hold entities in, with no ghost of that
@@ -32,8 +34,8 @@ import java.util.function.Function;
  * <b>What it cannot know.</b> A ghost layer says what was received, not what there is. So a gap is found only for the
  * cells the caller names as held; with none named, none is looked for. A cell with no registered owner is held against
  * no rank. A ghost that is out of date but alone (its entity moved or removed) reads as any other. Positions of one
- * entity can differ where the layer took newer ghosts for some of its cells and not for others, and that is reported:
- * one of the two is out of date.
+ * entity can differ where the layer took newer ghosts for some of its cells and not for others: one of the two is out
+ * of date, which is warned of, and nothing in a ghost says which.
  * <p>
  * <b>Thread Safety</b>: This class is immutable and thread-safe. Multiple threads can safely validate concurrently.
  * A layer being changed while it is validated is judged as one snapshot of its ghosts.

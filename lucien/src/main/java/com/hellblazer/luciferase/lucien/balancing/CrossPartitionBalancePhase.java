@@ -76,14 +76,15 @@ import java.util.stream.Stream;
  * ran a re-synchronization is not locally balanced, so a silent neighbour never yields a convergence claim.
  *
  * <p>Where ghosts are pushed to this partition ({@link #setGhostRefetch} unset), nothing fetches a neighbour's ghosts
- * again, so the answers retire what is gone. A complete response ({@link RefinementResponse#complete()}) retires every
- * ghost of its rank that was held, when the request was sent, in one of the asked cells or below one, and that it does
- * not list in that cell, whether its entity has moved below, moved away or gone. A response that is not complete
- * retires nothing: a ghost it has superseded stays beside the finer one until a complete answer for its cell. Nothing
- * outside the asked cells is touched, and neither is a ghost that arrived after the request was sent. A responder
- * therefore answers with all it holds in the cells it was asked about, not only the elements beside the requester's: a
- * ghost it leaves out of a complete answer is dropped. A ghost of an entity the responder's tree already has one of in
- * that cell replaces it.
+ * again, so the answers retire what is gone, of the ghosts of the answering rank that were held, when the request was
+ * sent, in one of the asked cells or below one. Any response retires those it supersedes: held in a cell that strictly
+ * contains one where the response places the same entity, of the same tree, and not listed in their own cell. A
+ * complete response ({@link RefinementResponse#complete()}) retires every one it does not list in its cell, whether its
+ * entity has moved away or gone too; one that is not complete says nothing of an entity it leaves out, so that ghost
+ * stays. Nothing outside the asked cells is touched, and neither is a ghost that arrived after the request was sent. A
+ * responder therefore answers with all it holds in the cells it was asked about, not only the elements beside the
+ * requester's: a ghost it leaves out of a complete answer is dropped. A ghost of an entity the responder's tree already
+ * has one of in that cell replaces it.
  *
  * <p>Where this partition has another's ghosts only as of its last fetch from it, {@link #setGhostRefetch} is set, and
  * every round after the first fetches before it looks for violations: a partition that subdivided in a round published

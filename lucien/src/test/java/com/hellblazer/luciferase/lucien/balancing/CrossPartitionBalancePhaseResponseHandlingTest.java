@@ -333,7 +333,7 @@ public class CrossPartitionBalancePhaseResponseHandlingTest {
                                       (byte) 10);
         ghostLayer.addGhostElement(ghost(coarseKey, 7L, 1));
         exchange.setResponseFactory((rank, treeId, round, level, keys) -> CompletableFuture.completedFuture(
-        new RefinementResponse<>(0, rank, treeId, round, List.of(), false, 1L)));
+        RefinementResponse.ofAllHeld(0, rank, treeId, round, List.of(), false, 1L)));
 
         var result = phase.execute(forest, 0, 2);
 
@@ -361,7 +361,7 @@ public class CrossPartitionBalancePhaseResponseHandlingTest {
                 ghostLayer.addGhostElement(ghost(lateKey, 8L, 1));
             }
             return CompletableFuture.completedFuture(
-            new RefinementResponse<>(0, rank, treeId, round, List.of(), false, 1L));
+            RefinementResponse.ofAllHeld(0, rank, treeId, round, List.of(), false, 1L));
         });
 
         var result = phase.execute(forest, 0, 2);
@@ -442,7 +442,7 @@ public class CrossPartitionBalancePhaseResponseHandlingTest {
     // retires the coarse ghosts it has finer cells for and no other
     @Test
     @Timeout(value = 60, unit = TimeUnit.SECONDS)
-    public void testAnIncompleteResponseRetiresNothing() {
+    public void testAnIncompleteResponseRetiresOnlyWhatItSupersedes() {
         var coarse = new MortonKey(0L, (byte) 3);
         var child = new MortonKey(0L, (byte) 4);
         var grandchild = new MortonKey(0L, (byte) 5);
@@ -454,8 +454,28 @@ public class CrossPartitionBalancePhaseResponseHandlingTest {
         new RefinementResponse<>(0, 1, 0L, 1, List.of(ghost(child, 1L, 1), ghost(grandchild, 3L, 1)), false, 1L, false),
         List.of(coarse), coordinator);
 
-        assertEquals(Set.of(ghost(coarse, 1L, 1), ghost(coarse, 2L, 1), ghost(coarse, 3L, 1), ghost(child, 1L, 1),
-                            ghost(grandchild, 3L, 1)), Set.copyOf(ghostLayer.getAllGhostElements()));
+        assertEquals(Set.of(ghost(child, 1L, 1), ghost(coarse, 2L, 1), ghost(grandchild, 3L, 1)),
+                     Set.copyOf(ghostLayer.getAllGhostElements()));
+    }
+
+    // An answer that does not claim to carry all its responder holds says nothing of a ghost it leaves out, and one
+    // built without saying which claims nothing.
+    @Test
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
+    public void testOnlyAResponseOfAllHeldRetiresAGhostItLeavesOut() {
+        var cell = new MortonKey(0L, (byte) 3);
+        ghostLayer.addGhostElement(ghost(cell, 1L, 1));
+        var unsaid = new RefinementResponse<MortonKey, LongEntityID, String>(0, 1, 0L, 1, List.of(), false, 1L);
+
+        phase.applyRefinementResponses(unsaid, List.of(cell), coordinator);
+
+        assertFalse(unsaid.complete());
+        assertEquals(List.of(ghost(cell, 1L, 1)), ghostLayer.getAllGhostElements());
+
+        phase.applyRefinementResponses(
+        RefinementResponse.ofAllHeld(0, 1, 0L, 2, List.of(), false, 1L), List.of(cell), coordinator);
+
+        assertEquals(List.of(), ghostLayer.getAllGhostElements());
     }
 
     // TEST 13: two trees of one rank can each hold an entity of one ID in one cell. They are two ghosts.

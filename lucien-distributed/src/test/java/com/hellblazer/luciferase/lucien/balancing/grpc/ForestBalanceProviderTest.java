@@ -130,15 +130,21 @@ class ForestBalanceProviderTest {
      */
     @Test
     void aCoarseGhostIsRefinedByAskingTheOwnersForest() throws Exception {
-        askingTheOwnerRefinesItsCoarseGhost("beside", "apart");
+        askingTheOwnerRefinesItsCoarseGhost("beside", "apart", true);
     }
 
     @Test
     void aViolationAgainstEntitiesWithoutContentConverges() throws Exception {
-        askingTheOwnerRefinesItsCoarseGhost(null, null);
+        askingTheOwnerRefinesItsCoarseGhost(null, null, true);
     }
 
-    private void askingTheOwnerRefinesItsCoarseGhost(String besideContent, String apartContent) throws Exception {
+    @Test
+    void aProviderThatDoesNotSayItAnswersEveryCellStillRefinesACoarseGhost() throws Exception {
+        askingTheOwnerRefinesItsCoarseGhost("beside", "apart", false);
+    }
+
+    private void askingTheOwnerRefinesItsCoarseGhost(String besideContent, String apartContent,
+                                                     boolean answersEveryCell) throws Exception {
         var local = new Octree<LongEntityID, String>(new SequentialLongIDGenerator());
         var fine = local.insert(new Point3f(4097, 2060, 2060), (byte) 13, "fine");
         var owner = new Octree<LongEntityID, String>(new SequentialLongIDGenerator());
@@ -163,7 +169,8 @@ class ForestBalanceProviderTest {
         assertTrue(ownerPhase.execute(ownerForest, 0, 2).successful());
 
         var localForest = forest(local);
-        var result = phase(0, exchangeWith(ownerForest), localForest, localGhosts).execute(localForest, 0, 2);
+        var result = phase(0, exchangeWith(ownerForest, answersEveryCell), localForest,
+                           localGhosts).execute(localForest, 0, 2);
 
         assertTrue(result.successful(), result.message());
         assertEquals(2, result.finalMetrics().roundCount(), "one round to ask, one to find it balanced");
@@ -207,8 +214,19 @@ class ForestBalanceProviderTest {
     /** The exchange a requester uses, over gRPC to a server whose provider answers from {@code owner}. */
     private RefinementExchange<MortonKey, LongEntityID, String> exchangeWith(Forest<MortonKey, LongEntityID, String> owner)
     throws IOException {
+        return exchangeWith(owner, true);
+    }
+
+    private RefinementExchange<MortonKey, LongEntityID, String> exchangeWith(Forest<MortonKey, LongEntityID, String> owner,
+                                                                            boolean answersEveryCell)
+    throws IOException {
         var provider = new ForestBalanceProvider<MortonKey, LongEntityID, String>(1, owner, tree -> TREE_ID,
-                                                                                 SERIALIZER);
+                                                                                 SERIALIZER) {
+            @Override
+            public boolean answersEveryAskedCell(RefinementRequest request) {
+                return answersEveryCell && super.answersEveryAskedCell(request);
+            }
+        };
         server = ServerBuilder.forPort(0).addService(new BalanceCoordinatorServer(provider)).build().start();
         client = new BalanceCoordinatorClient(0, discovery(server.getPort()), 1, 100L,
                                               GrpcCredentialFactory.insecureChannel());

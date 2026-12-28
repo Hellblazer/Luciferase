@@ -210,8 +210,11 @@ public interface FaultHandler {
      * Register recovery strategy for a partition.
      * <p>
      * Binds partition-specific recovery logic. The handler does not run it by itself
-     * when the partition fails: {@link #initiateRecovery} does, which
-     * {@link FaultTolerantDistributedForest} calls for the failures it is told of.
+     * when the partition fails: {@link #initiateRecovery} does.
+     * {@link FaultTolerantDistributedForest} runs it for the failures it is told of,
+     * through {@link SimpleFaultHandler}'s {@code startRecovery}, which
+     * {@code initiateRecovery} is built on: an override of {@code initiateRecovery}
+     * is not run by the forest.
      * <p>
      * Overwrites any previously registered recovery for this partition.
      *

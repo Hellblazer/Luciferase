@@ -47,10 +47,10 @@ public interface RefinementExchange<Key extends SpatialKey<Key>, ID extends Enti
      * as one whose element could not be read does, or one from a partition that does not claim it left none out, says
      * so with {@link RefinementResponse#complete()} false.
      * <p>
-     * Where ghosts are pushed, a complete response retires every ghost of the target rank that was held in an asked
-     * cell, or below one, when the request was sent and that it does not hold in that cell. A response that is not
-     * complete retires nothing. Ghosts outside the asked cells, of other ranks, and those that arrived after the request
-     * was sent stay as they are.
+     * Where ghosts are pushed, a ghost of the target rank that was held in an asked cell, or below one, when the request
+     * was sent, and that the response does not hold in that cell, is retired if the response is complete, or if it
+     * places the same entity, of that tree, in a cell the ghost's cell strictly contains. Ghosts outside the asked
+     * cells, of other ranks, and those that arrived after the request was sent stay as they are.
      *
      * @param targetRank the rank of the target partition
      * @param treeId the tree ID to request refinement for

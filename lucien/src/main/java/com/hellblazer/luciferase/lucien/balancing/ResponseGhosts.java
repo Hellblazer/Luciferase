@@ -30,8 +30,9 @@ import java.util.Set;
 import java.util.stream.Collectors;
 
 /**
- * How a refinement response goes into a ghost layer: a complete one retires what it does not list in the cells asked
- * about, and each of its ghosts takes the place of one already held of the same entity, rank and tree in the same cell.
+ * How a refinement response goes into a ghost layer: what it supersedes in the cells asked about is retired, and, if it
+ * is complete, what it does not list there; each of its ghosts takes the place of one already held of the same entity,
+ * rank and tree in the same cell.
  */
 final class ResponseGhosts {
 
@@ -63,24 +64,24 @@ final class ResponseGhosts {
 
     /**
      * Remove the ghosts that an answer shows are gone. {@code asked} are those {@link #heldIn} found when the request
-     * was sent, and {@code answered} what the response holds. A {@code complete} response carries everything its rank
-     * holds in the cells asked about, so one of them that it does not list in its own cell is retired. A response that
-     * is not complete retires nothing. Nothing outside the asked cells is touched: the response says nothing of it, not
-     * even of an entity it places below, which its rank may hold at both.
+     * was sent, and {@code answered} what the response holds. One of them that the response lists in its own cell
+     * stays. Any response retires one that it supersedes: it places the same entity, of the same tree, in a cell that
+     * the ghost's cell strictly contains. A {@code complete} response carries everything its rank holds in the cells
+     * asked about, so it retires every one it does not list in its own cell, an entity that is gone included. Nothing
+     * outside the asked cells is touched: the response says nothing of it, not even of an entity it places below, which
+     * its rank may hold at both.
      */
     static <Key extends SpatialKey<Key>, ID extends EntityID, Content> void retire(
     GhostLayer<Key, ID, Content> layer, List<GhostElement<Key, ID, Content>> asked,
     List<GhostElement<Key, ID, Content>> answered, boolean complete) {
-        if (!complete) {
-            return;
-        }
         var listed = new HashMap<Holding, Set<Key>>();
         for (var ghost : answered) {
             listed.computeIfAbsent(Holding.of(ghost), holding -> new HashSet<>()).add(ghost.getSpatialKey());
         }
         for (var held : asked) {
             var key = held.getSpatialKey();
-            if (listed.getOrDefault(Holding.of(held), Set.of()).contains(key)) {
+            var cells = listed.getOrDefault(Holding.of(held), Set.of());
+            if (cells.contains(key) || !complete && cells.stream().noneMatch(cell -> below(cell, key))) {
                 continue;
             }
             // By identity: GhostElement equality would also take one that arrived since
@@ -88,6 +89,16 @@ final class ResponseGhosts {
                 layer.removeGhostElement(key, held);
             }
         }
+    }
+
+    /** Whether {@code cell} lies strictly inside {@code above}. */
+    private static <Key extends SpatialKey<Key>> boolean below(Key cell, Key above) {
+        for (var k = cell.parent(); k != null; k = k.parent()) {
+            if (k.equals(above)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** Whether {@code key} is one of {@code cells} or lies in one. */

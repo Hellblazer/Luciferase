@@ -598,9 +598,10 @@ public class BalanceCoordinatorServer extends BalanceCoordinatorGrpc.BalanceCoor
      * <p>
      * A provider's answer to a refinement request has to hold what the requester takes it to hold: every ghost this
      * partition now has in the cells asked about, under the rank and tree ID it publishes them with. A requester that is
-     * pushed its ghosts retires, on a complete answer, every ghost of this rank that it held in those cells, or below
-     * one, and that the answer does not list there. An answer is complete when {@link #answersEveryAskedCell} is true;
-     * any other retires nothing. The contract is stated at
+     * pushed its ghosts retires, of those of this rank it held in the cells, or below one: on any answer, one in a cell
+     * that strictly contains a cell where the answer places the same entity; on a complete answer, also every other one
+     * the answer does not list in its cell. An answer is complete when {@link #answersEveryAskedCell} is true. The
+     * contract is stated at
      * {@link com.hellblazer.luciferase.lucien.balancing.RefinementExchange#requestRefinementAsync} and in
      * {@link com.hellblazer.luciferase.lucien.balancing.CrossPartitionBalancePhase}; {@link ForestBalanceProvider}
      * honours it from a partition's forest.
@@ -641,7 +642,9 @@ public class BalanceCoordinatorServer extends BalanceCoordinatorGrpc.BalanceCoor
         /**
          * Whether the elements given for {@code request} are everything this partition holds in every cell it names. The
          * requester then retires the ghosts of this rank it holds there that are not among them, so a provider that can
-         * leave one out, for any reason but failing the request, says false. The default is false.
+         * leave one out, for any reason but failing the request, says false. The default is false: the requester then
+         * retires only the ghosts that a finer element of the same entity supersedes, and the ghost of an entity that
+         * has left a cell or this partition stays, with whatever violation stands against it.
          *
          * @param request the refinement request
          * @return true if the answer is everything held in the asked cells

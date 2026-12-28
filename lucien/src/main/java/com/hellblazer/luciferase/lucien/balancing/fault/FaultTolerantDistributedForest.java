@@ -253,8 +253,13 @@ public class FaultTolerantDistributedForest<Key extends SpatialKey<Key>, ID exte
      * strategy declines, nothing is counted or reported either.
      * <p>
      * A recovery the forest scheduled by itself is tried again when it does not succeed, the next time another
-     * partition's recovery succeeds: a failed one at most {@link FaultConfiguration#maxRecoveryRetries()} times, and one
-     * that did not start as often as it takes, since it is no attempt. A call of this method is not tried again.
+     * partition's recovery succeeds: a failed one at most {@link FaultConfiguration#maxRecoveryRetries()} times, one
+     * whose lock was not had as often as it takes, since it is no attempt, and a declined one at most
+     * {@link FaultConfiguration#maxRecoveryDeclines()} times. That bound applies only while other recoveries are in
+     * flight: a declined one with none in flight is given up at once, on its first decline if need be, because only a
+     * later success would ask it again and none may ever come. Giving up is logged at error for manual intervention and
+     * counted with the recoveries given up, not as a failure; a later success does not ask it again. A call of this
+     * method is not tried again, and counts towards neither bound.
      *
      * @param failedPartitionId the partition to recover
      * @return future of whether a recovery ran and succeeded
@@ -668,12 +673,12 @@ public class FaultTolerantDistributedForest<Key extends SpatialKey<Key>, ID exte
                 return null;
             })
             .whenComplete((done, ex) -> {
-                // A queued recovery is asked again only when another succeeds. With none scheduled, nothing will ask
-                // a declined one again (a queued recovery this one woke was counted before it)
+                // A queued recovery is asked again only when another succeeds. With none scheduled, a declined one would
+                // wait for a failure that may never come (a queued recovery this one woke was counted before it)
                 if (recoveriesScheduled.decrementAndGet() == 0) {
                     for (var declined : recoveryDeclines.keySet()) {
                         if (recoveryQueue.contains(declined)) {
-                            giveUpDeclined(declined, "no other recovery is in flight to ask it again");
+                            giveUpDeclined(declined, "no other recovery is in flight, and a later one may never come");
                         }
                     }
                 }

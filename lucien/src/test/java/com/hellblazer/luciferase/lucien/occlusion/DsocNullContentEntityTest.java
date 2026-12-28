@@ -6,11 +6,14 @@
 package com.hellblazer.luciferase.lucien.occlusion;
 
 import com.hellblazer.luciferase.lucien.entity.LongEntityID;
+import com.hellblazer.luciferase.lucien.entity.SequentialLongIDGenerator;
+import com.hellblazer.luciferase.lucien.octree.Octree;
 import org.junit.jupiter.api.Test;
 
 import javax.vecmath.Point3f;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -26,7 +29,11 @@ class DsocNullContentEntityTest {
     private record Culled(DsocOcclusionScene scene, DsocController<?, LongEntityID, String> controller) {
 
         static Culled with(Point3f position) throws Exception {
-            var scene = new DsocOcclusionScene(KIND, 200, 24, 20_261_222L);
+            return with(KIND, position);
+        }
+
+        static Culled with(DsocOcclusionScene.Kind kind, Point3f position) throws Exception {
+            var scene = new DsocOcclusionScene(kind, 200, 24, 20_261_222L);
             scene.index.enableDSOC(scene.configWithDeferral(), 512, 512);
             scene.index.forceZBufferActivation();
             scene.index.insert(BARE, position, KIND.level(), null);
@@ -71,6 +78,67 @@ class DsocNullContentEntityTest {
         culled.scene().index.getEntityManager().updateEntityPosition(BARE, inFront());
 
         assertTrue(culled.returnsTheEntity());
+    }
+
+    // An entity removed between the cull's reading of where it is and its lookup is left out.
+
+    @Test
+    void leftOutWhenRemovedWhileItsNodeIsRead() throws Exception {
+        var leaving = new Leaving();
+        var culled = Culled.with(leaving.kind(), inFront());
+
+        assertLeftOut(leaving, culled);
+    }
+
+    @Test
+    void leftOutWhenRemovedBeforeItIsOrderedNearestBoxFirst() throws Exception {
+        var leaving = new Leaving();
+        var culled = Culled.with(leaving.kind(), inFront());
+        culled.controller().nearestBoxFirst = true;
+
+        assertLeftOut(leaving, culled);
+    }
+
+    @Test
+    void leftOutWhenRemovedAfterADirectWriteMovedIt() throws Exception {
+        var leaving = new Leaving();
+        var culled = Culled.with(leaving.kind(), new Point3f(0.2f * KIND.scale(), 0.7f * KIND.scale(),
+                                                            0.5f * KIND.scale()));
+        culled.scene().index.getEntityManager().updateEntityPosition(BARE, inFront());
+
+        assertLeftOut(leaving, culled);
+    }
+
+    private static void assertLeftOut(Leaving leaving, Culled culled) {
+        leaving.armed = true;
+
+        var returned = culled.returnsTheEntity();
+
+        assertFalse(leaving.containsEntity(BARE), "the entity was removed during the cull");
+        assertFalse(returned);
+    }
+
+    /** Once armed, removes {@link #BARE} as soon as its position has been read. */
+    private static final class Leaving extends Octree<LongEntityID, String> {
+        private boolean armed;
+
+        Leaving() {
+            super(new SequentialLongIDGenerator());
+        }
+
+        /** The octree scene kind, with this index. */
+        DsocOcclusionScene.Kind kind() {
+            return new DsocOcclusionScene.Kind("Octree", () -> this, KIND.scale(), KIND.level());
+        }
+
+        @Override
+        protected Point3f getCachedEntityPosition(LongEntityID entityId) {
+            var position = super.getCachedEntityPosition(entityId);
+            if (armed && BARE.equals(entityId)) {
+                getEntityManager().removeEntity(entityId);
+            }
+            return position;
+        }
     }
 
     @Test

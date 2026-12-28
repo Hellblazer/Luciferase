@@ -292,7 +292,7 @@ public class DistributedForestImplTest {
 
     private static RefinementResponse<MortonKey, LongEntityID, String> response(
     int responder, List<GhostElement<MortonKey, LongEntityID, String>> ghosts) {
-        return new RefinementResponse<>(0, responder, 0L, 1, ghosts, false, 0L);
+        return RefinementResponse.ofAllHeld(0, responder, 0L, 1, ghosts, false, 0L);
     }
 
     private static GhostElement<MortonKey, LongEntityID, String> ghost(MortonKey key, long entity, int rank) {

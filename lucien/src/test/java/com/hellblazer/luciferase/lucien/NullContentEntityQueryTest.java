@@ -10,6 +10,7 @@ import java.util.Map;
 import com.hellblazer.luciferase.lucien.entity.EntityBounds;
 import com.hellblazer.luciferase.lucien.entity.LongEntityID;
 import com.hellblazer.luciferase.lucien.entity.SequentialLongIDGenerator;
+import com.hellblazer.luciferase.lucien.forest.ghost.GhostCoordinator;
 import com.hellblazer.luciferase.lucien.octree.MortonKey;
 import com.hellblazer.luciferase.lucien.octree.Octree;
 import com.hellblazer.luciferase.lucien.visitor.EntityCollectorVisitor;
@@ -92,6 +93,53 @@ class NullContentEntityQueryTest {
 
         assertEquals(List.of(bare), everything.getCollectedEntities().stream().map(m -> m.entityId()).toList());
         assertEquals(List.of(), filtered.getCollectedEntities());
+    }
+
+    // A removal direct from the entity manager leaves the ID in its node, which is what a query sees of an entity
+    // removed between its reading of the node and its lookup.
+
+    @Test
+    void theFrustumCullLeavesOutARemovedEntityStillListed() {
+        var eye = new Point3f(300, 50, 10);
+        var frustum = Frustum3D.createOrthographic(eye, new Point3f(300, 50, 1000), new Vector3f(0, 1, 0), 0, 200, 0,
+                                                   200, 1, 500);
+        octree.getEntityManager().removeEntity(bare);
+
+        assertEquals(List.of(), octree.frustumCullVisible(frustum, eye));
+    }
+
+    @Test
+    void aPlaneQueryLeavesOutARemovedEntityStillListed() {
+        octree.getEntityManager().removeEntity(bare);
+
+        assertEquals(List.of(), octree.planeIntersectAll(Plane3D.parallelToYZ(200), 1.0f));
+    }
+
+    @Test
+    void theCollectorLeavesOutARemovedEntityStillListed() {
+        octree.getEntityManager().removeEntity(bare);
+
+        for (var strategy : List.of(TraversalStrategy.DEPTH_FIRST, TraversalStrategy.POST_ORDER)) {
+            var everything = new EntityCollectorVisitor<MortonKey, LongEntityID, String>();
+            octree.traverse(everything, strategy);
+
+            assertEquals(List.of(), everything.getCollectedEntities(), strategy.toString());
+        }
+    }
+
+    @Test
+    void theNeighbourSearchLeavesOutAnEntityRemovedAfterItWasFound() {
+        var kept = octree.insert(new Point3f(202, 100, 100), LEVEL, null);
+        var coordinator = new GhostCoordinator<MortonKey, LongEntityID, String>(octree.core, (point, k, distance) -> {
+            var found = List.of(bare, kept);
+            // the search holds the read lock, which the index's own removal cannot take from inside it
+            octree.getEntityManager().removeEntity(bare);
+            return found;
+        }, octree);
+
+        var neighbours = coordinator.findNeighborsIncludingGhosts(new Point3f(201, 100, 100), 5.0f);
+
+        assertEquals(List.of(kept), neighbours.stream().map(AbstractSpatialIndex.NeighborResult::entityId).toList());
     }
 
     // No lock is held by a visibility search: an entity removed while it runs is not reported.

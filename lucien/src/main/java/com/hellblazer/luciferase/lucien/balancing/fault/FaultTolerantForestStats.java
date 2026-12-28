@@ -38,7 +38,7 @@ public record FaultTolerantForestStats(
         private final AtomicLong recoveriesBlocked = new AtomicLong();
         private final AtomicLong recoveriesQueued = new AtomicLong();  // Queued due to quorum loss
         private final AtomicLong quorumLosses = new AtomicLong();      // Permanent quorum loss events
-        private final AtomicLong recoveriesGivenUp = new AtomicLong(); // Retry budget exhausted (Luciferase-ca07y)
+        private final AtomicLong recoveriesGivenUp = new AtomicLong(); // Out of retries, or declined (Luciferase-ca07y)
         private final AtomicLong totalDetectionLatency = new AtomicLong();
         private final AtomicLong totalRecoveryLatency = new AtomicLong();
 
@@ -118,15 +118,16 @@ public record FaultTolerantForestStats(
         }
 
         /**
-         * Record a recovery that exhausted its retry budget (maxRecoveryRetries) and was abandoned.
-         * Distinct from quorum loss — this is recovery-strategy exhaustion (Luciferase-ca07y).
+         * Record a recovery that was abandoned: it exhausted its retry budget (maxRecoveryRetries), or its strategy
+         * declined it with nothing left to ask it again or more than maxRecoveryDeclines times. Distinct from quorum
+         * loss (Luciferase-ca07y).
          */
         public void recordRecoveryGivenUp() {
             recoveriesGivenUp.incrementAndGet();
         }
 
         /**
-         * Get count of recoveries abandoned after exhausting their retry budget.
+         * Get count of recoveries abandoned: out of retries, or declined by their strategy.
          */
         public long getRecoveriesGivenUp() {
             return recoveriesGivenUp.get();
