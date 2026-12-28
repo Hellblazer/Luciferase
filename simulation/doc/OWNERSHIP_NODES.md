@@ -67,12 +67,15 @@ echo 2027-01-05T18:00:00Z > world/node-0/until
 
 At that instant the entities stop. After `settle=SECONDS` (30) more, each node writes what it holds and ends.
 
-To take a node out, send it TERM, or KILL for a crash. It may be started again with the same command, and is then the
-same member with the blocks it had. Wait until the others have left it out: the last `view` line of their records no
-longer names it. A node that is left out again soon after it came back has to be started once more. Entities that had
-never changed nodes are lost when the node that created them stops, since the log does not know of them. An entity whose
-state a stopped node still has to send stands still until that node comes back. If all nodes have stopped, prepare a new
-world.
+To take a node out, send it TERM, or KILL for a crash. It may be started again at once with the same command, and is then
+the same member with the blocks it had. The others leave it out for a few seconds first: their `view` records show when
+it is gone and when it is back. A node that the others left out while it ran, for one because it was held up too long,
+notes `votedOut` in its records and joins again by itself. Entities that had never changed nodes are lost when the node
+that created them stops, since the log does not know of them. An entity whose state a stopped node still has to send
+stands still until that node comes back. If all nodes have stopped, prepare a new world.
+
+A new version of Delos can't read the stores of the one before, and the two don't form a group: change all nodes at once
+and prepare a new world.
 
 ## Check it
 

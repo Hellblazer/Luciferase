@@ -34,7 +34,7 @@ Root `pom.xml` `<properties>`:
 | `protobuf.version` | 4.28.3 |
 | `javafx.version` | `${java.target.version}` (25) |
 | `prime-mover.version` | 1.0.6 |
-| `delos.version` | 0.5.3 |
+| `delos.version` | 0.5.5 |
 | `jmh.version` | 1.37 |
 | `lwjgl.version` | 3.3.6 |
 | `gpu-support.version` | 1.0.11 |
@@ -97,7 +97,7 @@ See `docs/PRIMEMOVER_1_0_6_UPGRADE.md`.
 
 | Artifact | Version property |
 |----------|------------------|
-| `fireflies` | `delos.version` (0.5.3) |
+| `fireflies` | `delos.version` (0.5.5) |
 | `memberships` | `delos.version` (0.5.3) |
 | `grpc`, `cryptography`, `stereotomy` (`com.hellblazer.delos`) | `delos.version` (0.5.3) |
 

@@ -124,7 +124,7 @@ record WorldPlan(List<Site> sites, int entities, double speed, int tick, int tim
     @JsonIgnore
     ChoamSettings choam() {
         return new ChoamSettings(Duration.ofMillis(gossip), Duration.ofMillis(batch), epochLength, epochs,
-                                 Duration.ofMillis(unitTimeout), checkpointDelta);
+                                 Duration.ofMillis(unitTimeout), checkpointDelta, ChoamSettings.RESTING);
     }
 
     @JsonIgnore
