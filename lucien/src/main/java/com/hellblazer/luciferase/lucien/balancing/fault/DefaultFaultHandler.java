@@ -409,6 +409,14 @@ public class DefaultFaultHandler implements FaultHandler {
         }
     }
 
+    /**
+     * {@inheritDoc}
+     * <p>
+     * This handler only records the node and the time. It never changes the partition's status and delivers no event:
+     * the status would follow from a majority of the partition's nodes, and nothing tells this handler which nodes a
+     * partition has, so it knows of none. {@link PartitionView#nodeCount()} is 0 for that reason, and
+     * {@link PartitionView#healthyNodes()} goes negative, by one for each node reported.
+     */
     @Override
     public void reportHeartbeatFailure(UUID partitionId, UUID nodeId) {
         var state = healthStates.computeIfAbsent(partitionId, uuid -> new PartitionHealthState(now()));
@@ -456,13 +464,12 @@ public class DefaultFaultHandler implements FaultHandler {
     public CompletableFuture<Boolean> initiateRecovery(UUID partitionId) {
         var recovery = recoveryStrategies.get(partitionId);
         if (recovery == null) {
-            log.warn("No recovery strategy registered for partition {}", partitionId);
-            return CompletableFuture.completedFuture(false);
+            throw new IllegalStateException("No recovery registered for partition: " + partitionId);
         }
 
         var state = healthStates.get(partitionId);
-        if (state == null) {
-            log.warn("No health state for partition {}", partitionId);
+        if (state == null || state.status == PartitionStatus.HEALTHY) {
+            log.warn("Partition {} is neither SUSPECTED nor FAILED: not recovering it", partitionId);
             return CompletableFuture.completedFuture(false);
         }
 
@@ -494,12 +501,11 @@ public class DefaultFaultHandler implements FaultHandler {
                 synchronized (state) {
                     state.lastRecoveryLatencyMs = recoveryEndTime - recoveryStartTime;
 
+                    // the outcome is counted when notifyRecoveryComplete reports it
                     if (result.success()) {
-                        state.successfulRecoveries++;
                         log.info("Recovery succeeded for partition {} in {}ms",
                             partitionId, state.lastRecoveryLatencyMs);
                     } else {
-                        state.failedRecoveries++;
                         log.error("Recovery failed for partition {}: {}",
                             partitionId, result.statusMessage());
                     }
@@ -510,7 +516,6 @@ public class DefaultFaultHandler implements FaultHandler {
                 long recoveryEndTime = now();
                 synchronized (state) {
                     state.lastRecoveryLatencyMs = recoveryEndTime - recoveryStartTime;
-                    state.failedRecoveries++;
                 }
                 log.error("Recovery threw exception for partition {}: {}", partitionId, ex.getMessage(), ex);
                 return false;
@@ -529,6 +534,7 @@ public class DefaultFaultHandler implements FaultHandler {
         if (success) {
             synchronized (state) {
                 var previousStatus = restore(state);
+                state.successfulRecoveries++;
                 state.failedNodes.clear();
                 state.detectionStartTime = 0;
 
@@ -544,8 +550,23 @@ public class DefaultFaultHandler implements FaultHandler {
                 ));
             }
         } else {
-            log.warn("Recovery failed for partition {} (rank {}), status remains: {}",
-                partitionId, rank, state.status);
+            synchronized (state) {
+                var previousStatus = state.status;
+                state.status = PartitionStatus.FAILED;
+                state.lastSeenAt = now();
+                state.failedRecoveries++;
+
+                log.warn("Recovery failed for partition {} (rank {}), status: {} → FAILED",
+                    partitionId, rank, previousStatus);
+
+                notifyListeners(new PartitionChangeEvent(
+                    partitionId,
+                    previousStatus,
+                    PartitionStatus.FAILED,
+                    now(),
+                    "Recovery failed"
+                ));
+            }
         }
     }
 

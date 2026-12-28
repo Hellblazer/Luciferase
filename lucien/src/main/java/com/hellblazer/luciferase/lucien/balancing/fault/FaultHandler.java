@@ -154,9 +154,9 @@ public interface FaultHandler {
     /**
      * Report node-level heartbeat failure.
      * <p>
-     * Used when heartbeat mechanism detects unresponsive node. If sufficient
-     * nodes in a partition fail heartbeat checks, the entire partition is
-     * marked SUSPECTED.
+     * Used when heartbeat mechanism detects unresponsive node. What one report does to the partition's status is the
+     * implementation's: {@link SimpleFaultHandler} escalates it one level, and {@link DefaultFaultHandler} records the
+     * node and changes nothing. This interface has no way to say which nodes a partition has.
      * <p>
      * Called by heartbeat monitoring subsystem.
      *
@@ -215,11 +215,13 @@ public interface FaultHandler {
      * <p>
      * Returns immediately with future that completes when recovery finishes.
      * Future completes with {@code true} if recovery succeeded, {@code false}
-     * if recovery failed.
+     * if recovery failed, the strategy declines, or the partition is HEALTHY or
+     * unknown, in which case the strategy is not run.
      *
      * @param partitionId partition to recover
      * @return CompletableFuture&lt;Boolean&gt; - true if recovery completed successfully
-     * @throws IllegalStateException if no recovery registered for partition
+     * @throws IllegalStateException if no recovery registered for partition; thrown by this call, not through the
+     *                               future
      */
     CompletableFuture<Boolean> initiateRecovery(UUID partitionId);
 
@@ -227,11 +229,13 @@ public interface FaultHandler {
      * Notify recovery complete (success or failure).
      * <p>
      * Called by recovery implementations to signal recovery outcome. Updates
-     * partition status and metrics:
+     * partition status and metrics, and this is where an outcome is counted:
      * <ul>
-     *   <li>Success: FAILED → HEALTHY</li>
-     *   <li>Failure: remains FAILED</li>
+     *   <li>Success: the partition is HEALTHY</li>
+     *   <li>Failure: the partition is FAILED, whatever it was</li>
      * </ul>
+     * Either outcome is delivered as an event from the status it had to the new one, even where they are equal. An
+     * unknown partition is ignored.
      *
      * @param partitionId recovered partition
      * @param success true if recovery succeeded, false if failed

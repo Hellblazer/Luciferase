@@ -200,4 +200,21 @@ class Phase42DefaultFaultHandlerTest {
             .as("one failure after recovery is not two consecutive ones")
             .isEqualTo(PartitionStatus.HEALTHY);
     }
+
+    @Test
+    void reportingNodeHeartbeatFailuresNeverChangesStatusBecauseNoNodeIsKnown() {
+        var partitionId = UUID.randomUUID();
+        topology.register(partitionId, 0);
+        handler.startMonitoring();
+
+        for (var node = 0; node < 3; node++) {
+            handler.reportHeartbeatFailure(partitionId, UUID.randomUUID());
+        }
+
+        assertThat(handler.checkHealth(partitionId)).isEqualTo(PartitionStatus.HEALTHY);
+        assertThat(events).isEmpty();
+        var view = handler.getPartitionView(partitionId);
+        assertThat(view.nodeCount()).isZero();
+        assertThat(view.healthyNodes()).as("nodes known less nodes reported").isEqualTo(-3);
+    }
 }

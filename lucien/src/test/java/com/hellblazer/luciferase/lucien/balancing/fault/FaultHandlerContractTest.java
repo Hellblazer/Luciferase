@@ -9,12 +9,16 @@ import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Supplier;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * What {@link FaultHandler} says of status and event delivery, held by every implementation. How many reports escalate
@@ -102,6 +106,88 @@ class FaultHandlerContractTest {
 
         assertEquals(PartitionStatus.HEALTHY, handler.checkHealth(id));
         assertEquals(List.of("FAILED -> HEALTHY"), delivered);
+        assertEquals(1, handler.getMetrics(id).successfulRecoveries());
+    }
+
+    @ParameterizedTest
+    @MethodSource("handlers")
+    void aFailedRecoveryLeavesThePartitionFailedAndIsDelivered(Supplier<FaultHandler> supplier) {
+        var handler = supplier.get();
+        handler.start();
+        var id = UUID.randomUUID();
+        handler.markHealthy(id);
+        var delivered = subscribe(handler);
+
+        handler.notifyRecoveryComplete(id, false);
+
+        assertEquals(PartitionStatus.FAILED, handler.checkHealth(id), "whatever it was");
+        handler.notifyRecoveryComplete(id, false);
+        assertEquals(List.of("HEALTHY -> FAILED", "FAILED -> FAILED"), delivered, "each outcome, once");
+        assertEquals(2, handler.getMetrics(id).failedRecoveries());
+        assertEquals(0, handler.getMetrics(id).successfulRecoveries());
+    }
+
+    @ParameterizedTest
+    @MethodSource("handlers")
+    void recoveryWithNothingRegisteredIsRefusedByTheCall(Supplier<FaultHandler> supplier) {
+        var handler = supplier.get();
+        handler.start();
+        var id = UUID.randomUUID();
+
+        assertThrows(IllegalStateException.class, () -> handler.initiateRecovery(id), "of an unknown partition");
+        handler.reportPartitionFailed(id);
+        assertThrows(IllegalStateException.class, () -> handler.initiateRecovery(id), "of a failed one");
+    }
+
+    @ParameterizedTest
+    @MethodSource("handlers")
+    void aRegisteredRecoveryRunsOnlyForASuspectedOrFailedPartition(Supplier<FaultHandler> supplier) {
+        var handler = supplier.get();
+        handler.start();
+        var id = UUID.randomUUID();
+        var recovery = new CountingRecovery();
+        handler.registerRecovery(id, recovery);
+
+        assertFalse(handler.initiateRecovery(id).join(), "unknown");
+        handler.markHealthy(id);
+        assertFalse(handler.initiateRecovery(id).join(), "healthy");
+        assertEquals(0, recovery.runs.get());
+
+        handler.reportPartitionFailed(id);
+        assertTrue(handler.initiateRecovery(id).join());
+        handler.notifyRecoveryComplete(id, true);
+
+        assertEquals(1, recovery.runs.get());
+        var metrics = handler.getMetrics(id);
+        assertEquals(1, metrics.recoveryAttempts());
+        assertEquals(1, metrics.successfulRecoveries(), "counted once over the two calls");
+    }
+
+    /** A recovery that succeeds at once and counts how often it ran. */
+    private static final class CountingRecovery implements PartitionRecovery {
+        private final AtomicInteger runs = new AtomicInteger();
+
+        @Override
+        public CompletableFuture<RecoveryResult> recover(UUID partitionId, FaultHandler handler) {
+            runs.incrementAndGet();
+            return CompletableFuture.completedFuture(
+            RecoveryResult.success(partitionId, 0L, getStrategyName(), 1));
+        }
+
+        @Override
+        public boolean canRecover(UUID partitionId, FaultHandler handler) {
+            return true;
+        }
+
+        @Override
+        public String getStrategyName() {
+            return "counting";
+        }
+
+        @Override
+        public FaultConfiguration getConfiguration() {
+            return FaultConfiguration.defaultConfig();
+        }
     }
 
     @ParameterizedTest

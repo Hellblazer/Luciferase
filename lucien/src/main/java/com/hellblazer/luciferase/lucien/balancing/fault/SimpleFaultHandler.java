@@ -390,18 +390,15 @@ public class SimpleFaultHandler implements FaultHandler {
     public CompletableFuture<Boolean> initiateRecovery(UUID partitionId) {
         Objects.requireNonNull(partitionId, "partitionId must not be null");
 
-        var state = partitions.get(partitionId);
-        if (state == null) {
-            return CompletableFuture.failedFuture(
-                new IllegalStateException("Unknown partition: " + partitionId)
-            );
-        }
-
         var recovery = recoveryStrategies.get(partitionId);
         if (recovery == null) {
-            return CompletableFuture.failedFuture(
-                new IllegalStateException("No recovery registered for partition: " + partitionId)
-            );
+            throw new IllegalStateException("No recovery registered for partition: " + partitionId);
+        }
+
+        var state = partitions.get(partitionId);
+        if (state == null) {
+            log.warn("Partition {} is neither SUSPECTED nor FAILED: not recovering it", partitionId);
+            return CompletableFuture.completedFuture(false);
         }
 
         // Transition to recovery (Phase 4.1: Recovery tracked separately via RecoveryPhase)
