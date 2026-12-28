@@ -87,7 +87,7 @@ import java.util.stream.Collectors;
  * before a restore and passed after {@link Outbox#restored} is counted against the new maps, which count only what they
  * apply themselves, whether or not the checkpoint covers its batch, and {@link #decide} throws until another restore.
  * <p>
- * {@link Outbox#restored} assumes that the checkpoint is newer than the node's maps. In Delos v0.5.3
+ * {@link Outbox#restored} assumes that the checkpoint is newer than the node's maps. In Delos v0.5.5
  * {@code CheckpointManagerImpl.restoreFromCheckpoint} refuses a checkpoint that is not newer than the last checkpoint
  * the node processed, and {@code StateRestorer.restore}, which {@code CHOAM} calls after a checkpoint restore, records
  * the block just restored as that checkpoint. So by the source the same checkpoint is not accepted twice. No test here
@@ -107,7 +107,7 @@ import java.util.stream.Collectors;
  * Phase 3 must not queue a report without its effects or a restore without both maps, or pass an old removal request to
  * a later tick.
  * <p>
- * Two things in Delos v0.5.3 bear on this. {@code BlockDispatcher} does not call {@code beginBlock} and
+ * Two things in Delos v0.5.5 bear on this. {@code BlockDispatcher} does not call {@code beginBlock} and
  * {@code endBlock} in pairs: the genesis block gets {@code endBlock} alone, and {@code processBlock} has no
  * {@code try}/{@code finally}, so a block whose processing throws gets no {@code endBlock}. A {@code beginBlock} or
  * {@code endBlock} that itself throws fails the member. And {@code CHOAM.execute} catches whatever a transaction's

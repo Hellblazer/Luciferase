@@ -1,6 +1,6 @@
 # Ownership nodes, one to a machine
 
-**Last Updated**: 2026-12-27
+**Last Updated**: 2026-12-28
 **Status**: Current
 
 `OwnershipNodeMain` runs the world of `OwnershipSimulation` with each node in a process of its own. The nodes find
@@ -41,7 +41,11 @@ Settings are given to `prepare` as `name=value`:
 | `batch` | 15 | ms between two batches of a CHOAM producer |
 | `epochLength`, `epochs` | 33, 12 | Ethereal's epochs |
 | `unitTimeout` | 5000 | ms Ethereal waits for a unit |
-| `checkpointDelta` | 1000 | blocks between two checkpoints |
+| `checkpointDelta` | 1000 | views of the log between two checkpoints |
+
+Some settings of Delos cannot be given to `prepare`, and are the same on every node: a node holds the units of 50
+Ethereal epochs for one that is behind, a node with nothing to order does not slow down (`slowestPace` zero, where
+Delos's default is one unit a second), and it keeps Delos's default of 5 cached checkpoints.
 
 The defaults are those of the simulation in one process, and suit nodes on one machine or a fast network. The gossip
 intervals also set how soon a silent node is taken for gone, so machines that are busy or far apart need longer ones.
@@ -68,11 +72,17 @@ echo 2027-01-05T18:00:00Z > world/node-0/until
 At that instant the entities stop. After `settle=SECONDS` (30) more, each node writes what it holds and ends.
 
 To take a node out, send it TERM, or KILL for a crash. It may be started again with the same command, and is then the
-same member with the blocks it had. Wait until the others have left it out: the last `view` line of their records no
+same member with the blocks and the view votes it had (`blocks` and `view.votes` in its directory). Never start a node
+from an older copy of its directory. Wait until the others have left it out: the last `view` line of their records no
 longer names it. A node that is left out again soon after it came back has to be started once more. Entities that had
 never changed nodes are lost when the node that created them stops, since the log does not know of them. An entity whose
 state a stopped node still has to send stands still until that node comes back. If all nodes have stopped, prepare a new
-world.
+world. A world that ran with Delos 0.5.3 or earlier cannot be run again, since its block stores are refused.
+
+The nodes leave a stopped one out only while enough of those that vote on the view are still running; with four nodes,
+three. With fewer, the others say `The view cannot change` in their logs and take nobody back, not even the stopped
+nodes when they are started again. Stop all nodes and prepare a new world. Delos's recovery guide (S-03a, "A Group That
+Has Lost Too Many Voters") has the steps for keeping the log, which have not been tried with these nodes.
 
 ## Check it
 
