@@ -276,6 +276,26 @@ class RecordCheckTest {
         assertEquals(1, outcome.rewound());
     }
 
+    /** A node that is given a checkpoint says of its moves again, and cannot tell a release from an arrival. */
+    @Test
+    void aReleaseIsNotForgottenWhenTheMoveIsToldAgain() throws IOException {
+        try (var a = start(0, 0)) {
+            a.created(List.of("e"));
+            step(a, 0, 0, 0, A, C, 0);
+        }
+        try (var b = start(1, 0)) {
+            b.moved("e", 1, B, true);
+            b.settled("e", 1, true);
+            b.moved("e", 1, B, false);
+            b.settled("e", 1, false);
+            step(b, 1, 0, 1, B, B, 250);
+            finish(b, List.of("e"), 1, "same");
+        }
+        var outcome = check(0);
+        assertEquals(List.of(), outcome.violations());
+        assertEquals(1, outcome.rewound());
+    }
+
     @Test
     void anOwnerThatBeginsBeforeTheStateHasComeIsFound() throws IOException {
         try (var a = start(0, 0); var b = start(1, 0)) {

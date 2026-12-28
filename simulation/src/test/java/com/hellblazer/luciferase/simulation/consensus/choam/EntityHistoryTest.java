@@ -142,6 +142,32 @@ class EntityHistoryTest {
         assertEquals(1, history.rewound());
     }
 
+    /** It had nothing of this version to lose when it started again: the source's state is what it starts from. */
+    @Test
+    void aNodeThatStartedAgainEarlierMayNotBeginAtTheSnapshotOfALaterHandover() {
+        step(a, 0, 0, 1, 10);
+        step(a, 0, 1, 2, 20);
+        history.moved("e", 1, new Point3d(1, 0, 0), true);
+        history.settled("e", 1, false);
+        step(new Incarnation(NODE_B, 1), 1, 1, 2, 30);
+        violated("jumped");
+        assertEquals(0, history.rewound());
+    }
+
+    /** A checkpoint tells of the moves again, and cannot tell a release from an arrival. */
+    @Test
+    void aReleaseIsNotForgottenWhenACheckpointTellsOfTheMoveAgain() {
+        step(a, 0, 0, 1, 10);
+        step(a, 0, 1, 2, 20);
+        history.moved("e", 1, new Point3d(1, 0, 0), true);
+        history.settled("e", 1, true);
+        history.moved("e", 1, new Point3d(1, 0, 0), false);
+        history.settled("e", 1, false);
+        step(b, 1, 1, 2, 30);
+        assertEquals(List.of(), history.violations());
+        assertEquals(1, history.rewound());
+    }
+
     @Test
     void aNodeThatRunsOnMayNotGoBackToTheSnapshotOfItsWithdrawal() {
         step(a, 0, 0, 1, 10);

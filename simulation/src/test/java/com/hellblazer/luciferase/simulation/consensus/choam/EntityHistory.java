@@ -27,11 +27,12 @@ import java.util.concurrent.ConcurrentLinkedQueue;
  * way between nodes.
  * <p>
  * Two things lose motion by design (RDR-025, "The state message" and "Restart"). A node that starts again may take an
- * entity up where its present version began, if the source sends its state again, or else from the snapshot of the move
- * that made that version. And once the log says that the source has lost the state, the owner starts from that snapshot.
- * Those are counted. The second is allowed to any node that has ever started again, also one that had taken the state up
- * since. To know the snapshot, and whether the log still waits for the state, this is told what the log
- * decided by every node that applies it.
+ * entity up where its present version began, if the source sends its state again. Once the log no longer waits for that
+ * state, it may start from the snapshot of the move that made the version: only the node that ran the entity last, in an
+ * earlier start, and so had something of it to lose. A node runs what it takes up before it submits that it has it, so
+ * one that had this version before it stopped is that node. And once the log says that the source has lost the state,
+ * any owner starts from that snapshot. Those are counted. To know the snapshot, and whether the log still waits for the
+ * state, this is told what the log decided by every node that applies it.
  *
  * @author hal.hildebrand
  */
@@ -103,7 +104,7 @@ final class EntityHistory implements EntitySteps {
         } else if (!begin.equals(before.end)) {
             boolean restarted = sameNode && by.start() > before.by.start();
             if (restarted && version == before.version && begin.equals(before.origin)
-                || !by.equals(before.by) && mayBeginAtTheSnapshot(id, by, version, begin)) {
+                || !by.equals(before.by) && mayBeginAtTheSnapshot(id, version, begin, restarted)) {
                 rewound.add(id);
             } else if (restarted) {
                 violations.add("%s was taken up at the wrong place: version %d on %s begins at %s, version %d began at %s and ended at %s".formatted(
@@ -119,9 +120,10 @@ final class EntityHistory implements EntitySteps {
         }
     }
 
-    private boolean mayBeginAtTheSnapshot(String id, Incarnation by, long version, Point3d begin) {
+    /** @param restarted whether the step before was this node's, in an earlier start */
+    private boolean mayBeginAtTheSnapshot(String id, long version, Point3d begin, boolean restarted) {
         var log = decided.get(key(id, version));
-        return log != null && log.settled && (log.released || by.start() > 0) && begin.equals(log.snapshot);
+        return log != null && log.settled && (log.released || restarted) && begin.equals(log.snapshot);
     }
 
     /** What went wrong, in the order it happened; empty if nothing did. */

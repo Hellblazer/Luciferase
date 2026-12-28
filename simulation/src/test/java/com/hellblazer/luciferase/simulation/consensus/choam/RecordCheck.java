@@ -174,9 +174,11 @@ final class RecordCheck {
                             stint.endedAt = line.get("time").asLong();
                         }
                     }
-                    case "moved" -> said.put(line.get("entity").asText(),
-                                             new Said(line.get("version").asLong(), place(line),
-                                                      !line.get("awaited").asBoolean(), false));
+                    // of a version that the node has said of already, nothing is new: a checkpoint tells of it again
+                    case "moved" -> said.merge(line.get("entity").asText(),
+                                               new Said(line.get("version").asLong(), place(line),
+                                                        !line.get("awaited").asBoolean(), false),
+                                               (was, is) -> was.version == is.version ? was : is);
                     case "settled" -> said.computeIfPresent(line.get("entity").asText(), (id, was) ->
                     was.version != line.get("version").asLong() ? was
                                                                 : new Said(was.version, was.snapshot, true,

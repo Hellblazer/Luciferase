@@ -27,6 +27,8 @@ import com.hellblazer.luciferase.simulation.consensus.ownership.PlacementEntry;
 import com.hellblazer.luciferase.simulation.consensus.ownership.RunRule;
 import com.hellblazer.luciferase.simulation.consensus.ownership.SubmitRule;
 import com.hellblazer.luciferase.simulation.entity.EntityType;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import javax.vecmath.Point3d;
 import javax.vecmath.Vector3f;
@@ -60,6 +62,8 @@ import java.util.function.DoubleSupplier;
  * @author hal.hildebrand
  */
 final class OwnershipNode implements OwnershipLog.Subscriber, ChoamOwnershipLog.Checkpointed {
+
+    private static final Logger logger = LoggerFactory.getLogger(OwnershipNode.class);
 
     private static final int MAX_UNDECIDED   = 16;
     private static final int MAX_BATCH_BYTES = 256 * 1024;
@@ -139,6 +143,10 @@ final class OwnershipNode implements OwnershipLog.Subscriber, ChoamOwnershipLog.
     private final Set<BatchId>      ended     = ConcurrentHashMap.newKeySet();
     private final Map<BatchId, Long> submittedAt = new HashMap<>();
     private final List<Long>        decisions = new ArrayList<>();
+    /** The node whose moves a test has this one keep from the log, if any, and the batch so kept. */
+    private       Digest            keepingMovesTo;
+    private       BatchId           kept;
+    private       int               withdrawn;
     private       OwnershipMaps     maps      = new OwnershipMaps();
     private       Outbox            outbox;
     private       boolean           built;
@@ -189,6 +197,61 @@ final class OwnershipNode implements OwnershipLog.Subscriber, ChoamOwnershipLog.
         } finally {
             log.lock().unlock();
         }
+    }
+
+    /**
+     * The next batch of this node's with a move to {@code target} does not get to the log: it stays undecided until
+     * {@link #submitTheBatchKept}, so that the node can be seen to withdraw its moves.
+     */
+    void keepOneBatchOfMovesTo(Digest target) {
+        log.lock().lock();
+        try {
+            keepingMovesTo = target;
+        } finally {
+            log.lock().unlock();
+        }
+    }
+
+    boolean keptABatch() {
+        log.lock().lock();
+        try {
+            return kept != null;
+        } finally {
+            log.lock().unlock();
+        }
+    }
+
+    /** The batch kept is submitted again, as one whose submission has ended is. */
+    void submitTheBatchKept() {
+        log.lock().lock();
+        try {
+            keepingMovesTo = null;
+            if (kept != null) {
+                ended.add(kept);
+                kept = null;
+            }
+        } finally {
+            log.lock().unlock();
+        }
+    }
+
+    /** How many withdrawals of this node's have taken effect. */
+    int withdrawn() {
+        log.lock().lock();
+        try {
+            return withdrawn;
+        } finally {
+            log.lock().unlock();
+        }
+    }
+
+    private boolean keep(Batch batch) {
+        if (keepingMovesTo == null || kept != null
+            || batch.moves().stream().noneMatch(m -> m.target().equals(keepingMovesTo))) {
+            return false;
+        }
+        kept = batch.id();
+        return true;
     }
 
     /** Stops ticking and applying, as a process that dies does: what is in memory is not used again. */
@@ -332,7 +395,7 @@ final class OwnershipNode implements OwnershipLog.Subscriber, ChoamOwnershipLog.
             tick++;
             build();
             move(seconds.getAsDouble());
-            submit = decide(view, log.members());
+            submit = decide(view, log.members()).stream().filter(b -> !keep(b)).toList();
             if (tick % SEND_AGAIN == 0) {
                 send();
             }
@@ -436,14 +499,24 @@ final class OwnershipNode implements OwnershipLog.Subscriber, ChoamOwnershipLog.
         });
     }
 
-    /** A state message has come, from the node that the connection says it is from. */
+    /**
+     * A state message has come, from the node that the connection says it is from. One that cannot be read is dropped:
+     * the node goes on, and the entity waits (RDR-025, "The state message").
+     */
     void receive(Digest from, byte[] message) {
+        HandoverState state;
+        try {
+            state = OwnershipCodec.decodeState(message);
+        } catch (RuntimeException e) {
+            logger.warn("{} dropped a state message of {} bytes from: {}", self, message.length, from, e);
+            return;
+        }
         log.lock().lock();
         try {
             if (stopped || failure != null) {
                 return;
             }
-            states.receive(from, OwnershipCodec.decodeState(message), maps);
+            states.receive(from, state, maps);
             takeUp();
         } finally {
             log.lock().unlock();
@@ -496,6 +569,9 @@ final class OwnershipNode implements OwnershipLog.Subscriber, ChoamOwnershipLog.
             var id = moved.move().entityId();
             var now = moved.now();
             history.moved(id, now.version(), now.state().position(), now.awaited() != null);
+            if (ofThisRun && moved.move().source().equals(self) && moved.move().target().equals(self)) {
+                withdrawn++; // the placement does not change here, so a move to itself is nothing else
+            }
             if (now.owner().equals(self)) {
                 // a withdrawal: the entity never stopped here. Not so in the blocks of an earlier start, which come again
                 boolean ranOn = ofThisRun && moved.move().source().equals(self) && store.containsKey(id);
