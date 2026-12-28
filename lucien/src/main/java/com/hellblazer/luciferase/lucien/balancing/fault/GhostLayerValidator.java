@@ -1,42 +1,49 @@
 package com.hellblazer.luciferase.lucien.balancing.fault;
 
+import com.hellblazer.luciferase.lucien.SpatialKey;
+import com.hellblazer.luciferase.lucien.entity.EntityID;
+import com.hellblazer.luciferase.lucien.forest.ghost.GhostElement;
+import com.hellblazer.luciferase.lucien.forest.ghost.GhostLayer;
+
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.OptionalInt;
 import java.util.Set;
+import java.util.function.Function;
 
 /**
- * Validates ghost layer consistency after partition recovery (Phase 4.3).
+ * Validates a ghost layer after partition recovery (Phase 4.3).
  * <p>
- * Performs 3-tier validation to detect inconsistencies in the ghost layer
- * after partition failure and recovery:
- * <ol>
- *   <li><b>Duplicate detection</b> - finds multiple instances of same entity ID</li>
- *   <li><b>Orphan detection</b> - finds ghosts from failed/inactive partitions</li>
- *   <li><b>Boundary gap detection</b> - identifies missing boundary elements</li>
- * </ol>
+ * Each check reads the layer as it is, with what the caller says it knows of the partitions:
+ * <ul>
+ *   <li><b>Duplicates</b>: an entity of one owner rank and tree that is held twice in one cell, or at two positions.
+ *   A tree may hold an entity in several cells, nested ones included (an entity with bounds spans them), so ghosts of
+ *   one entity in different cells at one position are not duplicates. Ghosts of one entity ID from different ranks or
+ *   trees are different ghosts: each tree gives its own IDs, so nothing says they are one entity.</li>
+ *   <li><b>Orphans</b>: a ghost whose owner rank is not in the topology, or whose cell, or the nearest cell containing
+ *   it that has a registered owner, is registered to another rank.</li>
+ *   <li><b>Boundary gaps</b>: a cell that a neighbouring partition is known to hold entities in, with no ghost of that
+ *   rank in it or below it.</li>
+ * </ul>
  * <p>
- * Used during {@link RecoveryPhase#VALIDATING} phase to ensure recovery
- * completed correctly before transitioning to {@link RecoveryPhase#COMPLETE}.
+ * <b>What it cannot know.</b> A ghost layer says what was received, not what there is. So a gap is found only for the
+ * cells the caller names as held; with none named, none is looked for. A cell with no registered owner is held against
+ * no rank. A ghost that is out of date but alone (its entity moved or removed) reads as any other. Positions of one
+ * entity can differ where the layer took newer ghosts for some of its cells and not for others, and that is reported:
+ * one of the two is out of date.
  * <p>
- * <b>Thread Safety</b>: This class is immutable and thread-safe. Multiple
- * threads can safely validate concurrently.
- * <p>
- * <b>Example Usage</b>:
- * <pre>{@code
- * var validator = new GhostLayerValidator();
- * var activeRanks = Set.of(0, 1, 2);  // Ranks 0,1,2 are healthy
- * var failedRank = 3;  // Rank 3 failed and was recovered
- *
- * var result = validator.validate(ghostLayer, activeRanks, failedRank);
- * if (!result.valid()) {
- *     log.error("Ghost layer validation failed: {}", result.errors());
- *     // Retry recovery or escalate
- * }
- * }</pre>
+ * <b>Thread Safety</b>: This class is immutable and thread-safe. Multiple threads can safely validate concurrently.
+ * A layer being changed while it is validated is judged as one snapshot of its ghosts.
  *
  * @see RecoveryPhase#VALIDATING
  */
 public class GhostLayerValidator {
+
+    /** The most findings of one kind that are spelled out; the counts are of all of them. */
+    private static final int LISTED = 20;
 
     /**
      * Result of ghost layer validation.
@@ -106,76 +113,141 @@ public class GhostLayerValidator {
     }
 
     /**
-     * Validate ghost layer consistency.
-     * <p>
-     * Checks for:
-     * <ul>
-     *   <li>Duplicate entity instances across partitions</li>
-     *   <li>Orphaned ghosts from inactive/failed partitions</li>
-     *   <li>Missing boundary elements after recovery</li>
-     * </ul>
-     * <p>
-     * This is a placeholder implementation that accepts any ghost layer type.
-     * Full implementation will be added when GhostLayer API is finalized.
-     * For now, performs basic validation that can be tested with mocks.
-     *
-     * @param ghostLayer the ghost layer to validate (accepts any type for flexibility)
-     * @param activeRanks set of currently active partition ranks
-     * @param failedRank rank of the failed partition that was recovered
-     * @return validation result with counts and error messages
-     * @throws IllegalArgumentException if activeRanks is null or failedRank is negative
+     * {@link #validate(GhostLayer, Set, int, Function, Map)} with no registered cell owners and no cells named as held:
+     * duplicates, and ghosts of ranks that are not in the topology.
      */
-    public ValidationResult validate(
-        Object ghostLayer,
-        Set<Integer> activeRanks,
-        int failedRank
-    ) {
+    public <Key extends SpatialKey<Key>, ID extends EntityID, Content> ValidationResult validate(
+    GhostLayer<Key, ID, Content> ghostLayer, Set<Integer> activeRanks, int failedRank) {
+        return validate(ghostLayer, activeRanks, failedRank, key -> OptionalInt.empty(), Map.of());
+    }
+
+    /**
+     * Validate ghost layer consistency.
+     *
+     * @param ghostLayer the ghost layer to validate; a null one fails
+     * @param activeRanks the ranks registered in the topology, the recovering one among them
+     * @param failedRank rank of the failed partition that was recovered, -1 where none is
+     * @param ownerOf the rank a cell is registered to, empty where none is
+     * @param heldByNeighbours cells beside this partition that neighbouring partitions are known to hold entities in,
+     *                         each with the rank that holds it
+     * @return validation result with counts and an error message for each finding, the first {@value #LISTED} of each
+     *         kind spelled out
+     * @throws IllegalArgumentException if activeRanks, ownerOf or heldByNeighbours is null, or failedRank is below -1
+     */
+    public <Key extends SpatialKey<Key>, ID extends EntityID, Content> ValidationResult validate(
+    GhostLayer<Key, ID, Content> ghostLayer, Set<Integer> activeRanks, int failedRank,
+    Function<? super Key, OptionalInt> ownerOf, Map<Key, Integer> heldByNeighbours) {
         if (activeRanks == null) {
             throw new IllegalArgumentException("activeRanks cannot be null");
         }
         if (failedRank < -1) {
             throw new IllegalArgumentException("failedRank must be >= -1, got: " + failedRank);
         }
-
-        var errors = new ArrayList<String>();
-
-        // Placeholder for future ghost layer validation
-        // When full GhostLayer API is available:
-        // 1. var allGhosts = ghostLayer.getAllGhostElements();
-        // 2. detectDuplicates(allGhosts) -> add errors if found
-        // 3. detectOrphans(allGhosts, activeRanks, failedRank) -> add errors if found
-        // 4. detectBoundaryGaps(allGhosts) -> add errors if found
-
-        // For now, basic validation: check if ghostLayer is null
+        if (ownerOf == null || heldByNeighbours == null) {
+            throw new IllegalArgumentException("ownerOf and heldByNeighbours cannot be null");
+        }
         if (ghostLayer == null) {
-            errors.add("Ghost layer is null (expected valid ghost layer instance)");
+            return ValidationResult.withErrors(0, 0, 0, List.of(
+            "Ghost layer is null (expected valid ghost layer instance)"));
         }
 
-        // Note: activeRanks contains ALL registered partitions (healthy and failed).
-        // The failedRank parameter indicates which partition is being recovered,
-        // but it remains in the topology during recovery. Status tracking is
-        // separate (via FaultHandler). So we don't check if failedRank is in activeRanks.
+        var ghosts = ghostLayer.getAllGhostElements();
+        var duplicates = duplicates(ghosts);
+        var orphans = orphans(ghosts, activeRanks, failedRank, ownerOf);
+        var gaps = gaps(ghosts, heldByNeighbours);
 
-        return new ValidationResult(
-            errors.isEmpty(),
-            0,  // duplicateCount - TODO when GhostLayer API available
-            0,  // orphanCount - TODO when GhostLayer API available
-            0,  // boundaryGapCount - TODO when GhostLayer API available
-            errors
-        );
+        var errors = new ArrayList<String>();
+        list(errors, "duplicate", duplicates);
+        list(errors, "orphan", orphans);
+        list(errors, "boundary gap", gaps);
+        return new ValidationResult(errors.isEmpty(), duplicates.size(), orphans.size(), gaps.size(), errors);
     }
 
     /**
-     * Validate ghost layer with default failed rank (-1 indicates no specific failure).
-     * <p>
-     * Convenience method for validation when no specific partition failed
-     * (e.g., validating initial state or after manual intervention).
-     *
-     * @param ghostLayer the ghost layer to validate
-     * @param activeRanks set of currently active partition ranks
-     * @return validation result
+     * {@link #validate(GhostLayer, Set, int)} with no failed partition (validating initial state, or after manual
+     * intervention).
      */
-    public ValidationResult validate(Object ghostLayer, Set<Integer> activeRanks) {
+    public <Key extends SpatialKey<Key>, ID extends EntityID, Content> ValidationResult validate(
+    GhostLayer<Key, ID, Content> ghostLayer, Set<Integer> activeRanks) {
         return validate(ghostLayer, activeRanks, -1);
+    }
+
+    private static <Key extends SpatialKey<Key>, ID extends EntityID, Content> List<String> duplicates(
+    List<GhostElement<Key, ID, Content>> ghosts) {
+        var found = new ArrayList<String>();
+        var first = new HashMap<List<Object>, GhostElement<Key, ID, Content>>(); // by rank, tree and entity
+        var cells = new HashMap<List<Object>, Integer>();                        // by rank, tree, entity and cell
+        for (var ghost : ghosts) {
+            var held = List.<Object>of(ghost.getOwnerRank(), ghost.getGlobalTreeId(), ghost.getEntityId());
+            var inCell = List.<Object>of(held, ghost.getSpatialKey());
+            if (cells.merge(inCell, 1, Integer::sum) > 1) {
+                found.add(describe(ghost) + " is held twice in that cell");
+                continue;
+            }
+            var other = first.putIfAbsent(held, ghost);
+            if (other != null && !other.getPosition().equals(ghost.getPosition())) {
+                found.add(describe(ghost) + " is at " + ghost.getPosition() + " there and at " + other.getPosition()
+                          + " in " + other.getSpatialKey());
+            }
+        }
+        return found;
+    }
+
+    private static <Key extends SpatialKey<Key>, ID extends EntityID, Content> List<String> orphans(
+    List<GhostElement<Key, ID, Content>> ghosts, Set<Integer> activeRanks, int failedRank,
+    Function<? super Key, OptionalInt> ownerOf) {
+        var found = new ArrayList<String>();
+        for (var ghost : ghosts) {
+            var rank = ghost.getOwnerRank();
+            if (!activeRanks.contains(rank)) {
+                found.add(describe(ghost) + (rank == failedRank ? ": the failed partition's rank " : ": rank ") + rank
+                          + " is not in the topology");
+                continue;
+            }
+            for (var cell = ghost.getSpatialKey(); cell != null; cell = cell.parent()) {
+                var owner = ownerOf.apply(cell);
+                if (owner.isPresent()) {
+                    if (owner.getAsInt() != rank) {
+                        found.add(describe(ghost) + ": the cell " + cell + " belongs to rank " + owner.getAsInt());
+                    }
+                    break;
+                }
+            }
+        }
+        return found;
+    }
+
+    private static <Key extends SpatialKey<Key>, ID extends EntityID, Content> List<String> gaps(
+    List<GhostElement<Key, ID, Content>> ghosts, Map<Key, Integer> heldByNeighbours) {
+        var found = new ArrayList<String>();
+        heldByNeighbours.forEach((cell, rank) -> {
+            var covered = ghosts.stream()
+                                .anyMatch(g -> g.getOwnerRank() == rank && within(g.getSpatialKey(), cell));
+            if (!covered) {
+                found.add("No ghost of rank " + rank + " in the cell " + cell + ", which it holds entities in");
+            }
+        });
+        return found;
+    }
+
+    private static <Key extends SpatialKey<Key>> boolean within(Key key, Key cell) {
+        for (var k = key; k != null; k = k.parent()) {
+            if (Objects.equals(k, cell)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static String describe(GhostElement<?, ?, ?> ghost) {
+        return "Entity " + ghost.getEntityId() + " of rank " + ghost.getOwnerRank() + ", tree " + ghost.getGlobalTreeId()
+               + ", in " + ghost.getSpatialKey();
+    }
+
+    private static void list(List<String> errors, String kind, List<String> found) {
+        found.stream().limit(LISTED).forEach(finding -> errors.add("Ghost " + kind + ": " + finding));
+        if (found.size() > LISTED) {
+            errors.add("Ghost " + kind + ": and " + (found.size() - LISTED) + " more");
+        }
     }
 }

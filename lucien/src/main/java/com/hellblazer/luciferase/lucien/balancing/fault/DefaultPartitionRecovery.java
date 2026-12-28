@@ -242,8 +242,7 @@ public class DefaultPartitionRecovery implements PartitionRecovery {
                     var activeRanks = topology.activeRanks();
                     var failedRankOpt = topology.rankFor(partitionId);
                     var failedRank = failedRankOpt.orElse(-1);
-                    var ghostLayer = ghostManager.getGhostLayer();
-                    var validationResult = validator.validate(ghostLayer, activeRanks, failedRank);
+                    var validationResult = validateGhosts(ghostManager, activeRanks, failedRank);
                     if (!validationResult.valid()) {
                         throw new RecoveryException(
                             "Ghost layer validation failed: " + validationResult.errors()
@@ -440,5 +439,17 @@ public class DefaultPartitionRecovery implements PartitionRecovery {
         public RecoveryException(String message, Throwable cause) {
             super(message, cause);
         }
+    }
+    /**
+     * The manager's ghost layer, checked against the topology and the cell owners registered with the manager. It knows
+     * of no cell that a neighbour holds entities in, so it looks for no gap ({@link GhostLayerValidator}).
+     */
+    private <Key extends com.hellblazer.luciferase.lucien.SpatialKey<Key>,
+             ID extends com.hellblazer.luciferase.lucien.entity.EntityID, Content>
+    GhostLayerValidator.ValidationResult validateGhosts(
+    com.hellblazer.luciferase.lucien.forest.ghost.DistributedGhostManager<Key, ID, Content> manager,
+    java.util.Set<Integer> activeRanks, int failedRank) {
+        return validator.validate(manager.getGhostLayer(), activeRanks, failedRank, manager::registeredOwner,
+                                  java.util.Map.of());
     }
 }

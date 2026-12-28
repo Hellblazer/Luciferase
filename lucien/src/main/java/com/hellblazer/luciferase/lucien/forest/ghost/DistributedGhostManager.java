@@ -854,6 +854,11 @@ public class DistributedGhostManager<Key extends SpatialKey<Key>, ID extends Ent
     public int getElementOwner(Key key) {
         return localGhostManager.getElementOwner(key);
     }
+
+    /** The rank registered for {@code key} with {@link #setElementOwner}, empty where none is. */
+    public OptionalInt registeredOwner(Key key) {
+        return localGhostManager.registeredOwner(key);
+    }
     
     /**
      * Enable or disable automatic synchronization.
@@ -975,16 +980,12 @@ public class DistributedGhostManager<Key extends SpatialKey<Key>, ID extends Ent
         }
         var result = new ArrayList<GhostElement<Key, ID, Content>>();
         for (var entityId : entityIds) {
+            // Content is what the entity carries and may be null. The position, read after it, says whether the entity
+            // is still there: one removed between the boundary scan and here is skipped.
+            var content = spatialIndex.getEntity(entityId);
             var position = spatialIndex.getEntityPosition(entityId);
             if (position == null) {
                 log.debug("Entity {} at boundary key {} has no position — skipping ghost", entityId, key);
-                continue;
-            }
-            var content = spatialIndex.getEntity(entityId);
-            if (content == null) {
-                // Entity removed between boundary scan and transmission — skip, do not propagate null (Luciferase-7wzml.2 H2)
-                log.debug("Entity {} at boundary key {} has no content (removed mid-flight) — skipping ghost", entityId,
-                          key);
                 continue;
             }
             result.add(new GhostElement<>(key, entityId, content, new Point3f(position), currentRank, treeId));

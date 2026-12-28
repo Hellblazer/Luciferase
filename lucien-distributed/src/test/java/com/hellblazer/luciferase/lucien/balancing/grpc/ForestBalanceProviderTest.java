@@ -99,6 +99,20 @@ class ForestBalanceProviderTest {
                             new GhostElement<>(cell(4000, 12), fine, "fine", new Point3f(), 1, TREE_ID)), answered);
     }
 
+    /** Content is what an entity carries: one without it is held all the same. */
+    @Test
+    void answersWithAnEntityThatHasNoContent() {
+        var tree = new Octree<LongEntityID, String>(new SequentialLongIDGenerator());
+        var bare = tree.insert(new Point3f(2100, 2060, 2060), (byte) 10, null);
+
+        var answered = provider(tree).getGhostElementsForRefinement(request(cell(2100, 10)))
+                                     .stream()
+                                     .map(ForestBalanceProviderTest::domain)
+                                     .toList();
+
+        assertEquals(List.of(new GhostElement<>(cell(2100, 10), bare, null, new Point3f(), 1, TREE_ID)), answered);
+    }
+
     @Test
     void stopsOnePastTheCapItIsTold() {
         var tree = new Octree<LongEntityID, String>(new SequentialLongIDGenerator());
@@ -116,11 +130,20 @@ class ForestBalanceProviderTest {
      */
     @Test
     void aCoarseGhostIsRefinedByAskingTheOwnersForest() throws Exception {
+        askingTheOwnerRefinesItsCoarseGhost("beside", "apart");
+    }
+
+    @Test
+    void aViolationAgainstEntitiesWithoutContentConverges() throws Exception {
+        askingTheOwnerRefinesItsCoarseGhost(null, null);
+    }
+
+    private void askingTheOwnerRefinesItsCoarseGhost(String besideContent, String apartContent) throws Exception {
         var local = new Octree<LongEntityID, String>(new SequentialLongIDGenerator());
         var fine = local.insert(new Point3f(4097, 2060, 2060), (byte) 13, "fine");
         var owner = new Octree<LongEntityID, String>(new SequentialLongIDGenerator());
-        var beside = owner.insert(new Point3f(4000, 2060, 2060), (byte) 10, "beside");
-        var apart = owner.insert(new Point3f(2100, 2060, 2060), (byte) 10, "apart");
+        var beside = owner.insert(new Point3f(4000, 2060, 2060), (byte) 10, besideContent);
+        var apart = owner.insert(new Point3f(2100, 2060, 2060), (byte) 10, apartContent);
 
         var localGhosts = new GhostLayer<MortonKey, LongEntityID, String>(GhostType.FACES);
         for (var id : List.of(beside, apart)) {

@@ -117,9 +117,10 @@ implements BalanceCoordinatorServer.BalanceProvider {
                     continue;
                 }
                 for (var id : index.getEntityIdsAt(key)) {
+                    // Content is what the entity carries and may be null; the position says whether it is still there
                     var content = index.getEntity(id);
                     var position = index.getEntityPosition(id);
-                    if (content == null || position == null) {
+                    if (position == null) {
                         continue; // removed since the cell was read
                     }
                     var ghost = new com.hellblazer.luciferase.lucien.forest.ghost.GhostElement<>(
