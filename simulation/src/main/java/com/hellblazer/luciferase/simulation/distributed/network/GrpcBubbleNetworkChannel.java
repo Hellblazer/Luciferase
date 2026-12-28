@@ -42,6 +42,7 @@ import java.io.IOException;
 import java.util.ArrayDeque;
 import java.util.Deque;
 import java.util.Map;
+import java.util.Queue;
 import java.util.Random;
 import java.util.Set;
 import java.util.UUID;
@@ -98,6 +99,8 @@ public class GrpcBubbleNetworkChannel implements BubbleNetworkChannel, AutoClose
     private final Map<UUID, Throttle> refusals = new ConcurrentHashMap<>();
     // Confirmed departures nobody has answered yet: close() answers them
     private final Set<CompletableFuture<Boolean>> pending = ConcurrentHashMap.newKeySet();
+    // Sends waiting out the simulated latency, in the order they were made
+    private final Queue<DelayedSend> delayedSends = new ConcurrentLinkedQueue<>();
     private volatile boolean closed;
     // Incoming departures taken or being taken, by source, entity and lamportClock, which a retry repeats exactly
     private final Map<String, CompletableFuture<Boolean>> arrivals = new ConcurrentHashMap<>();
@@ -355,7 +358,7 @@ public class GrpcBubbleNetworkChannel implements BubbleNetworkChannel, AutoClose
             var protoEvent = convertToProto(event);
 
             // Async RPC with bounded transient-failure retry (Luciferase-0frcy.23).
-            sendWithRetry("EntityDepartureEvent", targetNodeId, 0, observer ->
+            sendAfterLatency("EntityDepartureEvent", targetNodeId, observer ->
                 BubbleMigrationServiceGrpc.newStub(getOrCreateChannel(targetNodeId))
                     .withDeadlineAfter(DEFAULT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
                     .initiateMigration(protoEvent, observer),
@@ -469,6 +472,73 @@ public class GrpcBubbleNetworkChannel implements BubbleNetworkChannel, AutoClose
     }
 
     /**
+     * The first attempt of a send: at once, or once the simulated latency has passed. The caller is not held. The
+     * latency applies once to a send, not again to its retries, and not to the peer's answer.
+     * <p>
+     * A delayed send is made by the retry scheduler when the latency has passed, or by {@link #deliverPending} once
+     * the clock says it has, whichever comes first. {@link #close()} drops what is still held.
+     *
+     * @throws RejectedExecutionException if the send would be delayed and the channel is closed
+     */
+    @SuppressWarnings("rawtypes")
+    private void sendAfterLatency(String label, UUID peerId, java.util.function.Consumer<StreamObserver> rpc,
+                                  java.util.function.Consumer<Object> onNext, Runnable onGiveUp) {
+        var latency = networkLatencyMs;
+        if (latency == 0) {
+            sendWithRetry(label, peerId, 0, rpc, onNext, onGiveUp);
+            return;
+        }
+        var held = new DelayedSend(clock.currentTimeMillis() + latency, () -> {
+            try {
+                sendWithRetry(label, peerId, 0, rpc, onNext, onGiveUp);
+            } catch (RuntimeException e) {
+                errorThrottled(peerId, "Failed to send {} to {}", label, peerId, e);
+                onGiveUp.run();
+            } catch (Error e) {
+                onGiveUp.run();     // the Error is logged by the task around this
+                throw e;
+            }
+        });
+        delayedSends.add(held);
+        try {
+            retryScheduler.schedule(new LoggedTask("Delayed send of " + label + " to " + peerId, log,
+                                                   () -> release(held)), latency, TimeUnit.MILLISECONDS);
+        } catch (RejectedExecutionException closing) {
+            delayedSends.remove(held);
+            throw closing;
+        }
+    }
+
+    /** Make a held send, once: taking it off the queue is the claim. */
+    private void release(DelayedSend held) {
+        if (delayedSends.remove(held)) {
+            held.send.run();
+        }
+    }
+
+    /** Make the held sends whose latency has passed by this channel's clock. */
+    @Override
+    public void deliverPending() {
+        var now = clock.currentTimeMillis();
+        for (var held : delayedSends) {
+            if (now - held.dueMs >= 0) {
+                release(held);
+            }
+        }
+    }
+
+    /** A send waiting out the simulated latency; identified by itself, not by its contents. */
+    private static final class DelayedSend {
+        final long     dueMs;
+        final Runnable send;
+
+        DelayedSend(long dueMs, Runnable send) {
+            this.dueMs = dueMs;
+            this.send = send;
+        }
+    }
+
+    /**
      * Dispatch an async unary RPC and retry transient failures (UNAVAILABLE / DEADLINE_EXCEEDED)
      * with exponential backoff up to {@link #MAX_RPC_RETRIES} (Luciferase-0frcy.23). Non-transient
      * failures and exhausted retries are logged at error level and reported to {@code onGiveUp}. The boolean
@@ -559,7 +629,7 @@ public class GrpcBubbleNetworkChannel implements BubbleNetworkChannel, AutoClose
             var protoAck = convertToProto(event);
 
             // Async RPC with bounded transient-failure retry (Luciferase-0frcy.23).
-            sendWithRetry("ViewSynchronyAck", sourceNodeId, 0, observer ->
+            sendAfterLatency("ViewSynchronyAck", sourceNodeId, observer ->
                 BubbleMigrationServiceGrpc.newStub(getOrCreateChannel(sourceNodeId))
                     .withDeadlineAfter(DEFAULT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
                     .acknowledgeViewSynchrony(protoAck, observer),
@@ -589,7 +659,7 @@ public class GrpcBubbleNetworkChannel implements BubbleNetworkChannel, AutoClose
             var protoRollback = convertToProto(event);
 
             // Async RPC with bounded transient-failure retry (Luciferase-0frcy.23).
-            sendWithRetry("EntityRollbackEvent", targetNodeId, 0, observer ->
+            sendAfterLatency("EntityRollbackEvent", targetNodeId, observer ->
                 BubbleMigrationServiceGrpc.newStub(getOrCreateChannel(targetNodeId))
                     .withDeadlineAfter(DEFAULT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
                     .rollbackMigration(protoRollback, observer),
@@ -623,8 +693,7 @@ public class GrpcBubbleNetworkChannel implements BubbleNetworkChannel, AutoClose
     @Override
     public void setNetworkLatency(long latencyMs) {
         this.networkLatencyMs = Math.max(0, latencyMs);
-        log.debug("Network latency simulation set to {}ms (note: gRPC may not honor this exactly)",
-                 networkLatencyMs);
+        log.debug("Network latency simulation set to {}ms", networkLatencyMs);
     }
 
     @Override
@@ -678,8 +747,8 @@ public class GrpcBubbleNetworkChannel implements BubbleNetworkChannel, AutoClose
 
     @Override
     public int getPendingMessageCount() {
-        // gRPC handles message queuing internally, so return 0
-        return 0;
+        // only what waits out the simulated latency: gRPC queues the rest itself
+        return delayedSends.size();
     }
 
     /**
@@ -736,6 +805,7 @@ public class GrpcBubbleNetworkChannel implements BubbleNetworkChannel, AutoClose
 
         // Shutdown retry scheduler (Luciferase-0frcy.23)
         retryScheduler.shutdownNow();
+        delayedSends.clear();    // after the scheduler stops, so that nothing new is held
 
         // Shutdown executor
         executorService.shutdown();

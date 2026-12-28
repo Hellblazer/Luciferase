@@ -161,9 +161,8 @@ public interface BubbleNetworkChannel extends AutoCloseable {
 
     /**
      * Deliver queued messages whose delivery time has been reached. Called once per tick by
-     * {@link DistributedBubbleNode#processTick()}. A channel that delivers on its own threads (a
-     * transport) has nothing to do here, so the default does nothing; an in-memory channel that queues
-     * messages for a simulated latency overrides it.
+     * {@link DistributedBubbleNode#processTick()}. A channel that holds messages for a simulated latency overrides
+     * this; for one that holds none back there is nothing to do, so the default does nothing.
      */
     default void deliverPending() {
     }

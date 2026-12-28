@@ -5,6 +5,7 @@
 
 package com.hellblazer.luciferase.simulation.distributed.network;
 
+import com.hellblazer.luciferase.common.time.TestClock;
 import com.hellblazer.luciferase.simulation.causality.EntityMigrationState;
 import com.hellblazer.luciferase.simulation.events.*;
 import org.junit.jupiter.api.*;
@@ -439,44 +440,67 @@ public class GrpcBubbleNetworkChannelTest {
 
     /**
      * Test 8: Network Latency Simulation
-     * Verify optional latency simulation works (backward compatibility with FakeNetworkChannel).
+     * A send with latency L is held until L has passed on the channel's clock; the caller is not held.
      */
     @Test
     void testNetworkLatencySimulation() throws Exception {
         sourceChannel.initialize(sourceNodeId, "localhost:0");
         targetChannel.initialize(targetNodeId, "localhost:0");
-
         sourceChannel.registerNode(targetNodeId, targetChannel.getLocalAddress());
-        targetChannel.registerNode(sourceNodeId, sourceChannel.getLocalAddress());
+        var clock = new TestClock(1_000L);
+        sourceChannel.setClock(clock);
+        var latency = TimeUnit.HOURS.toMillis(1);   // the channel's own timer cannot fire within the test
+        sourceChannel.setNetworkLatency(latency);
+        var arrived = new CountDownLatch(4);
+        targetChannel.setEntityDepartureListener((source, event) -> arrived.countDown());
+        targetChannel.setViewSynchronyAckListener((source, event) -> arrived.countDown());
+        targetChannel.setEntityRollbackListener((source, event) -> arrived.countDown());
 
-        // Set latency simulation
-        sourceChannel.setNetworkLatency(100); // 100ms latency
+        assertTrue(sourceChannel.sendEntityDeparture(targetNodeId, departure()));
+        assertTrue(sourceChannel.sendViewSynchronyAck(targetNodeId, ack()));
+        assertTrue(sourceChannel.sendEntityRollback(targetNodeId, rollback()));
+        var confirmed = sourceChannel.sendEntityDepartureConfirmed(targetNodeId, departure());
 
-        var receivedLatch = new CountDownLatch(1);
-        var receivedTime = new AtomicReference<Long>();
+        clock.advance(latency - 1);
+        sourceChannel.deliverPending();
+        assertEquals(4, sourceChannel.getPendingMessageCount(), "held until the latency has passed");
+        assertTrue(sourceChannel.remoteChannels.isEmpty(), "nothing is on the wire yet");
+        assertFalse(confirmed.isDone());
 
-        targetChannel.setEntityDepartureListener((sourceId, event) -> {
-            receivedTime.set(System.currentTimeMillis());
-            receivedLatch.countDown();
-        });
+        clock.advance(1);
+        sourceChannel.deliverPending();
+        assertEquals(0, sourceChannel.getPendingMessageCount());
+        assertTrue(arrived.await(10, TimeUnit.SECONDS), "missing: " + arrived.getCount());
+        assertTrue(confirmed.get(10, TimeUnit.SECONDS));
+    }
 
-        var sendTime = System.currentTimeMillis();
-        var event = new EntityDepartureEvent(
-            UUID.randomUUID(),
-            sourceNodeId,
-            targetNodeId,
-            EntityMigrationState.MIGRATING_OUT,
-            System.nanoTime()
-        );
+    @Test
+    void testDelayedSendGoesOutWithoutATick() throws Exception {
+        sourceChannel.initialize(sourceNodeId, "localhost:0");
+        targetChannel.initialize(targetNodeId, "localhost:0");
+        sourceChannel.registerNode(targetNodeId, targetChannel.getLocalAddress());
+        targetChannel.setEntityDepartureListener((source, event) -> { });
+        sourceChannel.setNetworkLatency(1);
 
-        sourceChannel.sendEntityDeparture(targetNodeId, event);
+        // nothing calls deliverPending: the channel's own scheduler sends it
+        assertTrue(sourceChannel.sendEntityDepartureConfirmed(targetNodeId, departure()).get(10, TimeUnit.SECONDS));
+    }
 
-        assertTrue(receivedLatch.await(5, TimeUnit.SECONDS),
-                   "Should receive event");
+    @Test
+    void testCloseDropsDelayedSends() throws Exception {
+        sourceChannel.initialize(sourceNodeId, "localhost:0");
+        targetChannel.initialize(targetNodeId, "localhost:0");
+        sourceChannel.registerNode(targetNodeId, targetChannel.getLocalAddress());
+        sourceChannel.setNetworkLatency(TimeUnit.HOURS.toMillis(1));
+        var confirmed = sourceChannel.sendEntityDepartureConfirmed(targetNodeId, departure());
+        assertTrue(sourceChannel.sendEntityRollback(targetNodeId, rollback()));
 
-        // Note: Latency simulation may not be exact in gRPC, this is optional
-        // Just verify it was received eventually
-        assertNotNull(receivedTime.get());
+        sourceChannel.close();
+
+        assertFalse(confirmed.get(10, TimeUnit.SECONDS), "a dropped send was not taken");
+        assertEquals(0, sourceChannel.getPendingMessageCount());
+        assertFalse(sourceChannel.sendEntityRollback(targetNodeId, rollback()), "nothing is queued after close");
+        assertTrue(sourceChannel.remoteChannels.isEmpty(), "nothing went on the wire");
     }
 
     /**
