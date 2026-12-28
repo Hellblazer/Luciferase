@@ -55,6 +55,7 @@ public class TetreeEntityContainmentTest {
 
                 // Check if the tetrahedron actually contains the point
                 boolean contains = tet.contains(gapPosition);
+                org.junit.jupiter.api.Assertions.assertTrue(contains, "located tet at level " + level);
                 System.out.printf("    Contains check: %s%n", contains);
 
                 if (!contains) {
@@ -71,6 +72,7 @@ public class TetreeEntityContainmentTest {
 
         // Check where it ended up
         var nodeWithEntity = tetree.nodes().filter(node -> node.entityIds().contains(id)).findFirst();
+        org.junit.jupiter.api.Assertions.assertTrue(nodeWithEntity.isPresent(), "a node holds the entity");
 
         if (nodeWithEntity.isPresent()) {
             var node = nodeWithEntity.get();
@@ -81,6 +83,7 @@ public class TetreeEntityContainmentTest {
 
             boolean contains = tet.contains(gapPosition);
             System.out.printf("Node's tetrahedron contains point: %s%n", contains);
+            org.junit.jupiter.api.Assertions.assertTrue(contains, "the node that holds the entity");
 
             if (!contains) {
                 System.out.println("ERROR: Entity stored in non-containing tetrahedron!");

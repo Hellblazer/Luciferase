@@ -258,8 +258,12 @@ public class DynamicForestManagerTest {
         dynamicManager.addTree(TreeMetadata.TreeType.OCTREE, "null-bounds-1", null);
         dynamicManager.addTree(TreeMetadata.TreeType.OCTREE, "null-bounds-2", null);
 
+        var before = forest.getTreeCount();
+
         assertDoesNotThrow(() -> dynamicManager.checkAndMergeTrees(),
             "merge candidate scan must tolerate trees with null globalBounds");
+
+        assertEquals(before, forest.getTreeCount(), "trees with no bounds are not merged");
     }
 
     @Test
@@ -620,11 +624,15 @@ public class DynamicForestManagerTest {
     }
     
     @Test
-    void testShutdown() {
+    void testShutdown() throws Exception {
         dynamicManager.enableAutoManagement(1000);
         
         // Shutdown should complete without hanging
         dynamicManager.shutdown();
+        var field = DynamicForestManager.class.getDeclaredField("scheduler");
+        field.setAccessible(true);
+        assertTrue(((java.util.concurrent.ExecutorService) field.get(dynamicManager)).isTerminated(),
+                   "shutdown ends the management thread");
         
         // Verify we can still perform manual operations after shutdown
         var bounds = new EntityBounds(

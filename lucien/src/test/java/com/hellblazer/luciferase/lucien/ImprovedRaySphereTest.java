@@ -65,6 +65,11 @@ public class ImprovedRaySphereTest {
             float geometric = geometricRaySphere(rayOrigin, rayDir, entityPos, radius);
 
             System.out.printf("%8.1f | %8.2f | %8.2f | %8.2f%n", dist, original, improved, geometric);
+
+            // the ray runs through the center, so it enters the sphere one radius short of it
+            // it takes |L|^2 - tca^2, which cancels: a few ulps of 590^2 (1/32 each) move the entry point up to 0.4
+            org.junit.jupiter.api.Assertions.assertEquals(dist - radius, improved, 0.4f, "improved at " + dist);
+            org.junit.jupiter.api.Assertions.assertEquals(dist - radius, geometric, 0.01f, "geometric at " + dist);
         }
     }
 

@@ -67,9 +67,8 @@ public class OctreeSubdivisionStrategyTest {
 
         var result = strategy.determineStrategy(context);
 
-        // The strategy should decide based on benefit calculation
-        assertNotNull(result.decision);
-        assertNotNull(result.reason);
+        // half full, well above the depth limit, and small enough for one octant
+        assertEquals(SubdivisionStrategy.ControlFlow.CREATE_SINGLE_CHILD, result.decision);
     }
 
     @Test

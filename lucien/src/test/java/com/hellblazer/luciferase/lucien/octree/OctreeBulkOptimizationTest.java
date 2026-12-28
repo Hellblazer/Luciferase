@@ -130,7 +130,8 @@ public class OctreeBulkOptimizationTest {
         }
 
         octree.insertAll(testData);
-
+        org.junit.jupiter.api.Assertions.assertEquals(entityCount, octree.entityCount());
+        
         // Force GC and measure after
         System.gc();
         long afterMemory = runtime.totalMemory() - runtime.freeMemory();
@@ -217,6 +218,8 @@ public class OctreeBulkOptimizationTest {
             octreeSeq.insert(data.id(), data.position(), data.level(), data.content());
         }
         long seqTime = System.nanoTime() - seqStart;
+
+        org.junit.jupiter.api.Assertions.assertEquals(count, octreeSeq.entityCount(), name);
 
         // Bulk with optimization
         Octree<LongEntityID, String> octreeBulk = new Octree<>(new SequentialLongIDGenerator());

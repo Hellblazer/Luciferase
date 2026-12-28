@@ -187,7 +187,7 @@ class PyramidVolumeQueryTest {
         // this extreme edge it should be empty or contain only the root-level node at most.
         // We just verify the method doesn't throw and returns a Set.
         var found = index.findNodesIntersectingBounds(remoteBounds);
-        assertNotNull(found, "Must return non-null even for remote query");
+        assertTrue(found.isEmpty(), "the only entity's node is nowhere near the far corner: " + found);
     }
 
     /**

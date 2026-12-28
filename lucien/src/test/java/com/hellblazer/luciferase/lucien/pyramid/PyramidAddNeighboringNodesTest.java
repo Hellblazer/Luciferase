@@ -44,6 +44,11 @@ class PyramidAddNeighboringNodesTest {
 
         assertDoesNotThrow(() -> index.addNeighboringNodes(key, toVisit, visited),
                            "addNeighboringNodes must not throw UnsupportedOperationException (Phase E)");
+
+        // a pyramid refines into six pyramids and four tets, and the root has two pyramids
+        assertEquals(12, java.util.Set.copyOf(toVisit).size(), "the level-1 pyramid cells: " + toVisit);
+        assertEquals(12, toVisit.size());
+        assertTrue(toVisit.stream().allMatch(k -> k.getLevel() == 1), "all at level 1: " + toVisit);
     }
 
     @Test

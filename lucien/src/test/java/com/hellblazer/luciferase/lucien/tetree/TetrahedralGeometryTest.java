@@ -44,6 +44,7 @@ public class TetrahedralGeometryTest {
             Point3f centroid = new Point3f(cx, cy, cz);
             
             boolean containsCentroid = tet.contains(centroid);
+            org.junit.jupiter.api.Assertions.assertTrue(containsCentroid, "type " + type + " holds its centroid");
             System.out.printf("  Centroid (%.1f, %.1f, %.1f) contained: %s\n", cx, cy, cz, containsCentroid);
             
             // Test a point inside the cube
@@ -76,6 +77,7 @@ public class TetrahedralGeometryTest {
                     containerCount++;
                 }
             }
+            org.junit.jupiter.api.Assertions.assertTrue(containerCount > 0, "the six types cover the cube");
             if (containerCount == 0) {
                 System.out.println("  NOT CONTAINED IN ANY TETRAHEDRON!");
             }
@@ -85,6 +87,15 @@ public class TetrahedralGeometryTest {
     @Test
     void testSimplexStandardCoordinates() {
         System.out.println("\n=== Testing SIMPLEX_STANDARD Coordinates ===\n");
+
+        // the six tetrahedra share the diagonal from corner 0 to corner 7; every other corner is in two of them
+        var uses = new int[8];
+        for (int type = 0; type < 6; type++) {
+            for (var v : Constants.SIMPLEX_STANDARD[type]) {
+                uses[(v.x > 0 ? 1 : 0) + (v.y > 0 ? 2 : 0) + (v.z > 0 ? 4 : 0)]++;
+            }
+        }
+        org.junit.jupiter.api.Assertions.assertArrayEquals(new int[] { 6, 2, 2, 2, 2, 2, 2, 6 }, uses);
         
         // For a unit cube, show the actual vertices
         for (int type = 0; type < 6; type++) {

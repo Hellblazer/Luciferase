@@ -179,7 +179,8 @@ public class HierarchicalOcclusionCullerTest {
         
         // Statistics should be reset
         Map<String, Object> stats = octree.getDSOCStatistics();
-        assertNotNull(stats);
+        org.junit.jupiter.api.Assertions.assertEquals(0L, stats.get("nodesTested"));
+        org.junit.jupiter.api.Assertions.assertEquals(0L, stats.get("entitiesTested"));
         // Specific reset behavior depends on implementation
     }
     

@@ -174,6 +174,7 @@ public class SimplePrismIntegrationTest {
         var s0Position = new Point3f(40.0f, 30.0f, 50.0f); // y < x -> S0
         assertDoesNotThrow(() -> {
             prism.insert(id, s0Position, (byte)5, "S0");
+            assertTrue(prism.lookup(s0Position, (byte)5).contains(id), "S0 is found where it was put");
         });
 
         // y > x now lands in the S1 root (formerly rejected).
@@ -181,6 +182,7 @@ public class SimplePrismIntegrationTest {
         assertDoesNotThrow(() -> {
             var s1Id = idGenerator.generateID();
             prism.insert(s1Id, s1Position, (byte)5, "S1");
+            assertTrue(prism.lookup(s1Position, (byte)5).contains(s1Id), "S1 is found where it was put");
         });
     }
     

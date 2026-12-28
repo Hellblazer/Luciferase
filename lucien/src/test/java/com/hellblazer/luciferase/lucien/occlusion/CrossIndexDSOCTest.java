@@ -175,8 +175,6 @@ public class CrossIndexDSOCTest {
     @MethodSource("spatialIndexProvider")
     @DisplayName("Frustum culling with DSOC")
     void testFrustumCullingWithDSOC(String indexType, AbstractSpatialIndex<?, LongEntityID, String> index) {
-        index.enableDSOC(config, 512, 512);
-        
         // Insert entities
         List<Point3f> positions = getCommonValidPositions();
         for (int i = 0; i < positions.size(); i++) {
@@ -190,6 +188,10 @@ public class CrossIndexDSOCTest {
             new Vector3f(0, 1, 0),
             (float)Math.toRadians(60.0f), 1.0f, 0.1f, 10.0f
         );
+        // no entity has bounds to occlude with, so DSOC must see what the standard cull sees
+        var standard = index.frustumCullVisible(frustum, new Point3f(0.5f, 0.5f, -1))
+                            .stream().map(v -> v.entityId()).collect(java.util.stream.Collectors.toSet());
+        index.enableDSOC(config, 512, 512);
         
         // Update camera
         float[] viewMatrix = createViewMatrix(
@@ -203,7 +205,7 @@ public class CrossIndexDSOCTest {
         // Perform culling
         index.nextFrame();
         var visible = index.frustumCullVisible(frustum, new Point3f(0.5f, 0.5f, -1));
-        assertNotNull(visible);
+        assertEquals(standard, visible.stream().map(v -> v.entityId()).collect(java.util.stream.Collectors.toSet()));
         
         // Check statistics reflect visibility updates
         var stats = index.getDSOCStatistics();

@@ -103,7 +103,7 @@ public class TetreeRayEdgeCaseTest {
         List<SpatialIndex.RayIntersection<LongEntityID, String>> intersections = tetree.rayIntersectAll(ray);
 
         // Should handle tetrahedral boundaries gracefully
-        assertNotNull(intersections, "Should handle entities across tetrahedral boundaries");
+        assertEquals(2, intersections.size(), "both entities lie on the ray");
     }
 
     @Test
@@ -121,12 +121,12 @@ public class TetreeRayEdgeCaseTest {
         // Y-axis aligned ray
         Ray3D rayY = new Ray3D(new Point3f(100, 50, 100), new Vector3f(0, 1, 0), 200.0f);
         List<SpatialIndex.RayIntersection<LongEntityID, String>> intersectionsY = tetree.rayIntersectAll(rayY);
-        assertNotNull(intersectionsY, "Should handle Y-axis aligned ray without crashing");
+        assertEquals(1, intersectionsY.size(), "Y-axis aligned ray through the entity");
 
         // Z-axis aligned ray
         Ray3D rayZ = new Ray3D(new Point3f(100, 100, 50), new Vector3f(0, 0, 1), 200.0f);
         List<SpatialIndex.RayIntersection<LongEntityID, String>> intersectionsZ = tetree.rayIntersectAll(rayZ);
-        assertNotNull(intersectionsZ, "Should handle Z-axis aligned ray without crashing");
+        assertEquals(1, intersectionsZ.size(), "Z-axis aligned ray through the entity");
     }
 
     @Test
@@ -189,7 +189,8 @@ public class TetreeRayEdgeCaseTest {
         Ray3D ray = new Ray3D(new Point3f(10, 10, 10), new Vector3f(1, 1, 1), 500.0f);
         List<SpatialIndex.RayIntersection<LongEntityID, String>> intersections = tetree.rayIntersectAll(ray);
 
-        assertNotNull(intersections, "Ray through different tetrahedron types should not crash");
+        assertEquals(List.of("Type0"), intersections.stream().map(SpatialIndex.RayIntersection::content).toList(),
+                     "only the entity on the line x = y = z is hit");
     }
 
     @Test
@@ -203,7 +204,7 @@ public class TetreeRayEdgeCaseTest {
         List<SpatialIndex.RayIntersection<LongEntityID, String>> intersections = tetree.rayIntersectAll(ray);
 
         // Should handle without crashing, may or may not intersect due to tetrahedral geometry
-        assertNotNull(intersections, "Ray through tetrahedron vertices should not crash");
+        assertEquals(1, intersections.size(), "the entity is on the ray");
     }
 
     @Test
@@ -216,7 +217,7 @@ public class TetreeRayEdgeCaseTest {
         Ray3D ray = new Ray3D(new Point3f(50, 50, 50), new Vector3f(1, 1, 1), 200.0f);
         List<SpatialIndex.RayIntersection<LongEntityID, String>> intersections = tetree.rayIntersectAll(ray);
 
-        assertNotNull(intersections, "Ray with positive coordinates should work");
+        assertEquals(1, intersections.size(), "the entity is on the ray");
     }
 
     @Test

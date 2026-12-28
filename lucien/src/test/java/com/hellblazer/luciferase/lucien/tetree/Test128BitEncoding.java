@@ -45,6 +45,8 @@ public class Test128BitEncoding {
             int zBit = (coords >> 2) & 1;
 
             System.out.printf("Level %d: coords=%d (x=%d,y=%d,z=%d) type=%d\n", i, coords, xBit, yBit, zBit, type);
+            // the finest level is in the lowest bits: grid (1, 2, 4) gives one axis per level, x finest
+            org.junit.jupiter.api.Assertions.assertEquals(1 << i, coords, "coordinate bits of group " + i);
         }
     }
 

@@ -62,10 +62,12 @@ public class PrismPhase4CompilationTest {
         // Test prism-prism collision
         var result = PrismCollisionDetector.testPrismPrismCollision(prism1, prism2);
         assertNotNull(result);
+        assertTrue(result.collides, "the level-1 prism lies inside the root prism");
         
         // Test prism-sphere collision
         var sphereResult = PrismCollisionDetector.testPrismSphereCollision(
             prism1, new javax.vecmath.Point3f(0.5f, 0.5f, 0.5f), 0.1f);
         assertNotNull(sphereResult);
+        assertTrue(sphereResult.collides, "the sphere's center is inside the root prism");
     }
 }

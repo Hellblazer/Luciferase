@@ -300,7 +300,7 @@ public class ForestSpatialQueriesTest {
     }
     
     @Test
-    void testShutdown() {
+    void testShutdown() throws Exception {
         var customQueries = new ForestSpatialQueries<>(forest);
         
         // Perform some queries
@@ -308,6 +308,11 @@ public class ForestSpatialQueriesTest {
         
         // Shutdown should complete without hanging
         assertDoesNotThrow(() -> customQueries.shutdown());
+
+        var field = ForestSpatialQueries.class.getDeclaredField("queryExecutor");
+        field.setAccessible(true);
+        assertTrue(((java.util.concurrent.ExecutorService) field.get(customQueries)).isTerminated(),
+                   "shutdown leaves no query threads");
     }
     
     private Frustum3D createTestFrustum() {

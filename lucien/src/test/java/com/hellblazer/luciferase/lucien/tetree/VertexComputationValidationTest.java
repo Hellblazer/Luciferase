@@ -73,6 +73,17 @@ public class VertexComputationValidationTest {
             int ei = type / 2;
             int ej = (ei + ((type % 2 == 0) ? 2 : 1)) % 3;
 
+            // v0 is the anchor, v1 one step along ei, v2 a further step along ej, v3 the opposite cube corner
+            int h = 1 << (MortonCurve.MAX_REFINEMENT_LEVEL - 10);
+            var v1 = new int[3];
+            v1[ei] = h;
+            var v2 = v1.clone();
+            v2[ej] = h;
+            org.junit.jupiter.api.Assertions.assertArrayEquals(
+            new Point3i[] { new Point3i(0, 0, 0), new Point3i(v1[0], v1[1], v1[2]),
+                            new Point3i(v2[0], v2[1], v2[2]), new Point3i(h, h, h) },
+            new Tet(0, 0, 0, (byte) 10, type).coordinates(), "type " + type);
+
             TestOutputSuppressor.println(
             "Type " + type + ": ei=" + ei + " (" + dimensionName(ei) + "), ej=" + ej + " (" + dimensionName(ej) + ")");
         }
