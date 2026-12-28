@@ -3,10 +3,10 @@
   "modules": {
     "common": 183,
     "lucien": 6785,
-    "lucien-distributed": 224,
-    "portal": 383,
-    "render": 2231,
-    "sentry": 88,
+    "lucien-distributed": 231,
+    "portal": 384,
+    "render": 2232,
+    "sentry": 90,
     "simulation": 5259
   }
 }
