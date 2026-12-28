@@ -141,6 +141,8 @@ final class OwnershipNode implements OwnershipLog.Subscriber, ChoamOwnershipLog.
     private final Map<String, Body> store     = new HashMap<>();
     private final Set<String>       rejected  = new TreeSet<>();
     private final Set<BatchId>      ended     = ConcurrentHashMap.newKeySet();
+    /** States that have come and are not looked at yet: the newest of each entity from each sender. */
+    private final Map<Came, HandoverState> came = new ConcurrentHashMap<>();
     private final Map<BatchId, Long> submittedAt = new HashMap<>();
     private final List<Long>        decisions = new ArrayList<>();
     /** The node whose moves a test has this one keep from the log, if any, and the batch so kept. */
@@ -394,6 +396,7 @@ final class OwnershipNode implements OwnershipLog.Subscriber, ChoamOwnershipLog.
             }
             tick++;
             build();
+            takeIn();
             move(seconds.getAsDouble());
             submit = decide(view, log.members()).stream().filter(b -> !keep(b)).toList();
             if (tick % SEND_AGAIN == 0) {
@@ -511,16 +514,36 @@ final class OwnershipNode implements OwnershipLog.Subscriber, ChoamOwnershipLog.
             logger.warn("{} dropped a state message of {} bytes from: {}", self, message.length, from, e);
             return;
         }
-        log.lock().lock();
-        try {
-            if (stopped || failure != null) {
-                return;
+        came.merge(new Came(from, state.entityId()), state, (was, is) -> is.version() >= was.version() ? is : was);
+        if (log.lock().tryLock()) {
+            try {
+                takeIn();
+            } finally {
+                log.lock().unlock();
             }
-            states.receive(from, state, maps);
-            takeUp();
-        } finally {
-            log.lock().unlock();
         }
+        // else the next message or the next tick takes it in
+    }
+
+    private record Came(Digest from, String entityId) {
+    }
+
+    /**
+     * Under the lock: take in all that has come, at once. To take in one goes through all states, and a sender repeats
+     * each until the log says that it has come. When each message waited for the lock to be taken in by itself, a node
+     * that got behind had thousands of them waiting, and neither its ticks nor its log went on.
+     */
+    private void takeIn() {
+        if (came.isEmpty() || stopped || failure != null) {
+            return;
+        }
+        for (var key : came.keySet()) {
+            var state = came.remove(key);
+            if (state != null) {
+                states.receive(key.from(), state, maps);
+            }
+        }
+        takeUp();
     }
 
     /**

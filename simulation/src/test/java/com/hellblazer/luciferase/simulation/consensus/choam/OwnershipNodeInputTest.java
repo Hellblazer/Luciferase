@@ -37,9 +37,10 @@ import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * What a node is sent by others and cannot read. A state message is dropped, since losing one can only make an entity
+ * What a node is sent by others and cannot read, or not at once. A state message is dropped, since losing one can only make an entity
  * wait (RDR-025, "The state message"). A checkpoint that cannot be read is a failure the node reports, not one thrown
  * into CHOAM.
  *
@@ -48,8 +49,10 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 @Timeout(60)
 class OwnershipNodeInputTest {
 
-    private static final Digest SELF   = DigestAlgorithm.DEFAULT.digest("A");
-    private static final Digest SENDER = DigestAlgorithm.DEFAULT.digest("B");
+    private static final Digest      SELF   = DigestAlgorithm.DEFAULT.digest("A");
+    private static final Digest      SENDER = DigestAlgorithm.DEFAULT.digest("B");
+    private static final EntityState STATE  = new EntityState(new Point3d(1, 1, 1), new Vector3f(1, 0, 0),
+                                                              EntityType.PREY, 0, 0, null, null, null);
 
     @TempDir
     private Path directory;
@@ -89,27 +92,49 @@ class OwnershipNodeInputTest {
 
     @Test
     void aStateThatSaysRemovedIsTakenUpAndNothingRunsIt() {
+        var node = nodeThatWaitsFor("left", "came");
+        assertEquals(Set.of(), node.glance().running(), "both are waited for");
+
+        assertDoesNotThrow(() -> node.receive(SENDER, OwnershipCodec.encode(new HandoverState("left", 1, null))));
+        node.receive(SENDER, OwnershipCodec.encode(new HandoverState("came", 1, STATE)));
+        assertNull(node.failure());
+        assertEquals(Set.of("came"), node.glance().running());
+        assertNotNull(node.glance().owned().get("left").awaited(), "no arrival is applied for it");
+    }
+
+    /** The state is kept, and the next message, or the next tick, takes it in: thousands may come while the log is busy. */
+    @Test
+    void aStateThatComesWhileTheLockIsHeldIsTakenInLaterAndTheSenderDoesNotWait() throws Exception {
+        var node = nodeThatWaitsFor("first", "second");
+        log.lock().lock();
+        try {
+            var sender = Thread.ofVirtual().start(
+            () -> node.receive(SENDER, OwnershipCodec.encode(new HandoverState("first", 1, STATE))));
+            assertTrue(sender.join(Duration.ofSeconds(10)), "it waits for the lock");
+        } finally {
+            log.lock().unlock();
+        }
+        assertEquals(Set.of(), node.glance().running(), "nothing has taken it in yet");
+
+        node.receive(SENDER, OwnershipCodec.encode(new HandoverState("second", 1, STATE)));
+        assertEquals(Set.of("first", "second"), node.glance().running());
+    }
+
+    /** Moves of these entities to this node are applied, and their states have not come. */
+    private OwnershipNode nodeThatWaitsFor(String... entities) {
         var node = node();
         var space = new OwnershipSpace(List.of(SELF, SENDER));
         node.attach(null, space); // no member of a group: it applies what the test gives it, and does not tick
         var run = new Random(1L).nextLong(); // the node's, from its seed
         var bubble = space.placement().stream().filter(e -> e.node().equals(SELF)).findFirst().orElseThrow().bubble();
-        var state = new EntityState(new Point3d(1, 1, 1), new Vector3f(1, 0, 0), EntityType.PREY, 0, 0, null, null,
-                                    null);
         node.decided(new Batch(Batch.FORMAT, new BatchId(SENDER, 5, 0), false, space.placement(), null, 0, List.of(),
                                List.of(), 0), 1);
         node.decided(new Batch(Batch.FORMAT, new BatchId(SELF, run, 0), false, List.of(), null, 0, List.of(),
                                List.of(), 0), 2);
-        var moves = Stream.of("left", "came").map(id -> new Move(id, 0, SENDER, SELF, bubble, state, null)).toList();
+        var moves = Stream.of(entities).map(id -> new Move(id, 0, SENDER, SELF, bubble, STATE, null)).toList();
         node.decided(new Batch(Batch.FORMAT, new BatchId(SENDER, 5, 1), false, List.of(), null, 0, moves, List.of(),
                                0), 3);
-        assertEquals(Set.of(), node.glance().running(), "both are waited for");
-
-        assertDoesNotThrow(() -> node.receive(SENDER, OwnershipCodec.encode(new HandoverState("left", 1, null))));
-        node.receive(SENDER, OwnershipCodec.encode(new HandoverState("came", 1, state)));
-        assertNull(node.failure());
-        assertEquals(Set.of("came"), node.glance().running());
-        assertNotNull(node.glance().owned().get("left").awaited(), "no arrival is applied for it");
+        return node;
     }
 
     @Test
