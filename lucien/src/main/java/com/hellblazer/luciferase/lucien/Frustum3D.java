@@ -40,21 +40,29 @@ public class Frustum3D {
     }
 
     /**
-     * Create an orthographic frustum from parameters All coordinates must be positive
+     * Create an orthographic frustum from parameters. The camera position and {@code lookAt} may have any sign; the
+     * four window boundaries may not be negative.
      * <p>
-     * For a camera looking along z, either way and within about 8 degrees, with its up vector along y, either way,
-     * {@code left} and {@code right} are world x coordinates and {@code bottom} and {@code top} world y coordinates.
+     * For a camera looking exactly along z, either way, with its up vector along y, either way, {@code left} and
+     * {@code right} are world x coordinates and {@code bottom} and {@code top} world y coordinates, at every depth.
+     * <p>
+     * A camera tilted or rolled by less than about 8 degrees from that keeps the rule only at the reference depth, z0:
+     * the world z of the centre of the near plane. The side planes pass through (left, (bottom + top) / 2, z0),
+     * (right, (bottom + top) / 2, z0), ((left + right) / 2, bottom, z0) and ((left + right) / 2, top, z0), each
+     * perpendicular to the camera's right or up axis. Away from those points the bound drifts from the world value by
+     * the tangent of the tilt for each unit of depth, and by that of the roll for each unit across the window.
+     * <p>
      * For any other camera the window is {@code right - left} wide and {@code top - bottom} high, centred where the
      * point ((left + right) / 2, (bottom + top) / 2, camera z) projects onto the camera's right and up axes. An up
      * vector along the view direction leaves the roll open, and one is chosen.
      *
-     * @param cameraPosition camera position (positive coordinates only)
-     * @param lookAt         target point to look at (positive coordinates only)
+     * @param cameraPosition camera position
+     * @param lookAt         target point to look at, not the camera position
      * @param up             up vector (will be normalized)
-     * @param left           left boundary (positive)
-     * @param right          right boundary (positive, must be > left)
-     * @param bottom         bottom boundary (positive)
-     * @param top            top boundary (positive, must be > bottom)
+     * @param left           left boundary (not negative)
+     * @param right          right boundary (must be > left)
+     * @param bottom         bottom boundary (not negative)
+     * @param top            top boundary (must be > bottom)
      * @param nearDistance   distance to near plane (positive)
      * @param farDistance    distance to far plane (positive, must be > near)
      * @return the orthographic frustum
@@ -175,13 +183,13 @@ public class Frustum3D {
     }
 
     /**
-     * Create a perspective frustum from camera parameters All coordinates must be positive
+     * Create a perspective frustum from camera parameters. The camera position and {@code lookAt} may have any sign.
      *
-     * @param cameraPosition camera position (positive coordinates only)
-     * @param lookAt         target point to look at (positive coordinates only)
+     * @param cameraPosition camera position
+     * @param lookAt         target point to look at, not the camera position
      * @param up             up vector (will be normalized)
-     * @param fovy           field of view in Y direction (radians)
-     * @param aspectRatio    width/height ratio
+     * @param fovy           field of view in Y direction (radians, between 0 and pi)
+     * @param aspectRatio    width/height ratio (positive)
      * @param nearDistance   distance to near plane (positive)
      * @param farDistance    distance to far plane (positive)
      * @return the perspective frustum
