@@ -20,6 +20,7 @@ import com.hellblazer.luciferase.lucien.balancing.fault.Phase44ForestIntegration
 import com.hellblazer.luciferase.lucien.entity.LongEntityID;
 import com.hellblazer.luciferase.lucien.octree.MortonKey;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.slf4j.Logger;
@@ -229,9 +230,7 @@ public class Phase3IntegrationTest {
 
         phase.setForestContext(forest, ghostLayer);
 
-        var startTime = System.currentTimeMillis();
         var result = phase.execute(forest, 0, 8);
-        var elapsed = System.currentTimeMillis() - startTime;
 
         assertThat(result.successful())
             .as("Phase 3 should complete successfully for 8 partitions")
@@ -243,21 +242,41 @@ public class Phase3IntegrationTest {
         assertThat(exchange.getSentRequests()).isEmpty();
         assertThat(fixture.findCurrentViolations()).isEmpty();
 
-        assertThat(elapsed)
-            .as("Total execution time should be reasonable (<15s)")
-            .isLessThan(15000L);
-
-        var avgRoundTime = result.finalMetrics().averageRoundTime().toMillis();
-        assertThat(avgRoundTime)
-            .as("Average round time should be reasonable (<5s)")
-            .isLessThan(5000L);
-
         assertThat(registry.getBarrierCount())
             .as("Exactly one barrier per executed round")
             .isEqualTo(result.finalMetrics().roundCount());
 
-        log.info("Scenario 5 PASSED: 8 partitions converged in {} rounds, total time={}ms, avg round time={}ms",
-                result.finalMetrics().roundCount(), elapsed, avgRoundTime);
+        log.info("Scenario 5 PASSED: 8 partitions converged in {} rounds", result.finalMetrics().roundCount());
+    }
+
+    /**
+     * SCENARIO 5, its wall-clock bounds.
+     */
+    @Test
+    @Tag("performance")
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
+    public void testLargeForestScaling_8Partitions_WithinTimeBounds() {
+        fixture.createForest(0, 8);
+        fixture.syncGhostLayer();
+        var forest = fixture.getForest();
+        for (int rank = 1; rank < 8; rank++) {
+            fixture.addViolation(rank, rank - 1, (byte) 13, (byte) 16);
+        }
+        var phase = new CrossPartitionBalancePhase<MortonKey, LongEntityID,
+                Phase44ForestIntegrationFixture.TestEntity>(new MockRefinementExchange(), new MockPartitionRegistry(8),
+                                                            config);
+        phase.setForestContext(forest, fixture.getGhostLayer());
+
+        var startTime = System.nanoTime();
+        var result = phase.execute(forest, 0, 8);
+        var elapsed = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startTime);
+
+        assertThat(elapsed)
+            .as("Total execution time should be reasonable (<15s)")
+            .isLessThan(15000L);
+        assertThat(result.finalMetrics().averageRoundTime().toMillis())
+            .as("Average round time should be reasonable (<5s)")
+            .isLessThan(5000L);
     }
 
     /**
