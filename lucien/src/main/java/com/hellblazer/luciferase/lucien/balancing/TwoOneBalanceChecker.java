@@ -124,8 +124,8 @@ public class TwoOneBalanceChecker<Key extends SpatialKey<Key>, ID extends Entity
      * @return the violations found, each pair of local and ghost element once (empty if none)
      * @throws IllegalArgumentException if ghostLayer or forest is null
      * @implNote MortonKey ghosts are probed in both directions: coarser ancestors (single masked-ancestor
-     *           cell) AND finer descendants (the full descendant code range via {@code spatialKeysInRange};
-     *           exhaustive as of Luciferase-a5nd). TetreeKey / PyramidKey ghosts (RDR-010 pi1.6) are routed
+     *           cell) AND finer descendants (the full descendant code range via {@code spatialKeysInRange}, of
+     *           which those that touch the ghost's cell are violations). TetreeKey / PyramidKey ghosts (RDR-010 pi1.6) are routed
      *           through the {@link NeighborDetector} and probe only the <em>coarser</em> direction
      *           (ghost-fine / local-coarse): the ghost-coarse / local-fine arrangement is NOT probed locally
      *           for these key types, because they have no level-aware descendant-enumeration primitive (no
@@ -259,6 +259,8 @@ public class TwoOneBalanceChecker<Key extends SpatialKey<Key>, ID extends Entity
         int neighborsFound = 0;
         final int maxLevel = com.hellblazer.luciferase.lucien.Constants.getMaxRefinementLevel();
 
+        var ghostCell = cellBounds(ghostKey.getMortonCode(), ghostLevel);
+
         // Iterate through all possible directions
         for (var direction : MortonKey.Direction.values()) {
             MortonKey neighborAtSameLevel = ghostKey.neighbor(direction);
@@ -330,8 +332,11 @@ public class TwoOneBalanceChecker<Key extends SpatialKey<Key>, ID extends Entity
                         }
                     }
                 } else {
-                    // FINER band: any descendant of the neighbor cell at this level is a violating finer element.
-                    // All such descendants lie within the neighbor cell (at ghostLevel), so route by that cell.
+                    // FINER band: a descendant of the neighbor cell at this level is a violating finer element if it
+                    // touches the ghost's cell, by a face, an edge or a corner. One that does not is not adjacent to
+                    // it, and the ghost's owner, probing from the finer side, finds nothing to refine: reporting it
+                    // left a balance that could not converge. All descendants lie within the neighbor cell (at
+                    // ghostLevel), so route by that cell.
                     var lo = neighborAtSameLevel.firstDescendantAtLevel(level);
                     var hi = neighborAtSameLevel.lastDescendantAtLevel(level);
                     var probeCell = cellBounds(neighborMortonCode, ghostLevel);
@@ -344,14 +349,15 @@ public class TwoOneBalanceChecker<Key extends SpatialKey<Key>, ID extends Entity
                         }
                         var found = t.index().spatialKeysInRange((Key) lo, true, (Key) hi, true);
                         for (var localKey : found) {
-                            if (reported.add(localKey)) {
+                            var code = ((MortonKey) localKey).getMortonCode();
+                            if (cellBounds(code, level).intersects(ghostCell) && reported.add(localKey)) {
                                 neighborsFound++;
                                 violations.add(new BalanceViolation<>(localKey, (Key) ghostKey, level, ghostLevel,
                                                                      levelDiff, sourceRank));
                             }
                         }
                         if (!found.isEmpty()) {
-                            log.debug("Finer-local violation(s): {} descendant(s) at level {} vs ghost level {}",
+                            log.debug("Finer-local probe: {} descendant(s) at level {} vs ghost level {}",
                                      found.size(), level, ghostLevel);
                         }
                     }
