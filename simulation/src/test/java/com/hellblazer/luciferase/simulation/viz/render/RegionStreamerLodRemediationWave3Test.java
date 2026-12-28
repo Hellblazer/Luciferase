@@ -8,6 +8,10 @@
  */
 package com.hellblazer.luciferase.simulation.viz.render;
 
+import java.util.List;
+import java.util.ArrayList;
+import java.nio.ByteBuffer;
+import com.hellblazer.luciferase.common.time.TestClock;
 import org.junit.jupiter.api.Test;
 
 import java.time.Duration;
@@ -19,6 +23,14 @@ import static org.junit.jupiter.api.Assertions.*;
  * silently drops completed builds when builtRegion.lodLevel() != PIPELINE_CANONICAL_LOD.
  */
 class RegionStreamerLodRemediationWave3Test {
+
+    private static final String REGISTER = """
+        {"type": "REGISTER_CLIENT", "clientId": "c",
+         "viewport": {"eye": {"x": 512, "y": 512, "z": 100},
+                      "lookAt": {"x": 512, "y": 512, "z": 512},
+                      "up": {"x": 0, "y": 1, "z": 0},
+                      "fovY": 1.047, "aspectRatio": 1.777, "nearPlane": 0.1, "farPlane": 1000.0}}
+        """;
 
     private static RegionBuilder.BuiltRegion built(RegionId id, int lod) {
         return new RegionBuilder.BuiltRegion(
@@ -51,17 +63,49 @@ class RegionStreamerLodRemediationWave3Test {
 
     @Test
     void onRegionBuiltWithNonCanonicalLodDoesNotThrowAndClearsPending() {
+        var clock = new TestClock(1_000L);
         var config = RenderingServerConfig.testing();
         var mgr = new AdaptiveRegionManager(config);
+        mgr.setClock(clock);
         var viewport = new ViewportTracker(mgr, config.streaming());
+        viewport.setClock(clock);
         try (var cache = new RegionCache(1L << 20, Duration.ofMinutes(5))) {
             var streamer = new RegionStreamer(viewport, cache, mgr, config.streaming());
-            var regionId = new RegionId(7L, 4);
+            streamer.setClock(clock);
+            mgr.updateEntity("e1", 512f, 512f, 512f, "PREY");
+            var regionId = mgr.regionForPosition(512f, 512f, 512f);
+            var sent = new ArrayList<Long>();
+            var client = client("viewer", sent);
+            streamer.onConnectInternal(client);
+            streamer.onMessageInternal(client, REGISTER);
+            clock.advance(60L);
+            streamer.streamingCycle();   // nothing cached: a build is asked for
+            assertEquals(1, streamer.pendingBuildCount());
 
-            // A non-canonical lodLevel must be handled (normalized to canonical),
-            // not silently dropped. With no STREAMING sessions this is a no-op
-            // delivery, but it must not throw and must clear the pending flag.
+            // The pipeline caches at the canonical LOD. A result that claims another LOD must still be delivered
+            cache.put(new RegionCache.CacheKey(regionId, RegionStreamer.PIPELINE_CANONICAL_LOD),
+                      RegionCache.CachedRegion.from(built(regionId, RegionStreamer.PIPELINE_CANONICAL_LOD),
+                                                    clock.currentTimeMillis()));
             assertDoesNotThrow(() -> streamer.onRegionBuilt(regionId, built(regionId, 3)));
+            clock.advance(60L);
+            streamer.streamingCycle();
+
+            assertEquals(0, streamer.pendingBuildCount(), "the pending flag is cleared");
+            assertEquals(List.of(regionId.mortonCode()), sent, "the region is delivered, not dropped");
         }
+    }
+
+    /** A client that records the morton code of every frame sent to it (header bytes 8-15). */
+    private static RegionStreamer.WsContextWrapper client(String id, List<Long> sent) {
+        return new RegionStreamer.WsContextWrapper() {
+            @Override public String sessionId() { return id; }
+            @Override public void send(String message) { }
+            @Override public void closeSession(int statusCode, String reason) { }
+
+            @Override
+            public void sendBinary(ByteBuffer data) {
+                sent.add(data.getLong(8));
+            }
+        };
     }
 }

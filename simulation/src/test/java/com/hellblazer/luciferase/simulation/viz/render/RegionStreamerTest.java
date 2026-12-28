@@ -381,47 +381,59 @@ class RegionStreamerTest {
         assertFalse(streamer.isStreaming());
     }
 
-    /**
-     * Test 13: Viewport diff sends added regions.
-     * <p>
-     * NOTE: Full implementation deferred to Day 7 integration.
-     * Current implementation handles streamingCycle() with:
-     * - ViewportTracker.diffViewport() to compute added/removed/LOD-changed
-     * - Backpressure check (pendingSends < maxPendingSendsPerClient)
-     * - RegionCache lookup for cached regions
-     * - BinaryFrameCodec.encode() + sendBinary() for delivery
-     * - Pin/unpin via viewportTracker.allVisibleRegions() (Fix 1)
-     * <p>
-     * Day 7 will add:
-     * - RegionBuilder integration for on-demand building
-     * - AdaptiveRegionManager.setRegionStreamer() for build notifications
-     */
+    /** Test 13: regions that enter the viewport are sent, each once. */
     @Test
     void testViewportDiff_SendsAddedRegions() {
-        // Day 7: Test with RegionBuilder/RegionCache in full integration
-        // For now, streamingCycle() is implemented and compiles
+        var fixture = new StreamingFixture(20);
+        fixture.addRegions(2);
+        var sink = new SlowSinkContext("viewer");
+        fixture.connectSeeingEverything(sink);
+
+        fixture.cycle();
+        fixture.cycle();   // an unchanged view sends nothing more
+
+        assertEquals(2, sink.received.size());
+        assertEquals(fixture.mortonCodes(), new java.util.HashSet<>(sink.receivedMortonCodes));
     }
 
-    /**
-     * Test 14: Viewport diff skips removed regions.
-     * <p>
-     * Validated in streamingCycle() - removed regions trigger unpin check,
-     * not binary frame sends.
-     */
+    /** Test 14: a region that leaves the viewport is unpinned, and no frame is sent for it. */
     @Test
     void testViewportDiff_SkipsRemovedRegions() {
-        // Day 7: Full validation with RegionCache
+        var fixture = new StreamingFixture(20);
+        fixture.addRegions(2);
+        var sink = new SlowSinkContext("viewer");
+        fixture.connectSeeingEverything(sink);
+        fixture.cycle();
+        assertEquals(2, sink.received.size());
+
+        fixture.lookAway(sink);
+        fixture.cycle();
+        fixture.cycle();
+
+        assertEquals(2, sink.received.size(), "nothing is sent for a removed region");
+        assertEquals(0, fixture.cache.getStats().pinnedCount());
     }
 
-    /**
-     * Test 15: Viewport diff handles LOD-changed regions.
-     * <p>
-     * Implementation in streamToClient() - LOD-changed regions are sent
-     * like added regions (same region ID, different LOD level).
-     */
+    /** Test 15: a region that stays in view at a different level of detail is sent again. */
     @Test
     void testViewportDiff_HandleLODChanged() {
-        // Day 7: Full validation
+        var fixture = new StreamingFixture(20);
+        fixture.addRegions(1);   // centred on (128, 128, 128)
+        var sink = new SlowSinkContext("viewer");
+        fixture.streamer.onConnectInternal(sink);
+        fixture.lookFromZ(sink, "REGISTER_CLIENT", -1500f);   // 1628 away: the coarsest level
+        fixture.cycle();
+        assertEquals(1, sink.received.size());
+
+        fixture.lookFromZ(sink, "UPDATE_VIEWPORT", -1400f);   // nearer, still the coarsest level
+        fixture.cycle();
+        assertEquals(1, sink.received.size(), "the level did not change");
+
+        fixture.lookFromZ(sink, "UPDATE_VIEWPORT", -20f);     // 148 away: a finer level
+        fixture.cycle();
+
+        assertEquals(2, sink.received.size(), "the region is sent again");
+        assertEquals(sink.receivedMortonCodes.get(0), sink.receivedMortonCodes.get(1));
     }
 
     /**
@@ -731,18 +743,19 @@ class RegionStreamerTest {
         assertEquals(1, fixture.streamer.bufferPool.getStats().returnCount(), "Returned exactly once after close");
     }
 
-    /**
-     * Test 18: Binary frame encoding uses BinaryFrameCodec.
-     * <p>
-     * Implementation in sendBinaryFrameAsync():
-     * <pre>
-     * var frame = BinaryFrameCodec.encode(builtRegion);
-     * session.wsContext.sendBinary(frame);
-     * </pre>
-     */
+    /** Test 18: the frame sent is BinaryFrameCodec's encoding of the cached region. */
     @Test
     void testBinaryFrameEncoding() {
-        // Day 7: Validate frame format and delivery
+        var fixture = new StreamingFixture(20);
+        fixture.addRegions(1);
+        var sink = new SlowSinkContext("viewer");
+        fixture.connectSeeingEverything(sink);
+
+        fixture.cycle();
+
+        assertEquals(1, sink.received.size());
+        assertEquals(com.hellblazer.luciferase.simulation.viz.render.protocol.BinaryFrameCodec.encode(fixture.builtFor(0)),
+                     sink.received.get(0));
     }
 
     /**
@@ -1323,6 +1336,23 @@ class RegionStreamerTest {
 
         void lookAway(RegionStreamer.WsContextWrapper ctx) {
             streamer.onMessageInternal(ctx, viewportJson("UPDATE_VIEWPORT", -1500f, -3000f));
+        }
+
+        java.util.Set<Long> mortonCodes() {
+            return regionKeys.stream()
+                             .map(k -> k.regionId().mortonCode())
+                             .collect(java.util.stream.Collectors.toSet());
+        }
+
+        /** Look straight along z at the centre of the first region from the given depth. */
+        void lookFromZ(RegionStreamer.WsContextWrapper ctx, String type, float eyeZ) {
+            streamer.onMessageInternal(ctx, """
+                {"type": "%s", "clientId": "c",
+                 "viewport": {"eye": {"x": 128, "y": 128, "z": %f},
+                              "lookAt": {"x": 128, "y": 128, "z": 128},
+                              "up": {"x": 0, "y": 1, "z": 0},
+                              "fovY": 1.5, "aspectRatio": 1.0, "nearPlane": 1.0, "farPlane": 4000.0}}
+                """.formatted(type, eyeZ));
         }
 
         /** One streaming cycle, 60ms after the previous one so the 50ms buffer-flush window has elapsed. */
