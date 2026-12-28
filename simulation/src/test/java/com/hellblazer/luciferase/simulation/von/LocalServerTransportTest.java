@@ -226,7 +226,6 @@ public class LocalServerTransportTest {
 
         // First message should be received
         transport1.sendToNeighbor(id2, factory.createLeave(id1));
-        Thread.sleep(100);
         assertThat(count.get()).isEqualTo(1);
 
         // Remove handler
@@ -234,7 +233,6 @@ public class LocalServerTransportTest {
 
         // Second message should not be received
         transport1.sendToNeighbor(id2, factory.createLeave(id1));
-        Thread.sleep(100);
         assertThat(count.get()).isEqualTo(1);
     }
 
