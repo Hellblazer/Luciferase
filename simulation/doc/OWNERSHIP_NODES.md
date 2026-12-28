@@ -48,8 +48,7 @@ With `slowestPace` 0 a node with nothing to order goes through its epochs as fas
 that costs in processor time while idle is not measured. With 0, a group of four with one node gone and back may decide
 nothing for some seconds until that node has caught up (not measured here). With Delos's own default,
 `slowestPace=1000`, it rests, and an idle epoch of these settings was seen to take some 16 s, so that a view change in
-a quiet log waits for minutes. Delos reports that at this pace a member that was restarted takes a few seconds to catch
-up. The hellmini measurements were made without rest.
+a quiet log waits for minutes. The hellmini measurements were made without rest.
 
 Some settings of Delos cannot be given to `prepare`, and are the same on every node: a node holds the units of 50
 Ethereal epochs for one that is behind, and it keeps Delos's default of 5 cached checkpoints.
@@ -89,8 +88,9 @@ cannot be run again, since its block stores are refused. Delos has no rolling up
 together.
 
 The others may also vote out a node that runs but has not answered them for a while. If it asks them, they tell it, and
-it joins them with a new view while its log goes on; its records get a `votedOut` line. A node that is told and cannot
-join again ends as failed, with the cause in its records. It is not told in two cases. They tell it only until their
+it joins them with a new view while its log goes on; its records get a `votedOut` line. A node that is told and whose
+attempt to join again throws ends as failed, with the cause in its records; one whose new view the others never admit
+stays out and says nothing. It is not told in two cases. They tell it only until their
 view has changed once more. And a node that has itself shunned all the others (given up on them) does not ask them
 (Delos ADR-0023), so it is never told, even in time; a network partition is where that happens. A node that is not told
 stays out and has to be stopped and started again. The process test covers one node of five that is suspended until the
