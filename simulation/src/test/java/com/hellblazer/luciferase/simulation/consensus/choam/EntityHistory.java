@@ -35,7 +35,7 @@ import java.util.concurrent.ConcurrentLinkedQueue;
  *
  * @author hal.hildebrand
  */
-final class EntityHistory {
+final class EntityHistory implements EntitySteps {
 
     /** One start of one node. */
     record Incarnation(Digest node, int start) {
@@ -61,36 +61,28 @@ final class EntityHistory {
     private final ConcurrentLinkedQueue<String> rewound    = new ConcurrentLinkedQueue<>();
     private final Set<String>                   moved      = ConcurrentHashMap.newKeySet();
 
-    /**
-     * A node applied a move. Each of them says the same, so all but the first are ignored.
-     *
-     * @param version  the entity's version after it
-     * @param snapshot where the entity was when the move was proposed
-     * @param awaited  whether the log waits for the entity's state from then on
-     */
-    void moved(String entityId, long version, Point3d snapshot, boolean awaited) {
+    /** Each node says the same of a move, so all but the first are ignored. */
+    @Override
+    public void moved(String entityId, long version, Point3d snapshot, boolean awaited) {
         decided.putIfAbsent(key(entityId, version), new Decided(new Point3d(snapshot), !awaited, false));
     }
 
     /**
-     * A node applied an arrival or a release. It may be the first to, or a node that applies the log again.
-     *
-     * @param version the version for which the state was awaited
+     * The node may be the first to say so, or one that applies the log again. One that has only a checkpoint cannot tell
+     * a release from an arrival, and says that it was none; so a release that another one tells of counts.
      */
-    void settled(String entityId, long version, boolean released) {
+    @Override
+    public void settled(String entityId, long version, boolean released) {
         decided.computeIfPresent(key(entityId, version),
-                                 (k, was) -> was.settled ? was : new Decided(was.snapshot, true, released));
+                                 (k, was) -> new Decided(was.snapshot, true, was.released || released));
     }
 
     private static String key(String entityId, long version) {
         return entityId + "@" + version;
     }
 
-    /**
-     * @param version the entity's version in the maps of the node that ran it
-     * @param nanos   when the step was computed, from {@link System#nanoTime}
-     */
-    void step(String entityId, Incarnation by, long version, Point3d begin, Point3d end, long nanos) {
+    @Override
+    public void step(String entityId, Incarnation by, long version, Point3d begin, Point3d end, long nanos) {
         last.compute(entityId, (id, before) -> {
             if (before != null) {
                 check(id, before, by, version, begin, nanos);

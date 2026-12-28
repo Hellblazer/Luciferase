@@ -1,0 +1,107 @@
+# Ownership nodes, one to a machine
+
+**Last Updated**: 2026-12-27
+**Status**: Current
+
+`OwnershipNodeMain` runs the world of `OwnershipSimulation` with each node in a process of its own. The nodes find
+each other with Fireflies, keep one CHOAM log, and hand entities to each other as RDR-025 describes: the log decides,
+and then the old owner sends the entity's state to the new one. All of it goes over Delos's mutual TLS server. It is
+test code: it shows how the ownership protocol behaves on a network, and is no server for a game.
+
+## Pack it
+
+```bash
+simulation/scripts/bundle-ownership-nodes.sh
+```
+
+This writes `simulation/target/ownership-nodes.tar.gz`. A machine needs only Java 25 to run what is in it. The commands
+below are given in the unpacked directory.
+
+## Prepare a world
+
+```bash
+./ownership-node prepare world nodes=10.0.0.1:7000,10.0.0.2:7000,10.0.0.3:7000,10.0.0.4:7000,10.0.0.5:7000
+```
+
+There have to be at least four nodes. `world/plan.json` holds the addresses, the public part of each node's identity and
+the settings. `world/node-<i>` holds the keys of node `i`. The key store's password is a constant in the source, so
+whoever has the directory has the keys: they are for a test, and each belongs only on its own machine. Copy to machine
+`i` the plan and `node-<i>`, in the same places.
+
+Settings are given to `prepare` as `name=value`:
+
+| Name | Default | Meaning |
+| --- | --- | --- |
+| `entities` | 40 for each node | entities in the world |
+| `speed` | 0.1 | the most an entity moves in a second, as a part of the world's edge |
+| `tick` | 50 | ms between two ticks of a node |
+| `timeout` | 5000 | ms after which a submission to the log is made again |
+| `viewGossip` | 10 | ms between two gossip rounds of Fireflies |
+| `gossip` | 5 | ms between two gossip rounds of CHOAM |
+| `batch` | 15 | ms between two batches of a CHOAM producer |
+| `epochLength`, `epochs` | 33, 12 | Ethereal's epochs |
+| `unitTimeout` | 5000 | ms Ethereal waits for a unit |
+| `checkpointDelta` | 1000 | blocks between two checkpoints |
+
+The defaults are those of the simulation in one process, and suit nodes on one machine or a fast network. The gossip
+intervals also set how soon a silent node is taken for gone, so machines that are busy or far apart need longer ones.
+
+## Run it
+
+On machine `i`:
+
+```bash
+JAVA_OPTS=-Xmx2g ./ownership-node run world 0
+```
+
+The order does not matter: the nodes ask the first one until it answers. A node gives up if one of the steps to a
+running world takes longer than `starts=SECONDS` (120). For a run of days, start it as a service, or with `nohup`, so
+that it does not end with the login. `bind=HOST:PORT` listens on another address than the one in the plan.
+
+To end a run so that it can be checked in full, put one and the same instant, a little ahead, into the file `until` in
+every node's directory:
+
+```bash
+echo 2027-01-05T18:00:00Z > world/node-0/until
+```
+
+At that instant the entities stop. After `settle=SECONDS` (30) more, each node writes what it holds and ends.
+
+To take a node out, send it TERM, or KILL for a crash. It may be started again with the same command, and is then the
+same member with the blocks it had. Wait until the others have left it out: the last `view` line of their records no
+longer names it. A node that is left out again soon after it came back has to be started once more. Entities that had
+never changed nodes are lost when the node that created them stops, since the log does not know of them. An entity whose
+state a stopped node still has to send stands still until that node comes back. If all nodes have stopped, prepare a new
+world.
+
+## Check it
+
+Every start of a node writes `records-<start>.jsonl` into its directory. Copy the records of all nodes to one place, each
+node's into a directory of its own, and run:
+
+```bash
+./ownership-node check world                      # with the records in world/node-<i>
+./ownership-node check world some/where other/place ...
+./ownership-node check world absent=3             # node 3 was taken out before the end
+```
+
+Each node writes down every handover in the world, about 1 GB in three days at 10 handovers a second, and a node that
+starts again writes those of its log once more. The records of days need memory: a few GB, as in `JAVA_OPTS=-Xmx8g`.
+
+It reports whether an entity was lost, run by two nodes or changed on the way, and then the times. It ends with 0 if
+nothing was wrong. Every node has to have written what it held at the end, but for those named as `absent`; without
+that the check fails, since nobody knows where the entities are. `clocks=MS` (100) is by how much the machines' clocks
+may differ. Times on two machines are compared, so keep the clocks together with NTP; a pause is no more exact than
+they are.
+
+What the figures are:
+
+- **decision**: from the submission of a batch to its being applied on the node that made it.
+- **pause**: from an entity's last step on one node to its first on the next. An entity goes on moving while its move
+  waits for the log, up to a distance limit, so a pause is shorter than a decision, and less so the faster it moves.
+- **ticks late**: ticks that began more than 50 ms after they were due, from the moment the entities began to move.
+- **cpu, heap, network**: sampled every 5 s; the processor time as a share of all cores, the heap in use whether or not
+  it is garbage, and the bytes on all interfaces but the loopback. Only Linux tells the last.
+- **rewound**: how often an entity went on from an earlier place, because a node had stopped and lost what it had of it.
+
+A node that is killed leaves the last steps of its entities unwritten. The check counts those as `unchecked`.

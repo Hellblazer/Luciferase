@@ -31,6 +31,7 @@ import com.hellblazer.luciferase.simulation.entity.EntityType;
 import javax.vecmath.Point3d;
 import javax.vecmath.Vector3f;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -43,7 +44,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.DoubleSupplier;
 
 /**
- * One node of an {@link OwnershipSimulation}, from one start to its stop: it moves the entities that {@link RunRule}
+ * One node of an {@link OwnershipSimulation} or of an {@link OwnershipNodeMain}, from one start to its stop: it moves the entities that {@link RunRule}
  * lets it run, reports those that have left its region, and submits what {@link SubmitRule} says. The entities move by
  * themselves, in straight lines, turning back at the faces of the world; no test puts a crossing into a batch.
  * <p>
@@ -124,7 +125,7 @@ final class OwnershipNode implements OwnershipLog.Subscriber, ChoamOwnershipLog.
                   Set<String> created, int undecided, List<Digest> outside, boolean ticked) {
     }
 
-    private final EntityHistory     history;
+    private final EntitySteps       history;
     private final Incarnation       incarnation;
     private final Digest            self;
     private final ChoamOwnershipLog log;
@@ -146,9 +147,9 @@ final class OwnershipNode implements OwnershipLog.Subscriber, ChoamOwnershipLog.
     private       long              tick;
     private       long              tickOfLastBatch;
     private volatile OwnershipSpace space;
-    private volatile ChoamCluster.Node node;
+    private volatile GroupMember node;
 
-    OwnershipNode(EntityHistory history, Incarnation incarnation, ChoamOwnershipLog log, long seed,
+    OwnershipNode(EntitySteps history, Incarnation incarnation, ChoamOwnershipLog log, long seed,
                   Fault fault, Mail mail) {
         this.history = history;
         this.incarnation = incarnation;
@@ -163,8 +164,8 @@ final class OwnershipNode implements OwnershipLog.Subscriber, ChoamOwnershipLog.
         log.checkpointed(this);
     }
 
-    /** The node of the cluster this one runs on, which is made after it: from here on it ticks. */
-    void attach(ChoamCluster.Node node, OwnershipSpace space) {
+    /** The member of the group this node runs on, which is made after it: from here on it ticks. */
+    void attach(GroupMember node, OwnershipSpace space) {
         this.space = space;
         log.attach(node);
         this.node = node;
@@ -236,6 +237,28 @@ final class OwnershipNode implements OwnershipLog.Subscriber, ChoamOwnershipLog.
         log.lock().lock();
         try {
             return outbox.isOpen(self, maps);
+        } finally {
+            log.lock().unlock();
+        }
+    }
+
+    /** Whether each of these nodes has opened a run, now or before, as far as this node has applied the log. */
+    boolean opened(Collection<Digest> nodes) {
+        log.lock().lock();
+        try {
+            return nodes.stream().allMatch(n -> maps.ownership().node(n).isPresent());
+        } finally {
+            log.lock().unlock();
+        }
+    }
+
+    /** As {@link #decisions}, forgetting them: for a node that runs for days. */
+    List<Long> takeDecisions() {
+        log.lock().lock();
+        try {
+            var taken = List.copyOf(decisions);
+            decisions.clear();
+            return taken;
         } finally {
             log.lock().unlock();
         }
@@ -516,6 +539,13 @@ final class OwnershipNode implements OwnershipLog.Subscriber, ChoamOwnershipLog.
         }
         var before = maps;
         maps = OwnershipMaps.restore(checkpoint, height);
+        // the moves before it are not applied here
+        maps.ownership().entities().forEach((id, owned) -> {
+            history.moved(id, owned.version(), owned.state().position(), owned.awaited() != null);
+            if (owned.awaited() == null) {
+                history.settled(id, owned.version(), false);
+            }
+        });
         states.restored(before, maps, outbox, this::state);
         outbox = outbox.restored(before, maps);
         build();

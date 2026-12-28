@@ -131,6 +131,18 @@ class EntityHistoryTest {
     }
 
     @Test
+    void aReleaseCountsAfterACheckpointThatDidNotTellOfIt() {
+        step(a, 0, 0, 1, 10);
+        step(a, 0, 1, 2, 20);
+        history.moved("e", 1, new Point3d(1, 0, 0), true);
+        history.settled("e", 1, false);
+        history.settled("e", 1, true);
+        step(b, 1, 1, 2, 30);
+        assertEquals(List.of(), history.violations());
+        assertEquals(1, history.rewound());
+    }
+
+    @Test
     void aNodeThatRunsOnMayNotGoBackToTheSnapshotOfItsWithdrawal() {
         step(a, 0, 0, 1, 10);
         step(a, 0, 1, 2, 20);

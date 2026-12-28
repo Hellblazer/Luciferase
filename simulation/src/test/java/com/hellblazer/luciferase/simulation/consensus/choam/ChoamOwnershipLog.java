@@ -37,7 +37,7 @@ import java.util.function.Supplier;
 import java.util.zip.GZIPOutputStream;
 
 /**
- * An {@link OwnershipLog} over the CHOAM of one node of a {@link ChoamCluster}, for tests. RDR-025's phase 3 builds the
+ * An {@link OwnershipLog} over the CHOAM of one {@link GroupMember}, for tests. RDR-025's phase 3 builds the
  * one of the main code.
  * <p>
  * The batches of a block are collected as CHOAM executes them and handed over together when it ends the block, under
@@ -64,7 +64,7 @@ final class ChoamOwnershipLog implements OwnershipLog, ClusterExecutor {
     private final AtomicInteger  files   = new AtomicInteger();
     /** Of the block CHOAM is executing. Only CHOAM's thread uses it. */
     private final List<Executed> block   = new ArrayList<>();
-    private volatile ChoamCluster.Node node;
+    private volatile GroupMember  node;
     private Subscriber           subscriber;
     private Checkpointed         state;
     private long                 height;
@@ -82,7 +82,7 @@ final class ChoamOwnershipLog implements OwnershipLog, ClusterExecutor {
     }
 
     /** The node whose CHOAM this is the log of: made after its executor, so given later. */
-    void attach(ChoamCluster.Node node) {
+    void attach(GroupMember node) {
         this.node = node;
     }
 
