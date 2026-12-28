@@ -40,7 +40,7 @@ public class Geometry {
             return linePointVector.lengthSquared();
         } else {
             Vector3d scaledLineVector = new Vector3d();
-            scaledLineVector.scale(linePointVector.dot(lineVector), lineVector);
+            scaledLineVector.scale(linePointVector.dot(lineVector) / lineVectorLengthSq, lineVector);
             Vector3d distanceVector = new Vector3d();
             distanceVector.sub(linePointVector, scaledLineVector);
             return distanceVector.lengthSquared();
