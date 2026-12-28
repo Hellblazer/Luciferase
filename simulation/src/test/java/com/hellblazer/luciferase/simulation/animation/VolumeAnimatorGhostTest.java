@@ -461,6 +461,9 @@ class VolumeAnimatorGhostTest {
         );
         bubble.getGhostStateManager().updateGhost(remoteBubbleId, event);
 
+        assertTrue(animator.getAnimatedEntities().stream().anyMatch(e -> e.entityId().equals(ghostId)),
+            "the ghost is animated before it is evicted");
+
         // Remove the ghost immediately — simulates eviction between snapshot and position lookup
         bubble.getGhostStateManager().removeGhost(ghostId);
 
