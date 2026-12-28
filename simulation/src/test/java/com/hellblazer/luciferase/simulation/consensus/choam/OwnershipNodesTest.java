@@ -39,7 +39,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /**
  * Five {@link OwnershipNodeMain}s, each a process of its own, that talk mutual TLS over loopback. One of them is killed
  * while entities cross between the nodes, the others go on without it, and it is started again in the same directory,
- * with the block store and the view votes it had.
+ * with the block store and the view votes it had. Then another is suspended until the others have voted it out, and it
+ * joins them again while it runs.
  *
  * @author hal.hildebrand
  */
@@ -66,7 +67,7 @@ class OwnershipNodesTest {
 
     @Test
     @Timeout(value = 600, unit = TimeUnit.SECONDS)
-    void entitiesCrossBetweenProcessesAndANodeKilledAndStartedAgainIsTakenBack() throws Exception {
+    void entitiesCrossBetweenProcessesAndNodesKilledOrVotedOutAreTakenBack() throws Exception {
         var endpoints = IntStream.range(0, NODES).mapToObj(i -> EndpointProvider.allocatePort()).toList();
         OwnershipNodeMain.prepare(world, new HashMap<>(Map.of("nodes", String.join(",", endpoints), "entities", "100",
                                                               "speed", "0.2", "viewGossip", "50")));
@@ -92,6 +93,21 @@ class OwnershipNodesTest {
         await("entities to go on crossing with it back",
               () -> handedOver(records(killed, 1)) > seen + 2 && handedOver(records(0)) > others + 2);
 
+        // one that the others vote out while it runs: it is suspended until they have left it out, and joins them again
+        var silent = killed - 1;
+        signal("STOP", silent);
+        try {
+            await("the others to leave the silent one out", () -> all(i -> i == silent || !lastView(i).contains(silent)));
+        } finally {
+            signal("CONT", silent);
+        }
+        await("it to be told so", () -> records(silent).stream().anyMatch(l -> l.contains("\"votedOut\"")));
+        await("the others to take it back from there", () -> all(i -> lastView(i).contains(silent)));
+        var there = handedOver(records(silent));
+        var elsewhere = handedOver(records(0));
+        await("entities to go on crossing with it in again",
+              () -> handedOver(records(silent)) > there + 2 && handedOver(records(0)) > elsewhere + 2);
+
         var until = Instant.now().plusSeconds(3).toString();
         for (int i : processes.keySet()) {
             // moved into place, so that no node reads half of it
@@ -110,6 +126,12 @@ class OwnershipNodesTest {
         assertEquals(List.of(), outcome.violations(), outcome.report());
         assertEquals(Set.of(0, 1, 2, 3, 4), outcome.finals(), outcome.report());
         assertTrue(outcome.handovers() > 10, outcome.report());
+    }
+
+    /** Send a signal to the process of a node, which this test started. */
+    private void signal(String name, int index) throws IOException, InterruptedException {
+        var kill = new ProcessBuilder("kill", "-" + name, Long.toString(processes.get(index).pid())).inheritIO().start();
+        assertEquals(0, kill.waitFor(), "kill -" + name);
     }
 
     private void start(int index) throws IOException {

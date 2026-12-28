@@ -241,7 +241,8 @@ final class OwnershipNodeMain {
                                          OwnershipNode.Fault.NONE, this::send);
                 var receiver = node;
                 member = new NetworkNode(plan, index, directory, bind, log, this::viewed,
-                                         (from, message) -> sound(() -> receiver.receive(from, message)));
+                                         (from, message) -> sound(() -> receiver.receive(from, message)),
+                                         () -> records.write("votedOut"));
                 network = member;
                 if (begin(node, member)) {
                     end(node);
@@ -413,7 +414,7 @@ final class OwnershipNodeMain {
                 throw new IllegalStateException("a batch could not be applied: " + node.failure());
             }
             if (member.failure().isDone()) {
-                throw new IllegalStateException("CHOAM failed: " + member.choam().logState());
+                throw new IllegalStateException("CHOAM, or joining again, failed: " + member.choam().logState());
             }
         }
 

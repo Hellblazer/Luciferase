@@ -39,6 +39,8 @@ import com.hellblazer.delos.stereotomy.identifier.SelfAddressingIdentifier;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import io.netty.handler.ssl.ClientAuth;
 import io.netty.handler.ssl.SslContext;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.nio.file.Path;
 import java.security.Provider;
@@ -58,12 +60,17 @@ import java.util.stream.Collectors;
  * Delos's mutual TLS server. Each side of a connection shows a certificate that its Delos identity has signed, and both
  * are checked against the identities in the {@link WorldPlan}.
  * <p>
- * Everything it keeps is in one directory, so a process that is started again there is the same member with its blocks
- * and its consensus keys. It may start again only after the others have left it out of their views.
+ * Everything it keeps is in one directory, so a process that is started again there is the same member with its blocks,
+ * its consensus keys and what it has voted on. It may start again only after the others have left it out of their views.
+ * <p>
+ * The others may also vote it out while it runs, when it has not answered them for a while. Its view takes no more part
+ * then ({@link View#votedOut()}), so it stops that one and joins them with a new one. Its CHOAM keeps running.
  *
  * @author hal.hildebrand
  */
 final class NetworkNode implements GroupMember, AutoCloseable {
+
+    private static final Logger logger = LoggerFactory.getLogger(NetworkNode.class);
 
     /** A certificate is made at each start. It begins earlier, for a peer whose clock is behind. */
     private static final Duration CLOCKS_DIFFER = Duration.ofHours(1);
@@ -74,12 +81,16 @@ final class NetworkNode implements GroupMember, AutoCloseable {
     private final DiskIdentity               identity;
     private final ControlledIdentifierMember member;
     private final Router                     router;
-    private final View                       view;
+    private final Path                       votes;
+    private final Verifiers                  verifiers;
+    private final Runnable                   votedOut;
     private final CHOAM                      choam;
     private final CompletableFuture<Void>    failure = new CompletableFuture<>();
     private final Consumer<Set<Digest>>      viewed;
     private final StateMail                  mail;
     private volatile Set<Digest>             applied = Set.of();
+    private volatile View                    view;
+    private boolean                          closed; // guarded by this
 
     /**
      * @param directory the node's own, with its identity in it
@@ -87,9 +98,10 @@ final class NetworkNode implements GroupMember, AutoCloseable {
      * @param executor  what the log is applied to
      * @param viewed    told of the members of each view that is handed to CHOAM
      * @param states    told of each state message that comes, with the node it is from
+     * @param votedOut  told each time the others have voted this node out, before it joins them again
      */
     NetworkNode(WorldPlan plan, int index, Path directory, String bind, ClusterExecutor executor,
-                Consumer<Set<Digest>> viewed, BiConsumer<Digest, byte[]> states) {
+                Consumer<Set<Digest>> viewed, BiConsumer<Digest, byte[]> states, Runnable votedOut) {
         this.plan = plan;
         this.index = index;
         this.viewed = viewed;
@@ -101,18 +113,11 @@ final class NetworkNode implements GroupMember, AutoCloseable {
         if (!member.getId().equals(site.id())) {
             throw new IllegalArgumentException("The identity in " + directory + " is not that of node " + index);
         }
-        var verifiers = Verifiers.from(plan.kerl());
+        this.votes = directory.resolve("view.votes");
+        this.votedOut = votedOut;
+        this.verifiers = Verifiers.from(plan.kerl());
         this.router = router(bind == null ? site.endpoint() : bind, new StereotomyValidator(verifiers));
-        this.view = new View(DynamicContext.<Participant>newBuilder()
-                                           .setBias(ChoamCluster.BIAS)
-                                           .setpByz(ChoamCluster.P_BYZ)
-                                           .setCardinality(plan.sites().size())
-                                           .build(), member, site.endpoint(), EventValidation.NONE, verifiers, router,
-                             Parameters.newBuilder().setMaxPending(20).setMaximumTxfr(5).build(),
-                             router, DigestAlgorithm.DEFAULT,
-                             new MicrometerFireflyMetrics(member.getId(), new SimpleMeterRegistry()),
-                             // what this node has voted on, so that it goes on from there when it is started again
-                             new VoteFile(directory.resolve("view.votes")));
+        this.view = newView();
         var founding = GroupMember.founding(GroupMember.founders(plan.members(), ChoamCluster.BIAS), plan.choam(),
                                             plan.nonce());
         var params = GroupMember.parameters(founding, plan.choam())
@@ -128,7 +133,21 @@ final class NetworkNode implements GroupMember, AutoCloseable {
                                                                                        plan.sites().size()))
                                                        .build()));
         this.mail = new StateMail(router, member, view.getContext().getId(), states);
-        view.register("choam", this::feed);
+    }
+
+    private View newView() {
+        var made = new View(DynamicContext.<Participant>newBuilder()
+                                          .setBias(ChoamCluster.BIAS)
+                                          .setpByz(ChoamCluster.P_BYZ)
+                                          .setCardinality(plan.sites().size())
+                                          .build(), member, plan.sites().get(index).endpoint(), EventValidation.NONE,
+                            verifiers, router, Parameters.newBuilder().setMaxPending(20).setMaximumTxfr(5).build(),
+                            router, DigestAlgorithm.DEFAULT,
+                            new MicrometerFireflyMetrics(member.getId(), new SimpleMeterRegistry()),
+                            // what this node has voted on, so that it goes on from there with its next view
+                            new VoteFile(votes));
+        made.register("choam", this::feed);
+        return made;
     }
 
     private Router router(String bind, CertificateValidator validator) {
@@ -186,14 +205,36 @@ final class NetworkNode implements GroupMember, AutoCloseable {
      */
     void startView(boolean again) {
         router.start();
+        join(again);
+    }
+
+    private void join(boolean again) {
         var seeds = plan.sites()
                         .stream()
                         .filter(site -> !site.id().equals(member.getId()))
                         .limit(again ? Long.MAX_VALUE : index == 0 ? 0 : 1)
                         .map(site -> new Seed(site.identifier(), site.endpoint()))
                         .toList();
+        view.votedOut().thenRun(this::comeBack);
         view.start(() -> {
         }, Duration.ofMillis(plan.viewGossip()), seeds);
+    }
+
+    /** A view that was voted out takes no more part. A new one joins as a node does that starts again. */
+    private synchronized void comeBack() {
+        if (closed) {
+            return;
+        }
+        try {
+            votedOut.run();
+            view.stop();
+            view = newView();
+            join(true);
+        } catch (Throwable e) {
+            // nothing else would hear of it, and the node would stay out
+            logger.error("Could not join again after being voted out, on: {}", member.getId(), e);
+            failure.completeExceptionally(e);
+        }
     }
 
     /** Send a state message, once, and do not wait for it. Nothing is sent to a node that is not in the view. */
@@ -213,7 +254,7 @@ final class NetworkNode implements GroupMember, AutoCloseable {
         return applied;
     }
 
-    /** Completes if CHOAM reports that it has failed. */
+    /** Completes if CHOAM reports that it has failed, or if the node could not join again after being voted out. */
     CompletableFuture<Void> failure() {
         return failure;
     }
@@ -232,7 +273,10 @@ final class NetworkNode implements GroupMember, AutoCloseable {
     @Override
     public void close() {
         choam.stop();
-        view.stop();
+        synchronized (this) {
+            closed = true;
+            view.stop();
+        }
         router.close(Duration.ZERO);
     }
 }
