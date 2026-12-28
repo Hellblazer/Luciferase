@@ -610,7 +610,7 @@ final class OwnershipNode implements OwnershipLog.Subscriber, ChoamOwnershipLog.
         return maps.checkpoint();
     }
 
-    /** Delos 0.5.3 gives a checkpoint only to a node without state, so there is no store to bring to the new maps. */
+    /** Delos gives a checkpoint only to a node without state, so there is no store to bring to the new maps. */
     @Override
     public void restore(byte[] checkpoint, long height) {
         if (!store.isEmpty()) {

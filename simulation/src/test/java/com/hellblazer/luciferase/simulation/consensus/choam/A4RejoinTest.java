@@ -36,7 +36,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * <p>
  * "Caught up" is that its state holds a transaction submitted after it started, its ledger equals every other member's,
  * with no transaction applied more often than it was submitted, and its {@code currentHeight()} is at least the others'
- * from before that transaction. From Delos 0.5.2 the first block after genesis is always a checkpoint. On Delos 0.5.3 a
+ * from before that transaction. From Delos 0.5.2 the first block after genesis is always a checkpoint. From Delos 0.5.3 a
  * joiner goes on from the genesis while there is no later checkpoint, and otherwise restores the newest checkpoint that
  * enough members hold (Delos ADR-0020, "Taking the genesis"). That it chooses that checkpoint by itself is shown by
  * {@link #aMemberAwayWhileALaterCheckpointIsMadeRestoresItAndCatchesUp}.

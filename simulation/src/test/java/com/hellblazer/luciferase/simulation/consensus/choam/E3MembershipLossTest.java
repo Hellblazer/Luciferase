@@ -13,13 +13,18 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.LongStream;
+import java.util.stream.Stream;
 
 import static com.hellblazer.luciferase.simulation.consensus.choam.RejoinScenario.height;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -34,6 +39,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * @author hal.hildebrand
  */
 class E3MembershipLossTest {
+
+    private static final Logger log = LoggerFactory.getLogger(E3MembershipLossTest.class);
 
     private static final Duration WAIT = Duration.ofSeconds(20);
     private static final Duration NONE = Duration.ofSeconds(5);
@@ -107,23 +114,35 @@ class E3MembershipLossTest {
     /**
      * Two of four stop, and once the other two have voted on a view without them it is too late to come back: a view
      * changes on the votes of three of its four observers, so no further view is installed, and neither returned member
-     * is given one. Nothing more is decided, and nothing short of stopping all four gets the group out (Delos ADR-0023,
-     * and "A Group That Has Lost Too Many Voters" in its recovery guide). This holds with the stores kept and with empty
-     * ones; each member keeps its identity and its votes. Up to Delos 0.5.3 the two were admitted to a later view, got
-     * the log, and with their stores kept the group went on.
+     * is given one (Delos ADR-0023, and "A Group That Has Lost Too Many Voters" in its recovery guide). Both start their
+     * CHOAM again, each with the identity read back from its disk and with its votes, and nothing is decided through
+     * them or through the two that ran on. Up to Delos 0.5.3 the two were admitted to a later view and got the log.
+     * <p>
+     * With their stores kept each has the log it had, from its own disk. The guide's way out is then to stop all four
+     * and start them as one group, which no test here does. With empty stores they get no log, and there is no way out:
+     * two stores are no quorum of the committee, and the guide says the chain cannot go on.
      */
     @ParameterizedTest(name = "stores kept: {0}")
     @ValueSource(booleans = { true, false })
     @Timeout(value = 60, unit = TimeUnit.SECONDS)
     void twoOfFourStoppedAreNotTakenBackWhileTheOtherTwoRun(boolean kept, @WorkDirectory Path dir) throws Exception {
+        var files = List.of(dir.resolve("first"), dir.resolve("second"));
+        var disks = new ArrayList<DiskIdentity>();
+        var reloaded = new ArrayList<DiskIdentity>();
+        files.forEach(f -> disks.add(DiskIdentity.create(f, ChoamCluster.entropy(111 + disks.size()))));
+        var builder = ChoamCluster.builder(dir).viewGossip(ChoamCluster.QUICK_VIEWS);
+        disks.forEach(builder::diskMember);
         try (var fireflies = new LogWatch("com.hellblazer.delos.fireflies.View");
-             var cluster = ChoamCluster.builder(dir).viewGossip(ChoamCluster.QUICK_VIEWS).start()) {
+             var cluster = builder.start()) {
+            var gone = disks.stream().map(d -> cluster.nodeOf(d.member().getId()).index()).toList();
+            var ids = disks.stream().map(d -> d.member().getId()).toList();
+            var survivors = cluster.nodes().stream().filter(n -> !gone.contains(n.index())).toList();
+            var before = LongStream.range(0, 10).boxed().toList();
             load(cluster, 0, 10);
-            var survivors = List.of(cluster.node(0), cluster.node(1));
-            var gone = List.of(cluster.node(2), cluster.node(3));
 
-            gone.forEach(n -> cluster.stop(n.index()));
-            assertEquals(-1, cluster.firstDecided(survivors.getFirst(), NONE), "two of four decided: " + cluster.states());
+            gone.forEach(cluster::stop);
+            disks.forEach(DiskIdentity::close);
+            disks.clear();
             // the survivors have voted, and have waited for the third vote for long enough to say so
             assertTrue(Utils.waitForCondition(30_000, 100,
                                               () -> survivors.stream()
@@ -132,16 +151,38 @@ class E3MembershipLossTest {
             var height = height(survivors.getFirst());
 
             var returned = new ArrayList<ChoamCluster.Node>();
-            for (var node : gone) {
-                returned.add(kept ? cluster.rejoinFromStores(node.index(), node.member())
-                                  : cluster.rejoin(node.index(), node.member()));
+            for (int i = 0; i < 2; i++) {
+                reloaded.add(DiskIdentity.load(files.get(i), ChoamCluster.entropy(113 + i)));
+                var member = reloaded.getLast().member();
+                assertEquals(ids.get(i), member.getId(), "the identity on disk");
+                var node = kept ? cluster.rejoinFromStores(gone.get(i), member) : cluster.rejoin(gone.get(i), member);
+                node.choam().start();
+                returned.add(node);
             }
 
-            assertFalse(Utils.waitForCondition((int) NONE.toMillis(), 20,
-                                               () -> returned.stream().anyMatch(n -> !n.applied().isEmpty())),
-                        "a returned member was given a view: " + cluster.states());
-            assertEquals(-1, cluster.firstDecided(survivors.getFirst(), NONE), cluster.states());
+            // asked through both returned members and a survivor at once, to keep within the hang guard
+            var asked = Stream.concat(returned.stream(), survivors.stream().limit(1))
+                              .map(n -> CompletableFuture.supplyAsync(() -> cluster.firstDecided(n, NONE)))
+                              .toList();
+            assertEquals(List.of(-1L, -1L, -1L), asked.stream().map(CompletableFuture::join).toList(),
+                         "decided through a returned member or a survivor: " + cluster.states());
             assertEquals(height, height(survivors.getFirst()), "the log went on: " + cluster.states());
+            for (var node : returned) {
+                log.info("E3 returned, stores kept: {}, height: {} of the survivor's: {}, ledger: {}, {}", kept,
+                         height(node), height, node.ledger().applications().keySet(), node.choam().logState());
+                assertTrue(node.applied().isEmpty(), "a returned member was given a view: " + cluster.states());
+                if (kept) {
+                    assertTrue(height(node) >= 0 && height(node) <= height, "its own log: " + cluster.states());
+                    assertTrue(before.stream().allMatch(node.ledger()::contains),
+                               "it does not have what its store held: " + cluster.states());
+                } else {
+                    assertEquals(-1, height(node), "it got a log: " + cluster.states());
+                    assertEquals(Set.of(), node.ledger().applications().keySet(), cluster.states());
+                }
+            }
+        } finally {
+            disks.forEach(DiskIdentity::close);
+            reloaded.forEach(DiskIdentity::close);
         }
     }
 
