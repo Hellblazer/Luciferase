@@ -151,9 +151,9 @@ class FrameTimePaneTest extends JavaFXTestBase {
             // Adding zero frame time should not crash
             assertDoesNotThrow(() -> pane.updateFrameTime(0L));
 
-            // FPS should still be reasonable
+            // The zero frame counts: 31 frames in 30 frames' time
             var fps = pane.getCurrentFPS();
-            assertTrue(fps >= 0, "FPS should not be negative");
+            assertEquals(31 * 1_000_000_000.0 / (30 * FRAME_TIME_60FPS_NS), fps, 1e-6);
         });
     }
 }

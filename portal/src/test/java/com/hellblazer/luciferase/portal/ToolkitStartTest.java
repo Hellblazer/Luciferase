@@ -73,12 +73,16 @@ class ToolkitStartTest {
 
     @Test
     void aToolkitAlreadyRunningIsAdopted() {
+        var calls = new AtomicInteger();
         var start = new ToolkitStart(up -> {
+            calls.incrementAndGet();
             throw new IllegalStateException("Toolkit already initialized");
         }, GUARD);
 
         assertDoesNotThrow(start::ensure);
+        assertTrue(start.isStarted(), "a running toolkit counts as started");
         assertDoesNotThrow(start::ensure);
+        assertEquals(1, calls.get(), "an adopted toolkit is not started again");
     }
 
     @Test

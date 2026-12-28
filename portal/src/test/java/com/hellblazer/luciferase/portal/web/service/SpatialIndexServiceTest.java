@@ -247,10 +247,16 @@ class SpatialIndexServiceTest {
     @Test
     void rayQuery_acceptsNegativeOrigin() {
         var service = serviceWithOctree("s13");
-        // origin (-5,-5,-5), direction (1,0,0) — valid ray from a negative-coordinate camera
-        var req = new RayQueryRequest(-5f, -5f, -5f, 1f, 0f, 0f, null);
-        assertDoesNotThrow(() -> service.rayQuery("s13", req),
-                "Ray with negative origin must be accepted (only entities require non-negative coords)");
+        var entity = service.insertEntity("s13", new InsertEntityRequest(10f, 10f, 10f, Map.of()));
+        // A ray from a negative-coordinate camera is valid: only entities require non-negative coords
+        var req = new RayQueryRequest(-5f, 10f, 10f, 1f, 0f, 0f, null);
+
+        var hits = service.rayQuery("s13", req);
+
+        assertEquals(1, hits.size(), "the entity 15 units down the ray");
+        assertEquals(entity.entityId(), hits.get(0).entityId());
+        // the hit is on the point entity's sphere of radius 0.1
+        assertEquals(14.9f, hits.get(0).distance(), 1e-4f);
     }
 
     @Test
