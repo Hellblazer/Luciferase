@@ -29,10 +29,15 @@ import java.util.concurrent.ConcurrentLinkedQueue;
  * Two things lose motion by design (RDR-025, "The state message" and "Restart"). A node that starts again may take an
  * entity up where its present version began, if the source sends its state again. Once the log no longer waits for that
  * state, it may start from the snapshot of the move that made the version: only the node that ran the entity last, in an
- * earlier start, and so had something of it to lose. A node runs what it takes up before it submits that it has it, so
- * one that had this version before it stopped is that node. And once the log says that the source has lost the state,
- * any owner starts from that snapshot. Those are counted. To know the snapshot, and whether the log still waits for the
- * state, this is told what the log decided by every node that applies it.
+ * earlier start, and so had something of it to lose. And once the log says that the source has lost the state, any owner
+ * starts from that snapshot. Those are counted. To know the snapshot, and whether the log still waits for the state,
+ * this is told what the log decided by every node that applies it.
+ * <p>
+ * This is stricter than RDR-025 in one case. A target that takes a state up, reports that it has it without having run
+ * the entity, and starts again goes on from the snapshot too ("Failures", a target that stops after the arrival is
+ * recorded). The step before is then the source's, so this would report that the entity jumped. It is not told who
+ * reported an arrival, and no node of these tests gets there: {@link OwnershipNode} runs what it has taken up in the
+ * tick that submits the arrival, before it decides, its placement does not change and it removes nothing.
  *
  * @author hal.hildebrand
  */

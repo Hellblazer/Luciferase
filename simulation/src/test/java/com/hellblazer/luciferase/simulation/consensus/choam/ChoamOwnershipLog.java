@@ -154,9 +154,14 @@ final class ChoamOwnershipLog implements OwnershipLog, ClusterExecutor {
             }
             height = at;
         } catch (RuntimeException e) {
-            failed = true;
-            subscriber.failed(ApplyFailure.of(at, e));
+            fail(at, e);
         }
+    }
+
+    /** Under the lock: nothing more is delivered. */
+    private void fail(long at, Exception e) {
+        failed = true;
+        subscriber.failed(ApplyFailure.of(at, e));
     }
 
     private <T> T under(Supplier<T> action) {
@@ -190,8 +195,11 @@ final class ChoamOwnershipLog implements OwnershipLog, ClusterExecutor {
             try {
                 checkpoint.assemble(file.toFile());
                 restore(Files.readAllBytes(file), at);
-            } catch (IOException e) {
-                throw new UncheckedIOException(e);
+            } catch (IOException | RuntimeException e) {
+                under(() -> {
+                    fail(at, e);
+                    return null;
+                });
             }
         };
     }
@@ -203,8 +211,7 @@ final class ChoamOwnershipLog implements OwnershipLog, ClusterExecutor {
                 state.restore(checkpoint, at);
                 height = at;
             } catch (RuntimeException e) {
-                failed = true;
-                subscriber.failed(ApplyFailure.of(at, e));
+                fail(at, e);
             }
             return null;
         });

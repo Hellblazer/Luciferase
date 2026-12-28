@@ -612,9 +612,11 @@ the handover version, and the fields of a snapshot or the mark "removed" (see
   waits for is dropped.
 - It is used only if the sender's TLS identity is that of the node that owes the
   state by the receiver's map.
-- When the receiver has taken the state up, it puts an arrived entry into its
-  next batch, whether or not it runs the entity yet. When that is applied, the
-  wait ends and the source drops the state.
+- When the receiver has taken up a state other than "removed", it puts an
+  arrived entry into its next batch, whether or not it runs the entity yet. For
+  a state "removed" it submits the removal and no arrived entry. When the
+  arrival, or the removal, is applied, the wait ends and the source drops the
+  state.
 
 Losing, repeating or delaying the message cannot change who owns the entity. It
 can only make the entity wait. Whether messages are batched per target and tick

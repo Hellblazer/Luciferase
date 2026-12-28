@@ -459,6 +459,48 @@ class HandoverScenarioTest {
         assertEquals(List.of(world.b()), world.runners(entity), "the identifier's later entity arrives");
     }
 
+    /** A checkpoint taken after the tombstone was dropped tells of a removal only by leaving the entity out. */
+    @Test
+    void aRemovalThatACheckpointLeavesNoTraceOfIsRemembered() {
+        decideTheMove();
+        world.deliverAll();
+        var letter = onlyLetter();
+        world.hand(letter);
+        world.settle(world.c()); // C has the entity in its maps, and applies nothing more
+        world.b().remove(entity);
+        world.settle(world.c());
+        assertTrue(world.b().maps.ownership().tombstone(entity).isEmpty(), "the tombstone has been dropped");
+        assertEquals(B, owner(world.c(), entity));
+
+        world.c().restartFrom(world.b().maps.checkpoint(), world.b().log.height());
+        assertNull(owner(world.c(), entity));
+        assertFalse(world.c().states.receive(A, letter.message(), world.c().maps), "a copy of a message about it");
+    }
+
+    /**
+     * A checkpoint that still holds the tombstone, given to a node that has no record of the entity: the tombstone is
+     * dropped by a later block, which tells of no removal.
+     */
+    @Test
+    void aRemovalThatACheckpointHoldsATombstoneOfIsRemembered() {
+        decideTheMove();
+        world.deliverAll();
+        var letter = onlyLetter();
+        world.hand(letter);
+        world.settle();
+        world.b().remove(entity);
+        world.b().tick();
+        world.decide(world.only(B));
+        world.catchUp(world.b());
+
+        world.c().crash();
+        world.c().restartFromCheckpoint(world.b().maps.checkpoint(), world.b().log.height());
+        assertTrue(world.c().maps.ownership().tombstone(entity).isPresent());
+        world.settle();
+        assertTrue(world.c().maps.ownership().tombstone(entity).isEmpty(), "the tombstone has been dropped");
+        assertFalse(world.c().states.receive(A, letter.message(), world.c().maps), "a copy of a message about it");
+    }
+
     /** What a node remembers of removals has a bound: the oldest go first. */
     @Test
     void onlyTheLatestRemovedIdentifiersAreRemembered() {

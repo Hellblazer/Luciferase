@@ -523,10 +523,13 @@ final class OwnershipNode implements OwnershipLog.Subscriber, ChoamOwnershipLog.
         }
     }
 
-    /** Go on with the entities whose states have come from where their sources stopped them. */
+    /**
+     * Go on with the entities whose states have come from where their sources stopped them. A state that says "removed"
+     * holds nothing to go on from: the entity does not run, and {@link #decide} submits its removal and no arrival.
+     */
     private void takeUp() {
         for (HandoverState state : states.takeUp(maps)) {
-            if (fault != Fault.DROPS_WHAT_IT_IS_GIVEN) {
+            if (!state.removed() && fault != Fault.DROPS_WHAT_IT_IS_GIVEN) {
                 var id = state.entityId();
                 // after a checkpoint the store has no entity until build()
                 store.computeIfAbsent(id, missing -> body(maps.ownership().owned(id).orElseThrow()))
