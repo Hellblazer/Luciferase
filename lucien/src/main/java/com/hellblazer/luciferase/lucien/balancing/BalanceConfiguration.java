@@ -236,8 +236,9 @@ public final class BalanceConfiguration {
     /**
      * Get the number of rounds after which a ghost that was pushed to this partition is reported in
      * {@link BalanceResult#unconfirmedGhosts()}: rounds in which a request about its cell went out, was not reported
-     * failed, and no answer listed it. Rounds are those of one balance, so a value above {@link #maxRounds()} reports
-     * nothing.
+     * failed, and no answer listed it. A request still unanswered when the round stops waiting for it is such a round;
+     * one the exchange failed, or answered with {@link RefinementResponse#empty()}, before then is not. Rounds are
+     * those of one balance, so a value above {@link #maxRounds()} reports nothing.
      *
      * @return the number of rounds
      */

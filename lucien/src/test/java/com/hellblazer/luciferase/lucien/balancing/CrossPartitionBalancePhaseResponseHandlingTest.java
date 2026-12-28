@@ -408,6 +408,23 @@ public class CrossPartitionBalancePhaseResponseHandlingTest {
         assertEquals(List.of(), phase.execute(forest, 0, 2).unconfirmedGhosts());
     }
 
+    // The empty response stands for a rank that was not reached
+    @Test
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
+    public void testARankAnsweringWithTheEmptyResponseIsNotARoundThatAsked() {
+        var pushed = aViolatingPushedGhost();
+        var requests = new AtomicInteger();
+        exchange.setResponseFactory((rank, treeId, round, level, keys) -> {
+            requests.incrementAndGet();
+            return CompletableFuture.completedFuture(RefinementResponse.empty());
+        });
+
+        assertEquals(List.of(), phase.execute(forest, 0, 2).unconfirmedGhosts());
+        assertTrue(requests.get() >= BalanceConfiguration.defaultConfig().unconfirmedGhostRounds(),
+                   () -> "asked often enough to be named, had the rounds counted: " + requests.get());
+        assertEquals(List.of(pushed), ghostLayer.getAllGhostElements());
+    }
+
     /** A pushed ghost of rank 1, coarser than a local element beside it, so that every round asks rank 1 of it. */
     private GhostElement<MortonKey, LongEntityID, String> aViolatingPushedGhost() {
         var local = new Octree<LongEntityID, String>(new SequentialLongIDGenerator());

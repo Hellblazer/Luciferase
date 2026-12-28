@@ -24,7 +24,9 @@ import java.util.concurrent.ConcurrentHashMap;
  * {@link FaultHandler#markHealthy} is called.
  * <p>
  * Nothing in main code constructs this class yet. Whatever wires it also has to call
- * {@link DefaultFaultHandler#checkTimeouts} on a schedule, or a suspected partition is never failed by time.
+ * {@link DefaultFaultHandler#startMonitoring} and then {@link DefaultFaultHandler#checkTimeouts} on a schedule
+ * ({@code checkTimeouts} returns at once until monitoring has started), or a suspected partition is never failed by
+ * time.
  * <p>
  * A node once seen stays known, here and in the handler, so one that leaves for good keeps counting against its
  * partition.

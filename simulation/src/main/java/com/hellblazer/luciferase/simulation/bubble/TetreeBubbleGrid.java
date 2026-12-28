@@ -35,7 +35,7 @@ import java.util.concurrent.locks.ReentrantReadWriteLock;
  * throughout a 3D tetrahedral hierarchy. It provides:
  * <ul>
  *   <li><b>Bubble Creation</b> - Distribute bubbles across tree levels</li>
- *   <li><b>Neighbor Discovery</b> - Find topological and boundary neighbors</li>
+ *   <li><b>Neighbor Discovery</b> - Find the bubbles at topologically neighbouring keys; no bounds are compared</li>
  *   <li><b>Bounds Management</b> - Update adaptive bounds as entities move</li>
  *   <li><b>Thread-Safe Access</b> - Concurrent bubble operations</li>
  * </ul>

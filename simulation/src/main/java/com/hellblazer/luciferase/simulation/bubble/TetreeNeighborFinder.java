@@ -35,7 +35,8 @@ import java.util.concurrent.ConcurrentHashMap;
  *   <li><b>Variable Neighbor Count</b> - Returns every same-level tet sharing a face, edge or vertex: up to 70</li>
  *   <li><b>Face Neighbors</b> - Exactly 4 neighbors sharing a face (tetrahedron has 4 faces)</li>
  *   <li><b>Edge/Vertex Neighbors</b> - Additional neighbors for comprehensive connectivity</li>
- *   <li><b>Boundary Neighbors</b> - Spatial overlap detection for ghost synchronization</li>
+ *   <li><b>Boundary Neighbors</b> - The registered topological neighbours, for ghost synchronization; no bounds
+ *       are compared</li>
  *   <li><b>Thread-Safe</b> - Concurrent access support via ConcurrentHashMap caching</li>
  * </ul>
  * <p>

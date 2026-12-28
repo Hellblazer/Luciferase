@@ -91,8 +91,10 @@ import java.util.stream.Stream;
  * result may name it ({@link BalanceResult#unconfirmedGhosts()}), but only if this partition asks about it often
  * enough. A request is sent only for a violation where the ghost is the coarser side, and asks about that ghost's
  * cell and the local one, so a ghost is counted only if it is held in a cell so asked, or below one. A round counts
- * when that request went out and was not reported failed, and no answer listed the ghost; after
- * {@link BalanceConfiguration#unconfirmedGhostRounds()} such rounds of one balance it is named. Much is not named: a
+ * when that request went out and was not reported failed, and no answer listed the ghost. A request that timed out
+ * on this partition's wait is such a round; one answered with {@link RefinementResponse#empty()}, which stands for a
+ * rank not reached, is not. After {@link BalanceConfiguration#unconfirmedGhostRounds()} such rounds of one balance the
+ * ghost is named. Much is not named: a
  * departed ghost finer than the local element beside it makes this partition refine its own element and sends no
  * request, a ghost that causes no violation is not asked about for its own sake, over a publishing channel nothing is
  * counted, and a balance with fewer asking rounds names nothing. An empty list is therefore no evidence that the
