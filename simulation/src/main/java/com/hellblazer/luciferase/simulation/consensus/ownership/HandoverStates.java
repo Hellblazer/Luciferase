@@ -6,6 +6,7 @@ package com.hellblazer.luciferase.simulation.consensus.ownership;
 import com.hellblazer.delos.cryptography.Digest;
 
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -24,7 +25,9 @@ import java.util.function.Function;
  * the batch's effects on its stores and before it reports the batch to its {@link Outbox}.</li>
  * <li>For each message it calls {@link #receive}, with the member digest of the sender's TLS identity.</li>
  * <li>Then it calls {@link #takeUp} and writes each state returned over the entity in its store, or puts the entity there
- * if the store has none. From then on {@link RunRule} lets the entity run.</li>
+ * if the store has none. From then on {@link RunRule} lets the entity run. Not for a state that is
+ * {@link HandoverState#removed() removed}: there is nothing to write, the entity does not run, and {@link SubmitRule}
+ * submits its removal.</li>
  * <li>It sends what {@link #toSend} returns, again and again. How often is its own choice.</li>
  * </ol>
  * Between a move that makes this node the owner and {@link #takeUp}, the entity in the store is the snapshot from the
@@ -36,11 +39,16 @@ import java.util.function.Function;
  * very late can be taken for the later one's.
  * <p>
  * A message for a move that the map does not show yet is kept whoever sends it, and there is no bound on how many: the
- * caller takes messages only from members of its view.
+ * caller takes messages only from members of its view. The exception is a message about one of the last
+ * {@link #REMOVALS_REMEMBERED} entities that this node saw leave the world: once a tombstone is dropped the map has
+ * nothing of its entity, and a late copy of a message about it would read as an early one.
  * <p>
  * Not thread-safe.
  */
 public final class HandoverStates {
+
+    /** How many of the identifiers that it saw removed a node remembers, the latest ones. */
+    static final int REMOVALS_REMEMBERED = 4096;
 
     /** A state to send, and the owner to send it to. */
     public record Send(Digest target, HandoverState message) {
@@ -60,6 +68,8 @@ public final class HandoverStates {
     /** By entity and sender: until the move is applied nobody can tell which sender owes the state. */
     private final Map<String, Map<Digest, HandoverState>>  received = new TreeMap<>();
     private final TreeMap<String, Taken>                   taken    = new TreeMap<>();
+    /** The identifiers last seen removed, the oldest first: at most {@link #REMOVALS_REMEMBERED}. */
+    private final LinkedHashSet<String>                    gone     = new LinkedHashSet<>();
     /** Whether a run of this node has opened since it started. Until then its stores have nothing but snapshots. */
     private       boolean                                  opened;
 
@@ -83,6 +93,7 @@ public final class HandoverStates {
     public void applied(BatchId batch, ApplyResult result, Outbox outbox, Function<String, EntityState> current) {
         opened |= result.status() == ApplyResult.Status.APPLIED && batch.node().equals(self)
                   && batch.run() == outbox.run();
+        result.removed().forEach(removed -> remember(removed.entityId()));
         for (var moved : result.moved()) {
             var id = moved.move().entityId();
             var now = moved.now();
@@ -109,7 +120,8 @@ public final class HandoverStates {
     /**
      * The node's maps {@code before} were replaced by a checkpoint's, {@code after}, which delivers no effects. The node
      * calls this before it brings its stores to the new maps. An entity whose state they now wait for this node to send
-     * is held, if a store still has it.
+     * is held, if a store still has it. Not for a wait that {@code before} had already: a node that had that state holds
+     * it, so what one that does not has in its stores is a copy of a snapshot, and it releases the entity.
      *
      * @param outbox  the node's, before it is told of the restore
      * @param current as in {@link #applied}
@@ -124,10 +136,12 @@ public final class HandoverStates {
                 continue;
             }
             var had = taken.get(id);
-            boolean ran = had != null && wait.equals(had.awaited());
-            if (ran && !entry.owner().equals(self)) {
+            if (had != null && wait.equals(had.awaited())) {
+                // The node has run it on from the state it took up, so what it has now is what it owes. That is so also
+                // where the entity is its own again: the store is about to be built from the snapshot, and takeUp
+                // writes the held state over it.
                 hold(id, wait.version(), had.removed(), current.apply(id));
-            } else if (!ran && opened && !holds(id, wait)) {
+            } else if (opened && !wait.equals(before.ownership().awaited(id).orElse(null)) && !holds(id, wait)) {
                 hold(id, wait.version(), outbox.holdsRemoval(id, wait.version() - 1), current.apply(id));
             }
         }
@@ -136,7 +150,17 @@ public final class HandoverStates {
         taken.entrySet().removeIf(e -> !e.getValue().removed()
                                        && !before.ownership().owned(e.getKey()).equals(now.owned(e.getKey())));
         opened |= now.isCurrent(self, outbox.run()) || now.isClosed(self, outbox.run());
+        // The removals that the checkpoint covers: those with a tombstone, and those whose tombstone is gone already.
+        before.ownership().entities().keySet().stream().filter(id -> now.version(id) == 0).forEach(this::remember);
+        now.tombstones().keySet().forEach(this::remember);
         prune(now);
+    }
+
+    private void remember(String entityId) {
+        gone.addLast(entityId);
+        if (gone.size() > REMOVALS_REMEMBERED) {
+            gone.removeFirst();
+        }
     }
 
     private void hold(String entityId, long version, boolean removed, EntityState state) {
@@ -153,7 +177,8 @@ public final class HandoverStates {
      *
      * @param from the sender, from its TLS identity
      * @param maps the node's
-     * @return whether it was kept. It is not if the sender does not owe the state, or the map no longer waits for it
+     * @return whether it was kept. It is not if the sender does not owe the state, or the map no longer waits for it, or
+     * it is about an entity that this node has seen leave the world
      */
     public boolean receive(Digest from, HandoverState message, OwnershipMaps maps) {
         if (from.equals(self) || !useful(from, message, maps.ownership())) {
@@ -164,12 +189,15 @@ public final class HandoverStates {
         return true;
     }
 
-    private static boolean useful(Digest from, HandoverState message, OwnershipMap map) {
+    private boolean useful(Digest from, HandoverState message, OwnershipMap map) {
         var wait = map.awaited(message.entityId()).orElse(null);
         if (wait != null && wait.version() == message.version()) {
             return wait.from().equals(from);
         }
-        return message.version() > map.version(message.entityId());
+        var version = map.version(message.entityId());
+        // Version 0 is that of an entity that the map has not shown, and of one whose tombstone has been dropped. An
+        // identifier that a caller uses again is shown once its first move is applied, and its state is sent again.
+        return message.version() > version && (version > 0 || !gone.contains(message.entityId()));
     }
 
     /**
@@ -260,6 +288,7 @@ public final class HandoverStates {
 
     @Override
     public String toString() {
-        return "HandoverStates[held=" + held.values() + ", received=" + received + ", taken=" + taken + "]";
+        return "HandoverStates[held=" + held.values() + ", received=" + received + ", taken=" + taken + ", gone=" + gone
+               + "]";
     }
 }

@@ -41,8 +41,8 @@ import java.util.zip.GZIPOutputStream;
  * one of the main code.
  * <p>
  * The batches of a block are collected as CHOAM executes them and handed over together when it ends the block, under
- * {@link #lock}, so that whoever takes the lock sees whole blocks only. A batch that cannot be applied is reported to the
- * subscriber, and nothing more is delivered.
+ * {@link #lock}, so that whoever takes the lock sees whole blocks only. A batch that cannot be applied, or a checkpoint
+ * that cannot be restored, is reported to the subscriber, and nothing more is delivered.
  *
  * @author hal.hildebrand
  */
@@ -154,9 +154,14 @@ final class ChoamOwnershipLog implements OwnershipLog, ClusterExecutor {
             }
             height = at;
         } catch (RuntimeException e) {
-            failed = true;
-            subscriber.failed(ApplyFailure.of(at, e));
+            fail(at, e);
         }
+    }
+
+    /** Under the lock: nothing more is delivered. */
+    private void fail(long at, Exception e) {
+        failed = true;
+        subscriber.failed(ApplyFailure.of(at, e));
     }
 
     private <T> T under(Supplier<T> action) {
@@ -189,15 +194,26 @@ final class ChoamOwnershipLog implements OwnershipLog, ClusterExecutor {
             var file = directory.resolve("restore-" + at + "-" + files.getAndIncrement() + ".bin");
             try {
                 checkpoint.assemble(file.toFile());
-                var bytes = Files.readAllBytes(file);
+                restore(Files.readAllBytes(file), at);
+            } catch (IOException | RuntimeException e) {
                 under(() -> {
-                    state.restore(bytes, at);
-                    height = at;
+                    fail(at, e);
                     return null;
                 });
-            } catch (IOException e) {
-                throw new UncheckedIOException(e);
             }
         };
+    }
+
+    /** Restores the checkpoint of the block at {@code at} into the subscriber's state. */
+    void restore(byte[] checkpoint, long at) {
+        under(() -> {
+            try {
+                state.restore(checkpoint, at);
+                height = at;
+            } catch (RuntimeException e) {
+                fail(at, e);
+            }
+            return null;
+        });
     }
 }

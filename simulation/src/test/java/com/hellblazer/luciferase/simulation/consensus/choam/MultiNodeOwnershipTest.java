@@ -94,11 +94,15 @@ class MultiNodeOwnershipTest {
     void aSplitWhileEntitiesCrossLosesNone(@WorkDirectory Path dir) throws Exception {
         try (var simulation = start(dir, Duration.ZERO)) {
             handovers(simulation, 100);
+            // a move is decided long before a node leaves the views, so some are held back to be withdrawn
+            simulation.keepMovesToFromTheLog(4, WAIT);
             crossing(simulation, 4);
             simulation.split(4);
             // with a majority of the committee on their side the others go on, before and after they leave it out
             handovers(simulation, 25);
             simulation.awaitLeftOut(4, WAIT);
+            assertTrue(OwnershipSimulation.await(WAIT, () -> simulation.withdrawn() > 0), "no withdrawal took effect");
+            simulation.submitTheBatchesKept();
             handovers(simulation, 25);
             assertTrue(simulation.node(4).movesUndecided() > 0, "the node that was cut off had its moves decided");
             var heard = simulation.node(4).glance().height();

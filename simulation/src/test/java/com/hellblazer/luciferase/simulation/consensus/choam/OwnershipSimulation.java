@@ -271,6 +271,27 @@ final class OwnershipSimulation implements AutoCloseable {
         require(cluster.awaitViews(others, within), "The others did not leave out the node: " + describe());
     }
 
+    /**
+     * Each other running node keeps one batch of moves to this one from the log, until {@link #submitTheBatchesKept}.
+     * Returns when one of them has.
+     */
+    void keepMovesToFromTheLog(int index, Duration within) {
+        var target = cluster.node(index).member().getId();
+        var others = running().stream().filter(n -> !n.incarnation().node().equals(target)).toList();
+        others.forEach(n -> n.keepOneBatchOfMovesTo(target));
+        require(await(within, () -> others.stream().anyMatch(OwnershipNode::keptABatch)),
+                "No node had a move to keep: " + describe());
+    }
+
+    void submitTheBatchesKept() {
+        running().forEach(OwnershipNode::submitTheBatchKept);
+    }
+
+    /** How many withdrawals the running nodes have seen take effect. */
+    int withdrawn() {
+        return running().stream().mapToInt(OwnershipNode::withdrawn).sum();
+    }
+
     /** Cut these nodes off from the others. A node that has been left out joins again only by {@link #restart}. */
     void split(int... indices) {
         network.split(Arrays.stream(indices).mapToObj(i -> cluster.node(i).member().getId()).toList());

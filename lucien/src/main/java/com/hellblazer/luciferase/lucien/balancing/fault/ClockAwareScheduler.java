@@ -29,13 +29,13 @@ import java.util.function.LongSupplier;
  *
  * <p><b>Clock Injection</b>: Takes a {@link java.util.function.LongSupplier} time source — pass
  * {@code testClock::currentTimeMillis} (the common-module {@code Clock}) in tests, or
- * {@code System::currentTimeMillis} in production. The supplier is the leaf time primitive; the rest of
+ * {@code Clock.system()::currentTimeMillis} in production. The supplier is the leaf time primitive; the rest of
  * balancing/fault standardizes on the common {@code Clock} type (Luciferase-d2nxe).
  *
  * <p><b>Usage Pattern</b>:
  * <pre>
  * // Production: uses system time
- * var scheduler = new ClockAwareScheduler(System::currentTimeMillis, 1000, task);
+ * var scheduler = new ClockAwareScheduler(Clock.system()::currentTimeMillis, 1000, task);
  * scheduler.start();
  *
  * // Testing: manual tick advancement

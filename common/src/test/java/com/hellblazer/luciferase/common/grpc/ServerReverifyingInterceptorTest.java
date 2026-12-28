@@ -440,6 +440,24 @@ class ServerReverifyingInterceptorTest {
         assertNull(start().listener.closed, "the whole hold has passed on the clock in force");
     }
 
+    /** The clock the hold was timed on has gone back, so more than a whole hold seems to be left on it. */
+    @Test
+    void noMoreThanOneHoldIsCarriedToAReplacementClock() {
+        var timedOn = new TestClock(1_000_000);
+        var channelClock = new Swapped(timedOn);
+        refuseOn(channelClock);
+        timedOn.setTime(500_000);
+
+        var replacement = new TestClock(1_000);
+        channelClock.now = replacement;
+
+        assertEquals(Status.Code.UNAVAILABLE, start().listener.closed.getCode(), "the hold is still running");
+        replacement.advance(HOLD_MILLIS - 1);
+        assertEquals(Status.Code.UNAVAILABLE, start().listener.closed.getCode(), "one millisecond early: refused");
+        replacement.advance(1);
+        assertNull(start().listener.closed, "one hold's length is the most that is carried");
+    }
+
     // ---- stubs ------------------------------------------------------------------------------------------------
 
     /** A clock that stands for whichever clock its owner has now, as a client's channel clock does. */

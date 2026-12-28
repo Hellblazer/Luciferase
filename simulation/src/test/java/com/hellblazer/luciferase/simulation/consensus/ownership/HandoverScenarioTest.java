@@ -9,6 +9,7 @@ import org.junit.jupiter.api.Timeout;
 
 import javax.vecmath.Point3d;
 import java.util.List;
+import java.util.stream.IntStream;
 
 import static com.hellblazer.luciferase.simulation.consensus.ownership.World.*;
 import static org.junit.jupiter.api.Assertions.*;
@@ -294,6 +295,9 @@ class HandoverScenarioTest {
     /**
      * Back at its source, the entity runs on from the state that the source held, and is given to a third node before the
      * source's arrival is decided. The source owes the state as it is then, not the one it held.
+     * <p>
+     * The move to the third node is built by hand, as the maps accept it: {@link Reassignment} would release what the
+     * source owes, A's wait included, in the same batch or before it.
      */
     @Test
     void aSourceThatRanOnFromItsOwnStateSendsThePresentOne() {
@@ -342,6 +346,209 @@ class HandoverScenarioTest {
         }
     }
 
+    /**
+     * The source has run the entity on from the state that it held, and has fallen behind the log. The entity is moved
+     * away and back by an operator, and one checkpoint covers both moves: the state that the source has is the newest
+     * there is, and it goes on from that one.
+     * <p>
+     * The two moves are built by hand. {@link Reassignment} releases what the node it reassigns owes, in the batch of
+     * the move or before it, which ends the wait; the maps accept the moves without the releases.
+     */
+    @Test
+    void aSourceReassignedAwayAndBackKeepsItsPresentStateThroughACheckpoint() {
+        decideTheMove();
+        world.catchUp(world.b());
+        world.b().crash();
+        world.catchUp(world.c());
+        world.c().reassignment = Reassignment.start(B, A, world.c().maps);
+        world.c().tick();
+        world.decide(world.only(C));
+        world.catchUp(world.a());
+        var first = age(world.a(), entity);
+        tick(3);
+        assertEquals(List.of(world.a()), world.runners(entity), "it goes on from the state it held for B");
+        assertTrue(age(world.a(), entity) > first);
+
+        // A is behind from here: its arrival is not decided, and the two moves are not applied there.
+        world.catchUp(world.c());
+        var now = world.c().maps.ownership().owned(entity).orElseThrow();
+        var runOfA = SourceRun.of(world.c().maps.ownership().node(A).orElseThrow().run());
+        var runOfC = SourceRun.of(world.c().maps.ownership().node(C).orElseThrow().run());
+        world.log.append(OwnershipCodec.encode(new Batch(Batch.FORMAT, new BatchId(B, 99, 0), false, List.of(), null, 0,
+                                                         List.of(), List.of(), 0)));
+        world.log.append(OwnershipCodec.encode(
+        new Batch(Batch.FORMAT, new BatchId(B, 99, 1), false, List.of(), null, 0,
+                  List.of(new Move(entity, now.version(), A, C, BUBBLE_C, now.state(), runOfA)), List.of(), 0)));
+        world.log.append(OwnershipCodec.encode(
+        new Batch(Batch.FORMAT, new BatchId(B, 99, 2), false, List.of(), null, 0,
+                  List.of(new Move(entity, now.version() + 1, C, A, BUBBLE_A, now.state(), runOfC)), List.of(), 0)));
+        world.catchUp(world.c());
+        tick(3);
+        assertEquals(List.of(world.a()), world.runners(entity), "it has applied neither move");
+        var present = age(world.a(), entity);
+
+        world.a().restartFrom(world.c().maps.checkpoint(), world.c().log.height());
+        assertEquals(A, owner(world.a(), entity));
+        assertEquals(now.version() + 2, world.a().maps.ownership().version(entity));
+        assertEquals(new OwnershipMap.Wait(A, 1), awaited(world.a()));
+        assertEquals(present, age(world.a(), entity), "not back to the state it held for B");
+        assertEquals(List.of(world.a()), world.runners(entity));
+        world.settle(world.b());
+        assertEquals(List.of(world.a()), world.runners(entity));
+        assertTrue(world.a().maps.ownership().waiting().isEmpty());
+        assertEquals(0, world.wentBack);
+    }
+
+    /**
+     * A node that owes a state to itself has started again, so the state is lost. Its stores hold the copy of the
+     * snapshot that the first checkpoint gave them. A second checkpoint, after its new run is open, finds the same wait:
+     * the copy is not the state, and the node goes on waiting for its release (RDR-025, "Restart").
+     */
+    @Test
+    void aSecondCheckpointDoesNotMakeASnapshotCopyTheStateThatIsOwed() {
+        decideTheMove();
+        world.catchUp(world.b());
+        world.b().crash();
+        world.catchUp(world.c());
+        world.c().reassignment = Reassignment.start(B, A, world.c().maps);
+        world.c().tick();
+        world.decide(world.only(C));
+        world.catchUp(world.c());
+
+        world.a().crash();
+        world.a().restartFromCheckpoint(world.c().maps.checkpoint(), world.c().log.height());
+        world.a().tick();
+        world.decide(world.only(A));
+        world.catchUp(world.a()); // its new run is open, and the release is submitted but not decided
+        world.catchUp(world.c());
+        var owed = new OwnershipMap.Wait(A, 1);
+        assertEquals(owed, awaited(world.a()));
+
+        world.a().restartFrom(world.c().maps.checkpoint(), world.c().log.height());
+        assertEquals(List.of(), world.runners(entity), "it runs the copy as the state that it owes");
+        assertFalse(world.a().states.holds(entity, owed), "it holds the copy for sending");
+
+        world.settle(world.b());
+        assertEquals(List.of(world.a()), world.runners(entity));
+        assertTrue(world.a().maps.ownership().waiting().isEmpty());
+    }
+
+    /**
+     * A copy of a state message that comes after the tombstone of its entity has been dropped: the map has no record of
+     * the entity, so only the node's own memory of the removal tells the copy from a message for a move to come. A
+     * caller that uses the identifier again still gets the later entity's state through.
+     */
+    @Test
+    void aLateCopyOfAStateIsNotKeptOnceItsEntityHasLeftTheWorld() {
+        decideTheMove();
+        world.deliverAll();
+        var letter = onlyLetter();
+        world.hand(letter);
+        world.settle();
+        world.b().remove(entity);
+        world.settle();
+        assertNull(owner(world.b(), entity));
+        assertTrue(world.b().maps.ownership().tombstone(entity).isEmpty(), "the tombstone has been dropped");
+        assertFalse(world.hand(letter), "a copy of a message about an entity that has left the world");
+
+        var mark = TestNode.state(entity.hashCode() & 0xff);
+        world.madeAgain(entity, World.mark(mark));
+        world.a().createPastTheMinter(entity, cell(1));
+        world.a().cross(entity, BUBBLE_B);
+        world.settle();
+        assertEquals(List.of(world.b()), world.runners(entity), "the identifier's later entity arrives");
+    }
+
+    /** A checkpoint taken after the tombstone was dropped tells of a removal only by leaving the entity out. */
+    @Test
+    void aRemovalThatACheckpointLeavesNoTraceOfIsRemembered() {
+        decideTheMove();
+        world.deliverAll();
+        var letter = onlyLetter();
+        world.hand(letter);
+        world.settle(world.c()); // C has the entity in its maps, and applies nothing more
+        world.b().remove(entity);
+        world.settle(world.c());
+        assertTrue(world.b().maps.ownership().tombstone(entity).isEmpty(), "the tombstone has been dropped");
+        assertEquals(B, owner(world.c(), entity));
+
+        world.c().restartFrom(world.b().maps.checkpoint(), world.b().log.height());
+        assertNull(owner(world.c(), entity));
+        assertFalse(world.c().states.receive(A, letter.message(), world.c().maps), "a copy of a message about it");
+    }
+
+    /**
+     * A checkpoint that still holds the tombstone, given to a node that has no record of the entity: the tombstone is
+     * dropped by a later block, which tells of no removal.
+     */
+    @Test
+    void aRemovalThatACheckpointHoldsATombstoneOfIsRemembered() {
+        decideTheMove();
+        world.deliverAll();
+        var letter = onlyLetter();
+        world.hand(letter);
+        world.settle();
+        world.b().remove(entity);
+        world.b().tick();
+        world.decide(world.only(B));
+        world.catchUp(world.b());
+
+        world.c().crash();
+        world.c().restartFromCheckpoint(world.b().maps.checkpoint(), world.b().log.height());
+        assertTrue(world.c().maps.ownership().tombstone(entity).isPresent());
+        world.settle();
+        assertTrue(world.c().maps.ownership().tombstone(entity).isEmpty(), "the tombstone has been dropped");
+        assertFalse(world.c().states.receive(A, letter.message(), world.c().maps), "a copy of a message about it");
+    }
+
+    /** What a node remembers of removals has a bound: the oldest go first. */
+    @Test
+    void onlyTheLatestRemovedIdentifiersAreRemembered() {
+        var states = new HandoverStates(B);
+        var removed = IntStream.rangeClosed(0, HandoverStates.REMOVALS_REMEMBERED)
+                               .mapToObj(i -> new ApplyResult.Removed("gone-" + i, A))
+                               .toList();
+        var result = new ApplyResult(ApplyResult.Status.APPLIED, List.of(), removed, List.of(), List.of(), List.of(),
+                                     List.of(), List.of(), List.of(), List.of());
+        states.applied(new BatchId(A, 99, 1), result, world.b().outbox, id -> null);
+        var maps = world.b().maps;
+        assertFalse(states.receive(A, new HandoverState("gone-1", 1, null), maps), "the oldest that is remembered");
+        assertFalse(states.receive(A, new HandoverState("gone-" + HandoverStates.REMOVALS_REMEMBERED, 1, null), maps));
+        assertTrue(states.receive(A, new HandoverState("gone-0", 1, null), maps), "one more than are remembered");
+    }
+
+    /**
+     * A restarted source holds only the snapshot copy of an entity that it was given back, and a checkpoint tells it
+     * that the map waits for its state: it has none to send, so it releases the entity. Until the release is decided the
+     * entity waits, which the world's checks take as a reason only if they do not count the copy as the state.
+     */
+    @Test
+    void aSnapshotCopyAtARestartedSourceIsNotCountedAsItsState() {
+        decideTheMove();
+        world.catchUp(world.b());
+        world.b().crash();
+        world.catchUp(world.c());
+        world.c().reassignment = Reassignment.start(B, A, world.c().maps);
+        world.c().tick();
+        world.decide(world.only(C));
+        world.a().crash();
+        world.a().restart();
+        world.catchUp(world.a());
+        world.catchUp(world.c());
+        assertTrue(world.a().store.containsKey(entity), "the copy that the replayed reassignment made");
+
+        world.a().restartFrom(world.c().maps.checkpoint(), world.c().log.height());
+        world.a().tick();
+        world.decide(world.log.pendingFrom(A).getLast());
+        world.catchUp(world.a());
+        world.a().tick();
+        world.check();
+        assertEquals(List.of(), world.runners(entity), "it waits for its own release");
+        world.settle(world.b());
+        assertEquals(List.of(world.a()), world.runners(entity));
+        assertTrue(world.a().maps.ownership().waiting().isEmpty());
+    }
+
     /** The operator's command goes on until nothing waits for the lost node: a move of it can be decided late. */
     @Test
     void anOperatorsCommandReleasesWhatALateMoveOfTheLostNodeMakesOthersWaitFor() {
@@ -387,6 +594,9 @@ class HandoverScenarioTest {
     /**
      * A's run is closed by a late opening of an older one, whose move of the entity then counts. A has a new run
      * pending; it stops the entity and sends it as it was then, whether blocks or a checkpoint tell it.
+     * <p>
+     * The older run and its move are built by hand, as the maps accept them: {@link SubmitRule} puts moves only into a
+     * batch of a run that is open, so no node here submits sequence 1 of a run whose opening is not applied.
      */
     @Test
     void aSourceWhoseNewRunIsPendingStillHasTheStateItOwes() {

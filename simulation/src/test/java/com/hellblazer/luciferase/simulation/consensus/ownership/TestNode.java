@@ -34,6 +34,8 @@ final class TestNode implements OwnershipLog.Subscriber {
     /** Entities whose next step would pass the distance limit; the test says which. */
     final Set<String>              atLimit  = new TreeSet<>();
     final TreeMap<String, Resident> store   = new TreeMap<>();
+    /** Entities in the store that are a copy of a snapshot, neither run nor taken up since it was made. */
+    final Set<String>               copies  = new TreeSet<>();
     /** The minter of this incarnation, and the entities it created: a restarted node has new ones. */
     private Minter                 minter;
     CreatedEntities                creations;
@@ -130,6 +132,7 @@ final class TestNode implements OwnershipLog.Subscriber {
         got.clear();
         atLimit.clear();
         store.clear();
+        copies.clear();
         startCreating();
         rejected.clear();
         ended.clear();
@@ -167,7 +170,8 @@ final class TestNode implements OwnershipLog.Subscriber {
         states.restored(before, maps, outbox, this::current);
         for (var id : maps.ownership().waiting()) {
             var wait = maps.ownership().awaited(id).orElseThrow();
-            if (wait.from().equals(self) && store.containsKey(id)) {
+            // A copy of a snapshot is not the state: the node that has only that one releases the entity.
+            if (wait.from().equals(self) && store.containsKey(id) && !copies.contains(id)) {
                 got.add(World.wait(id, wait));
             }
         }
@@ -219,6 +223,7 @@ final class TestNode implements OwnershipLog.Subscriber {
             var resident = store.get(id);
             var cell = resident == null ? maps.placement().get(entry.bubble()).orElseThrow().cell() : resident.cell();
             store.put(id, new Resident(cell, state.state()));
+            copies.remove(id);
         }
     }
 
@@ -297,6 +302,7 @@ final class TestNode implements OwnershipLog.Subscriber {
 
     private String created(String entityId, TetreeKey<?> cell, EntityState state) {
         world.created(entityId, self);
+        copies.remove(entityId);
         store.put(entityId, new Resident(cell, state == null ? state(entityId.hashCode() & 0xff) : state));
         return entityId;
     }
@@ -359,6 +365,7 @@ final class TestNode implements OwnershipLog.Subscriber {
         }
         build();
         exchange();
+        copies.removeIf(id -> verdict(id) == RunRule.Verdict.RUN); // what the node runs is its state from here on
         world.run(this);
         // A behaviour asks in the tick that carries the request: one about an earlier life of the identifier is not passed.
         removing.removeIf(id -> store.containsKey(id) && removingLife.containsKey(id)
@@ -518,7 +525,11 @@ final class TestNode implements OwnershipLog.Subscriber {
             if (entry.owner().equals(self)) {
                 maps.placement()
                     .get(entry.bubble())
-                    .ifPresent(p -> store.putIfAbsent(id, new Resident(p.cell(), entry.state())));
+                    .ifPresent(p -> {
+                        if (store.putIfAbsent(id, new Resident(p.cell(), entry.state())) == null) {
+                            copies.add(id);
+                        }
+                    });
             }
         });
     }
@@ -552,6 +563,7 @@ final class TestNode implements OwnershipLog.Subscriber {
                     }
                 } else {
                     store.put(id, new Resident(cell, moved.now().state()));
+                    copies.add(id);
                 }
                 crossing.remove(id);
             } else if (moved.move().source().equals(self)) {

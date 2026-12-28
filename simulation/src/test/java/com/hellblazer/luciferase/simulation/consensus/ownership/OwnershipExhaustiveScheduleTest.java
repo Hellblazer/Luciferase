@@ -159,6 +159,7 @@ class OwnershipExhaustiveScheduleTest {
                .append(node.outbox)
                .append(node.states)
                .append(node.store)
+               .append(node.copies)
                .append(node.built)
                .append(world.open(node))
                .append(node.creations.snapshot().ids())
@@ -787,13 +788,13 @@ class OwnershipExhaustiveScheduleTest {
 
     @Test
     void everyOrderOfTwoBatchesAtOneVersionWithRepeatsAndACrashOfAnEntityThatNeverMoved() {
-        assertEquals(new Count(21_451, 856_332_996L, 53), explore(false), "states, schedules, ends");
+        assertEquals(new Count(21_576, 856_332_996L, 53), explore(false), "states, schedules, ends");
         assertEquals(Set.of("A", "B", "gone"), outcomes, "who has the entity at an end");
     }
 
     @Test
     void everyOrderOfTwoBatchesAtOneVersionWithRepeatsAndACrashOfAnEntityThatMovedOnceBefore() {
-        assertEquals(new Count(23_670, 1_555_809_972L, 53), explore(true), "states, schedules, ends");
+        assertEquals(new Count(23_795, 1_555_809_972L, 53), explore(true), "states, schedules, ends");
         assertEquals(Set.of("A", "B"), outcomes, "who has the entity at an end");
     }
 }

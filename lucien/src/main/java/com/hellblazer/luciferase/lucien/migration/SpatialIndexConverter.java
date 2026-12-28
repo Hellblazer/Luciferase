@@ -41,15 +41,17 @@ public class SpatialIndexConverter {
     private static final Logger log = LoggerFactory.getLogger(SpatialIndexConverter.class);
 
     /**
-     * Pluggable clock for deterministic testing of conversion duration.
-     * Defaults to the system clock; replace via {@link #setClock(Clock)} in tests.
+     * The clock of the forms that take none. Defaults to the system clock; {@link #setClock(Clock)} replaces it for
+     * every caller in the JVM, so pass a clock to the conversion instead.
      * Bead Luciferase-7wzml.128.
      */
     private static volatile Clock clock = Clock.system();
 
     /**
-     * Inject a clock for deterministic conversion-duration reporting. An index converted from another takes that
-     * index's clock; one that {@link #batchConvert} builds from a list has no source and takes this one.
+     * Replace the clock of the forms that take none: it times their conversions, and an index that
+     * {@link #batchConvert(List, SpatialIndexType, SpatialIndexType, EntityIDGenerator, byte, int) batchConvert}
+     * builds from a list takes it. An index converted from another takes that index's clock. The setting is shared by
+     * every caller in the JVM; the forms that take a {@link Clock} leave it alone.
      *
      * @param c the clock to use
      * @throws IllegalArgumentException if the clock has no {@code nanoTime()}; nothing changes
@@ -69,9 +71,22 @@ public class SpatialIndexConverter {
      */
     public static <ID extends EntityID, Content> Tetree<ID, Content> octreeToTetree(
             Octree<ID, Content> source, EntityIDGenerator<ID> idGenerator) {
+        return octreeToTetree(source, idGenerator, clock);
+    }
+
+    /**
+     * {@link #octreeToTetree(Octree, EntityIDGenerator)} timed by the given clock. The Tetree takes the source's
+     * clock.
+     *
+     * @param timing times the conversion
+     * @throws IllegalArgumentException if the clock has no {@code nanoTime()}
+     */
+    public static <ID extends EntityID, Content> Tetree<ID, Content> octreeToTetree(
+            Octree<ID, Content> source, EntityIDGenerator<ID> idGenerator, Clock timing) {
+        TimingClocks.requireTiming(timing);
         log.info("Starting Octree to Tetree conversion");
 
-        var startTime = clock.currentTimeMillis();
+        var startTime = timing.currentTimeMillis();
         var stats = new ConversionStats();
 
         // Create target Tetree with similar configuration
@@ -95,7 +110,7 @@ public class SpatialIndexConverter {
             tetree.finalizeBulkLoading();
 
             // Log statistics
-            var duration = clock.currentTimeMillis() - startTime;
+            var duration = timing.currentTimeMillis() - startTime;
             logConversionStats("Octree to Tetree", stats, duration);
 
             // Bead Luciferase-7wzml.130: surface per-entity failures — callers must be able to
@@ -126,9 +141,22 @@ public class SpatialIndexConverter {
      */
     public static <ID extends EntityID, Content> Octree<ID, Content> tetreeToOctree(
             Tetree<ID, Content> source, EntityIDGenerator<ID> idGenerator) {
+        return tetreeToOctree(source, idGenerator, clock);
+    }
+
+    /**
+     * {@link #tetreeToOctree(Tetree, EntityIDGenerator)} timed by the given clock. The Octree takes the source's
+     * clock.
+     *
+     * @param timing times the conversion
+     * @throws IllegalArgumentException if the clock has no {@code nanoTime()}
+     */
+    public static <ID extends EntityID, Content> Octree<ID, Content> tetreeToOctree(
+            Tetree<ID, Content> source, EntityIDGenerator<ID> idGenerator, Clock timing) {
+        TimingClocks.requireTiming(timing);
         log.info("Starting Tetree to Octree conversion");
 
-        var startTime = clock.currentTimeMillis();
+        var startTime = timing.currentTimeMillis();
         var stats = new ConversionStats();
 
         // Create target Octree with similar configuration
@@ -152,7 +180,7 @@ public class SpatialIndexConverter {
             octree.finalizeBulkLoading();
 
             // Log statistics
-            var duration = clock.currentTimeMillis() - startTime;
+            var duration = timing.currentTimeMillis() - startTime;
             logConversionStats("Tetree to Octree", stats, duration);
 
             // Bead Luciferase-7wzml.130: surface per-entity failures.
@@ -217,12 +245,32 @@ public class SpatialIndexConverter {
             byte maxDepth,
             int maxEntitiesPerNode) {
 
+        return batchConvert(entities, sourceType, targetType, idGenerator, maxDepth, maxEntitiesPerNode, clock);
+    }
+
+    /**
+     * {@link #batchConvert(List, SpatialIndexType, SpatialIndexType, EntityIDGenerator, byte, int)} with the clock of
+     * the index that is built.
+     *
+     * @param timing the clock the new index takes
+     * @throws IllegalArgumentException if the clock has no {@code nanoTime()}
+     */
+    public static <ID extends EntityID, Content> Object batchConvert(
+            List<EntityData<ID, Content>> entities,
+            SpatialIndexType sourceType,
+            SpatialIndexType targetType,
+            EntityIDGenerator<ID> idGenerator,
+            byte maxDepth,
+            int maxEntitiesPerNode,
+            Clock timing) {
+
+        TimingClocks.requireTiming(timing);
         log.info("Batch converting {} entities from {} to {}",
                  entities.size(), sourceType, targetType);
 
         if (targetType == SpatialIndexType.OCTREE) {
             var octree = new Octree<ID, Content>(idGenerator, maxEntitiesPerNode, maxDepth);
-            octree.setClock(clock);
+            octree.setClock(timing);
             octree.enableBulkLoading();
 
             for (var entity : entities) {
@@ -233,7 +281,7 @@ public class SpatialIndexConverter {
             return octree;
         } else if (targetType == SpatialIndexType.TETREE) {
             var tetree = new Tetree<ID, Content>(idGenerator, maxEntitiesPerNode, maxDepth);
-            tetree.setClock(clock);
+            tetree.setClock(timing);
             tetree.enableBulkLoading();
 
             for (var entity : entities) {
