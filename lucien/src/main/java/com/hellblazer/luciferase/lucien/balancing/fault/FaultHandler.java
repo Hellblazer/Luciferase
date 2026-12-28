@@ -156,7 +156,8 @@ public interface FaultHandler {
      * <p>
      * Used when heartbeat mechanism detects unresponsive node. What one report does to the partition's status is the
      * implementation's: {@link SimpleFaultHandler} escalates it one level, and {@link DefaultFaultHandler} records the
-     * node and changes nothing. This interface has no way to say which nodes a partition has.
+     * node and, knowing of no node of the partition, counts the report as {@link #reportHeartbeatFailure(UUID)} counts
+     * one. This interface has no way to say which nodes a partition has.
      * <p>
      * Called by heartbeat monitoring subsystem.
      *
@@ -216,7 +217,8 @@ public interface FaultHandler {
      * Returns immediately with future that completes when recovery finishes.
      * Future completes with {@code true} if recovery succeeded, {@code false}
      * if recovery failed, the strategy declines, or the partition is HEALTHY or
-     * unknown, in which case the strategy is not run.
+     * unknown, in which case the strategy is not run. A recovery attempt is counted, and announced by an
+     * implementation that announces one, only when the recovery is started: not when the strategy declines.
      *
      * @param partitionId partition to recover
      * @return CompletableFuture&lt;Boolean&gt; - true if recovery completed successfully

@@ -27,6 +27,7 @@ import java.util.UUID;
 import java.util.function.Consumer;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.tuple;
 
 /**
  * Phase 4.2 tests for DefaultFaultHandler.
@@ -201,20 +202,65 @@ class Phase42DefaultFaultHandlerTest {
             .isEqualTo(PartitionStatus.HEALTHY);
     }
 
-    @Test
-    void reportingNodeHeartbeatFailuresNeverChangesStatusBecauseNoNodeIsKnown() {
+    private UUID monitoredPartition() {
         var partitionId = UUID.randomUUID();
         topology.register(partitionId, 0);
         handler.startMonitoring();
+        return partitionId;
+    }
 
-        for (var node = 0; node < 3; node++) {
-            handler.reportHeartbeatFailure(partitionId, UUID.randomUUID());
-        }
+    private void assertSuspectedOnce(UUID partitionId) {
+        assertThat(handler.checkHealth(partitionId)).isEqualTo(PartitionStatus.SUSPECTED);
+        assertThat(events).extracting(PartitionChangeEvent::oldStatus, PartitionChangeEvent::newStatus,
+                                      PartitionChangeEvent::reason)
+                          .containsExactly(tuple(PartitionStatus.HEALTHY, PartitionStatus.SUSPECTED,
+                                                 "Consecutive heartbeat timeouts"));
+    }
+
+    @Test
+    void oneNodeReportLeavesAPartitionWithNoKnownNodesHealthy() {
+        var partitionId = monitoredPartition();
+
+        handler.reportHeartbeatFailure(partitionId, UUID.randomUUID());
 
         assertThat(handler.checkHealth(partitionId)).isEqualTo(PartitionStatus.HEALTHY);
         assertThat(events).isEmpty();
         var view = handler.getPartitionView(partitionId);
         assertThat(view.nodeCount()).isZero();
-        assertThat(view.healthyNodes()).as("nodes known less nodes reported").isEqualTo(-3);
+        assertThat(view.healthyNodes()).as("none known, and never fewer than none").isZero();
+    }
+
+    @Test
+    void nodeReportsSuspectAPartitionWithNoKnownNodesAtTheTimeoutThreshold() {
+        var partitionId = monitoredPartition();
+
+        handler.reportHeartbeatFailure(partitionId, UUID.randomUUID());
+        handler.reportHeartbeatFailure(partitionId, UUID.randomUUID());
+        assertSuspectedOnce(partitionId);
+
+        handler.reportHeartbeatFailure(partitionId, UUID.randomUUID());
+        assertSuspectedOnce(partitionId);
+        assertThat(handler.getPartitionView(partitionId).healthyNodes()).isZero();
+    }
+
+    @Test
+    void aRepeatedReportOfOneNodeCountsAgain() {
+        var partitionId = monitoredPartition();
+        var node = UUID.randomUUID();
+
+        handler.reportHeartbeatFailure(partitionId, node);
+        handler.reportHeartbeatFailure(partitionId, node);
+
+        assertSuspectedOnce(partitionId);
+    }
+
+    @Test
+    void aNodeReportAndAPartitionReportCountTogether() {
+        var partitionId = monitoredPartition();
+
+        handler.reportHeartbeatFailure(partitionId, UUID.randomUUID());
+        handler.reportHeartbeatFailure(partitionId);
+
+        assertSuspectedOnce(partitionId);
     }
 }

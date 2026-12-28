@@ -163,9 +163,36 @@ class FaultHandlerContractTest {
         assertEquals(1, metrics.successfulRecoveries(), "counted once over the two calls");
     }
 
-    /** A recovery that succeeds at once and counts how often it ran. */
+    @ParameterizedTest
+    @MethodSource("handlers")
+    void aDeclinedRecoveryIsNeitherCountedNorAnnounced(Supplier<FaultHandler> supplier) {
+        var handler = supplier.get();
+        handler.start();
+        var id = UUID.randomUUID();
+        var recovery = new CountingRecovery(false);
+        handler.registerRecovery(id, recovery);
+        handler.reportPartitionFailed(id);
+        var delivered = subscribe(handler);
+
+        assertFalse(handler.initiateRecovery(id).join());
+
+        assertEquals(0, recovery.runs.get());
+        assertEquals(0, handler.getMetrics(id).recoveryAttempts(), "no recovery started");
+        assertEquals(List.of(), delivered, "so none is announced");
+    }
+
+    /** A recovery that succeeds at once, or declines, and counts how often it ran. */
     private static final class CountingRecovery implements PartitionRecovery {
         private final AtomicInteger runs = new AtomicInteger();
+        private final boolean       accepts;
+
+        private CountingRecovery() {
+            this(true);
+        }
+
+        private CountingRecovery(boolean accepts) {
+            this.accepts = accepts;
+        }
 
         @Override
         public CompletableFuture<RecoveryResult> recover(UUID partitionId, FaultHandler handler) {
@@ -176,7 +203,7 @@ class FaultHandlerContractTest {
 
         @Override
         public boolean canRecover(UUID partitionId, FaultHandler handler) {
-            return true;
+            return accepts;
         }
 
         @Override

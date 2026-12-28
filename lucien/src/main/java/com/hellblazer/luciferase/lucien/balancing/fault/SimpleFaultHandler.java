@@ -298,31 +298,29 @@ public class SimpleFaultHandler implements FaultHandler {
         Objects.requireNonNull(partitionId, "partitionId must not be null");
 
         var nowMs = clock.currentTimeMillis();
-        var state = partitions.get(partitionId);
-        if (state == null) {
-            // Auto-register on first markHealthy call
-            state = partitions.computeIfAbsent(partitionId, id -> new PartitionState(id, nowMs));
-            notifySubscribers(new PartitionChangeEvent(
-                partitionId,
-                PartitionStatus.HEALTHY,
-                PartitionStatus.HEALTHY,
-                nowMs,
-                "Partition registered as healthy"
-            ));
-            log.info("Partition {} registered as HEALTHY", partitionId);
-        } else {
+        var registered = new boolean[1];
+        // Auto-register on first markHealthy call
+        var state = partitions.computeIfAbsent(partitionId, id -> {
+            registered[0] = true;
+            return new PartitionState(id, nowMs);
+        });
+        PartitionChangeEvent event = null;
+        synchronized (state) {
             var oldStatus = state.status;
             if (oldStatus != PartitionStatus.HEALTHY) {
                 state.updateStatus(PartitionStatus.HEALTHY, nowMs);
-                notifySubscribers(new PartitionChangeEvent(
-                    partitionId,
-                    oldStatus,
-                    PartitionStatus.HEALTHY,
-                    nowMs,
-                    "Partition marked healthy"
-                ));
-                log.info("Partition {} transitioned {} -> HEALTHY", partitionId, oldStatus);
+                event = new PartitionChangeEvent(partitionId, oldStatus, PartitionStatus.HEALTHY, nowMs,
+                                                 "Partition marked healthy");
+                statusChanged(event);
+            } else if (registered[0]) {
+                event = new PartitionChangeEvent(partitionId, PartitionStatus.HEALTHY, PartitionStatus.HEALTHY, nowMs,
+                                                 "Partition registered as healthy");
+                statusChanged(event);
             }
+        }
+        if (event != null) {
+            notifySubscribers(event);
+            log.info("Partition {} {} -> HEALTHY: {}", partitionId, event.oldStatus(), event.reason());
         }
     }
 
@@ -368,7 +366,13 @@ public class SimpleFaultHandler implements FaultHandler {
         Objects.requireNonNull(partitionId, "partitionId must not be null");
         var nowMs = clock.currentTimeMillis();
         var state = partitions.computeIfAbsent(partitionId, id -> new PartitionState(id, nowMs));
-        var event = state.forceFailed("Definitive partition failure reported", nowMs);
+        PartitionChangeEvent event;
+        synchronized (state) {
+            event = state.forceFailed("Definitive partition failure reported", nowMs);
+            if (event != null) {
+                statusChanged(event);
+            }
+        }
         if (event != null) {
             notifySubscribers(event);
             log.error("Partition {} driven directly to FAILED: {} -> FAILED", partitionId, event.oldStatus());
@@ -404,6 +408,14 @@ public class SimpleFaultHandler implements FaultHandler {
         // Transition to recovery (Phase 4.1: Recovery tracked separately via RecoveryPhase)
         var oldStatus = state.status;
         if (oldStatus == PartitionStatus.FAILED || oldStatus == PartitionStatus.SUSPECTED) {
+            // Honor the strategy's own precondition gate before counting or announcing an attempt, matching
+            // DefaultFaultHandler.initiateRecovery.
+            if (!recovery.canRecover(partitionId, this)) {
+                log.warn("Partition {} recovery declined by strategy {} (canRecover=false)",
+                    partitionId, recovery.getStrategyName());
+                return CompletableFuture.completedFuture(false);
+            }
+
             // TODO Phase 4.2: Implement proper recovery coordination
             // state.updateStatus(PartitionStatus.RECOVERING);
             state.recordRecoveryAttempt();
@@ -415,14 +427,6 @@ public class SimpleFaultHandler implements FaultHandler {
                 clock.currentTimeMillis(),
                 "Recovery initiated"
             ));
-
-            // Honor the strategy's own precondition gate before attempting recovery, matching
-            // DefaultFaultHandler.initiateRecovery.
-            if (!recovery.canRecover(partitionId, this)) {
-                log.warn("Partition {} recovery declined by strategy {} (canRecover=false)",
-                    partitionId, recovery.getStrategyName());
-                return CompletableFuture.completedFuture(false);
-            }
 
             log.info("Partition {} initiating recovery (Phase 4.2)", partitionId);
 
@@ -453,28 +457,30 @@ public class SimpleFaultHandler implements FaultHandler {
             return;
         }
 
-        var oldStatus = state.status;
         var newStatus = success ? PartitionStatus.HEALTHY : PartitionStatus.FAILED;
         var nowMs = clock.currentTimeMillis();
+        PartitionChangeEvent event;
+        synchronized (state) {
+            var oldStatus = state.status;
+            state.updateStatus(newStatus, nowMs);
 
-        state.updateStatus(newStatus, nowMs);
+            if (success) {
+                state.recordRecoverySuccess();
+            } else {
+                state.recordRecoveryFailure();
+            }
 
-        if (success) {
-            state.recordRecoverySuccess();
-        } else {
-            state.recordRecoveryFailure();
+            event = new PartitionChangeEvent(partitionId, oldStatus, newStatus, nowMs,
+                                             success ? "Recovery completed successfully" : "Recovery failed");
+            if (oldStatus != newStatus) {
+                statusChanged(event);
+            }
         }
 
-        notifySubscribers(new PartitionChangeEvent(
-            partitionId,
-            oldStatus,
-            newStatus,
-            nowMs,
-            success ? "Recovery completed successfully" : "Recovery failed"
-        ));
+        notifySubscribers(event);
 
         log.info("Partition {} recovery {}: {} -> {}",
-            partitionId, success ? "succeeded" : "failed", oldStatus, newStatus);
+            partitionId, success ? "succeeded" : "failed", event.oldStatus(), newStatus);
     }
 
     // ===== Configuration & Metrics =====
@@ -512,6 +518,16 @@ public class SimpleFaultHandler implements FaultHandler {
     // ===== Internal Helpers =====
 
     /**
+     * Called for each change of a partition's status, and once when {@link #markHealthy} first registers a partition,
+     * whether or not the handler is running. The partition's lock is held, so the calls for one partition come in the
+     * order of its changes: an override must not block or call back into this handler.
+     *
+     * @param event the change, stamped by this handler's clock
+     */
+    protected void statusChanged(PartitionChangeEvent event) {
+    }
+
+    /**
      * Atomically escalate state by one fault level (HEALTHY->SUSPECTED or
      * SUSPECTED->FAILED) under state's monitor, then notify subscribers and log.
      * If the state is already FAILED, this is a no-op.
@@ -522,7 +538,13 @@ public class SimpleFaultHandler implements FaultHandler {
      * @param nowMs             current time from the outer handler's injected Clock
      */
     private void applyEscalation(PartitionState state, String firstStepReason, String secondStepReason, long nowMs) {
-        var event = state.escalate(firstStepReason, secondStepReason, nowMs);
+        PartitionChangeEvent event;
+        synchronized (state) {
+            event = state.escalate(firstStepReason, secondStepReason, nowMs);
+            if (event != null) {
+                statusChanged(event);
+            }
+        }
         if (event == null) {
             return; // already FAILED, no further escalation
         }

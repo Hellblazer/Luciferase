@@ -114,7 +114,8 @@ public class DefaultFaultHandler implements FaultHandler {
         }
 
         int healthyNodeCount() {
-            return nodeLastHeartbeat.size() - failedNodes.size();
+            // Nodes can be reported that this handler does not know of
+            return Math.max(0, nodeLastHeartbeat.size() - failedNodes.size());
         }
 
         int totalNodeCount() {
@@ -412,10 +413,11 @@ public class DefaultFaultHandler implements FaultHandler {
     /**
      * {@inheritDoc}
      * <p>
-     * This handler only records the node and the time. It never changes the partition's status and delivers no event:
-     * the status would follow from a majority of the partition's nodes, and nothing tells this handler which nodes a
-     * partition has, so it knows of none. {@link PartitionView#nodeCount()} is 0 for that reason, and
-     * {@link PartitionView#healthyNodes()} goes negative, by one for each node reported.
+     * The status follows from a majority of the partition's nodes. When this handler knows of no node of the partition
+     * there is no majority to form, and the report counts as one of {@link #reportHeartbeatFailure(UUID)} does, after
+     * the node is recorded. Every report counts, a repeated one of the same node included: what is counted is reports,
+     * not nodes. Nothing tells this handler which nodes a partition has, so that is every partition:
+     * {@link PartitionView#nodeCount()} and {@link PartitionView#healthyNodes()} are 0.
      */
     @Override
     public void reportHeartbeatFailure(UUID partitionId, UUID nodeId) {
@@ -430,10 +432,15 @@ public class DefaultFaultHandler implements FaultHandler {
             log.debug("Partition {} (rank {}) node {} heartbeat failure, failed nodes: {}/{}",
                 partitionId, rank, nodeId, state.failedNodes.size(), state.totalNodeCount());
 
-            // If majority of nodes have failed, mark partition as suspected
             int failedCount = state.failedNodes.size();
             int totalCount = state.totalNodeCount();
-            boolean majorityFailed = totalCount > 0 && failedCount > totalCount / 2;
+            if (totalCount == 0) {
+                countHeartbeatTimeout(partitionId, state);
+                return;
+            }
+
+            // If majority of nodes have failed, mark partition as suspected
+            boolean majorityFailed = failedCount > totalCount / 2;
 
             if (state.status == PartitionStatus.HEALTHY && majorityFailed) {
                 state.status = PartitionStatus.SUSPECTED;
@@ -647,19 +654,25 @@ public class DefaultFaultHandler implements FaultHandler {
             state.lastSeenAt = now();
             var rank = topology.rankFor(partitionId).orElse(-1);
             log.debug("Partition {} (rank {}) heartbeat failure (no node id)", partitionId, rank);
-            if (state.status == PartitionStatus.HEALTHY) {
-                state.consecutiveTimeouts++;
-                if (state.consecutiveTimeouts >= CONSECUTIVE_TIMEOUT_THRESHOLD) {
-                    state.status = PartitionStatus.SUSPECTED;
-                    state.suspectedAt = now();
-                    state.detectionStartTime = now();
-                    log.warn("Partition {} (rank {}) marked SUSPECTED after {} timeouts", partitionId, rank,
-                             state.consecutiveTimeouts);
-                    var event = new PartitionChangeEvent(partitionId, PartitionStatus.HEALTHY, PartitionStatus.SUSPECTED,
-                                                         now(), "Consecutive heartbeat timeouts");
-                    notifyListeners(event);
-                }
-            }
+            countHeartbeatTimeout(partitionId, state);
+        }
+    }
+
+    /** One more heartbeat timeout of a partition, suspecting it at the threshold; the caller holds its lock. */
+    private void countHeartbeatTimeout(UUID partitionId, PartitionHealthState state) {
+        if (state.status != PartitionStatus.HEALTHY) {
+            return;
+        }
+        state.consecutiveTimeouts++;
+        if (state.consecutiveTimeouts >= CONSECUTIVE_TIMEOUT_THRESHOLD) {
+            state.status = PartitionStatus.SUSPECTED;
+            state.suspectedAt = now();
+            state.detectionStartTime = now();
+            var rank = topology.rankFor(partitionId).orElse(-1);
+            log.warn("Partition {} (rank {}) marked SUSPECTED after {} timeouts", partitionId, rank,
+                     state.consecutiveTimeouts);
+            notifyListeners(new PartitionChangeEvent(partitionId, PartitionStatus.HEALTHY, PartitionStatus.SUSPECTED,
+                                                     now(), "Consecutive heartbeat timeouts"));
         }
     }
 
