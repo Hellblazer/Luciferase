@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 package com.hellblazer.luciferase.lucien.collision;
 
+import com.hellblazer.luciferase.lucien.collision.CollisionShape.CollisionResult;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
@@ -11,7 +12,10 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Random;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
 import java.util.function.BiFunction;
+import java.util.function.Supplier;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -230,18 +234,97 @@ class HeightmapReachTest {
     }
 
     @Test
-    @Timeout(value = 60, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
-    void aCapsuleReachingVeryFarPastBothSidesOfTheGridIsAnswered() {
+    void aCapsuleReachingVeryFarPastBothSidesOfTheGridIsAnswered() throws Exception {
         // the grid is 19 wide: the shares of the way at its two sides are next to one another among the doubles
-        var ground = new HeightmapShape(new Point3f(), new float[20][20], 1);
+        var heights = new float[20][20];
+        var ground = new HeightmapShape(new Point3f(), heights, 1);
+        var capsule = new CapsuleShape(new Point3f(-1e17f, 0.5f, 5), new Point3f(1e17f, 0.5f, 5), 1);
 
-        var result = new CapsuleShape(new Point3f(-1e17f, 0.5f, 5), new Point3f(1e17f, 0.5f, 5), 1).collidesWith(ground);
+        var result = answered(heights, () -> capsule.collidesWith(ground));
 
         assertTrue(result.collides);
         assertEquals(0.5f, result.penetrationDepth, 1e-6f);
         assertTrue(result.contactNormal.epsilonEquals(new Vector3f(0, 1, 0), 1e-6f), result.contactNormal.toString());
         var point = result.contactPoint;
         assertTrue(point.x >= 0 && point.x <= 19 && point.y == 0 && point.z == 5, point.toString());
+    }
+
+    @Test
+    void aCapsuleReachingFarPastBothSidesOfALongGridMeetsTheGroundNearItsFarSide() throws Exception {
+        // ground at zero but for its last fifteen cells, two high, a long way past which the capsule ends. Its ends are
+        // about 6e14 cells apart, where some fifteen doubles lie between the shares of the way at two lines of the grid
+        var heights = new float[1001][2];
+        for (var x = 985; x <= 1000; x++) {
+            Arrays.fill(heights[x], 2);
+        }
+        var ground = new HeightmapShape(new Point3f(), heights, 1);
+        var capsule = new CapsuleShape(new Point3f(-2.924e14f, 0.5f, 0.5f), new Point3f(2.924e14f, 0.5f, 0.5f), 1);
+
+        var result = answered(heights, () -> capsule.collidesWith(ground));
+
+        assertTrue(result.collides);
+        assertEquals(2.5f, result.penetrationDepth, 1e-4f);
+    }
+
+    /**
+     * What a query of the ground answers, asked on a thread of its own that does not outlast this call: the rows of
+     * heights are taken from under a walk that has not ended by then, which ends it.
+     */
+    private static CollisionResult answered(float[][] heights, Supplier<CollisionResult> query) throws Exception {
+        var task = new FutureTask<>(query::get);
+        var thread = new Thread(task, "heightmap query");
+        thread.setDaemon(true);
+        thread.start();
+        try {
+            return task.get(50, TimeUnit.SECONDS);
+        } finally {
+            Arrays.fill(heights, null);
+            thread.join(5_000);
+            assertFalse(thread.isAlive(), "the query is still running");
+        }
+    }
+
+    @Test
+    void aCapsuleLyingOnTheGroundHasAsManyContactsWhereverThePairStands() {
+        var random = new Random(41);
+        var changed = new ArrayList<String>();
+        int one = 0, two = 0;
+        for (var cell : new float[] { 1, 0.25f }) {
+            for (var slope : new float[] { 0, 0.25f }) {
+                var heights = new float[13][13];
+                for (var i = 0; i < 13; i++) {
+                    Arrays.fill(heights[i], slope * i * cell);
+                }
+                var home = new HeightmapShape(new Point3f(), heights, cell);
+                for (var scene = 0; scene < 500; scene++) {
+                    var radius = lattice(random, 0.125f, 0.5f);
+                    var a = new Point3f(lattice(random, 0, 12 * cell), 0, lattice(random, 0, 12 * cell));
+                    var b = new Point3f(lattice(random, 0, 12 * cell), 0, lattice(random, 0, 12 * cell));
+                    // each end from just clear of the ground to a little into it, both as far in half the time
+                    var lift = radius * (float) Math.sqrt(1 + slope * slope);
+                    var depth = radius * (0.055f * random.nextFloat() - 0.005f);
+                    a.y = slope * a.x + lift - depth;
+                    b.y = slope * b.x + lift - (scene % 2 == 0 ? depth : radius * (0.055f * random.nextFloat() - 0.005f));
+                    var near = new CapsuleShape(a, b, radius).collidesWith(home);
+                    var count = near.collides ? near.contactManifold.size() : 0;
+                    one += count == 1 ? 1 : 0;
+                    two += count == 2 ? 1 : 0;
+                    for (var at : new float[] { 1024, 4096, 32768, 131072 }) {
+                        var far = new CapsuleShape(new Point3f(a.x + at, a.y, a.z + at),
+                                                   new Point3f(b.x + at, b.y, b.z + at), radius).collidesWith(
+                        new HeightmapShape(new Point3f(at, 0, at), heights, cell));
+                        var there = far.collides ? far.contactManifold.size() : 0;
+                        if (there != count) {
+                            changed.add("cell " + cell + " slope " + slope + " scene " + scene + " at " + at + ": "
+                                        + count + " then " + there);
+                        }
+                    }
+                }
+            }
+        }
+        assertTrue(one > 100 && two > 100, "one contact " + one + ", two " + two);
+        assertEquals(0, changed.size(),
+                     () -> changed.size() + " changed: " + changed.subList(0, Math.min(5, changed.size())));
     }
 
     /** Uneven ground with its corner at the origin. */

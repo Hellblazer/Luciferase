@@ -195,8 +195,7 @@ class ContactResponseTest {
 
     /**
      * Two and four places on a flat face under a body of any inertia, with much friction. Some of these passes do not
-     * settle, and stopped where they were, gone over always the same way, they left a point closing three times as often.
-     * The bound says that the passes turn and not from which pass: turning from any pass up to 248 meets it.
+     * settle, and where they stopped they left a point closing; the points are then solved all at once, and few are.
      */
     @Test
     void severalContactsWithMuchFrictionAreSeldomLeftClosingAndGiveNoEnergy() {

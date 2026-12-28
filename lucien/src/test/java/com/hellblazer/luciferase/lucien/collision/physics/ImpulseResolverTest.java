@@ -362,58 +362,177 @@ public class ImpulseResolverTest {
         assertEquals(0, gained.size(), () -> gained.size() + " gained: " + gained.subList(0, Math.min(5, gained.size())));
     }
 
-    /**
-     * Without friction every pass goes over the points the same way, so the last point of a manifold is never left
-     * closing, however many passes were run. Gone over back and forth near the end, as they are with friction, it can be,
-     * and many more of these landings are left closing: 169 of the 6000 where the same order leaves 25.
-     */
-    @Test
-    void aFrictionlessPlankLandingIsSolvedInOneOrderToTheEnd() {
-        var random = new Random(13);
-        var floor = new BoxShape(new Point3f(0, -1, 0), new Vector3f(20, 1, 20));
-        var half = new Vector3f(1.6f, 0.07f, 0.13f);
-        var material = new PhysicsMaterial(0, 0, 1000f);
-        var lastPointClosing = new ArrayList<String>();
-        int landings = 0, leftClosing = 0;
-        while (landings < 6000) {
+    private static final Vector3f PLANK    = new Vector3f(1.6f, 0.07f, 0.13f);
+    private static final Point3f  PLANK_ON = new Point3f(0, -1, 0);
+
+    /** A {@link #PLANK} coming down on a floor, at two points of it or more. */
+    private record Landing(Point3f at, Vector3f velocity, Vector3f spin, CollisionResult contacts) {
+    }
+
+    /** Long thin boxes landing flat or all but flat. */
+    private static List<Landing> plankLandings(long seed, int count) {
+        var random = new Random(seed);
+        var floor = new BoxShape(PLANK_ON, new Vector3f(20, 1, 20));
+        var landings = new ArrayList<Landing>();
+        while (landings.size() < count) {
             var turn = new Matrix3f();
             turn.rotY(between(random, 0, 6.28f));
             var tip = new Matrix3f();
-            tip.rotX(landings % 3 == 0 ? 0 : between(random, -0.003f, 0.003f));
+            tip.rotX(landings.size() % 3 == 0 ? 0 : between(random, -0.003f, 0.003f));
             turn.mul(tip);
-            tip.rotZ(landings % 3 == 0 ? 0 : between(random, -0.003f, 0.003f));
+            tip.rotZ(landings.size() % 3 == 0 ? 0 : between(random, -0.003f, 0.003f));
             turn.mul(tip);
-            var at = new Point3f(0, half.y - between(random, 0.005f, 0.03f), 0);
-            var contacts = new OrientedBoxShape(at, half, turn).collidesWith(floor);
+            var at = new Point3f(0, PLANK.y - between(random, 0.005f, 0.03f), 0);
+            var contacts = new OrientedBoxShape(at, PLANK, turn).collidesWith(floor);
             var velocity = new Vector3f(between(random, -2, 2), between(random, -3, -0.5f), between(random, -2, 2));
             var spin = new Vector3f(between(random, -4, 4), between(random, -4, 4), between(random, -4, 4));
-            if (!contacts.collides || contacts.contactManifold.size() < 2) {
-                continue;
+            if (contacts.collides && contacts.contactManifold.size() >= 2) {
+                landings.add(new Landing(at, velocity, spin, contacts));
             }
-            landings++;
-            var body = body(1, InertiaTensor.box(1, half), at, velocity, spin, material);
-            var ground = floorBody(floor.getPosition(), material);
+        }
+        return landings;
+    }
 
-            ImpulseResolver.resolveCollision(body, ground, contacts);
+    /** How fast the body still closes on the other at each point of the contacts. */
+    private static float[] closing(RigidBody body, RigidBody other, CollisionResult contacts) {
+        var closing = new float[contacts.contactManifold.size()];
+        for (var i = 0; i < closing.length; i++) {
+            var velocity = body.getVelocityAtPoint(contacts.contactManifold.get(i));
+            velocity.sub(other.getVelocityAtPoint(contacts.contactManifold.get(i)));
+            closing[i] = velocity.dot(contacts.normalFromFirst());
+        }
+        return closing;
+    }
 
+    /**
+     * Without friction every pass goes over the points the same way, so the last point of a manifold is never left
+     * closing by the passes, and what they do not finish is solved all at once.
+     */
+    @Test
+    void aFrictionlessPlankLandingIsSolvedInOneOrderToTheEnd() {
+        var material = new PhysicsMaterial(0, 0, 1000f);
+        var lastPointClosing = new ArrayList<String>();
+        var leftClosing = 0;
+        var landing = 0;
+        for (var it : plankLandings(13, 6000)) {
+            var body = body(1, InertiaTensor.box(1, PLANK), it.at(), it.velocity(), it.spin(), material);
+            var ground = floorBody(PLANK_ON, material);
+
+            ImpulseResolver.resolveCollision(body, ground, it.contacts());
+
+            var closing = closing(body, ground, it.contacts());
             var most = 0f;
-            var last = 0f;
-            for (var point : contacts.contactManifold) {
-                var closing = body.getVelocityAtPoint(point);
-                closing.sub(ground.getVelocityAtPoint(point));
-                last = closing.dot(contacts.normalFromFirst());
-                most = Math.max(most, last);
+            for (var speed : closing) {
+                most = Math.max(most, speed);
             }
             if (most > 0.02f) {
                 leftClosing++;
             }
-            if (last > 1e-4f) {
-                lastPointClosing.add("landing " + landings + " at " + last);
+            if (closing[closing.length - 1] > 1e-4f) {
+                lastPointClosing.add("landing " + landing + " at " + closing[closing.length - 1]);
             }
+            landing++;
         }
         assertEquals(0, lastPointClosing.size(),
                      () -> lastPointClosing.subList(0, Math.min(5, lastPointClosing.size())).toString());
-        assertTrue(leftClosing <= 30, "left closing: " + leftClosing);
+        var left = leftClosing;
+        assertTrue(left <= 30, "left closing: " + left);
+    }
+
+    /**
+     * With friction the passes do not finish on a long thin box either. They turn back and forth near the end, and swing
+     * between leaving one end of it closing and leaving the other; what stands is then the solution for all the points at
+     * once.
+     */
+    @Test
+    void aPlankLandingWithFrictionIsNotLeftClosingAndGivesNoEnergy() {
+        var leftClosing = new ArrayList<String>();
+        var gained = new ArrayList<String>();
+        var landing = 0;
+        for (var it : plankLandings(12, 1500)) {
+            for (var friction : new float[] { 0.0001f, 0.1f, 0.3f }) {
+                for (var bounce : new float[] { 0, 1 }) {
+                    var material = new PhysicsMaterial(friction, bounce, 1000f);
+                    var body = body(1, InertiaTensor.box(1, PLANK), it.at(), it.velocity(), it.spin(), material);
+                    var ground = floorBody(PLANK_ON, material);
+                    var before = energy(body);
+
+                    ImpulseResolver.resolveCollision(body, ground, it.contacts());
+
+                    var what = "landing " + landing + ", friction " + friction + ", restitution " + bounce;
+                    for (var speed : closing(body, ground, it.contacts())) {
+                        if (speed > 0.02f) {
+                            leftClosing.add(what + " at " + speed);
+                            break;
+                        }
+                    }
+                    if (energy(body) > before + 1e-4 * Math.max(before, 0.1)) {
+                        gained.add(what + ": " + energy(body) + " from " + before);
+                    }
+                }
+            }
+            landing++;
+        }
+        assertTrue(leftClosing.isEmpty() && gained.isEmpty(),
+                   () -> leftClosing.size() + " left closing " + leftClosing.stream().limit(3).toList() + ", "
+                         + gained.size() + " gained " + gained.stream().limit(3).toList());
+    }
+
+    /**
+     * Four points, or two, anywhere in a square under a body of any inertia, with much friction: many such collisions are
+     * not finished by 256 passes, and one point of them was left closing at most of a metre a second.
+     */
+    @Test
+    void severalContactsAreSolvedAllAtOnceWhereThePassesRunOut() {
+        var random = new Random(808);
+        var leftClosing = new ArrayList<String>();
+        var gained = new ArrayList<String>();
+        var worst = 0f;
+        for (var i = 0; i < 5000; i++) {
+            var points = new ArrayList<Point3f>();
+            for (var k = i % 3 == 0 ? 2 : 4; k > 0; k--) {
+                points.add(new Point3f(between(random, -1, 1), 0, between(random, -1, 1)));
+            }
+            var at = new Point3f(between(random, -0.3f, 0.3f), between(random, 0.1f, 1.5f),
+                                 between(random, -0.3f, 0.3f));
+            var inertia = new Matrix3f();
+            inertia.m00 = between(random, 0.05f, 1);
+            inertia.m11 = between(random, 0.05f, 1);
+            inertia.m22 = between(random, 0.05f, 1);
+            var velocity = new Vector3f(between(random, -3, 3), between(random, -3, -0.5f), between(random, -3, 3));
+            var spin = new Vector3f(between(random, -4, 4), between(random, -4, 4), between(random, -4, 4));
+            var below = new Point3f(between(random, -0.3f, 0.3f), -between(random, 0.1f, 1.5f),
+                                    between(random, -0.3f, 0.3f));
+            var contacts = CollisionResult.collision(points.getFirst(), new Vector3f(0, -1, 0), 0.005f, points);
+            for (var friction : new float[] { 3, 5 }) {
+                for (var bounce : new float[] { 0, 0.5f, 1 }) {
+                    var material = new PhysicsMaterial(friction, bounce, 1000f);
+                    var body = body(1, inertia, at, velocity, spin, material);
+                    var ground = floorBody(below, material);
+                    var before = energy(body);
+
+                    ImpulseResolver.resolveCollision(body, ground, contacts);
+
+                    var what = "strike " + i + ", friction " + friction + ", restitution " + bounce;
+                    var most = 0f;
+                    for (var speed : closing(body, ground, contacts)) {
+                        most = Math.max(most, speed);
+                    }
+                    worst = Math.max(worst, most);
+                    if (most > 0.02f) {
+                        leftClosing.add(what + " at " + most);
+                    }
+                    if (energy(body) > before + 1e-4 * Math.max(before, 0.1)) {
+                        gained.add(what + ": " + energy(body) + " from " + before);
+                    }
+                }
+            }
+        }
+        var most = worst;
+        assertTrue(leftClosing.size() <= 8 && most <= 0.3f && gained.isEmpty(),
+                   () -> leftClosing.size() + " left closing, the worst at " + most + " " + leftClosing.stream().limit(3)
+                                                                                                   .toList() + ", "
+                         + gained.size() + " gained " + gained.stream().limit(3).toList());
     }
 
     /** Resolve the contacts against a floor at each friction and restitution, noting any that gives the body energy. */

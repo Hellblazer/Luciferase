@@ -77,7 +77,7 @@ Counts are main-source file counts at HEAD, 2026-12-16.
 | `balancing/fault` | 39 | Failure detection, partition recovery (simulated only; see `FAULT_TOLERANCE.md`), fault-tolerant forest |
 | `collision` | 19 | `CollisionSystem`, shapes, `MeshBVH`, filters, resolvers |
 | `collision/ccd` | 4 | `ContinuousCollisionDetector`, `SweptSphere`, `MovingShape` |
-| `collision/physics` | 4 | `RigidBody`, `ImpulseResolver`, `PhysicsMaterial`, `InertiaTensor` |
+| `collision/physics` | 6 | `RigidBody`, `ImpulseResolver`, `CoulombContact`, `ContactNewton`, `PhysicsMaterial`, `InertiaTensor` |
 | `collision/physics/constraints` | 3 | `Constraint`, `ContactConstraint`, `DistanceConstraint` |
 | `cache` | 5 | `KNNCache`, `KnnSearcher`, `KnnProvider`, `KNNQueryKey` |
 | `cull` | 3 | `Culler`, `CullGeometry`, `FrustumCullProvider` |
