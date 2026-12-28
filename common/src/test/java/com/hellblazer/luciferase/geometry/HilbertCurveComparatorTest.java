@@ -85,6 +85,34 @@ public class HilbertCurveComparatorTest {
         // Hilbert curve can have some larger jumps between levels
         assertTrue(maxDistance < 1.0f, "Max distance: " + maxDistance);
     }
+
+    /**
+     * What makes the curve a Hilbert curve: on a lattice of 2^bits cells a side it visits every cell once, and each
+     * step goes to a face neighbor.
+     */
+    @Test
+    public void testConsecutiveCellsAreNeighbors() {
+        for (int bits = 1; bits <= 4; bits++) {
+            int side = 1 << bits;
+            var comparator = new HilbertCurveComparator(0, 0, 0, side - 1, side - 1, side - 1, bits);
+            var cells = new Vector3f[side * side * side];
+            for (int x = 0; x < side; x++) {
+                for (int y = 0; y < side; y++) {
+                    for (int z = 0; z < side; z++) {
+                        var cell = new Vector3f(x, y, z);
+                        long index = comparator.computeHilbertIndex(cell);
+                        assertTrue(index >= 0 && index < cells.length, bits + " bits, index of " + cell + ": " + index);
+                        assertNull(cells[(int) index], bits + " bits, two cells have index " + index);
+                        cells[(int) index] = cell;
+                    }
+                }
+            }
+            for (int i = 1; i < cells.length; i++) {
+                assertEquals(1f, HilbertCurveComparator.distance(cells[i - 1], cells[i]),
+                             bits + " bits: " + cells[i - 1] + " to " + cells[i]);
+            }
+        }
+    }
     
     @Test
     public void testCustomBoundingBox() {
@@ -113,10 +141,13 @@ public class HilbertCurveComparatorTest {
             Vector3f p1 = new Vector3f(0.25f, 0.25f, 0.25f);
             Vector3f p2 = new Vector3f(0.75f, 0.75f, 0.75f);
             
-            // Basic ordering should be preserved regardless of precision
-            // Note: at very low precision (1-2 bits), points may map to same index
+            // At one bit both points quantize to cell 0; from two bits on they are apart
             int cmp = comparator.compare(p1, p2);
-            assertTrue(cmp <= 0, "Bits: " + bits + ", comparison: " + cmp);
+            if (bits == 1) {
+                assertEquals(0, cmp, "Bits: " + bits);
+            } else {
+                assertTrue(cmp < 0, "Bits: " + bits + ", comparison: " + cmp);
+            }
         }
     }
     
@@ -180,14 +211,13 @@ public class HilbertCurveComparatorTest {
             new Vector3f(1, 1, 1)
         };
         
-        // All boundary points should have valid indices
-        for (Vector3f p : boundaryPoints) {
-            long index = comparator.computeHilbertIndex(p);
-            assertTrue(index >= 0);
-        }
-        
-        // Sort and verify no exceptions
+        // the corners are in the eight octants, which the curve visits one face step at a time
         Arrays.sort(boundaryPoints, comparator);
+        for (int i = 1; i < boundaryPoints.length; i++) {
+            assertTrue(comparator.compare(boundaryPoints[i - 1], boundaryPoints[i]) < 0, "two corners share an index");
+            assertEquals(1f, HilbertCurveComparator.distance(boundaryPoints[i - 1], boundaryPoints[i]),
+                         boundaryPoints[i - 1] + " to " + boundaryPoints[i]);
+        }
     }
     
     @Test
