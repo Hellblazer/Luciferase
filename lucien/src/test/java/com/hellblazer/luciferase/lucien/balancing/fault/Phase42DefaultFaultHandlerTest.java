@@ -263,4 +263,77 @@ class Phase42DefaultFaultHandlerTest {
 
         assertSuspectedOnce(partitionId);
     }
+
+    private List<UUID> knownNodes(UUID partitionId, int count) {
+        var nodes = new ArrayList<UUID>();
+        for (var i = 0; i < count; i++) {
+            var node = UUID.randomUUID();
+            handler.recordNodeHeartbeat(partitionId, node);
+            nodes.add(node);
+        }
+        return nodes;
+    }
+
+    @Test
+    void aMajorityOfTheKnownNodesSuspectsAPartition() {
+        var partitionId = monitoredPartition();
+        var nodes = knownNodes(partitionId, 4);
+        assertThat(handler.getPartitionView(partitionId).nodeCount()).isEqualTo(4);
+        assertThat(handler.getPartitionView(partitionId).healthyNodes()).isEqualTo(4);
+
+        handler.reportHeartbeatFailure(partitionId, nodes.get(0));
+        assertThat(handler.checkHealth(partitionId)).isEqualTo(PartitionStatus.HEALTHY);
+        handler.reportHeartbeatFailure(partitionId, nodes.get(1));
+        assertThat(handler.checkHealth(partitionId)).as("half is no majority").isEqualTo(PartitionStatus.HEALTHY);
+        assertThat(events).isEmpty();
+
+        handler.reportHeartbeatFailure(partitionId, nodes.get(2));
+        assertThat(handler.checkHealth(partitionId)).isEqualTo(PartitionStatus.SUSPECTED);
+        assertThat(events).extracting(PartitionChangeEvent::oldStatus, PartitionChangeEvent::newStatus,
+                                      PartitionChangeEvent::reason)
+                          .containsExactly(tuple(PartitionStatus.HEALTHY, PartitionStatus.SUSPECTED,
+                                                 "Majority of nodes failed heartbeat"));
+        assertThat(handler.getPartitionView(partitionId).healthyNodes()).isEqualTo(1);
+    }
+
+    @Test
+    void aNodeThatIsHeardFromAgainNoLongerCounts() {
+        var partitionId = monitoredPartition();
+        var nodes = knownNodes(partitionId, 4);
+        handler.reportHeartbeatFailure(partitionId, nodes.get(0));
+        handler.reportHeartbeatFailure(partitionId, nodes.get(1));
+
+        handler.recordNodeHeartbeat(partitionId, nodes.get(0));
+        handler.reportHeartbeatFailure(partitionId, nodes.get(2));
+
+        assertThat(handler.checkHealth(partitionId)).isEqualTo(PartitionStatus.HEALTHY);
+        assertThat(handler.getPartitionView(partitionId).healthyNodes()).isEqualTo(2);
+    }
+
+    @Test
+    void reportsOfNodesNotKnownCountNothingAgainstTheKnownOnes() {
+        var partitionId = monitoredPartition();
+        knownNodes(partitionId, 2);
+
+        for (var i = 0; i < 3; i++) {
+            handler.reportHeartbeatFailure(partitionId, UUID.randomUUID());
+        }
+
+        assertThat(handler.checkHealth(partitionId)).isEqualTo(PartitionStatus.HEALTHY);
+        assertThat(handler.getPartitionView(partitionId).healthyNodes()).isEqualTo(2);
+    }
+
+    @Test
+    void markingAPartitionHealthyForgetsItsNodeReports() {
+        var partitionId = monitoredPartition();
+        var nodes = knownNodes(partitionId, 4);
+        handler.reportHeartbeatFailure(partitionId, nodes.get(0));
+        handler.reportHeartbeatFailure(partitionId, nodes.get(1));
+
+        handler.markHealthy(partitionId);
+        handler.reportHeartbeatFailure(partitionId, nodes.get(2));
+
+        assertThat(handler.checkHealth(partitionId)).isEqualTo(PartitionStatus.HEALTHY);
+        assertThat(handler.getPartitionView(partitionId).healthyNodes()).isEqualTo(3);
+    }
 }

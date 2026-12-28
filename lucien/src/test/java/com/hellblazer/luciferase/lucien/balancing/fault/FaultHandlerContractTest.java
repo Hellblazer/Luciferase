@@ -4,11 +4,13 @@ import org.junit.jupiter.api.Named;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Supplier;
 import java.util.stream.Stream;
@@ -93,6 +95,38 @@ class FaultHandlerContractTest {
         assertEquals(List.of("HEALTHY -> HEALTHY", "HEALTHY -> FAILED", "FAILED -> HEALTHY"), delivered);
     }
 
+    /**
+     * A listener may wait for another thread's report on the same partition: no lock of the partition's is held while
+     * it runs, and what that report changed is delivered after what is being delivered, in the order it happened.
+     */
+    @ParameterizedTest
+    @MethodSource("handlers")
+    void aListenerMayWaitForAnotherThreadThatReportsOnTheSamePartition(Supplier<FaultHandler> supplier) {
+        var handler = supplier.get();
+        handler.start();
+        var id = UUID.randomUUID();
+        handler.markHealthy(id);
+        var returned = new AtomicBoolean();
+        handler.subscribeToChanges(event -> {
+            if (event.newStatus() == PartitionStatus.FAILED) {
+                var other = new Thread(() -> handler.markHealthy(id), "other-reporter");
+                other.start();
+                try {
+                    returned.set(other.join(Duration.ofSeconds(10)));
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+        });
+        var delivered = subscribe(handler);
+
+        handler.reportPartitionFailed(id);
+
+        assertTrue(returned.get(), "the other thread's report returned while the listener waited for it");
+        assertEquals(List.of("HEALTHY -> FAILED", "FAILED -> HEALTHY"), delivered, "in the order they happened");
+        assertEquals(PartitionStatus.HEALTHY, handler.checkHealth(id));
+    }
+
     @ParameterizedTest
     @MethodSource("handlers")
     void aCompletedRecoveryIsDeliveredOnce(Supplier<FaultHandler> supplier) {
@@ -115,16 +149,66 @@ class FaultHandlerContractTest {
         var handler = supplier.get();
         handler.start();
         var id = UUID.randomUUID();
+        handler.registerRecovery(id, new CountingRecovery(true, false));
+        handler.reportPartitionFailed(id);
+        assertFalse(handler.initiateRecovery(id).join());
+        var delivered = subscribe(handler);
+
+        handler.notifyRecoveryComplete(id, false);
+        handler.notifyRecoveryComplete(id, false);
+
+        assertEquals(PartitionStatus.FAILED, handler.checkHealth(id));
+        assertEquals(List.of("FAILED -> FAILED"), delivered, "one recovery, one outcome");
+        assertEquals(1, handler.getMetrics(id).failedRecoveries());
+        assertEquals(0, handler.getMetrics(id).successfulRecoveries());
+    }
+
+    /**
+     * {@code false} from {@link FaultHandler#initiateRecovery} also means that nothing ran, and whoever reports it as a
+     * failure reports a recovery there never was.
+     */
+    @ParameterizedTest
+    @MethodSource("handlers")
+    void aFailureReportedWithNoRecoveryRunningChangesNothing(Supplier<FaultHandler> supplier) {
+        var handler = supplier.get();
+        handler.start();
+        var healthy = UUID.randomUUID();
+        var declined = UUID.randomUUID();
+        handler.registerRecovery(healthy, new CountingRecovery());
+        handler.registerRecovery(declined, new CountingRecovery(false));
+        handler.markHealthy(healthy);
+        handler.reportPartitionFailed(declined);
+        var delivered = subscribe(handler);
+
+        assertFalse(handler.initiateRecovery(healthy).join());
+        handler.notifyRecoveryComplete(healthy, false);
+        assertFalse(handler.initiateRecovery(declined).join());
+        handler.notifyRecoveryComplete(declined, false);
+
+        assertEquals(PartitionStatus.HEALTHY, handler.checkHealth(healthy));
+        assertEquals(PartitionStatus.FAILED, handler.checkHealth(declined));
+        assertEquals(List.of(), delivered);
+        assertEquals(0, handler.getMetrics(healthy).failedRecoveries());
+        assertEquals(0, handler.getMetrics(declined).failedRecoveries());
+    }
+
+    @ParameterizedTest
+    @MethodSource("handlers")
+    void aRecoveryThatFailsOnceThePartitionIsHealthyAgainIsCountedAndDoesNotFailIt(Supplier<FaultHandler> supplier) {
+        var handler = supplier.get();
+        handler.start();
+        var id = UUID.randomUUID();
+        handler.registerRecovery(id, new CountingRecovery(true, false));
+        handler.reportPartitionFailed(id);
+        assertFalse(handler.initiateRecovery(id).join());
         handler.markHealthy(id);
         var delivered = subscribe(handler);
 
         handler.notifyRecoveryComplete(id, false);
 
-        assertEquals(PartitionStatus.FAILED, handler.checkHealth(id), "whatever it was");
-        handler.notifyRecoveryComplete(id, false);
-        assertEquals(List.of("HEALTHY -> FAILED", "FAILED -> FAILED"), delivered, "each outcome, once");
-        assertEquals(2, handler.getMetrics(id).failedRecoveries());
-        assertEquals(0, handler.getMetrics(id).successfulRecoveries());
+        assertEquals(PartitionStatus.HEALTHY, handler.checkHealth(id));
+        assertEquals(List.of("HEALTHY -> HEALTHY"), delivered);
+        assertEquals(1, handler.getMetrics(id).failedRecoveries());
     }
 
     @ParameterizedTest
@@ -181,24 +265,32 @@ class FaultHandlerContractTest {
         assertEquals(List.of(), delivered, "so none is announced");
     }
 
-    /** A recovery that succeeds at once, or declines, and counts how often it ran. */
+    /** A recovery that ends at once, or declines, and counts how often it ran. */
     private static final class CountingRecovery implements PartitionRecovery {
         private final AtomicInteger runs = new AtomicInteger();
         private final boolean       accepts;
+
+        private final boolean       succeeds;
 
         private CountingRecovery() {
             this(true);
         }
 
         private CountingRecovery(boolean accepts) {
+            this(accepts, true);
+        }
+
+        private CountingRecovery(boolean accepts, boolean succeeds) {
             this.accepts = accepts;
+            this.succeeds = succeeds;
         }
 
         @Override
         public CompletableFuture<RecoveryResult> recover(UUID partitionId, FaultHandler handler) {
             runs.incrementAndGet();
             return CompletableFuture.completedFuture(
-            RecoveryResult.success(partitionId, 0L, getStrategyName(), 1));
+            succeeds ? RecoveryResult.success(partitionId, 0L, getStrategyName(), 1)
+                     : RecoveryResult.failure(partitionId, 0L, getStrategyName(), 1, "configured to fail", null));
         }
 
         @Override

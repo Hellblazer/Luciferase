@@ -22,6 +22,7 @@ import java.util.function.Consumer;
  * <b>State Transitions</b> (PartitionStatus):
  * <pre>
  * HEALTHY → SUSPECTED (barrier timeout, sync failure, heartbeat miss)
+ * HEALTHY → FAILED (definitive failure: {@link #reportPartitionFailed})
  * SUSPECTED → HEALTHY (false alarm, partition recovers)
  * SUSPECTED → FAILED (failure confirmation threshold exceeded)
  * FAILED → HEALTHY (recovery successful - coordinated by PartitionRecovery)
@@ -94,10 +95,12 @@ public interface FaultHandler {
      * kept; a transition made outside that time changes the partition's status and is never delivered. {@link #stop()}
      * drops every subscription, so a restarted handler has none.
      * <p>
-     * There is no delivery thread: a listener runs on the thread that made the transition, before the call that made it
-     * returns. It should return quickly. Transitions made by different threads are delivered concurrently, and an
-     * implementation may call a listener while holding the partition's lock, so a listener must not wait for another
-     * thread to report on the same partition.
+     * There is no delivery thread. One partition's events are delivered one at a time, in the order of its transitions,
+     * with no lock of the partition's held: a listener runs on the thread that made the transition, before the call that
+     * made it returns, unless that partition's events are being delivered already, by another thread or further up this
+     * one's stack. The call then returns at once, and the thread delivering gives the event out after those before it.
+     * So a listener may wait for another thread's report on the same partition, or report itself; it should return
+     * quickly, since the events behind it wait. Different partitions' events are delivered concurrently.
      *
      * @param consumer receives PartitionChangeEvent for each transition
      * @return subscription handle for unsubscribe
@@ -155,9 +158,10 @@ public interface FaultHandler {
      * Report node-level heartbeat failure.
      * <p>
      * Used when heartbeat mechanism detects unresponsive node. What one report does to the partition's status is the
-     * implementation's: {@link SimpleFaultHandler} escalates it one level, and {@link DefaultFaultHandler} records the
-     * node and, knowing of no node of the partition, counts the report as {@link #reportHeartbeatFailure(UUID)} counts
-     * one. This interface has no way to say which nodes a partition has.
+     * implementation's: {@link SimpleFaultHandler} escalates it one level. {@link DefaultFaultHandler} records the node
+     * and suspects the partition when a majority of the nodes it knows of have been reported and not heard from since;
+     * knowing of none, it counts the report as {@link #reportHeartbeatFailure(UUID)} counts one. This interface has no
+     * way to say which nodes a partition has: that is {@link DefaultFaultHandler#recordNodeHeartbeat}.
      * <p>
      * Called by heartbeat monitoring subsystem.
      *
@@ -218,7 +222,8 @@ public interface FaultHandler {
      * Future completes with {@code true} if recovery succeeded, {@code false}
      * if recovery failed, the strategy declines, or the partition is HEALTHY or
      * unknown, in which case the strategy is not run. A recovery attempt is counted, and announced by an
-     * implementation that announces one, only when the recovery is started: not when the strategy declines.
+     * implementation that announces one, only when the recovery is started: not when the strategy declines. A recovery
+     * so started is in progress until {@link #notifyRecoveryComplete} reports it.
      *
      * @param partitionId partition to recover
      * @return CompletableFuture&lt;Boolean&gt; - true if recovery completed successfully
@@ -234,10 +239,12 @@ public interface FaultHandler {
      * partition status and metrics, and this is where an outcome is counted:
      * <ul>
      *   <li>Success: the partition is HEALTHY</li>
-     *   <li>Failure: the partition is FAILED, whatever it was</li>
+     *   <li>Failure: the partition is FAILED, unless it has been marked healthy since the recovery started, in which
+     *       case it stays HEALTHY; the failed recovery is counted either way</li>
      * </ul>
-     * Either outcome is delivered as an event from the status it had to the new one, even where they are equal. An
-     * unknown partition is ignored.
+     * Either outcome is delivered as an event from the status it had to the new one, even where they are equal. A failure
+     * reported of a partition with no recovery in progress is ignored: {@code false} from {@link #initiateRecovery} also
+     * means that nothing ran, and a boolean cannot tell the two apart. An unknown partition is ignored.
      *
      * @param partitionId recovered partition
      * @param success true if recovery succeeded, false if failed

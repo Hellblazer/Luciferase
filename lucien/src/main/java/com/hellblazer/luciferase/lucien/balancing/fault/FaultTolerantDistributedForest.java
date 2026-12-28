@@ -232,10 +232,11 @@ public class FaultTolerantDistributedForest<Key extends SpatialKey<Key>, ID exte
     // === Recovery Coordination ===
 
     /**
-     * Trigger recovery for a failed partition.
+     * Trigger recovery for a failed partition. A partition that is healthy is left alone: nothing is paused, run,
+     * counted or reported for it.
      *
      * @param failedPartitionId the partition to recover
-     * @return future completing when recovery finishes
+     * @return future of whether a recovery ran and succeeded
      */
     public CompletableFuture<Boolean> triggerRecovery(UUID failedPartitionId) {
         log.info("Triggering recovery for partition {}", failedPartitionId);
@@ -243,6 +244,11 @@ public class FaultTolerantDistributedForest<Key extends SpatialKey<Key>, ID exte
         return CompletableFuture.supplyAsync(() -> {
             var startTime = clock.currentTimeMillis();
             boolean success = false;
+
+            if (faultHandler.checkHealth(failedPartitionId) == PartitionStatus.HEALTHY) {
+                log.info("Partition {} is healthy: nothing to recover", failedPartitionId);
+                return false;
+            }
 
             try {
                 // Acquire recovery lock (synchronized, atomic)
@@ -555,6 +561,13 @@ public class FaultTolerantDistributedForest<Key extends SpatialKey<Key>, ID exte
 
     private void handlePartitionRecovered(UUID partitionId) {
         log.info("Partition {} recovered (false alarm or recovery complete)", partitionId);
+        dropRetry(partitionId);
+    }
+
+    /** A healthy partition has no recovery to retry, and its next failure has a whole retry budget. */
+    private void dropRetry(UUID partitionId) {
+        recoveryQueue.remove(partitionId);
+        recoveryAttempts.remove(partitionId);
     }
 
     private void scheduleRecoveryAsync(UUID partitionId) {
@@ -567,8 +580,12 @@ public class FaultTolerantDistributedForest<Key extends SpatialKey<Key>, ID exte
 
                     // Check for queued recoveries when quorum potentially restored
                     synchronized (stateLock) {
+                        // The success's event may still be queued behind the one that started this recovery
+                        partitionStates.put(partitionId, faultHandler.checkHealth(partitionId));
                         checkQueuedRecoveries();
                     }
+                } else if (faultHandler.checkHealth(partitionId) == PartitionStatus.HEALTHY) {
+                    dropRetry(partitionId);
                 } else {
                     // Bound retries at configuration.maxRecoveryRetries() RETRIES beyond the initial
                     // attempt: failedCount counts total failed attempts (1 on the first failure), so
