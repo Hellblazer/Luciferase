@@ -2058,11 +2058,13 @@ passes at the end. It loses submissions, so it needs the second function.
 
 Phase 2 was first built and merged for the design that freezes the entity
 (Alternative 6), and was changed on 2026-12-28 to follow the amendment of
-2026-12-27. The change is all pure logic, tested on the scripted log and in the
-simulation of several nodes on one CHOAM log: the wait, the arrived and release
-entries, the run rule, what the node submits and gives up, the reassignment,
-`ownership.proto`, the codec and the checkpoint form, and a store of states
-received and held. The batch and checkpoint formats of before are not read.
+2026-12-27. The change is all pure logic, tested on the scripted log: the wait,
+the arrived and release entries, the run rule, what the node submits and gives
+up, the reassignment, `ownership.proto`, the codec and the checkpoint form, and
+a store of states received and held. The simulation of several nodes on one
+CHOAM log runs crossings, withdrawals, node restarts and a network split with
+it, and no removals, reassignments or changes of placement. The batch and
+checkpoint formats of before are not read.
 
 ### Phase 3: The node
 

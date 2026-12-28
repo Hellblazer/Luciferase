@@ -23,16 +23,20 @@ import java.util.function.Function;
  * <li>For each applied batch, in order, it calls {@link #applied} with the entities as they are, before it carries out
  * the batch's effects on its stores and before it reports the batch to its {@link Outbox}.</li>
  * <li>For each message it calls {@link #receive}, with the member digest of the sender's TLS identity.</li>
- * <li>Then it calls {@link #takeUp} and writes each state returned over the entity in its store. From then on
- * {@link RunRule} lets the entity run.</li>
+ * <li>Then it calls {@link #takeUp} and writes each state returned over the entity in its store, or puts the entity there
+ * if the store has none. From then on {@link RunRule} lets the entity run.</li>
  * <li>It sends what {@link #toSend} returns, again and again. How often is its own choice.</li>
  * </ol>
  * Between a move that makes this node the owner and {@link #takeUp}, the entity in the store is the snapshot from the
- * map, and does not run. A {@link Release} lets it run from there.
+ * map, and does not run. A {@link Release} lets it run from there, and a state that has come and was not taken up by then
+ * is dropped.
  * <p>
  * A message is known by entity, version and sender, which name one state because an identifier is used once
  * ({@link CreatedEntities}). Where a caller breaks that rule, a message of the identifier's earlier entity that comes
  * very late can be taken for the later one's.
+ * <p>
+ * A message for a move that the map does not show yet is kept whoever sends it, and there is no bound on how many: the
+ * caller takes messages only from members of its view.
  * <p>
  * Not thread-safe.
  */
@@ -56,8 +60,8 @@ public final class HandoverStates {
     /** By entity and sender: until the move is applied nobody can tell which sender owes the state. */
     private final Map<String, Map<Digest, HandoverState>>  received = new TreeMap<>();
     private final TreeMap<String, Taken>                   taken    = new TreeMap<>();
-    /** Received, not taken up, and no longer awaited, because the source released the entity after it had sent it. */
-    private final Map<String, HandoverState>               released = new TreeMap<>();
+    /** Whether a run of this node has opened since it started. Until then its stores have nothing but snapshots. */
+    private       boolean                                  opened;
 
     /** @param self the node's member digest */
     public HandoverStates(Digest self) {
@@ -68,8 +72,8 @@ public final class HandoverStates {
      * The node applied a batch. An entity that the batch gave away stops here: its state is held for sending, or the
      * mark "removed" if its removal waited for the move.
      * <p>
-     * That holds only for a move of the node's present run. A node that starts again applies moves that it made before,
-     * and what its stores have of those entities then comes from earlier snapshots: it has lost them.
+     * That holds once the node has opened a run. A node that starts again first applies moves that it made before, and
+     * what its stores have of those entities then comes from earlier snapshots: it has lost them.
      *
      * @param batch   the batch
      * @param result  what {@link OwnershipMaps#apply} answered
@@ -77,20 +81,14 @@ public final class HandoverStates {
      * @param current the state of an entity in the node's stores, before the batch's effects; null if it is in none
      */
     public void applied(BatchId batch, ApplyResult result, Outbox outbox, Function<String, EntityState> current) {
-        for (var settled : result.settled()) {
-            var state = message(settled.entityId(), settled.awaited());
-            if (settled.released() && settled.owner().equals(self) && state != null
-                && !isTaken(settled.entityId(), settled.awaited())) {
-                released.put(settled.entityId(), state);
-            }
-        }
+        opened |= result.status() == ApplyResult.Status.APPLIED && batch.node().equals(self)
+                  && batch.run() == outbox.run();
         for (var moved : result.moved()) {
             var id = moved.move().entityId();
             var now = moved.now();
             if (now.owner().equals(self)) {
                 continue;
             }
-            released.remove(id);
             var had = taken.remove(id);
             var wait = now.awaited();
             if (wait == null || !wait.from().equals(self)) {
@@ -102,7 +100,7 @@ public final class HandoverStates {
             }
             if (ran) {
                 hold(id, wait.version(), had.removed(), current.apply(id));
-            } else if (batch.node().equals(self) && batch.run() == outbox.run() && moved.move().sourceRun() == null) {
+            } else if (opened && moved.move().sourceRun() == null) {
                 hold(id, wait.version(), outbox.holdsRemoval(id, moved.move().version()), current.apply(id));
             }
         }
@@ -119,9 +117,6 @@ public final class HandoverStates {
     public void restored(OwnershipMaps before, OwnershipMaps after, Outbox outbox,
                          Function<String, EntityState> current) {
         var now = after.ownership();
-        // Until its run has opened, a node has nothing but snapshots.
-        boolean opened = before.ownership().isCurrent(self, outbox.run()) || before.ownership()
-                                                                                   .isClosed(self, outbox.run());
         for (var id : now.waiting()) {
             var entry = now.owned(id).orElseThrow();
             var wait = entry.awaited();
@@ -140,6 +135,7 @@ public final class HandoverStates {
         // that left the world stays marked for as long as it is this node's at the same version.
         taken.entrySet().removeIf(e -> !e.getValue().removed()
                                        && !before.ownership().owned(e.getKey()).equals(now.owned(e.getKey())));
+        opened |= now.isCurrent(self, outbox.run()) || now.isClosed(self, outbox.run());
         prune(now);
     }
 
@@ -184,15 +180,6 @@ public final class HandoverStates {
     public List<HandoverState> takeUp(OwnershipMaps maps) {
         var map = maps.ownership();
         var states = new ArrayList<HandoverState>();
-        released.forEach((id, state) -> map.owned(id)
-                                           .filter(e -> e.owner().equals(self) && e.awaited() == null)
-                                           .ifPresent(e -> {
-                                               if (state.removed()) {
-                                                   taken.put(id, new Taken(null, e.version(), true));
-                                               }
-                                               states.add(state);
-                                           }));
-        released.clear();
         for (var id : map.waiting()) {
             var entry = map.owned(id).orElseThrow();
             var state = message(id, entry.awaited());
@@ -273,7 +260,6 @@ public final class HandoverStates {
 
     @Override
     public String toString() {
-        return "HandoverStates[held=" + held.values() + ", received=" + received + ", taken=" + taken + ", released="
-               + released.values() + "]";
+        return "HandoverStates[held=" + held.values() + ", received=" + received + ", taken=" + taken + "]";
     }
 }
