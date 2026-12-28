@@ -225,6 +225,7 @@ class MetricsExporterTest {
         // Should log warning but not throw
         assertDoesNotThrow(() -> exporter.exportCompression(metrics));
         assertDoesNotThrow(() -> exporter.close());
+        assertFalse(Files.exists(invalidPath), "nothing can be written under /dev/null");
     }
 
     @Test
