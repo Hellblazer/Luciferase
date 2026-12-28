@@ -466,6 +466,7 @@ class DeadReckoningEstimatorTest {
     void testConcurrentEntityUpdates() throws InterruptedException {
         int entityCount = 100;
         var threads = new Thread[entityCount];
+        var failures = new java.util.concurrent.ConcurrentLinkedQueue<Throwable>();
 
         for (int i = 0; i < entityCount; i++) {
             final int entityId = i;
@@ -480,15 +481,21 @@ class DeadReckoningEstimatorTest {
                 estimator.onAuthoritativeUpdate(ghost, ghost.position());
                 estimator.predict(ghost, 1100L);
             });
+            threads[i].setUncaughtExceptionHandler((thread, error) -> failures.add(error));
             threads[i].start();
         }
 
         for (var thread : threads) {
-            thread.join();
+            thread.join(10_000);
+            assertFalse(thread.isAlive(), "every update ends");
         }
 
-        // All entities should be tracked (thread-safe)
-        // No assertions here, just ensure no exceptions
+        assertEquals(java.util.List.of(), java.util.List.copyOf(failures));
+        assertEquals(entityCount, estimator.getTrackedEntityCount(), "All entities should be tracked");
+        for (int i = 0; i < entityCount; i++) {
+            var ghost = new TestGhostEntity("e" + i, new Point3f(i, 0, 0), new Vector3f(1, 0, 0), 1000L);
+            assertEquals(i + 0.1f, estimator.predict(ghost, 1100L).x, 1e-4f, "entity " + i);
+        }
     }
 
     @Test
