@@ -94,7 +94,11 @@ class VonWireConverterValidationTest {
 
     @Test
     void aValidMinimalEnvelopeIsAccepted() {
-        assertDoesNotThrow(() -> VonWireConverter.fromProto(env(validWire())));
+        var message = assertDoesNotThrow(() -> VonWireConverter.fromProto(env(validWire())));
+        assertEquals("Leave", message.type());
+        assertEquals(A, message.sourceBubbleId());
+        assertEquals(B, message.targetBubbleId());
+        assertEquals(1L, message.timestamp());
     }
 
     // ---- unset / unknown message kind ----
@@ -312,7 +316,8 @@ class VonWireConverterValidationTest {
         for (int i = 0; i < VonWireConverter.MAX_GHOSTS; i++) {
             ghosts.addItems(ghost);
         }
-        assertDoesNotThrow(() -> VonWireConverter.fromProto(env(validWire().setGhosts(ghosts))));
+        var message = assertDoesNotThrow(() -> VonWireConverter.fromProto(env(validWire().setGhosts(ghosts))));
+        assertEquals(VonWireConverter.MAX_GHOSTS, message.ghosts().size(), "none is dropped");
     }
 
     @Test

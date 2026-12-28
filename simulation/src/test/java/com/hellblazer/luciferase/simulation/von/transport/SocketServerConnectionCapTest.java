@@ -128,6 +128,19 @@ class SocketServerConnectionCapTest {
 
         // Shutdown must not hang
         assertDoesNotThrow(() -> server.shutdown());
+
+        // and it drains: nothing is running or tracked, and every peer, admitted or rejected, sees its connection end
+        assertFalse(server.isRunning());
+        assertTrue(executor().awaitTermination(10, java.util.concurrent.TimeUnit.SECONDS), "every handler has ended");
+        assertEquals(Set.of(), clientSockets());
+        for (var socket : openedSockets) {
+            socket.setSoTimeout(10_000);
+            try {
+                assertEquals(-1, socket.getInputStream().read(), "end of stream");
+            } catch (java.net.SocketException reset) {
+                // a reset ends the connection too; a socket left open times out instead, which fails the test
+            }
+        }
     }
 
     // -----------------------------------------------------------------------
