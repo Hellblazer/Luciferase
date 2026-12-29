@@ -8,6 +8,9 @@
  */
 package com.hellblazer.luciferase.simulation.animals;
 
+import java.util.stream.IntStream;
+import java.util.stream.Collectors;
+import com.hellblazer.luciferase.simulation.viz.camera.CameraMap;
 import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.luciferase.geometry.MortonCurve;
 import com.hellblazer.luciferase.lucien.Constants;
@@ -79,5 +82,25 @@ public final class AnimalRegions {
 
     public TetreeKey<?> cellAt(Point3d position) {
         return Tet.locatePointS0Tree((float) position.x, (float) position.y, (float) position.z, level).tmIndex();
+    }
+
+    /** The regions for the cameras. A machine goes by its place in {@code nodes}. */
+    static CameraMap forCameras(List<Digest> nodes, List<PlacementEntry> placement) {
+        return new CameraMap(machines(nodes, placement),
+                             placement.stream()
+                                      .map(e -> new CameraMap.Region(e.cell().toTet(), Integer.toString(nodes.indexOf(e.node()))))
+                                      .toList());
+    }
+
+    /**
+     * The machines, and what of each may be shown. One without a region runs no animal, so what it says of any is old, as
+     * when others have taken them over: no run of it is shown until it has one again.
+     */
+    static List<CameraMap.Machine> machines(List<Digest> nodes, List<PlacementEntry> placement) {
+        var hosts = placement.stream().map(PlacementEntry::node).collect(Collectors.toSet());
+        return IntStream.range(0, nodes.size()).mapToObj(i -> {
+            boolean shown = placement.isEmpty() || hosts.contains(nodes.get(i));
+            return new CameraMap.Machine(Integer.toString(i), shown ? 0 : Long.MAX_VALUE);
+        }).toList();
     }
 }

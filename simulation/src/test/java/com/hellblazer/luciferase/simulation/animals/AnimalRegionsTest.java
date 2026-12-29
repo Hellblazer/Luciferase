@@ -10,6 +10,7 @@ package com.hellblazer.luciferase.simulation.animals;
 
 import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.luciferase.simulation.consensus.ownership.PlacementEntry;
+import com.hellblazer.luciferase.simulation.viz.camera.CameraMap;
 import org.junit.jupiter.api.Test;
 
 import javax.vecmath.Point3d;
@@ -20,6 +21,7 @@ import java.util.Random;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -70,5 +72,18 @@ class AnimalRegionsTest {
         assertThrows(IllegalArgumentException.class, () -> regions.placement(List.of()));
         assertThrows(IllegalArgumentException.class,
                      () -> regions.placement(IntStream.range(0, 49).mapToObj(SeveralWorlds::node).toList()));
+    }
+
+    /** What a node says of its animals is out of date once the others have taken over its regions. */
+    @Test
+    void aNodeWithoutARegionIsNotShown() {
+        assertEquals(List.of(0L, 0L, 0L, 0L, 0L), runs(regions.placement(NODES)));
+        assertEquals(List.of(0L, 0L, 0L, 0L, Long.MAX_VALUE), runs(regions.placement(NODES.subList(0, 4))));
+        assertEquals(List.of(0L, 0L, 0L, 0L, 0L), runs(List.of()), "nobody has a region yet");
+        assertDoesNotThrow(() -> AnimalRegions.forCameras(NODES, regions.placement(NODES.subList(0, 4))));
+    }
+
+    private static List<Long> runs(List<PlacementEntry> placement) {
+        return AnimalRegions.machines(NODES, placement).stream().map(CameraMap.Machine::run).toList();
     }
 }

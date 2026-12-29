@@ -19,6 +19,7 @@ import com.hellblazer.luciferase.simulation.consensus.choam.NetworkNode;
 import com.hellblazer.luciferase.simulation.consensus.choam.OwnershipNode;
 import com.hellblazer.luciferase.simulation.consensus.choam.StateMail;
 import com.hellblazer.luciferase.simulation.consensus.ownership.EntityState;
+import com.hellblazer.luciferase.simulation.consensus.ownership.PlacementEntry;
 import com.hellblazer.luciferase.simulation.viz.PredatorPreyGridSimulation;
 import com.hellblazer.luciferase.simulation.viz.PredatorPreyGridSimulation.Config;
 
@@ -97,6 +98,9 @@ public final class AnimalNodeMain {
     private volatile NetworkNode           network;
     private volatile StateMail             mail;
     private volatile CameraFeed            feed;
+    private volatile AnimalNode            animals;
+    /** The regions that the cameras know. */
+    private          List<PlacementEntry>  mapped = List.of();
     private volatile boolean               moving;
     /** Told to rest, and not stopped. */
     private volatile boolean               resting;
@@ -226,7 +230,8 @@ public final class AnimalNodeMain {
         var log = new ChoamOwnershipLog(blocks, plan.time("timeout"));
         var settings = new AnimalWorld.Settings(plan.seed(), config.worldSize(), config.ecology(), TICK.toMillis() / 1000f,
                                                 DemoScale.HUNTER_BURST, DISTANCE_LIMIT, plan.number("lag"), plan.number("patience"));
-        var animals = new AnimalNode(self, clock.currentTimeMillis(), 0, settings,
+        long run = clock.currentTimeMillis();
+        animals = new AnimalNode(self, run, 0, settings,
                                      PredatorPreyGridSimulation.behaviours(config), regions, this::tell, this::stepped);
         var node = new OwnershipNode(self, log, animals, (from, to, message) -> network.send(to, message), plan.recovery(),
                                      new SecureRandom().nextLong(), clock, new OwnershipNode.Watch() {
@@ -239,7 +244,7 @@ public final class AnimalNodeMain {
         try {
             if (camera != null) {
                 try {
-                    feed = CameraFeed.open(camera, config.worldSize());
+                    feed = CameraFeed.open(camera, config.worldSize(), Integer.toString(index), run);
                 } catch (IOException e) {
                     throw new UncheckedIOException("No camera feed at " + camera, e);
                 }
@@ -278,8 +283,14 @@ public final class AnimalNodeMain {
         step.born().forEach(b -> records.note("born", b.id()));
         step.eaten().forEach(g -> records.note("eaten", g.id()));
         step.starved().forEach(g -> records.note("starved", g.id()));
-        if (feed != null && feed.wanted()) {
-            feed.publish(CameraFrame.of(tick, world.shown()));
+        if (feed != null) {
+            if (!animals.placement().equals(mapped)) {
+                mapped = animals.placement();
+                feed.map(AnimalRegions.forCameras(plan.members(), mapped));
+            }
+            if (feed.wanted()) {
+                feed.publish(CameraFrame.of(tick, world.shown()));
+            }
         }
         counts = new AnimalRecords.Counts(tick, world.ids().size(), step.moved().size());
     }

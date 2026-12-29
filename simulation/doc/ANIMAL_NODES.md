@@ -66,14 +66,19 @@ A node writes its births, deaths and a line a second to `world/node-<i>/records-
 
 ## Watch it
 
-Each machine can have a camera server beside its node, which a crash or a crowd of viewers doesn't bring to the node:
+Each machine can have a camera server beside its node, a process of its own, so viewers don't slow down or crash the node.
+Together they show the whole world: a browser goes from one server to the next as its camera does. On machine 0:
 
 ```bash
 ./animal-node run world 0 camera=/tmp/animals.sock
-JAVA_OPTS="-Dcamera.feed=/tmp/animals.sock" ./camera-server 7082
+JAVA_OPTS="-Dcamera.feed=/tmp/animals.sock -Dcamera.areaPort=7100 -Dcamera.areaHost=10.0.0.1 \
+  -Dcamera.peers=10.0.0.1:7100,10.0.0.2:7100,10.0.0.3:7100,10.0.0.4:7100,10.0.0.5:7100 \
+  -Dcamera.address=wss://zero.example.org" ./camera-server 7082
 ```
 
-The camera page at port 7082 shows the animals of that node only.
+`camera.peers` is the same on every machine, and `camera.address` is where browsers reach this one. Whoever reaches the
+area port sees the whole world without being asked who it is, so keep it on a private network. The node and the camera
+server have to be of the same build. A node that has no region, as after others have taken over its animals, is not shown.
 
 ## Check that no animal is lost
 

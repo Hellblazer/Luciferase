@@ -186,6 +186,11 @@ public final class AnimalNode implements NodeWorld {
         return world.ids();
     }
 
+    /** Which node had which region at the last step. */
+    public List<PlacementEntry> placement() {
+        return placement;
+    }
+
     /** The tick of the last step. */
     public long tick() {
         return tick;
