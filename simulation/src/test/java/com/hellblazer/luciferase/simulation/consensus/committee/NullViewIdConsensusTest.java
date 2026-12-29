@@ -138,6 +138,16 @@ public class NullViewIdConsensusTest {
 
     private static final class EmptyMembershipView implements MembershipView<Member> {
         @Override
+        public InstalledView<Member> installedView() {
+            return null;  // this double announces no view
+        }
+
+        @Override
+        public boolean identifiesViews() {
+            return false;
+        }
+
+        @Override
         public void addListener(java.util.function.Consumer<ViewChange<Member>> listener) {
         }
 

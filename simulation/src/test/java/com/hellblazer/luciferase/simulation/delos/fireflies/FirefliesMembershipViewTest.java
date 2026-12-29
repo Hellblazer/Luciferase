@@ -73,9 +73,10 @@ class FirefliesMembershipViewTest {
         var member2 = mock(Member.class);
         var member3 = mock(Member.class);
 
-        when(mockContext.allMembers()).thenReturn(Stream.of(member1, member2, member3));
+        when(mockContext.allMembers()).thenAnswer(invocation -> Stream.of(member1, member2, member3));
 
         adapter = new FirefliesMembershipView(mockView);
+        clearInvocations(mockContext);  // the adapter reads the members present when it is made
 
         // When: We query getMembers()
         var memberStream = adapter.getMembers();
@@ -108,6 +109,7 @@ class FirefliesMembershipViewTest {
         when(mockContext.active()).thenReturn(Stream.of(active1, active2));
 
         adapter = new FirefliesMembershipView(mockView);
+        clearInvocations(mockContext);  // the adapter may read the members present when it is made
 
         var activeList = adapter.activeMembers().collect(Collectors.toList());
 

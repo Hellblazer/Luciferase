@@ -424,6 +424,18 @@ class ViewChangeReconciliationTest {
      */
     private static class MockMembershipView implements MembershipView<Object> {
 
+        private volatile InstalledView<Object> installed;
+
+        @Override
+        public InstalledView<Object> installedView() {
+            return installed;
+        }
+
+        @Override
+        public boolean identifiesViews() {
+            return false;
+        }
+
         private final Set<Object> members = Collections.synchronizedSet(new HashSet<>());
         private final List<java.util.function.Consumer<ViewChange<Object>>> listeners = new CopyOnWriteArrayList<>();
 
@@ -452,7 +464,8 @@ class ViewChangeReconciliationTest {
             members.removeAll(left);
 
             // Notify listeners
-            var change = new ViewChange<>(joined, left);
+            installed = new InstalledView<>(null, members);
+            var change = new ViewChange<>(joined, left, null);
             for (var listener : listeners) {
                 listener.accept(change);
             }

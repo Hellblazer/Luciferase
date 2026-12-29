@@ -692,16 +692,27 @@ class Rdr020MvvIntegrationTest {
         ScheduledViewMonitor(Digest viewId) {
             super(new NoopMembershipView());
             this.currentViewId = viewId;
+            this.installed = new com.hellblazer.luciferase.simulation.delos.MembershipView.InstalledView<>(viewId, java.util.Set.of());
         }
 
         @Override
         public Digest getCurrentViewId() { return currentViewId; }
+
+        // a new object each time the view is set, as an announcement makes one
+        private volatile com.hellblazer.luciferase.simulation.delos.MembershipView.InstalledView<Object> installed;
+
+        @Override
+        public com.hellblazer.luciferase.simulation.delos.MembershipView.InstalledView<?> installedView() {
+            return installed;
+        }
     }
 
     /** No-op MembershipView used only to satisfy FirefliesViewMonitor's constructor. */
     private static class NoopMembershipView implements MembershipView<Member> {
         @Override public void addListener(Consumer<MembershipView.ViewChange<Member>> listener) {}
         @Override public Stream<Member> getMembers() { return Stream.empty(); }
+        @Override public InstalledView<Member> installedView() { return null; }  // announces no view
+        @Override public boolean identifiesViews() { return false; }
         @Override public Stream<Member> activeMembers() { return Stream.empty(); }
     }
 }

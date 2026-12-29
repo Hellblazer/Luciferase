@@ -152,4 +152,41 @@ class MockFirefliesViewTest {
         var hasJoinNotification = secondChange.joined().contains(member2);
         assertThat(hasLeftNotification || hasJoinNotification).isTrue();
     }
+
+    @Test
+    void testInstalledViewIsTheLastAnnouncement() {
+        assertThat(view.installedView()).as("nothing announced yet").isNull();
+        var seenFromInside = new ArrayList<MembershipView.InstalledView<UUID>>();
+        view.addListener(change -> seenFromInside.add(view.installedView()));
+        var member1 = UUID.randomUUID();
+        var member2 = UUID.randomUUID();
+
+        view.addMember(member1);
+        var first = view.installedView();
+        view.addMember(member2);
+        var second = view.installedView();
+        view.removeMember(member1);
+        var third = view.installedView();
+
+        assertThat(first.viewId()).as("the mock does not identify its views").isNull();
+        assertThat(first.members()).containsExactly(member1);
+        assertThat(second.members()).containsExactlyInAnyOrder(member1, member2);
+        assertThat(third.members()).containsExactly(member2);
+        assertThat(seenFromInside).as("published before the listeners run").containsExactly(first, second, third);
+    }
+
+    @Test
+    void testInactiveMemberStaysInTheInstalledView() {
+        var active = UUID.randomUUID();
+        var accused = UUID.randomUUID();
+        view.addMember(active);
+        view.addMember(accused);
+        var before = view.installedView();
+
+        view.markInactive(accused);
+
+        assertThat(view.installedView()).as("no announcement, so the same view").isSameAs(before);
+        assertThat(view.installedView().members()).containsExactlyInAnyOrder(active, accused);
+        assertThat(view.activeMembers().collect(Collectors.toList())).containsExactly(active);
+    }
 }

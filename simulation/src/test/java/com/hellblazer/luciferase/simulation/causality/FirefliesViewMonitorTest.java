@@ -17,8 +17,12 @@
 
 package com.hellblazer.luciferase.simulation.causality;
 
+import com.hellblazer.luciferase.simulation.delos.MembershipView.ViewChange;
 import com.hellblazer.luciferase.simulation.delos.mock.MockFirefliesView;
 import org.junit.jupiter.api.Test;
+
+import java.util.Set;
+import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -487,5 +491,24 @@ class FirefliesViewMonitorTest {
 
         assertEquals(stabilityCheck.stable(), isStable,
             "isViewStable() should match checkStability().stable()");
+    }
+
+    /**
+     * A change that happens before the monitor's listener is in place is not notified, so the monitor reads the members
+     * after it registers.
+     */
+    @Test
+    void aChangeWhileTheMonitorIsBeingMadeIsNotLost() {
+        var view = new MockFirefliesView<String>() {
+            @Override
+            public void addListener(Consumer<ViewChange<String>> listener) {
+                addMember("joined-meanwhile");  // before the listener is registered: it does not hear of this
+                super.addListener(listener);
+            }
+        };
+
+        var monitor = new FirefliesViewMonitor(view);
+
+        assertEquals(Set.of("joined-meanwhile"), monitor.getCurrentMembers());
     }
 }
