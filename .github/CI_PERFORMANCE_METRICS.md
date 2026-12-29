@@ -52,7 +52,7 @@ Job times vary by minutes between runs. `test-other-modules` took 684 s on run 5
 
 The five `main` runs are 52298798501, 52314654767, 52327236040, 52349246285 and 52376176379. They ran Delos 0.5.3, not 0.5.5, and had eight package groups in `test-batch-2` that PR 516 moved to `test-batch-4`, so their figures for those two jobs and for the CHOAM scenes are left out.
 
-Three later `main` runs, 52409718055, 52415279926 and 52416123307, failed in `test-batch-3` on `CrossProcessMigrationTest.testWeakReferenceGCRace`: a migration phase ran over its 100 ms bound. PR 524, which split `test-batch-2`, also fixed that test.
+Four later `main` runs, 52409718055, 52415279926, 52416123307 and 52434477949, failed in `test-batch-3` on `CrossProcessMigrationTest.testWeakReferenceGCRace`: a migration phase ran over its 100 ms bound. PR 524, which split `test-batch-2`, also fixed that test.
 
 ## What the guards check
 
