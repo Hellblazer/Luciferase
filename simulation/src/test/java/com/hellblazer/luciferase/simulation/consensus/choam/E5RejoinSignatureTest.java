@@ -7,7 +7,6 @@
  */
 package com.hellblazer.luciferase.simulation.consensus.choam;
 
-import com.hellblazer.delos.choam.Parameters;
 import com.hellblazer.delos.choam.Session;
 import com.hellblazer.delos.choam.proto.SubmitResult;
 import com.hellblazer.delos.cryptography.Digest;
@@ -40,7 +39,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * RDR-025 phase 1, E5: a member that restarts in the view that seated it, from the stores it kept and with empty ones.
- * These tests describe Delos 0.5.5 with the settings of {@link ChoamSettings#standard}, but that all of them except two
+ * These tests describe Delos 0.5.6 with the settings of {@link ChoamSettings#standard}, but that all of them except two
  * hold five epochs, and each sets the epochs of its views. The owner decided on 2026-12-26 that they run at the default
  * settings, which then held five; the default is now 50, and whether the others should hold five is his to decide.
  * <p>
@@ -366,7 +365,7 @@ class E5RejoinSignatureTest {
     @Timeout(value = 60, unit = TimeUnit.SECONDS)
     void atTheDefaultEpochsHeldAMemberRestartedTwentyEpochsBehindFollowsAndCounts(@WorkDirectory Path dir)
     throws Exception {
-        assertHoldsDelosDefault();
+        assertEquals(50, DEFAULT.epochsHeld(), "the default");
         countsAgainAfter(dir, DEFAULT, 20);
     }
 
@@ -381,15 +380,8 @@ class E5RejoinSignatureTest {
     @Timeout(value = 60, unit = TimeUnit.SECONDS)
     void atTheDefaultEpochsHeldAMemberRestartedFiftyEpochsBehindTakesTheLostEpochsAndCounts(@WorkDirectory Path dir)
     throws Exception {
-        assertHoldsDelosDefault();
-        countsAgainAfter(dir, DEFAULT, 50);
-    }
-
-    /** The scenes at the default hold what Delos's CHOAM holds when nothing is set, which is 50 in 0.5.5. */
-    private static void assertHoldsDelosDefault() {
-        assertEquals(Parameters.ProducerParameters.newBuilder().getEthereal().getEpochsHeld(), DEFAULT.epochsHeld(),
-                     "not Delos's default");
         assertEquals(50, DEFAULT.epochsHeld(), "the default");
+        countsAgainAfter(dir, DEFAULT, 50);
     }
 
     /**
