@@ -18,7 +18,6 @@ import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.fireflies.View;
 import com.hellblazer.delos.fireflies.VoteFile;
-import com.hellblazer.delos.membership.Member;
 import com.hellblazer.delos.membership.stereotomy.ControlledIdentifierMember;
 import com.hellblazer.delos.stereotomy.KERL;
 import com.hellblazer.delos.stereotomy.StereotomyImpl;
@@ -43,7 +42,6 @@ import java.util.Comparator;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -97,8 +95,6 @@ import java.util.stream.IntStream;
  */
 final class ChoamCluster implements AutoCloseable {
 
-    static final int    BIAS  = 3;
-    static final double P_BYZ = 0.1;
     /**
      * How long a new chain may take to become active: a hang guard, not a performance bound. It is under the tests' 60 s
      * guards, so that a first start that hangs fails with the state of every node and not with the guard's interrupt.
@@ -178,7 +174,7 @@ final class ChoamCluster implements AutoCloseable {
                 return;
             }
             // A view change carries no sequence number, and the view offers no public way to ask for its identifier.
-            if (members(change.context()).equals(members(view.getContext()))) {
+            if (GroupMember.members(change.context()).equals(GroupMember.members(view.getContext()))) {
                 choam.rotateViewKeys(change);
                 applied.add(change);
             } else {
@@ -291,7 +287,7 @@ final class ChoamCluster implements AutoCloseable {
             this.threadsBefore = ClusterThreads.mark();
             var builder = new TestClusterBuilder().identities(identities, kerl)
                                                   .bias(bias)
-                                                  .pByz(P_BYZ)
+                                                  .pByz(GroupMember.P_BYZ)
                                                   // as a node keeps them: with its stores, and not removed with them
                                                   .voteStores(member -> new VoteFile(
                                                   blockStore(member.getId()).resolveSibling("view.votes")));
@@ -362,10 +358,10 @@ final class ChoamCluster implements AutoCloseable {
         private final Path                             workDirectory;
         private       int                              members   = 4;
         private       ChoamSettings                    settings  = ChoamSettings.standard();
-        private final List<DiskIdentity>               disks     = new ArrayList<>();
+        private final List<WatchedIdentity>               disks     = new ArrayList<>();
         private       ClusterRouters                   routers;
         private       boolean                          feedViews = true;
-        private       int                              bias      = BIAS;
+        private       int                              bias      = GroupMember.BIAS;
         private       boolean                          blocksOnDisk = true;
         private       boolean                          absentFounder;
         private       Integer                          founderCount;
@@ -389,7 +385,7 @@ final class ChoamCluster implements AutoCloseable {
         }
 
         /** One of the members is this identity, which lives in files. May be called for several members. */
-        Builder diskMember(DiskIdentity disk) {
+        Builder diskMember(WatchedIdentity disk) {
             disks.add(disk);
             return this;
         }
@@ -644,11 +640,6 @@ final class ChoamCluster implements AutoCloseable {
         return node;
     }
 
-    /** The member identifiers of a context. */
-    static Set<Digest> members(com.hellblazer.delos.context.Context<?> context) {
-        return context.allMembers().map(m -> ((Member) m).getId()).collect(Collectors.toSet());
-    }
-
     /**
      * Wait until the last view change each running node was told of, and handed to CHOAM if the cluster feeds them,
      * names exactly the running members.
@@ -662,7 +653,7 @@ final class ChoamCluster implements AutoCloseable {
         var expected = on.stream().map(n -> n.member.getId()).collect(Collectors.toSet());
         return Utils.waitForCondition((int) timeout.toMillis(), 20, () -> on.stream().allMatch(n -> {
             var changes = feedViews ? n.applied : n.received;
-            return !changes.isEmpty() && members(changes.getLast().context()).equals(expected);
+            return !changes.isEmpty() && GroupMember.members(changes.getLast().context()).equals(expected);
         }));
     }
 

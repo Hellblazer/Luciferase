@@ -257,15 +257,17 @@ final class OwnershipNodeMain {
                 throw new UncheckedIOException(e);
             }
             var log = new ChoamOwnershipLog(files, Duration.ofMillis(plan.timeout()));
-            OwnershipNode node = null;
+            PointNode node = null;
             NetworkNode member = null;
             try {
-                node = new OwnershipNode(records, new Incarnation(self, start), log, new SecureRandom().nextLong(),
-                                         OwnershipNode.Fault.NONE, this::send, steering(), plan.recovery());
+                node = new PointNode(records, new Incarnation(self, start), log, new SecureRandom().nextLong(),
+                                         PointNode.Fault.NONE, this::send, steering(), plan.recovery());
                 var receiver = node;
-                member = new NetworkNode(plan, index, directory, bind, log, this::viewed,
+                member = new NetworkNode(plan.group(), index,
+                                         DiskIdentity.load(WorldPlan.keys(directory), new SecureRandom(),
+                                                           WatchedIdentity.PASSWORD).member(), directory, bind, log, this::viewed,
                                          (from, message) -> sound(() -> receiver.receive(from, message)),
-                                         () -> records.write("votedOut"));
+                                         () -> records.write("votedOut"), Clock.system());
                 network = member;
                 if (begin(node, member)) {
                     end(node);
@@ -312,7 +314,7 @@ final class OwnershipNodeMain {
         }
 
         /** @return whether the entities move now; not if the process has been told to stop */
-        private boolean begin(OwnershipNode node, NetworkNode member) {
+        private boolean begin(PointNode node, NetworkNode member) {
             var all = Set.copyOf(plan.members());
             member.startView(start > 0);
             if (!reach("view", () -> start > 0 ? member.members().contains(self) : member.members().equals(all))) {
@@ -351,8 +353,8 @@ final class OwnershipNodeMain {
             return true;
         }
 
-        private OwnershipNode.Steering steering() {
-            return plan.flocks() == 0 ? OwnershipNode.Steering.NONE
+        private PointNode.Steering steering() {
+            return plan.flocks() == 0 ? PointNode.Steering.NONE
                                       : new Flocks(plan.flocks(), plan.flockRadius(), plan.speed(), Clock.system());
         }
 
@@ -374,7 +376,7 @@ final class OwnershipNodeMain {
             return true;
         }
 
-        private void tick(OwnershipNode node) {
+        private void tick(PointNode node) {
             var period = Duration.ofMillis(plan.tick()).toNanos();
             var due = new AtomicLong(System.nanoTime());
             ticker.scheduleAtFixedRate(() -> sound(() -> {
@@ -405,7 +407,7 @@ final class OwnershipNodeMain {
         }
 
         /** The entities of this node's region. Every node goes through the same ones, and creates its own. */
-        private Set<String> populate(OwnershipNode node) {
+        private Set<String> populate(PointNode node) {
             var space = space();
             var hosts = new HashMap<Object, Digest>();
             space.placement().forEach(e -> hosts.put(e.cell(), e.node()));
@@ -431,7 +433,7 @@ final class OwnershipNodeMain {
             Thread.ofVirtual().start(() -> threadLate.accumulateAndGet(System.nanoTime() - asked, Math::max));
         }
 
-        private void sample(OwnershipNode node, NetworkNode member) {
+        private void sample(PointNode node, NetworkNode member) {
             var now = System.nanoTime();
             var cpu = system().getProcessCpuTime();
             var traffic = traffic();
@@ -478,7 +480,7 @@ final class OwnershipNodeMain {
         }
 
         /** At the end all nodes stop the entities at one moment, and later write at one moment what they hold. */
-        private void end(OwnershipNode node) throws InterruptedException {
+        private void end(PointNode node) throws InterruptedException {
             var until = until();
             while (until == null) {
                 if (stop.await(100, TimeUnit.MILLISECONDS)) {

@@ -39,7 +39,7 @@ import java.util.stream.Stream;
  * A world of moving entities on the nodes of a {@link ChoamCluster}: Fireflies views, one CHOAM log, and on each node
  * the ownership maps and rules of RDR-025. Entities that walk into another node's region change owner through the log.
  * All nodes share one JVM, so times are those of this machine under this load; {@link #report} has figures for both.
- * What a node leaves out is in {@link OwnershipNode}. A node starts again only after the others have left it out.
+ * What a node leaves out is in {@link PointNode}. A node starts again only after the others have left it out.
  *
  * @author hal.hildebrand
  */
@@ -58,11 +58,11 @@ final class OwnershipSimulation implements AutoCloseable {
      * @param recovery  how the nodes take over from one that dies; null if they do not
      */
     record Settings(int nodes, int entities, double speed, Duration tick, Duration roundTrip, Duration timeout,
-                    Duration start, ChoamSettings choam, OwnershipNode.Fault fault, OwnershipNode.Recovery recovery) {
+                    Duration start, ChoamSettings choam, PointNode.Fault fault, OwnershipNode.Recovery recovery) {
 
         static Settings of(int nodes, int entities) {
             return new Settings(nodes, entities, 0.1, Duration.ofMillis(50), Duration.ZERO, Duration.ofSeconds(5),
-                                Duration.ofSeconds(30), ChoamSettings.standard(), OwnershipNode.Fault.NONE, null);
+                                Duration.ofSeconds(30), ChoamSettings.standard(), PointNode.Fault.NONE, null);
         }
 
         Settings withRoundTrip(Duration roundTrip) {
@@ -77,7 +77,7 @@ final class OwnershipSimulation implements AutoCloseable {
             return new Settings(nodes, entities, speed, tick, roundTrip, timeout, start, choam, fault, recovery);
         }
 
-        Settings withFault(OwnershipNode.Fault fault) {
+        Settings withFault(PointNode.Fault fault) {
             return new Settings(nodes, entities, speed, tick, roundTrip, timeout, start, choam, fault, recovery);
         }
     }
@@ -95,15 +95,15 @@ final class OwnershipSimulation implements AutoCloseable {
     private final PartitionableRouters        network    = new PartitionableRouters();
     private final DelayedRouters              delays;
     /** The present incarnation of each node; written by {@link ChoamCluster} as it makes a node. */
-    private final Map<Digest, OwnershipNode>  nodes      = new ConcurrentHashMap<>();
-    private final List<OwnershipNode>         past       = new ArrayList<>();
+    private final Map<Digest, PointNode>  nodes      = new ConcurrentHashMap<>();
+    private final List<PointNode>         past       = new ArrayList<>();
     /** Each entity and the incarnation that created it. */
     private final Map<String, Incarnation>    creators   = new HashMap<>();
     private final ConcurrentLinkedQueue<Long> late       = new ConcurrentLinkedQueue<>();
     /** How long new virtual threads waited before they ran: Delos's servers and submissions run on such threads. */
     private final ConcurrentLinkedQueue<Long> waits      = new ConcurrentLinkedQueue<>();
     private final ConcurrentLinkedQueue<Double> loads    = new ConcurrentLinkedQueue<>();
-    private final Map<OwnershipNode, ScheduledFuture<?>> ticking = new ConcurrentHashMap<>();
+    private final Map<PointNode, ScheduledFuture<?>> ticking = new ConcurrentHashMap<>();
     private final ConcurrentLinkedQueue<Throwable> broken = new ConcurrentLinkedQueue<>();
     private final ScheduledExecutorService    ticker;
     private final AtomicLong                  seeds      = new AtomicLong(42);
@@ -136,8 +136,8 @@ final class OwnershipSimulation implements AutoCloseable {
         var log = new ChoamOwnershipLog(files, settings.timeout());
         var before = nodes.get(member);
         var incarnation = new Incarnation(member, before == null ? 0 : before.incarnation().start() + 1);
-        nodes.put(member, new OwnershipNode(history, incarnation, log, seeds.getAndIncrement(),
-                                            settings.fault(), this::carry, OwnershipNode.Steering.NONE,
+        nodes.put(member, new PointNode(history, incarnation, log, seeds.getAndIncrement(),
+                                            settings.fault(), this::carry, PointNode.Steering.NONE,
                                             settings.recovery()));
         return log;
     }
@@ -171,10 +171,10 @@ final class OwnershipSimulation implements AutoCloseable {
         cluster.startChoam();
         cluster.requireActive(settings.start());
         cluster.nodes().forEach(this::attach);
-        require(await(settings.start(), () -> running().stream().allMatch(OwnershipNode::open)),
+        require(await(settings.start(), () -> running().stream().allMatch(PointNode::open)),
                 "The nodes' runs did not open");
         populate();
-        nodes.values().forEach(OwnershipNode::beginMeasuring);
+        nodes.values().forEach(PointNode::beginMeasuring);
         late.clear();
         ticker.scheduleAtFixedRate(this::sample, 0, 200, TimeUnit.MILLISECONDS);
         begunAt = System.nanoTime();
@@ -237,12 +237,12 @@ final class OwnershipSimulation implements AutoCloseable {
     }
 
     /** The present node of the member at the index. */
-    OwnershipNode node(int index) {
+    PointNode node(int index) {
         return nodes.get(cluster.node(index).member().getId());
     }
 
     /** The nodes that have not been stopped. */
-    List<OwnershipNode> running() {
+    List<PointNode> running() {
         return cluster.running().stream().map(n -> nodes.get(n.member().getId())).toList();
     }
 
@@ -298,17 +298,17 @@ final class OwnershipSimulation implements AutoCloseable {
         var target = cluster.node(index).member().getId();
         var others = running().stream().filter(n -> !n.incarnation().node().equals(target)).toList();
         others.forEach(n -> n.keepOneBatchOfMovesTo(target));
-        require(await(within, () -> others.stream().anyMatch(OwnershipNode::keptABatch)),
+        require(await(within, () -> others.stream().anyMatch(PointNode::keptABatch)),
                 "No node had a move to keep: " + describe());
     }
 
     void submitTheBatchesKept() {
-        running().forEach(OwnershipNode::submitTheBatchKept);
+        running().forEach(PointNode::submitTheBatchKept);
     }
 
     /** How many withdrawals the running nodes have seen take effect. */
     int withdrawn() {
-        return running().stream().mapToInt(OwnershipNode::withdrawn).sum();
+        return running().stream().mapToInt(PointNode::withdrawn).sum();
     }
 
     /** Cut these nodes off from the others. A node that has been left out joins again only by {@link #restart}. */
@@ -363,7 +363,7 @@ final class OwnershipSimulation implements AutoCloseable {
 
     private boolean settled(Map<Digest, OwnershipNode.Glance> glances) {
         var first = glances.values().iterator().next();
-        return (settings.recovery() == null || glances.keySet().containsAll(first.hosts())) && running().stream().allMatch(OwnershipNode::open) && glances.values()
+        return (settings.recovery() == null || glances.keySet().containsAll(first.hosts())) && running().stream().allMatch(PointNode::open) && glances.values()
                                                                           .stream()
                                                                           .allMatch(g -> g.undecided() == 0 && g.ticked()
                                                                                          && Arrays.equals(g.maps(),
@@ -479,7 +479,7 @@ final class OwnershipSimulation implements AutoCloseable {
         + "cpu: this process %.0f%%, the machine %.0f%%, heap=%dMB").formatted(
         settings.nodes(), cluster.founding().founders().size(), settings.entities(), settings.roundTrip().toMillis(),
         settings.tick().toMillis(), cores, startNanos / 1e9, seconds, handovers(), handovers() / seconds, history.rewound(), quantiles(history.undone()),
-        decisions.size(), Stream.concat(past.stream(), nodes.values().stream()).distinct().mapToInt(OwnershipNode::untimed).sum(),
+        decisions.size(), Stream.concat(past.stream(), nodes.values().stream()).distinct().mapToInt(PointNode::untimed).sum(),
         quantiles(decisions), quantiles(history.pauses()), quantiles(new ArrayList<>(late)),
         quantiles(new ArrayList<>(waits)), 100 * (processCpu() - cpuAtBegin) / 1e9 / seconds / cores,
         100 * loads.stream().mapToDouble(Double::doubleValue).average().orElse(Double.NaN),
@@ -507,7 +507,7 @@ final class OwnershipSimulation implements AutoCloseable {
     @Override
     public void close() {
         moving = false;
-        nodes.values().forEach(OwnershipNode::stop);
+        nodes.values().forEach(PointNode::stop);
         ticker.shutdownNow();
         try {
             ticker.awaitTermination(10, TimeUnit.SECONDS);

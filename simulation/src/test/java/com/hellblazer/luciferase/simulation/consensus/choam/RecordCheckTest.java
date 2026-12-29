@@ -8,7 +8,7 @@
 package com.hellblazer.luciferase.simulation.consensus.choam;
 
 import com.hellblazer.luciferase.simulation.consensus.choam.EntityHistory.Incarnation;
-import com.hellblazer.luciferase.simulation.consensus.choam.WorldPlan.Site;
+import com.hellblazer.luciferase.simulation.consensus.choam.GroupPlan.Site;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;

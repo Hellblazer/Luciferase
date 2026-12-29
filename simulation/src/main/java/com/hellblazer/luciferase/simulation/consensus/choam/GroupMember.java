@@ -13,6 +13,7 @@ import com.hellblazer.delos.choam.Parameters;
 import com.hellblazer.delos.choam.Parameters.BootstrapParameters;
 import com.hellblazer.delos.choam.Parameters.ProducerParameters;
 import com.hellblazer.delos.choam.Parameters.RuntimeParameters;
+import com.hellblazer.delos.context.Context;
 import com.hellblazer.delos.context.DynamicContext;
 import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
@@ -24,14 +25,20 @@ import java.time.Duration;
 import java.util.Collection;
 import java.util.List;
 import java.util.Set;
+import java.util.stream.Collectors;
 
 /**
- * One member of a group as the log's users see it: its view and its CHOAM. A node of a {@link ChoamCluster}, or a
- * {@link NetworkNode}, which has its process to itself. What the two have to make in the same way is made here.
+ * One member of a group as the log's users see it: its view and its CHOAM. A {@link NetworkNode}, or
+ * a node of a group that shares one process, in tests. What the two have to make in the same way is made here.
  *
  * @author hal.hildebrand
  */
-interface GroupMember {
+public interface GroupMember {
+
+    /** Of the contexts of all members alike: four rings, and so a committee of four with a majority of three. */
+    int    BIAS  = 3;
+    double P_BYZ = 0.1;
+
 
     View view();
 
@@ -39,7 +46,12 @@ interface GroupMember {
 
     /** The members of CHOAM's own context: those whose submissions this one accepts. */
     default Set<Digest> choamMembers() {
-        return ChoamCluster.members(choam().context());
+        return members(choam().context());
+    }
+
+    /** The member identifiers of a context. */
+    static Set<Digest> members(Context<?> context) {
+        return context.allMembers().map(m -> ((Member) m).getId()).collect(Collectors.toSet());
     }
 
     /** How many seats a committee has: one for each ring of a context. */
@@ -63,7 +75,7 @@ interface GroupMember {
         return DynamicContext.<Member>newBuilder()
                              .setId(id)
                              .setBias(bias)
-                             .setpByz(ChoamCluster.P_BYZ)
+                             .setpByz(P_BYZ)
                              .setCardinality(cardinality)
                              .build();
     }
