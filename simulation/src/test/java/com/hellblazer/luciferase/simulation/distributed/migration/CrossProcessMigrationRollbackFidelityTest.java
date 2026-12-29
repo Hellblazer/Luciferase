@@ -17,6 +17,7 @@
 
 package com.hellblazer.luciferase.simulation.distributed.migration;
 
+import com.hellblazer.luciferase.common.time.TestClock;
 import org.junit.jupiter.api.Test;
 
 import javax.vecmath.Point3d;
@@ -114,6 +115,16 @@ class CrossProcessMigrationRollbackFidelityTest {
         }
     }
 
+    /**
+     * A coordinator on a clock that stands still. On the system clock a stall in PREPARE times the phase out,
+     * which restores by another path and never reaches the COMMIT refusal and ABORT these tests are about.
+     */
+    private static CrossProcessMigration coordinator() {
+        var migration = new CrossProcessMigration(new IdempotencyStore(), new MigrationMetrics());
+        migration.setClock(new TestClock(1_000L));
+        return migration;
+    }
+
     @Test
     void abortRestoresRealEntityStateNotGarbage() throws Exception {
         var entityId = UUID.randomUUID().toString();
@@ -128,7 +139,7 @@ class CrossProcessMigrationRollbackFidelityTest {
         var source = new StatefulSource(sourceId, original);
         var dest = new FailingCommitDest(destId);
 
-        var migration = new CrossProcessMigration(new IdempotencyStore(), new MigrationMetrics());
+        var migration = coordinator();
 
         var result = migration.migrate(entityId, source, dest).get(60, TimeUnit.SECONDS);
 
@@ -167,7 +178,7 @@ class CrossProcessMigrationRollbackFidelityTest {
             new EntitySnapshot(entityId, new Point3d(1, 1, 1), "x", sourceId, 1L, 1L, 0L),
             false);
 
-        var migration = new CrossProcessMigration(new IdempotencyStore(), new MigrationMetrics());
+        var migration = coordinator();
         var result = migration.migrate(entityId, recordingSource, dest).get(60, TimeUnit.SECONDS);
 
         assertFalse(result.success());
@@ -197,7 +208,7 @@ class CrossProcessMigrationRollbackFidelityTest {
             new EntitySnapshot(entityId, new Point3d(2, 2, 2), "y", sourceId, 1L, 1L, 0L),
             false);
 
-        var migration = new CrossProcessMigration(new IdempotencyStore(), new MigrationMetrics());
+        var migration = coordinator();
 
         assertDoesNotThrow(() -> {
             var result = migration.migrate(entityId, recordingSource, dest).get(60, TimeUnit.SECONDS);
