@@ -28,6 +28,7 @@ import javax.vecmath.Point3d;
 import javax.vecmath.Vector3f;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Random;
@@ -63,6 +64,9 @@ class OwnershipNodeInputTest {
 
     private ChoamOwnershipLog log;
 
+    /** The entities whose states the node has sent, in order. */
+    private final List<String> sent = new ArrayList<>();
+
     private OwnershipNode node() {
         return node(directory);
     }
@@ -70,8 +74,7 @@ class OwnershipNodeInputTest {
     private OwnershipNode node(Path files) {
         log = new ChoamOwnershipLog(files, Duration.ofSeconds(1));
         return new OwnershipNode(new EntityHistory(), new Incarnation(SELF, 0), log, 1L, OwnershipNode.Fault.NONE,
-                                 (from, target, message) -> {
-                                 });
+                                 (from, target, message) -> sent.add(OwnershipCodec.decodeState(message).entityId()));
     }
 
     @Test
@@ -221,6 +224,30 @@ class OwnershipNodeInputTest {
         space = new OwnershipSpace(List.of(SELF, SENDER));
         node.attach(null, space);
         return node;
+    }
+
+    /**
+     * The first state is still waited for when the second entity moves: it is not sent with that move too. One that did so
+     * sent hundreds of states with each block for as long as their target was away.
+     */
+    @Test
+    void aStateGoesOutWithItsOwnMoveAndNotWithTheNext() {
+        var node = attached();
+        var run = applyMoves(node, List.of("e", "f"));
+        node.receive(SENDER, state("e"));
+        node.receive(SENDER, state("f"));
+        assertEquals(List.of(), sent);
+
+        giveBack(node, new BatchId(SELF, run, 1), "e");
+        assertEquals(List.of("e"), sent);
+        giveBack(node, new BatchId(SELF, run, 2), "f");
+        assertEquals(List.of("e", "f"), sent);
+    }
+
+    private void giveBack(OwnershipNode node, BatchId batch, String entity) {
+        node.decided(new Batch(Batch.FORMAT, batch, false, List.of(), null, 0,
+                               List.of(new Move(entity, 1, SELF, SENDER, bubbleOf(SENDER), STATE, null)), List.of(),
+                               List.of(new Arrival(entity, 1)), List.of(), 0), batch.sequence() + 3);
     }
 
     /** The owner of {@code e} says in this batch that it has the state of that version, and moves it to the other. */

@@ -135,10 +135,11 @@ final class OwnershipNodeMain {
         }
         var usual = WorldPlan.of(List.of(), number(options, "entities", 40 * endpoints.size()));
         var speed = options.remove("speed");
+        int gossip = number(options, "gossip", usual.gossip());
         var settings = new WorldPlan(List.of(), usual.entities(), speed == null ? usual.speed() : Double.parseDouble(speed),
                                      number(options, "tick", usual.tick()), number(options, "timeout", usual.timeout()),
                                      number(options, "viewGossip", usual.viewGossip()),
-                                     number(options, "gossip", usual.gossip()), number(options, "batch", usual.batch()),
+                                     gossip, number(options, "broadcast", gossip), number(options, "batch", usual.batch()),
                                      number(options, "epochLength", usual.epochLength()),
                                      number(options, "epochs", usual.epochs()),
                                      number(options, "unitTimeout", usual.unitTimeout()),

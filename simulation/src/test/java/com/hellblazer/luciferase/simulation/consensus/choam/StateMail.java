@@ -7,6 +7,7 @@
  */
 package com.hellblazer.luciferase.simulation.consensus.choam;
 
+import com.google.protobuf.ByteString;
 import com.hellblazer.delos.archipelago.Link;
 import com.hellblazer.delos.archipelago.ManagedServerChannel;
 import com.hellblazer.delos.archipelago.RoutableService;
@@ -28,7 +29,14 @@ import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.UncheckedIOException;
+import java.nio.ByteBuffer;
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BiConsumer;
 
@@ -39,6 +47,10 @@ import static io.grpc.MethodDescriptor.generateFullMethodName;
  * between them already. The receiver takes the sender from the certificate of the connection and not from the message.
  * <p>
  * A message that does not arrive is not sent again here: the node does that for as long as the log waits for the state.
+ * <p>
+ * There is one call at a time to a member, with all that waits for it by then, each message once. A node that starts
+ * again is sent hundreds of states over and over until it has caught up with the log, and a call for each took more of
+ * its processor than its log did.
  *
  * @author hal.hildebrand
  */
@@ -49,6 +61,8 @@ final class StateMail {
     /** After this the node will have sent the state again more than once. */
     private static final Duration WITHIN = Duration.ofSeconds(2);
 
+    /** The most messages in one call: far below what gRPC takes. */
+    private static final int                              AT_ONCE  = 1000;
     private static final byte[]                           RECEIVED = new byte[0];
     private static final MethodDescriptor<byte[], byte[]> SEND     = MethodDescriptor.newBuilder(new Bytes(), new Bytes())
                                                                                      .setType(MethodType.UNARY)
@@ -98,6 +112,8 @@ final class StateMail {
 
     private final Digest                                                   self;
     private final CommonCommunications<Letter, BiConsumer<Digest, byte[]>> connections;
+    /** What waits for each member that a call is going to. A member has an entry for as long as one of its calls does. */
+    private final Map<Digest, Set<ByteString>>                             waiting = new ConcurrentHashMap<>();
 
     /**
      * @param group    the group's identifier, the same on all its nodes
@@ -114,7 +130,7 @@ final class StateMail {
         return ServerServiceDefinition.builder(NAME).addMethod(SEND, ServerCalls.asyncUnaryCall((message, answer) -> {
             var from = router.getClientIdentityProvider().getFrom();
             routing.evaluate(answer, receiver -> {
-                receiver.accept(from, message);
+                open(message).forEach(each -> receiver.accept(from, each));
                 answer.onNext(RECEIVED);
                 answer.onCompleted();
             });
@@ -126,16 +142,72 @@ final class StateMail {
         return () -> definition(router, routing);
     }
 
+    /** The messages in one array of bytes, each after its length. */
+    static byte[] enclose(List<ByteString> messages) {
+        var all = ByteBuffer.allocate(messages.stream().mapToInt(m -> Integer.BYTES + m.size()).sum());
+        messages.forEach(m -> {
+            all.putInt(m.size());
+            m.copyTo(all);
+        });
+        return all.array();
+    }
+
+    /** What {@link #enclose} made one of. Of bytes that it did not make, those that can be read as messages. */
+    static List<byte[]> open(byte[] enclosed) {
+        var all = ByteBuffer.wrap(enclosed);
+        var messages = new ArrayList<byte[]>();
+        while (all.remaining() >= Integer.BYTES) {
+            var size = all.getInt();
+            if (size < 0 || size > all.remaining()) {
+                log.warn("Dropped the rest of a call of {} bytes: no message of {} is in it", enclosed.length, size);
+                break;
+            }
+            var message = new byte[size];
+            all.get(message);
+            messages.add(message);
+        }
+        return messages;
+    }
+
     /** Send the message, once, and do not wait for it. */
     void send(Member target, byte[] message) {
-        Thread.ofVirtual().start(() -> {
+        var starts = new boolean[1];
+        waiting.compute(target.getId(), (id, messages) -> {
+            starts[0] = messages == null;
+            var all = messages == null ? new LinkedHashSet<ByteString>() : messages;
+            all.add(ByteString.copyFrom(message));
+            return all;
+        });
+        if (starts[0]) {
+            Thread.ofVirtual().start(() -> deliver(target));
+        }
+    }
+
+    private void deliver(Member target) {
+        for (var next = take(target.getId()); !next.isEmpty(); next = take(target.getId())) {
             try (var letter = connections.connect(target)) {
                 if (letter != null) {
-                    letter.send(message);
+                    letter.send(enclose(next));
                 }
             } catch (StatusRuntimeException e) {
-                log.debug("A state did not get from: {} to: {}: {}", self, target.getId(), e.getStatus());
+                log.debug("{} states did not get from: {} to: {}: {}", next.size(), self, target.getId(),
+                          e.getStatus());
+            } catch (RuntimeException e) {
+                log.warn("{} states did not get from: {} to: {}", next.size(), self, target.getId(), e);
             }
+        }
+    }
+
+    /** The next messages for the member. If there are none, it has no entry any more, and the next message starts a call. */
+    private List<ByteString> take(Digest target) {
+        var next = new ArrayList<ByteString>();
+        waiting.computeIfPresent(target, (id, messages) -> {
+            for (var each = messages.iterator(); each.hasNext() && next.size() < AT_ONCE; ) {
+                next.add(each.next());
+                each.remove();
+            }
+            return next.isEmpty() ? null : messages;
         });
+        return next;
     }
 }
