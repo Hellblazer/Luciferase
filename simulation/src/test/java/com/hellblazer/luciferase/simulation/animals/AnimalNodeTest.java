@@ -269,4 +269,16 @@ class AnimalNodeTest {
         assertEquals(0, west.sent);
         assertThrows(IllegalArgumentException.class, () -> west.animals.step(0.02, west));
     }
+
+    @Test
+    void aWorldThatBeginsFromASaveGoesOnAfterItsTick() {
+        west.animals.begin(700);
+        west.animals.put(HUNTER, hunter(500));
+        west.step();
+        assertEquals(701, west.animals.tick());
+        assertEquals(List.of("701 [" + HUNTER + "]"), west.watched);
+
+        west.animals.begin(5);
+        assertEquals(701, west.animals.tick(), "ticks were used twice");
+    }
 }

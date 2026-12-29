@@ -192,7 +192,14 @@ public final class AnimalNode implements NodeWorld {
     }
 
     /** The tick of the last step. */
+    @Override
     public long tick() {
         return tick;
+    }
+
+    /** The random streams go on after the save's tick, so that none of its ticks is used twice. */
+    @Override
+    public void begin(long tick) {
+        this.tick = Math.max(this.tick, tick);
     }
 }
