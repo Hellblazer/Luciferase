@@ -23,8 +23,6 @@ import liquibase.resource.ClassLoaderResourceAccessor;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
-import java.lang.reflect.InvocationTargetException;
-import java.lang.reflect.Proxy;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.KeyStore;
@@ -33,79 +31,42 @@ import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.SQLException;
 import java.sql.Statement;
-import java.util.List;
-import java.util.concurrent.CopyOnWriteArrayList;
-import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Supplier;
+import java.util.function.UnaryOperator;
 
 /**
  * A member identity that lives in one directory: the keys in a JCEKS keystore, the key event log (KERL) in an H2 file
  * database written through Delos's {@code UniKERLDirect}, and the identifier in a file of its own. {@link #load} builds
  * the member from those files alone, so a restarted member keeps its digest (RDR-025 phase 1, D17).
  * <p>
- * The keystore password is fixed in the test. A deployment has to supply its own.
+ * The password is that of the keystore. The key event log is not secret.
  *
  * @author hal.hildebrand
  */
-final class DiskIdentity implements AutoCloseable {
+public final class DiskIdentity implements AutoCloseable {
 
     private static final String KEYSTORE   = "keys.jceks";
     private static final String KERL_DB    = "kerl";
     private static final String IDENTIFIER = "identifier.bin";
 
-    private static final Supplier<char[]> PASSWORD = () -> "phase-1-test".toCharArray();
-
     private final Connection                 connection;
     private final KERL.AppendKERL            kerl;
-    private final Watched                    watched;
     private final ControlledIdentifierMember member;
 
-    private DiskIdentity(Connection connection, Watched watched, ControlledIdentifierMember member) {
+    private DiskIdentity(Connection connection, KERL.AppendKERL kerl, ControlledIdentifierMember member) {
         this.connection = connection;
-        this.kerl = watched.kerl;
-        this.watched = watched;
+        this.kerl = kerl;
         this.member = member;
     }
 
-    /** The KERL as its users see it, counting the calls and recording every one made after the identity was closed. */
-    private static final class Watched {
-        private final KERL.AppendKERL kerl;
-        private final AtomicBoolean   closed     = new AtomicBoolean();
-        private final AtomicLong      calls      = new AtomicLong();
-        private final List<String>    afterClose = new CopyOnWriteArrayList<>();
-
-        private Watched(KERL.AppendKERL database) {
-            this.kerl = (KERL.AppendKERL) Proxy.newProxyInstance(KERL.AppendKERL.class.getClassLoader(),
-                                                                 new Class<?>[] { KERL.AppendKERL.class },
-                                                                 (proxy, method, args) -> {
-                if (method.getDeclaringClass() != Object.class) {
-                    calls.incrementAndGet();
-                    if (closed.get()) {
-                        afterClose.add(method.getName() + " by thread #" + Thread.currentThread().threadId());
-                    }
-                }
-                try {
-                    return method.invoke(database, args);
-                } catch (InvocationTargetException e) {
-                    throw e.getCause();
-                }
-            });
-        }
-    }
-
-    /** How many calls have been made on the KERL. */
-    long calls() {
-        return watched.calls.get();
-    }
-
-    /** The calls made on the KERL after {@link #close()}, each of which reached a shut down database. */
-    List<String> usesAfterClose() {
-        return List.copyOf(watched.afterClose);
-    }
-
     /** Make a new identity and write it into the empty directory. */
-    static DiskIdentity create(Path dir, SecureRandom entropy) {
+    public static DiskIdentity create(Path dir, SecureRandom entropy, Supplier<char[]> password) {
+        return create(dir, entropy, password, UnaryOperator.identity());
+    }
+
+    /** @param around what the member uses in place of the key event log */
+    static DiskIdentity create(Path dir, SecureRandom entropy, Supplier<char[]> password,
+                               UnaryOperator<KERL.AppendKERL> around) {
         try {
             Files.createDirectories(dir);
             var file = dir.resolve(KEYSTORE);
@@ -113,8 +74,8 @@ final class DiskIdentity implements AutoCloseable {
                 throw new IllegalStateException("An identity already exists in " + dir);
             }
             var keys = KeyStore.getInstance("JCEKS");
-            keys.load(null, PASSWORD.get());
-            var keyStore = new FileKeyStore(keys, PASSWORD, file.toFile());
+            keys.load(null, password.get());
+            var keyStore = new FileKeyStore(keys, password, file.toFile());
 
             var connection = open(dir);
             var database = new H2Database();
@@ -125,10 +86,10 @@ final class DiskIdentity implements AutoCloseable {
                 liquibase.update((String) null);
             }
             connection = open(dir);
-            var watched = new Watched(new UniKERLDirect(connection, DigestAlgorithm.DEFAULT));
-            var identifier = new StereotomyImpl(keyStore, watched.kerl, entropy).newIdentifier();
+            var kerl = around.apply(new UniKERLDirect(connection, DigestAlgorithm.DEFAULT));
+            var identifier = new StereotomyImpl(keyStore, kerl, entropy).newIdentifier();
             Files.write(dir.resolve(IDENTIFIER), identifier.getIdentifier().toIdent().toByteArray());
-            return new DiskIdentity(connection, watched, new ControlledIdentifierMember(identifier));
+            return new DiskIdentity(connection, kerl, new ControlledIdentifierMember(identifier));
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         } catch (Exception e) {
@@ -137,19 +98,25 @@ final class DiskIdentity implements AutoCloseable {
     }
 
     /** Build the member from the files in the directory and nothing else. */
-    static DiskIdentity load(Path dir, SecureRandom entropy) {
+    public static DiskIdentity load(Path dir, SecureRandom entropy, Supplier<char[]> password) {
+        return load(dir, entropy, password, UnaryOperator.identity());
+    }
+
+    /** @param around what the member uses in place of the key event log */
+    static DiskIdentity load(Path dir, SecureRandom entropy, Supplier<char[]> password,
+                               UnaryOperator<KERL.AppendKERL> around) {
         try {
             var keys = KeyStore.getInstance("JCEKS");
             try (var in = Files.newInputStream(dir.resolve(KEYSTORE))) {
-                keys.load(in, PASSWORD.get());
+                keys.load(in, password.get());
             }
-            var keyStore = new FileKeyStore(keys, PASSWORD, dir.resolve(KEYSTORE).toFile());
+            var keyStore = new FileKeyStore(keys, password, dir.resolve(KEYSTORE).toFile());
             var connection = open(dir);
-            var watched = new Watched(new UniKERLDirect(connection, DigestAlgorithm.DEFAULT));
+            var kerl = around.apply(new UniKERLDirect(connection, DigestAlgorithm.DEFAULT));
             var identifier = (SelfAddressingIdentifier) Identifier.from(
             Ident.parseFrom(Files.readAllBytes(dir.resolve(IDENTIFIER))));
-            var controlled = new StereotomyImpl(keyStore, watched.kerl, entropy).controlOf(identifier);
-            return new DiskIdentity(connection, watched, new ControlledIdentifierMember(controlled));
+            var controlled = new StereotomyImpl(keyStore, kerl, entropy).controlOf(identifier);
+            return new DiskIdentity(connection, kerl, new ControlledIdentifierMember(controlled));
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         } catch (Exception e) {
@@ -157,17 +124,16 @@ final class DiskIdentity implements AutoCloseable {
         }
     }
 
-    ControlledIdentifierMember member() {
+    public ControlledIdentifierMember member() {
         return member;
     }
 
-    KERL.AppendKERL kerl() {
+    public KERL.AppendKERL kerl() {
         return kerl;
     }
 
     @Override
     public void close() {
-        watched.closed.set(true);
         try (Statement statement = connection.createStatement()) {
             // Close the file database, so that a later load opens the files and not a live instance of them
             statement.execute("SHUTDOWN");

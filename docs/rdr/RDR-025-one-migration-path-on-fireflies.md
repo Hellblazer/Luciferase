@@ -664,7 +664,7 @@ Losing, repeating or delaying the message cannot change who owns the entity. It
 can only make the entity wait. Whether messages are batched per target and tick
 or sent at once is not decided.
 
-Amended on 2026-12-28: the test node takes waiting messages in together and
+Amended on 2026-12-28: the node takes waiting messages in together and
 keeps the newest of each entity from each sender; it does not queue one per
 message (`OwnershipNode`).
 
@@ -1565,7 +1565,10 @@ it is back a second later. If another member dies in that term, two of the four
 seats are silent, nothing is decided, and so no next committee is chosen either:
 the log stands still until the dead one comes back, though four of five nodes
 run. A takeover does not help, since it needs the log. `NetworkNode.seats` tells
-which seats have no key, and a node writes them down with each committee.
+which seats have no key, and a node writes them down with each committee. The next
+committee is chosen while the present one is in office. So the group stands a
+second loss only once a committee has begun after the member was back, with a key
+in every seat; a present committee with all its keys is not enough.
 
 #### Taking over a dead node's entities
 
@@ -2914,6 +2917,17 @@ The CHOAM implementation of `OwnershipLog` comes first, in main code: the
 `TransactionExecutor` that applies batches to the maps, the checkpointer and the
 restorer that write and read them, and the listener that passes view changes to
 `rotateViewKeys` in the order that E6 finds.
+
+That and a node are built (2026-12-29), in `simulation.consensus.choam`:
+`ChoamOwnershipLog`, `NetworkNode` for the member of the group on Delos's mutual
+TLS server, `DiskIdentity`, and `OwnershipNode`, which came from the tests of
+phase 1. `OwnershipNode` leaves its entities to a `NodeWorld`: that has their
+states and moves them, says which are born and which die, and asks before it
+moves one. A refused removal is asked for again until the log has decided it.
+What is left of this phase: the bubbles of `DistributedBubbleNode` as such a
+world, the decision on a copy of the maps, the operator's reassignment and entry
+point, padding members, the choice of the start mode and its refusals, and the
+tests that move.
 
 Then the node, in `DistributedBubbleNode`: a set of bubbles in place of the one
 it holds now, and the one tick described under "The node's tick". With it come

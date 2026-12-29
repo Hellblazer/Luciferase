@@ -12,7 +12,6 @@ import com.hellblazer.delos.context.DynamicContext;
 import com.hellblazer.delos.context.ViewChange;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.membership.Member;
-import com.hellblazer.delos.utils.Utils;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
@@ -61,9 +60,9 @@ class E6ViewChangeOrderTest {
             var older = cluster.nodes()
                                .stream()
                                .flatMap(n -> n.received().stream())
-                               .min(Comparator.comparingInt((ViewChange c) -> ChoamCluster.members(c.context()).size()))
+                               .min(Comparator.comparingInt((ViewChange c) -> GroupMember.members(c.context()).size()))
                                .orElseThrow();
-            assertTrue(ChoamCluster.members(older.context()).size() < cluster.nodes().size(),
+            assertTrue(GroupMember.members(older.context()).size() < cluster.nodes().size(),
                        "no view change with fewer members was delivered");
 
             cluster.nodes().forEach(n -> {

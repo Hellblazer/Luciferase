@@ -12,8 +12,7 @@ import java.util.TreeSet;
 
 /**
  * The entities that a node of a cluster has created, or got with a region before they ever moved, and that have not
- * left the world, and the way such a node is to
- * create one (RDR-025, "Entity identifiers"). No node uses it yet: the node of a cluster with a log is phase 3.
+ * left the world, and the way such a node creates one (RDR-025, "Entity identifiers").
  * <p>
  * No method takes an identifier for a new entity ({@link #came} takes those of entities that another node made), and
  * outside this package no minter can be chosen: the public constructors mint random UUIDs of version 7, and the clock that one of them takes sets only their time field. So

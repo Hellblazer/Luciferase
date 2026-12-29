@@ -43,7 +43,7 @@ import java.util.function.BiConsumer;
 import static io.grpc.MethodDescriptor.generateFullMethodName;
 
 /**
- * Brings the state messages of an {@link OwnershipNode} to nodes in other processes, over the connections that Delos has
+ * Brings messages, those of an {@link OwnershipNode} above all, to nodes in other processes, over the connections that Delos has
  * between them already. The receiver takes the sender from the certificate of the connection and not from the message.
  * <p>
  * A message that does not arrive is not sent again here: the node does that for as long as the log waits for the state.
@@ -54,21 +54,17 @@ import static io.grpc.MethodDescriptor.generateFullMethodName;
  *
  * @author hal.hildebrand
  */
-final class StateMail {
+public final class StateMail {
 
     private static final Logger   log    = LoggerFactory.getLogger(StateMail.class);
-    private static final String   NAME   = "luciferase.simulation.OwnershipStates";
+    /** The name of the service that carries the messages of the {@link OwnershipNode}s. */
+    static final String           STATES = "luciferase.simulation.OwnershipStates";
     /** After this the node will have sent the state again more than once. */
     private static final Duration WITHIN = Duration.ofSeconds(2);
 
     /** The most messages in one call: far below what gRPC takes. */
     private static final int                              AT_ONCE  = 1000;
     private static final byte[]                           RECEIVED = new byte[0];
-    private static final MethodDescriptor<byte[], byte[]> SEND     = MethodDescriptor.newBuilder(new Bytes(), new Bytes())
-                                                                                     .setType(MethodType.UNARY)
-                                                                                     .setFullMethodName(
-                                                                                     generateFullMethodName(NAME, "Send"))
-                                                                                     .build();
 
     /** The bytes are the message, as the node has encoded them. */
     private static final class Bytes implements MethodDescriptor.Marshaller<byte[]> {
@@ -89,10 +85,11 @@ final class StateMail {
     }
 
     /** One use of the connection to a member. */
-    private record Letter(ManagedServerChannel channel, Member member) implements Link {
+    private record Letter(ManagedServerChannel channel, Member member, MethodDescriptor<byte[], byte[]> method)
+    implements Link {
 
         private void send(byte[] message) {
-            ClientCalls.blockingUnaryCall(channel, SEND,
+            ClientCalls.blockingUnaryCall(channel, method,
                                           CallOptions.DEFAULT.withDeadlineAfter(WITHIN.toNanos(), TimeUnit.NANOSECONDS)
                                                              .withCallCredentials(channel.getCredentials()), message);
         }
@@ -115,19 +112,28 @@ final class StateMail {
     /** What waits for each member that a call is going to. A member has an entry for as long as one of its calls does. */
     private final Map<Digest, Set<ByteString>>                             waiting = new ConcurrentHashMap<>();
 
+    private static MethodDescriptor<byte[], byte[]> method(String name) {
+        return MethodDescriptor.newBuilder(new Bytes(), new Bytes())
+                               .setType(MethodType.UNARY)
+                               .setFullMethodName(generateFullMethodName(name, "Send"))
+                               .build();
+    }
+
     /**
+     * @param name     of the service, another one for each use of the group's connections
      * @param group    the group's identifier, the same on all its nodes
      * @param receiver told of each message that comes, with its sender
      */
-    StateMail(Router router, Member self, Digest group, BiConsumer<Digest, byte[]> receiver) {
+    StateMail(String name, Router router, Member self, Digest group, BiConsumer<Digest, byte[]> receiver) {
         this.self = self.getId();
-        this.connections = router.create(self, group, receiver, NAME, routing -> service(router, routing),
-                                         channel -> new Letter(channel, channel.getMember()), new Letter(null, self));
+        this.connections = router.create(self, group, receiver, name, routing -> () -> definition(name, router, routing),
+                                         channel -> new Letter(channel, channel.getMember(), method(name)),
+                                         new Letter(null, self, method(name)));
     }
 
-    private static ServerServiceDefinition definition(Router router,
+    private static ServerServiceDefinition definition(String name, Router router,
                                                       RoutableService<BiConsumer<Digest, byte[]>> routing) {
-        return ServerServiceDefinition.builder(NAME).addMethod(SEND, ServerCalls.asyncUnaryCall((message, answer) -> {
+        return ServerServiceDefinition.builder(name).addMethod(method(name), ServerCalls.asyncUnaryCall((message, answer) -> {
             var from = router.getClientIdentityProvider().getFrom();
             routing.evaluate(answer, receiver -> {
                 open(message).forEach(each -> receiver.accept(from, each));
@@ -135,11 +141,6 @@ final class StateMail {
                 answer.onCompleted();
             });
         })).build();
-    }
-
-    private static io.grpc.BindableService service(Router router,
-                                                   RoutableService<BiConsumer<Digest, byte[]>> routing) {
-        return () -> definition(router, routing);
     }
 
     /** The messages in one array of bytes, each after its length. */
@@ -170,7 +171,7 @@ final class StateMail {
     }
 
     /** Send the message, once, and do not wait for it. */
-    void send(Member target, byte[] message) {
+    public void send(Member target, byte[] message) {
         var starts = new boolean[1];
         waiting.compute(target.getId(), (id, messages) -> {
             starts[0] = messages == null;

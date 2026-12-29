@@ -33,13 +33,13 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class E3ViewBelowItsRingCountTest {
 
     private static final Duration GOSSIP = Duration.ofMillis(10);
-    private static final int      BIAS   = ChoamCluster.BIAS;
+    private static final int      BIAS   = GroupMember.BIAS;
     private static final Duration WAIT   = Duration.ofSeconds(30);
 
     @Test
     @Timeout(value = 60, unit = TimeUnit.SECONDS)
     void aViewFallenBelowItsRingCountAdmitsTheMemberAgain() throws Exception {
-        try (var cluster = new TestClusterBuilder().cardinality(4).bias(BIAS).pByz(ChoamCluster.P_BYZ).build()) {
+        try (var cluster = new TestClusterBuilder().cardinality(4).bias(BIAS).pByz(GroupMember.P_BYZ).build()) {
             var last = oneMemberStops(cluster, 4);
             var survivors = cluster.getViews().subList(0, last);
             assertEquals(4, survivors.getFirst().getContext().getRingCount(), "rings of a context of three");
@@ -56,7 +56,7 @@ class E3ViewBelowItsRingCountTest {
     @ValueSource(ints = { 5, 7 })
     @Timeout(value = 60, unit = TimeUnit.SECONDS)
     void aViewThatKeepsItsRingCountAdmitsTheMemberAgain(int members) throws Exception {
-        try (var cluster = new TestClusterBuilder().cardinality(members).bias(BIAS).pByz(ChoamCluster.P_BYZ).build()) {
+        try (var cluster = new TestClusterBuilder().cardinality(members).bias(BIAS).pByz(GroupMember.P_BYZ).build()) {
             var last = oneMemberStops(cluster, members);
 
             cluster.replaceMember(last, cluster.member(last));

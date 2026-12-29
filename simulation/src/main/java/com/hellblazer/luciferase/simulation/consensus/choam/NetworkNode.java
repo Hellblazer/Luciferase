@@ -37,6 +37,7 @@ import com.hellblazer.delos.stereotomy.Stereotomy;
 import com.hellblazer.delos.stereotomy.StereotomyValidator;
 import com.hellblazer.delos.stereotomy.Verifiers;
 import com.hellblazer.delos.stereotomy.identifier.SelfAddressingIdentifier;
+import com.hellblazer.luciferase.common.time.Clock;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import io.netty.handler.ssl.ClientAuth;
 import io.netty.handler.ssl.SslContext;
@@ -45,11 +46,9 @@ import org.slf4j.LoggerFactory;
 
 import java.nio.file.Path;
 import java.security.Provider;
-import java.security.SecureRandom;
 import java.security.cert.X509Certificate;
 import java.time.Duration;
 import java.time.Instant;
-import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
@@ -60,7 +59,7 @@ import java.util.stream.Collectors;
 /**
  * One member of a group whose others are in other processes, on this machine or another: a Fireflies view and a CHOAM on
  * Delos's mutual TLS server. Each side of a connection shows a certificate that its Delos identity has signed, and both
- * are checked against the identities in the {@link WorldPlan}.
+ * are checked against the identities in the {@link GroupPlan}.
  * <p>
  * Everything it keeps is in one directory, so a process that is started again there is the same member with its blocks,
  * its consensus keys and what it has voted on. It may start again only after the others have left it out of their views.
@@ -71,7 +70,7 @@ import java.util.stream.Collectors;
  *
  * @author hal.hildebrand
  */
-final class NetworkNode implements GroupMember, AutoCloseable {
+public final class NetworkNode implements GroupMember, AutoCloseable {
 
     private static final Logger logger = LoggerFactory.getLogger(NetworkNode.class);
 
@@ -79,14 +78,14 @@ final class NetworkNode implements GroupMember, AutoCloseable {
     private static final Duration CLOCKS_DIFFER = Duration.ofHours(1);
     private static final Duration VALID         = Duration.ofDays(365);
 
-    private final WorldPlan                  plan;
+    private final GroupPlan                  plan;
     private final int                        index;
-    private final DiskIdentity               identity;
     private final ControlledIdentifierMember member;
     private final Router                     router;
     private final Path                       votes;
     private final Verifiers                  verifiers;
     private final Runnable                   votedOut;
+    private final Clock                      clock;
     private final CHOAM                      choam;
     private final CompletableFuture<Void>    failure = new CompletableFuture<>();
     private final Consumer<Set<Digest>>      viewed;
@@ -96,32 +95,35 @@ final class NetworkNode implements GroupMember, AutoCloseable {
     private boolean                          closed; // guarded by this
 
     /**
-     * @param directory the node's own, with its identity in it
+     * @param index     the member's in the plan
+     * @param directory the node's own: it keeps its blocks and its votes there. The process's {@code user.home} is set to
+     *                  it, so a process can have one such node only
      * @param bind      the address to listen on, or null for the one the others call
      * @param executor  what the log is applied to
      * @param viewed    told of the members of each view that is handed to CHOAM
      * @param states    told of each state message that comes, with the node it is from
      * @param votedOut  told each time the others have voted this node out, before it joins them again
+     * @param clock     dates the certificate that the node shows the others
      */
-    NetworkNode(WorldPlan plan, int index, Path directory, String bind, ClusterExecutor executor,
-                Consumer<Set<Digest>> viewed, BiConsumer<Digest, byte[]> states, Runnable votedOut) {
+    public NetworkNode(GroupPlan plan, int index, ControlledIdentifierMember member, Path directory, String bind,
+                       ClusterExecutor executor, Consumer<Set<Digest>> viewed, BiConsumer<Digest, byte[]> states, Runnable votedOut, Clock clock) {
         this.plan = plan;
         this.index = index;
         this.viewed = viewed;
         // CHOAM's Session keeps what it knows of its transactions in the user's home
         System.setProperty("user.home", directory.toAbsolutePath().toString());
-        this.identity = DiskIdentity.load(WorldPlan.keys(directory), new SecureRandom());
-        this.member = identity.member();
+        this.member = member;
         var site = plan.sites().get(index);
         if (!member.getId().equals(site.id())) {
-            throw new IllegalArgumentException("The identity in " + directory + " is not that of node " + index);
+            throw new IllegalArgumentException("Member " + member.getId() + " is not node " + index + " of the plan");
         }
         this.votes = directory.resolve("view.votes");
         this.votedOut = votedOut;
         this.verifiers = Verifiers.from(plan.kerl());
+        this.clock = clock;
         this.router = router(bind == null ? site.endpoint() : bind, new StereotomyValidator(verifiers));
         this.view = newView();
-        var founding = GroupMember.founding(GroupMember.founders(plan.members(), ChoamCluster.BIAS), plan.choam(),
+        var founding = GroupMember.founding(GroupMember.founders(plan.members(), BIAS), plan.choam(),
                                             plan.nonce());
         var params = GroupMember.parameters(founding, plan.choam())
                                 .setMvBuilder(new MvStoreBuilder().setFileName(
@@ -132,16 +134,16 @@ final class NetworkNode implements GroupMember, AutoCloseable {
                                                        .setCommunications(router)
                                                        .setOnFailure(failure)
                                                        .setContext(GroupMember.context(view.getContext().getId(),
-                                                                                       ChoamCluster.BIAS,
+                                                                                       BIAS,
                                                                                        plan.sites().size()))
                                                        .build()));
-        this.mail = new StateMail(router, member, view.getContext().getId(), states);
+        this.mail = new StateMail(StateMail.STATES, router, member, view.getContext().getId(), states);
     }
 
     private View newView() {
         var made = new View(DynamicContext.<Participant>newBuilder()
-                                          .setBias(ChoamCluster.BIAS)
-                                          .setpByz(ChoamCluster.P_BYZ)
+                                          .setBias(BIAS)
+                                          .setpByz(P_BYZ)
                                           .setCardinality(plan.sites().size())
                                           .build(), member, plan.sites().get(index).endpoint(), EventValidation.NONE,
                             verifiers, router, Parameters.newBuilder().setMaxPending(20).setMaximumTxfr(5).build(),
@@ -154,12 +156,13 @@ final class NetworkNode implements GroupMember, AutoCloseable {
     }
 
     private Router router(String bind, CertificateValidator validator) {
-        var certificate = member.getCertificateWithPrivateKey(Instant.now().minus(CLOCKS_DIFFER), VALID,
+        var from = Instant.ofEpochMilli(clock.currentTimeMillis()).minus(CLOCKS_DIFFER);
+        var certificate = member.getCertificateWithPrivateKey(from, VALID,
                                                               SignatureAlgorithm.DEFAULT);
-        var endpoints = plan.sites().stream().collect(Collectors.toMap(WorldPlan.Site::id, WorldPlan.Site::endpoint));
+        var endpoints = plan.sites().stream().collect(Collectors.toMap(GroupPlan.Site::id, GroupPlan.Site::endpoint));
         var provider = new StandardEpProvider(EndpointProvider.reify(bind), ClientAuth.REQUIRE, validator,
                                               to -> endpoints.get(to.getId()));
-        return new MtlsServer(member, provider, from -> client(certificate), server(certificate)).router(
+        return new MtlsServer(member, provider, to -> client(certificate), server(certificate)).router(
         ServerConnectionCache.newBuilder().setTarget(200));
     }
 
@@ -190,10 +193,10 @@ final class NetworkNode implements GroupMember, AutoCloseable {
         };
     }
 
-    /** As in {@link ChoamCluster}: a change is handed on only while its members are still those of the view. */
+    /** A change is handed on only while its members are still those of the view. */
     private synchronized void feed(ViewChange change) {
-        var members = ChoamCluster.members(change.context());
-        if (members.equals(ChoamCluster.members(view.getContext()))) {
+        var members = GroupMember.members(change.context());
+        if (members.equals(GroupMember.members(view.getContext()))) {
             choam.rotateViewKeys(change);
             applied = members;
             viewed.accept(members);
@@ -206,7 +209,7 @@ final class NetworkNode implements GroupMember, AutoCloseable {
      * @param again whether the group exists already. If not, the first node of the plan starts it and the others ask that
      *              one until it answers; if so, this node asks all others
      */
-    void startView(boolean again) {
+    public void startView(boolean again) {
         router.start();
         join(again);
     }
@@ -220,7 +223,7 @@ final class NetworkNode implements GroupMember, AutoCloseable {
                         .toList();
         view.votedOut().thenRun(this::comeBack);
         view.start(() -> {
-        }, Duration.ofMillis(plan.viewGossip()), seeds);
+        }, plan.viewGossip(), seeds);
     }
 
     /**
@@ -243,20 +246,31 @@ final class NetworkNode implements GroupMember, AutoCloseable {
         }
     }
 
+    /**
+     * Another service between the members, over the same connections, for what need not go through the
+     * {@link OwnershipNode}. To be opened on every member before {@link #startView}.
+     *
+     * @param name     of the service, the same on all members
+     * @param receiver told of each message that comes, with the member it is from; on a thread of the connection
+     */
+    public StateMail open(String name, BiConsumer<Digest, byte[]> receiver) {
+        return new StateMail(name, router, member, view.getContext().getId(), receiver);
+    }
+
     /** Send a state message, once, and do not wait for it. Nothing is sent to a node that is not in the view. */
-    void send(Digest target, byte[] message) {
+    public void send(Digest target, byte[] message) {
         var to = view.getContext().getMember(target);
         if (to != null) {
             mail.send(to, message);
         }
     }
 
-    Digest id() {
+    public Digest id() {
         return member.getId();
     }
 
     /** The members of the last view that was handed to CHOAM; empty before the first. */
-    Set<Digest> members() {
+    public Set<Digest> members() {
         return applied;
     }
 
@@ -270,11 +284,11 @@ final class NetworkNode implements GroupMember, AutoCloseable {
      * @param seated those with a key
      * @param vacant those without
      */
-    record Seats(long height, Set<Digest> seated, Set<Digest> vacant) {
+    public record Seats(long height, Set<Digest> seated, Set<Digest> vacant) {
     }
 
     /** Empty before the node has the first block of the log. */
-    Optional<Seats> seats() {
+    public Optional<Seats> seats() {
         var began = choam.blockChainState().getView();
         if (began == null) {
             return Optional.empty();
@@ -289,7 +303,7 @@ final class NetworkNode implements GroupMember, AutoCloseable {
     }
 
     /** Completes if CHOAM reports that it has failed, or if the node could not join again after being voted out. */
-    CompletableFuture<Void> failure() {
+    public CompletableFuture<Void> failure() {
         return failure;
     }
 
@@ -303,7 +317,7 @@ final class NetworkNode implements GroupMember, AutoCloseable {
         return choam;
     }
 
-    /** Leaves the block store to the end of the process, as {@link ChoamCluster} says why it cannot be closed here. */
+    /** Leaves the block store to the end of the process, since CHOAM does not say when it has written its last block. */
     @Override
     public void close() {
         choam.stop();
