@@ -8,10 +8,12 @@
  */
 package com.hellblazer.luciferase.simulation.viz;
 
+import com.hellblazer.luciferase.common.time.TestClock;
 import com.hellblazer.luciferase.simulation.bubble.EnhancedBubble.EntityRecord;
 import com.hellblazer.luciferase.simulation.entity.EntityType;
 import com.hellblazer.luciferase.simulation.viz.camera.CameraFeed;
 import com.hellblazer.luciferase.simulation.viz.camera.CameraFrame;
+import com.hellblazer.luciferase.simulation.viz.camera.CameraTickets;
 import com.hellblazer.luciferase.simulation.viz.camera.CameraView;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -30,6 +32,7 @@ import java.nio.ByteOrder;
 import java.nio.channels.SocketChannel;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -61,8 +64,18 @@ class CameraServerTest {
         final WebSocket                       socket;
         private ByteBuffer partial = ByteBuffer.allocate(1 << 16).order(ByteOrder.LITTLE_ENDIAN);
 
+        String                                reason;
+
         Browser(HttpClient client, int port) {
-            socket = client.newWebSocketBuilder().buildAsync(URI.create("ws://localhost:" + port + "/ws/camera"), this).join();
+            this(client, port, null);
+        }
+
+        Browser(HttpClient client, int port, String ticket) {
+            var builder = client.newWebSocketBuilder();
+            if (ticket != null) {
+                builder.subprotocols("luciferase.ticket", ticket);
+            }
+            socket = builder.buildAsync(URI.create("ws://localhost:" + port + "/ws/camera"), this).join();
         }
 
         void camera(float x, float y, float z) {
@@ -88,6 +101,7 @@ class CameraServerTest {
 
         @Override
         public CompletionStage<?> onClose(WebSocket ws, int code, String reason) {
+            this.reason = reason;
             closed.complete(code);
             return null;
         }
@@ -285,6 +299,47 @@ class CameraServerTest {
             assertThrows(IllegalArgumentException.class, () -> PredatorPreyGridDemo.camerasFrom(
                 Map.of("predatorprey.cameraFeed", "/tmp/a", "predatorprey.cameraPort", bad)));
         }
+    }
+
+    /** Through real connections: who has no ticket or finds no room is told so, and a place is free again when a browser leaves. */
+    @Test
+    void letsInThoseWithATicketWhileThereIsRoom() throws Exception {
+        var path = folder.resolve("feed");
+        var key = Files.writeString(folder.resolve("key"), "a secret of thirty-two characters\n");
+        var clock = new TestClock(1_000_000L);
+        var door = CameraServer.doorFrom(Map.of("camera.ticketKey", key.toString(), "camera.maxViewers", "2"), clock);
+        var ticket = CameraTickets.of(key, clock).issue(Duration.ofHours(1));
+        try (var client = HttpClient.newHttpClient(); var feed = CameraFeed.open(path, 100);
+             var cameras = CameraServer.start(0, path, 0, CameraServer.Others.NONE, door)) {
+            await("the camera server follows", () -> get(client, cameras.port(), "/api/health").contains("\"simulation\":true"));
+            for (var wrong : new String[] { null, "4600.nonsense" }) {
+                var stranger = new Browser(client, cameras.port(), wrong);
+                assertEquals(1008, stranger.closed.get(10, TimeUnit.SECONDS));
+                assertEquals("ticket", stranger.reason);
+                assertTrue(stranger.messages.isEmpty(), "it learns nothing of the world");
+            }
+            var first = new Browser(client, cameras.port(), ticket);
+            assertEquals("luciferase.ticket", first.socket.getSubprotocol(), "or a browser would not accept the connection");
+            assertEquals(100f, first.next().getFloat(4));
+            new Browser(client, cameras.port(), ticket).next();
+            var third = new Browser(client, cameras.port(), ticket);
+            assertEquals(LATER, third.closed.get(10, TimeUnit.SECONDS));
+            assertEquals("full", third.reason);
+            first.socket.sendClose(WebSocket.NORMAL_CLOSURE, "").join();
+            await("the first has left", () -> get(client, cameras.port(), "/api/health").contains("\"cameras\":1"));
+            assertEquals(100f, new Browser(client, cameras.port(), ticket).next().getFloat(4));
+        }
+    }
+
+    @Test
+    void theDoorsPropertiesAreChecked() throws Exception {
+        assertNotNull(CameraServer.doorFrom(Map.of(), new TestClock(0L)));
+        var weak = Files.writeString(folder.resolve("weak"), "password");
+        for (var wrong : List.of(Map.of("camera.maxViewers", "0"), Map.of("camera.maxPerAddress", "many"),
+                                 Map.of("camera.trustedProxies", "proxy.example.org"), Map.of("camera.ticketKey", weak.toString()))) {
+            assertThrows(IllegalArgumentException.class, () -> CameraServer.doorFrom(wrong, new TestClock(0L)), wrong::toString);
+        }
+        assertThrows(IOException.class, () -> CameraServer.doorFrom(Map.of("camera.ticketKey", folder.resolve("none").toString()), new TestClock(0L)));
     }
 
     /** What the properties of a world on several machines may be; a mistake is said at the start, not found out later. */

@@ -15,6 +15,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import javax.vecmath.Point3f;
+import java.net.InetSocketAddress;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
@@ -38,7 +39,9 @@ import java.util.concurrent.atomic.AtomicInteger;
  * {@link #VERSION} of the format, two bytes of 0, then the edge of the world and how far a camera sees (two floats). The
  * browser sends where its camera is, three floats, whenever that changes. It gets nothing until it has said so once, and an
  * update ({@link CameraView}) with every published frame from then on. While there is no world to show, a connection is
- * closed with the code 1013, try again later.
+ * closed with the code 1013, try again later. So is one for which {@link CameraDoor} has no room, and one that lacks the
+ * ticket it asks for is closed with 1008. A browser shows its ticket as the second WebSocket protocol it offers, after
+ * {@link #TICKET_PROTOCOL}.
  * <p>
  * <b>Several camera servers.</b> Two more messages may come between the updates, each when what it says has changed. One
  * says where the camera belongs ({@link Place}): {@link #PLACE}, then 0 for here, 1 for a server that the browser is to connect to as
@@ -55,6 +58,9 @@ import java.util.concurrent.atomic.AtomicInteger;
 public final class CameraStream {
 
     public static final int VERSION = 2;
+
+    /** What a browser with a ticket offers first, as in {@code new WebSocket(url, [TICKET_PROTOCOL, ticket])}. */
+    static final String TICKET_PROTOCOL = "luciferase.ticket";
 
     private static final Logger   log          = LoggerFactory.getLogger(CameraStream.class);
     private static final int      WELCOME      = 0;
@@ -84,6 +90,7 @@ public final class CameraStream {
         List<String> addresses();
     }
 
+    private final CameraDoor          door;
     private final Map<String, Viewer> viewers     = new ConcurrentHashMap<>();
     private final AtomicInteger       connections = new AtomicInteger();
     private final AtomicBoolean       queued      = new AtomicBoolean();
@@ -97,11 +104,26 @@ public final class CameraStream {
     private volatile Runnable    arrival = () -> {
     };
 
+    /** For everyone. */
+    public CameraStream() {
+        this(CameraDoor.open());
+    }
+
+    public CameraStream(CameraDoor door) {
+        this.door = door;
+    }
+
     /** The handlers of the cameras' web socket. */
     public void configure(WsConfig ws) {
         ws.onConnect(ctx -> {
             ctx.session.setIdleTimeout(Duration.ofMinutes(5));
             ctx.session.setMaxBinaryMessageSize(CAMERA_BYTES);
+            var refusal = door.enter(ctx.sessionId(), ticket(ctx), peer(ctx), forwarded(ctx));
+            if (refusal != null) {
+                log.debug("A camera is not let in: {}", refusal);
+                ctx.closeSession(refusal.later ? LATER : VIOLATION, refusal.reason);
+                return;
+            }
             var viewer = new Viewer(ctx, connections.incrementAndGet());
             float world = worldSize;
             if (world > 0) {
@@ -110,7 +132,7 @@ public final class CameraStream {
             }
             // Asked again, for the world may have gone before the viewer was among those told
             if (worldSize == 0) {
-                viewers.remove(ctx.sessionId());
+                gone(ctx.sessionId());
                 ctx.closeSession(LATER, "no world");
                 return;
             }
@@ -129,6 +151,23 @@ public final class CameraStream {
             log.debug("Camera socket error for {}: {}", ctx.sessionId(), String.valueOf(ctx.error()));
             gone(ctx.sessionId());
         });
+    }
+
+    private static String ticket(WsContext ctx) {
+        var offered = ctx.header("Sec-WebSocket-Protocol");
+        var parts = offered == null ? new String[0] : offered.split(",");
+        return parts.length == 2 && parts[0].strip().equals(TICKET_PROTOCOL) ? parts[1].strip() : null;
+    }
+
+    private static String peer(WsContext ctx) {
+        var remote = ctx.session.getRemoteAddress();
+        return remote instanceof InetSocketAddress at && at.getAddress() != null ? at.getAddress().getHostAddress() : String.valueOf(remote);
+    }
+
+    private static String forwarded(WsContext ctx) {
+        // Every line, for a proxy may add its own after one that the browser made up
+        var lines = ctx.session.getUpgradeRequest().getHeaders("X-Forwarded-For");
+        return lines == null || lines.isEmpty() ? null : String.join(",", lines);
     }
 
     /** Opens the stream on a world with this edge, which the welcome holds. Until then a browser is told to come back. */
@@ -162,7 +201,7 @@ public final class CameraStream {
         worldSize = 0;
         latest = null;
         viewers.forEach((id, viewer) -> {
-            viewers.remove(id);
+            gone(id);
             viewer.ctx.closeSession(LATER, "no world");
         });
     }
@@ -196,6 +235,7 @@ public final class CameraStream {
     }
 
     private void gone(String session) {
+        door.leave(session);
         viewers.remove(session);
         if (viewers.isEmpty()) {
             // Whoever comes next gets a newer one.

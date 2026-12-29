@@ -9,9 +9,11 @@
 package com.hellblazer.luciferase.simulation.viz;
 
 import com.hellblazer.luciferase.common.time.Clock;
+import com.hellblazer.luciferase.simulation.viz.camera.CameraDoor;
 import com.hellblazer.luciferase.simulation.viz.camera.CameraFeed;
 import com.hellblazer.luciferase.simulation.viz.camera.CameraFeedReader;
 import com.hellblazer.luciferase.simulation.viz.camera.CameraStream;
+import com.hellblazer.luciferase.simulation.viz.camera.CameraTickets;
 import com.hellblazer.luciferase.simulation.viz.camera.CameraWorld;
 import io.javalin.Javalin;
 import org.slf4j.Logger;
@@ -49,6 +51,13 @@ import java.util.stream.Collectors;
  * listens at, and {@code camera.areaHost} the address of this machine it binds (default {@code 127.0.0.1}). Whoever reaches
  * that port sees the whole world without being asked who it is, so it belongs on a private network. {@code camera.address} is where
  * browsers find this server, as in {@code wss://one.example.org}: browsers go from one server to the next as their cameras do.
+ * <p>
+ * <b>Who may watch.</b> Everyone who reaches the port, unless told otherwise. {@code camera.maxViewers} is how many browsers
+ * may be connected at once, and {@code camera.maxPerAddress} how many from one address. Behind reverse proxies,
+ * {@code camera.trustedProxies} lists their addresses with commas between; without it all browsers seem to come from the
+ * proxy's. {@code camera.ticketKey} names a file with a secret text of at least 32 characters, the same for every camera
+ * server of the world: only browsers with a ticket made from it are then let in ({@link CameraTickets#main}). The page
+ * takes its ticket from the end of its address, {@code #ticket=...}, which browsers do not send to a web server.
  *
  * @author hal.hildebrand
  */
@@ -58,7 +67,7 @@ public final class CameraServer implements AutoCloseable {
 
     private static final Logger log = LoggerFactory.getLogger(CameraServer.class);
 
-    private final CameraStream     stream = new CameraStream();
+    private final CameraStream     stream;
     private final CameraWorld      world;
     private final CameraFeedReader reader;
     private final Javalin          app;
@@ -74,7 +83,8 @@ public final class CameraServer implements AutoCloseable {
         static final Others NONE = new Others(null, "", List.of());
     }
 
-    private CameraServer(int port, Path feed, int worldPort, Others others) {
+    private CameraServer(int port, Path feed, int worldPort, Others others, CameraDoor door) {
+        stream = new CameraStream(door);
         world = new CameraWorld(stream, others.listener(), others.address(), others.at(), Clock.system());
         reader = new CameraFeedReader(feed, world);
         app = Javalin.create(config -> {
@@ -99,13 +109,18 @@ public final class CameraServer implements AutoCloseable {
      * @param worldPort the port of this machine that shows the whole world, or 0
      */
     public static CameraServer start(int port, Path feed, int worldPort) {
-        return start(port, feed, worldPort, Others.NONE);
+        return start(port, feed, worldPort, Others.NONE, CameraDoor.open());
     }
 
     /** Like {@link #start(int, Path, int)}, for a world on several machines. */
     public static CameraServer start(int port, Path feed, int worldPort, Others others) {
+        return start(port, feed, worldPort, others, CameraDoor.open());
+    }
+
+    /** Like {@link #start(int, Path, int, Others)}, for those browsers that {@code door} lets in. */
+    public static CameraServer start(int port, Path feed, int worldPort, Others others, CameraDoor door) {
         EphemeralPortBinding.requireLoopbackPortFree(port);
-        var server = new CameraServer(port, feed, worldPort, others);
+        var server = new CameraServer(port, feed, worldPort, others, door);
         server.app.start(port);
         server.reader.start();
         log.info("Cameras: http://localhost:{}/predator-prey-camera.html", server.port());
@@ -162,6 +177,26 @@ public final class CameraServer implements AutoCloseable {
         return new Others(new ServerSocket(port, 50, InetAddress.getByName(properties.getOrDefault("camera.areaHost", "127.0.0.1"))), address, at);
     }
 
+    /** Lets in whom the properties say, or everyone. */
+    static CameraDoor doorFrom(Map<String, String> properties, Clock clock) throws IOException {
+        var key = properties.get("camera.ticketKey");
+        var proxies = properties.get("camera.trustedProxies");
+        return new CameraDoor(mostOf(properties, "camera.maxViewers"), mostOf(properties, "camera.maxPerAddress"),
+                              key == null ? null : CameraTickets.of(Path.of(key), clock),
+                              proxies == null ? List.of() : Arrays.stream(proxies.split(",")).map(String::strip).toList());
+    }
+
+    private static int mostOf(Map<String, String> properties, String property) {
+        var value = properties.get(property);
+        if (value == null) {
+            return Integer.MAX_VALUE;
+        }
+        if (!value.matches("[1-9]\\d{0,8}")) {
+            throw new IllegalArgumentException(property + ": \"" + value + "\" is not a number of browsers");
+        }
+        return Integer.parseInt(value);
+    }
+
     private static int portOf(String property, String value) {
         try {
             int port = Integer.parseInt(value);
@@ -183,15 +218,18 @@ public final class CameraServer implements AutoCloseable {
         }
         int port = args.length > 0 ? Integer.parseInt(args[0]) : Integer.getInteger("camera.port", DEFAULT_PORT);
         Others others;
+        CameraDoor door;
         try {
-            var properties = System.getProperties();
-            others = othersFrom(properties.stringPropertyNames().stream().collect(Collectors.toMap(name -> name, properties::getProperty)));
+            var system = System.getProperties();
+            var properties = system.stringPropertyNames().stream().collect(Collectors.toMap(name -> name, system::getProperty));
+            door = doorFrom(properties, Clock.system());
+            others = othersFrom(properties);
         } catch (IllegalArgumentException | IOException e) {
-            System.err.println("Not starting: " + e.getMessage());
+            System.err.println("Not starting: " + (e instanceof IOException ? e : e.getMessage()));
             System.exit(2);
             return;
         }
-        try (var server = start(port, Path.of(feed), Integer.getInteger("camera.worldPort", 0), others)) {
+        try (var server = start(port, Path.of(feed), Integer.getInteger("camera.worldPort", 0), others, door)) {
             Thread.currentThread().join();
         }
     }
