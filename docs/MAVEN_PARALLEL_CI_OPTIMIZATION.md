@@ -73,7 +73,7 @@ xvfb-run -a ./mvnw -batch-mode surefire:test -pl simulation -Pci-batch-N --file 
 | test-batch-4 | ci-batch-4 | distributed (top-level tests), distributed/integration, distributed/network, delos, consensus/committee, consensus/ownership, ghost, integration (the top-level simulation/integration package), topology (top-level classes only), animation, entity, persistence, scheduling, tick, examples |
 | test-batch-5 | ci-batch-5 | consensus/choam, in one surefire JVM (the profile pins it) |
 
-Each simulation batch has `timeout-minutes: 15`.
+Batches 1 to 4 have `timeout-minutes: 15` and `test-batch-5` has 20.
 
 ### Other modules (test-other-modules)
 
@@ -90,7 +90,7 @@ The render and portal overrides add `memory-intensive` (render) and `javafx` (po
 
 ## Timings
 
-Pull request run 52406328352 (2026-12-28, commit `048088514`) took about 21 minutes: compile (221 s), then `test-other-modules` (1026 s), the longest job. For job times, see `.github/CI_PERFORMANCE_METRICS.md`.
+Pull request run 52423710348 (2026-12-29, commit `34cd74095`) took about 16 minutes: compile (204 s), then `test-batch-5` (723 s), the longest job on that run. For job times, see `.github/CI_PERFORMANCE_METRICS.md`.
 
 ---
 
@@ -119,7 +119,7 @@ The root `pom.xml` lists Maven Central first, then the three GitHub Packages rep
 
 ## Troubleshooting
 
-**A batch times out.** The batch's `timeout-minutes` is 15 (simulation batches) or 20 (other modules). Raise it in `.github/workflows/maven.yml`, or split the batch's `<includes>` in the matching `ci-batch-N` profile.
+**A batch times out.** The job's `timeout-minutes` is 15 (simulation batches 1 to 4) or 20 (`test-batch-5` and other modules). Raise it in `.github/workflows/maven.yml`, or split the batch's `<includes>` in the matching `ci-batch-N` profile.
 
 **Tests pass in parallel locally but fail in CI.** Run the same batch locally with `-Pci-batch-N` and without `-T`, then check the test for shared static state or wall-clock use. Production code takes time from the `Clock` interface in `common`, not from `System.currentTimeMillis()`.
 

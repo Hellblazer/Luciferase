@@ -517,7 +517,8 @@ jobs:
   test-batch-5:
     needs: compile
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    # A hang guard, not a performance bound: the scenes take about 12 minutes, so 15 left room for under three 60 s guards.
+    timeout-minutes: 20
     outputs:
       summary: ${{ steps.summary.outputs.summary }}
     permissions:

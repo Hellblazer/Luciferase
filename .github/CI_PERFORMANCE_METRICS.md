@@ -1,6 +1,6 @@
 # CI performance metrics
 
-Last Updated: 2026-12-28
+Last Updated: 2026-12-29
 
 This file describes the workflow in `.github/workflows/maven.yml` (name "Java CI"), how long its jobs take, what its guards check and how to measure it again.
 
@@ -16,9 +16,11 @@ The workflow runs on pushes to `main` and on pull requests to `main`. A new push
 | test-batch-2 | simulation, `-Pci-batch-2` | 15 min |
 | test-batch-3 | simulation, `-Pci-batch-3` | 15 min |
 | test-batch-4 | simulation, `-Pci-batch-4` | 15 min |
-| test-batch-5 | simulation, `-Pci-batch-5`: the CHOAM cluster scenes in one test JVM | 15 min |
+| test-batch-5 | simulation, `-Pci-batch-5`: the CHOAM cluster scenes in one test JVM | 20 min |
 | test-other-modules | grpc, common, lucien, lucien-distributed, sentry, render, portal | 20 min |
 | build-status | the verdict and the per-module test floors | none set |
+
+`test-batch-5` has the longer limit because its scenes take about 12 minutes on one JVM and carry 60-second hang guards: 15 minutes left room for under three of them. The limit guards against a hang and is not a performance bound.
 
 The six test jobs run in parallel after compile. The package list of each simulation batch is in [TEST_FRAMEWORK_GUIDE.md](../TEST_FRAMEWORK_GUIDE.md#cicd-test-distribution).
 
@@ -28,32 +30,29 @@ The test jobs restore the compile job's cache, `~/.m2/repository` and every `tar
 
 ## Job times
 
-One pull request run of the current packages, and the median and range of five successful pushes to `main` before PR 516, all on 2026-12-28. None of the six includes the split: `test-batch-5` was not yet its own job, and the CHOAM scenes were the second step of `test-batch-2`.
+Run 52423710348 (pull request, commit `34cd74095`, 2026-12-29 UTC) is the first run of the current layout. The other two columns are from the layout before the split, when the CHOAM scenes were the second step of `test-batch-2`.
 
-| Job | Run 52406328352 (commit `048088514`) | Five runs of `main` before PR 516, median (range) |
-|-----|--------------------------------------|---------------------------------------------------|
-| changes | 6 s | 9 s (8 to 12) |
-| compile | 221 s | 195 s (150 to 227) |
-| test-batch-1 | 231 s | 279 s (268 to 320) |
-| test-batch-2, both steps | 765 s | not comparable |
-| test-batch-3 | 187 s | 186 s (176 to 194) |
-| test-batch-4 | 121 s | not comparable |
-| test-other-modules | 1026 s | 994 s (654 to 1018) |
-| build-status | 12 s | 13 s (11 to 17) |
+| Job | Run 52423710348, current layout | Before the split: run 52406328352 (commit `048088514`) | Before the split: five runs of `main` before PR 516, median (range) |
+|-----|---------------------------------|--------------------------------------------------------|---------------------------------------------------------------------|
+| changes | 8 s | 6 s | 9 s (8 to 12) |
+| compile | 204 s | 221 s | 195 s (150 to 227) |
+| test-batch-1 | 257 s | 231 s | 279 s (268 to 320) |
+| test-batch-2 | 46 s | 765 s, both steps | not comparable |
+| test-batch-3 | 182 s | 187 s | 186 s (176 to 194) |
+| test-batch-4 | 104 s | 121 s | not comparable |
+| test-batch-5 | 723 s | part of test-batch-2 | not comparable |
+| test-other-modules | 684 s | 1026 s | 994 s (654 to 1018) |
+| build-status | 14 s | 12 s | 13 s (11 to 17) |
 
-The five `main` runs are 52298798501, 52314654767, 52327236040, 52349246285 and 52376176379. They ran Delos 0.5.3, not 0.5.5, and had eight package groups in `test-batch-2` that PR 516 moved to `test-batch-4`, so their figures for those two jobs and for the CHOAM step are left out.
+Run 52423710348 took 16 min 13 s from the start of `changes` to the end of `build-status`, along the path changes, compile, `test-batch-5`, `build-status`; `test-other-modules` finished 40 s before `test-batch-5`. The `test-batch-5` test step took 697 s (124 tests) and the `test-batch-2` step 19 s (498 tests). The estimate for the `test-batch-5` job before it had run was 722 s. The compile job's "Check CI test coverage" step took 108 s of the 204 s. The first push to `main` with the split, run 52441048998, took 707 s for `test-batch-5`.
 
-Three later `main` runs, 52409718055, 52415279926 and 52416123307, failed in `test-batch-3` on `CrossProcessMigrationTest.testWeakReferenceGCRace`: a migration phase ran over its 100 ms bound. The change that splits `test-batch-2` also fixes that test.
+The split took `test-batch-2` from 765 to 790 s (runs 52406328352 and 52417619474) down to 46 s. The longest path is still compile, then the longer of `test-other-modules` and `test-batch-5`.
 
-Run 52406328352 took 21 min 26 s from the start of `changes` to the end of `build-status`, along the path changes, compile, `test-other-modules`, `build-status`. `test-other-modules` used 1026 s of its 1200 s limit; in its Maven reactor lucien took 10:20 and render 4:30. The compile job's "Check CI test coverage" step took 120 s of the 221 s. In `test-batch-2` the von and transport step took 16 s (498 tests) and the CHOAM step 689 s (124 tests).
+Job times vary by minutes between runs. `test-other-modules` took 684 s on run 52423710348, and 1026, 1008 and 989 s on runs 52406328352, 52416123307 and 52417619474, with no change to the sources or poms of its modules between those commits.
 
-## The split of test-batch-2
+The five `main` runs are 52298798501, 52314654767, 52327236040, 52349246285 and 52376176379. They ran Delos 0.5.3, not 0.5.5, and had eight package groups in `test-batch-2` that PR 516 moved to `test-batch-4`, so their figures for those two jobs and for the CHOAM scenes are left out.
 
-The split had not run when this was written. `test-batch-2` without the consensus step and `test-batch-5` are not yet measured.
-
-The estimate for `test-batch-5` is the consensus step's measured time plus the job's setup, from the step times of run 52406328352: 689 s for the CHOAM step plus 33 s (set up job 2, checkout 3, GraalVM 19, Maven wrapper 3, cache restore 5, post-restore 1; the new job has no apt step) is 722 s. With the seconds between steps and variation between runners, that is 720 to 750 s of its 900 s limit.
-
-The split leaves the end-to-end time unchanged on a run like 52406328352, where compile then `test-other-modules` (1026 s of its 1200 s limit) is the longest path. `test-other-modules` is not always that long: on `main` run 52298798501 it took 654 s and the old `test-batch-2`, at 746 s, ended last. On such a run `test-batch-5` ends last, and the split saves only what left the job, the 16 s von and transport step and the 21 s apt step.
+Three later `main` runs, 52409718055, 52415279926 and 52416123307, failed in `test-batch-3` on `CrossProcessMigrationTest.testWeakReferenceGCRace`: a migration phase ran over its 100 ms bound. PR 524, which split `test-batch-2`, also fixed that test.
 
 ## What the guards check
 
