@@ -265,7 +265,9 @@ class SocketConnectionManagerTest {
 
         client.sendToProcess("server", testMsg);
 
-        assertTrue(latch.await(2, TimeUnit.SECONDS), "Should receive message within timeout");
+        // A wait for the server thread, not a bound: the first message pays for protobuf start-up, which took
+        // 2.9 s on a loaded machine (2026-12-29).
+        assertTrue(latch.await(10, TimeUnit.SECONDS), "Should receive the message");
         assertNotNull(received.get(), "Should receive message");
         assertEquals("JoinRequest", received.get().type(), "Message type should match");
     }
