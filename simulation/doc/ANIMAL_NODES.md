@@ -1,0 +1,86 @@
+# Animal nodes: the predator/prey world on several machines
+
+**Last Updated**: 2026-12-29
+**Status**: Current
+
+`AnimalNodeMain` is one node of a predator/prey world that is spread over at least five processes, one to a machine.
+Each node runs the animals of its own stretch of the world. An ownership log (RDR-025) decides which node runs an animal
+that crosses a border, and when a node dies the others go on with its animals. See
+[OWNERSHIP_NODES.md](OWNERSHIP_NODES.md) for the log and its settings.
+
+## Pack it
+
+```bash
+simulation/scripts/bundle-ownership-nodes.sh
+```
+
+A machine needs only Java 25 to run what is in `simulation/target/ownership-nodes.tar.gz`. The commands below are given
+in the unpacked directory.
+
+## Prepare a world
+
+```bash
+./animal-node prepare world nodes=10.0.0.1:7000,10.0.0.2:7000,10.0.0.3:7000,10.0.0.4:7000,10.0.0.5:7000
+```
+
+`world/plan.properties` is the same for every node and holds no secret. `world/node-<i>` holds the keys of node `i` with
+their password: whoever can read it can be that node. Copy to machine `i` the plan and `node-<i>` only, in the same
+places.
+
+Settings are given to `prepare` as `name=value`; times are in ms:
+
+| Name | Default | Meaning |
+| --- | --- | --- |
+| `seed` | 42 | of the animals |
+| `prey` | 120 | prey in each of the 12 groups |
+| `scattered` | 524 | prey in no group |
+| `hunters` | 36 | |
+| `lag` | 2 | ticks of 50 ms that a message between two nodes is expected to take at most |
+| `patience` | 20 | ticks after which a node that says nothing is left out of account |
+| `lease` | 20000 | how long a node runs its animals without the log having heard from it |
+| `viewGossip` | 10 | between two gossip rounds of Fireflies |
+| `gossip` | 250 | between two gossip rounds of a CHOAM producer |
+| `broadcast` | 100 | between two rounds in which blocks are passed on |
+| `batch` | 15 | between two batches of a producer |
+| `timeout` | 5000 | after which a submission to the log is made again |
+
+## Run it
+
+On machine `i`:
+
+```bash
+./animal-node run world 0
+```
+
+`bind=HOST:PORT` is for a machine that listens at another address than the plan names. `starts=SECONDS` (default 120) is
+how long a node waits for each step of the start, such as for the others to be there. `camera=FILE` opens a camera feed.
+
+A node writes its births, deaths and a line a second to `world/node-<i>/records-<start>.txt`. A TERM stops it.
+
+- **A node that dies:** the others take over its animals once its lease has run out, some 24 seconds after with the
+  default. What it did in its last second or two is undone.
+- **A node that comes back** joins the group again, but has no region and runs no animal until the next takeover.
+- **All nodes stopped:** the group does not form again. Prepare a new world. The same is true if the first start fails on
+  some nodes after they have all seen each other.
+- **A node that cannot keep up** leaves ticks out, so its animals go slower.
+
+## Watch it
+
+Each machine can have a camera server beside its node, which a crash or a crowd of viewers doesn't bring to the node:
+
+```bash
+./animal-node run world 0 camera=/tmp/animals.sock
+JAVA_OPTS="-Dcamera.feed=/tmp/animals.sock" ./camera-server 7082
+```
+
+The camera page at port 7082 shows the animals of that node only.
+
+## Check that no animal is lost
+
+1. Make the file `rest` in each node's directory (`touch world/node-0/rest`). The animals then stand still.
+2. After some seconds each node has listed the animals it holds in `held.txt`.
+3. Collect the `node-<i>` directories in one place and run `./animal-node check world`, with `absent=2` if node 2 died
+   for good. Its records are needed too.
+
+The check counts all births and deaths against what is held. It ends with 0 if no animal is missing, back from the dead
+or on two nodes. It leaves out what a dead node did in its last 3 seconds.

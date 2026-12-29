@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# Runs AnimalNodeMain from the bundle this script is in. JAVA_OPTS sets the heap, for example -Xmx2g.
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+JAVA="${JAVA_HOME:+$JAVA_HOME/bin/}java"
+# exec, so that a signal reaches it
+# shellcheck disable=SC2086
+exec "$JAVA" -XX:+ExitOnOutOfMemoryError ${JAVA_OPTS:-} -Dlogback.configurationFile="$HERE/ownership-node-logback.xml" \
+    -cp "$HERE/classes:$HERE/lib/*" \
+    com.hellblazer.luciferase.simulation.animals.AnimalNodeMain "$@"
