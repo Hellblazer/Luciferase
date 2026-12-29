@@ -33,7 +33,7 @@ Sprint A required five consecutive clean CI runs. Run sequentially, that was 2-2
 Run compile once, then run the test batches in parallel, following the Delos repository pattern:
 
 1. **One compile job** builds all modules once and saves the Maven cache under a commit-specific key.
-2. **Six test jobs** run in parallel: five simulation batches and one job for the other modules. A fifth batch of consensus and ghost tests was folded into batch 4 on 2026-12-20 (Luciferase-8znoq.85). The fifth batch of today holds the `consensus/choam` cluster scenes, which have their own job because they run for about eleven minutes on one test JVM.
+2. **Six test jobs** run in parallel: five simulation batches and one job for the other modules. A fifth batch of consensus and ghost tests was folded into batch 4 on 2026-12-20 (Luciferase-8znoq.85). The fifth batch of today holds the `consensus/choam` cluster scenes, which have their own job because they run for about twelve minutes on one test JVM.
 3. **One aggregator job** (`build-status`) reports the combined result. It runs with `if: always()`.
 4. **Maven Central first** in the repository list, so dependency resolution does not wait on GitHub Packages.
 
@@ -67,7 +67,7 @@ The simulation tests are in five Maven profiles, `ci-batch-1` to `ci-batch-5` in
 | 5 | `ci-batch-5` | consensus/choam, in one surefire JVM (the profile pins it) |
 | Other | none (module list) | grpc, common, lucien, lucien-distributed, sentry, render, portal |
 
-Timings from the first clean run (commit 94e31da, 2026-01-13): batch 1 1m07s, batch 2 8m42s, batch 3 4m31s, batch 4 8m28s, batch 5 48s, other modules 3m15s. Batches 2 and 4 set the total then. Batch 5 in that list was the former consensus and ghost batch. On run 52406328352 (2026-12-28) the job for the other modules set the total.
+Timings from the first clean run (commit 94e31da, 2026-01-13): batch 1 1m07s, batch 2 8m42s, batch 3 4m31s, batch 4 8m28s, batch 5 48s, other modules 3m15s. Batches 2 and 4 set the total then. Batch 5 in that list was the former consensus and ghost batch. On run 52423710348 (2026-12-29) `test-batch-5` set the total.
 
 ---
 
@@ -92,7 +92,7 @@ The `-pl` arguments take Maven module names (directories with a `pom.xml`). The 
 ### 4. Workflow structure
 
 - `needs: compile` on every test job, and `compile` needs `changes`, which skips both on a documentation-only change.
-- `timeout-minutes` set per job (15 for the simulation batches, 20 for the other modules).
+- `timeout-minutes` set per job (15 for batches 1 to 4, 20 for `test-batch-5` and for the other modules).
 - `if: always()` on the aggregator, so it reports even when a test job fails.
 - `xvfb-run -a` on the test commands, for the JavaFX and portal tests, except `test-batch-5`.
 - Test commands: `./mvnw -batch-mode surefire:test -pl simulation -Pci-batch-N`. The other-modules job runs `-pl grpc,common,lucien,lucien-distributed,sentry,render,portal`, with the excluded groups passed as `-Drender.excludedGroups` and `-Dportal.excludedGroups`.
@@ -138,7 +138,7 @@ Sprint A's five-run wait was estimated at 2-2.5 hours sequential against about 1
 1. Failures are spread across several jobs, so a developer must read more than one log.
 2. A cache miss fails the test jobs; they do not compile. "Re-run failed jobs" fails again on a miss, and "Re-run all jobs" runs the compile job again and saves the entry.
 3. Six concurrent test jobs use more runner minutes than one job.
-4. After compile, the longest test job sets the total time, and it need not be a simulation batch: on run 52406328352 it was `test-other-modules`. Job times have to be reviewed as tests are added.
+4. After compile, the longest test job sets the total time, and it need not be a simulation batch: it is `test-other-modules` on some runs and `test-batch-5` on others. Job times have to be reviewed as tests are added.
 
 ### Mitigation
 

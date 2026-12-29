@@ -129,7 +129,7 @@ Figures come from [lucien/doc/PERFORMANCE_METRICS_MASTER.md](lucien/doc/PERFORMA
 | k-NN cache hit | No figure. The 50-102x of 2025-12-06 came from a cache that returned other points' answers (noted 2026-12-22); a hit now needs the same query point repeated with no write in between, and has not been re-measured | "k-NN results and caching (2025-12-06)" |
 | 12-DOP tet-vs-tet filter (`mayIntersectTet12DOP`) | No speedup claim. The 27.5x figure compared a conservative filter with an exact SAT test, and no benchmark in the tree reproduces it | "12-DOP exact containment (RDR-002, March 2026)" |
 | 12-DOP point containment | About 4.2 ns (11 ops). Unverified, as above | "12-DOP exact containment (RDR-002, March 2026)" |
-| CI test jobs | 5 simulation test batches plus one job for the other modules, run in parallel; about 21 minutes end to end | [.github/CI_PERFORMANCE_METRICS.md](.github/CI_PERFORMANCE_METRICS.md); run 52406328352, 2026-12-28, made before the fifth batch became its own job |
+| CI test jobs | 5 simulation test batches plus one job for the other modules, run in parallel; about 16 minutes end to end | [.github/CI_PERFORMANCE_METRICS.md](.github/CI_PERFORMANCE_METRICS.md); run 52423710348, 2026-12-29 |
 
 ## Simulation
 
