@@ -15,6 +15,8 @@ import com.hellblazer.delos.ethereal.memberships.comm.GossiperClient;
 import com.hellblazer.delos.ethereal.memberships.comm.GossiperServer;
 import com.hellblazer.delos.ethereal.memberships.comm.GossiperService;
 import com.hellblazer.delos.ethereal.proto.ContextUpdate;
+import com.hellblazer.delos.ethereal.proto.EpochAnswer;
+import com.hellblazer.delos.ethereal.proto.EpochAsked;
 import com.hellblazer.delos.ethereal.proto.Gossip;
 import com.hellblazer.delos.ethereal.proto.Update;
 import com.hellblazer.delos.utils.Utils;
@@ -105,38 +107,22 @@ class ChoamClusterTest {
     }
 
     /**
-     * Bias 2, the default of Delos's contexts and of {@code TestClusterBuilder}, gives four members a committee of three.
-     * A founding takes 3f + 1 or 3f + 2 founders, so the committee's three are refused. With all four named, the group
-     * is formed and decides under the founders, and the view after theirs is not assembled: assembly is tried and finds
-     * no majority. The clusters above, on bias 3, go from view to view.
+     * Bias 2, the default of Delos's contexts, gives four members a committee of three. A founding takes 3f + 1 or 3f + 2
+     * founders, so the committee's three are refused. With all four named the cluster gets as far as its views, and a
+     * Fireflies view refuses a context with a bias below 3 (Delos 0.5.4).
      */
     @Test
     @Timeout(value = 60, unit = TimeUnit.SECONDS)
-    void fourMembersOnBiasTwoNeedFourFoundersAndAssembleNoViewAfterTheirs(@WorkDirectory Path dir) throws Exception {
+    void aViewNeedsABiasOfAtLeastThree(@WorkDirectory Path dir) {
         var refused = assertThrows(IllegalArgumentException.class,
                                    () -> ChoamCluster.builder(dir.resolve("three")).bias(2).build());
         assertTrue(refused.getMessage().contains("3f + 1"), refused.getMessage());
 
-        try (var assembly = new LogWatch("com.hellblazer.delos.choam.ViewAssembly");
-             var cluster = ChoamCluster.builder(dir.resolve("four"))
-                                       .bias(2)
-                                       .founders(4)
-                                       .settings(ChoamSettings.standard().withEpochs(15, 6))
-                                       .start()) {
-            var context = cluster.node(0).view().getContext();
-            assertEquals(3, context.bftSubset(context.getId()).size(), "the committee of a view");
-            var view = cluster.node(0).choam().getViewId();
-            assertTrue(cluster.submitUntilApplied(cluster.nodes(), cluster.nodes(), List.of(1L), WAIT),
-                       cluster.states());
-
-            // each of the four says so once in a round of assembly: two rounds' worth
-            assertTrue(Utils.waitForCondition(20_000, 100, () -> assembly.containing("No majority views").size() >= 8),
-                       "the next view was not tried: " + cluster.states());
-
-            assertTrue(cluster.submitUntilApplied(cluster.nodes(), cluster.nodes(), List.of(2L), WAIT),
-                       "the founders' view decides no longer: " + cluster.states());
-            assertEquals(view, cluster.node(0).choam().getViewId(), "a later view began: " + cluster.states());
-        }
+        var view = assertThrows(RuntimeException.class,
+                                () -> ChoamCluster.builder(dir.resolve("four")).bias(2).founders(4).build());
+        var cause = view.getCause();
+        assertTrue(cause instanceof IllegalArgumentException && cause.getMessage().contains("bias of the context of a View"),
+                   view + " caused by " + cause);
     }
 
     @Test
@@ -349,6 +335,11 @@ class ChoamClusterTest {
             public Update gossip(Gossip request, Digest from) {
                 served.countDown();
                 throw new RejectedExecutionException("left unanswered");
+            }
+
+            @Override
+            public EpochAnswer ordered(EpochAsked asked, Digest from) {
+                return EpochAnswer.getDefaultInstance();
             }
 
             @Override

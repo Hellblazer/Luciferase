@@ -11,13 +11,20 @@ import com.hellblazer.delos.membership.Member;
 import com.hellblazer.delos.utils.Utils;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.LongStream;
+import java.util.stream.Stream;
 
 import static com.hellblazer.luciferase.simulation.consensus.choam.RejoinScenario.height;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -32,6 +39,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * @author hal.hildebrand
  */
 class E3MembershipLossTest {
+
+    private static final Logger log = LoggerFactory.getLogger(E3MembershipLossTest.class);
 
     private static final Duration WAIT = Duration.ofSeconds(20);
     private static final Duration NONE = Duration.ofSeconds(5);
@@ -103,65 +112,83 @@ class E3MembershipLossTest {
     }
 
     /**
-     * Two of four lose their stores, and the group cannot go on: the consensus keys of two of the four seats are lost,
-     * and a new view needs three. Losing one is covered, losing two means a new founding. That is the criterion's point.
+     * Two of four stop, and once the other two have voted on a view without them it is too late to come back: a view
+     * changes on the votes of three of its four observers, so no further view is installed, and neither returned member
+     * is given one (Delos ADR-0023, and "A Group That Has Lost Too Many Voters" in its recovery guide). Both start their
+     * CHOAM again, each with the identity read back from its disk and with its votes, and nothing is decided through
+     * them or through the two that ran on. Up to Delos 0.5.3 the two were admitted to a later view and got the log.
      * <p>
-     * The returned members do get the log. On Delos 0.5.3 each takes the genesis of its founding, which is valid because
-     * a quorum of the founders has certified it or more than t members report it, and goes on from it, there being no
-     * later checkpoint (Delos ADR-0020, "Taking the genesis"). Each block it replays is checked against the
-     * certifications of the committee of its view, so it does not matter how few hand it over, and two survivors cannot
-     * add a block: the returned members end at the survivors' height, as clients with no seat. Delos intends this
-     * (ADR-0020 and the code). After a later checkpoint a returned member would join from that instead, so the test
-     * asserts that there is none. On 0.5.2 the returned members got no log.
+     * With their stores kept each has the log it had, from its own disk. The guide's way out is then to stop all four
+     * and start them as one group, which no test here does. With empty stores they get no log, and there is no way out:
+     * two stores are no quorum of the committee, and the guide says the chain cannot go on.
      */
-    @Test
+    @ParameterizedTest(name = "stores kept: {0}")
+    @ValueSource(booleans = { true, false })
     @Timeout(value = 60, unit = TimeUnit.SECONDS)
-    void twoOfFourBackWithEmptyStoresAndTheirIdentitiesGetTheLogButNothingMoreIsDecided(@WorkDirectory Path dir)
-    throws Exception {
+    void twoOfFourStoppedAreNotTakenBackWhileTheOtherTwoRun(boolean kept, @WorkDirectory Path dir) throws Exception {
         var files = List.of(dir.resolve("first"), dir.resolve("second"));
         var disks = new ArrayList<DiskIdentity>();
         var reloaded = new ArrayList<DiskIdentity>();
         files.forEach(f -> disks.add(DiskIdentity.create(f, ChoamCluster.entropy(111 + disks.size()))));
         var builder = ChoamCluster.builder(dir).viewGossip(ChoamCluster.QUICK_VIEWS);
         disks.forEach(builder::diskMember);
-        try (var cluster = builder.start()) {
+        try (var fireflies = new LogWatch("com.hellblazer.delos.fireflies.View");
+             var cluster = builder.start()) {
             var gone = disks.stream().map(d -> cluster.nodeOf(d.member().getId()).index()).toList();
             var ids = disks.stream().map(d -> d.member().getId()).toList();
-            var survivor = cluster.nodes().stream().filter(n -> !gone.contains(n.index())).findFirst().orElseThrow();
+            var survivors = cluster.nodes().stream().filter(n -> !gone.contains(n.index())).toList();
+            var before = LongStream.range(0, 10).boxed().toList();
             load(cluster, 0, 10);
 
             gone.forEach(cluster::stop);
             disks.forEach(DiskIdentity::close);
             disks.clear();
-            assertEquals(-1, cluster.firstDecided(survivor, NONE), "two of four decided: " + cluster.states());
-            var at = height(survivor);
-            // a precondition of what is asserted of the returned members: block 1, the first checkpoint, is the only one.
-            // Nothing more is decided from here on, so no later one can come
-            var checkpoint = survivor.choam().getCheckpointManager().currentCheckpoint();
-            assertTrue(checkpoint == null || checkpoint.height() == null || checkpoint.height().longValue() <= 1,
-                       "the survivors have made a later checkpoint: " + cluster.states());
+            // the survivors have voted, and have waited for the third vote for long enough to say so
+            assertTrue(Utils.waitForCondition(30_000, 100,
+                                              () -> survivors.stream()
+                                                             .allMatch(s -> saidItCannotChange(fireflies, s))),
+                       "the survivors did not vote on a view without the two: " + cluster.states());
+            var height = height(survivors.getFirst());
 
             var returned = new ArrayList<ChoamCluster.Node>();
             for (int i = 0; i < 2; i++) {
                 reloaded.add(DiskIdentity.load(files.get(i), ChoamCluster.entropy(113 + i)));
-                assertEquals(ids.get(i), reloaded.getLast().member().getId(), "the identity on disk");
-                returned.add(cluster.restart(gone.get(i), reloaded.getLast().member()));
+                var member = reloaded.getLast().member();
+                assertEquals(ids.get(i), member.getId(), "the identity on disk");
+                var node = kept ? cluster.rejoinFromStores(gone.get(i), member) : cluster.rejoin(gone.get(i), member);
+                node.choam().start();
+                returned.add(node);
             }
 
-            assertTrue(Utils.waitForCondition((int) WAIT.toMillis(), 20,
-                                              () -> returned.stream().allMatch(n -> height(n) >= at)),
-                       "a returned member does not have the log to " + at + ": " + cluster.states());
-            assertEquals(-1, cluster.firstDecided(survivor, Duration.ofSeconds(10)), cluster.states());
-            assertEquals(at, height(survivor), "the survivor's log went on: " + cluster.states());
+            // asked through both returned members and a survivor at once, to keep within the hang guard
+            var asked = Stream.concat(returned.stream(), survivors.stream().limit(1))
+                              .map(n -> CompletableFuture.supplyAsync(() -> cluster.firstDecided(n, NONE)))
+                              .toList();
+            assertEquals(List.of(-1L, -1L, -1L), asked.stream().map(CompletableFuture::join).toList(),
+                         "decided through a returned member or a survivor: " + cluster.states());
+            assertEquals(height, height(survivors.getFirst()), "the log went on: " + cluster.states());
             for (var node : returned) {
-                assertEquals(at, height(node), "a returned member's log went on: " + node.choam().logState());
-                assertTrue(node.choam().logState().contains("committee: Client"),
-                           "a returned member has a seat: " + node.choam().logState());
+                log.info("E3 returned, stores kept: {}, height: {} of the survivor's: {}, ledger: {}, {}", kept,
+                         height(node), height, node.ledger().applications().keySet(), node.choam().logState());
+                assertTrue(node.applied().isEmpty(), "a returned member was given a view: " + cluster.states());
+                if (kept) {
+                    assertTrue(height(node) >= 0 && height(node) <= height, "its own log: " + cluster.states());
+                    assertTrue(before.stream().allMatch(node.ledger()::contains),
+                               "it does not have what its store held: " + cluster.states());
+                } else {
+                    assertEquals(-1, height(node), "it got a log: " + cluster.states());
+                    assertEquals(Set.of(), node.ledger().applications().keySet(), cluster.states());
+                }
             }
         } finally {
             disks.forEach(DiskIdentity::close);
             reloaded.forEach(DiskIdentity::close);
         }
+    }
+
+    private static boolean saidItCannotChange(LogWatch fireflies, ChoamCluster.Node node) {
+        var on = "on: " + node.member().getId();
+        return fireflies.containing("The view cannot change").stream().anyMatch(m -> m.contains(on));
     }
 
     @Test

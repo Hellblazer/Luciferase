@@ -1,6 +1,6 @@
 # Ownership nodes, one to a machine
 
-**Last Updated**: 2026-12-27
+**Last Updated**: 2026-12-28
 **Status**: Current
 
 `OwnershipNodeMain` runs the world of `OwnershipSimulation` with each node in a process of its own. The nodes find
@@ -41,7 +41,17 @@ Settings are given to `prepare` as `name=value`:
 | `batch` | 15 | ms between two batches of a CHOAM producer |
 | `epochLength`, `epochs` | 33, 12 | Ethereal's epochs |
 | `unitTimeout` | 5000 | ms Ethereal waits for a unit |
-| `checkpointDelta` | 1000 | blocks between two checkpoints |
+| `checkpointDelta` | 1000 | views of the log between two checkpoints |
+| `slowestPace` | 0 | ms a node with nothing to order rests between two units of Ethereal; 0 is no rest |
+
+With `slowestPace` 0 a node with nothing to order goes through its epochs as fast as it can, as Delos 0.5.3 did. What
+that costs in processor time while idle is not measured. With 0, a group of four with one node gone and back may decide
+nothing for some seconds until that node has caught up (not measured here). With Delos's own default,
+`slowestPace=1000`, it rests, and an idle epoch of these settings was seen to take some 16 s, so that a view change in
+a quiet log waits for minutes. The hellmini measurements were made without rest.
+
+Some settings of Delos cannot be given to `prepare`, and are the same on every node: a node holds the units of 50
+Ethereal epochs for one that is behind, and it keeps Delos's default of 5 cached checkpoints.
 
 The defaults are those of the simulation in one process, and suit nodes on one machine or a fast network. The gossip
 intervals also set how soon a silent node is taken for gone, so machines that are busy or far apart need longer ones.
@@ -68,11 +78,30 @@ echo 2027-01-05T18:00:00Z > world/node-0/until
 At that instant the entities stop. After `settle=SECONDS` (30) more, each node writes what it holds and ends.
 
 To take a node out, send it TERM, or KILL for a crash. It may be started again with the same command, and is then the
-same member with the blocks it had. Wait until the others have left it out: the last `view` line of their records no
-longer names it. A node that is left out again soon after it came back has to be started once more. Entities that had
-never changed nodes are lost when the node that created them stops, since the log does not know of them. An entity whose
-state a stopped node still has to send stands still until that node comes back. If all nodes have stopped, prepare a new
-world.
+same member with the blocks and the view votes it had (`blocks` and `view.votes` in its directory). Never start a node
+from an older copy of its directory. Wait until the others have left it out: the last `view` line of their records no
+longer names it. A node that is left out again soon after it came back joins again by itself if they tell it, as below,
+and otherwise has to be started once more. Entities that had never changed nodes are lost when the node that created
+them stops, since the log does not know of them. An entity whose state a stopped node still has to send stands still
+until that node comes back. If all nodes have stopped, prepare a new world. A world that ran with Delos 0.5.3 or earlier
+cannot be run again, since its block stores are refused. Delos has no rolling upgrade: all nodes change version
+together.
+
+The others may also vote out a node that runs but has not answered them for a while. If it asks them, they tell it, and
+it joins them with a new view while its log goes on; its records get a `votedOut` line. A node that is told and whose
+attempt to join again throws ends as failed, with the cause in its records; one whose new view the others never admit
+stays out and says nothing. It is not told in two cases. They tell it only until their
+view has changed once more. And a node that has itself shunned all the others (given up on them) does not ask them
+(Delos ADR-0023), so it is never told, even in time; a network partition is where that happens. A node that is not told
+stays out and has to be stopped and started again. The process test covers one node of five that is suspended until the
+others have left it out. It does not cover a node behind a network partition, nor one that was away for more than the 50
+epochs.
+
+The nodes leave a stopped one out by a vote on the view, which with four nodes needs three of them. Once the others
+have voted on a view without the stopped ones and are too few to install it, they say `The view cannot change` in
+their logs and take nobody back, not even the stopped nodes when they are started again. Stop all nodes and prepare a
+new world. How many of five or more nodes may stop together is not established here. Delos's recovery guide (S-03a,
+"A Group That Has Lost Too Many Voters") has the steps for keeping the log, which have not been tried with these nodes.
 
 ## Check it
 

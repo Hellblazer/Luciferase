@@ -47,9 +47,9 @@ The project uses **parallel GitHub Actions workflow** for fast feedback:
   - `.github/workflows/weekly-performance.yml` runs `-Pperformance` on the hellmini pool (`runs-on: lab-mac-m`), Sundays at 12:00 UTC and on manual dispatch only, against `.github/perf-baseline-hellmini.json`.
 - **Test Distribution** (batch contents in `TEST_FRAMEWORK_GUIDE.md`; job times from run 51995149749, commit `b973a44f`, 2026-12-26):
   - test-batch-1 (`-Pci-batch-1`): bubble, behavior, metrics, validation, tumbler, viz, spatial, lifecycle, config, events, SingleBubble*Test - 272 s
-  - test-batch-2, two steps - 450 s: `-Pci-batch-2` (von, transport, integration, topology, animation, entity, persistence, scheduling, tick, examples), then `-Pci-batch-5` (consensus/choam, on one test JVM; 373 s of the job)
+  - test-batch-2, two steps - 450 s on that run, 774 s on pull-request run for commit `397f7017d` (2026-12-28, Delos 0.5.5): `-Pci-batch-2` (von, transport), then `-Pci-batch-5` (consensus/choam, on one test JVM; most of the job)
   - test-batch-3 (`-Pci-batch-3`): causality, distributed/migration, distributed/grid - 194 s
-  - test-batch-4 (`-Pci-batch-4`): distributed, distributed/integration, distributed/network, delos, consensus/committee, consensus/ownership, ghost - 128 s
+  - test-batch-4 (`-Pci-batch-4`): distributed, distributed/integration, distributed/network, delos, consensus/committee, consensus/ownership, ghost, and since 2026-12-28 integration, topology, animation, entity, persistence, scheduling, tick, examples (moved from batch 2) - 128 s on that run, 97 s on the run for `397f7017d`
   - test-other-modules: grpc, common, lucien, lucien-distributed, sentry, render, portal - 689 s
 
 **Performance Metrics**: See `.github/CI_PERFORMANCE_METRICS.md`

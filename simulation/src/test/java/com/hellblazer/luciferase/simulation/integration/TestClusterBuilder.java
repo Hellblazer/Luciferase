@@ -29,6 +29,7 @@ import com.hellblazer.delos.fireflies.Parameters;
 import com.hellblazer.delos.fireflies.View;
 import com.hellblazer.delos.fireflies.View.Participant;
 import com.hellblazer.delos.fireflies.View.Seed;
+import com.hellblazer.delos.fireflies.VoteStore;
 import com.hellblazer.delos.membership.stereotomy.ControlledIdentifierMember;
 import com.hellblazer.delos.stereotomy.ControlledIdentifier;
 import com.hellblazer.delos.stereotomy.KERL;
@@ -279,6 +280,7 @@ public class TestClusterBuilder {
     private List<ControlledIdentifierMember> identities;
     private KERL.AppendKERL                  identityKerl;
     private RouterFactory                    routerFactory;
+    private Function<ControlledIdentifierMember, VoteStore> voteStores = member -> VoteStore.NONE;
 
     /**
      * Set the number of nodes in the cluster.
@@ -320,6 +322,15 @@ public class TestClusterBuilder {
         this.identities = List.copyOf(identities);
         this.identityKerl = kerl;
         this.cardinality = identities.size();
+        return this;
+    }
+
+    /**
+     * Where a member's view keeps what it has voted. The default keeps nothing, so that a view started again is another
+     * run, whose votes do not count until a view lists it.
+     */
+    public TestClusterBuilder voteStores(Function<ControlledIdentifierMember, VoteStore> voteStores) {
+        this.voteStores = voteStores;
         return this;
     }
 
@@ -416,7 +427,8 @@ public class TestClusterBuilder {
                     parameters,
                     gateway,                // gateway router
                     DigestAlgorithm.DEFAULT,
-                    metrics
+                    metrics,
+                    voteStores.apply(member)
                 );
                 return new Node(view, comms, gateway);
             };

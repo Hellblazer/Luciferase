@@ -471,19 +471,6 @@
                     <includes>
                         <include>**/von/**/*Test.java</include>
                         <include>**/transport/**/*Test.java</include>
-                        <!-- Each test class belongs to exactly one batch (scripts/check-ci-coverage.sh fails on
-                             a class that two batches include). The other integration directories are in
-                             ci-batch-4 (distributed/integration, consensus/committee/integration);
-                             topology/metrics and topology/events are in ci-batch-1 (metrics, events). -->
-                        <include>**/simulation/integration/**/*Test.java</include>
-                        <include>**/topology/*Test.java</include>
-                        <include>**/animation/**/*Test.java</include>
-                        <include>**/entity/**/*Test.java</include>
-                        <include>**/persistence/**/*Test.java</include>
-                        <include>**/scheduling/**/*Test.java</include>
-                        <include>**/tick/**/*Test.java</include>
-                        <!-- examples/TwoNodeExampleTest spawns two JVMs on dynamic localhost ports -->
-                        <include>**/examples/**/*Test.java</include>
                     </includes>
                 </configuration>
             </plugin></plugins></build>
@@ -539,6 +526,20 @@
                         <include>**/consensus/committee/**/*Test.java</include>
                         <include>**/consensus/ownership/**/*Test.java</include>
                         <include>**/ghost/**/*Test.java</include>
+                        <!-- Moved from ci-batch-2 to make room in job test-batch-2, whose second step (ci-batch-5)
+                             had it close to its time limit (Luciferase-ut59r). Each test class belongs to
+                             exactly one batch (scripts/check-ci-coverage.sh fails on a class that two batches
+                             include): topology/metrics and topology/events are in ci-batch-1 (metrics,
+                             events). -->
+                        <include>**/simulation/integration/**/*Test.java</include>
+                        <include>**/topology/*Test.java</include>
+                        <include>**/animation/**/*Test.java</include>
+                        <include>**/entity/**/*Test.java</include>
+                        <include>**/persistence/**/*Test.java</include>
+                        <include>**/scheduling/**/*Test.java</include>
+                        <include>**/tick/**/*Test.java</include>
+                        <!-- examples/TwoNodeExampleTest spawns two JVMs on dynamic localhost ports -->
+                        <include>**/examples/**/*Test.java</include>
                     </includes>
                 </configuration>
             </plugin></plugins></build>

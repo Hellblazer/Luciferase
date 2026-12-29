@@ -9,6 +9,7 @@ package com.hellblazer.luciferase.simulation.consensus.choam;
 
 import com.hellblazer.delos.choam.Session;
 import com.hellblazer.delos.choam.proto.SubmitResult;
+import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.utils.Utils;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.MethodOrderer;
@@ -34,29 +35,25 @@ import java.util.stream.LongStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * RDR-025 phase 1, E5: a member that restarts in the view that seated it, from the stores it kept and with empty ones.
- * These tests describe Delos 0.5.3 at its default settings (owner decision, 2026-12-26).
+ * These tests describe Delos 0.5.5 with the settings of {@link ChoamSettings#standard}, but that all of them except one
+ * hold five epochs, and each sets the epochs of its views. The owner decided on 2026-12-26 that they run at the default
+ * settings, which then held five; the default is now 50, and whether the others should hold five is his to decide.
  * <p>
  * A committee member signs its units with the consensus key it generated for the view. On Delos 0.5.1 the key was held
  * in memory only, so a restarted member had a new one, the view listed the old public key, and the member's first unit
  * did not verify. From Delos 0.5.2 the member keeps the key, and the log of what it signed with it, beside its block
  * store (Delos ADR-0019), and a member restarted from those has its seat again by name.
  * <p>
- * Whether it then counts depends on how far the others have gone. They hold the units of {@code Config.epochsHeld}
- * epochs, five unless set otherwise (Delos ADR-0014). A member two to four epochs behind gets what it lacks and counts
- * again; one five or more behind halts. It halts by either of two routes, or both: an epoch of its own is closed before
- * all of it is ordered, or more than f members send it the first units of an epoch out of its reach, which is logged.
- * Which comes first depends on timing, so the tests assert the halt and not the route. {@code CHOAM.halted()} then gives
- * the epoch it was stopped in. A halted member refuses transactions sent to it, and its seat decides nothing in that
- * view.
- * <p>
- * The halted member still joins the epochs that follow, and they move on with its units although nothing is decided with
- * its seat. A second member that stops then falls behind in the same way while it is away. It halts when it returns from
- * its stores, and the log stays where it was.
+ * How far the others have gone decides how it gets to count again. They hold the units of {@code Config.epochsHeld}
+ * epochs (Delos ADR-0014), which CHOAM sets to 50 from Delos 0.5.5 and these tests set to five, so that a member can be
+ * left far enough behind within a test. A member two to four epochs behind gets what it lacks by gossip. One five or
+ * more behind has lost epochs the others no longer hold: its ordering stops, it asks them for what was ordered in those,
+ * takes what more than f of them say alike, and goes on ("Handing over lost epochs" in that record). Up to Delos 0.5.3
+ * it halted instead, and its seat decided nothing for the rest of the view.
  * <p>
  * A member that restarts with empty stores, which is how RDR-025's "Restart" has a node join a running cluster, follows
  * the chain at once and is a client of the view it joins: it has no seat, and its submissions go to the committee and
@@ -68,8 +65,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * failure future and {@code active()} at its end: no failure has been reported. {@code active()} is false for a member
  * that is still synchronizing, which is not a shutdown, and true for one that is too far behind to count.
  * <p>
- * The methods run in a fixed order. The last four are the scenes with the short, stepped epochs: two and four epochs
- * behind, then the two in which a member halts. The others come before them, and the third of those waits five epochs
+ * The methods run in a fixed order. The last six are the scenes with the short, stepped epochs: two and four epochs
+ * behind, the two in which a member is five behind, one at the default, and one in which the lost epochs cannot be had.
+ * The others come before them, and the third of those waits five epochs
  * too. The order dates from when this class ran in CI beside other test JVMs, whose load made the same five epochs take
  * 16 s in one method and 4 s under two minutes later (run 51973422512).
  *
@@ -84,25 +82,32 @@ class E5RejoinSignatureTest {
     private static final Duration NONE       = Duration.ofSeconds(8);
     private static final String   UNVERIFIED = "failed signature verification";
     private static final String   OPENED     = "new epoch created";
-    private static final String   LEFT_OUT   = "is as far as this member gets";
+    /** What Ethereal logs when a member has lost an epoch before it had all of it. */
+    private static final String   LOST       = "is lost before all of it was ordered here";
+    /** What Ethereal logs when a member has taken a lost epoch from the others. */
+    private static final String   TAKEN      = "taken from others";
     private static final Pattern  EPOCH      = Pattern.compile("new epoch created: (\\d+) .*");
     private static final String   CLOSED     = "Closing at last level";
-    private static final String   SHORT      = "closed before all of it was ordered";
     private static final Pattern  WHOLE      = Pattern.compile("Closing at last level: \\d+ at epoch: (\\d+) .*");
 
+    /** Five epochs held, see the class comment. */
+    private static final ChoamSettings HELD        = ChoamSettings.standard().withEpochsHeld(5);
     /** Enough epochs that the view which seated the member is still current when it is back. */
-    private static final ChoamSettings LONG_VIEWS  = ChoamSettings.standard().withEpochs(11, 264);
+    private static final ChoamSettings LONG_VIEWS  = HELD.withEpochs(11, 264);
     /** Epochs so long that the cluster does not leave the first one while a member is away. */
-    private static final ChoamSettings LONG_EPOCHS = ChoamSettings.standard().withEpochs(2_000, 3);
+    private static final ChoamSettings LONG_EPOCHS = HELD.withEpochs(2_000, 3);
     /**
-     * Short epochs, so that the others can be held a chosen number of them on. 11 units is the shortest epoch Ethereal
+     * Short epochs, so that the others can be held a chosen number of them on, and enough of them that the view lasts as
+     * long as the test once a member that was held back counts again. 11 units is the shortest epoch Ethereal
      * allows. A wait for five of them has all that is left of {@link #BUDGET}, not {@link #WAIT}: it is there to catch a
      * hang, and how fast epochs go depends on the runner's CPU. A slow CI run did not get through five epochs of 15 units
      * in 20 s.
      */
-    private static final ChoamSettings STEPPED     = ChoamSettings.standard().withEpochs(11, 60);
+    private static final ChoamSettings STEPPED     = HELD.withEpochs(11, 2_000);
+    /** The default, which holds 50 epochs, with the short epochs a test can count. */
+    private static final ChoamSettings DEFAULT     = ChoamSettings.standard().withEpochs(11, 2_000);
     /** Views that end while the test runs. */
-    private static final ChoamSettings SHORT_VIEWS = ChoamSettings.standard().withEpochs(11, 6);
+    private static final ChoamSettings SHORT_VIEWS = HELD.withEpochs(11, 6);
 
     /**
      * Every wait a method here makes ends by this deadline, counted from the method's start, so that it fails with its
@@ -175,10 +180,9 @@ class E5RejoinSignatureTest {
     @Timeout(value = 60, unit = TimeUnit.SECONDS)
     void aMemberRestartedFiveEpochsBehindHasItsSeatByNameAndFollowsTheChain(@WorkDirectory Path dir)
     throws Exception {
-        try (var ethereal = LogWatch.only("com.hellblazer.delos.ethereal.Ethereal", OPENED, CLOSED, "Epoch: {} is as far");
+        try (var ethereal = LogWatch.only("com.hellblazer.delos.ethereal.Ethereal", OPENED, CLOSED, "Epoch: {} taken from");
              var creator = new LogWatch("com.hellblazer.delos.ethereal.Creator");
              var producer = new LogWatch("com.hellblazer.delos.choam.Producer");
-             var order = LogWatch.only("com.hellblazer.delos.ethereal.EpochOrder", "Epoch: {} closed before");
              var cluster = started(seats(dir, LONG_VIEWS))) {
             var seats = Seats.of(cluster);
             var victim = seats.first();
@@ -197,19 +201,14 @@ class E5RejoinSignatureTest {
             assertTrue(cluster.awaitViews(left()), "not admitted again: " + cluster.states());
 
             var on = "on: " + node.member().getId();
-            assertHalts(cluster, ethereal, node, stoppedIn);
-            // the two ways Delos has of halting it. Either can come first, or alone, so neither is asserted by itself
-            var told = ethereal.containing(LEFT_OUT).stream().anyMatch(m -> m.contains(on));
-            var closedShort = order.containing(SHORT).stream().anyMatch(m -> m.contains(on));
-            log.info("The restarted member was told: {} its epoch closed short: {}", told, closedShort);
-            assertTrue(told || closedShort, "it halted, and by neither way: " + node.choam().logState());
-            // the producer says so after it has started consensus, which can be after that consensus has halted
+            assertTakesLostEpochs(cluster, ethereal, node);
+            // the producer says so after it has started consensus, which can be after the lost epochs were taken
             assertTrue(Utils.waitForCondition((int) left().toMillis(), 20, () -> producer.containing("Resumed view:")
                                                                                      .stream()
                                                                                      .anyMatch(m -> m.contains(on))),
                        "it did not resume the view: " + node.choam().logState());
             assertTrue(node.choam().logState().contains("committee: Associate"), node.choam().logState());
-            assertRefuses(node);
+            assertTakes(node);
             assertEquals(List.of(), creator.containing(UNVERIFIED), "a unit did not verify");
             var txn = cluster.firstDecided(survivor, left());
             assertTrue(txn >= 0, "the others decided nothing: " + cluster.states());
@@ -225,7 +224,7 @@ class E5RejoinSignatureTest {
     @Order(1)
     @Timeout(value = 60, unit = TimeUnit.SECONDS)
     void aMemberRestartedInTheEpochTheOthersAreInCountsTowardsTheQuorum(@WorkDirectory Path dir) throws Exception {
-        try (var ethereal = LogWatch.only("com.hellblazer.delos.ethereal.Ethereal", "Epoch: {} is as far");
+        try (var order = LogWatch.only("com.hellblazer.delos.ethereal.EpochOrder", "Epoch: {} is lost");
              var cluster = started(seats(dir, LONG_EPOCHS))) {
             var seats = Seats.of(cluster);
             var victim = seats.first();
@@ -238,9 +237,14 @@ class E5RejoinSignatureTest {
             assertTrue(cluster.awaitViews(left()), "not admitted again: " + cluster.states());
             cluster.stop(seats.second().index());
 
-            assertTrue(cluster.firstDecided(survivor, left()) >= 0,
+            // Workaround, owner's decision of 2026-12-28: this wait has what is left of BUDGET (about 30 s), not WAIT
+            // (20 s). In one failed run on Delos 0.5.5 nothing had been decided 22.5 s after the restart, when the
+            // scene gave up; the cause is not established, and the longer wait is not shown to be enough. One
+            // candidate: with no rest between units, a member that comes back makes a unit for each level it missed
+            // before the group decides again. Put left() back when a Delos release ends that pause.
+            assertTrue(cluster.firstDecided(survivor, remaining()) >= 0,
                        "two seats and the restarted member decide nothing: " + cluster.states());
-            assertEquals(List.of(), ethereal.containing(LEFT_OUT), "a member was left behind");
+            assertEquals(List.of(), order.containing(LOST), "a member lost an epoch");
             assertNotShutDown(node, true);
         }
     }
@@ -262,8 +266,14 @@ class E5RejoinSignatureTest {
     }
 
     private void countsAgainAfter(Path dir, int behind) throws Exception {
-        try (var ethereal = LogWatch.only("com.hellblazer.delos.ethereal.Ethereal", OPENED, CLOSED, "Epoch: {} is as far");
-             var cluster = started(seats(dir, STEPPED))) {
+        countsAgainAfter(dir, STEPPED, behind);
+    }
+
+    private void countsAgainAfter(Path dir, ChoamSettings settings, int behind) throws Exception {
+        var lost = behind >= settings.epochsHeld();
+        try (var ethereal = LogWatch.only("com.hellblazer.delos.ethereal.Ethereal", OPENED, CLOSED, "Epoch: {} taken from");
+             var order = LogWatch.only("com.hellblazer.delos.ethereal.EpochOrder", "Epoch: {} is lost");
+             var cluster = started(seats(dir, settings))) {
             var seats = Seats.of(cluster);
             var survivor = seats.outside();
             var stoppedIn = heldBehind(cluster, ethereal, seats, behind);
@@ -272,84 +282,117 @@ class E5RejoinSignatureTest {
 
             var node = restarted(cluster, seats);
 
-            assertTrue(cluster.firstDecided(survivor, left()) >= 0,
-                       "two seats and the restarted member decide nothing: " + cluster.states());
-            assertEquals(OptionalInt.empty(), node.choam().halted(), "stopped in epoch " + stoppedIn);
-            assertEquals(List.of(), ethereal.containing(LEFT_OUT), "a member was left behind");
-            // the control for assertRefuses: a member that has not halted does not answer as a halted one does. It may
-            // still answer that its buffer is full
-            var answer = offer(node);
-            assertNotEquals(SubmitResult.Result.UNAVAILABLE, answer.getResult(), answer.getErrorMsg());
+            if (lost) {
+                assertTakesLostEpochs(cluster, ethereal, node);
+            }
+            var txn = cluster.firstDecided(survivor, left());
+            assertTrue(txn >= 0, "two seats and the restarted member decide nothing: " + cluster.states());
+            assertTrue(cluster.awaitApplied(List.of(node), List.of(txn), left()),
+                       "the member does not follow the chain: " + cluster.states());
+            if (!lost) {
+                assertEquals(OptionalInt.empty(), node.choam().halted(), "stopped in epoch " + stoppedIn);
+                assertEquals(List.of(), order.containing(LOST), "a member lost an epoch, stopped in " + stoppedIn);
+                assertEquals(List.of(), ethereal.containing(TAKEN), "a member took an epoch from the others");
+            }
+            assertTakes(node);
             assertNotShutDown(node, true);
         }
     }
 
     /**
-     * The others have closed the epoch it was in: it halts, and its seat no longer helps to decide anything. It halts by
-     * either of two routes, its own epoch closing before all of it is ordered, or being told that the others are out of
-     * its reach; here either can come alone, so neither is asserted.
+     * The others have dropped the epoch it was in: it takes what was ordered there from them, and counts again. Before
+     * it is back, two seats of four decide nothing.
      */
     @Test
     @Order(9)
     @Timeout(value = 60, unit = TimeUnit.SECONDS)
-    void aMemberRestartedFiveEpochsBehindHaltsAndNothingIsDecidedWithItsSeat(@WorkDirectory Path dir) throws Exception {
-        try (var ethereal = LogWatch.only("com.hellblazer.delos.ethereal.Ethereal", OPENED, CLOSED, "Epoch: {} is as far");
-             var cluster = started(seats(dir, STEPPED))) {
-            var seats = Seats.of(cluster);
-            var survivor = seats.outside();
-            var stoppedIn = heldBehind(cluster, ethereal, seats, 5);
-
-            var node = restarted(cluster, seats);
-
-            assertHalts(cluster, ethereal, node, stoppedIn);
-            assertRefuses(node);
-            assertEquals(-1, cluster.firstDecided(survivor, NONE),
-                         "two seats and the halted member decided: " + cluster.states());
-            // two seats open no epoch by themselves: that they go on shows Ethereal counts the halted member's units
-            var others = others(cluster, seats);
-            awaitEpoch(ethereal, others, stoppedIn + 6, left());
-            assertNotShutDown(node, true);
-        }
+    void aMemberRestartedFiveEpochsBehindTakesTheLostEpochsAndCountsTowardsTheQuorum(@WorkDirectory Path dir)
+    throws Exception {
+        countsAgainAfter(dir, 5);
     }
 
     /**
-     * The same, and then the second member is stopped altogether. The halted member's units move the epochs on without
-     * it, so from its stores it comes back five or more behind and halts too.
+     * The same, and then a second member is stopped, left five behind, and started again. Both restarted members count:
+     * with one of the two that never stopped gone, the two of them and the other decide.
      */
     @Test
     @Order(10)
     @Timeout(value = 60, unit = TimeUnit.SECONDS)
-    void besideAMemberHaltedFiveEpochsBehindASecondThatStopsHaltsTooAndTheLogStays(@WorkDirectory Path dir)
+    void besideAMemberThatTookLostEpochsASecondFiveEpochsBehindDoesTooAndBothCount(@WorkDirectory Path dir)
     throws Exception {
-        try (var ethereal = LogWatch.only("com.hellblazer.delos.ethereal.Ethereal", OPENED, CLOSED);
+        try (var ethereal = LogWatch.only("com.hellblazer.delos.ethereal.Ethereal", OPENED, CLOSED, "Epoch: {} taken from");
              var cluster = started(seats(dir, STEPPED))) {
             var seats = Seats.of(cluster);
             var survivor = seats.outside();
-            var stoppedIn = heldBehind(cluster, ethereal, seats, 5);
+            heldBehind(cluster, ethereal, seats, 5);
             var first = restarted(cluster, seats);
-            assertHalts(cluster, ethereal, first, stoppedIn);
+            assertTakesLostEpochs(cluster, ethereal, first);
             var others = others(cluster, seats).stream().filter(n -> n.index() != first.index()).toList();
             var view = survivor.choam().getViewId();
-            var height = survivor.choam().currentHeight();
 
-            // heldBehind stopped its CHOAM, which may not yet have opened the others' epoch; now its view goes too
-            var secondStoppedIn = assertStoppedInAnEpoch(ethereal, seats.second());
+            // heldBehind stopped its CHOAM; now its view goes too
+            var secondStoppedIn = epoch(ethereal, seats.second());
             cluster.stop(seats.second().index());
             assertTrue(cluster.awaitViews(left()), "not removed: " + cluster.states());
-            // five on from anywhere the second can have stopped
-            awaitEpoch(ethereal, others, stoppedIn + 10, remaining());
+            assertTrue(cluster.firstDecided(survivor, left()) >= 0,
+                       "the first restarted member and two others decide nothing: " + cluster.states());
+            awaitEpoch(ethereal, others, secondStoppedIn + 6, remaining());
             var second = cluster.restartFromStores(seats.second().index(), seats.second().member());
             assertTrue(cluster.awaitViews(left()), "not admitted again: " + cluster.states());
+            assertTakesLostEpochs(cluster, ethereal, second);
+            assertTakes(second);
 
-            assertHalts(cluster, ethereal, second, secondStoppedIn);
-            assertRefuses(first);
-            assertRefuses(second);
-            assertEquals(-1, cluster.firstDecided(survivor, Duration.ofSeconds(5)),
-                         "two seats and two halted members decided: " + cluster.states());
+            cluster.stop(others.getFirst().index());
+            assertTrue(cluster.firstDecided(survivor, left()) >= 0,
+                       "the two restarted members and one other decide nothing: " + cluster.states());
             assertEquals(view, survivor.choam().getViewId(), "the view changed: " + cluster.states());
-            assertEquals(height, survivor.choam().currentHeight(), "a block was made: " + cluster.states());
             assertNotShutDown(first, true);
             assertNotShutDown(second, true);
+        }
+    }
+
+    /**
+     * At the default, which holds 50 epochs, a member 20 behind has lost none: it gets them by gossip, follows the
+     * chain and counts again. Held at five it would have lost them.
+     */
+    @Test
+    @Order(11)
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
+    void atTheDefaultEpochsHeldAMemberRestartedTwentyEpochsBehindFollowsAndCounts(@WorkDirectory Path dir)
+    throws Exception {
+        assertEquals(50, DEFAULT.epochsHeld(), "the default");
+        countsAgainAfter(dir, DEFAULT, 20);
+    }
+
+    /**
+     * A member takes a lost epoch from what more than f of the others say alike. With one other member of the committee
+     * ordering, f being one, it cannot: it stays halted, says so to a transaction offered to it, and its seat counts for
+     * nothing.
+     */
+    @Test
+    @Order(12)
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
+    void aMemberThatCannotTakeTheLostEpochsStaysHaltedAndRefusesTransactions(@WorkDirectory Path dir)
+    throws Exception {
+        try (var ethereal = LogWatch.only("com.hellblazer.delos.ethereal.Ethereal", OPENED, CLOSED, "Epoch: {} taken from");
+             var cluster = started(seats(dir, STEPPED))) {
+            var seats = Seats.of(cluster);
+            var survivor = seats.outside();
+            heldBehind(cluster, ethereal, seats, 5);
+            others(cluster, seats).getFirst().choam().stop();
+
+            var node = restarted(cluster, seats);
+
+            assertTrue(Utils.waitForCondition((int) left().toMillis(), 20, () -> node.choam().halted().isPresent()),
+                       "it did not halt: " + cluster.states());
+            var answer = offer(node);
+            assertEquals(SubmitResult.Result.UNAVAILABLE, answer.getResult(), () -> answer.toString());
+            assertTrue(answer.getErrorMsg().startsWith("consensus halted in epoch: "), answer.getErrorMsg());
+            assertEquals(-1, cluster.firstDecided(survivor, Duration.ofSeconds(5)),
+                         "two seats and a halted member decided: " + cluster.states());
+            assertTrue(node.choam().halted().isPresent(), "it took them after all: " + cluster.states());
+            assertEquals(List.of(), ethereal.containing(TAKEN), "a member took an epoch from the others");
+            assertNotShutDown(node, true);
         }
     }
 
@@ -377,9 +420,9 @@ class E5RejoinSignatureTest {
 
     /**
      * Stop the member just after it has opened an epoch. A member stopped between closing an epoch and opening the next
-     * has all of the one it was in, so Delos counts it one epoch less behind than the epoch it opened says, and it does
-     * not halt five on. Six on it halts, and can then no longer follow the others into their epochs. One that has opened
-     * an epoch before it has all of the one before is counted one more behind than that epoch says.
+     * has all of the one it was in, so Delos counts it one epoch less behind than the epoch it opened says: held five,
+     * it would have lost none five on, and the scenes would not set up what they say. One that has opened an epoch before
+     * it has all of the one before is counted one more behind than that epoch says.
      *
      * @return the epoch it was stopped in
      */
@@ -415,11 +458,13 @@ class E5RejoinSignatureTest {
         return node;
     }
 
-    /** CHOAM reports that this member's consensus halted in that epoch. */
-    private void assertHalts(ChoamCluster cluster, LogWatch ethereal, ChoamCluster.Node node, int epoch) {
-        var halted = Utils.waitForCondition((int) left().toMillis(), 20,
-                                            () -> node.choam().halted().equals(OptionalInt.of(epoch)));
-        assertTrue(halted, () -> "it did not halt in epoch " + epoch + ": " + node.choam().halted()
+    /** This member has taken an epoch it had lost from the others, and is not halted. */
+    private void assertTakesLostEpochs(ChoamCluster cluster, LogWatch ethereal, ChoamCluster.Node node) {
+        var on = "on: " + node.member().getId();
+        var taken = Utils.waitForCondition((int) left().toMillis(), 20,
+                                           () -> ethereal.containing(TAKEN).stream().anyMatch(m -> m.contains(on))
+                                           && node.choam().halted().isEmpty());
+        assertTrue(taken, () -> "it did not take the lost epochs: halted " + node.choam().halted()
         + ", the latest epoch each member opened: " + cluster.nodes()
                                                              .stream()
                                                              .map(n -> n.member().getId() + "=" + epoch(ethereal, n))
@@ -431,15 +476,25 @@ class E5RejoinSignatureTest {
      * so this asks its committee directly and crosses no router.
      */
     private static SubmitResult offer(ChoamCluster.Node node) throws IOException {
-        var transaction = Session.transactionOf(node.member().getId(), 1, LedgerExecutor.message(-1, 64),
-                                                node.member());
+        var transaction = Session.transactionOf(node.member().getId(), 1, viewOf(node),
+                                                LedgerExecutor.message(-1, 64), node.member());
         try (var link = node.choam().submissionComm().connect(node.member())) {
             return link.submit(transaction);
         }
     }
 
-    /** A halted member takes no transaction until the next view. Its producer may still be starting when it halts. */
-    private void assertRefuses(ChoamCluster.Node node) {
+    /** The hash of the block that began the view this member is in, which a transaction names (Delos 0.5.4). */
+    private static Digest viewOf(ChoamCluster.Node node) {
+        var head = node.choam().getBlockStore().getLastBlock();
+        return head.block.hasReconfigure() || head.block.hasGenesis() ? head.hash : Digest.from(
+        head.block.getHeader().getLastReconfigHash());
+    }
+
+    /**
+     * The member takes transactions: it does not answer that it is unavailable, as a halted member or one behind in
+     * consensus does. It may still answer that its buffer is full.
+     */
+    private void assertTakes(ChoamCluster.Node node) {
         var last = new AtomicReference<SubmitResult>();
         assertTrue(Utils.waitForCondition((int) left().toMillis(), 20, () -> {
             try {
@@ -447,9 +502,9 @@ class E5RejoinSignatureTest {
             } catch (IOException e) {
                 throw new UncheckedIOException(e);
             }
-            return last.get().getResult() == SubmitResult.Result.UNAVAILABLE;
-        }), "it did not refuse: " + last.get());
-        assertTrue(last.get().getErrorMsg().startsWith("consensus halted in epoch: "), last.get().getErrorMsg());
+            return last.get().getResult() != SubmitResult.Result.UNAVAILABLE
+            && last.get().getResult() != SubmitResult.Result.NO_COMMITTEE;
+        }), "it does not take transactions: " + last.get());
     }
 
     /** The two committee members that stay. */

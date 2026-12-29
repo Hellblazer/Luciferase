@@ -321,7 +321,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y xvfb libgl1 libgl1-mesa-dri libglu1-mesa libxrandr2 libxcursor1 libxinerama1 libxi6 libxxf86vm1
 
-      - name: Test Batch 2 (VON overlay + transport + integration + topology + animation)
+      - name: Test Batch 2 (VON overlay + transport)
         id: batch2
         run: |
           export DISPLAY=:99.0
@@ -508,7 +508,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y xvfb libgl1 libgl1-mesa-dri libglu1-mesa libxrandr2 libxcursor1 libxinerama1 libxi6 libxxf86vm1
 
-      - name: Test Batch 4 (Distributed systems + network + Delos integration + consensus committee + ghost layer)
+      - name: Test Batch 4 (Distributed systems + network + Delos + consensus committee + ghost + integration + topology + animation + entity + persistence + scheduling + tick + examples)
         run: |
           export DISPLAY=:99.0
           # -Pci-batch-4. Tracker: Luciferase-8znoq.54. History: Luciferase-nz5 (closed).

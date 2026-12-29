@@ -115,7 +115,8 @@ class E1DecisionTimeTest {
     /**
      * What becomes of the submissions E1 does not count as decided: what the client was told, whether the transaction was
      * applied after all, whether any was applied twice, and whether submitting it again gets it applied. The harness
-     * submits with {@code Session.submit(Message, Duration)}, which signs one transaction and never makes a second.
+     * submits with {@code Session.submit(Message, Duration)}, which has one transaction under way at a time, signed anew
+     * for the next view if its own ends without it, and executed once at most.
      */
     @Test
     void whatBecomesOfTheUndecided(@WorkDirectory Path dir) throws Exception {

@@ -112,6 +112,19 @@ final class OwnershipNodeMain {
         return given == null ? otherwise : Integer.parseInt(given);
     }
 
+    /**
+     * Throws if the member has failed: its CHOAM has, or it could not join again after it was voted out. The node's sample
+     * asks, and a task of a node that throws ends the node, as failed and with what was thrown in its records.
+     */
+    static void requireUp(NetworkNode member) {
+        var failure = member.failure();
+        if (failure.isDone()) {
+            var why = failure.isCompletedExceptionally() ? failure.exceptionNow() : null;
+            throw new IllegalStateException(
+            "CHOAM, or joining again, failed: " + why + "; " + member.choam().logState(), why);
+        }
+    }
+
     static void prepare(Path directory, Map<String, String> options) throws IOException {
         if (WorldPlan.isIn(directory)) {
             throw new IllegalStateException("There is a plan in " + directory);
@@ -129,7 +142,8 @@ final class OwnershipNodeMain {
                                      number(options, "epochLength", usual.epochLength()),
                                      number(options, "epochs", usual.epochs()),
                                      number(options, "unitTimeout", usual.unitTimeout()),
-                                     number(options, "checkpointDelta", usual.checkpointDelta()), usual.name());
+                                     number(options, "checkpointDelta", usual.checkpointDelta()),
+                                     number(options, "slowestPace", usual.slowestPace()), usual.name());
         nothingLeft(options);
         Files.createDirectories(directory);
         settings.withSites(WorldPlan.identities(directory, endpoints)).write(directory);
@@ -241,7 +255,8 @@ final class OwnershipNodeMain {
                                          OwnershipNode.Fault.NONE, this::send);
                 var receiver = node;
                 member = new NetworkNode(plan, index, directory, bind, log, this::viewed,
-                                         (from, message) -> sound(() -> receiver.receive(from, message)));
+                                         (from, message) -> sound(() -> receiver.receive(from, message)),
+                                         () -> records.write("votedOut"));
                 network = member;
                 if (begin(node, member)) {
                     end(node);
@@ -412,9 +427,7 @@ final class OwnershipNodeMain {
             if (node.failure() != null) {
                 throw new IllegalStateException("a batch could not be applied: " + node.failure());
             }
-            if (member.failure().isDone()) {
-                throw new IllegalStateException("CHOAM failed: " + member.choam().logState());
-            }
+            requireUp(member);
         }
 
         /** The bytes received and sent on all interfaces but the loopback, or null where the system does not tell. */

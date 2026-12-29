@@ -141,6 +141,8 @@ final class OwnershipNode implements OwnershipLog.Subscriber, ChoamOwnershipLog.
     private final Map<String, Body> store     = new HashMap<>();
     private final Set<String>       rejected  = new TreeSet<>();
     private final Set<BatchId>      ended     = ConcurrentHashMap.newKeySet();
+    /** State messages that have come and are not taken in: the newest of each entity from each sender. */
+    private final Map<Came, HandoverState> came = new ConcurrentHashMap<>();
     private final Map<BatchId, Long> submittedAt = new HashMap<>();
     private final List<Long>        decisions = new ArrayList<>();
     /** The node whose moves a test has this one keep from the log, if any, and the batch so kept. */
@@ -394,6 +396,9 @@ final class OwnershipNode implements OwnershipLog.Subscriber, ChoamOwnershipLog.
             }
             tick++;
             build();
+            if (!came.isEmpty()) {
+                takeUp();
+            }
             move(seconds.getAsDouble());
             submit = decide(view, log.members()).stream().filter(b -> !keep(b)).toList();
             if (tick % SEND_AGAIN == 0) {
@@ -511,23 +516,45 @@ final class OwnershipNode implements OwnershipLog.Subscriber, ChoamOwnershipLog.
             logger.warn("{} dropped a state message of {} bytes from: {}", self, message.length, from, e);
             return;
         }
-        log.lock().lock();
-        try {
-            if (stopped || failure != null) {
-                return;
+        came.merge(new Came(from, state.entityId()), state, (was, is) -> is.version() >= was.version() ? is : was);
+        // The connection's thread does not wait for the lock. To take states up goes through all of them, and a sender
+        // sends each again until the log says that it has come: a node that got behind had thousands of messages waiting
+        // for the lock, and neither its ticks nor its log went on. What is left here is taken in by the next message,
+        // tick or block that has the lock. A message does not go ahead of a thread that already waits for it.
+        var lock = log.lock();
+        if (!lock.hasQueuedThreads() && lock.tryLock()) {
+            try {
+                if (stopped || failure != null) {
+                    came.clear();
+                } else {
+                    takeUp();
+                }
+            } finally {
+                lock.unlock();
             }
-            states.receive(from, state, maps);
-            takeUp();
-        } finally {
-            log.lock().unlock();
         }
     }
 
+    /** How many state messages have come and are not taken in. */
+    int statesToTakeIn() {
+        return came.size();
+    }
+
+    private record Came(Digest from, String entityId) {
+    }
+
     /**
-     * Go on with the entities whose states have come from where their sources stopped them. A state that says "removed"
-     * holds nothing to go on from: the entity does not run, and {@link #decide} submits its removal and no arrival.
+     * Under the lock: take in all the states that have come, and go on with the entities whose states have come from
+     * where their sources stopped them. A state that says "removed" holds nothing to go on from: the entity does not run,
+     * and {@link #decide} submits its removal and no arrival.
      */
     private void takeUp() {
+        for (var key : came.keySet()) {
+            var state = came.remove(key);
+            if (state != null) {
+                states.receive(key.from(), state, maps);
+            }
+        }
         for (HandoverState state : states.takeUp(maps)) {
             if (!state.removed() && fault != Fault.DROPS_WHAT_IT_IS_GIVEN) {
                 var id = state.entityId();
@@ -610,7 +637,7 @@ final class OwnershipNode implements OwnershipLog.Subscriber, ChoamOwnershipLog.
         return maps.checkpoint();
     }
 
-    /** Delos 0.5.3 gives a checkpoint only to a node without state, so there is no store to bring to the new maps. */
+    /** Delos gives a checkpoint only to a node without state, so there is no store to bring to the new maps. */
     @Override
     public void restore(byte[] checkpoint, long height) {
         if (!store.isEmpty()) {

@@ -87,7 +87,9 @@ interface GroupMember {
                                                                            .setEpochLength(settings.epochLength())
                                                                            .setNumberOfEpochs(settings.numberOfEpochs())
                                                                            .setUnitTimeoutMillis(
-                                                                           settings.unitTimeout().toMillis()))
+                                                                           settings.unitTimeout().toMillis())
+                                                                           .setEpochsHeld(settings.epochsHeld())
+                                                                           .setSlowestPace(settings.slowestPace()))
                                                         .build())
                          .setCheckpointBlockDelta(settings.checkpointDelta());
     }

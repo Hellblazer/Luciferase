@@ -17,6 +17,7 @@ import com.hellblazer.delos.context.ViewChange;
 import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.fireflies.View;
+import com.hellblazer.delos.fireflies.VoteFile;
 import com.hellblazer.delos.membership.Member;
 import com.hellblazer.delos.membership.stereotomy.ControlledIdentifierMember;
 import com.hellblazer.delos.stereotomy.KERL;
@@ -62,7 +63,8 @@ import java.util.stream.IntStream;
  * Each member's block store is a file in a directory of its own, so that Delos keeps the member's consensus keys beside
  * it, in a second directory named after the store. The two are kept or removed together, never one alone (Delos 0.5.2):
  * {@link #restart} removes both, which is a node that joins with an empty block store (RDR-025, "Restart"), and
- * {@link #restartFromStores} keeps both. A measurement whose conditions were declared on an in-memory block store asks
+ * {@link #restartFromStores} keeps both. The votes of a member's view are in a third file, which both keep, as Delos's
+ * recovery guide has it. A measurement whose conditions were declared on an in-memory block store asks
  * for one with {@link Builder#inMemoryBlockStores()}; Delos then keeps the keys in memory too.
  * <p>
  * The founders of the group are named before it starts (Delos ADR-0020): {@link Founding} is worked out once, when the
@@ -154,6 +156,13 @@ final class ChoamCluster implements AutoCloseable {
                 params.setMvBuilder(new Parameters.MvStoreBuilder().setFileName(blocks));
             }
             params.getProducer().ethereal().setSigner(member);
+            if (index == submitsNothing) {
+                // no permit is ever given, so this node offers none of its transactions to any member
+                params.setTxnLimiterBuilder(new Parameters.LimiterBuilder().setInitialLimit(0)
+                                                                           .setMinLimit(0)
+                                                                           .setMaxLimit(0)
+                                                                           .setBacklogDuration(Duration.ofMillis(10)));
+            }
             return new CHOAM(params.build(GroupMember.runtime(executor)
                                                      .setMember(member)
                                                      .setCommunications(fireflies.communications(index))
@@ -259,12 +268,15 @@ final class ChoamCluster implements AutoCloseable {
     private final OpenServerCalls                openCalls = new OpenServerCalls();
     private       int                            incarnation;
     private final AtomicLong                     probes = new AtomicLong(1L << 40);
+    /** The index of the node whose submissions are offered to no member, or -1. */
+    private final int                            submitsNothing;
     private final Map<Long, Integer>             submissions = new ConcurrentHashMap<>();
 
     private ChoamCluster(Path workDirectory, ChoamSettings settings, List<ControlledIdentifierMember> identities,
                          KERL.AppendKERL kerl, ClusterRouters routers, boolean feedViews, int bias,
                          boolean blocksOnDisk, List<Digest> absent, Integer founderCount,
-                         ClusterExecutor.Factory executors) {
+                         ClusterExecutor.Factory executors, int submitsNothing) {
+        this.submitsNothing = submitsNothing;
         this.bias = bias;
         this.blocksOnDisk = blocksOnDisk;
         this.executors = executors;
@@ -277,7 +289,12 @@ final class ChoamCluster implements AutoCloseable {
         this.previousHome = System.setProperty("user.home", workDirectory.toString());
         try {
             this.threadsBefore = ClusterThreads.mark();
-            var builder = new TestClusterBuilder().identities(identities, kerl).bias(bias).pByz(P_BYZ);
+            var builder = new TestClusterBuilder().identities(identities, kerl)
+                                                  .bias(bias)
+                                                  .pByz(P_BYZ)
+                                                  // as a node keeps them: with its stores, and not removed with them
+                                                  .voteStores(member -> new VoteFile(
+                                                  blockStore(member.getId()).resolveSibling("view.votes")));
             var made = routers != null ? routers : ClusterRouters.local();
             builder.routers((prefix, member) -> made.router(prefix, member, openCalls));
             this.fireflies = builder.build();
@@ -355,6 +372,7 @@ final class ChoamCluster implements AutoCloseable {
         private       Duration                         firstStart = FIRST_START;
         private       ClusterExecutor.Factory          executors  = (member, directory) -> new LedgerExecutor(directory);
         private       Duration                         viewGossip = DEFAULT_VIEWS;
+        private       int                              submitsNothing = -1;
 
         private Builder(Path workDirectory) {
             this.workDirectory = workDirectory;
@@ -426,6 +444,12 @@ final class ChoamCluster implements AutoCloseable {
             return this;
         }
 
+        /** The submissions of the node at this index are offered to no member. */
+        Builder submitsNothing(int index) {
+            this.submitsNothing = index;
+            return this;
+        }
+
         /** Register no view change listener; the test feeds CHOAM itself. */
         Builder withoutViewFeed() {
             this.feedViews = false;
@@ -450,7 +474,7 @@ final class ChoamCluster implements AutoCloseable {
             var absent = absentFounder ? List.of(new ControlledIdentifierMember(stereotomy.newIdentifier()).getId())
                                        : List.<Digest>of();
             var cluster = new ChoamCluster(workDirectory, settings, identities, kerl, routers, feedViews, bias,
-                                           blocksOnDisk, absent, founderCount, executors);
+                                           blocksOnDisk, absent, founderCount, executors, submitsNothing);
             cluster.spares = stereotomy;
             cluster.viewGossip = viewGossip;
             return cluster;
@@ -600,6 +624,11 @@ final class ChoamCluster implements AutoCloseable {
         return rejoin(index, member, false);
     }
 
+    /** As {@link #rejoin}, keeping the block store and the consensus keys beside it. */
+    Node rejoinFromStores(int index, ControlledIdentifierMember member) throws InterruptedException {
+        return rejoin(index, member, true);
+    }
+
     private Node rejoin(int index, ControlledIdentifierMember member, boolean keepStores)
     throws InterruptedException {
         var stopped = nodes.get(index);
@@ -663,8 +692,9 @@ final class ChoamCluster implements AutoCloseable {
 
     /**
      * Submit transactions and wait until every observer has applied all of them, submitting the missing ones again
-     * every few seconds. One submission is not enough to rely on: CHOAM drops some at the end of a view. A transaction
-     * may therefore be applied more than once.
+     * every few seconds. One submission is not enough to rely on: it can time out, and a member that takes up a view
+     * without having executed all of the one before cancels what it had submitted. Each new submission is a
+     * transaction of its own, so one may be applied more than once.
      */
     boolean submitUntilApplied(List<Node> through, Collection<Node> observers, List<Long> ids, Duration within) {
         var deadline = System.nanoTime() + within.toNanos();

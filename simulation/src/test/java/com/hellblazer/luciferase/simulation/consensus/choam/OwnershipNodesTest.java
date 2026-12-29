@@ -31,14 +31,19 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
 import java.util.function.Predicate;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * Five {@link OwnershipNodeMain}s, each a process of its own, that talk mutual TLS over loopback. One of them is killed
- * while entities cross between the nodes, and the others go on without it.
+ * while entities cross between the nodes, the others go on without it, and it is started again in the same directory,
+ * with the block store and the view votes it had. Then another is suspended until the others have voted it out, and it
+ * joins them again while it runs.
  *
  * @author hal.hildebrand
  */
@@ -64,8 +69,52 @@ class OwnershipNodesTest {
     }
 
     @Test
+    @Timeout(60)
+    void theSlowestPaceThatPrepareIsGivenIsWhatANodesEtherealIsSetTo() throws IOException {
+        assertEquals(Duration.ZERO, paceAfter("usual", Map.of()), "no rest unless asked for");
+        assertEquals(Duration.ofSeconds(1), paceAfter("resting", Map.of("slowestPace", "1000")));
+    }
+
+    /**
+     * The node is told that it was voted out, and what it does first to come back throws. The check that a running node
+     * makes then ends it, and says why.
+     */
+    @Test
+    @Timeout(60)
+    void aNodeThatCannotJoinAgainFailsAndSaysWhy() throws IOException {
+        var home = System.getProperty("user.home"); // a NetworkNode makes its directory the home
+        var endpoints = IntStream.range(0, 4).mapToObj(i -> EndpointProvider.allocatePort())
+                                 .collect(Collectors.joining(","));
+        OwnershipNodeMain.prepare(world, new HashMap<>(Map.of("nodes", endpoints)));
+        Runnable votedOut = () -> {
+            throw new IllegalStateException("it cannot be written down");
+        };
+        try (var node = new NetworkNode(WorldPlan.read(world), 0, directory(0), null, new LedgerExecutor(directory(0)),
+                                        members -> { }, (from, message) -> { }, votedOut)) {
+            assertDoesNotThrow(() -> OwnershipNodeMain.requireUp(node));
+            node.comeBack();
+            var ended = assertThrows(IllegalStateException.class, () -> OwnershipNodeMain.requireUp(node));
+            assertTrue(ended.getMessage().contains("it cannot be written down"), ended.getMessage());
+        } finally {
+            System.setProperty("user.home", home);
+        }
+    }
+
+    /** Prepare a world with these options, and read what a node of it would give its CHOAM. */
+    private Duration paceAfter(String name, Map<String, String> options) throws IOException {
+        var directory = world.resolve(name);
+        var given = new HashMap<>(options);
+        given.put("nodes", "a:1,b:2,c:3,d:4");
+        OwnershipNodeMain.prepare(directory, given);
+        var plan = WorldPlan.read(directory);
+        var founding = GroupMember.founding(GroupMember.founders(plan.members(), ChoamCluster.BIAS), plan.choam(),
+                                            plan.nonce());
+        return GroupMember.parameters(founding, plan.choam()).getProducer().ethereal().getSlowestPace();
+    }
+
+    @Test
     @Timeout(value = 600, unit = TimeUnit.SECONDS)
-    void entitiesCrossBetweenProcessesAndTheOthersGoOnAfterAKill() throws Exception {
+    void entitiesCrossBetweenProcessesAndNodesKilledOrVotedOutAreTakenBack() throws Exception {
         var endpoints = IntStream.range(0, NODES).mapToObj(i -> EndpointProvider.allocatePort()).toList();
         OwnershipNodeMain.prepare(world, new HashMap<>(Map.of("nodes", String.join(",", endpoints), "entities", "100",
                                                               "speed", "0.2", "viewGossip", "50")));
@@ -82,8 +131,31 @@ class OwnershipNodesTest {
         var before = handedOver(records(0));
         await("entities to go on crossing without it", () -> handedOver(records(0)) > before);
 
+        start(killed);
+        await("the others to take it back", () -> all(i -> lastView(i).contains(killed)));
+        await("it to begin again", () -> records(killed, 1).stream().anyMatch(l -> l.contains("\"moving\"")));
+        // a node writes down every handover of the log, so these grow only while it applies the log
+        var seen = handedOver(records(killed, 1));
+        var others = handedOver(records(0));
+        await("entities to go on crossing with it back",
+              () -> handedOver(records(killed, 1)) > seen + 2 && handedOver(records(0)) > others + 2);
+
+        // one that the others vote out while it runs: it is suspended until they have left it out, and joins them again
+        var silent = killed - 1;
+        signal("STOP", silent);
+        try {
+            await("the others to leave the silent one out", () -> all(i -> i == silent || !lastView(i).contains(silent)));
+        } finally {
+            signal("CONT", silent);
+        }
+        await("it to be told so", () -> records(silent).stream().anyMatch(l -> l.contains("\"votedOut\"")));
+        await("the others to take it back from there", () -> all(i -> lastView(i).contains(silent)));
+        var there = handedOver(records(silent));
+        var elsewhere = handedOver(records(0));
+        await("entities to go on crossing with it in again",
+              () -> handedOver(records(silent)) > there + 2 && handedOver(records(0)) > elsewhere + 2);
+
         var until = Instant.now().plusSeconds(3).toString();
-        processes.remove(killed);
         for (int i : processes.keySet()) {
             // moved into place, so that no node reads half of it
             var written = Files.writeString(world.resolve("until-" + i), until);
@@ -96,11 +168,17 @@ class OwnershipNodesTest {
         }
 
         var outcome = RecordCheck.check(WorldPlan.read(world), IntStream.range(0, NODES).mapToObj(this::directory).toList(),
-                                        Duration.ofMillis(100), Set.of(killed));
+                                        Duration.ofMillis(100), Set.of());
         System.out.println(outcome.report());
         assertEquals(List.of(), outcome.violations(), outcome.report());
-        assertEquals(Set.of(0, 1, 2, 4), outcome.finals(), outcome.report());
+        assertEquals(Set.of(0, 1, 2, 3, 4), outcome.finals(), outcome.report());
         assertTrue(outcome.handovers() > 10, outcome.report());
+    }
+
+    /** Send a signal to the process of a node, which this test started. */
+    private void signal(String name, int index) throws IOException, InterruptedException {
+        var kill = new ProcessBuilder("kill", "-" + name, Long.toString(processes.get(index).pid())).inheritIO().start();
+        assertEquals(0, kill.waitFor(), "kill -" + name);
     }
 
     private void start(int index) throws IOException {
@@ -122,8 +200,15 @@ class OwnershipNodesTest {
         return IntStream.range(0, NODES).allMatch(each::test);
     }
 
+    /** What the node wrote down in all of its starts, in their order. */
     private List<String> records(int index) {
-        var file = directory(index).resolve("records-0.jsonl");
+        var all = new ArrayList<>(records(index, 0));
+        all.addAll(records(index, 1));
+        return all;
+    }
+
+    private List<String> records(int index, int start) {
+        var file = directory(index).resolve("records-" + start + ".jsonl");
         try {
             return Files.exists(file) ? Files.readAllLines(file) : List.of();
         } catch (IOException e) {

@@ -29,7 +29,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * Two-JVM test of the ProcessBuilder multi-JVM testing pattern: ProcessBuilder spawns 2 JVMs
  * (see {@link NodeProcess}) that communicate via GrpcBubbleNetworkChannel. It started as a spike
  * (Luciferase-8znoq.59 moved it out of the former {@code spike} package) and is the cross-JVM gRPC
- * test that ci-batch-2 runs.
+ * test that ci-batch-4 runs.
  *
  * @author hal.hildebrand
  */
