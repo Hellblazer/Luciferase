@@ -30,6 +30,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.TreeMap;
 import java.util.UUID;
+import java.util.regex.Pattern;
 
 /**
  * The saves of a world on several nodes, as {@code world.proto} describes them (RDR-025, "Saving a world"). There is one
@@ -45,6 +46,8 @@ public final class ClusterSaveFiles {
     /** The format of the nodes' parts that this build writes, and the only one it reads. */
     public static final int FORMAT = 1;
 
+    private static final Pattern MARK = Pattern.compile("\\d{19}-[0-9a-f]+-[0-9a-f]{16}-\\d+");
+
     private record Part(SavePart part, ByteString settings) {
     }
 
@@ -56,9 +59,10 @@ public final class ClusterSaveFiles {
      *
      * @param saves    the folder for the saves of this life of the cluster; it is made if need be
      * @param settings what the program that runs the world needs besides the entities, the same on all nodes
+     * @param now      the time in milliseconds since 1970, by which old saves are cleared ({@link SaveRetention})
      * @return the folder of the mark
      */
-    public static Path write(Path saves, SavePart part, ByteString settings) throws IOException {
+    public static Path write(Path saves, SavePart part, ByteString settings, long now) throws IOException {
         var mark = part.mark();
         // by name in the order of the log
         var folder = saves.resolve("%019d-%s-%016x-%d".formatted(part.height(), name(mark.node()), mark.run(),
@@ -73,6 +77,7 @@ public final class ClusterSaveFiles {
                             .setSettings(settings)
                             .setMaps(part.maps())
                             .setHeld(ByteString.copyFrom(OwnershipCodec.encodeMessage(part.held())))
+                            .setWrittenAtMillis(now)
                             .build()
                             .toByteString();
         SafeFiles.replace(folder, partName(part.held().node()),
@@ -178,6 +183,61 @@ public final class ClusterSaveFiles {
      */
     public static void copy(Path folder, Path to) throws IOException {
         WorldSaveFiles.copy(folder, to);
+    }
+
+    /**
+     * What a mark's parts say of when it was.
+     *
+     * @param atMillis since 1970, the middle one of the parts' times, for the case that a node's clock is wrong; 0 if none
+     *                 says it
+     * @param last     the world was stopped with it
+     */
+    record Written(long atMillis, boolean last) {
+    }
+
+    /** Also for parts of which this build cannot read the rest, and without those that are damaged. */
+    static Written written(Path folder) throws IOException {
+        var times = new ArrayList<Long>();
+        boolean last = false;
+        try (var files = Files.newDirectoryStream(folder, "node-*.pb")) {
+            for (var path : files) {
+                try {
+                    var file = NodePartFile.parseFrom(Files.readAllBytes(path));
+                    if (SafeFiles.sha256(file.getPart().toByteArray()).equals(file.getSha256())) {
+                        var part = NodePart.parseFrom(file.getPart());
+                        last |= part.getLast();
+                        if (part.getWrittenAtMillis() > 0) {
+                            times.add(part.getWrittenAtMillis());
+                        }
+                    }
+                } catch (InvalidProtocolBufferException e) {
+                    // damaged
+                }
+            }
+        }
+        times.sort(null);
+        return new Written(times.isEmpty() ? 0 : times.get((times.size() - 1) / 2), last);
+    }
+
+    /** The folders of the marks, in the order of the log. */
+    static List<Path> marks(Path saves) throws IOException {
+        try (var folders = Files.list(saves)) {
+            return folders.filter(f -> MARK.matcher(f.getFileName().toString()).matches() && Files.isDirectory(f))
+                          .sorted(Comparator.comparing(f -> f.getFileName().toString()))
+                          .toList();
+        }
+    }
+
+    /** Deletes a mark's folder, but nothing in it that is not of a save: with that in it the folder stays. */
+    static void delete(Path folder) throws IOException {
+        // first what makes it a save, so that no half of one is taken for a save
+        WorldSaveFiles.delete(folder);
+        try (var files = Files.newDirectoryStream(folder, "node-*.pb*")) {
+            for (var file : files) {
+                Files.delete(file);
+            }
+        }
+        Files.delete(folder);
     }
 
     private static OwnershipMaps maps(Path folder, Part part) throws IOException {

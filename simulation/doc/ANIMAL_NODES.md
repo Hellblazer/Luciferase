@@ -74,7 +74,19 @@ A node writes its births, deaths and a line a second to `world/node-<i>/records-
 
 While the world runs, each node writes its part of a save every five minutes (`saves`), into a directory for each save:
 `world/node-<i>/saves/<mark>/node-<digest>.pb`. A part has another name until it is whole, and holds no keys. Copy the parts
-to another machine soon: a disk that is lost takes its part of each save with it. Nothing deletes old ones yet.
+to another machine soon: a disk that is lost takes its part of each save with it.
+
+A node deletes its own parts once they are 24 hours older than its newest, apart from the newest 12 and those of a world that
+was stopped. Where the parts of all nodes come together, make saves of them first, and then clear the old ones:
+
+```bash
+./animal-node complete saves
+./animal-node clear saves
+```
+
+`clear` keeps all of the 24 hours before the newest save, the first of each day (UTC) for 30 days, the newest 12, and each
+that the world was stopped with. Delete those last ones by hand. Parts that never became a save go after 24 hours, once there
+is a newer save. Use one such directory for each world that you `prepare`.
 
 **To stop the world** without losing anything:
 

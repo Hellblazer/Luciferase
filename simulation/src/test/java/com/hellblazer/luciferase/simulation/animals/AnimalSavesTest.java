@@ -11,6 +11,7 @@ package com.hellblazer.luciferase.simulation.animals;
 import com.google.protobuf.ByteString;
 import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
+import com.hellblazer.luciferase.common.time.TestClock;
 import com.hellblazer.luciferase.lucien.tetree.Tet;
 import com.hellblazer.luciferase.simulation.consensus.ownership.Backup;
 import com.hellblazer.luciferase.simulation.consensus.ownership.BackupName;
@@ -33,6 +34,7 @@ import javax.vecmath.Vector3f;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
@@ -49,6 +51,7 @@ class AnimalSavesTest {
 
     @TempDir
     private Path directory;
+    private final TestClock clock = new TestClock(1_800_000_000_000L);
     private final ConcurrentLinkedQueue<String> notes = new ConcurrentLinkedQueue<>();
 
     /** @param mark the higher, the later in the log */
@@ -75,14 +78,14 @@ class AnimalSavesTest {
     }
 
     static Path whole(Path saves, int mark, ByteString settings) throws IOException {
-        ClusterSaveFiles.write(saves, part(0, mark, false), settings);
-        var folder = ClusterSaveFiles.write(saves, part(1, mark, false), settings);
+        ClusterSaveFiles.write(saves, part(0, mark, false), settings, 1);
+        var folder = ClusterSaveFiles.write(saves, part(1, mark, false), settings, 1);
         assertEquals(List.of(), ClusterSaveFiles.complete(folder));
         return folder;
     }
 
     private AnimalSaves saves() {
-        return new AnimalSaves(directory, ByteString.EMPTY, (what, more) -> notes.add(what + " " + more));
+        return new AnimalSaves(directory, ByteString.EMPTY, (what, more) -> notes.add(what + " " + more), clock);
     }
 
     @Test
@@ -121,12 +124,29 @@ class AnimalSavesTest {
     }
 
     @Test
+    void theNodesOwnOldPartsGo() throws Exception {
+        try (var saves = saves()) {
+            saves.write(part(0, 1, true));
+        }
+        for (int mark = 2; mark <= 40; mark++) {
+            clock.setTime(clock.currentTimeMillis() + Duration.ofHours(1).toMillis());
+            try (var saves = saves()) {
+                saves.write(part(0, mark, false));
+            }
+        }
+        try (var folders = Files.list(directory.resolve(AnimalSaves.SAVES))) {
+            assertEquals(1 + 25, folders.count(), "that of the stop, and those of the last 24 hours");
+        }
+        assertEquals(40, notes.stream().filter(note -> !note.startsWith("notSaved")).count());
+    }
+
+    @Test
     void theMarksWithAllPartsBecomeSaves() throws IOException {
         for (int mark = 1; mark <= 3; mark++) {
-            ClusterSaveFiles.write(directory, part(0, mark, false), ByteString.EMPTY);
+            ClusterSaveFiles.write(directory, part(0, mark, false), ByteString.EMPTY, 1);
         }
-        ClusterSaveFiles.write(directory, part(1, 1, false), ByteString.EMPTY);
-        var damaged = ClusterSaveFiles.write(directory, part(1, 3, false), ByteString.EMPTY);
+        ClusterSaveFiles.write(directory, part(1, 1, false), ByteString.EMPTY, 1);
+        var damaged = ClusterSaveFiles.write(directory, part(1, 3, false), ByteString.EMPTY, 1);
         try (var parts = Files.newDirectoryStream(damaged)) {
             Files.write(parts.iterator().next(), new byte[] { 1, 2, 3 });
         }
@@ -135,7 +155,7 @@ class AnimalSavesTest {
         assertTrue(found.firstEntry().getValue().what().contains("2 animals at tick 101"), found::toString);
 
         // the last part of the second comes later; the first is a save already
-        ClusterSaveFiles.write(directory, part(1, 2, false), ByteString.EMPTY);
+        ClusterSaveFiles.write(directory, part(1, 2, false), ByteString.EMPTY, 1);
         found = AnimalSaves.complete(directory);
         assertEquals(List.of(true, true, false), found.values().stream().map(AnimalSaves.Found::save).toList());
 

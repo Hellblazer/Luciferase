@@ -81,7 +81,7 @@ class ClusterRestartTest {
         Path folder = null;
         for (var part : parts) {
             assertTrue(part.last());
-            folder = ClusterSaveFiles.write(saves, part, ByteString.EMPTY);
+            folder = ClusterSaveFiles.write(saves, part, ByteString.EMPTY, 1);
         }
         assertEquals(List.of(), ClusterSaveFiles.complete(folder));
         log.info("stopped and saved after {} ms", (System.nanoTime() - from) / 1_000_000);

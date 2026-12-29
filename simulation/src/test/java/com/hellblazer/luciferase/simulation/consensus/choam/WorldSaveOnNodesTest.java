@@ -130,7 +130,7 @@ class WorldSaveOnNodesTest {
                 // it may come before the others have taken over from the dead node: then it is no save, and says so
                 var folder = saves.resolve(name);
                 for (var part : old.parts) {
-                    folder = ClusterSaveFiles.write(saves.resolve(name), part, WalkerCluster.settings());
+                    folder = ClusterSaveFiles.write(saves.resolve(name), part, WalkerCluster.settings(), 1);
                 }
                 if (!ClusterSaveFiles.complete(folder).isEmpty()) {
                     asked.goOnAgain();
@@ -383,7 +383,7 @@ class WorldSaveOnNodesTest {
         var folders = new HashSet<Path>();
         var to = saves.resolve("" + parts.hashCode());
         for (var part : parts) {
-            folders.add(ClusterSaveFiles.write(to, part, WalkerCluster.settings()));
+            folders.add(ClusterSaveFiles.write(to, part, WalkerCluster.settings(), 1));
         }
         assertEquals(1, folders.size());
         assertEquals(List.of(), ClusterSaveFiles.complete(folders.iterator().next()));

@@ -2286,8 +2286,9 @@ animals on five nodes, then on six. Not tested: separate machines, and a save of
 many entities.
 
 `simulation/doc/ANIMAL_NODES.md` has the commands of `AnimalNodeMain` for a stop, for
-making a save of the parts and for a start from it. Not built: a way of its own to
-bring the parts of different machines together, and how long saves are kept. A program
+making a save of the parts and for a start from it. `SaveRetention` says which saves are
+kept: all of 24 hours, one a day for 30 days, and each that a world was stopped with.
+Not built: a way of its own to bring the parts of different machines together. A program
 that keeps more than entities, like the counters of the predator/prey run, gives it
 as settings that are alike on all nodes; what differs between nodes has no place
 in a save yet.
