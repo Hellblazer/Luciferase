@@ -1782,8 +1782,11 @@ change:
   and dies again before it has its regions back would otherwise leave an empty
   newer backup, and its entities would be lost. The takeover as designed on
   2026-12-28 asks for the backup of the evicted run, or for that of the last run,
-  and has this gap. If the run left no backup, the takeover still happens, and
-  goes on from what the maps hold.
+  and has this gap. The two members that hold backups therefore keep the newest
+  complete one of each run, not only of the last. They drop that of an earlier
+  run once the maps name the run no more: no region is recorded for it, and no
+  state is awaited from it. If the run left no backup, the takeover still
+  happens, and goes on from what the maps hold.
 - *Who takes over.* "The member with the fewest bubbles" is replaced. The table
   shows the choices, by the same replay in the big world, as the mean over the
   machine that dies and the time.
