@@ -19,9 +19,11 @@ import com.hellblazer.luciferase.simulation.behavior.Offspring;
 import com.hellblazer.luciferase.simulation.behavior.Perception;
 import com.hellblazer.luciferase.simulation.consensus.ownership.EntityState;
 import com.hellblazer.luciferase.simulation.entity.EntityType;
+import com.hellblazer.luciferase.simulation.ghost.GhostRecord;
 import org.junit.jupiter.api.Test;
 
 import javax.vecmath.Point3d;
+import javax.vecmath.Point3f;
 import javax.vecmath.Vector3f;
 import java.util.ArrayList;
 import java.util.List;
@@ -47,6 +49,7 @@ class AnimalWorldTest {
 
     private static final String HUNTER = "00000000-0000-0000-0000-000000000002";
     private static final String RIVAL  = "00000000-0000-0000-0000-000000000001";
+    private static final String THIRD  = "00000000-0000-0000-0000-000000000003";
     private static final String PREY   = "00000000-0000-0000-0000-000000000009";
 
     private record Straight(float sensingRadius) implements EntityBehavior {
@@ -78,7 +81,11 @@ class AnimalWorldTest {
     private       long                   tick;
 
     private static AnimalWorld world(Digest node) {
-        return new AnimalWorld(node, 1, new AnimalWorld.Settings(1, 1024, Ecology.DEFAULT, 0.05f, 100, 74, 1, PATIENCE),
+        return world(node, 1);
+    }
+
+    private static AnimalWorld world(Digest node, long run) {
+        return new AnimalWorld(node, run, new AnimalWorld.Settings(1, 1024, Ecology.DEFAULT, 0.05f, 100, 74, 1, PATIENCE),
                                Map.of(EntityType.PREY, new Straight(0), EntityType.PREDATOR, new Straight(100)));
     }
 
@@ -180,6 +187,82 @@ class AnimalWorldTest {
     }
 
     @Test
+    void theLowestIdTakesThePreyFromAHunterOfThePreysOwnNodeToo() {
+        strike();
+        east.put(THIRD, animal(EntityType.PREDATOR, 530, 0, PREY, 7));
+        assertEquals(1, step(east).eaten().size());
+        assertEquals(7, east.state(THIRD).orElseThrow().memory().energy());
+        tellWest();
+        step(west);
+        assertEquals(1000 + MEAL, energy(west));
+    }
+
+    @Test
+    void ofTheHuntersOfTwoOtherNodesOneTakesThePrey() {
+        strike();
+        var other = SeveralWorlds.node(3);
+        var strike = new NeighbourBatch.Strike(0, RIVAL, PREY, new Point3f(520, 200, 200));
+        east.receive(other, new NeighbourBatch(1, 1, 0, List.of(), Set.of(), Set.of(), List.of(strike), List.of(), Set.of()));
+        assertEquals(1, step(east).eaten().size());
+        var answers = east.batches(Map.of(WEST, cube(0), EAST, cube(512), other, cube(0)), FREE);
+        assertEquals(List.of(new NeighbourBatch.Answer(1, 0, true)), answers.get(other).answers());
+        assertEquals(List.of(new NeighbourBatch.Answer(1, 0, false)), answers.get(WEST).answers());
+    }
+
+    @Test
+    void aNodeThatStartedAgainStrikesAnew() {
+        strike();
+        step(east);
+        east.put(PREY, prey(520));
+        step(east);
+        var again = world(WEST, 2);
+        again.put(HUNTER, hunter(500));
+        tell(east, EAST, again, WEST);
+        step(again);
+        tell(again, WEST, east, EAST);
+        assertEquals(1, step(east).eaten().size(), "its first strike was taken for that of its earlier run");
+        tell(east, EAST, again, WEST);
+        step(again);
+        assertEquals(1000 + MEAL, energy(again));
+    }
+
+    @Test
+    void anAnswerToAnEarlierRunIsNotForThisOne() {
+        strike();
+        step(east);
+        var again = world(WEST, 2);
+        again.put(HUNTER, hunter(500));
+        var ghost = new GhostRecord(PREY, new Point3f(520, 200, 200), new Vector3f(), EntityType.PREY);
+        again.receive(EAST, new NeighbourBatch(1, 0, 0, List.of(ghost), Set.of(), Set.of(), List.of(), List.of(), Set.of()));
+        step(again);
+        assertEquals(1, again.batches(regions, FREE).get(EAST).strikes().size());
+        tell(east, EAST, again, WEST); // answers strike 0 of run 1
+        step(again);
+        assertEquals(1000, energy(again));
+    }
+
+    @Test
+    void aForgottenNodeCountsAgainOnlyWithANewerBatch() {
+        west.put(HUNTER, hunter(500));
+        east.put(PREY, prey(520));
+        step(east);
+        tellWest();
+        step(west);
+        var batch = west.batches(regions, FREE).get(EAST);
+        assertEquals(1, batch.strikes().size());
+        east.receive(WEST, batch);
+        assertEquals(Set.of(HUNTER), east.ghosts().keySet());
+        east.forget(WEST);
+        assertTrue(east.ghosts().isEmpty());
+        east.receive(WEST, batch);
+        assertTrue(east.ghosts().isEmpty(), "a batch that came twice brought it back");
+        assertTrue(step(east).eaten().isEmpty());
+        step(west);
+        tellEast();
+        assertEquals(Set.of(HUNTER), east.ghosts().keySet());
+    }
+
+    @Test
     void aPreyThatItsNodeMayNotRunIsNotTaken() {
         strike();
         assertTrue(east.step(++tick, (id, distance) -> !id.equals(PREY), Offspring::id).eaten().isEmpty());
@@ -263,7 +346,6 @@ class AnimalWorldTest {
 
     @Test
     void theNodeThatRunsAnAnimalSpeaksForIt() {
-        var other = SeveralWorlds.node(2);
         var ghosts = new ArrayList<NeighbourBatch>();
         for (int x : new int[] { 515, 516, 517 }) {
             var world = world(EAST);
@@ -271,10 +353,27 @@ class AnimalWorldTest {
             world.step(1, FREE, Offspring::id);
             ghosts.add(world.batches(regions, x == 516 ? FREE : (id, distance) -> false).get(WEST));
         }
-        west.receive(SeveralWorlds.node(3), ghosts.get(0));
-        west.receive(EAST, ghosts.get(1));
-        west.receive(other, ghosts.get(2));
-        assertEquals(516, west.ghosts().get(PREY).position().x);
+        for (int running = 1; running < 4; running++) { // whichever node it is, and in whatever order they are looked at
+            var seeing = world(WEST);
+            for (int i = 1; i < 4; i++) {
+                seeing.receive(SeveralWorlds.node(i), ghosts.get(i == running ? 1 : i > running ? 2 : 0));
+            }
+            assertEquals(516, seeing.ghosts().get(PREY).position().x);
+        }
+    }
+
+    @Test
+    void ofTwoNodesThatRunAnAnimalTheOneHeardLastSpeaksForIt() {
+        for (int last = 1; last < 3; last++) {
+            var seeing = world(WEST);
+            for (int node : new int[] { 3 - last, last }) {
+                var ghost = new GhostRecord(PREY, new Point3f(node, 0, 0), new Vector3f(), EntityType.PREY);
+                seeing.receive(SeveralWorlds.node(node), new NeighbourBatch(1, 1, 0, List.of(ghost), Set.of(), Set.of(),
+                                                                            List.of(), List.of(), Set.of()));
+                seeing.step(node == last ? 2 : 1, FREE, Offspring::id);
+            }
+            assertEquals(last, seeing.ghosts().get(PREY).position().x);
+        }
     }
 
     @Test

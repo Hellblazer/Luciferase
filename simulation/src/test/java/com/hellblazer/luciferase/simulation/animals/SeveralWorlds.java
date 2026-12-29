@@ -41,7 +41,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 final class SeveralWorlds {
 
-    /** @param holdUp the most ticks a batch or an animal is on its way beyond the least; @param loss the part of the batches lost */
+    /** @param holdUp the most ticks a batch or an animal is on its way beyond the least; @param loss the part of the batches lost;
+     *  as many again come twice, the second time as late as may be */
     record Network(int holdUp, double loss, long seed) {
         static final Network PROMPT = new Network(0, 0, 0);
     }
@@ -206,6 +207,9 @@ final class SeveralWorlds {
                 if (random.nextDouble() >= network.loss()) {
                     var due = tick + 1 + (network.holdUp() == 0 ? 0 : random.nextInt(network.holdUp() + 1));
                     parcels.add(new Parcel(due, nodes.get(from), to, batch));
+                    if (random.nextDouble() < network.loss()) {
+                        parcels.add(new Parcel(tick + 1 + network.holdUp(), nodes.get(from), to, batch));
+                    }
                 }
             });
         }

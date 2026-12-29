@@ -213,6 +213,8 @@ public final class AnimalWorld {
     private final double                          getaway;
     private final TreeMap<String, EntityRecord>   animals    = new TreeMap<>();
     private final TreeMap<Digest, Heard>          heard      = new TreeMap<>();
+    /** The last batch of each node that was forgotten, without its content, so that it does not count when it comes again. */
+    private final Map<Digest, NeighbourBatch>     forgotten  = new HashMap<>();
     /** By hunter: one has at most one strike open, since it is sated until it is answered. */
     private final TreeMap<String, Pending>        pending    = new TreeMap<>();
     /** The strikes of others that were decided here, for as long as they are in the newest batch of their node. */
@@ -260,6 +262,7 @@ public final class AnimalWorld {
         }
         pending.remove(id);
         given.remove(id);
+        eaten.remove(id);
         animals.put(id, new EntityRecord(id, position, state.type(), state.addedBucket(), state.velocity(), state.type(),
                                          state.sensingRadius(), state.memory()));
     }
@@ -335,15 +338,20 @@ public final class AnimalWorld {
         if (from.equals(self)) {
             throw new IllegalArgumentException("a batch of this node itself");
         }
-        var last = heard.get(from);
-        if (last == null || batch.newerThan(last.batch())) {
+        var last = heard.containsKey(from) ? heard.get(from).batch() : forgotten.get(from);
+        if (last == null || batch.newerThan(last)) {
             heard.put(from, new Heard(batch, steps));
+            forgotten.remove(from);
         }
     }
 
-    /** The node has left for good: nothing more is expected of it. Its ghosts go at once. */
+    /** The node has left: nothing more is expected of it. Its ghosts go at once, and come again only with a newer batch. */
     public void forget(Digest node) {
-        heard.remove(node);
+        var last = heard.remove(node);
+        if (last != null) {
+            forgotten.put(node, new NeighbourBatch(last.batch().run(), last.batch().tick(), 0, List.of(), Set.of(),
+                                                   Set.of(), List.of(), List.of(), Set.of()));
+        }
         decided.keySet().removeIf(key -> key.node().equals(node));
         given.values().removeIf(g -> g.to().equals(node));
     }
@@ -496,7 +504,7 @@ public final class AnimalWorld {
             }
         }
         var gone = new HashSet<>(eaten.keySet());
-        heard.values().forEach(last -> gone.addAll(last.batch().eaten()));
+        heard.values().stream().filter(last -> !old(last.at())).forEach(last -> gone.addAll(last.batch().eaten()));
         if (!gone.isEmpty()) {
             animals.replaceAll((id, animal) -> after(gone, animal.type(), animal.memory())
                                                ? remembering(animal, animal.memory().withoutTarget()) : animal);
@@ -538,16 +546,24 @@ public final class AnimalWorld {
                                 animal.type(), animal.sensingRadius(), memory);
     }
 
-    /** @param standing how far the sender may speak for it: 2 if it runs it, 1 if it holds it, 0 if it has given it away */
-    private record Seen(GhostRecord ghost, Digest node, int standing) {}
+    /**
+     * @param standing how far the sender may speak for it: 2 if it runs it, 1 if it holds it, 0 if it has given it away
+     * @param at       the step after which it was heard
+     */
+    private record Seen(GhostRecord ghost, Digest node, int standing, long at) {
+        private boolean before(Seen other) {
+            return standing != other.standing ? standing > other.standing : at > other.at;
+        }
+    }
 
     /**
      * The ghosts of the nodes that are not silent, and of the animals given away, without those of animals held here. An
-     * animal that is changing node can be shown by both: the one that may run it counts, then the one that holds it.
+     * animal that is changing node can be shown by both: the one that may run it counts, then the one that holds it, and
+     * of two alike the one heard last.
      */
     private Map<String, Seen> ghostsBySender() {
         var seen = new HashMap<String, Seen>();
-        given.forEach((id, gone) -> seen.put(id, new Seen(gone.ghost(), gone.to(), 0)));
+        given.forEach((id, gone) -> seen.put(id, new Seen(gone.ghost(), gone.to(), 0, gone.at())));
         heard.forEach((node, last) -> {
             if (old(last.at())) {
                 return;
@@ -557,7 +573,7 @@ public final class AnimalWorld {
                 var id = ghost.id();
                 if (!animals.containsKey(id)) {
                     int standing = batch.left().contains(id) ? 0 : batch.frozen().contains(id) ? 1 : 2;
-                    seen.merge(id, new Seen(ghost, node, standing), (a, b) -> b.standing() > a.standing() ? b : a);
+                    seen.merge(id, new Seen(ghost, node, standing, last.at()), (a, b) -> b.before(a) ? b : a);
                 }
             }
         });
