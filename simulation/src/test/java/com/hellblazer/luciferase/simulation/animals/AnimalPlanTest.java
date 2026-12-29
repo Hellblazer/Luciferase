@@ -8,6 +8,9 @@
  */
 package com.hellblazer.luciferase.simulation.animals;
 
+import com.google.protobuf.ByteString;
+import com.hellblazer.luciferase.simulation.persistence.ClusterSaveFiles;
+import com.hellblazer.luciferase.simulation.viz.PredatorPreyGridSimulation.Config;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -17,6 +20,7 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -32,7 +36,7 @@ class AnimalPlanTest {
 
     @Test
     void everyNodeReadsTheSamePlanAndFindsItselfInIt() throws IOException {
-        AnimalPlan.prepare(world, NODES, Map.of("prey", "7", "lease", "10000"));
+        AnimalPlan.prepare(world, NODES, Map.of("prey", "7", "lease", "10000"), null);
         var plan = AnimalPlan.read(world);
         assertEquals(7, plan.number("prey"));
         assertEquals(36, plan.number("hunters"));
@@ -49,20 +53,73 @@ class AnimalPlanTest {
 
     @Test
     void aPlanIsNotReplaced() throws IOException {
-        AnimalPlan.prepare(world, NODES, Map.of());
-        assertThrows(IllegalStateException.class, () -> AnimalPlan.prepare(world, NODES, Map.of()));
+        AnimalPlan.prepare(world, NODES, Map.of(), null);
+        assertThrows(IllegalStateException.class, () -> AnimalPlan.prepare(world, NODES, Map.of(), null));
+    }
+
+    /** The world is that of the save, on other nodes and with other settings of the nodes. */
+    @Test
+    void aWorldFromASaveLivesByWhatTheSaveSays() throws IOException {
+        var demo = Config.defaults();
+        var other = new Config(7, demo.worldSize(), 3, 8, 0.04f, 9, 4, 20, 5, 30, 40, 2);
+        var saves = Files.createDirectory(world.resolve("saves"));
+        var from = AnimalSavesTest.whole(saves, 1, other);
+        var next = world.resolve("next");
+        Files.createDirectory(next);
+
+        AnimalPlan.prepare(next, NODES, Map.of("lease", "10000"), from);
+        var plan = AnimalPlan.read(next);
+        var save = plan.save(next);
+        assertEquals(ClusterSaveFiles.read(from), save.orElseThrow());
+        assertEquals(other, plan.config(save, next));
+        assertEquals(List.of(8, 9, 4, 10_000), List.of(plan.number("prey"), plan.number("scattered"),
+                                                      plan.number("hunters"), plan.number("lease")));
+        try (var files = Files.list(next.resolve(AnimalPlan.SAVE))) {
+            assertEquals(List.of("part-0.pb", "world.pb"), files.map(f -> f.getFileName().toString()).sorted().toList(),
+                         "the nodes' parts are not needed");
+        }
+
+        Files.delete(next.resolve(AnimalPlan.SAVE).resolve("world.pb"));
+        assertThrows(IOException.class, () -> plan.save(next));
+        ClusterSaveFiles.copy(AnimalSavesTest.whole(saves, 2, other), next.resolve(AnimalPlan.SAVE));
+        assertThrows(IOException.class, () -> plan.save(next), "another save than on the other nodes");
+    }
+
+    @Test
+    void aSaveThatNoAnimalsCanLiveByIsRefusedBeforeAnythingIsWritten() throws IOException {
+        var saves = Files.createDirectory(world.resolve("saves"));
+        var from = AnimalSavesTest.whole(saves, 1, Config.defaults());
+        var next = Files.createDirectory(world.resolve("next"));
+        assertThrows(IllegalArgumentException.class, () -> AnimalPlan.prepare(next, NODES, Map.of("prey", "7"), from));
+        assertThrows(IOException.class, () -> AnimalPlan.prepare(next, NODES, Map.of(), saves));
+        var strange = AnimalSavesTest.whole(saves, 2, ByteString.EMPTY);
+        assertThrows(IOException.class, () -> AnimalPlan.prepare(next, NODES, Map.of(), strange));
+        try (var files = Files.list(next)) {
+            assertEquals(0, files.count());
+        }
+    }
+
+    @Test
+    void aPlanFromBeforeThereWereSavesCanBeRun() throws IOException {
+        AnimalPlan.prepare(world, NODES, Map.of(), null);
+        var file = world.resolve("plan.properties");
+        Files.write(file, Files.readAllLines(file).stream().filter(line -> !line.startsWith("saves=")).toList());
+        var plan = AnimalPlan.read(world);
+        assertEquals(Duration.ofMinutes(5), plan.saves().interval());
+        assertEquals(Optional.empty(), plan.save(world));
+        assertEquals(Config.defaults().worldSize(), plan.config(Optional.empty(), world).worldSize());
     }
 
     @Test
     void whatCannotWorkIsRefusedBeforeAnythingIsWritten() throws IOException {
-        assertThrows(IllegalArgumentException.class, () -> AnimalPlan.prepare(world, NODES.subList(0, 4), Map.of()));
+        assertThrows(IllegalArgumentException.class, () -> AnimalPlan.prepare(world, NODES.subList(0, 4), Map.of(), null));
         assertThrows(IllegalArgumentException.class,
-                     () -> AnimalPlan.prepare(world, List.of("a:1", "b:1", "c:1", "d:1", "a:1"), Map.of()));
-        assertThrows(IllegalArgumentException.class, () -> AnimalPlan.prepare(world, NODES, Map.of("pray", "7")));
-        assertThrows(IllegalArgumentException.class, () -> AnimalPlan.prepare(world, NODES, Map.of("prey", "many")));
+                     () -> AnimalPlan.prepare(world, List.of("a:1", "b:1", "c:1", "d:1", "a:1"), Map.of(), null));
+        assertThrows(IllegalArgumentException.class, () -> AnimalPlan.prepare(world, NODES, Map.of("pray", "7"), null));
+        assertThrows(IllegalArgumentException.class, () -> AnimalPlan.prepare(world, NODES, Map.of("prey", "many"), null));
         for (var wrong : List.of("lag=-1", "patience=0", "lease=0", "batch=3000000000")) {
             var setting = wrong.split("=");
-            assertThrows(IllegalArgumentException.class, () -> AnimalPlan.prepare(world, NODES, Map.of(setting[0], setting[1])), wrong);
+            assertThrows(IllegalArgumentException.class, () -> AnimalPlan.prepare(world, NODES, Map.of(setting[0], setting[1]), null), wrong);
         }
         try (var files = Files.list(world)) {
             assertEquals(0, files.count());

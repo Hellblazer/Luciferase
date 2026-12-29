@@ -8,8 +8,10 @@
  */
 package com.hellblazer.luciferase.simulation.animals;
 
+import com.google.protobuf.InvalidProtocolBufferException;
 import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
+import com.hellblazer.luciferase.lucien.world.proto.PredatorPreyRun;
 import com.hellblazer.luciferase.simulation.consensus.choam.ChoamSettings;
 import com.hellblazer.luciferase.simulation.consensus.choam.DiskIdentity;
 import com.hellblazer.luciferase.simulation.consensus.choam.GroupPlan;
@@ -17,6 +19,11 @@ import com.hellblazer.luciferase.simulation.consensus.choam.GroupPlan.Site;
 import com.hellblazer.luciferase.simulation.consensus.choam.OwnershipNode;
 import com.hellblazer.luciferase.simulation.consensus.ownership.BackupTimes;
 import com.hellblazer.luciferase.simulation.consensus.ownership.LeaseTimes;
+import com.hellblazer.luciferase.simulation.consensus.ownership.SaveTimes;
+import com.hellblazer.luciferase.simulation.consensus.ownership.SavedWorld;
+import com.hellblazer.luciferase.simulation.persistence.ClusterSaveFiles;
+import com.hellblazer.luciferase.simulation.viz.PredatorPreyGridSimulation;
+import com.hellblazer.luciferase.simulation.viz.PredatorPreyGridSimulation.Config;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -27,9 +34,12 @@ import java.security.SecureRandom;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Properties;
+import java.util.Set;
 import java.util.UUID;
 
 /**
@@ -40,6 +50,11 @@ final class AnimalPlan {
 
     private static final String PLAN     = "plan.properties";
     private static final String PASSWORD = "identity.password";
+    /** The directory of the save that the world begins from, and the setting that says which one it is. */
+    static final String         SAVE     = "save";
+    private static final int    GROUPS   = 12;
+    /** Those that a save has. */
+    private static final Set<String> OF_THE_WORLD = Set.of("seed", "prey", "scattered", "hunters");
 
     /** The settings and what they are if nothing is said. Times are in milliseconds. */
     private static final Map<String, String> SETTINGS = Map.ofEntries(
@@ -54,6 +69,7 @@ final class AnimalPlan {
     Map.entry("gossip", "250"), // between two rounds of the producers of the log, which only repair
     Map.entry("broadcast", "100"), // between two rounds in which blocks are passed on
     Map.entry("batch", "60"),
+    Map.entry("saves", "300000"), // between two saves of the running world
     Map.entry("timeout", "5000")); // after which something is given to the log again
 
     private final Properties values;
@@ -69,8 +85,13 @@ final class AnimalPlan {
         sites = List.copyOf(read);
     }
 
-    /** Makes a plan and the identities of its nodes, each in {@code node-<i>} of the directory. */
-    static void prepare(Path directory, List<String> endpoints, Map<String, String> settings) throws IOException {
+    /**
+     * Makes a plan and the identities of its nodes, each in {@code node-<i>} of the directory.
+     *
+     * @param from the folder of a save that the world is to begin from, which is copied to {@value #SAVE} in the directory;
+     *             null for a new world
+     */
+    static void prepare(Path directory, List<String> endpoints, Map<String, String> settings, Path from) throws IOException {
         if (Files.exists(directory.resolve(PLAN))) {
             throw new IllegalStateException("There is a plan in " + directory);
         }
@@ -84,6 +105,20 @@ final class AnimalPlan {
                 throw new IllegalArgumentException("No setting " + setting.getKey() + ", but " + SETTINGS.keySet());
             }
             values.setProperty(setting.getKey(), Long.toString(checked(setting.getKey(), Long.parseLong(setting.getValue()))));
+        }
+        if (from != null) {
+            var given = settings.keySet().stream().filter(OF_THE_WORLD::contains).sorted().toList();
+            if (!given.isEmpty()) {
+                throw new IllegalArgumentException("A world that begins from a save has its own " + given);
+            }
+            var save = ClusterSaveFiles.read(from);
+            var config = config(save, from);
+            values.setProperty("seed", Long.toString(config.seed()));
+            values.setProperty("prey", Integer.toString(config.preyPerGroup()));
+            values.setProperty("scattered", Integer.toString(config.scatteredPrey()));
+            values.setProperty("hunters", Integer.toString(config.predators()));
+            values.setProperty(SAVE, name(save));
+            ClusterSaveFiles.copy(from, directory.resolve(SAVE));
         }
         values.setProperty("name", UUID.randomUUID().toString());
         var entropy = new SecureRandom();
@@ -110,7 +145,7 @@ final class AnimalPlan {
         long least = switch (setting) {
             case "seed" -> Long.MIN_VALUE;
             case "prey", "scattered", "hunters", "lag" -> 0;
-            case "lease" -> 1_000;
+            case "lease", "saves" -> 1_000;
             default -> 1;
         };
         if (value < least || !setting.equals("seed") && value > Integer.MAX_VALUE) {
@@ -145,16 +180,53 @@ final class AnimalPlan {
         }
     }
 
+    /** The save that the world begins from; empty if it is a new one. */
+    Optional<SavedWorld> save(Path directory) throws IOException {
+        var id = values.getProperty(SAVE);
+        if (id == null) {
+            return Optional.empty();
+        }
+        var save = ClusterSaveFiles.read(directory.resolve(SAVE));
+        if (!name(save).equals(id)) {
+            throw new IOException(directory.resolve(SAVE) + " is not the save that this world was prepared from");
+        }
+        return Optional.of(save);
+    }
+
+    /** What the animals live by: that of the save, or for a new world the demo's with the plan's numbers. */
+    Config config(Optional<SavedWorld> save, Path directory) throws IOException {
+        if (save.isPresent()) {
+            return config(save.get(), directory);
+        }
+        var demo = Config.defaults();
+        return new Config(Long.parseLong(value("seed")), demo.worldSize(), GROUPS, number("prey"), demo.groupSpread(),
+                          number("scattered"), number("hunters"), demo.splitThreshold(), demo.collapseThreshold(),
+                          demo.topologyCheckInterval(), demo.minAgeTicks(), demo.maxRefinementLevels());
+    }
+
+    private static String name(SavedWorld save) {
+        return HexFormat.of().formatHex(save.id().getBytes());
+    }
+
+    private static Config config(SavedWorld save, Path where) throws IOException {
+        try {
+            return PredatorPreyGridSimulation.configOf(PredatorPreyRun.parseFrom(save.settings()));
+        } catch (InvalidProtocolBufferException | IllegalArgumentException e) {
+            throw new IOException("The save in " + where + " is not one of animals that this build can run: " + e.getMessage(), e);
+        }
+    }
+
+    /** A plan of an older build doesn't have them all. */
+    private String value(String setting) {
+        return values.getProperty(setting, SETTINGS.get(setting));
+    }
+
     int number(String setting) {
-        return Integer.parseInt(values.getProperty(setting));
+        return Integer.parseInt(value(setting));
     }
 
     Duration time(String setting) {
         return Duration.ofMillis(number(setting));
-    }
-
-    long seed() {
-        return Long.parseLong(values.getProperty("seed"));
     }
 
     List<Digest> members() {
@@ -167,6 +239,10 @@ final class AnimalPlan {
                                  .withBroadcast(time("broadcast"))
                                  .withBatch(time("batch"));
         return new GroupPlan(sites, choam, time("viewGossip"), DigestAlgorithm.DEFAULT.digest(values.getProperty("name")));
+    }
+
+    SaveTimes saves() {
+        return new SaveTimes(time("saves"), SaveTimes.DEFAULT.grace());
     }
 
     /** The times are to one another as in {@link LeaseTimes#DEFAULT}. */

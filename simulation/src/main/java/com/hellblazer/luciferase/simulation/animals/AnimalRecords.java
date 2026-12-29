@@ -137,6 +137,15 @@ final class AnimalRecords implements AutoCloseable {
         }
     }
 
+    /** The animals move again, so what was held says nothing any more. */
+    void moving() {
+        try {
+            Files.deleteIfExists(directory.resolve(HELD));
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
     @Override
     public synchronized void close() {
         out.close();
@@ -144,10 +153,11 @@ final class AnimalRecords implements AutoCloseable {
 
     /**
      * @param absent the nodes that died for good. What they wrote is needed all the same
+     * @param first  the animals of the save that the world began from; none if it was a new one
      * @throws IOException the records of a node, or what it holds, are not there
      */
-    static Outcome check(Path world, int nodes, Set<Integer> absent) throws IOException {
-        var born = new HashSet<String>();
+    static Outcome check(Path world, int nodes, Set<Integer> absent, Set<String> first) throws IOException {
+        var born = new HashSet<>(first);
         var eaten = new HashSet<String>();
         var starved = new HashSet<String>();
         var undone = new HashSet<String>();

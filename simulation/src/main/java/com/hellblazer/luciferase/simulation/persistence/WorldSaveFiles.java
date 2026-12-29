@@ -75,6 +75,19 @@ public final class WorldSaveFiles {
         SafeFiles.replace(folder, MANIFEST, file.toByteArray());
     }
 
+    /** Copies the files of a save, the manifest last. */
+    static void copy(Path folder, Path to) throws IOException {
+        if (exists(to)) {
+            throw new FileAlreadyExistsException(to.toString(), null, "holds a saved world already");
+        }
+        int parts = read(folder, new ArrayList<>(), new ArrayList<>()).manifest().getPartsCount();
+        Files.createDirectories(to);
+        for (int i = 0; i < parts; i++) {
+            SafeFiles.replace(to, partName(i), Files.readAllBytes(folder.resolve(partName(i))));
+        }
+        SafeFiles.replace(to, MANIFEST, Files.readAllBytes(folder.resolve(MANIFEST)));
+    }
+
     /**
      * Reads the save in {@code folder}, checking every part against the manifest first.
      *
