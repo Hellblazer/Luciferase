@@ -195,6 +195,28 @@ class SocketTransportFirefliesAckTest {
                    "Message should describe the view change: " + ex.getCause().getMessage());
     }
 
+    /**
+     * No view has been received, so there is no view to have delivered the message in (RDR-025 phase 0).
+     */
+    @Test
+    void testNoViewFailsTheAck() throws Exception {
+        var unjoined = new FirefliesMembershipView(new DelosViewDouble().view());
+        var addr = ProcessAddress.localhost("p-no-view", 0);
+        var transport = SocketTransport.create(UUID.randomUUID(), addr, unjoined, viewMonitor, controller);
+        transports.add(transport);
+        transport.listenOn(addr);
+        transport.registerMember(transport2BubbleId, addr2);
+        transport.connectTo(addr2);
+
+        var ackFuture = transport.sendToNeighborAsync(transport2BubbleId,
+                                                      factory.createAck(UUID.randomUUID(), transport2BubbleId));
+
+        var ex = assertThrows(ExecutionException.class, () -> ackFuture.get(60, TimeUnit.SECONDS),
+                              "ACK must fail with no view");
+        assertInstanceOf(SocketTransport.TransportException.class, ex.getCause());
+        assertTrue(ex.getCause().getMessage().contains("No view"), ex.getCause().getMessage());
+    }
+
     /** A transport whose ACKs stay pending: its view monitor saw a change and never settles. */
     private SocketTransport neverStableTransport(String name) throws IOException {
         var neverStableMonitor = new FirefliesViewMonitor(mockView, Integer.MAX_VALUE);

@@ -253,7 +253,8 @@ public final class SocketTransport implements NetworkTransport {
      *
      * @param neighborId UUID of the target neighbor
      * @param message    Message to send
-     * @return Future that completes when view is stable, or exceptionally if view changes/timeout
+     * @return Future that completes when view is stable, or exceptionally if view changes/timeout, or at once if the
+     *         membership view has no identifier yet
      * @throws IllegalArgumentException if neighborId or message is null
      * @see com.hellblazer.luciferase.simulation.causality.FirefliesViewMonitor
      * @see com.hellblazer.luciferase.simulation.delos.fireflies.FirefliesMembershipView
@@ -273,6 +274,11 @@ public final class SocketTransport implements NetworkTransport {
         // Capture view ID AFTER successful send to avoid TOCTOU race
         // (Fix for Luciferase-y1pd: prevents false positive failures when view changes before send)
         var sentViewId = membership.getCurrentViewId();
+        if (sentViewId == null) {
+            // No view yet, so none the message can be said to have been delivered in (RDR-025 phase 0)
+            future.completeExceptionally(new TransportException("No view yet: delivery cannot be confirmed"));
+            return future;
+        }
 
         // Hook into Fireflies round timer to check view stability
         // Optimization (Luciferase-hkhg): Use array to cache currentViewId across ticks to reduce allocations

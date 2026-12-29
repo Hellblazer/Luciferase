@@ -11,6 +11,7 @@ package com.hellblazer.luciferase.simulation.delos.fireflies;
 import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.membership.Member;
+import com.hellblazer.luciferase.simulation.causality.FirefliesViewMonitor;
 import com.hellblazer.luciferase.simulation.delos.MembershipView;
 import com.hellblazer.luciferase.simulation.delos.mock.DelosViewDouble;
 import org.junit.jupiter.api.Test;
@@ -26,6 +27,7 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * The view identifier and the installed view of {@link FirefliesMembershipView} are those of the last Delos view change
@@ -146,5 +148,27 @@ class FirefliesViewIdentifierTest {
         assertNotNull(seen.getFirst(), "no view from inside a listener");
         assertEquals(digest("first"), seen.getFirst().viewId());
         assertEquals(Set.of(a), seen.getFirst().members());
+    }
+
+    @Test
+    void aViewTheMonitorHasNotRecordedIsNotStable() {
+        // This listener runs before the monitor's, so it sees the new identifier while the monitor still holds the old
+        var fromInside = new ArrayList<FirefliesViewMonitor.ViewStabilityCheck>();
+        var monitors = new ArrayList<FirefliesViewMonitor>();
+        adapter.addListener(change -> {
+            if (!monitors.isEmpty()) {
+                fromInside.add(monitors.getFirst().checkStability());
+            }
+        });
+        delos.deliver(digest("first"));
+        var monitor = new FirefliesViewMonitor(adapter, 3);
+        monitors.add(monitor);
+        assertTrue(monitor.checkStability().stable(), "the view received before the monitor was made");
+
+        delos.deliver(digest("second"));
+
+        assertEquals(1, fromInside.size());
+        assertEquals(digest("second"), fromInside.getFirst().viewId());
+        assertFalse(fromInside.getFirst().stable(), "a new identifier with the old view's stability");
     }
 }
