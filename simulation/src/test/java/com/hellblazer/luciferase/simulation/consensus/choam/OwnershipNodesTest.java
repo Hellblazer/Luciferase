@@ -47,7 +47,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * Five {@link OwnershipNodeMain}s, each a process of its own, that talk mutual TLS over loopback. One of them is killed
  * while entities cross between the nodes, the others go on without it, and it is started again in the same directory,
  * with the block store and the view votes it had. Then another is suspended until the others have voted it out, and it
- * joins them again while it runs. The others take over what both had, and that of a third, which is killed for good.
+ * joins them again while it runs. The others take over what both had, and that of a third, which is killed for good. Each
+ * of the two that came back gets regions from the others and runs entities again.
  *
  * @author hal.hildebrand
  */
@@ -163,7 +164,9 @@ class OwnershipNodesTest {
         await("the others to take it back", () -> all(i -> lastView(i).contains(killed)));
         await("it to begin again", () -> records(killed, 1).stream().anyMatch(l -> l.contains("\"moving\"")));
         var back = newestCommittee();
-        // the others have its regions now, and it runs nothing; that it notes the log's moves shows that it applies them
+        // the others have its regions now, and it runs nothing until it gets some again
+        filled(killed);
+        await("it to run entities again", () -> begun(records(killed, 1)) > 2);
         var seen = moves(records(killed, 1));
         var others = handedOver(records(0));
         await("entities to go on crossing with it back",
@@ -183,6 +186,9 @@ class OwnershipNodesTest {
         await("it to be told so", () -> records(silent).stream().anyMatch(l -> l.contains("\"votedOut\"")));
         await("the others to take it back from there", () -> all(i -> lastView(i).contains(silent)));
         back = newestCommittee();
+        var ran = begun(records(silent));
+        filled(silent);
+        await("it to run entities again", () -> begun(records(silent)) > ran + 2);
         var there = moves(records(silent));
         var elsewhere = handedOver(records(0));
         await("entities to go on crossing with it in again",
@@ -215,6 +221,30 @@ class OwnershipNodesTest {
         assertEquals(Set.of(0, 1, 2, 3), outcome.finals(), outcome.report());
         assertEquals(100, outcome.running(), outcome.report());
         assertTrue(outcome.handovers() > 10, outcome.report());
+    }
+
+    /** Node 0 is asked to get regions for this one, again if it does not know yet that this one is up. */
+    private void filled(int index) {
+        var request = directory(0).resolve(OwnershipNodeMain.FILL);
+        await("regions for node " + index, () -> {
+            if (records(0).stream().anyMatch(l -> l.contains("\"kind\":\"fill\"") && l.contains("\"node\":" + index + ",")
+                                                  && !l.contains("\"regions\":0"))) {
+                return true;
+            }
+            if (!Files.exists(request)) {
+                try {
+                    Files.move(Files.writeString(world.resolve("fill"), Integer.toString(index)), request,
+                               StandardCopyOption.ATOMIC_MOVE);
+                } catch (IOException e) {
+                    throw new UncheckedIOException(e);
+                }
+            }
+            return false;
+        });
+    }
+
+    private static long begun(List<String> records) {
+        return records.stream().filter(l -> l.contains("\"kind\":\"begin\"")).count();
     }
 
     /**

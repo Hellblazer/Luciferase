@@ -105,6 +105,16 @@ final class NodeRecords implements EntitySteps, AutoCloseable {
         write("settled", "entity", id, "version", version, "released", released);
     }
 
+    /** The stint ends here: if the entity comes back at the same version, that is another one. */
+    @Override
+    public synchronized void given(String id, Incarnation by, long version, Digest to, long nanos) {
+        var stint = stints.remove(id);
+        if (stint != null) {
+            end(id, stint);
+        }
+        write("given", "entity", id, "version", version, "to", to.toString());
+    }
+
     @Override
     public void opened(Incarnation by, long run) {
         write("opened", "run", run);

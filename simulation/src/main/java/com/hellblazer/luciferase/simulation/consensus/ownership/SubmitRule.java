@@ -14,9 +14,10 @@ import java.util.stream.Collectors;
  * "Restart" and "Phase 2".)
  * <p>
  * The answer is some of: the batch that opens the node's run; an undecided batch again, because its submission ended;
- * a withdrawal; and at most one new batch. That new batch holds the regions that have arrived and the takeovers, then
- * removals, arrivals, releases and this tick's crossings, in that order, up to the size limit; or it is empty, for a
- * tombstone that waits for the node or because a beat ({@link Lease}) or a save is due. Beside all that it names the
+ * a withdrawal; and at most one new batch. That new batch holds the regions that have arrived, those that
+ * the node gives away and the takeovers, then removals, arrivals, releases and this tick's crossings, in that order, up
+ * to the size limit; or it is empty, for a tombstone that waits for the node or because a beat ({@link Lease}) or a save
+ * is due. Beside all that it names the
  * nodes that this one finds silent ({@link SilenceWatch}). A function of its inputs: it keeps nothing, and returns the next
  * {@link Outbox}.
  * <p>
@@ -178,6 +179,8 @@ public final class SubmitRule {
      *                             ({@link Takeovers})
      * @param confirmed            the newest confirmed backup of the node's run; null on a node that makes no backups. The
      *                             latter reports a region as soon as it has its state, and what it then loses is lost
+     * @param giving               the regions that this node is to give to others ({@link RegionsToGive#next}). An entity
+     *                             crosses the border of one through the log, also to another region of this node
      * @param beatDue              whether a batch is to be made even if there is nothing to put in it
      *                             ({@link Lease#beatDue})
      * @param saveDue              whether the node wants a save mark in the log ({@link Batch#save}). It says so on every
@@ -192,8 +195,8 @@ public final class SubmitRule {
     public record Inputs(RunRule.NodeView node, CreatedEntities.Snapshot created, Map<String, TetreeKey<?>> cells,
                          boolean padding,
                          List<PlacementEntry> seed, long freshRun, Digest viewId, long tick, List<Crossing> crossings,
-                         List<String> removals, List<Takeover> takeovers, Confirmed confirmed, boolean beatDue,
-                         boolean saveDue,
+                         List<String> removals, List<Takeover> takeovers, Confirmed confirmed,
+                         RegionsToGive.Now giving, boolean beatDue, boolean saveDue,
                          List<Silent> silent,
                          Set<BatchId> ended,
                          Set<Digest> view, Set<Digest> choamMembers, int maxUndecided, int maxBatchBytes) {
@@ -205,13 +208,25 @@ public final class SubmitRule {
             Objects.requireNonNull(crossings, "crossings");
             Objects.requireNonNull(removals, "removals");
             Objects.requireNonNull(takeovers, "takeovers");
+            Objects.requireNonNull(giving, "giving");
             Objects.requireNonNull(silent, "silent");
             Objects.requireNonNull(ended, "ended");
             Objects.requireNonNull(view, "view");
             Objects.requireNonNull(choamMembers, "choamMembers");
         }
 
-        /** Of a node that wants no save. */
+        /** Of a node that is to give no region away. */
+        public Inputs(RunRule.NodeView node, CreatedEntities.Snapshot created, Map<String, TetreeKey<?>> cells,
+                      boolean padding, List<PlacementEntry> seed, long freshRun, Digest viewId, long tick,
+                      List<Crossing> crossings, List<String> removals, List<Takeover> takeovers, Confirmed confirmed,
+                      boolean beatDue, boolean saveDue, List<Silent> silent, Set<BatchId> ended, Set<Digest> view,
+                      Set<Digest> choamMembers, int maxUndecided, int maxBatchBytes) {
+            this(node, created, cells, padding, seed, freshRun, viewId, tick, crossings, removals, takeovers, confirmed,
+                 RegionsToGive.Now.NOTHING, beatDue, saveDue, silent, ended, view, choamMembers, maxUndecided,
+                 maxBatchBytes);
+        }
+
+        /** Of a node that wants no save either. */
         public Inputs(RunRule.NodeView node, CreatedEntities.Snapshot created, Map<String, TetreeKey<?>> cells,
                       boolean padding, List<PlacementEntry> seed, long freshRun, Digest viewId, long tick,
                       List<Crossing> crossings, List<String> removals, List<Takeover> takeovers, Confirmed confirmed,
@@ -626,10 +641,15 @@ public final class SubmitRule {
             var releases = releases();
             var regionArrivals = regionArrivals();
             var takeovers = takeovers();
+            var given = in.giving().move() != null && proposable(in.giving().move().target()) ? in.giving().move() : null;
 
             var moves = new ArrayList<Move>();
+            // In one batch the move of an entity counts before that of its target region. The state of the region is what
+            // the node had before the batch, without the entity, so that move waits for the next one.
+            var going = given == null ? Set.<UUID>of()
+                                      : given.regions().stream().map(RegionMove.Given::region).collect(Collectors.toSet());
             for (var crossing : in.crossings()) {
-                if (!named.contains(crossing.entityId())) {
+                if (!named.contains(crossing.entityId()) && !going.contains(crossing.targetBubble())) {
                     crossingMove(crossing).ifPresent(m -> {
                         named.add(m.entityId());
                         moves.add(m);
@@ -639,7 +659,7 @@ public final class SubmitRule {
 
             if (limited) {
                 atLimit += removals.size() + arrivals.size() + releases.size() + regionArrivals.size()
-                           + takeovers.size() + moves.size();
+                           + takeovers.size() + (given == null ? 0 : 1) + moves.size();
                 heldRemovals.addAll(removals);
                 return null;
             }
@@ -683,12 +703,12 @@ public final class SubmitRule {
                 }
             }
             if (!settling && takenMoves.isEmpty() && silent.isEmpty() && regionArrivals.isEmpty() && takeovers.isEmpty()
-                && !in.beatDue() && !save && !tombstoneWaits()) {
+                && given == null && !in.beatDue() && !save && !tombstoneWaits()) {
                 return null;
             }
             var name = in.confirmed() == null ? null : in.confirmed().name();
             return add(takenMoves, takenRemovals, takenArrivals, takenReleases, silent,
-                       new RegionItems(name, regionArrivals, null, takeovers), save);
+                       new RegionItems(name, regionArrivals, given, takeovers), save);
         }
 
         private Optional<Move> crossingMove(Crossing crossing) {
@@ -696,10 +716,21 @@ public final class SubmitRule {
                 return Optional.empty();
             }
             var entry = maps.placement().get(crossing.targetBubble());
-            if (entry.isEmpty() || entry.get().node().equals(self) || !proposable(entry.get().node())) {
+            if (entry.isEmpty() || entry.get().node().equals(self) && !crossesAClosedBorder(crossing)
+                || !proposable(entry.get().node())) {
                 return Optional.empty();
             }
             return Optional.of(move(crossing.entityId(), crossing.targetBubble(), crossing.state()));
+        }
+
+        /** Whether it goes from one region of this node to another, and one of them is to be given away. */
+        private boolean crossesAClosedBorder(Crossing crossing) {
+            var target = crossing.targetBubble();
+            var closed = in.giving().closed();
+            var from = maps.placement().covering(in.cells().get(crossing.entityId())).map(PlacementEntry::bubble);
+            return (closed.contains(target) || from.filter(closed::contains).isPresent())
+                   && !target.equals(leaves(crossing.entityId())) && RunRule.hosts(target, in.node())
+                   && in.node().regions().has(target, maps.placement().hosting(target).orElseThrow());
         }
 
         /**

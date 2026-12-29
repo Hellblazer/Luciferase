@@ -299,6 +299,11 @@ public final class RegionStates {
                    .toList();
     }
 
+    /** Whether this node gave the region away and holds its state for sending. */
+    public boolean holds(UUID region) {
+        return held.containsKey(region);
+    }
+
     /** The states held for sending, for the node's backup. */
     public List<RegionState> held() {
         return List.copyOf(held.values());

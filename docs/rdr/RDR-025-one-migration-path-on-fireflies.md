@@ -1988,6 +1988,27 @@ its regions before maintenance; that is the same entry many times.
 The pause of a moved region is one message long, plus the start at the
 receiver. It has not been measured.
 
+As built (`RegionsToGive`, `OwnershipNode`), with what the steps leave open:
+
+- *Requests.* `give` names regions and a receiver, `empty` gives all regions of a
+  node to the others in pieces of the curve, and `fill` gets a node, one that has
+  come back for example, as many regions as the others have: the stretch that
+  leaves these the most alike. Nothing calls `fill` by itself (choice 24). They
+  are methods of the node; the operator's entry point below is not built yet.
+- *Each region by itself.* Regions asked for together go as soon as each is ready,
+  so they may go in several batches. A batch has one receiver, and one such batch
+  of a node is undecided at a time.
+- *Before it goes.* Once the backup is confirmed the node proposes no further
+  move out of the region. An entity that leaves it then goes with the region, and
+  a correction tells the log where it is.
+- *Not in one batch.* An entity may not go into a region in the batch that gives
+  the region away. The log would move the entity first, and the state sent with the
+  region would not have it. The first tests on CHOAM found this.
+- *A receiver that is lost.* If it leaves the view, or its run ends, before the
+  batch is proposed, the node keeps the region and opens the border again. If the
+  batch is undecided, it waits for the log.
+- An emptied machine can get regions again, in a takeover, for as long as it runs.
+
 ##### When a machine dies
 
 The takeover above keeps its lease, its eviction and its backups. Three things
@@ -3031,8 +3052,8 @@ steps.
    dies, starts again at once or later, or is cut off; and with five processes
    (`OwnershipNodesTest`), where one of them is killed for good at the end. The
    latter does not check how far entities went back. Neither checks the bound of
-   30 seconds. A node that comes back after a takeover has no region until
-   another takeover gives it one, or until step 3 of phase 6.
+   30 seconds. A node that comes back after a takeover has no region until it
+   gets some by a request (step 3 of phase 6) or another takeover.
 
 ### Phase 6: Regions along the curve
 
@@ -3047,7 +3068,9 @@ on its own, since it changes no rule.
    form at once and needs these rules first. There is then one new world instead
    of two. The model (`formal/ownership`) and the rules are done.
 3. The move of a region in the node, and the operator's requests to move regions
-   and to empty a machine.
+   and to empty a machine. Built, as methods of the node, and tested on CHOAM in
+   one process (`RegionMoveTest`) and with five (`OwnershipNodesTest`). The HTTP
+   entry point for them is not built.
 4. The figures on load and border traffic in the batches.
 5. The host process and its workers over Unix domain sockets.
 6. Splits and merges of bubbles inside one machine.
@@ -4338,3 +4361,6 @@ because the owner decides on them.
   `installedView()`, A1 is recorded as verified on Delos 0.5.6, and D13's
   "switches when it takes that release" is withdrawn, with the reason. No
   decision of the owner is reworded.
+- 2026-12-29: Regions move between running nodes (phase 6, step 3), on request. A
+  node that has come back after a takeover can get regions again, and a machine can
+  be emptied. Added: "As built" under "Moving a region". No decision changes.

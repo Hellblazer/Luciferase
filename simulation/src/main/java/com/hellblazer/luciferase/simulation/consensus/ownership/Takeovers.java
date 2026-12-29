@@ -152,7 +152,7 @@ public final class Takeovers {
      * One piece of the stretch for each target, the longest for the one that hosts the fewest regions (choice 22). The
      * pieces are cut so that all targets come as close to the same number of regions as they can.
      */
-    static Map<UUID, Digest> share(List<UUID> regions, OwnershipMaps maps, Collection<Digest> targets) {
+    public static Map<UUID, Digest> share(List<UUID> regions, OwnershipMaps maps, Collection<Digest> targets) {
         if (targets.isEmpty()) {
             throw new IllegalArgumentException("no node to give the regions to");
         }

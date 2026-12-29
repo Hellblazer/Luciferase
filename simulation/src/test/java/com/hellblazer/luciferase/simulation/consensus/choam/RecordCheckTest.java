@@ -90,6 +90,34 @@ class RecordCheckTest {
     }
 
     @Test
+    void anEntityMayGoOnAtItsVersionWhereItsRegionWasGiven() throws IOException {
+        try (var a = start(0, 0); var b = start(1, 0)) {
+            a.created(List.of("e"));
+            step(a, 0, 0, 0, A, B, 0);
+            a.given("e", new Incarnation(sites.get(0).id(), 0), 0, sites.get(1).id(), 0);
+            step(b, 1, 0, 0, B, C, 250);
+            b.given("e", new Incarnation(sites.get(1).id(), 0), 0, sites.get(0).id(), 0);
+            step(a, 0, 0, 0, C, A, 500);
+            finish(a, List.of("e"), null, "same");
+            finish(b, List.of(), null, "same");
+        }
+        var outcome = check();
+        assertEquals(List.of(), outcome.violations());
+        assertEquals(2, outcome.handovers());
+    }
+
+    @Test
+    void anEntityWhoseRegionWasGivenGoesOnWhereItWas() throws IOException {
+        try (var a = start(0, 0); var b = start(1, 0)) {
+            a.created(List.of("e"));
+            step(a, 0, 0, 0, A, B, 0);
+            a.given("e", new Incarnation(sites.get(0).id(), 0), 0, sites.get(1).id(), 0);
+            step(b, 1, 0, 0, C, C, 250);
+        }
+        assertViolation("e jumped");
+    }
+
+    @Test
     void anEntityThatArrivesSomewhereElseIsFound() throws IOException {
         try (var a = start(0, 0); var b = start(1, 0)) {
             a.created(List.of("e"));

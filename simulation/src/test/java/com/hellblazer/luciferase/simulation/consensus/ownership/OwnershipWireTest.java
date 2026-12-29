@@ -21,6 +21,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.UUID;
 import java.util.function.Function;
 
 import static com.hellblazer.luciferase.simulation.consensus.ownership.World.*;
@@ -188,6 +189,17 @@ class OwnershipWireTest {
         assertThrows(UnknownBatchFormatException.class, () -> OwnershipCodec.decodeState(
         good.toBuilder().setFormat(Batch.FORMAT + 1).build().toByteArray()));
         assertThrows(IllegalArgumentException.class, () -> OwnershipCodec.decodeState(new byte[] { 1, 2, 3 }));
+    }
+
+    @Test
+    void theMessagesOfARegionThatMovesComeBackFromTheirBytes() {
+        var region = new UUID(0, 7);
+        var state = new RegionState(region, 3, List.of(new RegionState.Resident("e", 2, FULL, false),
+                                                       new RegionState.Resident("f", 0, BARE, false)));
+        for (var message : List.of(new RegionGiven(5, state),
+                                   new RegionAsk(B, List.of(new RegionMove.Given(region, 3))))) {
+            assertEquals(message, OwnershipCodec.decodeMessage(OwnershipCodec.encodeMessage(message)));
+        }
     }
 
     @Test
