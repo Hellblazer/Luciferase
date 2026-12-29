@@ -207,17 +207,17 @@ class CameraServerTest {
             feed.publish(frame);
             assertFalse(feed.wanted());
 
-            var hello = ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN);
+            var hello = ByteBuffer.allocate(20).order(ByteOrder.LITTLE_ENDIAN);
             read(good, hello);
             assertEquals(512f, hello.getFloat(4));
             for (int tick = 2; tick < 5; tick++) {
                 good.write(ByteBuffer.allocate(1));
                 await("the good one's request is there", feed::wanted);
                 feed.publish(CameraFrame.of(tick, crowd(3)));
-                var got = ByteBuffer.allocate(12 + 3 * 17).order(ByteOrder.LITTLE_ENDIAN);
+                var got = ByteBuffer.allocate(8 + 12 + 3 * 17).order(ByteOrder.LITTLE_ENDIAN);
                 read(good, got);
-                assertEquals(tick, got.getLong(0));
-                assertEquals(3, got.getInt(8));
+                assertEquals(tick, got.getLong(8));
+                assertEquals(3, got.getInt(16));
             }
         }
     }
@@ -284,6 +284,27 @@ class CameraServerTest {
         for (var bad : List.of("x", "-1", "65536")) {
             assertThrows(IllegalArgumentException.class, () -> PredatorPreyGridDemo.camerasFrom(
                 Map.of("predatorprey.cameraFeed", "/tmp/a", "predatorprey.cameraPort", bad)));
+        }
+    }
+
+    /** What the properties of a world on several machines may be; a mistake is said at the start, not found out later. */
+    @Test
+    void theOthersAreNamedInFullOrNotAtAll() throws Exception {
+        assertNull(CameraServer.othersFrom(Map.of()).listener());
+        int port;
+        try (var free = new java.net.ServerSocket(0)) {
+            port = free.getLocalPort();
+        }
+        var others = CameraServer.othersFrom(Map.of("camera.peers", "one:7301, two:7302", "camera.areaPort", "" + port, "camera.address", "wss://one.example.org"));
+        try (var listener = others.listener()) {
+            assertEquals(port, listener.getLocalPort());
+            assertTrue(listener.getInetAddress().isLoopbackAddress(), "not open to a network unless told so");
+            assertEquals(List.of("one:7301", "two:7302"), others.at().stream().map(at -> at.getHostString() + ":" + at.getPort()).toList());
+        }
+        for (var wrong : List.of(Map.of("camera.peers", "one:7301"), Map.of("camera.areaPort", "7301"), Map.of("camera.peers", "one", "camera.areaPort", "7301"),
+                                 Map.of("camera.peers", "one:7301", "camera.areaPort", "seven"),
+                                 Map.of("camera.peers", "one:7301", "camera.areaPort", "7301", "camera.address", "https://one.example.org/x"))) {
+            assertThrows(IllegalArgumentException.class, () -> CameraServer.othersFrom(wrong), wrong::toString);
         }
     }
 }

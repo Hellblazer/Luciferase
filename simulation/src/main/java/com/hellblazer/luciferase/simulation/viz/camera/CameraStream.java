@@ -17,7 +17,10 @@ import org.slf4j.LoggerFactory;
 import javax.vecmath.Point3f;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
@@ -37,6 +40,12 @@ import java.util.concurrent.atomic.AtomicInteger;
  * update ({@link CameraView}) with every published frame from then on. While there is no world to show, a connection is
  * closed with the code 1013, try again later.
  * <p>
+ * <b>Several camera servers.</b> Two more messages may come between the updates, each when what it says has changed. One
+ * says where the camera belongs ({@link Place}): {@link #PLACE}, then 0 for here, 1 for a server that the browser is to connect to as
+ * well, or 2 for one it is to go over to, then that server's address. The other holds the addresses of all other servers,
+ * for when this one is gone: {@link #ADDRESSES}, then how many (a byte) and they. An address is the number of its bytes
+ * (2) and they, in UTF-8.
+ * <p>
  * <b>A slow browser</b> does not hold up the others or pile up messages: no update is made for it until the last one has
  * been handed to the network, and the next then covers everything since. What the network itself holds back (the socket's
  * buffers) is not counted.
@@ -45,15 +54,35 @@ import java.util.concurrent.atomic.AtomicInteger;
  */
 public final class CameraStream {
 
-    public static final int VERSION = 1;
+    public static final int VERSION = 2;
 
     private static final Logger   log          = LoggerFactory.getLogger(CameraStream.class);
     private static final int      WELCOME      = 0;
+    private static final int      PLACE        = 3;
+    private static final int      ADDRESSES    = 4;
     private static final int      CAMERA_BYTES = 12;
     /** WebSocket close codes: a message of the wrong kind, one that breaks the rules, and nothing to show now. */
     private static final int      UNSUPPORTED  = 1003;
     private static final int      VIOLATION    = 1008;
     private static final int      LATER        = 1013;
+
+    /**
+     * The camera server that a camera belongs to.
+     *
+     * @param address where the browser finds it, or null for the one it is connected to
+     * @param now     whether to go over to it, and not only to connect
+     */
+    public record Place(String address, boolean now) {
+        static final Place HERE = new Place(null, false);
+    }
+
+    /** Knows the other camera servers. */
+    interface Guide {
+        Place place(Point3f camera);
+
+        /** Those of all others. */
+        List<String> addresses();
+    }
 
     private final Map<String, Viewer> viewers     = new ConcurrentHashMap<>();
     private final AtomicInteger       connections = new AtomicInteger();
@@ -64,6 +93,7 @@ public final class CameraStream {
     private volatile CameraFrame latest;
     /** 0 while there is no world. */
     private volatile float       worldSize;
+    private volatile Guide       guide;
     private volatile Runnable    arrival = () -> {
     };
 
@@ -109,6 +139,22 @@ public final class CameraStream {
     /** Has {@code arrival} run, on one of the web server's threads, whenever a browser has connected. */
     void onArrival(Runnable arrival) {
         this.arrival = arrival;
+    }
+
+    void guide(Guide guide) {
+        this.guide = guide;
+    }
+
+    /** Where the cameras are. */
+    List<Point3f> cameras() {
+        var cameras = new ArrayList<Point3f>();
+        for (var viewer : viewers.values()) {
+            var at = viewer.camera;
+            if (at != null) {
+                cameras.add(at);
+            }
+        }
+        return cameras;
     }
 
     /** The world is gone: every browser is told to come back, and so are those that connect before there is one again. */
@@ -169,8 +215,11 @@ public final class CameraStream {
         private final WsContext  ctx;
         private final int        connection;
         private final CameraView view;
-        private Point3f          camera;
+        /** Replaced, never changed. */
+        private volatile Point3f camera;
         private boolean          sending;
+        private Place            place     = Place.HERE;
+        private List<String>     addresses = List.of();
 
         Viewer(WsContext ctx, int connection) {
             this.ctx = ctx;
@@ -205,7 +254,35 @@ public final class CameraStream {
             if (sending || camera == null || frame == null || frame.tick() <= view.tick()) {
                 return;
             }
-            write(view.update(frame, camera));
+            // What is written here is followed by the update as soon as it is on its way.
+            var news = news();
+            write(news == null ? view.update(frame, camera) : news);
+        }
+
+        /** The next message about other servers, or null if the browser knows all. */
+        private ByteBuffer news() {
+            var knows = guide;
+            if (knows == null) {
+                return null;
+            }
+            var others = knows.addresses();
+            if (!others.equals(addresses)) {
+                addresses = others;
+                var texts = others.stream().limit(255).map(a -> a.getBytes(StandardCharsets.UTF_8)).toList();
+                var out = ByteBuffer.allocate(2 + texts.stream().mapToInt(t -> 2 + t.length).sum()).order(ByteOrder.LITTLE_ENDIAN);
+                out.put((byte) ADDRESSES).put((byte) texts.size());
+                texts.forEach(t -> out.putShort((short) t.length).put(t));
+                return out.flip();
+            }
+            var now = knows.place(camera);
+            if (!now.equals(place)) {
+                place = now;
+                var text = now.address() == null ? new byte[0] : now.address().getBytes(StandardCharsets.UTF_8);
+                return ByteBuffer.allocate(4 + text.length).order(ByteOrder.LITTLE_ENDIAN).put((byte) PLACE)
+                                 .put((byte) (now.address() == null ? 0 : now.now() ? 2 : 1))
+                                 .putShort((short) text.length).put(text).flip();
+            }
+            return null;
         }
 
         private synchronized void write(ByteBuffer message) {

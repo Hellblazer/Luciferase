@@ -188,6 +188,55 @@ public final class CameraFrame {
         return new CameraFrame(tick, size, numbers, axes[0], axes[1], axes[2], species, null);
     }
 
+    /** The entities that are in {@code area}. */
+    CameraFrame in(CameraArea area) {
+        var kept = new int[size];
+        int n = 0;
+        for (int i = 0; i < size; i++) {
+            if (area.contains(x[i], y[i], z[i])) {
+                kept[n++] = i;
+            }
+        }
+        return join(tick, new CameraFrame[] { this }, new int[][] { Arrays.copyOf(kept, n) });
+    }
+
+    /** One frame of the entities of several: of each of the {@code frames} those at its {@code indices}. */
+    static CameraFrame join(long tick, CameraFrame[] frames, int[][] indices) {
+        int size = 0;
+        for (var of : indices) {
+            size += of.length;
+        }
+        var numbers = new int[size];
+        var axes = new float[3][size];
+        var species = new byte[size];
+        int n = 0;
+        for (int f = 0; f < frames.length; f++) {
+            var frame = frames[f];
+            for (int i : indices[f]) {
+                numbers[n] = frame.numbers[i];
+                axes[0][n] = frame.x[i];
+                axes[1][n] = frame.y[i];
+                axes[2][n] = frame.z[i];
+                species[n++] = frame.species[i];
+            }
+        }
+        return new CameraFrame(tick, size, numbers, axes[0], axes[1], axes[2], species, null);
+    }
+
+    /** An entity with {@code number}, or -1. */
+    int find(int number) {
+        for (int slot = slot(number); table[slot] != 0; slot = slot + 1 & table.length - 1) {
+            if (numbers[table[slot] - 1] == number) {
+                return table[slot] - 1;
+            }
+        }
+        return -1;
+    }
+
+    Point3f position(int i) {
+        return new Point3f(x[i], y[i], z[i]);
+    }
+
     /** The number an entity goes by: the 32-bit FNV-1a hash of its id's characters, its bits then mixed. */
     public static int number(String id) {
         int h = 0x811c9dc5;

@@ -1,14 +1,15 @@
 /**
  * Reads the binary messages of /ws/camera (CameraStream.java and CameraView.java, which describe the bytes): the welcome,
- * and then after every published tick what changed among the entities within the camera's reach. An update holds only
- * what the one before it did not say, so every message must be read, in order, by the reader of its connection.
+ * after every published tick what changed among the entities within the camera's reach, and in a world on several machines
+ * which server the camera belongs to. An update holds only what the one before it did not say, so every message must be
+ * read, in order, by the reader of its connection.
  * <p>
  * No import, no DOM and no Three.js here, so the tests run this module under GraalJS.
  */
 
-export const VERSION = 1;
+export const VERSION = 2;
 
-const WELCOME = 0, FULL = 1, CHANGES = 2;
+const WELCOME = 0, FULL = 1, CHANGES = 2, PLACE = 3, ADDRESSES = 4;
 const CROWDED = 1;
 const STEPS = 64;               // to a world unit
 const ESCAPE = -128;
@@ -26,7 +27,8 @@ export function cameraMessage(x, y, z) {
 
 /**
  * The reader of one connection. `read(buffer)` takes a message, an ArrayBuffer, and returns either
- * {kind: 'welcome', worldSize, reach} or {kind: 'update', full, tick, connection, crowded, entities}, where `entities` is
+ * {kind: 'welcome', worldSize, reach}, or {kind: 'place', address, now} (the server the camera belongs to, null for this one,
+ * and whether to go over to it at once), or {kind: 'addresses', addresses} (all other servers), or {kind: 'update', full, tick, connection, crowded, entities}, where `entities` is
  * all that is in reach now, as {id, x, y, z, type}. The list is new each time, but an entity's object is written again by
  * the next update. `crowded` says that there are more in reach than were sent. It throws when a message is not one it
  * can follow; the connection is then of no more use.
@@ -46,10 +48,27 @@ export function createCameraReader() {
             }
             return { kind: 'welcome', worldSize: view.getFloat32(4, true), reach: view.getFloat32(8, true) };
         }
+        if (kind === PLACE) {
+            const what = view.getUint8(1);
+            return { kind: 'place', address: what === 0 ? null : text(buffer, view, 2), now: what === 2 };
+        }
+        if (kind === ADDRESSES) {
+            const addresses = [];
+            for (let n = view.getUint8(1), at = 2; n > 0; n--) {
+                addresses.push(text(buffer, view, at));
+                at += 2 + view.getUint16(at, true);
+            }
+            return { kind: 'addresses', addresses };
+        }
         if (kind !== FULL && kind !== CHANGES) {
             throw new Error(`Unknown camera message ${kind}`);
         }
         return update(view, kind === FULL);
+    }
+
+    // Addresses are ASCII; GraalJS, which runs this in the tests, has no TextDecoder.
+    function text(buffer, view, at) {
+        return String.fromCharCode(...new Uint8Array(buffer, at + 2, view.getUint16(at, true)));
     }
 
     // Where the last movement, `move` over `ticks`, puts an entity `elapsed` ticks on; as CameraView.expected.
