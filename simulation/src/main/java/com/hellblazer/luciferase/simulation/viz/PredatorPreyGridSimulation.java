@@ -23,6 +23,7 @@ import com.hellblazer.luciferase.simulation.behavior.Perception;
 import com.hellblazer.luciferase.simulation.behavior.PreyBehavior;
 import com.hellblazer.luciferase.simulation.bubble.BubbleSnapshot;
 import com.hellblazer.luciferase.simulation.bubble.EnhancedBubble;
+import com.hellblazer.luciferase.simulation.bubble.NeighbourIndex;
 import com.hellblazer.luciferase.simulation.bubble.TetreeBubbleGrid;
 import com.hellblazer.luciferase.simulation.config.WorldBounds;
 import com.hellblazer.luciferase.simulation.distributed.integration.EntityAccountant;
@@ -1030,7 +1031,8 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
         for (var snapshot : byKey) {
             records.addAll(snapshot.frozen().records());
         }
-        var all = BubbleSnapshot.ofOwned(records, cellSide);
+        // The prey ask it for their nearest neighbours only.
+        var all = new NeighbourIndex(BubbleSnapshot.ofOwned(records, cellSide), EntityType.PREY);
         for (var snapshot : snapshots) {
             snapshot.sensed = all;
         }
