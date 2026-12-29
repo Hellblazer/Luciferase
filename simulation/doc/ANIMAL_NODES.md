@@ -38,10 +38,10 @@ Settings are given to `prepare` as `name=value`; times are in ms:
 | `lag` | 2 | ticks of 50 ms that a message between two nodes is expected to take at most |
 | `patience` | 20 | ticks after which a node that says nothing is left out of account |
 | `lease` | 20000 | how long a node runs its animals without the log having heard from it |
-| `viewGossip` | 10 | between two gossip rounds of Fireflies |
+| `viewGossip` | 50 | between two gossip rounds of Fireflies; lower costs processor time |
 | `gossip` | 250 | between two gossip rounds of a CHOAM producer |
 | `broadcast` | 100 | between two rounds in which blocks are passed on |
-| `batch` | 15 | between two batches of a producer |
+| `batch` | 60 | between two batches of a producer; lower costs processor time |
 | `timeout` | 5000 | after which a submission to the log is made again |
 
 ## Run it
@@ -59,10 +59,15 @@ A node writes its births, deaths and a line a second to `world/node-<i>/records-
 
 - **A node that dies:** the others take over its animals once its lease has run out, some 24 seconds after with the
   default. What it did in its last second or two is undone.
-- **A node that comes back** joins the group again, but has no region and runs no animal until the next takeover.
+- **A node that comes back** joins the group again and asks the others for its share of the animals. The same goes for a
+  node that has none for another reason, such as one that was taken over because it was too slow.
+- **To take a machine out** without a stop, make the file `empty` in its node's directory (`touch world/node-0/empty`).
+  The node gives all its animals to the others and writes `phase emptied` to its records when it has none left; then stop
+  it. Without the file it asks for animals again.
 - **All nodes stopped:** the group does not form again. Prepare a new world. The same is true if the first start fails on
   some nodes after they have all seen each other.
-- **A node that cannot keep up** leaves ticks out, so its animals go slower.
+- **A node that cannot keep up** leaves ticks out, so its animals go slower. After a long step it also waits a third of the
+  time the step took, for its log to keep up. Otherwise its lease would run out and all its animals would stand still.
 
 ## Watch it
 

@@ -135,7 +135,7 @@ public final class RunRule {
         if (ownership.isPadding(node.self())) {
             return Verdict.PADDING;
         }
-        var version = ownership.version(entityId);
+        long version = entry != null ? entry.version() : ownership.version(entityId);
         if (node.outbox().freezes(entityId, version, node.maps()) || node.states().removed(entityId)
             || node.regions().removed(entityId)) {
             return Verdict.REMOVING;

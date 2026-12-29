@@ -61,11 +61,15 @@ import java.util.function.BooleanSupplier;
  * {@code camera} is a socket file, at which a camera server on the same machine can follow the animals of this node.
  * A machine needs the plan and the directory of its own node only. The animals stand still from when a file
  * {@value #REST} is in the node's directory: with that on all nodes, and some seconds later, their records can be checked.
+ * With a file {@value #EMPTY} there the node gives its animals to the others, for the machine to be taken out.
  */
 public final class AnimalNodeMain {
 
     private static final Logger   logger    = LoggerFactory.getLogger(AnimalNodeMain.class);
     static final String           REST      = "rest";
+    static final String           EMPTY     = "empty";
+    /** As long as the other nodes go on being asked for the regions of one request. */
+    private static final Duration ASK_AGAIN = Duration.ofSeconds(30);
     private static final String   ANIMALS   = "luciferase.simulation.Animals";
     private static final int      CELL_EDGE = 512;
     private static final int      GROUPS    = 12;
@@ -75,6 +79,9 @@ public final class AnimalNodeMain {
 
     /** A tick that is so late is left out. */
     private static final Duration MISSED    = TICK.multipliedBy(2);
+
+    /** The log has the lock for itself for one part of this many of the time of a step, at least, before the next. */
+    private static final int      LOG_SHARE = 3;
 
     private final Clock                    clock = Clock.system();
     private final Path                     directory;
@@ -101,6 +108,11 @@ public final class AnimalNodeMain {
     private volatile AnimalNode            animals;
     /** The regions that the cameras know. */
     private          List<PlacementEntry>  mapped = List.of();
+    /** The node gives its regions away, for its machine to be taken out. */
+    private          boolean               emptying;
+    private          boolean               emptied;
+    /** When the node last asked for regions, or null. */
+    private          Long                  asked;
     private volatile boolean               moving;
     /** Told to rest, and not stopped. */
     private volatile boolean               resting;
@@ -362,8 +374,28 @@ public final class AnimalNodeMain {
             }
             node.tick(() -> moving ? TICK.toMillis() / 1000.0 : 0);
             ticks.incrementAndGet();
-            busy.addAndGet(clock.nanoTime() - began);
+            var took = clock.nanoTime() - began;
+            busy.addAndGet(took);
+            rest(pause(took));
         }), 0, TICK.toNanos(), TimeUnit.NANOSECONDS);
+    }
+
+    /**
+     * How long to wait after a step that took so long, in ns. A step holds the lock that the log needs to take in a block.
+     * With one long step after another the log falls behind, the node's lease runs out, and all its animals stand still.
+     */
+    static long pause(long took) {
+        return Math.max(0, took / LOG_SHARE - Math.max(0, TICK.toNanos() - took));
+    }
+
+    private void rest(long nanos) {
+        try {
+            if (nanos > 0) {
+                stop.await(nanos, TimeUnit.NANOSECONDS);
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
     }
 
     /** A task that throws is not run again, so the node ends. */
@@ -403,6 +435,33 @@ public final class AnimalNodeMain {
         }
     }
 
+    /**
+     * A node without a region asks for its share of them, as after a restart, or when it was so slow that the others took it
+     * for dead. One that is to be taken out of the world gives all it has to the others instead.
+     */
+    private void share(OwnershipNode node) {
+        if (Files.exists(AnimalPlan.node(directory, index).resolve(EMPTY))) {
+            if (!emptying) {
+                emptying = true;
+                records.note("phase", "empty");
+            }
+            var left = node.regions();
+            if (!left.isEmpty() && node.giving().isEmpty()) {
+                records.note("giving", node.empty().size());
+            } else if (left.isEmpty() && !emptied) {
+                records.note("phase", "emptied");
+            }
+            emptied = left.isEmpty();
+        } else {
+            emptying = false;
+            var now = clock.nanoTime();
+            if (node.regions().isEmpty() && (asked == null || now - asked > ASK_AGAIN.toNanos())) {
+                asked = now;
+                records.note("filling", node.fill(self).size());
+            }
+        }
+    }
+
     private void sample(ChoamOwnershipLog log, OwnershipNode node, AnimalNode animals, NetworkNode member) {
         CompletableFuture<Void> failure = member.failure();
         if (failure.isDone()) {
@@ -411,6 +470,9 @@ public final class AnimalNodeMain {
         }
         if (node.failure() != null) {
             throw new IllegalStateException("a block could not be applied: " + node.failure());
+        }
+        if (moving) {
+            share(node);
         }
         if (moving && Files.exists(AnimalPlan.node(directory, index).resolve(REST))) {
             moving = false;
