@@ -12,7 +12,7 @@ package com.hellblazer.luciferase.simulation.consensus.ownership;
  * @param state    what the owner starts from, or null if the entity was removed at its source while the move was
  *                 undecided: the owner then submits the removal
  */
-public record HandoverState(String entityId, long version, EntityState state) {
+public record HandoverState(String entityId, long version, EntityState state) implements NodeMessage {
 
     public HandoverState {
         EntityIds.require(entityId);
