@@ -17,6 +17,7 @@ import java.net.UnixDomainSocketAddress;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.channels.SocketChannel;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 
 /**
@@ -35,7 +36,7 @@ public final class CameraFeedReader implements AutoCloseable {
     private static final Logger log = LoggerFactory.getLogger(CameraFeedReader.class);
 
     private final Path         path;
-    private final CameraStream stream;
+    private final Follower     follower;
     private final Thread       thread = Thread.ofPlatform().daemon().name("camera-feed-reader").unstarted(this::run);
 
     /** The simulation, or null while there is none. */
@@ -44,11 +45,30 @@ public final class CameraFeedReader implements AutoCloseable {
     private volatile boolean closed;
     private volatile long    tick = -1;
 
-    /** Shows what is published at {@code path} on {@code stream}, from {@link #start()} on. */
-    public CameraFeedReader(Path path, CameraStream stream) {
+    /** What the simulation says goes here, all of it on one thread. */
+    interface Follower {
+        /** Has {@code wish} run whenever {@link #wants()} may have become true. */
+        void onWish(Runnable wish);
+
+        /** Whether anyone would look at a frame. */
+        boolean wants();
+
+        /** There is a simulation. The machine and the run are those of {@link CameraFeed#open(Path, float, String, long)}. */
+        void begun(float worldSize, String machine, long run);
+
+        void map(CameraMap map);
+
+        void frame(CameraFrame frame);
+
+        /** The simulation is gone. */
+        void ended();
+    }
+
+    /** Hands what is published at {@code path} to {@code world}, from {@link #start()} on. */
+    public CameraFeedReader(Path path, CameraWorld world) {
         this.path = path;
-        this.stream = stream;
-        stream.onArrival(this::ask);
+        this.follower = world;
+        follower.onWish(this::ask);
     }
 
     public void start() {
@@ -106,34 +126,50 @@ public final class CameraFeedReader implements AutoCloseable {
             throw new IOException("it does not speak this version of the camera feed");
         }
         float worldSize = hello.getFloat();
+        long run = hello.getLong();
+        int length = hello.getInt();
+        if (length < 0 || length > 1 << 16) {
+            throw new IOException("a name of " + length + " bytes");
+        }
+        var machine = new String(read(found, ByteBuffer.allocate(length)).array(), StandardCharsets.UTF_8);
         synchronized (this) {
             channel = found;
             asked = false;
         }
-        stream.setWorldSize(worldSize);
+        follower.begun(worldSize, machine, run);
         log.info("Following the simulation at {}, a world of {}", path, worldSize);
+        ask();
 
-        var header = ByteBuffer.allocateDirect(CameraFrame.HEADER_BYTES);
+        var header = ByteBuffer.allocateDirect(CameraFeed.KIND_BYTES).order(ByteOrder.LITTLE_ENDIAN);
         var in = ByteBuffer.allocateDirect(CameraFrame.HEADER_BYTES);
         while (true) {
             read(found, header.clear());
-            int entities = CameraFrame.entities(header);
-            if (entities < 0 || entities > MAX_ENTITIES) {
-                throw new IOException("a frame of " + entities + " entities");
+            int kind = header.getInt();
+            int bytes = header.getInt();
+            if (bytes < 0 || bytes > CameraFrame.HEADER_BYTES + (long) CameraFrame.ENTITY_BYTES * MAX_ENTITIES) {
+                throw new IOException("a message of " + bytes + " bytes");
             }
-            int bytes = CameraFrame.HEADER_BYTES + CameraFrame.ENTITY_BYTES * entities;
             if (in.capacity() < bytes) {
                 in = ByteBuffer.allocateDirect(bytes + bytes / 4);
             }
-            in.clear().limit(bytes).put(header);
-            read(found, in);
-            var frame = CameraFrame.read(in);
-            tick = frame.tick();
-            synchronized (this) {
-                asked = false;
+            read(found, in.clear().limit(bytes));
+            switch (kind) {
+                case CameraFeed.MAP -> follower.map(CameraMap.read(in));
+                case CameraFeed.FRAME -> {
+                    if (bytes < CameraFrame.HEADER_BYTES
+                        || CameraFrame.HEADER_BYTES + (long) CameraFrame.ENTITY_BYTES * CameraFrame.entities(in) != bytes) {
+                        throw new IOException("a frame that does not fit its " + bytes + " bytes");
+                    }
+                    var frame = CameraFrame.read(in);
+                    tick = frame.tick();
+                    synchronized (this) {
+                        asked = false;
+                    }
+                    follower.frame(frame);
+                    ask();
+                }
+                default -> throw new IOException("a message of kind " + kind);
             }
-            stream.publish(frame);
-            ask();
         }
     }
 
@@ -149,7 +185,7 @@ public final class CameraFeedReader implements AutoCloseable {
 
     /** Asks for a frame, unless one is on its way or there is no one to show it to. */
     private synchronized void ask() {
-        if (channel == null || asked || stream.size() == 0) {
+        if (channel == null || asked || !follower.wants()) {
             return;
         }
         asked = true;
@@ -170,7 +206,7 @@ public final class CameraFeedReader implements AutoCloseable {
             channel = null;
         }
         tick = -1;
-        stream.close();
+        follower.ended();
         return true;
     }
 }
