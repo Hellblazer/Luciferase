@@ -235,8 +235,8 @@ class OutcomeMeasurementTest {
         var counts = new TreeMap<String, Integer>();
         for (int trial = 1; trial <= trials; trial++) {
             var files = dir.resolve(trial + "-identity");
-            var disk = DiskIdentity.create(files, ChoamCluster.entropy(131 + trial));
-            DiskIdentity reloaded = null;
+            var disk = WatchedIdentity.create(files, ChoamCluster.entropy(131 + trial));
+            WatchedIdentity reloaded = null;
             // trials 3 and 4 of every four end an epoch within the 60 seconds, so CHOAM has to reconfigure
             var shortEpochs = (trial - 1) / 2 % 2 == 1;
             var settings = shortEpochs ? ChoamSettings.standard().withEpochs(20, 2) : ChoamSettings.standard();
@@ -279,11 +279,11 @@ class OutcomeMeasurementTest {
 
                 // odd trials bring the same identity back from disk, even trials a new one
                 var same = trial % 2 == 1;
-                reloaded = DiskIdentity.load(files, ChoamCluster.entropy(161 + trial));
+                reloaded = WatchedIdentity.load(files, ChoamCluster.entropy(161 + trial));
                 var fourth = same ? reloaded.member() : cluster.newIdentity();
                 var id = fourth.getId();
                 var node = cluster.rejoin(gone, fourth);
-                var admitted = Utils.waitForCondition(45_000, 100, () -> ChoamCluster.members(survivor.view()
+                var admitted = Utils.waitForCondition(45_000, 100, () -> GroupMember.members(survivor.view()
                                                                                                       .getContext())
                                                                                      .contains(id));
                 String back;
@@ -295,7 +295,7 @@ class OutcomeMeasurementTest {
                     decided, follows);
                 } else {
                     back = "fourth back: not admitted to the view in 45 s, view sizes %s".formatted(three.stream()
-                                                                                                        .map(n -> ChoamCluster.members(
+                                                                                                        .map(n -> GroupMember.members(
                                                                                                         n.view()
                                                                                                          .getContext())
                                                                                                                              .size())

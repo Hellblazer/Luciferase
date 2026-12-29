@@ -37,8 +37,7 @@ import java.util.function.Supplier;
 import java.util.zip.GZIPOutputStream;
 
 /**
- * An {@link OwnershipLog} over the CHOAM of one {@link GroupMember}, for tests. RDR-025's phase 3 builds the
- * one of the main code.
+ * An {@link OwnershipLog} over the CHOAM of one {@link GroupMember}.
  * <p>
  * The batches of a block are collected as CHOAM executes them and handed over together when it ends the block, under
  * {@link #lock}, so that whoever takes the lock sees whole blocks only. A batch that cannot be applied, or a checkpoint
@@ -46,14 +45,7 @@ import java.util.zip.GZIPOutputStream;
  *
  * @author hal.hildebrand
  */
-final class ChoamOwnershipLog implements OwnershipLog, ClusterExecutor {
-
-    /** The state the batches are applied to, as a checkpoint holds it. */
-    interface Checkpointed {
-        byte[] checkpoint();
-
-        void restore(byte[] checkpoint, long height);
-    }
+public final class ChoamOwnershipLog implements NodeLog, ClusterExecutor {
 
     private record Executed(byte[] batch, CompletableFuture<?> onComplete) {
     }
@@ -66,27 +58,31 @@ final class ChoamOwnershipLog implements OwnershipLog, ClusterExecutor {
     private final List<Executed> block   = new ArrayList<>();
     private volatile GroupMember  node;
     private Subscriber           subscriber;
-    private Checkpointed         state;
+    private NodeLog.Checkpointed state;
     private long                 height;
     private boolean              failed;
 
-    /** @param timeout how long one submission may take to be decided before its future fails */
-    ChoamOwnershipLog(Path directory, Duration timeout) {
+    /**
+     * @param directory for the files of checkpoints
+     * @param timeout how long one submission may take to be decided before its future fails
+     */
+    public ChoamOwnershipLog(Path directory, Duration timeout) {
         this.directory = directory;
         this.timeout = timeout;
     }
 
-    /** Held while a block is applied. */
-    ReentrantLock lock() {
+    @Override
+    public ReentrantLock lock() {
         return lock;
     }
 
     /** The node whose CHOAM this is the log of: made after its executor, so given later. */
-    void attach(GroupMember node) {
+    public void attach(GroupMember node) {
         this.node = node;
     }
 
-    void checkpointed(Checkpointed state) {
+    @Override
+    public void checkpointed(NodeLog.Checkpointed state) {
         this.state = state;
     }
 

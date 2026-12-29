@@ -53,7 +53,7 @@ class NodeTakeoverTest {
 
     @Test
     void theOthersRunAllEntitiesOfANodeThatDies(@WorkDirectory Path dir) throws Exception {
-        try (var simulation = start(dir, OwnershipNode.Fault.NONE)) {
+        try (var simulation = start(dir, PointNode.Fault.NONE)) {
             handovers(simulation, 50);
             simulation.stopWhileCrossing(4, WAIT);
             takenOver(simulation, 4);
@@ -64,7 +64,7 @@ class NodeTakeoverTest {
 
     @Test
     void aNodeThatDiedAndStartsAgainFindsItsEntitiesWithTheOthers(@WorkDirectory Path dir) throws Exception {
-        try (var simulation = start(dir, OwnershipNode.Fault.NONE)) {
+        try (var simulation = start(dir, PointNode.Fault.NONE)) {
             handovers(simulation, 50);
             simulation.stopWhileCrossing(4, WAIT);
             takenOver(simulation, 4);
@@ -77,7 +77,7 @@ class NodeTakeoverTest {
     /** Its new run ends the earlier one, before the others would have called it silent, and then it asks for the backup. */
     @Test
     void aNodeThatStartsAgainAtOnceHasWhatItRanTakenOver(@WorkDirectory Path dir) throws Exception {
-        try (var simulation = start(dir, OwnershipNode.Fault.NONE)) {
+        try (var simulation = start(dir, PointNode.Fault.NONE)) {
             handovers(simulation, 50);
             simulation.stopWhileCrossing(4, WAIT);
             simulation.restart(4, WAIT);
@@ -88,7 +88,7 @@ class NodeTakeoverTest {
 
     @Test
     void aNodeThatIsCutOffStopsItsEntitiesBeforeTheOthersRunThem(@WorkDirectory Path dir) throws Exception {
-        try (var simulation = start(dir, OwnershipNode.Fault.NONE)) {
+        try (var simulation = start(dir, PointNode.Fault.NONE)) {
             handovers(simulation, 50);
             simulation.split(4);
             takenOver(simulation, 4);
@@ -101,7 +101,7 @@ class NodeTakeoverTest {
     /** What the test above would have to notice. */
     @Test
     void aNodeThatIsCutOffAndRunsOnIsNoticed(@WorkDirectory Path dir) throws Exception {
-        try (var simulation = start(dir, OwnershipNode.Fault.RUNS_WITHOUT_A_LEASE)) {
+        try (var simulation = start(dir, PointNode.Fault.RUNS_WITHOUT_A_LEASE)) {
             handovers(simulation, 50);
             simulation.split(4);
             assertTrue(OwnershipSimulation.await(WAIT, () -> !simulation.history().violations().isEmpty()),
@@ -110,7 +110,7 @@ class NodeTakeoverTest {
         }
     }
 
-    private static OwnershipSimulation start(Path dir, OwnershipNode.Fault fault) throws InterruptedException {
+    private static OwnershipSimulation start(Path dir, PointNode.Fault fault) throws InterruptedException {
         return OwnershipSimulation.start(dir, OwnershipSimulation.Settings.of(NODES, ENTITIES)
                                                                           .withFault(fault)
                                                                           .withRecovery(RECOVERY));

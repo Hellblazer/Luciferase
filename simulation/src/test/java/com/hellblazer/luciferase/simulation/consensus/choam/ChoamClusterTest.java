@@ -75,7 +75,7 @@ class ChoamClusterTest {
             var members = cluster.nodes().stream().map(n -> n.member().getId()).collect(Collectors.toSet());
             for (var node : cluster.nodes()) {
                 assertEquals(view, node.applied().getLast().diadem(), "every node's CHOAM was given the same view");
-                assertEquals(members, ChoamCluster.members(node.applied().getLast().context()));
+                assertEquals(members, GroupMember.members(node.applied().getLast().context()));
             }
         }
     }
@@ -129,12 +129,12 @@ class ChoamClusterTest {
     @Timeout(value = 60, unit = TimeUnit.SECONDS)
     void aMemberRebuiltFromItsFilesKeepsItsIdentity(@WorkDirectory Path dir) throws Exception {
         var files = dir.resolve("identity");
-        final var created = DiskIdentity.create(files, ChoamCluster.entropy(121));
+        final var created = WatchedIdentity.create(files, ChoamCluster.entropy(121));
         var id = created.member().getId();
         var signature = created.member().sign("before");
         created.close();
 
-        try (var loaded = DiskIdentity.load(files, ChoamCluster.entropy(122))) {
+        try (var loaded = WatchedIdentity.load(files, ChoamCluster.entropy(122))) {
             assertEquals(id, loaded.member().getId(), "the digest");
             assertTrue(loaded.member().verify(signature, "before"), "a signature made before the reload");
             var signedAfter = loaded.member().sign("after");
@@ -154,8 +154,8 @@ class ChoamClusterTest {
     void closeReturnsOnlyWhenEveryDelosThreadHasEndedAndNothingReachesAClosedKerl(@WorkDirectory Path dir)
     throws Exception {
         var files = dir.resolve("identity");
-        DiskIdentity.create(files, ChoamCluster.entropy(123)).close();
-        var disk = DiskIdentity.load(files, ChoamCluster.entropy(124));
+        WatchedIdentity.create(files, ChoamCluster.entropy(123)).close();
+        var disk = WatchedIdentity.load(files, ChoamCluster.entropy(124));
         var before = ClusterThreads.mark();
         List<Thread> alive;
         var callsBefore = disk.calls();
@@ -186,9 +186,9 @@ class ChoamClusterTest {
     @Test
     @Timeout(value = 60, unit = TimeUnit.SECONDS)
     void oneSeedMakesOneIdentity(@WorkDirectory Path dir) {
-        try (var first = DiskIdentity.create(dir.resolve("first"), ChoamCluster.entropy(125));
-             var again = DiskIdentity.create(dir.resolve("again"), ChoamCluster.entropy(125));
-             var other = DiskIdentity.create(dir.resolve("other"), ChoamCluster.entropy(126))) {
+        try (var first = WatchedIdentity.create(dir.resolve("first"), ChoamCluster.entropy(125));
+             var again = WatchedIdentity.create(dir.resolve("again"), ChoamCluster.entropy(125));
+             var other = WatchedIdentity.create(dir.resolve("other"), ChoamCluster.entropy(126))) {
             assertEquals(first.member().getId(), again.member().getId(), "one seed");
             assertNotEquals(first.member().getId(), other.member().getId(), "two seeds");
         }

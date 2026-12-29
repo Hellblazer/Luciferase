@@ -121,14 +121,14 @@ class MultiNodeOwnershipTest {
 
     /** Ways to go wrong that the tests above would have to notice. */
     @ParameterizedTest
-    @EnumSource(value = OwnershipNode.Fault.class, mode = EnumSource.Mode.EXCLUDE, names = { "NONE",
+    @EnumSource(value = PointNode.Fault.class, mode = EnumSource.Mode.EXCLUDE, names = { "NONE",
                                                                                             "STARTS_AGAIN_ELSEWHERE",
                                                                                             "RUNS_WITHOUT_A_LEASE" })
-    void aNodeThatBreaksTheRulesIsNoticed(OwnershipNode.Fault fault, @WorkDirectory Path dir) throws Exception {
+    void aNodeThatBreaksTheRulesIsNoticed(PointNode.Fault fault, @WorkDirectory Path dir) throws Exception {
         var settings = OwnershipSimulation.Settings.of(NODES, ENTITIES).withFault(fault);
         try (var simulation = OwnershipSimulation.start(dir, settings)) {
             crossing(simulation, 0);
-            if (fault == OwnershipNode.Fault.DROPS_WHAT_IT_IS_GIVEN) {
+            if (fault == PointNode.Fault.DROPS_WHAT_IT_IS_GIVEN) {
                 var error = assertThrows(AssertionError.class, () -> simulation.settle(WAIT));
                 assertTrue(error.getMessage().contains("not where they have to be"), error::getMessage);
             } else {
@@ -142,7 +142,7 @@ class MultiNodeOwnershipTest {
     @Test
     void aNodeThatStartsAgainWithItsEntitiesElsewhereIsNoticed(@WorkDirectory Path dir) throws Exception {
         var settings = OwnershipSimulation.Settings.of(NODES, ENTITIES)
-                                                   .withFault(OwnershipNode.Fault.STARTS_AGAIN_ELSEWHERE);
+                                                   .withFault(PointNode.Fault.STARTS_AGAIN_ELSEWHERE);
         try (var simulation = OwnershipSimulation.start(dir, settings)) {
             handovers(simulation, 50);
             assertEquals(List.of(), simulation.history().violations());

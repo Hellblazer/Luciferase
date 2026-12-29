@@ -83,7 +83,7 @@ class E2SilentMemberTest {
                     cluster.awaitApplied(observers, load.submissions().keySet(), Duration.ofSeconds(30));
                     record("E2 silent unitTimeout=%ds run %d: before {%s} silent {%s} view sizes %s; %s".formatted(
                     timeout, run, load.figures(observers, from, silent), load.figures(observers, silent, to),
-                    observers.stream().map(n -> ChoamCluster.members(n.view().getContext()).size()).toList(),
+                    observers.stream().map(n -> GroupMember.members(n.view().getContext()).size()).toList(),
                     ethereal.counts()));
                 }
             }

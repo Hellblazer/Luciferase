@@ -5,8 +5,9 @@
 
 `OwnershipNodeMain` runs the world of `OwnershipSimulation` with each node in a process of its own. The nodes find
 each other with Fireflies, keep one CHOAM log, and hand entities to each other as RDR-025 describes: the log decides,
-and then the old owner sends the entity's state to the new one. All of it goes over Delos's mutual TLS server. It is
-test code: it shows how the ownership protocol behaves on a network, and is no server for a game.
+and then the old owner sends the entity's state to the new one. All of it goes over Delos's mutual TLS server. The
+node itself (`OwnershipNode`, `NetworkNode`) is main code. This program is test code around it, with points for
+entities: it shows how the ownership protocol behaves on a network, and is no server for a game.
 
 ## Pack it
 
@@ -24,7 +25,7 @@ below are given in the unpacked directory.
 ```
 
 There have to be at least four nodes. `world/plan.json` holds the addresses, the public part of each node's identity and
-the settings. `world/node-<i>` holds the keys of node `i`. The key store's password is a constant in the source, so
+the settings. `world/node-<i>` holds the keys of node `i`. The key store's password is a constant in the test source, so
 whoever has the directory has the keys: they are for a test, and each belongs only on its own machine. Copy to machine
 `i` the plan and `node-<i>`, in the same places.
 
@@ -92,9 +93,11 @@ echo 2027-01-05T18:00:00Z > world/node-0/until
 
 At that instant the entities stop. After `settle=SECONDS` (30) more, each node writes what it holds and ends.
 
-Take out one node at a time, and the next only when the last `committee` line of the records names nobody as `vacant`. A
-node that was away while the committee was chosen has no say in it until the next is chosen, also when it is back, and
-if one more goes in that time, the log can stand still until that one is back.
+Take out one node at a time. Take out the next only when the last `committee` line of the records began after the
+former node was back (it's a new line since then) and names nobody as `vacant`. A node that was away while a committee
+was chosen has no say in it, also when it is back, and if one more goes in that time, the log can stand still until that
+one is back. The next committee is chosen while the present one is in office, so a line that was there before the node
+came back says nothing about the committee that follows.
 
 To take a node out, send it TERM, or KILL for a crash. It may be started again with the same command, and is then the
 same member with the blocks and the view votes it had (`blocks` and `view.votes` in its directory). Never start a node

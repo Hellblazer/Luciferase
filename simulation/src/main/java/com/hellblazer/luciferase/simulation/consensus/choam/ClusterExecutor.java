@@ -19,11 +19,11 @@ import java.util.function.BiConsumer;
 import java.util.function.Function;
 
 /**
- * What a node of a {@link ChoamCluster} applies the log to: the transactions, and the checkpoint of what they made.
+ * What a {@link GroupMember} applies the log to: the transactions, and the checkpoint of what they made.
  *
  * @author hal.hildebrand
  */
-interface ClusterExecutor extends TransactionExecutor {
+public interface ClusterExecutor extends TransactionExecutor {
 
     /** The function CHOAM calls to write a checkpoint of the state at the given height. */
     Function<ULong, File> checkpointer();

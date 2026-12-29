@@ -26,7 +26,7 @@ import java.util.Random;
  *
  * @author hal.hildebrand
  */
-final class Flocks implements OwnershipNode.Steering {
+final class Flocks implements PointNode.Steering {
 
     /** A member that was held up, waiting for the log, gets back to its flock at up to this many times the speed. */
     private static final double CATCHING_UP = 2;

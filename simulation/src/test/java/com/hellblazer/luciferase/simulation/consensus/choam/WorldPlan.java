@@ -12,12 +12,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
 import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
-import com.hellblazer.delos.stereotomy.KERL;
-import com.hellblazer.delos.stereotomy.event.InceptionEvent;
-import com.hellblazer.delos.stereotomy.event.proto.KeyEvent_;
-import com.hellblazer.delos.stereotomy.event.protobuf.ProtobufEventFactory;
-import com.hellblazer.delos.stereotomy.identifier.SelfAddressingIdentifier;
-import com.hellblazer.delos.stereotomy.mem.MemKERL;
+import com.hellblazer.luciferase.simulation.consensus.choam.GroupPlan.Site;
 import com.hellblazer.luciferase.simulation.consensus.ownership.BackupTimes;
 import com.hellblazer.luciferase.simulation.consensus.ownership.LeaseTimes;
 
@@ -55,29 +50,6 @@ record WorldPlan(List<Site> sites, int entities, double speed, int tick, int tim
                  int broadcast, int batch, int epochLength, int epochs, int unitTimeout, int checkpointDelta,
                  int slowestPace, int flocks, double flockRadius, int lease, String name) {
 
-    /**
-     * @param endpoint  the host and port the others call
-     * @param inception the first event of the node's identity, by which the others check its signatures
-     */
-    record Site(String endpoint, byte[] inception) {
-
-        InceptionEvent event() {
-            try {
-                return (InceptionEvent) ProtobufEventFactory.from(KeyEvent_.parseFrom(inception));
-            } catch (IOException e) {
-                throw new IllegalArgumentException("Not a key event, for " + endpoint, e);
-            }
-        }
-
-        SelfAddressingIdentifier identifier() {
-            return (SelfAddressingIdentifier) event().getIdentifier();
-        }
-
-        Digest id() {
-            return identifier().getDigest();
-        }
-    }
-
     private static final String       PLAN = "plan.json";
     private static final ObjectMapper JSON = new ObjectMapper().enable(SerializationFeature.INDENT_OUTPUT);
 
@@ -106,7 +78,7 @@ record WorldPlan(List<Site> sites, int entities, double speed, int tick, int tim
         var entropy = new SecureRandom();
         var sites = new ArrayList<Site>();
         for (int i = 0; i < endpoints.size(); i++) {
-            try (var disk = DiskIdentity.create(keys(directory.resolve("node-" + i)), entropy)) {
+            try (var disk = DiskIdentity.create(keys(directory.resolve("node-" + i)), entropy, WatchedIdentity.PASSWORD)) {
                 var event = disk.kerl().getKeyEvent(disk.member().getIdentifier().getCoordinates());
                 sites.add(new Site(endpoints.get(i), event.toKeyEvent_().toByteArray()));
             }
@@ -157,11 +129,9 @@ record WorldPlan(List<Site> sites, int entities, double speed, int tick, int tim
         return DigestAlgorithm.DEFAULT.digest(name);
     }
 
-    /** The first events of all identities, by which any node checks what another has signed. */
+    /** What the group itself is given of this. */
     @JsonIgnore
-    KERL.AppendKERL kerl() {
-        var kerl = new MemKERL(DigestAlgorithm.DEFAULT);
-        sites.forEach(site -> kerl.append(site.event()));
-        return kerl;
+    GroupPlan group() {
+        return new GroupPlan(sites, choam(), Duration.ofMillis(viewGossip), nonce());
     }
 }
