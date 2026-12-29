@@ -106,6 +106,17 @@ public final class OwnershipCodec {
                 }
                 record.setAnswer(answered);
             }
+            case RegionGiven given -> record.setGiven(RegionGivenRecord.newBuilder()
+                                                                       .setRun(given.run())
+                                                                       .setState(region(given.state())));
+            case RegionAsk ask -> {
+                var asked = RegionAskRecord.newBuilder().setTarget(digest(ask.target()));
+                ask.regions()
+                   .forEach(g -> asked.addRegions(RegionEpoch.newBuilder()
+                                                             .setRegion(bubble(g.region()))
+                                                             .setEpoch(g.epoch())));
+                record.setGive(asked);
+            }
         }
         return record.build().toByteArray();
     }
@@ -137,6 +148,13 @@ public final class OwnershipCodec {
                                                      name(answer.hasName(), answer.getName())),
                                        answer.hasBackup() ? backup(answer.getBackup()) : null);
             }
+            case GIVEN -> new RegionGiven(record.getGiven().getRun(), region(record.getGiven().getState()));
+            case GIVE -> new RegionAsk(digest(record.getGive().getTarget()),
+                                       record.getGive()
+                                             .getRegionsList()
+                                             .stream()
+                                             .map(r -> new RegionMove.Given(bubble(r.getRegion()), r.getEpoch()))
+                                             .toList());
             case MESSAGE_NOT_SET -> throw new IllegalArgumentException("an empty message");
         };
     }

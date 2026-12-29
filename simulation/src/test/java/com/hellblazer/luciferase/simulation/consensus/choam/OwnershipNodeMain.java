@@ -53,7 +53,9 @@ import java.util.stream.Collectors;
  * </pre>
  *
  * A run ends when a file {@value #UNTIL} is put into the node's directory, which holds the instant at which the entities
- * are to stop. It has to be the same instant on every node.
+ * are to stop. It has to be the same instant on every node. A file {@value #FILL} with the index of a node in it asks for
+ * regions for that node, and a file {@value #EMPTY} asks the node to give its regions away. The node deletes these two and
+ * writes down how many regions are to go.
  *
  * @author hal.hildebrand
  */
@@ -61,6 +63,8 @@ final class OwnershipNodeMain {
 
     /** The name of the file that says when a run ends. */
     static final String UNTIL = "until";
+    static final String FILL  = "fill";
+    static final String EMPTY = "empty";
 
     /** The share of ticks that are later than this is reported. */
     private static final long LATE_NANOS = 50_000_000L;
@@ -486,6 +490,7 @@ final class OwnershipNodeMain {
                 if (stop.await(100, TimeUnit.MILLISECONDS)) {
                     return;
                 }
+                moveRegions(node.node());
                 until = until();
             }
             if (awaitStop(until)) {
@@ -516,6 +521,28 @@ final class OwnershipNodeMain {
                           glance.outside().stream().map(plan.members()::indexOf).distinct().toList());
             // the others have still to write theirs, and need a group until then
             stop.await(5, TimeUnit.SECONDS);
+        }
+
+        /** Do what the files {@link #FILL} and {@link #EMPTY} ask for, once. */
+        private void moveRegions(OwnershipNode node) {
+            var fill = directory.resolve(FILL);
+            var empty = directory.resolve(EMPTY);
+            try {
+                if (Files.exists(fill)) {
+                    var asked = Files.readString(fill).trim();
+                    Files.delete(fill);
+                    var to = plan.members().get(Integer.parseInt(asked));
+                    records.write("fill", "node", plan.members().indexOf(to), "regions", node.fill(to).size());
+                }
+                if (Files.exists(empty)) {
+                    Files.delete(empty);
+                    records.write("empty", "regions", node.empty().size());
+                }
+            } catch (NumberFormatException | IndexOutOfBoundsException e) {
+                System.err.println("Going on, as " + fill + " named no node: " + e);
+            } catch (IOException e) {
+                throw new UncheckedIOException(e);
+            }
         }
 
         /** The instant in the file that ends the run, or null while there is none: it may be read as it is written. */

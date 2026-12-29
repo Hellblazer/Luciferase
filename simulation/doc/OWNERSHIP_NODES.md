@@ -67,7 +67,8 @@ of all its entities to two others once a second. If the log has not heard from i
 entities from there, those that never changed nodes included. It has stopped them by then, if it still runs. Another
 lease changes the 2 and the 22 s in proportion. A shorter one than the longest pause of the log makes nodes stand still
 or be given up without need. A node that comes back after that has no region, and runs entities again only when it gets
-some in the takeover from another node. `settle` has to be longer than half the lease.
+some: ask for them ("Move regions" below), or it gets some in the takeover from another node. `settle` has to be longer
+than half the lease.
 
 The defaults are those of the simulation in one process, and suit nodes on one machine or a fast network. The gossip
 intervals also set how soon a silent node is taken for gone, so machines that are busy or far apart need longer ones.
@@ -124,6 +125,27 @@ have voted on a view without the stopped ones and are too few to install it, the
 their logs and take nobody back, not even the stopped nodes when they are started again. Stop all nodes and prepare a
 new world. How many of five or more nodes may stop together is not established here. Delos's recovery guide (S-03a,
 "A Group That Has Lost Too Many Voters") has the steps for keeping the log, which have not been tried with these nodes.
+
+### Move regions
+
+With a `lease`, regions can go from one running node to another. To get regions for node 3, which has come back after a
+takeover, put its index into the file `fill` in the directory of any node that runs:
+
+```bash
+echo 3 > fill.tmp && mv fill.tmp world/node-0/fill
+```
+
+It gets as many as the others have, taken from those that have the most. To empty a machine before it is taken out, so
+that not even its last second is lost, make a file `empty` in the directory of its node:
+
+```bash
+touch world/node-3/empty
+```
+
+The node deletes the file and writes a line `fill` or `empty` with the number of regions that are to go; 0 means that
+there was nothing to do, or that it does not know the other node as up yet. The regions go within seconds, once a backup
+of them is confirmed. The records do not say when the last has gone; a node that is empty begins no entities any more. It
+can get regions again if another node dies.
 
 ## Check it
 
