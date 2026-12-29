@@ -71,7 +71,7 @@ class MinimumViableValidationTest {
         assertEquals(java.util.List.of(a), world.runners("stays-a"));
         assertTrue(world.runners("lost-with-b").isEmpty());
         var moves = c.applied.stream().flatMap(r -> r.moved().stream())
-                             .filter(m -> !m.move().source().equals(m.move().target()))
+                             .filter(m -> !m.from().equals(m.now().owner()))
                              .count();
         assertEquals(3, moves, "moves between nodes applied");
     }

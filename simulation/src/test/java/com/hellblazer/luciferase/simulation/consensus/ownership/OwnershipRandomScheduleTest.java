@@ -28,12 +28,7 @@ import static org.junit.jupiter.api.Assertions.*;
  * what it holds and an identifier made again is sent to it, and the others may go on until nothing is left to do. The
  * search fails if a move or removal of one life takes effect on another in a schedule it reaches. State messages of an
  * earlier life are gone when the identifier is made again, and no node has a state of it left: either would be taken for
- * the new life's ({@link HandoverStates}). It reassigns only
- * stopped hosts and gives each life its own mark, and with its names no seed reaches either case that {@link
- * SubmitRule} leaves open. That holds for those names only: with minted ones, which sort in another order, seed 170
- * reaches the first case ({@code
- * OwnershipScenarioTest.limitAWithdrawalOutlivedByItsMoveWritesTheEarlierSnapshotOverTheNextLifes}). No search runs minted
- * names with an identifier made again.
+ * the new life's ({@link HandoverStates}). It reassigns only stopped hosts and gives each life its own mark.
  * <p>
  * The first two searches name their entities themselves ({@link TestNode#createPastTheMinter}), "e0", "e1" and so on,
  * and an identifier is made again as a caller that breaks the minting rule would make it.
@@ -42,6 +37,9 @@ import static org.junit.jupiter.api.Assertions.*;
  * {@link CreatedEntities}. Where the second would make a forgotten identifier again, this one creates through the
  * node's own path, and every node forgets its removed entities, over restarts, checkpoint joins and restores into a
  * running node.
+ * <p>
+ * The fourth search adds backups, regions that nodes give away, and nodes that find each other silent and take over from
+ * one another. The first three have no backups: what a closed run had and the maps do not have is lost there.
  */
 @Timeout(60)
 class OwnershipRandomScheduleTest {
@@ -55,7 +53,6 @@ class OwnershipRandomScheduleTest {
     private long lost;
     private long withdrawals;
     private long reassigned;
-    private long placementProposals;
     private long duplicates;
     private long checkpoints;
     private long cuts;
@@ -64,6 +61,11 @@ class OwnershipRandomScheduleTest {
     private boolean reusing;
     /** The third search: the second's disturbances, and nothing made past the minter. */
     private boolean minting;
+    /** The fourth search: nodes make backups, regions are given away, and the others evict a host that has stopped. */
+    private boolean regions;
+    private long given;
+    private long evictions;
+    private long restored;
     private long afterForgetting;
     private int next;
     private long madeAgain;
@@ -86,17 +88,6 @@ class OwnershipRandomScheduleTest {
 
     private World          world;
     private List<TestNode> hosts;
-    private Set<String>    goneWithACrash;
-
-    /** Only an entity that never moved, or is on its way out in a batch that may be lost, goes with the node. */
-    private void crash(TestNode host) {
-        for (var id : host.store.keySet()) {
-            if (host.maps.ownership().creator(id).isEmpty()) {
-                goneWithACrash.add(id);
-            }
-        }
-        host.crash();
-    }
 
     private void run(long seed) {
         var random = new Random(seed);
@@ -106,9 +97,9 @@ class OwnershipRandomScheduleTest {
         world.livesKeptApart = reusing || minting;
         world.ageing = true;
         world.holdMail = true;
+        world.backups = regions;
         copies = new ArrayList<>();
         hosts = List.of(world.a(), world.b(), world.c());
-        goneWithACrash = new HashSet<>();
         behind = null;
         var bubbles = List.of(BUBBLE_A, BUBBLE_B, BUBBLE_C);
         var all = List.of(A, B, C, P);
@@ -136,16 +127,13 @@ class OwnershipRandomScheduleTest {
                 if (!running.isEmpty()) {
                     var id = running.get(random.nextInt(running.size()));
                     host.crossing.remove(id);
-                    if (host.maps.ownership().creator(id).isEmpty() && !host.outbox.moves(id, 0, host.maps)) {
-                        removed.add(id);
-                    }
                     host.remove(id);
                 }
             } else if (choice >= 154) {
                 fallBehindOrWake(random, host, ids, again, all);
             } else if (choice >= 140) {
                 // A host makes again an entity of its own that the log has removed and forgotten.
-                var forgotten = !opened || host.log.behind() ? List.<String>of() : ids.stream()
+                var forgotten = !opened || host.ownCell() == null || host.log.behind() ? List.<String>of() : ids.stream()
                                                                                       .filter(id -> !world.repeated(id)
                                                                                                     && !host.store.containsKey(
                                                                                       id) && world.forgotten(id,
@@ -156,14 +144,14 @@ class OwnershipRandomScheduleTest {
                     var mark = 1000.0 + ++madeAgain;
                     if (minting) {
                         // Where an identifier could be used again, the node's own path gives a new one.
-                        id = host.create(cell(hosts.indexOf(host) + 1), TestNode.state(mark));
+                        id = host.create(host.ownCell(), TestNode.state(mark));
                         assertFalse(ids.contains(id), "made again: " + id);
                         ids.add(id);
                         afterForgetting++;
                     } else {
                         madeAgain(id, mark);
                         host.crossing.remove(id);
-                        host.createPastTheMinter(id, cell(hosts.indexOf(host) + 1), TestNode.state(mark));
+                        host.createPastTheMinter(id, host.ownCell(), TestNode.state(mark));
                         again.add(id);
                     }
                     host.cross(id, bubbles.get(behind == null ? random.nextInt(3) : hosts.indexOf(behind)));
@@ -180,10 +168,11 @@ class OwnershipRandomScheduleTest {
                     liveRestores++;
                 }
             } else if (choice >= 122) {
-                if (opened && host.running().size() + 1 < 8) {
-                    ids.add(newEntity(host, cell(hosts.indexOf(host) + 1)));
+                if (opened && host.ownCell() != null && host.running().size() + 1 < 8) {
+                    ids.add(newEntity(host, host.ownCell()));
                 }
             } else if (choice < 40) {
+                suspect(host);
                 host.tick();
             } else if (choice < 65) {
                 var pending = world.log.pending();
@@ -212,7 +201,7 @@ class OwnershipRandomScheduleTest {
                 }
             } else if (choice < 100) {
                 if (host.alive) {
-                    crash(host);
+                    host.crash();
                     host.restart();
                     restarts++;
                 }
@@ -232,9 +221,11 @@ class OwnershipRandomScheduleTest {
                 var move = host.outbox.undecided()
                                       .stream()
                                       .flatMap(b -> b.moves().stream())
-                                      .filter(m -> m.source().equals(host.self) && !m.target().equals(host.self))
+                                      .flatMap(m -> host.maps.placement().get(m.targetBubble()).stream())
+                                      .map(PlacementEntry::node)
+                                      .filter(target -> !target.equals(host.self))
                                       .findFirst();
-                if (move.isPresent() && host.view.remove(move.get().target())) {
+                if (move.isPresent() && host.view.remove(move.get())) {
                     if (random.nextBoolean()) {
                         host.view.add(World.digest("fifth"));
                     }
@@ -248,9 +239,9 @@ class OwnershipRandomScheduleTest {
             } else if (choice < 110 && !minting) {
                 // A second entity under an identifier that no block has shown yet, and both are sent on their way.
                 var id = ids.get(ids.size() - 1 - random.nextInt(Math.min(3, ids.size())));
-                if (opened && !world.moved(id) && !world.madeBy(id, host.self) && !host.store.containsKey(id)
+                if (opened && host.ownCell() != null && !world.moved(id) && !world.madeBy(id, host.self) && !host.store.containsKey(id)
                     && host.maps.ownership().creator(id).isEmpty()) {
-                    host.createPastTheMinter(id, cell(hosts.indexOf(host) + 1));
+                    host.createPastTheMinter(id, host.ownCell());
                     host.cross(id, bubbles.get(random.nextInt(3)));
                     hosts.stream()
                          .filter(n -> n != host && n.store.containsKey(id))
@@ -261,7 +252,7 @@ class OwnershipRandomScheduleTest {
                 if (random.nextBoolean() && donor != host && donor.alive && host.alive) {
                     var checkpoint = donor.maps.checkpoint();
                     var height = donor.log.height();
-                    crash(host);
+                    host.crash();
                     host.restartFromCheckpoint(checkpoint, height);
                     restarts++;
                     checkpoints++;
@@ -271,7 +262,7 @@ class OwnershipRandomScheduleTest {
                 host.maxUndecided = new int[] { 1, 3, 16 }[random.nextInt(3)];
             } else if (choice < 118) {
                 if (random.nextInt(3) == 0 && host.alive && hosts.stream().allMatch(n -> n.alive)) {
-                    crash(host);
+                    host.crash();
                 }
             } else {
                 var stopped = hosts.stream().filter(n -> !n.alive).findFirst();
@@ -283,6 +274,9 @@ class OwnershipRandomScheduleTest {
             deliverMail(post);
             if (post.nextInt(20) == 0 && host.alive) {
                 toggleTheLimit(post, host);
+            }
+            if (regions && post.nextInt(20) == 0) {
+                giveARegion(post, host);
             }
             world.check();
             assertNoBatchIsForgotten();
@@ -305,6 +299,8 @@ class OwnershipRandomScheduleTest {
             }
         });
         // A removal asked of a node that then stopped may never reach the log; one that did is final.
+        // An undecided move of one that was to be deleted may have counted after its node stopped.
+        world.deleted.stream().filter(id -> !world.moved(id)).forEach(removed::add);
         removed.addAll(world.departed);
         world.p().applied.forEach(result -> result.removed().forEach(r -> removed.add(r.entityId())));
         for (var id : ids) {
@@ -316,22 +312,24 @@ class OwnershipRandomScheduleTest {
             if (removed.contains(id)) {
                 assertFalse(run, () -> id + " was removed and is run");
             } else if (!run) {
-                assertTrue(goneWithACrash.contains(id), () -> "I2: " + id + " is lost, not by a crash");
+                assertTrue(world.goneWithARun.contains(id), () -> "I2: " + id + " is lost, not with a run");
                 lost++;
             }
         }
         for (var result : world.p().applied) {
             for (var moved : result.moved()) {
-                var move = moved.move();
-                if (move.source().equals(move.target())) {
+                if (moved.now().owner().equals(moved.from())) {
                     withdrawals++;
                 } else {
                     moves++;
                 }
-                if (move.sourceRun() != null) {
-                    reassigned++;
-                }
             }
+            reassigned += result.regions().stream().filter(c -> !c.from().equals(c.host())).count();
+            restored += result.regions()
+                              .stream()
+                              .filter(c -> c.now().awaited() != null && c.now().awaited().backup() != null)
+                              .count();
+            evictions += result.evicted().size();
             removals += result.removed().size();
             for (var settled : result.settled()) {
                 if (settled.released()) {
@@ -345,12 +343,26 @@ class OwnershipRandomScheduleTest {
         duplicates += world.p().reports.stream().filter(r -> r.startsWith("duplicate ")).count();
         hosts.forEach(h -> {
             cuts += h.cuts;
-            placementProposals += h.placementProposals;
             overtaken += h.overtaken;
             forALaterLife += h.givenUpForALaterLife;
         });
         late += world.repeatedOrLate();
     }
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
     private void madeAgain(String entityId, double mark) {
         world.madeAgain(entityId, mark);
@@ -376,6 +388,37 @@ class OwnershipRandomScheduleTest {
             if (!world.hand(copies.get(post.nextInt(copies.size())))) {
                 refusedMail++;
             }
+        }
+    }
+
+    /** The host finds each stopped host silent, if this search evicts them. */
+    private void suspect(TestNode host) {
+        if (regions) {
+            host.silent = hosts.stream()
+                               .filter(n -> !n.alive)
+                               .flatMap(n -> host.maps.ownership()
+                                                      .node(n.self)
+                                                      .map(o -> new Silent(n.self, o.run(), o.beats()))
+                                                      .stream())
+                               .toList();
+        }
+    }
+
+    /** The host gives a region that it has to another one, which may have stopped or be about to. */
+    private void giveARegion(Random post, TestNode host) {
+        if (!host.alive || !host.outbox.isOpen(host.self, host.maps) || host.ownCell() == null) {
+            return;
+        }
+        // RDR-025, "Moving a region", step 2.
+        var ownership = host.maps.ownership();
+        if (host.confirmed == null || host.outbox.undecided().stream().anyMatch(b -> !b.moves().isEmpty())
+            || ownership.waiting().stream().anyMatch(id -> host.self.equals(World.owner(host, id)))) {
+            return;
+        }
+        var region = host.maps.placement().covering(host.ownCell()).orElseThrow().bubble();
+        var target = hosts.get(post.nextInt(3));
+        if (target != host) {
+            world.give(region, host, target.self, 1_000_000 + ++given);
         }
     }
 
@@ -443,7 +486,6 @@ class OwnershipRandomScheduleTest {
             b.moves().forEach(m -> held.put(m.entityId(), m.version()));
             b.removals().forEach(r -> held.put(r.entityId(), r.version()));
         });
-        behind.outbox.heldMoves().forEach(m -> held.put(m.entityId(), m.version()));
         behind.outbox.heldRemovals().forEach(r -> held.put(r.entityId(), r.version()));
         var others = hosts.stream().filter(n -> n != behind && n.alive && n.outbox.isOpen(n.self, n.maps)).toList();
         for (var id : ids) {
@@ -508,6 +550,10 @@ class OwnershipRandomScheduleTest {
             node.maxBatchBytes = 256 * 1024;
             node.maxUndecided = 16;
         }
+        for (int i = 0; i < 2; i++) {
+            hosts.forEach(this::suspect);
+            world.tickAll();
+        }
         world.settle();
         for (var host : hosts) {
             if (!host.alive) {
@@ -520,9 +566,14 @@ class OwnershipRandomScheduleTest {
         for (var node : world.nodes.values()) {
             assertTrue(node.maps.ownership().waiting().isEmpty(),
                        () -> "I3: the map still waits for the states of " + node.maps.ownership().waiting());
+            for (var region : node.maps.placement().entries()) {
+                assertNull(node.maps.placement().hosting(region.bubble()).orElseThrow().awaited(),
+                           () -> "I3: a region still waits for its state: " + node.maps.placement());
+            }
+            assertTrue(node.regions.held().isEmpty(), () -> "I3: " + node + " still holds " + node.regions);
             assertEquals(0, node.states.held(), () -> "I3: " + node + " still holds " + node.states);
             assertTrue(node.outbox.undecided().isEmpty(), () -> "I3: " + node + " " + node.outbox.undecided());
-            assertTrue(node.outbox.heldMoves().isEmpty() && node.outbox.heldRemovals().isEmpty(),
+            assertTrue(node.outbox.heldRemovals().isEmpty(),
                        () -> "I3: " + node + " holds " + node.outbox);
             for (var id : node.store.keySet()) {
                 // A second entity of one identifier is rejected for good: it is not frozen, it has no owner to reach.
@@ -571,8 +622,7 @@ class OwnershipRandomScheduleTest {
             }
         }
         return "moves " + moves + " removals " + removals + " restarts " + restarts + " lost " + lost
-               + " withdrawals " + withdrawals + " reassigned " + reassigned + " placementProposals "
-               + placementProposals + " duplicates " + duplicates + " checkpoints " + checkpoints + " cuts " + cuts
+               + " withdrawals " + withdrawals + " reassigned " + reassigned + " duplicates " + duplicates + " checkpoints " + checkpoints + " cuts " + cuts
                + " viewChanges " + viewChanges + " late " + late + " arrivals " + arrivals + " releases " + releases
                + " wentBack " + wentBack + " stoppedAtLimit " + stoppedAtLimit + " lostMail " + lostMail
                + " repeatedMail " + repeatedMail + " refusedMail " + refusedMail;
@@ -584,7 +634,7 @@ class OwnershipRandomScheduleTest {
         var counts = runSeeds(200);
         System.out.println("RANDOM " + counts);
         assertTrue(moves > 600 && removals > 100 && restarts > 200 && withdrawals > 0 && reassigned > 0
-                   && placementProposals > 0 && duplicates > 0 && checkpoints > 0 && cuts > 0 && viewChanges > 0
+                   && duplicates > 0 && checkpoints > 0 && cuts > 0 && viewChanges > 0
                    && late > 0 && arrivals > 500 && releases > 50 && wentBack > 50 && stoppedAtLimit > 0
                    && lostMail > 0 && refusedMail > 0, counts);
     }
@@ -595,8 +645,9 @@ class OwnershipRandomScheduleTest {
         var counts = runSeeds(200) + " madeAgain " + madeAgain + " overtaken " + overtaken + " forALaterLife "
                      + forALaterLife + " closings " + closings + " liveRestores " + liveRestores;
         System.out.println("REUSE " + counts);
-        // Not overtaken: a stale item of an identifier used once counts there too.
-        assertTrue(madeAgain > 30 && forALaterLife > 0 && closings > 0 && liveRestores > 0, counts);
+        // A tombstone outlives every removal that could still count, so none is left for a later life.
+        assertEquals(0, forALaterLife, counts);
+        assertTrue(madeAgain > 30 && closings > 0 && liveRestores > 0, counts);
     }
 
     @Test
@@ -610,5 +661,16 @@ class OwnershipRandomScheduleTest {
         // forget() an entity that the maps or the outbox still show in the world.
         assertTrue(afterForgetting > 30 && restarts > 60 && checkpoints > 0 && closings > 0 && liveRestores > 0
                    && duplicates == 0, counts);
+    }
+
+    @Test
+    void regionsThatChangeHandsWithBackupsKeepTheInvariantsInTheSchedulesSearched() {
+        minting = true;
+        regions = true;
+        var counts = runSeeds(200) + " given " + given + " evictions " + evictions + " restored " + restored
+                     + " closings " + closings + " liveRestores " + liveRestores;
+        System.out.println("REGIONS " + counts);
+        assertTrue(moves > 300 && given > 100 && evictions > 20 && restored > 50 && closings > 0 && liveRestores > 0,
+                   counts);
     }
 }

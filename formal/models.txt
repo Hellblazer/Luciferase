@@ -27,6 +27,9 @@ ownership/Paths           SplitReach        NotDone
 ownership/Paths           OldBackup         holds
 ownership/Paths           OldBackupWithout  OneRuns
 ownership/Paths           OldBackupReach    NotDone
+ownership/Paths           Passing           holds
+ownership/Paths           PassingWithout    Fresh
+ownership/Paths           PassingReach      NotDone
 ownership/Paths           Removal           holds
 ownership/Paths           RemovalWithout    StaysRemoved
 ownership/Paths           RemovalReach      NotDone

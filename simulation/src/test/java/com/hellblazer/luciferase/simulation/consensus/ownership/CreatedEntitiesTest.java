@@ -68,8 +68,9 @@ class CreatedEntitiesTest {
         assertEquals(List.of(), Arrays.stream(CreatedEntities.Snapshot.class.getMethods())
                                       .filter(m -> Modifier.isStatic(m.getModifiers()))
                                       .toList(), "a public factory of sets");
-        // A new public method is to be looked at here: none may take an identifier into the set.
-        assertEquals(Set.of("contains", "create", "forget", "snapshot"),
+        // A new public method is to be looked at here: none may take an identifier into the set, but for came(), which
+        // takes those that another node's set had, with the region that the entities are in.
+        assertEquals(Set.of("came", "clear", "contains", "create", "forget", "snapshot", "went"),
                      Arrays.stream(CreatedEntities.class.getDeclaredMethods())
                            .filter(m -> Modifier.isPublic(m.getModifiers()))
                            .map(Method::getName)

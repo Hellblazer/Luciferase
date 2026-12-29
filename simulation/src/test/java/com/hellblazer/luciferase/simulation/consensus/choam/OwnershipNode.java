@@ -24,8 +24,12 @@ import com.hellblazer.luciferase.simulation.consensus.ownership.OwnershipLog;
 import com.hellblazer.luciferase.simulation.consensus.ownership.OwnershipMap;
 import com.hellblazer.luciferase.simulation.consensus.ownership.OwnershipMaps;
 import com.hellblazer.luciferase.simulation.consensus.ownership.PlacementEntry;
+import com.hellblazer.luciferase.simulation.consensus.ownership.RegionState;
+import com.hellblazer.luciferase.simulation.consensus.ownership.RegionStates;
 import com.hellblazer.luciferase.simulation.consensus.ownership.RunRule;
 import com.hellblazer.luciferase.simulation.consensus.ownership.SubmitRule;
+import com.hellblazer.luciferase.simulation.consensus.ownership.Takeover;
+import com.hellblazer.luciferase.simulation.consensus.ownership.Takeovers;
 import com.hellblazer.luciferase.simulation.entity.EntityType;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -42,6 +46,7 @@ import java.util.Random;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.DoubleSupplier;
 import java.util.function.Predicate;
@@ -58,9 +63,10 @@ import java.util.stream.Collectors;
  * now and then until the log says that it has come.
  * <p>
  * This is not the node of RDR-025's phase 3. It has no bubbles, ghosts or behaviours, and its tick holds the log's lock
- * while it decides, where phase 3's is to decide on a copy of the maps. It submits crossings and withdrawals only: no
- * removals, no reassignment, and the placement does not change. A node that starts again replays the log from its block
- * store; {@link #restore} is reached only where a checkpoint is made.
+ * while it decides, where phase 3's is to decide on a copy of the maps. It asks for no removals, reports no silent node
+ * and makes no backups. A node that starts again replays the log from its block store, opens a new run and takes over the
+ * regions of its earlier one, with the snapshots that the map has of the entities; {@link #restore} is reached only where
+ * a checkpoint is made.
  *
  * @author hal.hildebrand
  */
@@ -115,6 +121,8 @@ final class OwnershipNode implements OwnershipLog.Subscriber, ChoamOwnershipLog.
         private final Vector3f     velocity;
         /** How far it has run since it left this node's region; 0 while it is inside. */
         private       double       beyond;
+        /** Whether it is still as the map's snapshot has it: the node has neither its state nor run it. */
+        private       boolean      copy;
 
         private Body(TetreeKey<?> cell, Point3d position, Vector3f velocity) {
             this.cell = cell;
@@ -129,6 +137,7 @@ final class OwnershipNode implements OwnershipLog.Subscriber, ChoamOwnershipLog.
         private void goOnFrom(EntityState state) {
             position.set(state.position());
             velocity.set(state.velocity());
+            copy = false;
         }
     }
 
@@ -151,6 +160,7 @@ final class OwnershipNode implements OwnershipLog.Subscriber, ChoamOwnershipLog.
     private final Mail              mail;
     private final Steering          steering;
     private final HandoverStates    states;
+    private final RegionStates      regions;
     private final CreatedEntities   creations = new CreatedEntities();
     private final Map<String, Body> store     = new HashMap<>();
     private final Set<String>       rejected  = new TreeSet<>();
@@ -189,6 +199,7 @@ final class OwnershipNode implements OwnershipLog.Subscriber, ChoamOwnershipLog.
         this.fault = fault;
         this.mail = mail;
         this.states = new HandoverStates(self);
+        this.regions = new RegionStates(self);
         this.outbox = Outbox.start(random.nextLong());
         log.subscribe(this);
         log.checkpointed(this);
@@ -210,7 +221,7 @@ final class OwnershipNode implements OwnershipLog.Subscriber, ChoamOwnershipLog.
         log.lock().lock();
         try {
             var there = maps.placement().covering(space.cellAt(position)).orElseThrow();
-            if (!there.node().equals(self)) {
+            if (!has(there.bubble())) {
                 throw new IllegalArgumentException("not in the region of " + self);
             }
             var id = creations.create(maps);
@@ -269,11 +280,15 @@ final class OwnershipNode implements OwnershipLog.Subscriber, ChoamOwnershipLog.
 
     private boolean keep(Batch batch) {
         if (keepingMovesTo == null || kept != null
-            || batch.moves().stream().noneMatch(m -> m.target().equals(keepingMovesTo))) {
+            || batch.moves().stream().noneMatch(m -> hostOf(m.targetBubble()).equals(keepingMovesTo))) {
             return false;
         }
         kept = batch.id();
         return true;
+    }
+
+    private Digest hostOf(UUID region) {
+        return maps.placement().get(region).orElseThrow().node();
     }
 
     /** Stops ticking and applying, as a process that dies does: what is in memory is not used again. */
@@ -318,10 +333,15 @@ final class OwnershipNode implements OwnershipLog.Subscriber, ChoamOwnershipLog.
         }
     }
 
+    /** Whether its run is open and it has all its regions; one that has started again gets them from its earlier run. */
     boolean open() {
         log.lock().lock();
         try {
-            return outbox.isOpen(self, maps);
+            return outbox.isOpen(self, maps) && maps.placement()
+                                                    .entries()
+                                                    .stream()
+                                                    .filter(e -> e.node().equals(self))
+                                                    .allMatch(e -> has(e.bubble()));
         } finally {
             log.lock().unlock();
         }
@@ -415,10 +435,7 @@ final class OwnershipNode implements OwnershipLog.Subscriber, ChoamOwnershipLog.
                 return;
             }
             tick++;
-            build();
-            if (!came.isEmpty()) {
-                takeUp();
-            }
+            goOn();
             move(seconds.getAsDouble());
             submit = decide(view, log.members()).stream().filter(b -> !keep(b)).toList();
             if (tick % SEND_AGAIN == 0) {
@@ -441,6 +458,7 @@ final class OwnershipNode implements OwnershipLog.Subscriber, ChoamOwnershipLog.
             if (!mayRun(id, body, step)) {
                 return;
             }
+            body.copy = false;
             body.velocity.set(velocity);
             var begin = new Point3d(body.position);
             body.position.x = along(body.position.x, body.velocity.x, seconds, turned -> body.velocity.x = turned);
@@ -448,7 +466,7 @@ final class OwnershipNode implements OwnershipLog.Subscriber, ChoamOwnershipLog.
             body.position.z = along(body.position.z, body.velocity.z, seconds, turned -> body.velocity.z = turned);
             history.step(id, incarnation, maps.ownership().version(id), begin, body.position, now);
             var there = maps.placement().covering(space.cellAt(body.position));
-            if (there.isPresent() && there.get().node().equals(self)) {
+            if (there.isPresent() && has(there.get().bubble())) {
                 body.cell = there.get().cell(); // into another bubble of this node: no batch
                 body.beyond = 0;
             } else {
@@ -484,7 +502,40 @@ final class OwnershipNode implements OwnershipLog.Subscriber, ChoamOwnershipLog.
     }
 
     private RunRule.NodeView view() {
-        return new RunRule.NodeView(true, self, maps, outbox, states, rejected, true);
+        return new RunRule.NodeView(true, self, maps, outbox, states, regions, rejected, true);
+    }
+
+    /** Whether this node hosts the region and has its state. */
+    private boolean has(UUID region) {
+        return RunRule.hosts(region, view()) && regions.has(region, maps.placement().hosting(region).orElseThrow());
+    }
+
+    /** What the store holds of a region, with the versions that these maps have. */
+    private List<RegionState.Resident> residents(UUID region, OwnershipMaps of) {
+        var residents = new ArrayList<RegionState.Resident>();
+        store.forEach((id, body) -> {
+            if (of.placement().covering(body.cell).filter(e -> e.bubble().equals(region)).isPresent()) {
+                var version = of.ownership().version(id);
+                residents.add(new RegionState.Resident(id, version, body.state(),
+                                                       outbox.freezes(id, version, of) || regions.removed(id)));
+            }
+        });
+        return residents;
+    }
+
+    /** The regions of closed runs that this node is to hand out: with no backups, from the map's snapshots alone. */
+    private List<Takeover> takeovers(Set<Digest> view) {
+        if (!outbox.isOpen(self, maps)) {
+            return List.of();
+        }
+        var takeovers = new ArrayList<Takeover>();
+        for (var due : Takeovers.due(self, maps)) {
+            var targets = due.node().equals(self) ? List.of(self) : Takeovers.receivers(maps, view);
+            if (!targets.isEmpty()) {
+                takeovers.add(Takeovers.of(due, maps, null, targets));
+            }
+        }
+        return takeovers;
     }
 
     /** The entry of the bubble the body is in, if another node hosts it. */
@@ -504,9 +555,7 @@ final class OwnershipNode implements OwnershipLog.Subscriber, ChoamOwnershipLog.
         ended.removeAll(over);
         var decision = SubmitRule.decide(
         new SubmitRule.Inputs(view(), creations.snapshot(), cells, false, space.placement(), random.nextLong(), null,
-                              tick, crossings, List.of(), List.of(), List.of(), List.of(), List.of(), false,
-                              List.of(), over, view,
-                              choam,
+                              tick, crossings, List.of(), takeovers(view), null, false, List.of(), over, view, choam,
                               MAX_UNDECIDED, MAX_BATCH_BYTES));
         outbox = decision.outbox();
         var now = System.nanoTime();
@@ -514,14 +563,27 @@ final class OwnershipNode implements OwnershipLog.Subscriber, ChoamOwnershipLog.
         return decision.submit();
     }
 
-    /** Once its run is open, a node that has started again takes up the entities the map gives it. */
+    /** Under the lock: take up the regions and the entities that the maps now let this node go on with. */
+    private void goOn() {
+        for (var region : regions.takeUp(maps, outbox.run())) {
+            var cell = maps.placement().get(region.region()).orElseThrow().cell();
+            region.entities().forEach(e -> store.put(e.entityId(), body(cell, e.state())));
+            creations.came(region);
+            states.came(region, maps);
+            built = false;
+        }
+        build();
+        takeUp();
+    }
+
+    /** The entities that the map has in the regions whose state the node has, if they are not in its store. */
     private void build() {
         if (built || !outbox.isOpen(self, maps)) {
             return;
         }
         built = true;
         maps.ownership().entities().forEach((id, owned) -> {
-            if (owned.owner().equals(self)) {
+            if (owned.owner().equals(self) && has(owned.bubble())) {
                 store.computeIfAbsent(id, missing -> body(owned));
             }
         });
@@ -596,12 +658,17 @@ final class OwnershipNode implements OwnershipLog.Subscriber, ChoamOwnershipLog.
     }
 
     private Body body(OwnershipMap.Owned owned) {
-        var cell = maps.placement().get(owned.bubble()).orElseThrow().cell();
-        var position = owned.state().position();
+        var body = body(maps.placement().get(owned.bubble()).orElseThrow().cell(), owned.state());
+        body.copy = true;
+        return body;
+    }
+
+    private Body body(TetreeKey<?> cell, EntityState state) {
+        var position = state.position();
         if (fault == Fault.STARTS_AGAIN_ELSEWHERE && incarnation.start() > 0) {
             position = new Point3d(position.y, position.z, position.x);
         }
-        return new Body(cell, position, owned.state().velocity());
+        return new Body(cell, position, state.velocity());
     }
 
     @Override
@@ -611,6 +678,7 @@ final class OwnershipNode implements OwnershipLog.Subscriber, ChoamOwnershipLog.
         }
         tickOfLastBatch = tick;
         var result = maps.apply(batch, height);
+        regions.applied(result, maps, outbox.run(), region -> residents(region, maps), states);
         states.applied(batch.id(), result, outbox, this::state);
         boolean ofThisRun = batch.id().node().equals(self) && batch.id().run() == outbox.run();
         outbox = outbox.report(batch.id(), result);
@@ -621,34 +689,63 @@ final class OwnershipNode implements OwnershipLog.Subscriber, ChoamOwnershipLog.
                 decisions.add(System.nanoTime() - since);
             }
         }
+        for (var change : result.regions()) {
+            if (change.moved() && !RunRule.hosts(change.region(), view())) {
+                residents(change.region(), maps).forEach(e -> {
+                    store.remove(e.entityId());
+                    creations.went(e.entityId());
+                });
+            }
+        }
         for (var moved : result.moved()) {
             var id = moved.move().entityId();
             var now = moved.now();
             history.moved(id, now.version(), now.state().position(), now.awaited() != null);
-            if (ofThisRun && moved.move().source().equals(self) && moved.move().target().equals(self)) {
-                withdrawn++; // the placement does not change here, so a move to itself is nothing else
+            boolean toItself = ofThisRun && moved.from().equals(self) && now.owner().equals(self);
+            if (toItself) {
+                withdrawn++; // no region changes hands while a move waits here, so it is nothing else
             }
             if (now.owner().equals(self)) {
                 // a withdrawal: the entity never stopped here. Not so in the blocks of an earlier start, which come again
-                boolean ranOn = ofThisRun && moved.move().source().equals(self) && store.containsKey(id);
-                if (!ranOn && fault != Fault.DROPS_WHAT_IT_IS_GIVEN) {
+                boolean ranOn = toItself && now.awaited() == null && store.containsKey(id);
+                if (!ranOn && !has(now.bubble())) {
+                    store.remove(id); // built with its region
+                } else if (!ranOn && fault != Fault.DROPS_WHAT_IT_IS_GIVEN) {
                     store.put(id, body(now));
                 }
-            } else if (moved.move().source().equals(self) && fault != Fault.RUNS_WHAT_IT_GAVE_AWAY) {
+            } else if (moved.from().equals(self) && fault != Fault.RUNS_WHAT_IT_GAVE_AWAY) {
                 store.remove(id);
             }
             if (RunRule.identifierRepeats(id, creations.contains(id), self, maps)) {
                 rejected.add(id);
             }
         }
-        build();
-        takeUp();
+        for (var settled : result.settled()) {
+            // a takeover puts what the source's backup had into the map: the copy made at the move is older
+            var body = settled.released() ? store.get(settled.entityId()) : null;
+            if (body != null && body.copy) {
+                store.put(settled.entityId(), body(maps.ownership().owned(settled.entityId()).orElseThrow()));
+            }
+        }
+        if (maps.ownership().isClosed(self, outbox.run())) {
+            runEnded();
+        }
+        goOn();
         // Only the states of these moves: those held from before go out again with the ticks. A node that is away has many.
-        var gone = result.moved().stream().map(m -> m.move()).filter(m -> m.source().equals(self))
-                         .map(m -> m.entityId()).collect(Collectors.toSet());
+        var gone = result.moved().stream().filter(m -> m.from().equals(self)).map(m -> m.move().entityId())
+                        .collect(Collectors.toSet());
         if (!gone.isEmpty()) {
             send(gone::contains);
         }
+    }
+
+    /** What the run had is gone with it, as if the process had started again. */
+    private void runEnded() {
+        states.clear();
+        regions.clear();
+        creations.clear();
+        store.clear();
+        built = false;
     }
 
     private EntityState state(String entityId) {
@@ -681,9 +778,13 @@ final class OwnershipNode implements OwnershipLog.Subscriber, ChoamOwnershipLog.
                 history.settled(id, owned.version(), false);
             }
         });
+        regions.restored(before, maps, outbox.run(), region -> residents(region, before), states);
         states.restored(before, maps, outbox, this::state);
         outbox = outbox.restored(before, maps);
-        build();
-        takeUp();
+        if (maps.ownership().isClosed(self, outbox.run())) {
+            runEnded();
+        }
+        built = false;
+        goOn();
     }
 }

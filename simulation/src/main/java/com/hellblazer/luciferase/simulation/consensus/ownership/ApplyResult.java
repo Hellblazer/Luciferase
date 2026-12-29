@@ -19,16 +19,18 @@ import java.util.UUID;
  * @param skipped          moves, removals, arrivals and releases that had no effect, and why
  * @param duplicates       first moves of an identifier that the map holds under another creator
  * @param placed           placement entries that took effect
- * @param placementSkipped reassignment changes that did not
  * @param paddingConflicts bubbles placed on a node with the padding mark, after a seed or a batch 0
  * @param dropped          identifiers whose tombstone was dropped
+ * @param regions          regions that changed hands, and those whose wait changed
+ * @param regionsSkipped   region moves, region arrivals, takeovers and corrections that had no effect, and why
  * @param evicted          nodes whose run the batch closed because a second member called them silent
  */
 public record ApplyResult(Status status, List<Moved> moved, List<Removed> removed, List<Settled> settled,
                           List<Skipped> skipped,
                           List<Duplicate> duplicates, List<PlacementEntry> placed,
-                          List<PlacementEntry> placementSkipped, List<PaddingConflict> paddingConflicts,
-                          List<String> dropped, List<Evicted> evicted) {
+                          List<PaddingConflict> paddingConflicts,
+                          List<String> dropped, List<RegionChange> regions,
+                          List<RegionSkipped> regionsSkipped, List<Evicted> evicted) {
 
     public enum Status {
         APPLIED,
@@ -45,9 +47,14 @@ public record ApplyResult(Status status, List<Moved> moved, List<Removed> remove
         REMOVED,
         VERSION,
         NOT_OWNER,
-        TARGET_NOT_HOSTING,
+        /**
+         * The sender's run does not host the region that the item names at that epoch, or the map has the entity in
+         * another region.
+         */
+        NOT_HOST,
+        /** The region that the entity should go to is not in the placement map. */
+        NO_SUCH_REGION,
         TARGET_PADDING,
-        SOURCE_RUN_CHANGED,
         /** A removal of an entity that is not in the map. */
         NOT_IN_MAP,
         /** An owner's own move, a withdrawal included, of an entity whose state it still waits for. */
@@ -58,7 +65,8 @@ public record ApplyResult(Status status, List<Moved> moved, List<Removed> remove
         NOT_OWING
     }
 
-    public record Moved(Move move, OwnershipMap.Owned now) {
+    /** @param from the node that gave the entity away: the sender of the batch */
+    public record Moved(Move move, Digest from, OwnershipMap.Owned now) {
     }
 
     public record Removed(String entityId, Digest owner) {
@@ -67,8 +75,8 @@ public record ApplyResult(Status status, List<Moved> moved, List<Removed> remove
     /**
      * @param owner    the node that waited
      * @param awaited  what it waited for
-     * @param released whether nobody will send the state: the owner starts the entity from the snapshot in the map,
-     *                 unless it runs it already
+     * @param released whether nobody will send the state: the owner starts the entity from the state in the map, unless it
+     *                 runs it already. A takeover may have put a newer one there than the move that the owner knows it by
      */
     public record Settled(String entityId, Digest owner, OwnershipMap.Wait awaited, boolean released) {
     }
@@ -82,12 +90,50 @@ public record ApplyResult(Status status, List<Moved> moved, List<Removed> remove
     public record PaddingConflict(UUID bubble, Digest node) {
     }
 
+    /**
+     * @param region the region
+     * @param from   its host before
+     * @param was    its run, epoch and wait before
+     * @param host   its host now: the same as {@code from} if only the wait changed
+     * @param now    its run, epoch and wait now
+     */
+    public record RegionChange(UUID region, Digest from, Hosting was, Digest host, Hosting now) {
+
+        /** Whether the region changed hands, be it to another run of the same node. */
+        public boolean moved() {
+            return was.epoch() != now.epoch();
+        }
+    }
+
+    public enum RegionSkipReason {
+        /** The region is not hosted by the sender's run at that epoch. */
+        NOT_HOST,
+        /** The sender still waits for the region's state. */
+        AWAITED,
+        /** No wait of that epoch: it has ended. */
+        NOT_AWAITED,
+        /** The receiving node's run is not open, or it has the padding mark. */
+        TARGET_NOT_OPEN,
+        /** The entity is at another version, or not in a region of the node. */
+        CORRECTION,
+        /** The run is not closed. */
+        RUN_OPEN,
+        /** The run has other regions than the takeover names, or there is nothing left of it to take over. */
+        OTHER_REGIONS,
+        /** The run called a newer backup confirmed. */
+        OLD_BACKUP
+    }
+
+    /** @param what the item, a {@link RegionMove}, a {@link RegionArrival}, a {@link Takeover} or a {@link Correction} */
+    public record RegionSkipped(Object what, RegionSkipReason reason) {
+    }
+
     /** @param leader the member whose entry evicted the node: it leads the takeover */
     public record Evicted(Digest node, long run, Digest leader) {
     }
 
     static ApplyResult ignored(Status status) {
         return new ApplyResult(status, List.of(), List.of(), List.of(), List.of(), List.of(), List.of(), List.of(),
-                               List.of(), List.of(), List.of());
+                               List.of(), List.of(), List.of(), List.of());
     }
 }

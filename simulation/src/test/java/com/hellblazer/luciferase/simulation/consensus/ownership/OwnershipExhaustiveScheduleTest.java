@@ -12,6 +12,7 @@ import java.security.NoSuchAlgorithmException;
 import java.util.*;
 import java.util.function.BiConsumer;
 import java.util.function.Function;
+import java.util.function.Predicate;
 
 import static com.hellblazer.luciferase.simulation.consensus.ownership.World.*;
 import static org.junit.jupiter.api.Assertions.*;
@@ -118,10 +119,25 @@ class OwnershipExhaustiveScheduleTest {
         world.check();
     }
 
-    /** Whether the batch does nothing but end waits. */
+    /** Whether the batch does nothing but end waits, or take over the regions of the node's earlier run. */
     private static boolean onlySettles(Batch batch) {
-        return !(batch.arrivals().isEmpty() && batch.releases().isEmpty()) && batch.moves().isEmpty()
-               && batch.removals().isEmpty();
+        var regions = batch.regions();
+        return !(batch.arrivals().isEmpty() && batch.releases().isEmpty() && regions.arrivals().isEmpty()
+                 && regions.takeovers().isEmpty()) && batch.moves().isEmpty() && batch.removals().isEmpty();
+    }
+
+    /** Whether the batch only takes over the regions of the node's earlier run, or says that they have arrived. */
+    private static boolean onlyRegions(Batch batch) {
+        return onlySettles(batch) && batch.arrivals().isEmpty() && batch.releases().isEmpty();
+    }
+
+    /**
+     * A node that opens a new run gets its regions back by two more batches. No search here is about their order with the
+     * others: they are decided when they are submitted, and A and B apply them as soon as they come to them. The random
+     * schedules take them in any order.
+     */
+    private static void regionsComeBack(World world) {
+        settle(world, OwnershipExhaustiveScheduleTest::onlyRegions);
     }
 
     /**
@@ -129,12 +145,16 @@ class OwnershipExhaustiveScheduleTest {
      * apply it as soon as they come to it. The fourth search takes them in any order.
      */
     private static void settleWaits(World world) {
+        settle(world, OwnershipExhaustiveScheduleTest::onlySettles);
+    }
+
+    private static void settle(World world, Predicate<Batch> which) {
         for (boolean busy = true; busy; ) {
-            var said = world.log.pending().stream().filter(s -> onlySettles(s.batch)).toList();
+            var said = world.log.pending().stream().filter(s -> which.test(s.batch)).toList();
             said.forEach(world::decide);
             busy = !said.isEmpty();
             for (var node : List.of(world.a(), world.b())) {
-                while (node.log.behind() && onlySettles(world.log.block(node.log.height() + 1))) {
+                while (node.log.behind() && which.test(world.log.block(node.log.height() + 1))) {
                     world.deliver(node);
                     node.tick();
                     busy = true;
@@ -280,6 +300,9 @@ class OwnershipExhaustiveScheduleTest {
         return new Count(memo.size(), schedules, ends);
     }
 
+    /** The opening of an older run of A. */
+    private static final BatchId LATE = new BatchId(A, 777, 0);
+
     /** The steps of the second search. A ticks only when the schedule says so: it may apply any number of blocks first. */
     private enum Lag {
         DECIDE, LOSE, CANCEL, DELIVER_A, TICK_A, DELIVER_B
@@ -297,7 +320,7 @@ class OwnershipExhaustiveScheduleTest {
         entity = world.a().create(cell(1));
         world.a().cross(entity, BUBBLE_B);
         world.a().tick();
-        world.a().log.submit(new Batch(Batch.FORMAT, new BatchId(A, 777, 0), false, List.of(), null, 0, List.of(),
+        world.a().log.submit(new Batch(Batch.FORMAT, LATE, false, List.of(), null, 0, List.of(),
                                        List.of(), 0));
         return world;
     }
@@ -326,6 +349,7 @@ class OwnershipExhaustiveScheduleTest {
         if (!world.b().ended.isEmpty()) {
             world.b().tick();
         }
+        regionsComeBack(world);
         world.check();
     }
 
@@ -366,6 +390,17 @@ class OwnershipExhaustiveScheduleTest {
     }
 
     private long removedEnds;
+    private long lostEnds;
+
+    /** Whether the log has the opening of A's older run, which closed the run that made the entity. */
+    private static boolean openedLate(World world) {
+        for (long h = 1; h <= world.log.height(); h++) {
+            if (world.log.block(h).id().equals(LATE)) {
+                return true;
+            }
+        }
+        return false;
+    }
 
     /** @return how many schedules continue from the state, or -1 if the last step left the state as it was */
     private long searchLagging(List<LagStep> path, boolean disturbed, String before, World reached) {
@@ -395,6 +430,10 @@ class OwnershipExhaustiveScheduleTest {
             if (removed) {
                 removedEnds++;
                 assertTrue(world.runners(entity).isEmpty(), () -> "removed, and run by " + world.runners(entity) + ": " + path);
+            } else if (owner(world.a(), entity) == null && openedLate(world)) {
+                // It never moved, and went with the run of A that the late opening closed: A has no backups.
+                lostEnds++;
+                assertTrue(world.runners(entity).isEmpty(), () -> world.runners(entity) + " after " + path);
             } else {
                 assertEquals(1, world.runners(entity).size(), () -> world.runners(entity) + " after " + path);
             }
@@ -410,10 +449,12 @@ class OwnershipExhaustiveScheduleTest {
         memo.clear();
         ends = 0;
         removedEnds = 0;
+        lostEnds = 0;
         var schedules = searchLagging(List.of(), false, "", null);
         System.out.println("LAGGING states=" + memo.size() + " schedules=" + schedules + " ends=" + ends
-                           + " removedEnds=" + removedEnds);
-        assertTrue(memo.size() > 100 && removedEnds > 0, () -> "states " + memo.size() + ", removals " + removedEnds);
+                           + " removedEnds=" + removedEnds + " lostEnds=" + lostEnds);
+        assertTrue(memo.size() > 100 && removedEnds > 0 && lostEnds > 0 && ends > removedEnds + lostEnds,
+                   () -> "states " + memo.size() + ", ends " + ends + ", removals " + removedEnds + ", lost " + lostEnds);
     }
 
     /** The steps of the third search: A is asked for things while a late opening of an older run of A is on its way. */
@@ -444,7 +485,7 @@ class OwnershipExhaustiveScheduleTest {
         idle = world.a().create(cell(1));
         world.a().cross(moved, BUBBLE_B);
         world.a().tick();
-        world.a().log.submit(new Batch(Batch.FORMAT, new BatchId(A, 777, 0), false, List.of(), null, 0, List.of(),
+        world.a().log.submit(new Batch(Batch.FORMAT, LATE, false, List.of(), null, 0, List.of(),
                                        List.of(), 0));
         return world;
     }
@@ -481,6 +522,8 @@ class OwnershipExhaustiveScheduleTest {
             case REMOVE -> world.a().remove(removed);
             case CROSS -> world.a().cross(crosser, BUBBLE_C);
         }
+        others(world);
+        regionsComeBack(world);
         others(world);
         world.check();
     }
@@ -520,18 +563,23 @@ class OwnershipExhaustiveScheduleTest {
     private void gapEnd(World world, List<GapStep> path, boolean refusal) {
         var a = world.a();
         assertTrue(world.open(a), () -> "A is not open again after " + path);
-        assertTrue(a.outbox.undecided().isEmpty() && a.outbox.heldMoves().isEmpty()
+        assertTrue(a.outbox.undecided().isEmpty()
                    && a.outbox.heldRemovals().isEmpty(), () -> a.outbox + " after " + path);
         a.store.keySet()
                .forEach(id -> assertEquals(RunRule.Verdict.RUN, a.verdict(id), () -> id + " after " + path));
-        assertEquals(List.of(world.b()), world.runners(moved), () -> "moved, after " + path);
-        // A refused removal leaves A with the entity: the caller asks again.
         assertEquals(refusal ? 1 : 0, a.refusals.mayNotRun(), () -> "removals refused, after " + path);
-        boolean gone = asked(path, Gap.REMOVE) && !refusal;
+        // What A asked for in the run that was closed counts if the log had it before the opening. Else it went with the
+        // run, and so did the entities that A had made: it has no backups.
+        boolean movedCounts = owner(a, moved) != null;
+        assertEquals(movedCounts ? List.of(world.b()) : List.of(), world.runners(moved), () -> "moved, after " + path);
+        boolean gone = owner(a, removed) == null;
+        assertTrue(!gone || asked(path, Gap.REMOVE) && !refusal, () -> "removed by nobody, after " + path);
         assertEquals(gone ? List.of() : List.of(a), world.runners(removed), () -> "removed, after " + path);
-        assertEquals(asked(path, Gap.CROSS) ? List.of(world.c()) : List.of(a), world.runners(crosser),
-                     () -> "crossed, after " + path);
-        assertEquals(List.of(a), world.runners(idle), () -> "idle, after " + path);
+        boolean crossed = owner(a, crosser) != null;
+        assertTrue(!crossed || asked(path, Gap.CROSS), () -> "crossed by itself, after " + path);
+        assertEquals(crossed ? List.of(world.c()) : List.of(), world.runners(crosser), () -> "crossed, after " + path);
+        assertEquals(List.of(), world.runners(idle), () -> "idle, after " + path);
+        outcomes.add((movedCounts ? "moved " : "") + (gone ? "removed " : "") + (crossed ? "crossed" : ""));
     }
 
     /** How many schedules continue from a state, and in how many of them A refused the removal. */
@@ -602,9 +650,10 @@ class OwnershipExhaustiveScheduleTest {
         ends = 0;
         stoppedStates = 0;
         stoppedWith.clear();
+        outcomes.clear();
         var all = searchClosing(List.of(), "", null, false);
         System.out.println("CLOSING states=" + closingMemo.size() + " schedules=" + all.schedules + " refused="
-                           + all.refused + " ends=" + ends + " stopped=" + stoppedStates + " " + stoppedWith);
+                           + all.refused + " ends=" + ends + " stopped=" + stoppedStates + " " + stoppedWith + " " + outcomes);
         assertTrue(all.refused > 0, "no schedule reached the refusal of a removal asked of a stopped node");
         assertTrue(ends > 0, "no schedule reached its end, where A runs again and what it was asked is done");
         assertEquals(Set.of("move-applied", "move-waiting", "removal move-applied", "removal move-waiting",
@@ -663,6 +712,7 @@ class OwnershipExhaustiveScheduleTest {
         }
         world.a().tick();
         world.b().tick();
+        regionsComeBack(world);
         world.check();
     }
 
@@ -806,13 +856,13 @@ class OwnershipExhaustiveScheduleTest {
 
     @Test
     void everyOrderOfTwoBatchesAtOneVersionWithRepeatsAndACrashOfAnEntityThatNeverMoved() {
-        assertEquals(new Count(21_576, 856_332_996L, 53), explore(false), "states, schedules, ends");
+        assertEquals(new Count(30_605, 856_332_996L, 75), explore(false), "states, schedules, ends");
         assertEquals(Set.of("A", "B", "gone"), outcomes, "who has the entity at an end");
     }
 
     @Test
     void everyOrderOfTwoBatchesAtOneVersionWithRepeatsAndACrashOfAnEntityThatMovedOnceBefore() {
-        assertEquals(new Count(23_795, 1_555_809_972L, 53), explore(true), "states, schedules, ends");
+        assertEquals(new Count(32_824, 1_555_809_972L, 75), explore(true), "states, schedules, ends");
         assertEquals(Set.of("A", "B"), outcomes, "who has the entity at an end");
     }
 }

@@ -8,6 +8,7 @@ import com.hellblazer.luciferase.lucien.tetree.TetreeKey;
 
 import java.util.Objects;
 import java.util.Set;
+import java.util.UUID;
 
 /**
  * May the node run this entity, and if not, why? (RDR-025, "What at most one owner means" and "Phase 2".)
@@ -39,7 +40,7 @@ public final class RunRule {
         REMOVED,
         /** This node has the padding mark. */
         PADDING,
-        /** The map waits for the entity's state, and this node, the owner, does not have it. */
+        /** The map waits for the state of the entity or of its region, and this node, the owner, does not have it. */
         AWAITED,
         /**
          * The entity is to leave the world: a removal at its current version waits for the log, or its source removed it
@@ -48,8 +49,11 @@ public final class RunRule {
         REMOVING,
         /** A move of the entity waits for the log, and the entity stands as far outside its region as it may go. */
         AT_LIMIT,
-        /** The placement map gives the entity's bubble to another node, or to none. */
-        PLACED_ELSEWHERE
+        /**
+         * The node's run does not host the region that holds the entity, or the one where the map has it. After a restart
+         * that is so until the log has given the node's earlier run's regions to the present one ({@link Takeovers}).
+         */
+        NOT_HOST
     }
 
     /**
@@ -59,17 +63,19 @@ public final class RunRule {
      * @param self     the node's member digest
      * @param maps     the two maps
      * @param outbox   the node's run and its undecided batches
-     * @param states   the states it has received, and those it holds for sending
+     * @param states   the states of entities that it has received, and those it holds for sending
+     * @param regions  the same for regions
      * @param rejected identifiers this node has rejected
      * @param leased   whether the node holds its lease now, by the same maps ({@link Lease#held})
      */
     public record NodeView(boolean hasLog, Digest self, OwnershipMaps maps, Outbox outbox, HandoverStates states,
-                           Set<String> rejected, boolean leased) {
+                           RegionStates regions, Set<String> rejected, boolean leased) {
         public NodeView {
             Objects.requireNonNull(self, "self");
             Objects.requireNonNull(maps, "maps");
             Objects.requireNonNull(outbox, "outbox");
             Objects.requireNonNull(states, "states");
+            Objects.requireNonNull(regions, "regions");
             Objects.requireNonNull(rejected, "rejected");
         }
     }
@@ -79,8 +85,9 @@ public final class RunRule {
 
     /**
      * @param entityId    the entity
-     * @param createdHere whether this node created it since it started
-     * @param cell        the cell of the bubble that holds it; its own position does not count
+     * @param createdHere whether this run created it, or got it with its region before it ever moved
+     *                    ({@link CreatedEntities})
+     * @param cell        the cell of the bubble that holds it, in the region that it stands in
      * @param atLimit     whether its next step would take it past the distance limit. That stops it only while a move of
      *                    it is undecided
      */
@@ -119,20 +126,34 @@ public final class RunRule {
             return Verdict.PADDING;
         }
         var version = ownership.version(entityId);
-        if (node.outbox().freezes(entityId, version, node.maps()) || node.states().removed(entityId)) {
+        if (node.outbox().freezes(entityId, version, node.maps()) || node.states().removed(entityId)
+            || node.regions().removed(entityId)) {
             return Verdict.REMOVING;
         }
-        if (entry != null && entry.awaited() != null && !node.states().arrived(entityId, entry.awaited())) {
+        // It may stand in another region of this node than the map has it in: that needs no entry in the log.
+        var region = node.maps().placement().covering(cell).map(PlacementEntry::bubble).orElse(null);
+        if (!hosts(region, node) || entry != null && !hosts(entry.bubble(), node)) {
+            return Verdict.NOT_HOST;
+        }
+        if (!has(region, node) || entry != null && !has(entry.bubble(), node)
+            || entry != null && entry.awaited() != null && !node.states().arrived(entityId, entry.awaited())) {
             return Verdict.AWAITED;
         }
         if (atLimit && node.outbox().moves(entityId, version, node.maps())) {
             return Verdict.AT_LIMIT;
         }
-        var placed = node.maps().placement().covering(cell);
-        if (placed.isEmpty() || !placed.get().node().equals(node.self())) {
-            return Verdict.PLACED_ELSEWHERE;
-        }
         return Verdict.RUN;
+    }
+
+    /** Whether the node's present run hosts the region. */
+    public static boolean hosts(UUID region, NodeView node) {
+        var placement = node.maps().placement();
+        return region != null && placement.get(region).filter(e -> e.node().equals(node.self())).isPresent()
+               && placement.hosting(region).orElseThrow().isOf(node.outbox().run());
+    }
+
+    private static boolean has(UUID region, NodeView node) {
+        return node.regions().has(region, node.maps().placement().hosting(region).orElseThrow());
     }
 
     /**

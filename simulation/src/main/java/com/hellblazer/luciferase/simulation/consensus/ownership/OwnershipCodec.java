@@ -44,6 +44,9 @@ public final class OwnershipCodec {
         batch.arrivals().forEach(a -> record.addArrivals(arrival(a)));
         batch.releases().forEach(r -> record.addReleases(release(r)));
         batch.silent().forEach(s -> record.addSilent(silent(s)));
+        if (!batch.regions().equals(RegionItems.NONE)) {
+            record.setRegions(regions(batch.regions()));
+        }
         return record.build().toByteArray();
     }
 
@@ -70,7 +73,8 @@ public final class OwnershipCodec {
                          record.getRemovalsList().stream().map(OwnershipCodec::removal).toList(),
                          record.getArrivalsList().stream().map(OwnershipCodec::arrival).toList(),
                          record.getReleasesList().stream().map(OwnershipCodec::release).toList(),
-                         record.getSilentList().stream().map(OwnershipCodec::silent).toList(), record.getSeen());
+                         record.getSilentList().stream().map(OwnershipCodec::silent).toList(),
+                         record.hasRegions() ? regions(record.getRegions()) : RegionItems.NONE, record.getSeen());
     }
 
     /** The bytes of a state message: what a source sends to the owner, beside the log. */
@@ -134,16 +138,153 @@ public final class OwnershipCodec {
         return silent(silent).getSerializedSize() + 4;
     }
 
+    static BackupRecord backup(BackupName backup) {
+        return BackupRecord.newBuilder().setTick(backup.tick()).setHeight(backup.height()).build();
+    }
+
+    static BackupName backup(BackupRecord record) {
+        return new BackupName(record.getTick(), record.getHeight());
+    }
+
+    static HostingRecord hosting(Hosting hosting) {
+        var record = HostingRecord.newBuilder().setRun(sourceRun(hosting.run())).setEpoch(hosting.epoch());
+        var wait = hosting.awaited();
+        if (wait != null) {
+            var awaited = RegionWaitRecord.newBuilder()
+                                          .setFrom(digest(wait.from()))
+                                          .setRun(wait.run())
+                                          .setEpoch(wait.epoch())
+                                          .setHeight(wait.height())
+                                          .setHeld(wait.held());
+            if (wait.backup() != null) {
+                awaited.setBackup(backup(wait.backup()));
+            }
+            record.setAwaited(awaited);
+        }
+        return record.build();
+    }
+
+    static Hosting hosting(HostingRecord record) {
+        Hosting.Wait wait = null;
+        if (record.hasAwaited()) {
+            var awaited = record.getAwaited();
+            if (!awaited.hasFrom()) {
+                throw new IllegalArgumentException("a region that waits for no node");
+            }
+            wait = new Hosting.Wait(digest(awaited.getFrom()), awaited.getRun(), awaited.getEpoch(),
+                                    awaited.getHeight(), awaited.getHeld(),
+                                    awaited.hasBackup() ? backup(awaited.getBackup()) : null);
+        }
+        return new Hosting(sourceRun(record.getRun()), record.getEpoch(), wait);
+    }
+
+    private static CorrectionRecord correction(Correction correction) {
+        return CorrectionRecord.newBuilder()
+                               .setEntityId(correction.entityId())
+                               .setVersion(correction.version())
+                               .setRegion(bubble(correction.region()))
+                               .build();
+    }
+
+    private static Correction correction(CorrectionRecord record) {
+        if (!record.hasRegion()) {
+            throw new IllegalArgumentException("a correction without a region: " + record.getEntityId());
+        }
+        return new Correction(record.getEntityId(), record.getVersion(), bubble(record.getRegion()));
+    }
+
+    private static RegionItemsRecord regions(RegionItems items) {
+        var record = RegionItemsRecord.newBuilder();
+        if (items.confirmed() != null) {
+            record.setConfirmed(backup(items.confirmed()));
+        }
+        items.arrivals()
+             .forEach(a -> record.addArrivals(RegionEpoch.newBuilder()
+                                                         .setRegion(bubble(a.region()))
+                                                         .setEpoch(a.epoch())));
+        if (items.move() != null) {
+            var move = RegionMoveRecord.newBuilder().setTarget(digest(items.move().target()));
+            items.move()
+                 .regions()
+                 .forEach(g -> move.addRegions(RegionEpoch.newBuilder()
+                                                          .setRegion(bubble(g.region()))
+                                                          .setEpoch(g.epoch())));
+            items.move().corrections().forEach(c -> move.addCorrections(correction(c)));
+            record.setMove(move);
+        }
+        items.takeovers().forEach(t -> record.addTakeovers(takeover(t)));
+        return record.build();
+    }
+
+    private static RegionItems regions(RegionItemsRecord record) {
+        RegionMove move = null;
+        if (record.hasMove()) {
+            var given = record.getMove();
+            require(given.hasTarget(), "a region move to no node");
+            move = new RegionMove(digest(given.getTarget()), given.getRegionsList().stream().map(r -> {
+                require(r.hasRegion(), "a region move of no region");
+                return new RegionMove.Given(bubble(r.getRegion()), r.getEpoch());
+            }).toList(), given.getCorrectionsList().stream().map(OwnershipCodec::correction).toList());
+        }
+        return new RegionItems(record.hasConfirmed() ? backup(record.getConfirmed()) : null,
+                               record.getArrivalsList().stream().map(a -> {
+                                   require(a.hasRegion(), "an arrival of no region");
+                                   return new RegionArrival(bubble(a.getRegion()), a.getEpoch());
+                               }).toList(), move,
+                               record.getTakeoversList().stream().map(OwnershipCodec::takeover).toList());
+    }
+
+    private static TakeoverRecord takeover(Takeover takeover) {
+        var record = TakeoverRecord.newBuilder().setNode(digest(takeover.node())).setRun(takeover.run());
+        if (takeover.backup() != null) {
+            record.setBackup(backup(takeover.backup()));
+        }
+        takeover.regions()
+                .forEach(r -> record.addRegions(TakenRegion.newBuilder()
+                                                           .setRegion(bubble(r.region()))
+                                                           .setTarget(digest(r.target()))
+                                                           .setArrived(r.arrived())));
+        takeover.corrections().forEach(c -> record.addCorrections(correction(c)));
+        takeover.states()
+                .forEach(s -> record.addStates(OwedState.newBuilder()
+                                                        .setEntityId(s.entityId())
+                                                        .setVersion(s.version())
+                                                        .setState(state(s.state()))));
+        return record.build();
+    }
+
+    private static Takeover takeover(TakeoverRecord record) {
+        require(record.hasNode(), "a takeover of no node");
+        return new Takeover(digest(record.getNode()), record.getRun(),
+                            record.hasBackup() ? backup(record.getBackup()) : null,
+                            record.getRegionsList().stream().map(r -> {
+                                require(r.hasRegion() && r.hasTarget(), "a takeover with a part missing");
+                                return new Takeover.Taken(bubble(r.getRegion()), digest(r.getTarget()), r.getArrived());
+                            }).toList(), record.getCorrectionsList().stream().map(OwnershipCodec::correction).toList(),
+                            record.getStatesList().stream().map(s -> {
+                                require(s.hasState(), "an owed state without the state");
+                                return new Takeover.Owed(s.getEntityId(), s.getVersion(), state(s.getState()));
+                            }).toList());
+    }
+
+    private static void require(boolean holds, String otherwise) {
+        if (!holds) {
+            throw new IllegalArgumentException(otherwise);
+        }
+    }
+
     private static SilentRecord silent(Silent silent) {
         return SilentRecord.newBuilder()
                            .setNode(digest(silent.node()))
                            .setRun(silent.run())
                            .setBeats(silent.beats())
+                           .setByOperator(silent.byOperator())
                            .build();
     }
 
     private static Silent silent(SilentRecord record) {
-        return new Silent(digest(record.getNode()), record.getRun(), record.getBeats());
+        return new Silent(digest(record.getNode()), record.getRun(), record.getBeats(),
+                          record.getByOperator());
     }
 
     static MemberDigest digest(Digest digest) {
@@ -192,54 +333,53 @@ public final class OwnershipCodec {
     }
 
     static PlacementRecord placement(PlacementEntry entry) {
-        var record = PlacementRecord.newBuilder()
-                                    .setBubble(bubble(entry.bubble()))
-                                    .setCell(cell(entry.cell()))
-                                    .setNode(digest(entry.node()));
-        if (entry.change() != null) {
-            record.setChange(PlacementChange.newBuilder()
-                                            .setLost(digest(entry.change().lost()))
-                                            .setSourceRun(sourceRun(entry.change().sourceRun())));
-        }
-        return record.build();
+        return PlacementRecord.newBuilder()
+                              .setBubble(bubble(entry.bubble()))
+                              .setCell(cell(entry.cell()))
+                              .setNode(digest(entry.node()))
+                              .build();
     }
 
     static PlacementEntry placement(PlacementRecord record) {
-        var change = record.hasChange() ? new PlacementEntry.Change(digest(record.getChange().getLost()),
-                                                                    sourceRun(record.getChange().getSourceRun()))
-                                        : null;
-        return new PlacementEntry(bubble(record.getBubble()), cell(record.getCell()), digest(record.getNode()), change);
+        return new PlacementEntry(bubble(record.getBubble()), cell(record.getCell()), digest(record.getNode()));
     }
 
     private static MoveRecord move(Move move) {
-        var record = MoveRecord.newBuilder()
-                               .setEntityId(move.entityId())
-                               .setVersion(move.version())
-                               .setSource(digest(move.source()))
-                               .setTarget(digest(move.target()))
-                               .setTargetBubble(bubble(move.targetBubble()))
-                               .setState(state(move.state()));
-        if (move.sourceRun() != null) {
-            record.setSourceRun(sourceRun(move.sourceRun()));
-        }
-        return record.build();
+        return MoveRecord.newBuilder()
+                         .setEntityId(move.entityId())
+                         .setVersion(move.version())
+                         .setRegion(bubble(move.region()))
+                         .setEpoch(move.epoch())
+                         .setTarget(bubble(move.targetBubble()))
+                         .setState(state(move.state()))
+                         .build();
     }
 
     private static Move move(MoveRecord record) {
-        if (!(record.hasSource() && record.hasTarget() && record.hasTargetBubble() && record.hasState())) {
+        if (!(record.hasRegion() && record.hasTarget() && record.hasState())) {
             throw new IllegalArgumentException("a move with a part missing: " + record.getEntityId());
         }
-        return new Move(record.getEntityId(), record.getVersion(), digest(record.getSource()),
-                        digest(record.getTarget()), bubble(record.getTargetBubble()), state(record.getState()),
-                        record.hasSourceRun() ? sourceRun(record.getSourceRun()) : null);
+        return new Move(record.getEntityId(), record.getVersion(), bubble(record.getRegion()), record.getEpoch(),
+                        bubble(record.getTarget()), state(record.getState()));
     }
 
     private static RemovalRecord removal(Removal removal) {
-        return RemovalRecord.newBuilder().setEntityId(removal.entityId()).setVersion(removal.version()).build();
+        return RemovalRecord.newBuilder()
+                            .setEntityId(removal.entityId())
+                            .setVersion(removal.version())
+                            .setRegion(bubble(removal.region()))
+                            .setEpoch(removal.epoch())
+                            .build();
     }
 
     private static Removal removal(RemovalRecord record) {
-        return new Removal(record.getEntityId(), record.getVersion());
+        if (!record.hasRegion()) {
+            throw new IllegalArgumentException("a removal without a region: " + record.getEntityId());
+        }
+        if (record.getEpoch() < 1) {
+            throw new IllegalArgumentException("a removal without an epoch: " + record.getEntityId());
+        }
+        return new Removal(record.getEntityId(), record.getVersion(), bubble(record.getRegion()), record.getEpoch());
     }
 
     private static ArrivalRecord arrival(Arrival arrival) {
@@ -251,16 +391,11 @@ public final class OwnershipCodec {
     }
 
     private static ReleaseRecord release(Release release) {
-        var record = ReleaseRecord.newBuilder().setEntityId(release.entityId()).setVersion(release.version());
-        if (release.sourceRun() != null) {
-            record.setSourceRun(sourceRun(release.sourceRun()));
-        }
-        return record.build();
+        return ReleaseRecord.newBuilder().setEntityId(release.entityId()).setVersion(release.version()).build();
     }
 
     private static Release release(ReleaseRecord record) {
-        return new Release(record.getEntityId(), record.getVersion(),
-                           record.hasSourceRun() ? sourceRun(record.getSourceRun()) : null);
+        return new Release(record.getEntityId(), record.getVersion());
     }
 
     /** An entity's state as moves, state messages and saved worlds carry it. */

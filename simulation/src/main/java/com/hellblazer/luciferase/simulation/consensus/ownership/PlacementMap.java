@@ -18,12 +18,14 @@ public final class PlacementMap {
     /** The bubbles on each cell, in identifier order: {@link #covering} is asked for every entity, every tick. */
     private final HashMap<TetreeKey<?>, TreeSet<UUID>> byCell = new HashMap<>();
 
+    private final TreeMap<UUID, Hosting>            hosting = new TreeMap<>();
+
     PlacementMap() {
     }
 
     PlacementMap copy() {
         var copy = new PlacementMap();
-        bubbles.values().forEach(copy::place);
+        bubbles.values().forEach(e -> copy.place(e, hosting.get(e.bubble())));
         return copy;
     }
 
@@ -62,7 +64,35 @@ public final class PlacementMap {
         return Optional.empty();
     }
 
-    void place(PlacementEntry entry) {
+    /** The run, the epoch and the wait of a region; empty for one that is not in the map. */
+    public Optional<Hosting> hosting(UUID bubble) {
+        return Optional.ofNullable(hosting.get(bubble));
+    }
+
+    /** The regions that {@code run} of {@code node} hosts, in identifier order. */
+    public List<UUID> hostedBy(Digest node, long run) {
+        return bubbles.values()
+                      .stream()
+                      .filter(e -> e.node().equals(node) && hosting.get(e.bubble()).isOf(run))
+                      .map(PlacementEntry::bubble)
+                      .toList();
+    }
+
+    /** The regions that wait for the state that {@code run} of {@code node} owes or left a backup of. */
+    public List<UUID> awaitedFrom(Digest node, long run) {
+        return hosting.entrySet()
+                      .stream()
+                      .filter(e -> e.getValue().awaited() != null && e.getValue().awaited().isFor(node, run))
+                      .map(Map.Entry::getKey)
+                      .toList();
+    }
+
+    void host(UUID bubble, Hosting now) {
+        hosting.put(bubble, now);
+    }
+
+    void place(PlacementEntry entry, Hosting how) {
+        hosting.put(entry.bubble(), Objects.requireNonNull(how, "how"));
         var before = bubbles.put(entry.bubble(), new PlacementEntry(entry.bubble(), entry.cell(), entry.node()));
         if (before != null && !before.cell().equals(entry.cell())) {
             var there = byCell.get(before.cell());

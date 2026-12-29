@@ -79,7 +79,7 @@ class SubmitRuleTest {
         var decision = world.b().tick();
         assertEquals(List.of(decision.newBatch()), decision.submit());
         assertEquals(List.of("x", "y"), moved(decision.newBatch()));
-        assertEquals(List.of(new Removal("goes", 1)), decision.newBatch().removals());
+        assertEquals(List.of(removalAt(B, "goes", 1)), decision.newBatch().removals());
         assertEquals(world.b().log.height(), decision.newBatch().seen());
         assertFalse(world.b().store.containsKey("unmoved"), "never moved: deleted at once, not in a batch");
         assertTrue(world.b().tick().submit().isEmpty(), "nothing to put into a batch");
@@ -144,14 +144,14 @@ class SubmitRuleTest {
         var decision = world.b().tick();
         assertNull(decision.newBatch());
         assertEquals(1, decision.refusals().atLimit());
-        assertEquals(List.of(new Removal("goes", 1)), world.b().outbox.heldRemovals());
+        assertEquals(List.of(removalAt(B, "goes", 1)), world.b().outbox.heldRemovals());
         assertEquals(RunRule.Verdict.REMOVING, world.b().verdict("goes"), "removed, so it does not run");
         assertNull(world.b().tick().newBatch());
 
         world.decide(first);
         world.catchUp(world.b());
         decision = world.b().tick();
-        assertEquals(List.of(new Removal("goes", 1)), decision.newBatch().removals());
+        assertEquals(List.of(removalAt(B, "goes", 1)), decision.newBatch().removals());
         assertTrue(world.b().outbox.heldRemovals().isEmpty());
     }
 
@@ -178,49 +178,7 @@ class SubmitRuleTest {
     }
 
     @Test
-    void anEntityFrozenForPlacementIsProposedToTheNodeItsBubbleIsPlacedOn() {
-        var world = World.open();
-        world.moveToB("moved");
-        world.b().createPastTheMinter("unmoved", cell(2));
-        world.c().reassignment = Reassignment.start(B, C, world.c().maps);
-        world.c().tick();
-        // Only the entries: B's bubble goes to C while B still holds its entities.
-        var withEntries = world.only(C).batch;
-        world.log.lose(world.only(C));
-        world.log.append(OwnershipCodec.encode(
-        new Batch(Batch.FORMAT, withEntries.id(), false, withEntries.placement(), null, 0, List.of(), List.of(), 0)));
-        world.catchUp(world.b());
-        assertEquals(RunRule.Verdict.PLACED_ELSEWHERE, world.b().verdict("moved"));
-        assertEquals(RunRule.Verdict.PLACED_ELSEWHERE, world.b().verdict("unmoved"));
-
-        world.b().view.remove(C);
-        world.b().view.add(World.digest("fifth"));
-        assertNull(world.b().tick().newBatch(), "it calls for a batch only when it may be proposed");
-        world.b().view.add(C);
-        var batch = world.b().tick().newBatch();
-        assertEquals(List.of("moved", "unmoved"), moved(batch));
-        batch.moves().forEach(m -> {
-            assertEquals(C, m.target());
-            assertEquals(BUBBLE_B, m.targetBubble());
-        });
-        assertNull(world.b().tick().newBatch(), "not while it is in an undecided batch");
-    }
-
-    /** C reassigns B's bubble to itself, and the log gets the placement entries without the moves. */
-    private static void placeBsBubbleOnC(World world) {
-        world.c().reassignment = Reassignment.start(B, C, world.c().maps);
-        world.c().tick();
-        var submission = world.log.pendingFrom(C).getFirst();
-        var whole = submission.batch;
-        world.log.lose(submission);
-        world.log.append(OwnershipCodec.encode(
-        new Batch(Batch.FORMAT, whole.id(), false, whole.placement(), null, 0, List.of(), List.of(), 0)));
-        world.c().reassignment = null;
-        world.catchUp(world.b());
-    }
-
-    @Test
-    void aRemovalWaitsForAnUndecidedMoveAndIsRefusedForAnEntityPlacedElsewhere() {
+    void aRemovalWaitsForAnUndecidedMoveAndGoesWithTheRegion() {
         var world = World.open();
         world.moveToB("moving");
         world.moveToB("placed");
@@ -228,7 +186,7 @@ class SubmitRuleTest {
         world.b().tick();
         world.b().remove("moving");
         assertNull(world.b().tick().newBatch(), "decided after the move, it would be skipped");
-        assertEquals(List.of(new Removal("moving", 1)), world.b().outbox.heldRemovals());
+        assertEquals(List.of("moving"), world.b().outbox.heldRemovals().stream().map(Removal::entityId).toList());
         assertEquals(RunRule.Verdict.REMOVING, world.b().verdict("moving"));
         assertEquals(0, world.b().refusals.mayNotRun());
         world.b().remove("moving");
@@ -236,37 +194,16 @@ class SubmitRuleTest {
         assertEquals(1, world.b().outbox.heldRemovals().size(), "asked twice, held once");
         assertEquals(0, world.b().refusals.mayNotRun());
 
-        placeBsBubbleOnC(world);
-        assertEquals(RunRule.Verdict.PLACED_ELSEWHERE, world.b().verdict("placed"));
-        world.b().remove("placed");
-        var batch = world.b().tick().newBatch();
-        assertTrue(batch.removals().isEmpty(), () -> "removed while frozen for placement: " + batch.removals());
-        assertEquals(List.of("placed"), moved(batch));
-        assertEquals(List.of(new Removal("moving", 1)), world.b().outbox.heldRemovals(), "the refused one is not held");
-    }
-
-    @Test
-    void anEntityFrozenForPlacementStaysFrozenAtTheLimitAndGoesIntoTheFirstBatchAfterIt() {
-        var world = World.open();
-        world.b().maxUndecided = 1;
-        world.b().createPastTheMinter("x", cell(2));
-        world.b().cross("x", BUBBLE_A);
-        world.b().tick();
-        var first = world.only(B);
-        world.b().createPastTheMinter("held", cell(2));
-        placeBsBubbleOnC(world);
-
-        for (int tick = 0; tick < 3; tick++) {
-            var decision = world.b().tick();
-            assertNull(decision.newBatch());
-            assertEquals(1, decision.refusals().atLimit());
-            assertEquals(RunRule.Verdict.PLACED_ELSEWHERE, world.b().verdict("held"));
-        }
-        world.decide(first);
+        world.give(BUBBLE_B, world.b(), C, 101);
         world.catchUp(world.b());
-        var batch = world.b().tick().newBatch();
-        assertEquals(List.of("held"), moved(batch));
-        assertEquals(C, batch.moves().getFirst().target());
+        world.b().remove("placed");
+        world.b().tick();
+        assertEquals(1, world.b().refusals.mayNotRun(), "it went with its region");
+        assertTrue(world.b().outbox.heldRemovals().isEmpty(), "and so did the one held: its state says so");
+        world.log.decideAll();
+        world.settle();
+        assertNull(World.owner(world.a(), "moving"));
+        assertEquals(List.of(world.c()), world.runners("placed"));
     }
 
     @Test
@@ -283,7 +220,6 @@ class SubmitRuleTest {
         assertNull(refused.newBatch());
         assertEquals(1, refused.refusals().atLimit());
         assertEquals(List.of(world.a()), world.runners("y"));
-        assertTrue(world.a().outbox.heldMoves().isEmpty(), "not held: the caller reports it again");
 
         world.decide(first);
         world.catchUp(world.a());
@@ -298,21 +234,8 @@ class SubmitRuleTest {
         world.a().view.remove(B);
         world.a().view.add(World.digest("fifth"));
         assertEquals(1, world.a().tick().refusals().targetAbsent());
-        assertTrue(world.a().outbox.heldMoves().isEmpty());
         world.a().view.add(B);
         assertEquals(List.of("e"), moved(world.a().tick().newBatch()));
-    }
-
-    @Test
-    void anEntityHeldInAnotherBubbleIsProposedToTheOneTheOwnershipMapNames() {
-        var world = World.open();
-        world.moveToB("e");
-        placeBsBubbleOnC(world);
-        // B holds it in the cell of A's bubble; its ownership entry names BUBBLE_B, which is C's now.
-        world.b().hold("e", cell(1));
-        var move = world.b().tick().newBatch().moves().getFirst();
-        assertEquals(C, move.target());
-        assertEquals(BUBBLE_B, move.targetBubble());
     }
 
     @Test
@@ -323,9 +246,9 @@ class SubmitRuleTest {
         world.b().maxBatchBytes = 1;
         world.b().remove("r1");
         world.b().remove("r2");
-        assertEquals(List.of(new Removal("r1", 1)), world.b().tick().newBatch().removals());
-        assertEquals(List.of(new Removal("r2", 1)), world.b().outbox.heldRemovals());
-        assertEquals(List.of(new Removal("r2", 1)), world.b().tick().newBatch().removals());
+        assertEquals(List.of(removalAt(B, "r1", 1)), world.b().tick().newBatch().removals());
+        assertEquals(List.of(removalAt(B, "r2", 1)), world.b().outbox.heldRemovals());
+        assertEquals(List.of(removalAt(B, "r2", 1)), world.b().tick().newBatch().removals());
     }
 
     @Test
@@ -357,7 +280,7 @@ class SubmitRuleTest {
         int batches = 0;
         for (var decision = world.a().tick(); !decision.submit().isEmpty(); decision = world.a().tick()) {
             var batch = decision.submit().getFirst();
-            assertTrue(batch.moves().stream().allMatch(m -> m.target().equals(A)));
+            assertTrue(batch.moves().stream().allMatch(m -> m.targetBubble().equals(BUBBLE_A)));
             withdrawn.addAll(moved(batch));
             batches++;
         }
@@ -462,12 +385,12 @@ class SubmitRuleTest {
         };
         view.addAll(a.view);
         return SubmitRule.decide(new SubmitRule.Inputs(
-        new RunRule.NodeView(true, A, a.maps, a.outbox, a.states, Set.of(), true), a.creations.snapshot(),
+        new RunRule.NodeView(true, A, a.maps, a.outbox, a.states, a.regions, Set.of(), true), a.creations.snapshot(),
         Map.of("e", cell(1)),
         false,
         List.of(),
-        1, null, 1, List.of(new SubmitRule.Crossing("e", BUBBLE_B, TestNode.state(1))), List.of(), List.of(), List.of(),
-        List.of(), List.of(), false, List.of(), Set.of(), view, view, 16, 1 << 20));
+        1, null, 1, List.of(new SubmitRule.Crossing("e", BUBBLE_B, TestNode.state(1))), List.of(), List.of(), null, false,
+        List.of(), Set.of(), view, view, 16, 1 << 20));
     }
 
     @Test
@@ -501,15 +424,13 @@ class SubmitRuleTest {
     void aHeldItemThatIsNotTheNodesIsGivenUpAndCounted() {
         var world = World.open();
         world.moveToB("e");
-        world.moveToB("f");
         var a = world.a();
-        var move = new Move("e", 1, A, C, BUBBLE_C, TestNode.state(1), null);
         a.outbox = new Outbox(a.outbox.run(), a.outbox.nextSequence(), a.outbox.reports(), a.outbox.undecided(),
-                              List.of(move), List.of(new Removal("f", 1)));
+                              List.of(removalAt(A, "e", 1)));
         var decision = a.tick();
         assertNull(decision.newBatch());
-        assertTrue(decision.outbox().heldMoves().isEmpty() && decision.outbox().heldRemovals().isEmpty());
-        assertEquals(2, decision.refusals().overtaken());
+        assertTrue(decision.outbox().heldRemovals().isEmpty());
+        assertEquals(1, decision.refusals().overtaken());
     }
 
     /** A report queued before a restore and passed after it counts against the new maps, which did not apply it. */
@@ -536,17 +457,50 @@ class SubmitRuleTest {
         a.tick();
     }
 
+    /** With backups a node says that it has a region once a backup that has it is confirmed, and names that height. */
+    @Test
+    void aRegionIsReportedOnceAConfirmedBackupHasIt() {
+        var world = World.open();
+        world.give(BUBBLE_C, world.c(), A, 101);
+        world.deliverAll();
+        var a = world.a();
+        var at = new BackupName(5, 2);
+        for (var confirmed : new SubmitRule.Confirmed[] { SubmitRule.Confirmed.NOTHING,
+                                                          new SubmitRule.Confirmed(at, Map.of(BUBBLE_A, 1L)),
+                                                          new SubmitRule.Confirmed(at, Map.of(BUBBLE_C, 1L)) }) {
+            assertEquals(List.of(), regionArrivals(world, confirmed), confirmed::toString);
+        }
+        var arrived = List.of(new RegionArrival(BUBBLE_C, 2));
+        assertEquals(arrived, regionArrivals(world, new SubmitRule.Confirmed(at, Map.of(BUBBLE_C, 2L))));
+        assertEquals(arrived, regionArrivals(world, null), "a node that makes no backups does not wait for one");
+        assertEquals(2, batchWith(world, new SubmitRule.Confirmed(at, Map.of())).seen());
+        assertEquals(at, batchWith(world, new SubmitRule.Confirmed(at, Map.of())).regions().confirmed());
+        assertEquals(a.maps.height(), batchWith(world, null).seen());
+        assertEquals(0, batchWith(world, SubmitRule.Confirmed.NOTHING).seen());
+    }
+
+    private static List<RegionArrival> regionArrivals(World world, SubmitRule.Confirmed confirmed) {
+        return batchWith(world, confirmed).regions().arrivals();
+    }
+
+    private static Batch batchWith(World world, SubmitRule.Confirmed confirmed) {
+        var a = world.a();
+        return SubmitRule.decide(new SubmitRule.Inputs(a.nodeView(), a.creations.snapshot(), Map.of(), false, List.of(),
+                                                       1, null, 1, List.of(), List.of(), List.of(), confirmed, true,
+                                                       List.of(), Set.of(), a.view, a.view, 16, 1 << 20)).newBatch();
+    }
+
     @Test
     void anInputThatIsMissingIsRefused() {
         var world = World.open();
         var node = world.a().nodeView();
         var none = world.a().creations.snapshot();
         assertThrows(NullPointerException.class, () -> new SubmitRule.Inputs(
-        null, none, Map.of(), false, List.of(), 1, null, 1, List.of(), List.of(), List.of(), List.of(), List.of(),
-        List.of(), false, List.of(), Set.of(), Set.of(), Set.of(), 1, 1));
+        null, none, Map.of(), false, List.of(), 1, null, 1, List.of(), List.of(), List.of(), null, false,
+        List.of(), Set.of(), Set.of(), Set.of(), 1, 1));
         assertThrows(NullPointerException.class, () -> new SubmitRule.Inputs(
-        node, none, Map.of(), false, List.of(), 1, null, 1, List.of(), List.of(), List.of(), List.of(), List.of(),
-        List.of(), false, List.of(), null, Set.of(), Set.of(), 1, 1));
+        node, none, Map.of(), false, List.of(), 1, null, 1, List.of(), List.of(), List.of(), null, false,
+        List.of(), null, Set.of(), Set.of(), 1, 1));
     }
 
     @Test
@@ -559,11 +513,14 @@ class SubmitRuleTest {
         world.catchUp(world.a());
         world.catchUp(world.b());
         var removedAt = world.a().maps.ownership().tombstone("e").orElseThrow().height();
-        var empty = world.a().tick().newBatch();
-        assertTrue(empty.moves().isEmpty() && empty.removals().isEmpty() && empty.placement().isEmpty());
-        assertTrue(empty.seen() >= removedAt);
-        assertNull(world.a().tick().newBatch(), "that one will release it");
-        assertNull(world.b().tick().newBatch(), "B did not create it");
+        for (var node : List.of(world.a(), world.b())) {
+            var empty = node.tick().newBatch();
+            assertTrue(empty.moves().isEmpty() && empty.removals().isEmpty() && empty.placement().isEmpty());
+            assertTrue(empty.seen() >= removedAt);
+            assertNull(node.tick().newBatch(), "that one will release it");
+        }
+        world.catchUp(world.p());
+        assertNull(world.p().tick().newBatch(), "it hosts no region");
     }
 
     @Test
