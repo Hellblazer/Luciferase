@@ -12,6 +12,8 @@ import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.lucien.tetree.Tet;
 import com.hellblazer.luciferase.lucien.tetree.TetreeKey;
+import com.hellblazer.luciferase.lucien.world.proto.PredatorPreyEcology;
+import com.hellblazer.luciferase.lucien.world.proto.PredatorPreyRun;
 import com.hellblazer.luciferase.simulation.behavior.BehaviourMemory;
 import com.hellblazer.luciferase.simulation.behavior.DemoScale;
 import com.hellblazer.luciferase.simulation.behavior.Ecology;
@@ -26,6 +28,7 @@ import com.hellblazer.luciferase.simulation.bubble.EnhancedBubble;
 import com.hellblazer.luciferase.simulation.bubble.NeighbourIndex;
 import com.hellblazer.luciferase.simulation.bubble.TetreeBubbleGrid;
 import com.hellblazer.luciferase.simulation.config.WorldBounds;
+import com.hellblazer.luciferase.simulation.consensus.ownership.EntityState;
 import com.hellblazer.luciferase.simulation.distributed.integration.EntityAccountant;
 import com.hellblazer.luciferase.simulation.entity.EntityType;
 import com.hellblazer.luciferase.simulation.ghost.Advert;
@@ -36,6 +39,8 @@ import com.hellblazer.luciferase.simulation.ghost.GhostRecord;
 import com.hellblazer.luciferase.simulation.ghost.GhostRule;
 import com.hellblazer.luciferase.simulation.ghost.InProcessBubbleExchange;
 import com.hellblazer.luciferase.simulation.ghost.TetPointDistance;
+import com.hellblazer.luciferase.simulation.persistence.WorldSave;
+import com.hellblazer.luciferase.simulation.persistence.WorldSaveFiles;
 import com.hellblazer.luciferase.simulation.topology.Clearance;
 import com.hellblazer.luciferase.simulation.topology.CollapseProposal;
 import com.hellblazer.luciferase.simulation.topology.SplitPlane;
@@ -52,9 +57,12 @@ import com.hellblazer.luciferase.simulation.topology.metrics.DensityMonitor;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import javax.vecmath.Point3d;
 import javax.vecmath.Point3f;
 import javax.vecmath.Tuple3f;
 import javax.vecmath.Vector3f;
+import java.io.IOException;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
@@ -145,6 +153,10 @@ import java.util.concurrent.atomic.AtomicLong;
  * ({@code PredatorPreyGridTrajectoryDigestTest}). Exchanged ghosts are valid for the
  * tick they were sent in: nothing expires by a clock and nothing caps their number, so a bubble holds a ghost of
  * every entity its own entities can sense, and no bubble holds an id as owned and as a ghost after any phase.
+ * <p>
+ * <b>Saving.</b> {@link #save(Path)} writes the whole world between two ticks and {@link #load(Path)} makes a simulation
+ * that goes on from there. Every random stream of a tick comes from the seed, an id and the tick number, so a loaded run
+ * is the run that was saved, bit for bit, as long as the behaviours are the same code.
  */
 public final class PredatorPreyGridSimulation implements AutoCloseable {
 
@@ -453,8 +465,6 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
     private final Map<EntityType, EntityBehavior> behaviorOf = new EnumMap<>(EntityType.class);
     /** R_max: the largest sensing radius over the run's behaviours (RDR-024 step 4). */
     private final float                    maxSensingRadius;
-    /** Where each group was centred at spawn, in group order. */
-    private final List<Point3f>            groupCentres = new ArrayList<>();
     private final Map<UUID, Long>          noSplitUntil    = new HashMap<>();
     private final Map<UUID, Long>          noCollapseUntil = new HashMap<>();
     private final AtomicInteger            splitsOk        = new AtomicInteger();
@@ -508,6 +518,11 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
 
     /** A simulation that uses {@code accountant}: for a test that makes it refuse a move. */
     PredatorPreyGridSimulation(Config config, EntityAccountant accountant) {
+        this(config, accountant, null);
+    }
+
+    /** A simulation that starts with a spawn or, when {@code saved} is not null, with the world saved in it. */
+    private PredatorPreyGridSimulation(Config config, EntityAccountant accountant, WorldSave saved) {
         this.accountant = accountant;
         this.config = config;
         this.random = new Random(config.seed());
@@ -515,7 +530,12 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
         this.worldScale = config.worldSize() / REFERENCE_WORLD;
 
         grid = new TetreeBubbleGrid((byte) 21);
-        grid.createOneCubeBubbles(config.worldSize(), 10L);
+        if (saved == null) {
+            grid.createOneCubeBubbles(config.worldSize(), 10L);
+        } else {
+            tick = saved.tick();
+            restoreBubbles(saved);
+        }
 
         // The behaviours do not depend on the grid or the executor, so R_max is known before the executor is built.
         // Prey cruise faster than hunters and sprint faster still; a hunter's chase speed beats the prey's sustained
@@ -553,14 +573,172 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
         densityMonitor = new DensityMonitor(config.splitThreshold(), Math.max(1, config.collapseThreshold() / 8));
         densityMonitor.setClock(simClock);
 
-        spawn();
+        if (saved == null) {
+            spawn();
+        } else {
+            try {
+                restoreEntities(saved);
+            } catch (RuntimeException refused) {
+                close();
+                throw refused;
+            }
+        }
         // The spawned entities are in the leaves; take each leaf's box so none holds entities and reports EMPTY before the first tick.
         recordSnapshots(grid.getAllBubbles());
         densityMonitor.update(accountant.getDistribution());
         displayStates = computeDisplayStates(accountant.getDistribution());
-        log.info("Spawned {} entities in {} base cells (partition level {}), seed {}", accountant.getDistribution()
+        log.info("{} {} entities in {} cells (partition level {}), seed {}, tick {}", saved == null ? "Spawned" : "Loaded", accountant.getDistribution()
                  .values().stream().mapToInt(Integer::intValue).sum(), grid.getBubbleCount(), grid.getBaseLevel(),
-                 config.seed());
+                 config.seed(), tick);
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // Saving and loading
+    // ---------------------------------------------------------------------------------------------
+
+    /**
+     * Writes the whole world into {@code folder}, to be read by {@link #load(Path)}. Call it between ticks, from the thread
+     * that ticks.
+     *
+     * @throws java.nio.file.FileAlreadyExistsException the folder holds a saved world already
+     */
+    public void save(Path folder) throws IOException {
+        WorldSaveFiles.write(folder, capture());
+    }
+
+    /**
+     * A simulation that goes on from the world saved in {@code folder}, with its configuration and its tick. What a save
+     * leaves out starts over: the counts of splits, collapses, refusals and ghosts, which say how a process has run and
+     * not what is in its world.
+     *
+     * @throws IOException the folder holds no save, or one this build cannot read or run
+     */
+    public static PredatorPreyGridSimulation load(Path folder) throws IOException {
+        var saved = WorldSaveFiles.read(folder);
+        try {
+            return new PredatorPreyGridSimulation(configOf(saved.run()), new EntityAccountant(), saved);
+        } catch (IllegalArgumentException refused) {
+            throw new IOException("the world saved in " + folder + " cannot be run: " + refused.getMessage(), refused);
+        }
+    }
+
+    /** The world as it is, between two ticks. */
+    WorldSave capture() {
+        var bubbles = new ArrayList<WorldSave.Bubble>();
+        var entities = new ArrayList<WorldSave.Entity>();
+        for (var entry : grid.getBubblesWithKeys().entrySet()) {
+            var bubble = entry.getValue();
+            bubbles.add(new WorldSave.Bubble(bubble.id(), entry.getKey(), noSplitUntil.getOrDefault(bubble.id(), 0L),
+                                             noCollapseUntil.getOrDefault(bubble.id(), 0L)));
+            for (var r : bubble.getAllEntityRecords()) {
+                if (r.content() != r.type()) {
+                    throw new IllegalStateException("entity " + r.id() + " of type " + r.type() + " has the content "
+                                                    + r.content() + "; in this simulation the content is the type");
+                }
+                entities.add(new WorldSave.Entity(r.id(), bubble.id(),
+                                                  new EntityState(new Point3d(r.position()), r.velocity(), r.type(),
+                                                                  r.sensingRadius(), r.addedBucket(), r.memory(),
+                                                                  EntityState.ContentKind.TYPE, r.type().name())));
+            }
+        }
+        return new WorldSave(tick, (int) TICK_MS, runRecord(), bubbles, entities);
+    }
+
+    private PredatorPreyRun runRecord() {
+        var e = config.ecology();
+        return PredatorPreyRun.newBuilder()
+                              .setSeed(config.seed())
+                              .setWorldSize(config.worldSize())
+                              .setGroupCount(config.groupCount())
+                              .setPreyPerGroup(config.preyPerGroup())
+                              .setGroupSpread(config.groupSpread())
+                              .setScatteredPrey(config.scatteredPrey())
+                              .setPredators(config.predators())
+                              .setSplitThreshold(config.splitThreshold())
+                              .setCollapseThreshold(config.collapseThreshold())
+                              .setTopologyCheckInterval(config.topologyCheckInterval())
+                              .setMinAgeTicks(config.minAgeTicks())
+                              .setMaxRefinementLevels(config.maxRefinementLevels())
+                              .setEcology(PredatorPreyEcology.newBuilder()
+                                                             .setDrainSeconds(e.drainSeconds())
+                                                             .setTorporDrain(e.torporDrain())
+                                                             .setMealEnergy(e.mealEnergy())
+                                                             .setSatiatedEnergy(e.satiatedEnergy())
+                                                             .setMaxEnergy(e.maxEnergy())
+                                                             .setBirthEnergy(e.birthEnergy())
+                                                             .setBirthCompany(e.birthCompany())
+                                                             .setPreyBirthChance(e.preyBirthChance())
+                                                             .setPreyBirthCrowd(e.preyBirthCrowd()))
+                              .setInitialPrey(initialPrey)
+                              .setInitialHunters(initialHunters)
+                              .setCatches(catches.get())
+                              .setContestedStrikes(contestedStrikes.get())
+                              .setPreyBorn(preyBorn.get())
+                              .setHuntersBorn(huntersBorn.get())
+                              .setStarved(starved.get())
+                              .build();
+    }
+
+    private static Config configOf(PredatorPreyRun run) {
+        var e = run.getEcology();
+        return new Config(run.getSeed(), run.getWorldSize(), run.getGroupCount(), run.getPreyPerGroup(), run.getGroupSpread(),
+                          run.getScatteredPrey(), run.getPredators(), run.getSplitThreshold(), run.getCollapseThreshold(),
+                          run.getTopologyCheckInterval(), run.getMinAgeTicks(), run.getMaxRefinementLevels(),
+                          new Ecology(e.getDrainSeconds(), e.getTorporDrain(), e.getMealEnergy(), e.getSatiatedEnergy(),
+                                      e.getMaxEnergy(), e.getBirthEnergy(), e.getBirthCompany(), e.getPreyBirthChance(),
+                                      e.getPreyBirthCrowd()));
+    }
+
+    /** Puts back the leaves with their identifiers, which the cooldowns go by. */
+    private void restoreBubbles(WorldSave saved) {
+        if (saved.stepMillis() != TICK_MS) {
+            // What an animal remembers is counted in ticks, so it would mean something else at another step.
+            throw new IllegalArgumentException("its step is " + saved.stepMillis() + " ms and this simulation's " + TICK_MS);
+        }
+        var leaves = new HashMap<TetreeKey<?>, UUID>();
+        for (var bubble : saved.bubbles()) {
+            leaves.put(bubble.cell(), bubble.id());
+            if (bubble.noSplitBefore() > 0) {
+                noSplitUntil.put(bubble.id(), bubble.noSplitBefore());
+            }
+            if (bubble.noCollapseBefore() > 0) {
+                noCollapseUntil.put(bubble.id(), bubble.noCollapseBefore());
+            }
+        }
+        grid.restoreOneCubeBubbles(config.worldSize(), leaves, 10L);
+    }
+
+    /** Puts every entity into the bubble that held it, and the run's ledger back. */
+    private void restoreEntities(WorldSave saved) {
+        for (var entity : saved.entities()) {
+            var state = entity.state();
+            var position = new Point3f(state.position());
+            if (!behaviorOf.containsKey(state.type())) {
+                throw new IllegalArgumentException("entity " + entity.id() + " is of type " + state.type());
+            }
+            if (!isFinite(position) || !isFinite(state.velocity()) || ownerOf(position) == null) {
+                throw new IllegalArgumentException("entity " + entity.id() + " is at " + position + " with velocity "
+                                                   + state.velocity() + ", which is not in the world");
+            }
+            grid.getBubbleById(entity.bubble())
+                .putRecord(new EnhancedBubble.EntityRecord(entity.id(), position, state.type(), state.addedBucket(),
+                                                           state.velocity(), state.type(), state.sensingRadius(),
+                                                           state.memory()));
+            accountant.register(entity.bubble(), UUID.fromString(entity.id()));
+            if (state.type() == EntityType.PREY) {
+                preyHeld++;
+            } else {
+                huntersHeld++;
+            }
+        }
+        var run = saved.run();
+        initialPrey = run.getInitialPrey();
+        initialHunters = run.getInitialHunters();
+        catches.set(run.getCatches());
+        contestedStrikes.set(run.getContestedStrikes());
+        preyBorn.set(run.getPreyBorn());
+        huntersBorn.set(run.getHuntersBorn());
+        starved.set(run.getStarved());
     }
 
     // ---------------------------------------------------------------------------------------------
@@ -574,13 +752,26 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
     /** The world cube, {@code [0, config.worldSize()]} on each axis. */
     public WorldBounds world() { return world; }
 
-    /** The centre each prey group was spawned around, in group order. A copy. */
+    /**
+     * The centre each prey group is spawned around, in group order: a function of the configuration alone.
+     * <p>
+     * A centre is at least 3 sigma from every wall (so the cloud is not cut by the clamp of the spawn) and outside the prey's
+     * own wall-avoidance zone, and its three coordinates are drawn from the seeded stream, group by group.
+     */
     List<Point3f> groupCentres() {
-        var copy = new ArrayList<Point3f>(groupCentres.size());
-        for (var c : groupCentres) {
-            copy.add(new Point3f(c));
+        float clear = Math.max(3 * config.groupSpread() * config.worldSize(), groupWallClearance());
+        float span = world.max() - world.min() - 2 * clear;
+        // Centres have a stream of their own, seeded through a mixer: the first value of java.util.Random is nearly the same
+        // for consecutive seeds, so seeds 1, 2, 3 would otherwise put their first groups at almost one x. The entities'
+        // own stream is not touched, so a run with no groups spawns exactly what it did before groups existed.
+        var centreStream = new Random(mixSeed(config.seed()));
+        var centres = new ArrayList<Point3f>(config.groupCount());
+        for (int g = 0; g < config.groupCount(); g++) {
+            centres.add(new Point3f(world.min() + clear + centreStream.nextFloat() * span,
+                                    world.min() + clear + centreStream.nextFloat() * span,
+                                    world.min() + clear + centreStream.nextFloat() * span));
         }
-        return copy;
+        return centres;
     }
 
     public EntityAccountant accountant() { return accountant; }
@@ -1598,19 +1789,7 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
 
     private void spawn() {
         float sigma = config.groupSpread() * config.worldSize();
-        // A centre is at least 3 sigma from every wall (so the cloud is not cut by the clamp below) and outside the prey's
-        // own wall-avoidance zone, and its three coordinates are drawn from the seeded stream, group by group.
-        float clear = Math.max(3 * sigma, groupWallClearance());
-        float span = world.max() - world.min() - 2 * clear;
-        // Centres have a stream of their own, seeded through a mixer: the first value of java.util.Random is nearly the same
-        // for consecutive seeds, so seeds 1, 2, 3 would otherwise put their first groups at almost one x. The entities'
-        // own stream is not touched, so a run with no groups spawns exactly what it did before groups existed.
-        var centreStream = new Random(mixSeed(config.seed()));
-        for (int g = 0; g < config.groupCount(); g++) {
-            var centre = new Point3f(world.min() + clear + centreStream.nextFloat() * span,
-                                     world.min() + clear + centreStream.nextFloat() * span,
-                                     world.min() + clear + centreStream.nextFloat() * span);
-            groupCentres.add(centre);
+        for (var centre : groupCentres()) {
             for (int i = 0; i < config.preyPerGroup(); i++) {
                 var p = new Point3f(clampSpawn(centre.x + (float) random.nextGaussian() * sigma),
                                     clampSpawn(centre.y + (float) random.nextGaussian() * sigma),
