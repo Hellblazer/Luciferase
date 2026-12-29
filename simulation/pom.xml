@@ -448,6 +448,7 @@
                     <includes>
                         <include>**/bubble/**/*Test.java</include>
                         <include>**/behavior/**/*Test.java</include>
+                        <include>**/animals/**/*Test.java</include>
                         <include>**/metrics/**/*Test.java</include>
                         <include>**/validation/**/*Test.java</include>
                         <include>**/tumbler/**/*Test.java</include>

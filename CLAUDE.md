@@ -47,7 +47,7 @@ The project uses **parallel GitHub Actions workflow** for fast feedback:
   - `scripts/check_selfhosted_workflows.py` runs in the compile job: a job on a self-hosted runner may run only on a schedule or a manual dispatch, in this repository, with read-only contents permission.
   - `.github/workflows/weekly-performance.yml` runs `-Pperformance` on the hellmini pool (`runs-on: lab-mac-m`), Sundays at 12:00 UTC and on manual dispatch only, against `.github/perf-baseline-hellmini.json`.
 - **Test Distribution** (batch contents in `TEST_FRAMEWORK_GUIDE.md`; job times from run 52423710348; for more see `.github/CI_PERFORMANCE_METRICS.md`):
-  - test-batch-1 (`-Pci-batch-1`): bubble, behavior, metrics, validation, tumbler, viz, spatial, lifecycle, config, events, SingleBubble*Test - 257 s
+  - test-batch-1 (`-Pci-batch-1`): bubble, behavior, animals, metrics, validation, tumbler, viz, spatial, lifecycle, config, events, SingleBubble*Test - 257 s
   - test-batch-2 (`-Pci-batch-2`): von, transport - 46 s
   - test-batch-3 (`-Pci-batch-3`): causality, distributed/migration, distributed/grid - 182 s
   - test-batch-4 (`-Pci-batch-4`): distributed, distributed/integration, distributed/network, delos, consensus/committee, consensus/ownership, ghost, integration, topology, animation, entity, persistence, scheduling, tick, examples - 104 s
