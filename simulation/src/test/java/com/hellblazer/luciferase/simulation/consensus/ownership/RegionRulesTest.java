@@ -308,4 +308,41 @@ class RegionRulesTest {
                      hosting(A1));
         assertEquals(A, owned("e").owner());
     }
+
+    /**
+     * Flocks fly into the regions of a node that has died with no entity of its own, before it is evicted and after. The
+     * regions change hands all the same, and what waited for it goes to the new host, from the nodes that still hold it.
+     */
+    @Test
+    void whatWaitsForADeadNodeThatHeldNoEntityGoesToTheNewHost() {
+        var atB = new HandoverStates(B);
+        var atC = new HandoverStates(C);
+        var outboxB = Outbox.start(RUN_B);
+        atB.applied(new BatchId(B, RUN_B, 0), opened(), outboxB, id -> null);
+        moveInto(atB, outboxB, "before");
+        evict(A, RUN_A);
+        moveInto(atB, outboxB, "after");
+        assertEquals(List.of(A, A), atB.toSend(maps).stream().map(HandoverStates.Send::target).toList());
+
+        assertEquals(List.of(), take(C, RUN_C, takeover(null, to(A1, C, false), to(A2, B, false))).regionsSkipped());
+        assertEquals(C, host(A1));
+        for (var id : List.of("before", "after")) {
+            assertEquals(C, owned(id).owner());
+            assertEquals(new OwnershipMap.Wait(B, RUN_B, 1), owned(id).awaited(), "B still owes it");
+        }
+        var sends = atB.toSend(maps);
+        assertEquals(List.of(C, C), sends.stream().map(HandoverStates.Send::target).toList());
+        sends.forEach(send -> assertTrue(atC.receive(B, send.message(), maps)));
+        assertEquals(List.of("after", "before"), atC.takeUp(maps).stream().map(HandoverState::entityId).toList());
+    }
+
+    private static ApplyResult opened() {
+        return ApplyResult.ignored(ApplyResult.Status.APPLIED);
+    }
+
+    private void moveInto(HandoverStates source, Outbox outbox, String id) {
+        var result = move(id, 0, B, RUN_B, A, A1);
+        assertEquals(1, result.moved().size());
+        source.applied(new BatchId(B, RUN_B, sequence), result, outbox, e -> TestNode.state(2));
+    }
 }
