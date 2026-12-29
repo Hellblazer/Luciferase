@@ -66,7 +66,8 @@ A node writes its births, deaths and a line a second to `world/node-<i>/records-
   it. Without the file it asks for animals again.
 - **All nodes stopped:** the group does not form again. Prepare a new world. The same is true if the first start fails on
   some nodes after they have all seen each other.
-- **A node that cannot keep up** leaves ticks out, so its animals go slower.
+- **A node that cannot keep up** leaves ticks out, so its animals go slower. After a long step it also waits a third of the
+  time the step took, for its log to keep up. Otherwise its lease would run out and all its animals would stand still.
 
 ## Watch it
 

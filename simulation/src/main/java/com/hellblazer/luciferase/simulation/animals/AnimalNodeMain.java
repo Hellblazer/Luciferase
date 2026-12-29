@@ -80,6 +80,9 @@ public final class AnimalNodeMain {
     /** A tick that is so late is left out. */
     private static final Duration MISSED    = TICK.multipliedBy(2);
 
+    /** The log has the lock for itself for one part of this many of the time of a step, at least, before the next. */
+    private static final int      LOG_SHARE = 3;
+
     private final Clock                    clock = Clock.system();
     private final Path                     directory;
     private final AnimalPlan               plan;
@@ -371,8 +374,28 @@ public final class AnimalNodeMain {
             }
             node.tick(() -> moving ? TICK.toMillis() / 1000.0 : 0);
             ticks.incrementAndGet();
-            busy.addAndGet(clock.nanoTime() - began);
+            var took = clock.nanoTime() - began;
+            busy.addAndGet(took);
+            rest(pause(took));
         }), 0, TICK.toNanos(), TimeUnit.NANOSECONDS);
+    }
+
+    /**
+     * How long to wait after a step that took so long, in ns. A step holds the lock that the log needs to take in a block.
+     * With one long step after another the log falls behind, the node's lease runs out, and all its animals stand still.
+     */
+    static long pause(long took) {
+        return Math.max(0, took / LOG_SHARE - Math.max(0, TICK.toNanos() - took));
+    }
+
+    private void rest(long nanos) {
+        try {
+            if (nanos > 0) {
+                stop.await(nanos, TimeUnit.NANOSECONDS);
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
     }
 
     /** A task that throws is not run again, so the node ends. */
