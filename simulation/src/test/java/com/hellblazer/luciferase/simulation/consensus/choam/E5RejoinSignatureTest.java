@@ -7,6 +7,7 @@
  */
 package com.hellblazer.luciferase.simulation.consensus.choam;
 
+import com.hellblazer.delos.choam.Parameters;
 import com.hellblazer.delos.choam.Session;
 import com.hellblazer.delos.choam.proto.SubmitResult;
 import com.hellblazer.delos.cryptography.Digest;
@@ -156,7 +157,7 @@ class E5RejoinSignatureTest {
         return left.compareTo(WAIT) < 0 ? left : WAIT;
     }
 
-    /** All that is left of {@link #BUDGET}: the bound of a wait for five epochs, see {@link #STEPPED}. */
+    /** All that is left of {@link #BUDGET}: the bound of a wait for five epochs or more, see {@link #STEPPED}. */
     private Duration remaining() {
         return Duration.ofNanos(Math.max(0, deadline - System.nanoTime()));
     }
@@ -284,6 +285,11 @@ class E5RejoinSignatureTest {
 
             if (lost) {
                 assertTakesLostEpochs(cluster, ethereal, node);
+                var took = "Epoch: " + stoppedIn + " taken from others";
+                var on = "on: " + node.member().getId();
+                assertTrue(ethereal.containing(TAKEN).stream().anyMatch(m -> m.startsWith(took) && m.contains(on)),
+                           () -> "it did not take the epoch it was stopped in, " + stoppedIn + ": "
+                           + ethereal.containing(TAKEN));
             }
             var txn = cluster.firstDecided(survivor, left());
             assertTrue(txn >= 0, "two seats and the restarted member decide nothing: " + cluster.states());
@@ -360,21 +366,30 @@ class E5RejoinSignatureTest {
     @Timeout(value = 60, unit = TimeUnit.SECONDS)
     void atTheDefaultEpochsHeldAMemberRestartedTwentyEpochsBehindFollowsAndCounts(@WorkDirectory Path dir)
     throws Exception {
-        assertEquals(50, DEFAULT.epochsHeld(), "the default");
+        assertHoldsDelosDefault();
         countsAgainAfter(dir, DEFAULT, 20);
     }
 
     /**
-     * At the default, 50 epochs on is the first distance at which the others have dropped the epoch it was in: it takes
-     * what was ordered there from them, and counts again.
+     * At the default, 50 epochs on, the others have dropped the epoch it was in: it takes what was ordered there from
+     * them, and counts again. A member holds an epoch until it opens the one {@code epochsHeld} later, so 50 is the
+     * first distance that loses one; no scene runs 49 at the default, the four and five behind scenes show that step
+     * with five held.
      */
     @Test
     @Order(12)
     @Timeout(value = 60, unit = TimeUnit.SECONDS)
     void atTheDefaultEpochsHeldAMemberRestartedFiftyEpochsBehindTakesTheLostEpochsAndCounts(@WorkDirectory Path dir)
     throws Exception {
-        assertEquals(50, DEFAULT.epochsHeld(), "the default");
+        assertHoldsDelosDefault();
         countsAgainAfter(dir, DEFAULT, 50);
+    }
+
+    /** The scenes at the default hold what Delos's CHOAM holds when nothing is set, which is 50 in 0.5.5. */
+    private static void assertHoldsDelosDefault() {
+        assertEquals(Parameters.ProducerParameters.newBuilder().getEthereal().getEpochsHeld(), DEFAULT.epochsHeld(),
+                     "not Delos's default");
+        assertEquals(50, DEFAULT.epochsHeld(), "the default");
     }
 
     /**
