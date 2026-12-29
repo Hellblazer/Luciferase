@@ -286,4 +286,25 @@ class CameraServerTest {
                 Map.of("predatorprey.cameraFeed", "/tmp/a", "predatorprey.cameraPort", bad)));
         }
     }
+
+    /** What the properties of a world on several machines may be; a mistake is said at the start, not found out later. */
+    @Test
+    void theOthersAreNamedInFullOrNotAtAll() throws Exception {
+        assertNull(CameraServer.othersFrom(Map.of()).listener());
+        int port;
+        try (var free = new java.net.ServerSocket(0)) {
+            port = free.getLocalPort();
+        }
+        var others = CameraServer.othersFrom(Map.of("camera.peers", "one:7301, two:7302", "camera.areaPort", "" + port, "camera.address", "wss://one.example.org"));
+        try (var listener = others.listener()) {
+            assertEquals(port, listener.getLocalPort());
+            assertTrue(listener.getInetAddress().isLoopbackAddress(), "not open to a network unless told so");
+            assertEquals(List.of("one:7301", "two:7302"), others.at().stream().map(at -> at.getHostString() + ":" + at.getPort()).toList());
+        }
+        for (var wrong : List.of(Map.of("camera.peers", "one:7301"), Map.of("camera.areaPort", "7301"), Map.of("camera.peers", "one", "camera.areaPort", "7301"),
+                                 Map.of("camera.peers", "one:7301", "camera.areaPort", "seven"),
+                                 Map.of("camera.peers", "one:7301", "camera.areaPort", "7301", "camera.address", "https://one.example.org/x"))) {
+            assertThrows(IllegalArgumentException.class, () -> CameraServer.othersFrom(wrong), wrong::toString);
+        }
+    }
 }

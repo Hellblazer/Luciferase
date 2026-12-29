@@ -1,8 +1,8 @@
 /**
  * Reads the binary messages of /ws/camera (CameraStream.java and CameraView.java, which describe the bytes): the welcome,
  * after every published tick what changed among the entities within the camera's reach, and in a world on several machines
- * which server the camera belongs to. An update holds only
- * what the one before it did not say, so every message must be read, in order, by the reader of its connection.
+ * which server the camera belongs to. An update holds only what the one before it did not say, so every message must be
+ * read, in order, by the reader of its connection.
  * <p>
  * No import, no DOM and no Three.js here, so the tests run this module under GraalJS.
  */
