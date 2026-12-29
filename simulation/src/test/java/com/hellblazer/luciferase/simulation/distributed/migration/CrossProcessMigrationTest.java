@@ -1033,6 +1033,9 @@ class CrossProcessMigrationTest {
         int migrationCount = 100;
         var futures = new CompletableFuture[migrationCount];
         var exceptions = new AtomicInteger(0);
+        // System.gc() below runs while migrations are in flight, and a pause inside a phase counts against its
+        // 100 ms bound on the system clock. This clock stands still, so no pause can time a migration out.
+        migration.setClock(new com.hellblazer.luciferase.common.time.TestClock(1_000L));
 
         // Create many entities to increase GC pressure
         for (int i = 0; i < migrationCount; i++) {
