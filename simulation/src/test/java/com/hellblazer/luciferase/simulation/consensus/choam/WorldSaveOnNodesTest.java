@@ -222,6 +222,41 @@ class WorldSaveOnNodesTest {
         assertEquals(4, world.parts.size());
     }
 
+    /** The stop's own save lacks what the dead node had, until the others have it. */
+    @Test
+    void aWorldThatStandsWithoutOneOfItsNodesIsSavedOnceMore() throws Exception {
+        var world = running(5);
+        var dead = world.ids.get(2);
+        int regions = world.ids.stream().mapToInt(id -> world.node(id).regions().size()).sum();
+        world.stop(dead);
+        var left = world.ids.stream().filter(id -> !id.equals(dead)).toList();
+        world.node(left.getFirst()).standStill();
+        world.until("not all stand", () -> world.all(OwnershipNode::standing));
+        world.until("not taken over", () -> world.all(OwnershipNode::open)
+                                            && left.stream().mapToInt(id -> world.node(id).regions().size()).sum() == regions);
+        var stood = progress(world);
+        world.parts.clear();
+
+        world.node(left.getLast()).save();
+        world.until("not all have saved", () -> world.parts.size() == 4);
+        assertTrue(world.parts.stream().allMatch(SavePart::last), "nothing runs after this one either");
+        assertEquals(ENTITIES, save(world.parts, 4).entities().size());
+        assertTrue(world.all(OwnershipNode::standing));
+        assertEquals(stood, progress(world));
+    }
+
+    @Test
+    void aSaveDoesNotTakeThePlaceOfWhatTheNodeWasAskedForBefore() throws Exception {
+        var world = running(4);
+        var node = world.node(world.ids.getFirst());
+        node.standStill();
+        node.save();
+        world.until("not all stand", () -> world.all(OwnershipNode::standing));
+        node.goOnAgain();
+        node.save();
+        world.until("not all go on", () -> world.ids.stream().map(world::node).noneMatch(OwnershipNode::standing));
+    }
+
     @Test
     void aNodeThatDiesWhileTheWorldIsLoadedIsReplacedByTheOthers() throws Exception {
         var save = stopped();

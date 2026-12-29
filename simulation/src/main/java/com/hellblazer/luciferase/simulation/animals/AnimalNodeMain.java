@@ -70,8 +70,9 @@ import java.util.stream.Collectors;
  * {@value #REST} is in the node's directory: with that on all nodes, and some seconds later, their records can be checked.
  * With a file {@value #EMPTY} there the node gives its animals to the others, for the machine to be taken out.
  * <p>
- * Every few minutes each node writes its part of a save ({@link AnimalSaves}). A file {@value StopFile#STOP} in the directory of one
- * node stops the whole world with a last save, and it goes on once that file is taken away. To stop a process does neither.
+ * Every few minutes each node writes its part of a save ({@link AnimalSaves}). A file {@value StopFile#STOP} in the directory
+ * of one node stops the whole world with a last save, and it goes on once that file is taken away. To stop a process does
+ * neither.
  */
 public final class AnimalNodeMain {
 
@@ -154,6 +155,7 @@ public final class AnimalNodeMain {
         this.saves = new AnimalSaves(AnimalPlan.node(world, index),
                                      PredatorPreyGridSimulation.recordOf(config).toByteString(), records::note);
         this.stopFile = new StopFile(AnimalPlan.node(world, index), clock);
+        this.stood = Files.exists(AnimalPlan.node(world, index).resolve(AnimalSaves.STOPPED));
         this.regions = new AnimalRegions(config.worldSize(), CELL_EDGE);
     }
 
@@ -552,7 +554,7 @@ public final class AnimalNodeMain {
         if (stands && node.open() && !inPart.containsAll(node.regions())) {
             // A node died before the stop, or after it. That save may lack what this one has now, so there has to be another.
             records.note("phase", "savingAgain");
-            node.standStill();
+            node.save();
         }
         if (moving && !stands) {
             share(node);

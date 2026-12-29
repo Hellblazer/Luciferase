@@ -12,7 +12,8 @@ import java.util.Objects;
  * more, and can be written down on any thread while the node goes on.
  *
  * @param mark the batch that is the mark
- * @param last whether no node runs an entity from the mark on ({@link Batch.Mark#STOP})
+ * @param last whether no node runs an entity from the mark on: it is a {@link Batch.Mark#STOP}, or the world stood still
+ *             already
  * @param tick how far the node's world was. Nodes do not keep step, so parts of one save differ in it
  * @param maps the node's maps at the mark: their checkpoint, the same on all nodes
  * @param held what the node has

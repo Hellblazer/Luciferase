@@ -354,9 +354,12 @@ public final class OwnershipNode implements OwnershipLog.Subscriber, NodeLog.Che
         return under(maps::isStanding);
     }
 
-    /** Has the world saved as it runs: each node is told of its part ({@link Watch#saved}). */
+    /**
+     * Has the world saved as it is: each node is told of its part ({@link Watch#saved}). A world that stands still goes on
+     * standing. A stop or an end of it that this node has been asked for comes first, and this is then not remembered.
+     */
     public void save() {
-        want(Batch.Mark.SAVE);
+        under(() -> markAsked = markAsked == Batch.Mark.NONE ? Batch.Mark.SAVE : markAsked);
     }
 
     /**
@@ -1287,7 +1290,7 @@ public final class OwnershipNode implements OwnershipLog.Subscriber, NodeLog.Che
         }
         if (outbox.isOpen(self, maps)) {
             var residents = residents(maps);
-            watcher.saved(new SavePart(batch.id(), batch.mark() == Batch.Mark.STOP, world.tick(),
+            watcher.saved(new SavePart(batch.id(), maps.isStanding(), world.tick(),
                                        ByteString.copyFrom(maps.checkpoint()),
                                        regions.backup(tick, maps, outbox.run(),
                                                       r -> residents.getOrDefault(r, List.of()), states)));
