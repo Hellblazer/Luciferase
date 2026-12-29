@@ -10,6 +10,7 @@ package com.hellblazer.luciferase.simulation.behavior;
 
 import com.hellblazer.luciferase.simulation.bubble.EnhancedBubble;
 import com.hellblazer.luciferase.simulation.bubble.EnhancedBubble.EntityRecord;
+import com.hellblazer.luciferase.simulation.entity.EntityType;
 
 import javax.vecmath.Point3f;
 import javax.vecmath.Vector3f;
@@ -88,6 +89,22 @@ public final class Perception {
         default boolean filtersByRadius() {
             return false;
         }
+    }
+
+    /**
+     * A source that finds the nearest few entities of one type without fetching all there are in range
+     * ({@link com.hellblazer.luciferase.simulation.bubble.NeighbourIndex}).
+     */
+    public interface NearestSource extends Source {
+        /** The type of which it finds the nearest. */
+        EntityType nearestType();
+
+        /**
+         * What {@link Perception#nearestAndOthers} answers for {@link #nearestType()}, for the entity {@code self} at
+         * {@code center}: to the same records in the same order, by the same single-precision distances. The list is the
+         * caller's to modify.
+         */
+        List<EntityRecord> nearestAndOthers(Point3f center, String self, int k, float reach, float radius);
     }
 
     private static final Comparator<EntityRecord> BY_ID = Comparator.comparing(EntityRecord::id);
@@ -388,6 +405,79 @@ public final class Perception {
             kept.add(found.get(p));
         }
         return List.copyOf(kept);
+    }
+
+    /**
+     * What a schooling animal attends to: of the entities of {@code type}, the {@code k} nearest it that are closer than
+     * {@code reach}, itself left out; and of all the others, every one within {@code radius}. In id order, in a list that
+     * cannot be modified. A tie in distance goes to the lower id. A record is of {@code type} when that is its content.
+     * <p>
+     * A {@link NearestSource} answers this without gathering everyone in range; the result is the same.
+     *
+     * @param k      greater than zero
+     * @param reach  greater than zero and no more than {@code radius}
+     * @param radius greater than zero; at most the declared sensing radius when that is above zero
+     * @throws IllegalArgumentException if a number is out of its range
+     */
+    public List<EntityRecord> nearestAndOthers(EntityType type, int k, float reach, float radius) {
+        if (k <= 0) {
+            throw new IllegalArgumentException("k must be positive, got " + k);
+        }
+        checkRadius(reach);
+        checkRadius(radius);
+        if (reach > radius) {
+            throw new IllegalArgumentException("reach " + reach + " is beyond the radius " + radius);
+        }
+        if (source instanceof NearestSource index && index.nearestType() == type) {
+            return Collections.unmodifiableList(index.nearestAndOthers(position, entityId, k, reach, radius));
+        }
+        float reachSq = reach * reach;
+        var found = candidates(radius);
+        // As in nearest(): by (squared distance, place in id order), so that a tie goes to the lower id.
+        var byDistance = new long[found.size()];
+        int near = 0;
+        var kept = new boolean[found.size()];
+        for (int i = 0; i < kept.length; i++) {
+            var r = found.get(i);
+            if (r.content() != type) {
+                kept[i] = true;
+                continue;
+            }
+            float distSq = distanceSquared(r);
+            if (distSq < reachSq && !r.id().equals(entityId)) {
+                byDistance[near++] = ((long) Float.floatToRawIntBits(distSq) << 32) | i;
+            }
+        }
+        if (near > k) {
+            Arrays.sort(byDistance, 0, near);
+            near = k;
+        }
+        for (int i = 0; i < near; i++) {
+            kept[(int) byDistance[i]] = true;
+        }
+        var answer = new ArrayList<EntityRecord>();
+        for (int i = 0; i < kept.length; i++) {
+            if (kept[i]) {
+                answer.add(found.get(i));
+            }
+        }
+        return Collections.unmodifiableList(answer);
+    }
+
+    /**
+     * How many entities of {@code type} are closer than {@code reach}, itself left out. This looks at everyone in reach, so
+     * a behaviour asks only when the answer matters.
+     */
+    public int countCloserThan(EntityType type, float reach) {
+        checkRadius(reach);
+        float reachSq = reach * reach;
+        int count = 0;
+        for (var r : candidates(reach)) {
+            if (r.content() == type && distanceSquared(r) < reachSq && !r.id().equals(entityId)) {
+                count++;
+            }
+        }
+        return count;
     }
 
     /**

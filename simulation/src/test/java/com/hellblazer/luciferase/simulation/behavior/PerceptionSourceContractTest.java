@@ -10,6 +10,7 @@ package com.hellblazer.luciferase.simulation.behavior;
 
 import com.hellblazer.luciferase.simulation.bubble.BubbleSnapshot;
 import com.hellblazer.luciferase.simulation.bubble.EnhancedBubble.EntityRecord;
+import com.hellblazer.luciferase.simulation.bubble.NeighbourIndex;
 import com.hellblazer.luciferase.simulation.entity.EntityType;
 import com.hellblazer.luciferase.simulation.ghost.GhostMergedSource;
 import org.junit.jupiter.api.Test;
@@ -46,6 +47,7 @@ class PerceptionSourceContractTest {
     private static final Map<Class<?>, BiFunction<List<EntityRecord>, List<EntityRecord>, Perception.Source>>
         FILTERING = Map.of(
             BubbleSnapshot.class, (records, ghosts) -> BubbleSnapshot.of(records, 12f),
+            NeighbourIndex.class, (records, ghosts) -> new NeighbourIndex(BubbleSnapshot.of(records, 12f), EntityType.PREY),
             GhostMergedSource.class, (records, ghosts) -> new GhostMergedSource(BubbleSnapshot.of(records, 12f),
                                                                                 BubbleSnapshot.of(ghosts, 12f)));
 

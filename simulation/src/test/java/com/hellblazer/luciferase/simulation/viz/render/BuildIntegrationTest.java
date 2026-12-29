@@ -277,7 +277,9 @@ class BuildIntegrationTest {
         assertTrue(buildsCompleted > 0, "Should have completed at least 1 build, got: " + buildsCompleted);
         assertEquals(0, builder.getFailedBuilds(), "Should have no failed builds");
 
-        // Verify cache stats
+        // Verify cache stats. They read the weight as Caffeine last recorded it, which it does some time after a put, so
+        // bring it up to date first.
+        cache.getUnpinnedMemoryBytes(true);
         var stats = cache.getStats();
         assertTrue(stats.totalCount() >= 5, "Cache should have at least 5 regions");
         assertTrue(stats.memoryPressure() > 0.0, "Memory pressure should be non-zero");

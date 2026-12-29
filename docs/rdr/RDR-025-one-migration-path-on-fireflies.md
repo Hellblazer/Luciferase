@@ -1637,8 +1637,9 @@ sending, with their handover versions. The leader uses it by these rules:
 
 An entity that never moved, moved then, was removed and lost its tombstone could
 come back from an old backup. So the `seen` of a batch is no higher than the
-height in the last backup that both members have confirmed, and rule 5 keeps the
-tombstone until then.
+height in the last backup that both members have confirmed. Which batches rule 5
+then has to wait for is under "When a machine dies": with regions that move, the
+creator alone is not enough.
 
 A node that is cut off would run on until its lease ends, and all of that is
 undone by a takeover. It therefore also stops running when for 5 seconds no
@@ -1695,6 +1696,13 @@ themselves once it applies a recent batch of its own. If its batches don't reach
 the others either, it is evicted and its entities are taken over. But a part of
 the world stands still without need. So no node uses the lease before Delos has
 fixed this, or the lease is made longer than the stall.
+
+Delos main has a fix (ea75595a). On the same five machines with 800 entities, in two
+runs of about nine minutes with one restart and one crash each, a node that
+stayed up went at most 1.9 seconds without progress in the log, and one that had
+just returned 2.9 seconds. Not measured are a network cut, a longer run and a
+much larger block store. A returning node needs 13 to 27 seconds until its log is
+active. That is no lost log: it has no lease before its first batch is applied.
 
 #### Many bubbles on one machine
 
@@ -1914,13 +1922,18 @@ because the ownership map names a node for each entity. A thousand entities are
 
 A machine moves regions, one or many, in these steps:
 
-1. It *closes the border* around them. An entity that crosses it from now on
-   goes through the log, even to another region of the same machine.
+1. It *closes the border* of each of them. An entity that crosses one from now on
+   goes through the log, even to another region of the same machine, and also
+   between two regions that move together. Otherwise the state sent and the last
+   backup could disagree about the region of an entity that never moved. If the
+   machine dies while its receiver is being replaced by two, one of these can
+   start from the state and the other from the backup, and both have the entity.
 2. It waits until none of its own moves is undecided, no entity in its regions
    waits for a state, and a backup taken after step 1 is confirmed.
 3. It proposes one batch: for each region the epoch and the receiver, and a
-   short correction for each entity that the ownership map places on the other
-   side of the border from where it is. The log takes all of it or nothing.
+   short correction for each entity in them, or placed in them by the ownership
+   map, that is in another region than the map says. The log takes all of it or
+   nothing.
 4. It runs the regions until it applies the batch. Then it stops them and sends
    the states of all of them together.
 5. The receiver starts them when it has the states. It reports the arrival once
@@ -1953,6 +1966,31 @@ change:
   run once the maps name the run no more: no region is recorded for it, and no
   state is awaited from it. If the run left no backup, the takeover still
   happens, and goes on from what the maps hold.
+- *The wait goes on until the state is safe again.* After a takeover each new host
+  waits for the state in the backup named, as it would for that of a machine, until
+  it reports the arrival. The maps name the dead run for as long, so the backup is
+  kept, and if the new host dies too, the next one starts from the same backup.
+- *Not from an old backup.* A batch says which backup of its run was the last that
+  both members confirmed, and the map keeps the newest of these. The log skips a
+  takeover that names an older one. A member that was cut off can hold a backup
+  from before a region was given away. An entity that never moved can stand in it
+  in a region that the dead machine still had, and run at the region's receiver as
+  well. The leader takes another member's backup, or none. A member answers the
+  leader once it has applied the end of the run, and takes no backup of that run
+  from then on, so the one that the takeover names is still there.
+- *Which place counts.* A new host takes up an entity from a state only if the maps
+  put it on that host at that version, or do not know it and the state has version
+  0. The takeover names the region of each entity where the backup and the maps
+  differ, as a region move does.
+- *When a tombstone goes.* Rule 5 asks the creator alone, because an entity that
+  never moved could be nowhere else. That is no longer so: it goes along when its
+  region moves, and it is in backups. A tombstone is therefore dropped once three
+  things hold. Every run that has a region has confirmed a backup made after the
+  removal. No region waits for a state that is older than the removal: that of a
+  region move is as old as the move, that of a takeover as old as the backup. And
+  for a region that still waits for a machine's state, the run that sent it has
+  confirmed such a backup too, because the next one starts from its backup if that
+  machine dies first.
 - *Who takes over.* "The member with the fewest bubbles" is replaced. The table
   shows the choices, by the same replay in the big world, as the mean over the
   machine that dies and the time.
@@ -2021,8 +2059,24 @@ The model is no proof. It takes the argument for the lease from the section
 above, puts the content of the backup into the takeover entry instead of
 fetching it afterwards, and has no removals, tombstones, checkpoints or second
 entity. A TLA+ model of the full rules comes before any code.
+It was made the same day, see below.
 
 Bubbles that cover several regions are not in the model either.
+
+*The TLA+ model* is in `formal/ownership`, with a README that lists its limits. It
+has three nodes, two regions and one entity, and adds what the small model lacked:
+removals and tombstones, backups that each member holds by itself and that a
+takeover only names, the dropping of backups, and the age of a state. It found four
+gaps in the rules as they stood that morning: the border between two regions that
+move together, the old backup, and two in the dropping of tombstones. Without the
+first or the second of the new rules the model runs the entity on two nodes, and
+without either of the others it runs a removed entity again. With all rules it
+found no fault in any of the configurations listed there. Most of the other rules
+were left out in turn, and each time but one the model found a fault. Without the
+corrections nothing runs twice and nothing is lost, but an entity goes on from an
+old state.
+The exception is that states of regions that move together are sent together: with
+the new border rule they may also come one by one.
 
 Not measured: workers in separate processes under the real simulation, the state
 of a region on the wire, and any of this on more than one machine.
@@ -2837,7 +2891,7 @@ on its own, since it changes no rule.
    log: owner by region, epoch, region wait, the takeover by regions. `format`
    goes up by one. Phase 5 is not built yet, so it builds the takeover in this
    form at once and needs these rules first. There is then one new world instead
-   of two.
+   of two. The model is done (`formal/ownership`).
 3. The move of a region in the node, and the operator's requests to move regions
    and to empty a machine.
 4. The figures on load and border traffic in the batches.
@@ -4096,6 +4150,11 @@ because the owner decides on them.
   and backups name the region of each entity. No code changes with it.
 - 2026-12-29: The rules of the lease and the eviction are built (phase 5, step 3
   and part of step 2), and the longest time without a decision is recorded.
+- 2026-12-29: The TLA+ model of the region rules is in `formal/ownership`. It led to
+  these additions: the border is closed around each region that moves, a takeover
+  may not name a backup older than the last confirmed one, a new host waits for the
+  backup until it has reported the arrival, and rule 5 asks every run that has a
+  region, or that sent one which has not arrived yet, not only the creator. No code changes with it.
 - 2026-12-28: Amended for the move to Delos 0.5.5 (PR 516): passages that 0.5.5
   makes false are marked "Amended on 2026-12-28" in place. Lost epochs are
   handed over, two of four are not taken back once the other two have voted on
