@@ -816,6 +816,13 @@ final class TestNode implements OwnershipLog.Subscriber {
         }
         // What the map no longer waits for may be awaited again only in another life of the identifier.
         result.settled().forEach(s -> got.remove(World.wait(s.entityId(), s.awaited())));
+        for (var settled : result.settled()) {
+            // A takeover puts the state that the source had into the map: the copy made at the move is older.
+            if (settled.released() && copies.contains(settled.entityId())) {
+                var state = maps.ownership().owned(settled.entityId()).orElseThrow().state();
+                store.computeIfPresent(settled.entityId(), (id, copy) -> new Resident(copy.cell(), state));
+            }
+        }
         result.removed().forEach(r -> got.removeIf(wait -> wait.startsWith(r.entityId() + "|")));
         result.removed().forEach(removed -> forgetRemoved(removed.entityId()));
         result.duplicates().forEach(d -> reports.add("duplicate " + d.entityId() + " of " + d.claimant()));

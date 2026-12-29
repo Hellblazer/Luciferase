@@ -75,8 +75,8 @@ public record ApplyResult(Status status, List<Moved> moved, List<Removed> remove
     /**
      * @param owner    the node that waited
      * @param awaited  what it waited for
-     * @param released whether nobody will send the state: the owner starts the entity from the snapshot in the map,
-     *                 unless it runs it already
+     * @param released whether nobody will send the state: the owner starts the entity from the state in the map, unless it
+     *                 runs it already. A takeover may have put a newer one there than the move that the owner knows it by
      */
     public record Settled(String entityId, Digest owner, OwnershipMap.Wait awaited, boolean released) {
     }
