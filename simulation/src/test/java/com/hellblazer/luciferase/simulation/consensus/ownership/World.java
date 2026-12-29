@@ -139,6 +139,9 @@ final class World {
     boolean                           backups;
     private final Map<Digest, TreeMap<Long, Backup>> kept = new HashMap<>();
 
+    /** Takes every block for a save mark and checks what is saved; or null. A copy of the world has none. */
+    SaveCheck                       saves;
+
     static String wait(String entityId, OwnershipMap.Wait wait) {
         return entityId + "|" + wait.version() + "|" + wait.from();
     }
@@ -204,6 +207,10 @@ final class World {
     }
 
     void mayGoBack(Collection<String> entityIds) {
+        if (saves != null) {
+            saves.note(ages, goBack);
+            saves.mayGoBack(entityIds);
+        }
         goBack.addAll(entityIds);
     }
 
@@ -211,11 +218,15 @@ final class World {
     void mayGoBackIfAwaited(Set<String> waits) {
         replay();
         var map = whole.ownership();
-        map.waiting().stream().filter(id -> waits.contains(wait(id, map.awaited(id).orElseThrow()))).forEach(goBack::add);
+        map.waiting().stream().filter(id -> waits.contains(wait(id, map.awaited(id).orElseThrow())))
+           .forEach(id -> mayGoBack(List.of(id)));
     }
 
     /** The node's tick runs what it may run: see {@link #ageing}. */
     void run(TestNode node) {
+        if (saves != null) {
+            saves.note(ages, goBack);
+        }
         if (!ageing) {
             return;
         }
@@ -282,6 +293,9 @@ final class World {
 
     void asked(Digest node, String entityId, double mark) {
         asked.add(node + "|" + entityId + "|" + mark);
+        if (saves != null) {
+            saves.asked(entityId);
+        }
     }
 
     /**

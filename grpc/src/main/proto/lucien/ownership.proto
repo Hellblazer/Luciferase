@@ -207,6 +207,7 @@ message BatchRecord {
     repeated ReleaseRecord releases = 13;
     repeated SilentRecord silent = 14;
     RegionItemsRecord regions = 15;
+    bool save = 16;                         // a save mark: every node writes down its part of the world here
 }
 
 // The state message. It goes from the node that gave the entity away to its owner and is not in the log. Either

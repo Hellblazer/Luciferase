@@ -601,6 +601,7 @@ things below have changed too: see "What the rules by region replace".
 | `removals` | A list of removals |
 | `arrivals` | A list of entries that say *arrived*: the sender owns the entity and has its state |
 | `releases` | A list of entries that say *release*: nobody will send the state of the entity any more |
+| `save` | Whether the batch is a save mark (since `format` 5). It changes no map. See "Saving a world" |
 | `seen` | The height of the last applied block in the copy of the maps from which the node filled the batch. Rule 5 reads it |
 
 A *move* holds the entity identifier, the *ownership version* the source
@@ -2150,6 +2151,52 @@ the new border rule they may also come one by one.
 
 Not measured: workers in separate processes under the real simulation, the state
 of a region on the wire, and any of this on more than one machine.
+
+#### Saving a world
+
+Built on 2026-12-29 as pure logic, in `format` 5. The owner approved the design of
+saves on that day. No node writes a save yet, and nothing can load one.
+
+The log orders everything that moves an entity between nodes, so a place in it is
+a place at which the whole world can be written down without stopping it. This is
+a snapshot of a distributed system in the known sense, with the log in place of
+the markers on each connection.
+
+- *The mark.* A node to which a save is due sets `save` in its next batch, or
+  submits an empty batch for it. It asks for no second mark while one of its own
+  is undecided. The batch identifier names the mark. A repeated batch is ignored
+  like any other, its mark with it. Batch 0 cannot be a mark.
+- *A node's part.* When a node has carried out the effects of the mark's batch,
+  and before those of the next one, it writes down what it would put into a
+  backup: the state of each region that it hosts, the regions and the entities
+  that it has given away and whose arrival the log does not have yet. So a part
+  is a `Backup`, taken at a height that all nodes share. A node that applies
+  blocks faster than its stores follow keeps a copy of the maps at the mark. The
+  world runs on: nodes come to the mark at different times.
+- *Putting it together* (`WorldCut`). All maps are equal at the mark. A region is
+  taken from its host if the host has its state, otherwise from the node that
+  gave it away. The same holds for a single entity that is on its way; if its
+  source has lost it, the snapshot in the map counts, from which its owner would
+  go on too. What the maps have at another version is left out, and so is an
+  entity whose removal is proposed.
+- *What a save is worth.* No entity is missing or there twice, and none is older
+  than it was when the mark was decided, unless a node stopped in between. The
+  result says which nodes' parts it lacks. One that lacks any is no save.
+- *A node that stops around the mark* writes no part. If the maps at the mark
+  still name it as a host, that save cannot be completed, and the next one,
+  after the takeover, can.
+
+The random schedules take every block for a mark and put the world together at
+each one for which the parts are there. In 600 schedules that gave about 9,400
+whole worlds. Among them were 1,960 entities and 177 regions that were on their
+way at the mark. Leaving out what is on its way, or taking the parts before the
+effects of the batch, fails them. The search in which identifiers are used again
+is not checked, because the check cannot tell the two lives of one apart.
+
+Not built: who asks for a mark and when, the last save before a planned stop,
+where the parts are kept, and loading. Loading into a new world keeps the
+identifiers, against the rule that each is minted once, and needs an amendment
+of "Entity identifiers" first.
 
 #### The operator's entry point
 
@@ -4249,3 +4296,6 @@ because the owner decides on them.
   from one that dies or is cut off (step 5, with shorter leases). A leader waits up
   to five seconds, not one, for a backup that the map knows to exist. Added: times
   measured in one process, and what the kill tests do not check.
+- 2026-12-29: The save mark and the putting together of the nodes' parts are built
+  as pure logic, in `format` 5. Added: "Saving a world". No rule on who owns an
+  entity changes.

@@ -27,14 +27,16 @@ import java.util.Objects;
  * @param releases  entities whose state nobody will send any more
  * @param silent    nodes of which the source has applied no batch for longer than their lease lasts
  * @param regions   what it says about regions and backups
+ * @param save      whether it is a save mark: every node writes down its part of the world as it is once this batch is
+ *                  applied ({@link WorldCut}). It changes no map. Not in batch 0
  * @param seen      height of the last applied block in the copy of the maps the batch was filled from
  */
 public record Batch(int format, BatchId id, boolean padding, List<PlacementEntry> placement, Digest viewId, long tick,
                     List<Move> moves, List<Removal> removals, List<Arrival> arrivals, List<Release> releases,
-                    List<Silent> silent, RegionItems regions, long seen) {
+                    List<Silent> silent, RegionItems regions, boolean save, long seen) {
 
     /** The format this build writes and the only one it applies. */
-    public static final int FORMAT = 4;
+    public static final int FORMAT = 5;
 
     public Batch {
         Objects.requireNonNull(id, "id");
@@ -47,7 +49,7 @@ public record Batch(int format, BatchId id, boolean padding, List<PlacementEntry
         Objects.requireNonNull(regions, "regions");
         boolean opening = id.sequence() == 0;
         if (opening && !(moves.isEmpty() && removals.isEmpty() && arrivals.isEmpty() && releases.isEmpty()
-                         && silent.isEmpty() && regions.equals(RegionItems.NONE))) {
+                         && silent.isEmpty() && regions.equals(RegionItems.NONE) && !save)) {
             throw new IllegalArgumentException("batch 0 holds placement entries only: " + id);
         }
         if (!opening && padding) {
@@ -76,6 +78,14 @@ public record Batch(int format, BatchId id, boolean padding, List<PlacementEntry
                  List<Silent> silent, long seen) {
         this(format, id, padding, placement, viewId, tick, moves, removals, arrivals, releases, silent,
              RegionItems.NONE, seen);
+    }
+
+    /** A batch that is no save mark. */
+    public Batch(int format, BatchId id, boolean padding, List<PlacementEntry> placement, Digest viewId, long tick,
+                 List<Move> moves, List<Removal> removals, List<Arrival> arrivals, List<Release> releases,
+                 List<Silent> silent, RegionItems regions, long seen) {
+        this(format, id, padding, placement, viewId, tick, moves, removals, arrivals, releases, silent, regions, false,
+             seen);
     }
 
     /** Whether this batch opens its run. */

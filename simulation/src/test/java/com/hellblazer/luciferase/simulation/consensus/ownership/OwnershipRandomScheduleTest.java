@@ -64,6 +64,7 @@ class OwnershipRandomScheduleTest {
     /** The fourth search: nodes make backups, regions are given away, and the others evict a host that has stopped. */
     private boolean regions;
     private long given;
+    private final Map<String, Long> saves = new TreeMap<>();
     private long evictions;
     private long restored;
     private long afterForgetting;
@@ -98,6 +99,8 @@ class OwnershipRandomScheduleTest {
         world.ageing = true;
         world.holdMail = true;
         world.backups = regions;
+        // An identifier made again has two lives, which the check of the saves cannot tell apart.
+        world.saves = reusing ? null : new SaveCheck(world);
         copies = new ArrayList<>();
         hosts = List.of(world.a(), world.b(), world.c());
         behind = null;
@@ -347,6 +350,9 @@ class OwnershipRandomScheduleTest {
             forALaterLife += h.givenUpForALaterLife;
         });
         late += world.repeatedOrLate();
+        if (world.saves != null) {
+            world.saves.addTo(saves);
+        }
     }
 
 
@@ -628,15 +634,25 @@ class OwnershipRandomScheduleTest {
                + " repeatedMail " + repeatedMail + " refusedMail " + refusedMail;
     }
 
+    /** The search has put whole worlds together from the nodes' parts, among them some with each of these. */
+    private void assertSaved(String... seen) {
+        assertTrue(saves.get("complete") > 1000 && saves.get("ages") > 300 && saves.get("toldOfAMissingPart") > 1000,
+                   saves::toString);
+        for (var what : seen) {
+            assertTrue(saves.get(what) > 50, () -> what + ": " + saves);
+        }
+    }
+
     @Test
     void fourNodesWithSeededLossRepetitionAndLagKeepTheInvariants() {
         // 200 seeds, as the other searches: a withdrawal that counts is a few in 100 seeds, and 60 can hold none.
         var counts = runSeeds(200);
-        System.out.println("RANDOM " + counts);
+        System.out.println("RANDOM " + counts + " saves " + saves);
         assertTrue(moves > 600 && removals > 100 && restarts > 200 && withdrawals > 0 && reassigned > 0
                    && duplicates > 0 && checkpoints > 0 && cuts > 0 && viewChanges > 0
                    && late > 0 && arrivals > 500 && releases > 50 && wentBack > 50 && stoppedAtLimit > 0
                    && lostMail > 0 && refusedMail > 0, counts);
+        assertSaved("onTheirWay", "leaving");
     }
 
     @Test
@@ -655,12 +671,13 @@ class OwnershipRandomScheduleTest {
         minting = true;
         var counts = runSeeds(200) + " afterForgetting " + afterForgetting + " closings " + closings + " liveRestores "
                      + liveRestores;
-        System.out.println("MINTED " + counts);
+        System.out.println("MINTED " + counts + " saves " + saves);
         // The minters share the world's one seeded source, so that they differ is given here, not tested. What can fail
         // a seed is a node's own path: create() refuses an identifier that the maps or the node hold already, and
         // forget() an entity that the maps or the outbox still show in the world.
         assertTrue(afterForgetting > 30 && restarts > 60 && checkpoints > 0 && closings > 0 && liveRestores > 0
                    && duplicates == 0, counts);
+        assertSaved("onTheirWay", "leaving");
     }
 
     @Test
@@ -669,8 +686,9 @@ class OwnershipRandomScheduleTest {
         regions = true;
         var counts = runSeeds(200) + " given " + given + " evictions " + evictions + " restored " + restored
                      + " closings " + closings + " liveRestores " + liveRestores;
-        System.out.println("REGIONS " + counts);
+        System.out.println("REGIONS " + counts + " saves " + saves);
         assertTrue(moves > 300 && given > 100 && evictions > 20 && restored > 50 && closings > 0 && liveRestores > 0,
                    counts);
+        assertSaved("onTheirWay", "leaving", "regionsOnTheirWay", "neededNoPart");
     }
 }
