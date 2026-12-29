@@ -1668,7 +1668,7 @@ voted on a view without the lost members, those are not taken back, and the log
 goes on only after all are stopped and started as one group (Delos ADR-0023,
 recovery guide S-03a; not run here). That start needs a quorum of the committee
 with their stores, three of four, so the store of at least one lost member too.
-In a takeover the lost machines are dead: if neither store can be had, the
+In a takeover the lost machines may be dead: if neither store can be had, the
 chain cannot go on, and a new founding begins another.
 
 *The times.* 2, 20, 22 and 5 seconds and one backup a second are settings to
@@ -3427,7 +3427,8 @@ view of up to seven members has four rings. The tests submit with
   4 one checkpoint behind and 6 of 6 two behind; in six further trials no
   checkpoint was written in time and nothing was restarted.
 
-  Amended on 2026-12-28 for Delos 0.5.5: these results are 0.5.1's. PRs 117 and
+  Amended on 2026-12-28 for Delos 0.5.5: these results are 0.5.1's, and some
+  are of the unreleased commit `6314bfe9` where the text names it. PRs 117 and
   119 are merged and in v0.5.2 and later, and `A4RejoinTest`'s three cases pass
   on 0.5.5.
 
