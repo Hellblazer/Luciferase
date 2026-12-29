@@ -37,7 +37,8 @@ Settings are given to `prepare` as `name=value`:
 | `tick` | 50 | ms between two ticks of a node |
 | `timeout` | 5000 | ms after which a submission to the log is made again |
 | `viewGossip` | 10 | ms between two gossip rounds of Fireflies |
-| `gossip` | 5 | ms between two gossip rounds of CHOAM |
+| `gossip` | 5 | ms between two gossip rounds of a CHOAM producer |
+| `broadcast` | as `gossip` | ms between two rounds in which CHOAM passes on blocks and asks for those it misses |
 | `batch` | 15 | ms between two batches of a CHOAM producer |
 | `epochLength`, `epochs` | 33, 12 | Ethereal's epochs |
 | `unitTimeout` | 5000 | ms Ethereal waits for a unit |

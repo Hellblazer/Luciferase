@@ -8,6 +8,7 @@
 package com.hellblazer.luciferase.simulation.consensus.choam;
 
 import com.hellblazer.delos.archipelago.EndpointProvider;
+import com.hellblazer.delos.choam.Parameters;
 import com.hellblazer.delos.utils.Utils;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -75,6 +76,15 @@ class OwnershipNodesTest {
         assertEquals(Duration.ofSeconds(1), paceAfter("resting", Map.of("slowestPace", "1000")));
     }
 
+    @Test
+    @Timeout(60)
+    void blocksArePassedOnAtTheProducersIntervalUnlessPrepareIsGivenAnother() throws IOException {
+        assertEquals(List.of(Duration.ofMillis(250), Duration.ofMillis(250)),
+                     gossipAfter("one", Map.of("gossip", "250")));
+        assertEquals(List.of(Duration.ofMillis(250), Duration.ofMillis(100)),
+                     gossipAfter("two", Map.of("gossip", "250", "broadcast", "100")));
+    }
+
     /**
      * The node is told that it was voted out, and what it does first to come back throws. The check that a running node
      * makes then ends it, and says why.
@@ -100,8 +110,18 @@ class OwnershipNodesTest {
         }
     }
 
-    /** Prepare a world with these options, and read what a node of it would give its CHOAM. */
     private Duration paceAfter(String name, Map<String, String> options) throws IOException {
+        return parametersAfter(name, options).getProducer().ethereal().getSlowestPace();
+    }
+
+    /** The interval of the producer's gossip, and that of the blocks. */
+    private List<Duration> gossipAfter(String name, Map<String, String> options) throws IOException {
+        var parameters = parametersAfter(name, options);
+        return List.of(parameters.getProducer().gossipDuration(), parameters.getGossipDuration());
+    }
+
+    /** Prepare a world with these options, and read what a node of it would give its CHOAM. */
+    private Parameters.Builder parametersAfter(String name, Map<String, String> options) throws IOException {
         var directory = world.resolve(name);
         var given = new HashMap<>(options);
         given.put("nodes", "a:1,b:2,c:3,d:4");
@@ -109,7 +129,7 @@ class OwnershipNodesTest {
         var plan = WorldPlan.read(directory);
         var founding = GroupMember.founding(GroupMember.founders(plan.members(), ChoamCluster.BIAS), plan.choam(),
                                             plan.nonce());
-        return GroupMember.parameters(founding, plan.choam()).getProducer().ethereal().getSlowestPace();
+        return GroupMember.parameters(founding, plan.choam());
     }
 
     @Test

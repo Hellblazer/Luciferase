@@ -34,28 +34,30 @@ Spawn multiple parallel subtasks of claude whenever applicable. Leverage the cap
 
 The project uses **parallel GitHub Actions workflow** for fast feedback:
 
-- **Total Runtime**: about 15 minutes (918 s on pull-request run 51995149749, commit `b973a44f`, 2026-12-26). `test-other-modules` is the longest job and has taken longer on other runs.
-- **Compile**: 158 seconds on that run
-- **Architecture**: 1 `changes` job + 1 compile job + 4 simulation test batches + test-other-modules (5 parallel test jobs) + 1 aggregator (`build-status`). `test-batch-2` runs two test steps, one after the other. A documentation-only change skips compile and the test jobs. The test jobs restore the compile job's exact cache key and fail on a miss.
+- **Total Runtime**: about 21 minutes (pull-request run 52406328352, commit `048088514`, 2026-12-28): compile, then `test-other-modules`, the longest job.
+- **Compile**: 221 seconds on that run
+- **Architecture**: 1 `changes` job + 1 compile job + 5 simulation test batches + test-other-modules (6 parallel test jobs) + 1 aggregator (`build-status`). A documentation-only change skips compile and the test jobs. The test jobs restore the compile job's exact cache key and fail on a miss.
+- **The `test-batch-5` split**: the end-to-end time is unchanged where, as on that run, compile then `test-other-modules` (1026 of its 1200 s limit) is the longest path; `test-batch-5` is estimated, not yet measured, at 720 to 750 s of its 900 s limit.
 - **Guards** (added 2026-12-16 to 2026-12-20):
-  - `scripts/check_ci_coverage.py` runs first in the compile job. It fails when a module with tests is in no CI test command, when a simulation test matches no `ci-batch` profile, or when the module, batch or test counts fall below its floors.
+  - `scripts/check_ci_coverage.py` runs in the compile job's "Check CI test coverage" step, after the fixture suites and `check_selfhosted_workflows.py` and before the build. It fails when a module with tests is in no CI test command, when a simulation test matches no `ci-batch` profile, or when the module, batch or test counts fall below its floors.
   - `build-status` runs `scripts/check_test_floors.py` against `.github/test-floors.json`: the tests executed per module must equal the floor. A count below the floor always fails. A count above it fails on a PR that touches test sources, a `pom.xml` or `maven.yml`, and warns elsewhere, so a PR that adds tests raises the floor in the same PR. A PR that lowers a floor names a bead and needs the owner's approval.
   - The compile job runs one small test before it saves the Maven cache, so the surefire provider is cached and the test jobs download nothing from Maven Central.
   - `.github/workflows/weekly-integration.yml` runs the failsafe multiprocess tests in simulation once a week, then the long predator-prey oracle tests. A failed multiprocess test is rerun once and turns the run red only if it fails again; an oracle test is not rerun. The run is also red when either step verified too little (too few tests or reports, or any test skipped).
   - `.github/ci-gated-tests.json` lists every test that an annotation or assumption keeps out of CI, each with a proposed or owner-accepted decision. `scripts/check_ci_coverage.py` fails when the file and the sources disagree; `scripts/check-ci-coverage.sh --write-ci-gates` regenerates it, and puts an accepted entry back to proposed when its gate's counts or reasons change.
   - `scripts/check_selfhosted_workflows.py` runs in the compile job: a job on a self-hosted runner may run only on a schedule or a manual dispatch, in this repository, with read-only contents permission.
   - `.github/workflows/weekly-performance.yml` runs `-Pperformance` on the hellmini pool (`runs-on: lab-mac-m`), Sundays at 12:00 UTC and on manual dispatch only, against `.github/perf-baseline-hellmini.json`.
-- **Test Distribution** (batch contents in `TEST_FRAMEWORK_GUIDE.md`; job times from run 51995149749, commit `b973a44f`, 2026-12-26):
-  - test-batch-1 (`-Pci-batch-1`): bubble, behavior, metrics, validation, tumbler, viz, spatial, lifecycle, config, events, SingleBubble*Test - 272 s
-  - test-batch-2, two steps - 450 s on that run, 774 s on pull-request run for commit `397f7017d` (2026-12-28, Delos 0.5.5): `-Pci-batch-2` (von, transport), then `-Pci-batch-5` (consensus/choam, on one test JVM; most of the job)
-  - test-batch-3 (`-Pci-batch-3`): causality, distributed/migration, distributed/grid - 194 s
-  - test-batch-4 (`-Pci-batch-4`): distributed, distributed/integration, distributed/network, delos, consensus/committee, consensus/ownership, ghost, and since 2026-12-28 integration, topology, animation, entity, persistence, scheduling, tick, examples (moved from batch 2) - 128 s on that run, 97 s on the run for `397f7017d`
-  - test-other-modules: grpc, common, lucien, lucien-distributed, sentry, render, portal - 689 s
+- **Test Distribution** (batch contents in `TEST_FRAMEWORK_GUIDE.md`; job times from run 52406328352, commit `048088514`, 2026-12-28, made before `test-batch-5` became its own job, when its scenes were the second step of `test-batch-2`; for times see `.github/CI_PERFORMANCE_METRICS.md`):
+  - test-batch-1 (`-Pci-batch-1`): bubble, behavior, metrics, validation, tumbler, viz, spatial, lifecycle, config, events, SingleBubble*Test - 231 s
+  - test-batch-2 (`-Pci-batch-2`): von, transport - 16 s of test step
+  - test-batch-3 (`-Pci-batch-3`): causality, distributed/migration, distributed/grid - 187 s
+  - test-batch-4 (`-Pci-batch-4`): distributed, distributed/integration, distributed/network, delos, consensus/committee, consensus/ownership, ghost, integration, topology, animation, entity, persistence, scheduling, tick, examples - 121 s
+  - test-batch-5 (`-Pci-batch-5`): consensus/choam, on one test JVM - 689 s of test step
+  - test-other-modules: grpc, common, lucien, lucien-distributed, sentry, render, portal - 1026 s
 
 **Performance Metrics**: See `.github/CI_PERFORMANCE_METRICS.md`
 **Implementation Details**: See `simulation/doc/TECHNICAL_DECISION_PARALLEL_CI.md`
 
-**Key Optimization**: Maven repositories reordered to place Maven Central first, avoiding 10-12 minute GitHub Packages dependency resolution timeouts.
+**Key Optimization**: the root `pom.xml` lists Maven Central first, so common dependencies do not wait on GitHub Packages.
 
 ## Requirements
 

@@ -18,6 +18,8 @@
 package com.hellblazer.luciferase.simulation.distributed.migration;
 
 import javax.vecmath.Point3d;
+
+import com.hellblazer.luciferase.common.time.TestClock;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -66,12 +68,17 @@ class CrossProcessMigrationTest {
     private IdempotencyStore      dedup;
     private MigrationMetrics      metrics;
     private CrossProcessMigration migration;
+    private TestClock             clock;
 
     @BeforeEach
     void setUp() {
         dedup = new IdempotencyStore(300_000); // 5 min TTL
         metrics = new MigrationMetrics();
         migration = new CrossProcessMigration(dedup, metrics);
+        // Phases are bounded by 100 ms. This clock moves only when a test double charges it, so a stalled JVM
+        // cannot time a migration out.
+        clock = new TestClock(1_000L);
+        migration.setClock(clock);
     }
 
     /**
@@ -153,7 +160,6 @@ class CrossProcessMigrationTest {
     @Timeout(60)
     void testIdempotentMigration() throws Exception {
         var entityId = "test-entity-2";
-        var clock = new com.hellblazer.luciferase.common.time.TestClock(1_000L);
         var source = new ClockedBubble(clock);
         var dest = new ClockedBubble(clock);
         source.put(entityId);
@@ -197,7 +203,7 @@ class CrossProcessMigrationTest {
         var result = migration.migrate(entityId, source, dest).get(60, TimeUnit.SECONDS);
 
         assertFalse(result.success());
-        assertTrue(result.reason().contains("TIMEOUT") || result.reason().contains("PREPARE_FAILED"));
+        assertEquals("TIMEOUT", result.reason());
 
         // Verify metrics
         assertEquals(0, metrics.getSuccessfulMigrations());
@@ -218,8 +224,6 @@ class CrossProcessMigrationTest {
         var entityId = "test-entity-4";
         // Stateful bubbles on an injected clock: the late add advances the clock past the phase timeout
         // and the test can see where the entity ends up.
-        var clock = new com.hellblazer.luciferase.common.time.TestClock(1_000L);
-        migration.setClock(clock);
         var source = new ClockedBubble(clock);
         var dest = new ClockedBubble(clock);
         source.put(entityId);
@@ -536,7 +540,7 @@ class CrossProcessMigrationTest {
         // First attempt: destination partitioned (timeout)
         var source = createMockBubbleReference(sourceId, true);
         // A partition is a slow add that never succeeds: a late positive ack would commit (Luciferase-icedt).
-        var destPartitioned = new TestBubbleReference(destId, true, 150, true);
+        var destPartitioned = new TestBubbleReference(destId, true, clock, 150, true);
 
         var result1 = migration.migrate(entityId, source, destPartitioned).get(60, TimeUnit.SECONDS);
         assertFalse(result1.success());
@@ -602,17 +606,20 @@ class CrossProcessMigrationTest {
     private static class TestBubbleReference implements BubbleReference, TestableEntityStore {
         private final UUID    bubbleId;
         private final boolean reachable;
-        private final long    delayMs;
-        private final boolean failCommit;
+        private final TestClock clock;
+        private final long      costMs;
+        private final boolean   failCommit;
 
         TestBubbleReference(UUID bubbleId, boolean reachable) {
-            this(bubbleId, reachable, 0, false);
+            this(bubbleId, reachable, null, 0, false);
         }
 
-        TestBubbleReference(UUID bubbleId, boolean reachable, long delayMs, boolean failCommit) {
+        /** {@code costMs} is what each remove or add charges to {@code clock}; with no cost the clock may be null. */
+        TestBubbleReference(UUID bubbleId, boolean reachable, TestClock clock, long costMs, boolean failCommit) {
             this.bubbleId = bubbleId;
             this.reachable = reachable;
-            this.delayMs = delayMs;
+            this.clock = clock;
+            this.costMs = costMs;
             this.failCommit = failCommit;
         }
 
@@ -648,19 +655,25 @@ class CrossProcessMigrationTest {
 
         @Override
         public boolean removeEntity(String entityId) {
-            simulateDelay(delayMs);
+            charge();
             return reachable && !failCommit; // Fail if not reachable or failCommit set
         }
 
         @Override
         public boolean addEntity(EntitySnapshot snapshot) {
-            simulateDelay(delayMs);
+            charge();
             return reachable && !failCommit; // Fail if not reachable or failCommit set
         }
 
         @Override
         public boolean isReachable() {
             return reachable;
+        }
+
+        private void charge() {
+            if (costMs > 0) {
+                clock.advance(costMs);
+            }
         }
     }
 
@@ -741,11 +754,11 @@ class CrossProcessMigrationTest {
     }
 
     private BubbleReference createDelayedBubbleReference(UUID bubbleId, long delayMs) {
-        return new TestBubbleReference(bubbleId, true, delayMs, false);
+        return new TestBubbleReference(bubbleId, true, clock, delayMs, false);
     }
 
     private BubbleReference createFailingCommitBubbleReference(UUID bubbleId) {
-        return new TestBubbleReference(bubbleId, true, 0, true);
+        return new TestBubbleReference(bubbleId, true, null, 0, true);
     }
 
     private BubbleReference createRollbackFailingBubbleReference(UUID bubbleId) {

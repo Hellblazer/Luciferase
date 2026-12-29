@@ -44,6 +44,8 @@ import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.DoubleSupplier;
+import java.util.function.Predicate;
+import java.util.stream.Collectors;
 
 /**
  * One node of an {@link OwnershipSimulation} or of an {@link OwnershipNodeMain}, from one start to its stop: it moves the entities that {@link RunRule}
@@ -402,7 +404,7 @@ final class OwnershipNode implements OwnershipLog.Subscriber, ChoamOwnershipLog.
             move(seconds.getAsDouble());
             submit = decide(view, log.members()).stream().filter(b -> !keep(b)).toList();
             if (tick % SEND_AGAIN == 0) {
-                send();
+                send(id -> true);
             }
         } finally {
             log.lock().unlock();
@@ -462,7 +464,7 @@ final class OwnershipNode implements OwnershipLog.Subscriber, ChoamOwnershipLog.
     }
 
     private RunRule.NodeView view() {
-        return new RunRule.NodeView(true, self, maps, outbox, states, rejected);
+        return new RunRule.NodeView(true, self, maps, outbox, states, rejected, true);
     }
 
     /** The entry of the bubble the body is in, if another node hosts it. */
@@ -482,7 +484,8 @@ final class OwnershipNode implements OwnershipLog.Subscriber, ChoamOwnershipLog.
         ended.removeAll(over);
         var decision = SubmitRule.decide(
         new SubmitRule.Inputs(view(), creations.snapshot(), cells, false, space.placement(), random.nextLong(), null,
-                              tick, crossings, List.of(), List.of(), List.of(), List.of(), List.of(), over, view,
+                              tick, crossings, List.of(), List.of(), List.of(), List.of(), List.of(), false,
+                              List.of(), over, view,
                               choam,
                               MAX_UNDECIDED, MAX_BATCH_BYTES));
         outbox = decision.outbox();
@@ -565,8 +568,11 @@ final class OwnershipNode implements OwnershipLog.Subscriber, ChoamOwnershipLog.
         }
     }
 
-    private void send() {
-        states.toSend(maps).forEach(s -> mail.send(self, s.target(), OwnershipCodec.encode(s.message())));
+    private void send(Predicate<String> entities) {
+        states.toSend(maps)
+              .stream()
+              .filter(s -> entities.test(s.message().entityId()))
+              .forEach(s -> mail.send(self, s.target(), OwnershipCodec.encode(s.message())));
     }
 
     private Body body(OwnershipMap.Owned owned) {
@@ -617,8 +623,11 @@ final class OwnershipNode implements OwnershipLog.Subscriber, ChoamOwnershipLog.
         }
         build();
         takeUp();
-        if (result.moved().stream().anyMatch(m -> m.move().source().equals(self))) {
-            send();
+        // Only the states of these moves: those held from before go out again with the ticks. A node that is away has many.
+        var gone = result.moved().stream().map(m -> m.move()).filter(m -> m.source().equals(self))
+                         .map(m -> m.entityId()).collect(Collectors.toSet());
+        if (!gone.isEmpty()) {
+            send(gone::contains);
         }
     }
 

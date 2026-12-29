@@ -475,7 +475,7 @@
                 </configuration>
             </plugin></plugins></build>
         </profile>
-        <!-- The CHOAM cluster tests. Job test-batch-2 runs this after ci-batch-2. One surefire JVM,
+        <!-- The CHOAM cluster tests. Job test-batch-5 runs this. One surefire JVM,
              pinned here (scripts/check_ci_coverage.py, check 17, holds it): their clusters are CPU-bound,
              and beside other test JVMs their methods competed for the runner's 4 vCPUs. They do not run
              with the rest of consensus in ci-batch-4: beside them a 60 s-guarded test of that batch ran out
@@ -526,11 +526,11 @@
                         <include>**/consensus/committee/**/*Test.java</include>
                         <include>**/consensus/ownership/**/*Test.java</include>
                         <include>**/ghost/**/*Test.java</include>
-                        <!-- Moved from ci-batch-2 to make room in job test-batch-2, whose second step (ci-batch-5)
-                             had it close to its time limit (Luciferase-ut59r). Each test class belongs to
-                             exactly one batch (scripts/check-ci-coverage.sh fails on a class that two batches
-                             include): topology/metrics and topology/events are in ci-batch-1 (metrics,
-                             events). -->
+                        <!-- Moved from ci-batch-2 to make room in job test-batch-2, which then ran ci-batch-5
+                             as a second step and was close to its time limit (Luciferase-ut59r). Each test
+                             class belongs to exactly one batch (scripts/check-ci-coverage.sh fails on a class
+                             that two batches include): topology/metrics and topology/events are in ci-batch-1
+                             (metrics, events). -->
                         <include>**/simulation/integration/**/*Test.java</include>
                         <include>**/topology/*Test.java</include>
                         <include>**/animation/**/*Test.java</include>

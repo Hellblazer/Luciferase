@@ -29,6 +29,8 @@ public final class RunRule {
          * must not act on a half-replayed log, or on entities that the log no longer holds it to.
          */
         NOT_OPENED,
+        /** The node's lease is over ({@link Lease}): the others may have given it up. It sends nothing either. */
+        NO_LEASE,
         /** The identifier repeats another node's, or this node has rejected it before. */
         REJECTED_IDENTIFIER,
         /** The map names another owner, or the entity is not in the map and this node did not create it. */
@@ -59,9 +61,10 @@ public final class RunRule {
      * @param outbox   the node's run and its undecided batches
      * @param states   the states it has received, and those it holds for sending
      * @param rejected identifiers this node has rejected
+     * @param leased   whether the node holds its lease now, by the same maps ({@link Lease#held})
      */
     public record NodeView(boolean hasLog, Digest self, OwnershipMaps maps, Outbox outbox, HandoverStates states,
-                           Set<String> rejected) {
+                           Set<String> rejected, boolean leased) {
         public NodeView {
             Objects.requireNonNull(self, "self");
             Objects.requireNonNull(maps, "maps");
@@ -88,6 +91,9 @@ public final class RunRule {
         }
         if (!node.outbox().isOpen(node.self(), node.maps())) {
             return Verdict.NOT_OPENED;
+        }
+        if (!node.leased()) {
+            return Verdict.NO_LEASE;
         }
         var ownership = node.maps().ownership();
         var entry = ownership.owned(entityId).orElse(null);
