@@ -840,6 +840,9 @@ it counts padding members like any other.
   padding member or has no open run. These rules read no view; the command does,
   when it starts and again immediately before its first batch. Every other
   change belongs to the RDR on bubble placement (D12).
+- *Proposed on 2026-12-29.* A seed that gives each node a stretch of the
+  space-filling curve instead of hashed cells, and moves of whole regions: see
+  "Many bubbles on one machine".
 - *Lookup.* The node for a position is the one in the entry whose cell
   contains the position. A split refines a cell (RDR-018), so its bubbles stay
   on the node of the entry. Nothing here merges bubbles of two nodes.
@@ -882,7 +885,8 @@ run rule goes by the holding bubble. An entity that has left its cell and is not
 proposed, because of back-pressure, too few members or an absent target, goes on
 running. The bubbles that a split makes lie inside the cell of the entry and
 resolve to it. A node of phase 3 neither splits nor collapses a bubble; the RDR
-on splits and merges (D14) has to keep this rule.
+on splits and merges (D14) has to keep this rule, and so does a split inside a
+region, as proposed under "Many bubbles on one machine".
 
 *Run* means that the node computes behaviour, moves the entity, or lets anything
 act on it. The source stops running the entity before it sends the state, and
@@ -1474,7 +1478,8 @@ records it. It asks the other members for the newest backup of the evicted run
 with the evicted run as `source_run`:
 
 - each bubble of the evicted node goes whole to one member, the one that hosts
-  the fewest bubbles, and among equals one that hosts a neighbouring bubble.
+  the fewest bubbles, and among equals one that hosts a neighbouring bubble. A
+  different choice is proposed under "Many bubbles on one machine".
   Unlike an operator's command, a takeover can have several receiving nodes.
 - each entity goes to the member that gets the bubble which held it, by the
   backup, or by the map where the backup does not have the entity.
@@ -1537,6 +1542,306 @@ has not been measured on Delos 0.5.5, where a killed node left the view after 8
 to 9 seconds, against 2 to 3 on 0.5.3. With 20 seconds the entities are
 expected to run again 23 to 28 seconds after the death (estimated from decision
 times of 1 to 2.5 seconds).
+
+#### Many bubbles on one machine
+
+Proposed on 2026-12-29 at the owner's request (see "Decisions by the owner,
+2026-12-28"). Nothing of this section is built, and he has not ruled on it.
+
+A world has far more bubbles than machines. This section says which machine
+hosts which, how one machine divides its share, and how a share moves. Four
+words:
+
+- A *region* is one cell of the placement map with the bubble or bubbles in it.
+- A *machine* is one member of the cluster. Where the text above says node, a
+  machine is meant here.
+- A *worker* is one operating system process on a machine that runs regions.
+- A *stretch* is a set of regions that follow one another along the tetrahedral
+  space-filling curve, the order in which `TetreeKey` numbers the cells of one
+  level.
+
+*Two separate sizes.* Two things are chosen independently for the most part:
+
+| | How many machines | How a machine is divided |
+|---|---|---|
+| Chosen for | Surviving a crash | Processors, bandwidth, batching, isolation |
+| A crash loses for a while | The machine's whole share, 1/M of the world with M machines | One worker's regions |
+| Seen by the log | Yes: one member, one vote, one lease, one batch per tick | No |
+| Fixed cost | The member's traffic, about 1.1 MB a second whatever the number of entities (measured on Delos 0.5.5, five rented machines, 50 to 800 entities) | A process |
+
+They meet in three places. A bigger machine is a bigger loss. The other machines
+need room for a dead one's share, so none may be filled beyond (M−1)/M of what
+it can carry, 80% with five. And a region has to fit into the room that a
+receiver has left, so regions must stay small against a machine's share.
+
+*The processes of one machine are not members.* They die together, and CHOAM
+picks its committee by a hash that knows nothing of machines
+(`Context.bftSubset` in Delos). If each of two processes on each of five machines
+were a member, one machine would hold two of the four votes in about 62% of the
+committees, and its death would stop the log (computed for a uniform choice).
+More members do not help before there are 20: the committee stays at four.
+
+##### Inside a machine
+
+One small *host process* is the member. It has the identity, the log, the maps,
+the lease and the backups. The workers run the bubbles and compute the ticks.
+They have no identity and no vote, and the log does not know them.
+
+- *Isolation.* Host and workers talk over Unix domain sockets, or over VM
+  sockets where a worker runs in a virtual machine of its own. The messages are
+  the same. The kernel separates the memory of the processes; Delos adds nothing
+  to that.
+- *An entity that crosses between two workers* passes through the host process,
+  which decides at once. It needs no batch. Its borders are handled like those
+  between machines, with ghosts.
+- *The lease.* A worker asks the host how much of the lease is left and counts
+  from the moment it asked, so the answer can only be too short. It also stops
+  when its connection to the host ends.
+- *A worker that crashes or hangs.* The host ends the process, waits until the
+  operating system reports it gone, and starts its regions in another worker. The
+  host knows that it is dead, so no lease has to run out. Each worker gives the
+  host its state once a second, which is also what the host sends as the backup.
+  About a second of movement of that worker's entities is lost.
+- *The host process crashes.* That is the crash of the machine. It is kept small
+  for that reason.
+- *Which worker runs which region* is the machine's own business. It may change
+  this at any time and without the log. Dividing its stretch into shorter
+  stretches, one for each worker, keeps neighbours together at this level too.
+
+A machine with one worker is the node of phase 3 divided in two. Choice 10, one
+tick for all bubbles of a node, would then hold for each worker.
+
+*Delos.* What it has was read in its source and documentation on 2026-12-28:
+
+| Piece | State |
+|---|---|
+| Child domains (`ProcessContainerDomain`, `DelegatedDomain`) | Do not fit, and do not work yet by Delos's own list of known issues. A child runs inside its parent's process, also in a GraalVM isolate, so it is not protected from a crash of that process. It is made to be a member of a group of its own, with its own log. Children on different hosts form no group today |
+| Unix domain sockets | Work, with gRPC over them and tests. Delos does not check which process is at the other end, so the permissions of the socket file are the protection |
+| VM sockets | The transport exists, for Linux, with tests. No gRPC was found on top of it. They join a virtual machine and its host, not two virtual machines |
+
+##### What a handover costs
+
+| An entity goes | Log | Time |
+|---|---|---|
+| Between bubbles of one worker | No | None: the same tick |
+| Between workers of one machine | No | 0.1 ms for one entity, 0.36 ms for 1,000, 1.9 ms for 10,000 (median; 300 bytes each, over a Unix domain socket with the answer, a small benchmark on a shared 4-core machine), and the wait for the next tick, 10 ms at 100 ticks a second |
+| Between machines | Yes | Median pause 0.51 s and decision 1.04 s (five rented machines, Delos 0.5.5) |
+
+The benchmark has no gRPC and no simulation in it. The step that matters is the
+one to the log, so regions that exchange many entities belong on one machine.
+
+##### Each machine gets a stretch of the curve
+
+The seed as planned hashes each cell (`RendezvousOwnershipFunction`), which
+spreads neighbours over all machines. Proposed instead: the seed sorts the regions along
+the curve and cuts the line into one stretch for each machine that is not
+padding, of about equal load, or of equal numbers of regions where the load is
+not known. The members are taken in the order of their digests, so everyone who
+computes the seed gets the same one.
+
+Whether this is worth it was measured on the demo simulation, with the cells of
+edge 512 dealt to machines in several ways. The big world has an edge of 2048,
+384 cells and about 7,800 entities, two runs of five minutes. The small one has
+an edge of 1024, 48 cells and about 2,000 entities, one run of ten minutes.
+
+| Five machines | Entities changing cells that also change machine: big, big, small | Busiest machine against the mean |
+|---|---|---|
+| Each cell hashed | 80%, 80%, 83% | 1.20, 1.20, 1.50 |
+| Groups of 4 along the curve, hashed | 44%, 44%, 40% | 1.32, 1.32, 1.86 |
+| The same, at most 1.25 times the mean load at the start | 44%, 44%, 39% | 1.27, 1.24, 1.68 |
+| Groups of 16 along the curve, hashed | 28%, 28%, too few cells | 1.57, 1.58 |
+| **One stretch for each machine** | **20%, 17%, 34%** | 1.30, 1.28, 1.57 |
+| The best grouping a search found that knew the whole run | 11%, 11%, 21% | 1.26, 1.26, 1.47 |
+
+With ten machines in the first big run it was 90% hashed, 27% for stretches and
+18% for the search. The search is not proven to be the best possible.
+
+The number matters. In the big world about 1,700 entities changed cells each
+second, so 80% are 1,360 decisions a second and 20% are 340. The most that was
+measured on the rented machines is 130 a second, and where their limit lies is
+not known. The count takes every change of cell, also of an entity that goes
+back and forth at a border.
+
+Does a stretch work with Luciferase's keys?
+
+- *One range of keys.* At one level, yes: the regions of a stretch are one range
+  of `TetreeKey`s. The key of a cell is the key of its parent with six bits
+  added, checked for all 3,072 cells of edge 256 in the big world. All cells below a region
+  are therefore one range at each level, and a split changes no border.
+- *Regions of different size.* `TetreeKey.compareTo` compares the level first.
+  It does not give the order along the curve for keys of different levels. The
+  seed uses one level, so this does not arise in it.
+- *Compact.* Mostly. The five stretches of the big world had one or two pieces
+  each that hang together through faces, and up to three with ten machines.
+  Burstedde, Holke and Isaac give a bound for tetrahedra that grows with the
+  depth of the refinement (at most 2L + 1 pieces, "Bounds on the number of
+  discontinuities of Morton-type space-filling curves", Theorem 2). Mesh codes
+  divide their work in this way, with weights for uneven load (t8code; Holke,
+  "Scalable Algorithms for Parallel Tree-based Adaptive Mesh Refinement with
+  General Element Types", arXiv 1803.04970, section 3).
+
+*Open: how a place is addressed.* The owner has asked whether a hierarchical
+address in the manner of Ted Nelson's tumblers fits the curve, with a bubble as
+a span on one global line. That is studied on its own. Until it is settled this
+section fixes only that the regions have an order along the curve and that a
+machine is not part of a region's address. The placement map goes on naming a
+machine for each region, so it can hold any layout.
+
+*Consistent hashing* is the other candidate, and the owner asked for it too. It
+needs no agreement on the seed, and when a machine dies only that machine's
+regions move. A stretch has both properties here, because the placement is in the
+log in any case. Hashing groups of cells keeps neighbours together, but groups
+large enough to come near the stretches make the load uneven, and a load bound
+mends only part of it. It stays where locality has no value: rendezvous hashing
+goes on choosing the two members that hold a machine's backup.
+
+##### Who arranges the layout
+
+The members do, without a central scheduler. Two ways were weighed:
+
+- *Compute alike.* Every member computes the same layout from the same figures
+  in the log. A small change in the figures can then move many regions at once,
+  and a machine may have to give up a region that it is not ready to give.
+- *Propose and order.* A machine proposes one move of its own regions, and the
+  log accepts it if nothing about those regions has changed since.
+
+The second is proposed. Only the machine that runs a region can close its border
+and back it up, and the check needs no more than the region's epoch (below). So
+that the proposals are sensible, every machine puts a few figures into its
+batches: entities and time per tick for its share, and what crosses each end of
+its stretch. No rule reads them, so a wrong figure can cause a bad proposal and
+never a wrong owner.
+
+*Balance.* Two machines that are neighbours on the curve shift the border
+between them: the busier one gives regions at that end to the other, all in one
+batch. To keep it from going back and forth, a border rests after a shift, a
+machine takes part in one shift at a time, a shift has to relieve the busier one
+by a set part of the mean load, and no receiver is filled beyond the room that is
+kept for a crash.
+
+Replayed with a rest of 30 seconds and a gain of a tenth of the mean, this made
+3.6 shifts a minute in the big world, of about 200 entities each. Crossings
+stayed the same (20% and 18%), but the balance hardly improved: from 1.30 to
+1.20 in one run and from 1.28 to 1.27 in the other. It did not come to rest in
+five minutes. A search that let every machine give away any single cell was
+worse; crossings in the small world rose from 34% to over 50%. So the stretch
+itself does nearly all of the work. Automatic shifts come last, after shifts that
+an operator asks for.
+
+##### Moving a region
+
+By the rules above, moving a region means one move for each of its entities,
+because the ownership map names a node for each entity. A thousand entities are
+300 KB in the log. With the change below it is one entry for each region.
+
+- *The owner follows the region.* The ownership map names the region of an
+  entity, and no longer the node. The owner is the machine on which the
+  placement map puts that region. For an entity that never moved, it is the
+  region that holds it.
+- *Epoch.* The placement map holds for each region its machine, that machine's
+  run when it got the region, an *epoch* that goes up by one with each move, and
+  a wait like that of an entity: who owes the region's state, from which run,
+  for which epoch.
+- *Fence.* Every move and removal of an entity names its region and the epoch.
+  The log skips it if the epoch is not the current one. That stops an old host
+  from giving away what it no longer has.
+
+A machine moves regions, one or many, in these steps:
+
+1. It *closes the border* around them. An entity that crosses it from now on
+   goes through the log, even to another region of the same machine.
+2. It waits until none of its own moves is undecided, no entity in its regions
+   waits for a state, and a backup taken after step 1 is confirmed.
+3. It proposes one batch: for each region the epoch and the receiver, and a
+   short correction for each entity that the ownership map places on the other
+   side of the border from where it is. The log takes all of it or nothing.
+4. It runs the regions until it applies the batch. Then it stops them and sends
+   the states of all of them together.
+5. The receiver starts them when it has the states. It reports the arrival once
+   a backup that holds them is confirmed.
+
+A crossing into a region that has moved meanwhile is still valid, because it
+names a region and not a machine. An operator can ask a machine to give away all
+its regions before maintenance; that is the same entry many times.
+
+The pause of a moved region is one message long, plus the start at the
+receiver. It has not been measured.
+
+##### When a machine dies
+
+The takeover above keeps its lease, its eviction and its backups. Three things
+change:
+
+- *The same entry.* A dead machine's regions change hands by the entry of a
+  region move, all in one batch, instead of one move for each entity. The entry
+  names one backup by its run and tick, and all new hosts start from that one.
+  It keeps a wait for a third machine, unless the backup shows that the state had
+  arrived.
+- *The right run.* The placement map says in which run a region was given to its
+  machine, and the takeover uses a backup of that run. A machine that restarts
+  and dies again before it has its regions back would otherwise leave an empty
+  newer backup, and its entities would be lost. The takeover as designed on
+  2026-12-28 asks for the backup of the evicted run, or for that of the last run,
+  and has this gap. The two members that hold backups therefore keep the newest
+  complete one of each run, not only of the last. They drop that of an earlier
+  run once the maps name the run no more: no region is recorded for it, and no
+  state is awaited from it. If the run left no backup, the takeover still
+  happens, and goes on from what the maps hold.
+- *Who takes over.* "The member with the fewest bubbles" is replaced. The table
+  shows the choices, by the same replay in the big world, as the mean over the
+  machine that dies and the time.
+
+| Who gets the dead machine's stretch | Busiest survivor against the mean before | Regions that move | Crossings afterwards |
+|---|---|---|---|
+| Its two neighbours on the curve | 1.71 and 1.73, at worst 2.59 | 20% | 16% and 14% |
+| **All survivors, one piece of the stretch each** | 1.27 and 1.33, at worst 1.72 | 20% | 20% and 18% |
+| All, with new stretches for everyone | 1.27, at worst 1.30 | 39% and 41% | 16% and 14% |
+| Each region by hash | 1.46 and 1.52, at worst 1.98 | 20% | 30% and 29% |
+
+With five machines the four survivors must carry 1.25 on average. One piece for
+each survivor comes close to that and moves nothing else, so it is proposed: the
+least busy survivor gets the longest piece. A machine then has two stretches for
+a while. Giving the stretch to the two neighbours would keep the layout tidier
+and need up to twice the room on each machine.
+
+##### Splits and merges inside a region
+
+D14 sends splits and merges to CHOAM in an RDR of their own. That is narrowed:
+
+- A split or a collapse whose cells all lie inside one region needs no log. The
+  other machines know the region and not its bubbles. It has to keep the
+  clearance that RDR-024 asks for, and the smallest leaf is fixed for the world,
+  since the distance limit L is computed from it.
+- Changing the set of regions, dividing one or joining eight, still needs the
+  log, even when all of them are on one machine. That stays with the separate
+  RDR.
+
+##### What was checked, and what was not
+
+The rules for moving regions and for the takeover were run in a small model on
+2026-12-29, with random schedules: three machines, three regions, one entity,
+restarts, up to two crashes or cut-offs, and each machine applying the log at its
+own pace.
+
+- With the rules as written: 37,245 schedules with 79,199 proposed moves and
+  18,918 takeovers. No two machines ran the entity, and it was running at the end
+  of each.
+- Earlier versions of the rules failed in 1 to 13 of 10,000 schedules: the entity
+  was in the end run by nobody. The rule on the run of a backup and the takeover
+  without a backup come from those.
+- With one rule broken, the model finds the fault: no epoch, an open border, a
+  takeover that ends every wait, an arrival reported before its backup, no
+  corrections, states sent one by one, the backup of the wrong run. Without the
+  condition in step 2 that no entity waits for a state it found none in 17,453
+  schedules, so that condition may be more than is needed.
+
+The model is no proof. It takes the argument for the lease from the section
+above, puts the content of the backup into the takeover entry instead of
+fetching it afterwards, and has no removals, tombstones, checkpoints or second
+entity. A TLA+ model of the full rules comes before any code.
+
+Not measured: workers in separate processes under the real simulation, the state
+of a region on the wire, and any of this on more than one machine.
 
 #### The operator's entry point
 
@@ -2278,12 +2583,30 @@ steps.
    its own, and the limit on `seen`.
 5. The kill test under "Test Plan", first in the simulation of several nodes.
 
+### Phase 6: Regions along the curve
+
+Proposed on 2026-12-29, after phase 5 in this order. The seed of step 1 can go
+into phase 3 on its own, since it changes no rule.
+
+1. The seed by stretches of the curve.
+2. A TLA+ model of the region rules, then the rules as pure logic on the scripted
+   log: owner by region, epoch, region wait, the takeover by regions. `format`
+   goes up by one. If this is accepted before phase 5 is built, phase 5 builds
+   the takeover in this form at once, and there is one new world instead of two.
+3. The move of a region in the node, and the operator's requests to move regions
+   and to empty a machine.
+4. The figures on load and border traffic in the batches.
+5. The host process and its workers over Unix domain sockets.
+6. Splits and collapses inside a region.
+7. Shifts of a border by the machines themselves, if the figures of step 4 show
+   that they are worth it.
+
 ### After this plan
 
 Named here so that nobody looks for them in a phase: splits and merges on CHOAM,
 with how far a collapse may go and the test of a split under a placement entry
-(D14), durable storage of entities (D6), and changes of bubble placement, apart
-from a reassignment or a takeover (D12), each designed on its own; in Delos, the
+(D14; splits inside a region are proposed for phase 6), durable storage of entities (D6), and changes of bubble placement, apart
+from a reassignment, a takeover or the moves proposed for phase 6 (D12), each designed on its own; in Delos, the
 accessor for the view identifier and the repair of `deregister` (D13). Resuming
 the log after a full stop (D5) is not among these: phase 3 waits for it (see
 "Prerequisites"). One node restarts from its stored blocks, the other defect D5
@@ -2543,6 +2866,20 @@ or a time.
 - **Scenario** (five processes, real CHOAM): one is killed. **Verify**: within 30
   seconds all entities run again, none was run by two nodes, none is missing, and
   none went back by more than 2 seconds.
+- **Scenario** (phase 6): a machine proposes to move two regions while an entity
+  crosses between one of them and a third region that stays. **Verify**: the
+  entity runs on one machine only, and is where the border says.
+- **Scenario** (phase 6): a machine that has given a region away proposes a move
+  of an entity in it, with the old epoch. **Verify**: the log skips it.
+- **Scenario** (phase 6): a machine sends a moved region and crashes before the
+  receiver reports the arrival. **Verify**: the entities run at the receiver from
+  the sent state or from the backup of the sender, and once.
+- **Scenario** (phase 6): a machine dies, starts again, and dies before it has its
+  regions back. **Verify**: the takeover uses the backup of the run that had the
+  regions, and no entity is lost.
+- **Scenario** (phase 6, separate processes): a worker is killed. **Verify**: its
+  regions run again in another worker, the log has no entry about it, and the
+  regions of the other workers did not stop.
 - **Scenario** (real CHOAM, in process): five nodes tick, and the behaviour of
   their entities moves them between nodes under load; one is removed from the
   view and one joins. **Verify**: I2 to I5.
@@ -2628,7 +2965,8 @@ the choices under "Choices for the owner at acceptance". "Established in phase
   started. This repository switches when it takes that release.
 - **D14. Splits and merges.** "CHOAM for splits and merges too, in their own
   RDR". They move from the committee vote of RDR-020 to CHOAM in a separate RDR
-  after phase 3.
+  after phase 3. Proposed on 2026-12-29: splits and merges inside one placed
+  region need no log.
 - **D15. Bubble placement.** "record placement in the CHOAM log, fix the
   criticals".
   - *Proposed realisation.* Which node hosts a bubble is a fact in the log,
@@ -3192,6 +3530,30 @@ own time, and leases counted in steps.
 Backups, bubble placement, clocks of different rates and suspended machines are
 not in the model, and it says nothing about code.
 
+### Many bubbles on one machine
+
+He asked for this amendment as a draft for review, with "yes, please". It was
+to narrow D14, keep neighbouring bubbles on one machine, and allow planned moves
+between machines. He gave these directions with it (his words, 28 and 29
+December in UTC):
+
+- *Two sizes.* "we have to scale for machine crash seperately from how we scale
+  for bandwidth/batching/concentration and we can also divide each machine
+  boundary into multiple processes."
+- *Isolation.* "the idea is that we want process isolation, but we can use domain
+  and vm sockets".
+- *Mobility.* "I think we *also* want to model these processes such that we can
+  essentially make them mobile within the cluster? obvously too mobile means
+  insanity".
+- *Who decides.* "given that each member knows the same map (members) can they
+  also not optimize their topology of "hosting"".
+- *Hashing.* "can't we leverage consistent hashing for this?"
+- *Stretches of the curve.* "this is literally what I was hoping would be at
+  least feasable".
+
+These are directions and questions, not rulings. How the section "Many bubbles on
+one machine" meets them is proposed; choices 18 to 24 list what he has to decide.
+
 ## Finalization Gate
 
 ### Choices for the owner at acceptance
@@ -3251,6 +3613,24 @@ The owner has not ruled on these. Accepting the RDR accepts them.
 17. Two processes on copies of one identity directory are the second exception
     to "at most one owner", after a reassignment while the lost node still runs
     (D3, D17).
+
+The next seven were added on 2026-12-29 and are not accepted. They are the
+proposal of "Many bubbles on one machine".
+
+18. One member for each machine. Its other processes have no vote and are not in
+    the log.
+19. The seed gives each machine one stretch of the space-filling curve instead of
+    hashed cells. This replaces the resolver in choice 1.
+20. The owner of an entity follows the region that holds it, each region has an
+    epoch, and one log entry moves a region. This replaces the node in each entry
+    of the ownership map.
+21. Machines propose moves of their own regions and the log orders them. Nothing
+    computes the layout for all.
+22. A dead machine's stretch goes in pieces to all survivors.
+23. Splits and collapses inside one region need no log. This narrows D14 and ends
+    choice 16 in phase 6.
+24. Shifts for balance start as an operator's request and become automatic only
+    if measurements show a gain.
 
 ### Contradiction Check
 
@@ -3313,7 +3693,8 @@ to node wiring. In scope: the placement map, its seed and its change by a
 reassignment (proposed under D15), the node's tick, and the operator's entry
 point. Out of scope: every other change of placement, moving of whole bubbles,
 `BubbleMigrator` and its defects, ghost exchange between nodes, durable
-entity stores, and splits and merges.
+entity stores, and splits and merges. The amendment proposed on 2026-12-29 would
+bring moves of regions, and splits inside a region, into scope as phase 6.
 
 ### Cross-Cutting Concerns
 
@@ -3398,3 +3779,7 @@ because the owner decides on them.
   node that cannot reach the log stops its entities ("Yes, stop after about 20
   s"; "yest to all 3"). Added: "Taking over a dead node's entities", phase 5 and
   its scenarios. D10 is amended. No code changes with it.
+- 2026-12-29: Proposed, for the owner's review: many bubbles on one machine.
+  Added: "Many bubbles on one machine", phase 6 and its scenarios, his directions
+  of the day, and choices 18 to 24. D14 would be narrowed to changes of the set of
+  regions. How a place is addressed is left open. No code changes with it.
