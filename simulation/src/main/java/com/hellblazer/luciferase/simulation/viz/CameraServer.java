@@ -11,12 +11,20 @@ package com.hellblazer.luciferase.simulation.viz;
 import com.hellblazer.luciferase.simulation.viz.camera.CameraFeed;
 import com.hellblazer.luciferase.simulation.viz.camera.CameraFeedReader;
 import com.hellblazer.luciferase.simulation.viz.camera.CameraStream;
+import com.hellblazer.luciferase.simulation.viz.camera.CameraWorld;
 import io.javalin.Javalin;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.io.IOException;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.ServerSocket;
 import java.nio.file.Path;
+import java.util.Arrays;
+import java.util.List;
 import java.util.Map;
+import java.util.stream.Collectors;
 
 /**
  * The cameras in a process of their own: it follows a simulation on the same machine through a {@link CameraFeed} and serves
@@ -33,7 +41,13 @@ import java.util.Map;
  * {@code camera.feed} is the simulation's socket file. The port is the first argument or {@code camera.port} (default
  * {@value #DEFAULT_PORT}; 0 picks a free one on {@code 127.0.0.1}). {@code camera.worldPort} is the demo's port, for the button that leads
  * back to its page; without it the button leads nowhere. {@code GET /api/health} tells how many cameras there are, whether
- * there is a simulation, and its last tick that was shown.
+ * there is a simulation, its last tick that was shown, and how many camera servers of other machines are connected.
+ * <p>
+ * <b>A world on several machines</b> has a camera server on each. {@code camera.peers} lists where they listen for each
+ * other, {@code host:port} with commas between, the same list everywhere. {@code camera.areaPort} is the port this one
+ * listens at, and {@code camera.areaHost} the address of this machine it binds (default {@code 127.0.0.1}). Whoever reaches
+ * that port sees the whole world without being asked who it is, so it belongs on a private network. {@code camera.address} is where
+ * browsers find this server, as in {@code wss://one.example.org}: browsers go from one server to the next as their cameras do.
  *
  * @author hal.hildebrand
  */
@@ -44,18 +58,31 @@ public final class CameraServer implements AutoCloseable {
     private static final Logger log = LoggerFactory.getLogger(CameraServer.class);
 
     private final CameraStream     stream = new CameraStream();
+    private final CameraWorld      world;
     private final CameraFeedReader reader;
     private final Javalin          app;
 
-    private CameraServer(int port, Path feed, int worldPort) {
-        reader = new CameraFeedReader(feed, stream);
+    /**
+     * The camera servers of the other machines.
+     *
+     * @param listener where they connect to this one; closed with the server
+     * @param address  where browsers find this one, or an empty string: they are then not sent here
+     * @param at       where the others listen. This one may be among them
+     */
+    public record Others(ServerSocket listener, String address, List<InetSocketAddress> at) {
+        static final Others NONE = new Others(null, "", List.of());
+    }
+
+    private CameraServer(int port, Path feed, int worldPort, Others others) {
+        world = new CameraWorld(stream, others.listener(), others.address(), others.at());
+        reader = new CameraFeedReader(feed, world);
         app = Javalin.create(config -> {
             config.staticFiles.add("/web");
             EphemeralPortBinding.bindLoopbackWhenEphemeral(config, port);
         });
         app.get("/", ctx -> ctx.redirect("/predator-prey-camera.html"));
         app.get("/api/health", ctx -> ctx.json(Map.of("status", "ok", "cameras", stream.size(), "simulation", reader.connected(),
-                                                      "tick", reader.tick())));
+                                                      "tick", reader.tick(), "others", others())));
         app.ws("/ws/camera", stream::configure);
         if (worldPort != 0) {
             redirect(app, "/predator-prey-grid.html", worldPort);
@@ -71,8 +98,13 @@ public final class CameraServer implements AutoCloseable {
      * @param worldPort the port of this machine that shows the whole world, or 0
      */
     public static CameraServer start(int port, Path feed, int worldPort) {
-        var server = new CameraServer(port, feed, worldPort);
+        return start(port, feed, worldPort, Others.NONE);
+    }
+
+    /** Like {@link #start(int, Path, int)}, for a world on several machines. */
+    public static CameraServer start(int port, Path feed, int worldPort, Others others) {
         EphemeralPortBinding.requireLoopbackPortFree(port);
+        var server = new CameraServer(port, feed, worldPort, others);
         server.app.start(port);
         server.reader.start();
         log.info("Cameras: http://localhost:{}/predator-prey-camera.html", server.port());
@@ -87,6 +119,11 @@ public final class CameraServer implements AutoCloseable {
         });
     }
 
+    /** How many camera servers of other machines are connected. */
+    public int others() {
+        return world.others();
+    }
+
     public int port() {
         return app.port();
     }
@@ -94,8 +131,46 @@ public final class CameraServer implements AutoCloseable {
     @Override
     public void close() {
         reader.close();
+        world.close();
         app.stop();
         stream.stop();
+    }
+
+    /** The others that the properties name, or none. */
+    static Others othersFrom(Map<String, String> properties) throws IOException {
+        var peers = properties.get("camera.peers");
+        var areaPort = properties.get("camera.areaPort");
+        if (peers == null && areaPort == null) {
+            return Others.NONE;
+        }
+        if (peers == null || areaPort == null) {
+            throw new IllegalArgumentException("camera.peers and camera.areaPort need each other");
+        }
+        var at = Arrays.stream(peers.split(",")).map(String::strip).map(peer -> {
+            int colon = peer.lastIndexOf(':');
+            if (colon < 1) {
+                throw new IllegalArgumentException("camera.peers: no host:port in \"" + peer + "\"");
+            }
+            return InetSocketAddress.createUnresolved(peer.substring(0, colon), portOf("camera.peers", peer.substring(colon + 1)));
+        }).toList();
+        int port = portOf("camera.areaPort", areaPort);
+        var address = properties.getOrDefault("camera.address", "");
+        if (!address.isEmpty() && !address.matches("wss?://[^/?#]+")) {
+            throw new IllegalArgumentException("camera.address: \"" + address + "\" is not like wss://one.example.org");
+        }
+        return new Others(new ServerSocket(port, 50, InetAddress.getByName(properties.getOrDefault("camera.areaHost", "127.0.0.1"))), address, at);
+    }
+
+    private static int portOf(String property, String value) {
+        try {
+            int port = Integer.parseInt(value);
+            if (port > 0 && port < 65536) {
+                return port;
+            }
+        } catch (NumberFormatException e) {
+            // Said below
+        }
+        throw new IllegalArgumentException(property + ": \"" + value + "\" is not a port");
     }
 
     public static void main(String[] args) throws InterruptedException {
@@ -106,7 +181,16 @@ public final class CameraServer implements AutoCloseable {
             return;
         }
         int port = args.length > 0 ? Integer.parseInt(args[0]) : Integer.getInteger("camera.port", DEFAULT_PORT);
-        try (var server = start(port, Path.of(feed), Integer.getInteger("camera.worldPort", 0))) {
+        Others others;
+        try {
+            var properties = System.getProperties();
+            others = othersFrom(properties.stringPropertyNames().stream().collect(Collectors.toMap(name -> name, properties::getProperty)));
+        } catch (IllegalArgumentException | IOException e) {
+            System.err.println("Not starting: " + e.getMessage());
+            System.exit(2);
+            return;
+        }
+        try (var server = start(port, Path.of(feed), Integer.getInteger("camera.worldPort", 0), others)) {
             Thread.currentThread().join();
         }
     }

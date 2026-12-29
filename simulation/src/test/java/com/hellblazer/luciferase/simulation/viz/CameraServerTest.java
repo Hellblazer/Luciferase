@@ -207,17 +207,17 @@ class CameraServerTest {
             feed.publish(frame);
             assertFalse(feed.wanted());
 
-            var hello = ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN);
+            var hello = ByteBuffer.allocate(20).order(ByteOrder.LITTLE_ENDIAN);
             read(good, hello);
             assertEquals(512f, hello.getFloat(4));
             for (int tick = 2; tick < 5; tick++) {
                 good.write(ByteBuffer.allocate(1));
                 await("the good one's request is there", feed::wanted);
                 feed.publish(CameraFrame.of(tick, crowd(3)));
-                var got = ByteBuffer.allocate(12 + 3 * 17).order(ByteOrder.LITTLE_ENDIAN);
+                var got = ByteBuffer.allocate(8 + 12 + 3 * 17).order(ByteOrder.LITTLE_ENDIAN);
                 read(good, got);
-                assertEquals(tick, got.getLong(0));
-                assertEquals(3, got.getInt(8));
+                assertEquals(tick, got.getLong(8));
+                assertEquals(3, got.getInt(16));
             }
         }
     }
