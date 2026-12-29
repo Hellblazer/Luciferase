@@ -1544,11 +1544,20 @@ decides nothing after a member stops, or the other members stop too. Measured on
 five machines with two cores each, in single short runs: at most 2.0 seconds on
 Delos 0.5.5 and 1.2 on its main branch (a336571) after one of five was killed.
 Without a failure it was up to 4.0 and 7.6 seconds, and on nodes that had just
-come back 10.9 and 12.8 on the main branch. So 20 seconds hold, and leave little
-room for less. On 0.5.5 a killed node left the view after 8 to 9 seconds, against
-2 to 3 on 0.5.3. With 20 seconds the entities are
+come back 10.9 and 12.8 on the main branch. On 0.5.5 a killed node left the view
+after 8 to 9 seconds, against 2 to 3 on 0.5.3. With 20 seconds the entities are
 expected to run again 23 to 28 seconds after the death (estimated from decision
 times of 1 to 2.5 seconds).
+
+So 20 seconds are enough after a death. They are not enough for a stall in the
+block store: H2 compacts its file while it holds the lock that storing a block
+needs. The Delos project reproduced this and saw one block wait 30.3 seconds, and
+at most 39 ms without the compaction. It can happen on any node at any time. The
+rules stay safe then. The node stops its entities, and they run again by
+themselves once it applies a recent batch of its own. If its batches don't reach
+the others either, it is evicted and its entities are taken over. But a part of
+the world stands still without need. So no node uses the lease before Delos has
+fixed this, or the lease is made longer than the stall.
 
 #### Many bubbles on one machine
 
@@ -2581,7 +2590,8 @@ steps.
 
 1. Measure the longest time without a decision after one of five members is
    killed, on the Delos version in use, and set the lease from it. Done on
-   2026-12-28; the lease stays at 20 seconds.
+   2026-12-28: 20 seconds are enough after a death, but not for the stall of the
+   block store (see "The times"). That has to be fixed in Delos before step 5.
 2. The rules, as pure logic on the scripted log: the count of beats, the silent
    entry, the eviction and its leader, several receiving nodes, a release that
    carries a state, the checkpoint form. `format` goes up by one, so this is a
