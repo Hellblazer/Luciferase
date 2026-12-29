@@ -1,5 +1,7 @@
 # TLA+ models
 
+**Last Updated**: 2026-12-29
+
 Small models of rules in this repository, checked with TLC. A model that passes shows that the rules hold within its
 bounds. It does not show that the Java does the same.
 

@@ -1,5 +1,7 @@
 # Regions that change hands
 
+**Last Updated**: 2026-12-29
+
 [RegionTakeover.tla](RegionTakeover.tla) models the rules of
 [RDR-025](../../docs/rdr/RDR-025-one-migration-path-on-fireflies.md) under "Moving a region", "When a machine dies" and
 "Backups". Nothing of them is in the Java yet. It is made to come before the code.
