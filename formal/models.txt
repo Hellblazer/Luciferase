@@ -1,0 +1,41 @@
+# directory/Specification  configuration  expected: holds, or the invariant that is violated
+
+# Everything that can happen within the limits
+ownership/RegionTakeover  Moves             holds
+ownership/RegionTakeover  MovesCut          holds
+ownership/RegionTakeover  Arrivals          holds
+ownership/RegionTakeover  Crossings         holds
+ownership/RegionTakeover  Removals          holds
+ownership/RegionTakeover  Restarts          holds
+
+# The same without one rule
+ownership/RegionTakeover  OpenBorder        OneRuns
+ownership/RegionTakeover  NoEpoch           OneRuns
+ownership/RegionTakeover  EarlyArrival      NotLost
+ownership/RegionTakeover  EndWait           NotLost
+ownership/RegionTakeover  LastRunOnly       BackupStays
+ownership/RegionTakeover  NoTombstone       StaysRemoved
+ownership/RegionTakeover  NoFix             Fresh
+
+# A rule that the model does not need
+ownership/RegionTakeover  OneByOne          holds
+
+# One course of events each: with all rules, without the one that it is about, and whether its end is reached
+ownership/Paths           Split             holds
+ownership/Paths           SplitWithout      OneRuns
+ownership/Paths           SplitReach        NotDone
+ownership/Paths           OldBackup         holds
+ownership/Paths           OldBackupWithout  OneRuns
+ownership/Paths           OldBackupReach    NotDone
+ownership/Paths           Removal           holds
+ownership/Paths           RemovalWithout    StaysRemoved
+ownership/Paths           RemovalReach      NotDone
+ownership/Paths           Source            holds
+ownership/Paths           SourceWithout     StaysRemoved
+ownership/Paths           SourceReach       NotDone
+ownership/Paths           Restart           holds
+ownership/Paths           RestartWithout    NotLost
+ownership/Paths           RestartReach      NotDone
+ownership/Paths           Astray            holds
+ownership/Paths           AstrayWithout     Fresh
+ownership/Paths           AstrayReach       NotDone
