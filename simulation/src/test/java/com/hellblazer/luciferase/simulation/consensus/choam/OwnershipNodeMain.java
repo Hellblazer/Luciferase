@@ -258,7 +258,7 @@ final class OwnershipNodeMain {
             NetworkNode member = null;
             try {
                 node = new OwnershipNode(records, new Incarnation(self, start), log, new SecureRandom().nextLong(),
-                                         OwnershipNode.Fault.NONE, this::send, steering());
+                                         OwnershipNode.Fault.NONE, this::send, steering(), null);
                 var receiver = node;
                 member = new NetworkNode(plan, index, directory, bind, log, this::viewed,
                                          (from, message) -> sound(() -> receiver.receive(from, message)),

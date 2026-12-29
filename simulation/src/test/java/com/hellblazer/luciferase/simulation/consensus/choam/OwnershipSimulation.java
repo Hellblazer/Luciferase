@@ -31,6 +31,7 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 import java.util.stream.Stream;
 
@@ -54,25 +55,30 @@ final class OwnershipSimulation implements AutoCloseable {
      * @param start     how long the views, the chain and the nodes' runs may each take to start
      * @param choam     the settings of CHOAM
      * @param fault     what every node does wrong
+     * @param recovery  how the nodes take over from one that dies; null if they do not
      */
     record Settings(int nodes, int entities, double speed, Duration tick, Duration roundTrip, Duration timeout,
-                    Duration start, ChoamSettings choam, OwnershipNode.Fault fault) {
+                    Duration start, ChoamSettings choam, OwnershipNode.Fault fault, OwnershipNode.Recovery recovery) {
 
         static Settings of(int nodes, int entities) {
             return new Settings(nodes, entities, 0.1, Duration.ofMillis(50), Duration.ZERO, Duration.ofSeconds(5),
-                                Duration.ofSeconds(30), ChoamSettings.standard(), OwnershipNode.Fault.NONE);
+                                Duration.ofSeconds(30), ChoamSettings.standard(), OwnershipNode.Fault.NONE, null);
         }
 
         Settings withRoundTrip(Duration roundTrip) {
-            return new Settings(nodes, entities, speed, tick, roundTrip, timeout, start, choam, fault);
+            return new Settings(nodes, entities, speed, tick, roundTrip, timeout, start, choam, fault, recovery);
         }
 
         Settings withStart(Duration start) {
-            return new Settings(nodes, entities, speed, tick, roundTrip, timeout, start, choam, fault);
+            return new Settings(nodes, entities, speed, tick, roundTrip, timeout, start, choam, fault, recovery);
+        }
+
+        Settings withRecovery(OwnershipNode.Recovery recovery) {
+            return new Settings(nodes, entities, speed, tick, roundTrip, timeout, start, choam, fault, recovery);
         }
 
         Settings withFault(OwnershipNode.Fault fault) {
-            return new Settings(nodes, entities, speed, tick, roundTrip, timeout, start, choam, fault);
+            return new Settings(nodes, entities, speed, tick, roundTrip, timeout, start, choam, fault, recovery);
         }
     }
 
@@ -131,7 +137,8 @@ final class OwnershipSimulation implements AutoCloseable {
         var before = nodes.get(member);
         var incarnation = new Incarnation(member, before == null ? 0 : before.incarnation().start() + 1);
         nodes.put(member, new OwnershipNode(history, incarnation, log, seeds.getAndIncrement(),
-                                            settings.fault(), this::carry));
+                                            settings.fault(), this::carry, OwnershipNode.Steering.NONE,
+                                            settings.recovery()));
         return log;
     }
 
@@ -265,6 +272,18 @@ final class OwnershipSimulation implements AutoCloseable {
         require(await(within, node(index)::open), "The node did not open a new run: " + describe());
     }
 
+    /** Whether each entity runs on a node that is up, on any but the one at the index. */
+    boolean allRunWithout(int index) {
+        var without = node(index).incarnation().node();
+        var run = new HashSet<String>();
+        glances().forEach((node, glance) -> {
+            if (!node.equals(without)) {
+                run.addAll(glance.running());
+            }
+        });
+        return run.containsAll(creators.keySet());
+    }
+
     /** Wait until the views of the other running nodes have left out this one, which is stopped or cut off. */
     void awaitLeftOut(int index, Duration within) {
         var others = cluster.running().stream().filter(n -> n.index() != index).toList();
@@ -324,10 +343,16 @@ final class OwnershipSimulation implements AutoCloseable {
      */
     Tally settle(Duration within) {
         moving = false;
-        require(await(within, () -> settled(glances())), "The nodes did not settle: " + describe());
-        var glances = glances();
-        require(settled(glances), "The nodes went on after they had settled: " + describe());
-        return tally(glances);
+        // with leases the nodes go on submitting, so what is counted is the glance at which they had settled
+        var settled = new AtomicReference<Map<Digest, OwnershipNode.Glance>>();
+        require(await(within, () -> {
+            var glances = glances();
+            if (settled(glances)) {
+                settled.set(glances);
+            }
+            return settled.get() != null;
+        }), "The nodes did not settle: " + describe());
+        return tally(settled.get());
     }
 
     private Map<Digest, OwnershipNode.Glance> glances() {
@@ -338,7 +363,7 @@ final class OwnershipSimulation implements AutoCloseable {
 
     private boolean settled(Map<Digest, OwnershipNode.Glance> glances) {
         var first = glances.values().iterator().next();
-        return running().stream().allMatch(OwnershipNode::open) && glances.values()
+        return (settings.recovery() == null || glances.keySet().containsAll(first.hosts())) && running().stream().allMatch(OwnershipNode::open) && glances.values()
                                                                           .stream()
                                                                           .allMatch(g -> g.undecided() == 0 && g.ticked()
                                                                                          && Arrays.equals(g.maps(),
@@ -369,6 +394,14 @@ final class OwnershipSimulation implements AutoCloseable {
             var by = each.getValue();
             var owned = map.get(id);
             var owner = owned == null ? by.node() : owned.owner();
+            if (settings.recovery() != null) {
+                // the others have taken over from every node that stopped, so each entity runs somewhere
+                var on = runners.getOrDefault(id, List.of());
+                if (on.size() != 1 || owned != null && !on.contains(owner)) {
+                    wrong.add("%s runs on %s, and the map says %s".formatted(id, on, owned));
+                }
+                continue;
+            }
             var held = glances.containsKey(owner) && (owned == null || glances.keySet().containsAll(between(owned)));
             List<Digest> expected;
             if (owned == null && !by.equals(nodes.get(by.node()).incarnation()) || owned == null && !held) {
@@ -442,10 +475,10 @@ final class OwnershipSimulation implements AutoCloseable {
         nodes.values().stream().filter(n -> !past.contains(n)).forEach(n -> decisions.addAll(n.decisions()));
         var cores = Runtime.getRuntime().availableProcessors();
         return ("nodes=%d committee=%d entities=%d roundTrip=%dms tick=%dms cores=%d started in %.1fs, seconds=%.1f handovers=%d (%.1f/s) "
-        + "rewound=%d batches=%d untimed=%d decision %s pause %s tick late by %s virtual thread late by %s "
+        + "rewound=%d motion lost %s batches=%d untimed=%d decision %s pause %s tick late by %s virtual thread late by %s "
         + "cpu: this process %.0f%%, the machine %.0f%%, heap=%dMB").formatted(
         settings.nodes(), cluster.founding().founders().size(), settings.entities(), settings.roundTrip().toMillis(),
-        settings.tick().toMillis(), cores, startNanos / 1e9, seconds, handovers(), handovers() / seconds, history.rewound(),
+        settings.tick().toMillis(), cores, startNanos / 1e9, seconds, handovers(), handovers() / seconds, history.rewound(), quantiles(history.undone()),
         decisions.size(), Stream.concat(past.stream(), nodes.values().stream()).distinct().mapToInt(OwnershipNode::untimed).sum(),
         quantiles(decisions), quantiles(history.pauses()), quantiles(new ArrayList<>(late)),
         quantiles(new ArrayList<>(waits)), 100 * (processCpu() - cpuAtBegin) / 1e9 / seconds / cores,
