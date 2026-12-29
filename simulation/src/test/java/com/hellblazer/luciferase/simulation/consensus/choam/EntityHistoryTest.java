@@ -70,6 +70,36 @@ class EntityHistoryTest {
     }
 
     @Test
+    void whatIsTakenOverGoesOnAtTheSameVersionFromAPlaceWhereItWas() {
+        history.opened(a, 7);
+        step(a, 0, 0, 1, 10);
+        step(a, 0, 1, 2, 20);
+        history.over(NODE_A, 7);
+        step(b, 0, 1, 2, 50);
+        assertEquals(List.of(), history.violations());
+        assertEquals(1, history.rewound());
+        assertEquals(List.of(10L), history.undone());
+    }
+
+    @Test
+    void whatIsTakenOverMayNotGoOnFromAnywhereElse() {
+        history.opened(a, 7);
+        step(a, 0, 0, 1, 10);
+        history.over(NODE_A, 7);
+        step(b, 0, 3, 4, 50);
+        violated("jumped");
+    }
+
+    @Test
+    void aNodeThatRunsOnAfterTheLogHasEvictedItIsAViolation() {
+        history.opened(a, 7);
+        step(a, 0, 0, 1, 10);
+        history.over(NODE_A, 7);
+        step(a, 0, 1, 2, 20);
+        violated("after the log had evicted it");
+    }
+
+    @Test
     void aNodeThatHasStartedAgainMayBeginEarlierAndIsCounted() {
         step(a, 1, 0, 1, 10);
         step(a, 1, 1, 2, 20);

@@ -14,6 +14,7 @@ import com.hellblazer.delos.archipelago.ServerConnectionCache;
 import com.hellblazer.delos.archipelago.StandardEpProvider;
 import com.hellblazer.delos.choam.CHOAM;
 import com.hellblazer.delos.choam.Parameters.MvStoreBuilder;
+import com.hellblazer.delos.choam.proto.ViewMember;
 import com.hellblazer.delos.comm.grpc.ClientContextSupplier;
 import com.hellblazer.delos.comm.grpc.ServerContextSupplier;
 import com.hellblazer.delos.context.DynamicContext;
@@ -49,6 +50,7 @@ import java.security.cert.X509Certificate;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.BiConsumer;
@@ -256,6 +258,34 @@ final class NetworkNode implements GroupMember, AutoCloseable {
     /** The members of the last view that was handed to CHOAM; empty before the first. */
     Set<Digest> members() {
         return applied;
+    }
+
+    /**
+     * The committee that orders the log now, as this node has applied it. A member that could not be reached while the
+     * committee was chosen has a seat without a key, and has no say until the next committee, also when it is back. With
+     * more seats of that kind than the committee tolerates faulty members, counting those that die, nothing more is
+     * decided until one of the dead comes back.
+     *
+     * @param height that of the block that began its term
+     * @param seated those with a key
+     * @param vacant those without
+     */
+    record Seats(long height, Set<Digest> seated, Set<Digest> vacant) {
+    }
+
+    /** Empty before the node has the first block of the log. */
+    Optional<Seats> seats() {
+        var began = choam.blockChainState().getView();
+        if (began == null) {
+            return Optional.empty();
+        }
+        var joins = began.block.hasGenesis() ? began.block.getGenesis().getInitialView().getJoinsList()
+                                             : began.block.getReconfigure().getJoinsList();
+        var keyed = joins.stream()
+                         .map(join -> join.getMember().getVm())
+                         .collect(Collectors.partitioningBy(ViewMember::hasConsensusKey, Collectors.mapping(
+                         member -> Digest.from(member.getId()), Collectors.toUnmodifiableSet())));
+        return Optional.of(new Seats(began.height().longValue(), keyed.get(true), keyed.get(false)));
     }
 
     /** Completes if CHOAM reports that it has failed, or if the node could not join again after being voted out. */

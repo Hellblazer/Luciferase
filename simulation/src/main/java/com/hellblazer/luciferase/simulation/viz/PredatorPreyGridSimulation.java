@@ -23,6 +23,7 @@ import com.hellblazer.luciferase.simulation.behavior.Offspring;
 import com.hellblazer.luciferase.simulation.behavior.PackHuntingBehavior;
 import com.hellblazer.luciferase.simulation.behavior.Perception;
 import com.hellblazer.luciferase.simulation.behavior.PreyBehavior;
+import com.hellblazer.luciferase.simulation.behavior.Walls;
 import com.hellblazer.luciferase.simulation.bubble.BubbleSnapshot;
 import com.hellblazer.luciferase.simulation.bubble.EnhancedBubble;
 import com.hellblazer.luciferase.simulation.bubble.NeighbourIndex;
@@ -183,7 +184,6 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
     public static final int         PROBE_INTERVAL   = 100;
     private static final float      DELTA_TIME       = TICK_MS / 1000.0f;
     private static final float      SPAWN_MARGIN     = 2.0f;
-    private static final float      POSITION_EPSILON = 0.01f;
     private static final int        FAILED_SPLIT_RETRY_TICKS = 200;
 
     /**
@@ -540,16 +540,9 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
         // The behaviours do not depend on the grid or the executor, so R_max is known before the executor is built.
         // Prey cruise faster than hunters and sprint faster still; a hunter's chase speed beats the prey's sustained
         // flight, so a chase outlasting the burst closes.
-        preyBehavior = new PreyBehavior(preySensingRadius(config.worldSize(), config.maxRefinementLevels())
-                                        / PREY_SENSING_PER_AOI, DemoScale.PREY_CRUISE, DemoScale.PREY_BURST,
-                                        DemoScale.PREY_THRUST, 1.0f, 1.0f, 1.0f, 1.0f, world,
-                                        new Random(config.seed() + 1), config.ecology());
-        predatorBehavior = new PackHuntingBehavior(hunterSensingRadius(config.worldSize(), config.maxRefinementLevels()),
-                                                   DemoScale.HUNTER_CRUISE, DemoScale.HUNTER_BURST,
-                                                   DemoScale.HUNTER_THRUST, world, new Random(config.seed() + 2),
-                                                   config.ecology());
-        behaviorOf.put(EntityType.PREY, preyBehavior);
-        behaviorOf.put(EntityType.PREDATOR, predatorBehavior);
+        behaviorOf.putAll(behaviours(config));
+        preyBehavior = (PreyBehavior) behaviorOf.get(EntityType.PREY);
+        predatorBehavior = (PackHuntingBehavior) behaviorOf.get(EntityType.PREDATOR);
 
         // RDR-024 step 4. R_max must be below the clearance of the smallest leaf present: the executor checks that
         // against the grid when it is built. A later split is checked by the splitter, which has R_max for good.
@@ -590,6 +583,23 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
         log.info("{} {} entities in {} cells (partition level {}), seed {}, tick {}", saved == null ? "Spawned" : "Loaded", accountant.getDistribution()
                  .values().stream().mapToInt(Integer::intValue).sum(), grid.getBubbleCount(), grid.getBaseLevel(),
                  config.seed(), tick);
+    }
+
+    /** What the animals of a run with {@code config} do, by type. Another program that runs the same animals starts from it. */
+    public static Map<EntityType, EntityBehavior> behaviours(Config config) {
+        var world = new WorldBounds(0f, config.worldSize());
+        var behaviours = new EnumMap<EntityType, EntityBehavior>(EntityType.class);
+        behaviours.put(EntityType.PREY,
+                       new PreyBehavior(preySensingRadius(config.worldSize(), config.maxRefinementLevels())
+                                        / PREY_SENSING_PER_AOI, DemoScale.PREY_CRUISE, DemoScale.PREY_BURST,
+                                        DemoScale.PREY_THRUST, 1.0f, 1.0f, 1.0f, 1.0f, world,
+                                        new Random(config.seed() + 1), config.ecology()));
+        behaviours.put(EntityType.PREDATOR,
+                       new PackHuntingBehavior(hunterSensingRadius(config.worldSize(), config.maxRefinementLevels()),
+                                               DemoScale.HUNTER_CRUISE, DemoScale.HUNTER_BURST,
+                                               DemoScale.HUNTER_THRUST, world, new Random(config.seed() + 2),
+                                               config.ecology()));
+        return behaviours;
     }
 
     // ---------------------------------------------------------------------------------------------
@@ -1754,7 +1764,7 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
 
     /** {@link #innerMax()} as a function of the world size alone. */
     static float innerMax(float worldSize) {
-        return Math.min(worldSize - POSITION_EPSILON, Math.nextDown(worldSize));
+        return Walls.innerMax(worldSize);
     }
 
     private void reflect(Point3f p, Vector3f v) {
@@ -1767,11 +1777,7 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
      * wall both go through here, so a change to the bound is seen by the test.
      */
     static void reflect(Point3f p, Vector3f v, float worldMin, float worldMax) {
-        float lo = worldMin + POSITION_EPSILON;
-        float hi = innerMax(worldMax);
-        if (p.x < lo) { p.x = lo; v.x = Math.abs(v.x); } else if (p.x > hi) { p.x = hi; v.x = -Math.abs(v.x); }
-        if (p.y < lo) { p.y = lo; v.y = Math.abs(v.y); } else if (p.y > hi) { p.y = hi; v.y = -Math.abs(v.y); }
-        if (p.z < lo) { p.z = lo; v.z = Math.abs(v.z); } else if (p.z > hi) { p.z = hi; v.z = -Math.abs(v.z); }
+        Walls.reflect(p, v, worldMin, worldMax);
     }
 
     // ---------------------------------------------------------------------------------------------

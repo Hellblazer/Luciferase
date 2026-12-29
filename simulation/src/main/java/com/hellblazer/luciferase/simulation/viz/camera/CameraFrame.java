@@ -8,10 +8,14 @@
  */
 package com.hellblazer.luciferase.simulation.viz.camera;
 
+import com.hellblazer.luciferase.simulation.bubble.EnhancedBubble;
 import com.hellblazer.luciferase.simulation.bubble.EnhancedBubble.EntityRecord;
 import com.hellblazer.luciferase.simulation.entity.EntityType;
 
 import javax.vecmath.Point3f;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 
@@ -32,6 +36,8 @@ public final class CameraFrame {
     static final float MAX_COORD = 1e7f;
     /** The species of an entity whose content is no {@link EntityType}. */
     static final byte  UNKNOWN   = (byte) 0xff;
+    static final int   HEADER_BYTES = 12;
+    static final int   ENTITY_BYTES = 17;
 
     final int     size;
     final int[]   numbers;
@@ -48,60 +54,138 @@ public final class CameraFrame {
     private final int[]   table;
     private final boolean twins;
 
-    private CameraFrame(long tick, Collection<EntityRecord> records) {
+    /**
+     * The first {@code size} entries of the arrays, which it keeps. Those that share a number are found in the order of their
+     * {@code ids}, whatever the order of the entries; without {@code ids} the entries are in that order already.
+     */
+    private CameraFrame(long tick, int size, int[] numbers, float[] x, float[] y, float[] z, byte[] species, String[] ids) {
         this.tick = tick;
-        int n = records.size();
-        numbers = new int[n];
-        sx = new int[n];
-        sy = new int[n];
-        sz = new int[n];
-        species = new byte[n];
-        x = new float[n];
-        y = new float[n];
-        z = new float[n];
-        table = new int[Integer.highestOneBit(Math.max(4, n)) * 4];
-        var ids = new String[n];
-        int count = 0;
+        this.size = size;
+        this.numbers = numbers;
+        this.x = x;
+        this.y = y;
+        this.z = z;
+        this.species = species;
+        table = new int[Integer.highestOneBit(Math.max(4, size)) * 4];
         boolean twin = false;
-        for (var record : records) {
-            var at = record.position();
-            if (!inRange(at)) {
-                continue;
-            }
-            int i = count++;
-            ids[i] = record.id();
-            numbers[i] = number(record.id());
-            x[i] = at.x;
-            y[i] = at.y;
-            z[i] = at.z;
-            sx[i] = steps(at.x);
-            sy[i] = steps(at.y);
-            sz[i] = steps(at.z);
-            species[i] = record.content() instanceof EntityType type ? (byte) type.ordinal() : UNKNOWN;
-
-            // Those that share a number are found in the order of their ids, whatever the order of the records.
-            int moving = i;
+        for (int i = 0; i < size; i++) {
             int slot = slot(numbers[i]);
             while (table[slot] != 0) {
                 int other = table[slot] - 1;
                 if (numbers[other] == numbers[i]) {
                     twin = true;
-                    if (ids[other].compareTo(ids[moving]) > 0) {
-                        table[slot] = moving + 1;
-                        moving = other;
+                    if (ids != null && ids[other].compareTo(ids[i]) > 0) {
+                        swap(other, i, ids);
                     }
                 }
                 slot = slot + 1 & table.length - 1;
             }
-            table[slot] = moving + 1;
+            table[slot] = i + 1;
         }
-        size = count;
         twins = twin;
+        sx = new int[size];
+        sy = new int[size];
+        sz = new int[size];
+        for (int i = 0; i < size; i++) {
+            sx[i] = steps(x[i]);
+            sy[i] = steps(y[i]);
+            sz[i] = steps(z[i]);
+        }
+    }
+
+    /** Exchanges two entities that share a number. */
+    private void swap(int i, int j, String[] ids) {
+        float fx = x[i], fy = y[i], fz = z[i];
+        x[i] = x[j];
+        y[i] = y[j];
+        z[i] = z[j];
+        x[j] = fx;
+        y[j] = fy;
+        z[j] = fz;
+        byte kind = species[i];
+        species[i] = species[j];
+        species[j] = kind;
+        var id = ids[i];
+        ids[i] = ids[j];
+        ids[j] = id;
     }
 
     /** The frame of {@code records}, as they are now. An entity that is not at a finite place is left out. */
     public static CameraFrame of(long tick, Collection<EntityRecord> records) {
-        return new CameraFrame(tick, records);
+        int n = records.size();
+        var numbers = new int[n];
+        var x = new float[n];
+        var y = new float[n];
+        var z = new float[n];
+        var species = new byte[n];
+        var ids = new String[n];
+        int size = 0;
+        for (var record : records) {
+            var at = record.position();
+            if (!inRange(at)) {
+                continue;
+            }
+            int i = size++;
+            ids[i] = record.id();
+            numbers[i] = number(record.id());
+            x[i] = at.x;
+            y[i] = at.y;
+            z[i] = at.z;
+            species[i] = record.content() instanceof EntityType type ? (byte) type.ordinal() : UNKNOWN;
+        }
+        return new CameraFrame(tick, size, numbers, x, y, z, species, ids);
+    }
+
+    /** The frame of all that is in {@code bubbles} now. Call it from the thread that moves the entities, between ticks. */
+    public static CameraFrame ofBubbles(long tick, Collection<EnhancedBubble> bubbles) {
+        var records = new ArrayList<EntityRecord>();
+        for (var bubble : bubbles) {
+            records.addAll(bubble.getAllEntityRecords());
+        }
+        return of(tick, records);
+    }
+
+    /** How many bytes {@link #write} takes. */
+    int bytes() {
+        return HEADER_BYTES + ENTITY_BYTES * size;
+    }
+
+    /**
+     * Puts the frame into {@code out}, little-endian: the tick (8 bytes) and the number of entities (4), then for all of them
+     * the numbers, the x, the y and the z coordinates (4 bytes each) and the species (1).
+     */
+    void write(ByteBuffer out) {
+        out.order(ByteOrder.LITTLE_ENDIAN).putLong(tick).putInt(size);
+        out.asIntBuffer().put(numbers, 0, size);
+        out.position(out.position() + 4 * size);
+        for (var axis : new float[][] { x, y, z }) {
+            out.asFloatBuffer().put(axis, 0, size);
+            out.position(out.position() + 4 * size);
+        }
+        out.put(species, 0, size);
+    }
+
+    /** The number of entities in the frame whose first {@link #HEADER_BYTES} {@code header} holds. */
+    static int entities(ByteBuffer header) {
+        return header.order(ByteOrder.LITTLE_ENDIAN).getInt(header.position() + 8);
+    }
+
+    /** Reads what {@link #write} put. */
+    static CameraFrame read(ByteBuffer in) {
+        in.order(ByteOrder.LITTLE_ENDIAN);
+        long tick = in.getLong();
+        int size = in.getInt();
+        var numbers = new int[size];
+        in.asIntBuffer().get(numbers);
+        in.position(in.position() + 4 * size);
+        var axes = new float[3][size];
+        for (var axis : axes) {
+            in.asFloatBuffer().get(axis);
+            in.position(in.position() + 4 * size);
+        }
+        var species = new byte[size];
+        in.get(species);
+        return new CameraFrame(tick, size, numbers, axes[0], axes[1], axes[2], species, null);
     }
 
     /** The number an entity goes by: the 32-bit FNV-1a hash of its id's characters, its bits then mixed. */
