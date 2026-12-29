@@ -259,7 +259,7 @@ transaction and can still be applied twice (`E4RepeatsAndLossesTest`). A
 submission that no member may have taken ends with `TransactionFailed` and is
 not applied while the members are correct.
 A committee member also checks now that a transaction's source is the member
-that submits it and that the source signed it.
+that submits it and that the source signed it (`CHOAM.submit` at v0.5.5).
 
 #### What a decision costs
 
@@ -357,7 +357,8 @@ by value from a map keyed by name, so it removes nothing.
 Amended on 2026-12-28 for Delos 0.5.5: `View.register` states that each
 registration is given the views one at a time and in the order they were
 installed, and that one made before the start is given the first view.
-`deregister` removes the listener, and `getCurrentViewId()` is public.
+`deregister` removes the listener, and `getCurrentViewId()` is public
+(`View.java` at v0.5.5).
 
 #### The committee vote in this repository
 
@@ -525,8 +526,8 @@ with no answer from the receiver.
   under "Established in phase 1"). Phase 3 waits for the Delos release under
   "Prerequisites", A3 is measured again on it, and all 12 removal runs
   described there have to pass (owner, 2026-12-24).
-  Amended on 2026-12-28 for Delos 0.5.5: the removal runs passed on 0.5.3; they
-  have not been rerun on 0.5.5.
+  Amended on 2026-12-28 for Delos 0.5.5: the removal runs passed on 0.5.3 and
+  again on 0.5.5 on 2026-12-28 (see "The removal gate, run on Delos 0.5.3").
 - [ ] **A4**: A restarted node can rejoin and gets the whole decided state.
   Status: Fails on Delos 0.5.1 (A4 under "Established in phase 1"). Method:
   Spike with a checkpoint and an identity read from disk (phase 1). Phase 3
@@ -1086,7 +1087,8 @@ splits and merges in a cluster to their own RDR.
 
 A future that ends in a timeout, a cancellation or an error says nothing about
 the outcome (amended on 2026-12-28 for Delos 0.5.5: `TransactionFailed` is the
-exception, see "What CHOAM provides"; the rule that follows does not change).
+exception while the members are correct, ADR-0022; the rule that follows does
+not change).
 The source submits the same batch again, with the same identifier,
 until its map records the batch as applied or its run as closed. The batches of
 a closed run leave the set of undecided batches when the new run opens. It does
@@ -1205,7 +1207,7 @@ Amended on 2026-12-28 for Delos 0.5.5: a node also keeps what it has voted on
 in a file (`view.votes` in the test nodes' directories; Delos ADR-0023), and is
 never started from an older copy of that file or of its keys (recovery guide
 S-01). The statement above about H2 URLs was read on 0.5.1; 0.5.5's sources
-also have file URLs.
+also have file URLs (`DemesneImpl`).
 
 A node that comes back with a new identity is a new member. It owns nothing and
 hosts nothing. The bubbles and entities of its old identity stay with the old
@@ -1337,9 +1339,9 @@ Delos 0.5.3, 2026-12-27; figures under "Decisions by the owner, 2026-12-27"),
   Amended on 2026-12-28 for Delos 0.5.5: `checkpointBlockDelta` counts views,
   not blocks, and defaults to 170, so members keep the blocks of 171 to 342
   views (Delos ADR-0016). The runs here set it to 1 on 0.5.3 and were not
-  rerun. That no CHOAM call reports a stuck node is 0.5.3 only: 0.5.5 reports
-  it and logs `Cannot go on from the store` (recovery guide S-01). Not run
-  here.
+  rerun. "No CHOAM call reports it" is 0.5.3 only: 0.5.5 reports a node that
+  cannot go on from its store, and logs `Cannot go on from the store` (recovery
+  guide S-01; not run here). The rule for removing a store is unchanged.
 - *Measured*: a member that has caught up can have its submissions refused for
   up to 14 seconds, and can wait up to 45 seconds for its seat. A node therefore does not read
   "my opening batch is not applied yet" as being stuck.
@@ -1447,10 +1449,9 @@ members as rings (Delos `support/CombinerFSM.java:147-167`; read, not run).
 
 Amended on 2026-12-28 for Delos 0.5.5: there is no `generateGenesis`. A group
 names its founders in a `Founding` before it starts, a member forms the genesis
-if it is named, and one that is not is given the founding's digest (Delos
-ADR-0020). The list of genesis members is what the founding is made from, so a
-member that joins later does not form a genesis. A founding takes
-3f + 1 or 3f + 2 founders (4, 5, 7, 8 and so on), so six is refused.
+if it is named, and one that is not needs only the founding's digest (Delos
+ADR-0020). A member that joins later is not named, so it does not form a
+genesis.
 
 #### Reassigning a lost node's entities
 
@@ -1647,8 +1648,7 @@ design of its own.
 Amended on 2026-12-28 for Delos 0.5.5: in a group of four, once the others have
 voted on a view without the lost members, those are not taken back, and the log
 goes on only after all are stopped and started as one group (Delos ADR-0023,
-recovery guide S-03a; not run here). Stopping a node loses what it holds in
-memory.
+recovery guide S-03a; not run here).
 
 *The times.* 2, 20, 22 and 5 seconds and one backup a second are settings to
 start with. The lease has to be longer than the longest time in which the log
@@ -1985,7 +1985,8 @@ under `viz` already serve HTTP with Javalin (`viz/BubbleBoundsServer`,
   CHOAM asks only whether the submitter is a member (`CHOAM.java:973-987`), and
   rule 2 does not ask who submitted.
   Amended on 2026-12-28 for Delos 0.5.5: CHOAM also checks that the member
-  signed the transaction. Neither check says who at that machine asked.
+  signed the transaction (`CHOAM.submit` at v0.5.5). Neither check says who at
+  that machine asked.
 - *Reports.* Wherever this document says that something is reported (D3), the
   node that finds it logs a warning, raises a counter and adds the report to
   `GET /api/reports`. Nothing is pushed to the operator. Watching the node's log
@@ -2029,7 +2030,8 @@ one: each knows only the bubbles of its own configuration. The entities of such
 a world also have identifiers that can repeat (see "Entity identifiers"). To
 get transfers, the cluster is stopped and started as a new world. A log needs
 four genesis members (D9); a cluster runs with five or more (owner,
-2026-12-24), so the new world starts five or more.
+2026-12-24), so the new world starts five or more (amended on 2026-12-28 for
+Delos 0.5.5: not a multiple of three; see the limit on founders below).
 
 A cluster runs with five or more members (owner, 2026-12-24, after E3), so a
 deployment on fewer than five machines can add padding members, which host no
@@ -2041,6 +2043,13 @@ and no batch is decided while two are stopped. In phase 1's cluster of four the
 log did not go on after two members came back with empty block stores (E3);
 with their stores kept it did (measured on Delos 0.5.3, 2026-12-27). The
 entities on the other machines keep running.
+
+Amended on 2026-12-28 for Delos 0.5.5: there is a limit on the founders. Delos
+founds a group only with 3f + 1 or 3f + 2 founders, f at least 1 (4, 5, 7, 8,
+10, 11 and so on, never a multiple of three), and `Founding` refuses any other
+number (Delos ADR-0020). The genesis members, padding members among them, are
+the founders. Whether a group reaches a multiple of three by admitting a member
+after founding is not checked here.
 
 Amended on 2026-12-28 for Delos 0.5.5: the kept-store result is 0.5.3 only.
 Neither an empty nor a kept store brings back two of four stopped past the
@@ -2417,8 +2426,9 @@ tick, so an undone entity undoes others with it, on other nodes too.
   warnings (measured on 0.5.3, 2026-12-27). **Mitigation**: the
   node detects it from what other members report and removes its store
   ("A restart with the store kept"). The detector is design only.
-  Amended on 2026-12-28 for Delos 0.5.5: 0.5.5 does report it (see "A restart
-  with the store kept").
+  Amended on 2026-12-28 for Delos 0.5.5: 0.5.5 reports a node that cannot go on
+  from its store, so "no CHOAM call reports it" is 0.5.3 only. The detector
+  here is unchanged.
 - **Risk**: a second committee member stops while one is halted or without its
   seat, and the log stops (measured). **Mitigation**: the restart rule for
   planned stops, and the kept store for a crash; a second member that stays
@@ -2538,8 +2548,8 @@ it.
   Passed on Delos 0.5.3 on 2026-12-26, 12 of 12 runs, with the test asserting
   the criteria through `RemovalGate`; ticked on the owner's word of 2026-12-27
   (see "The removal gate, run on Delos 0.5.3").
-  Amended on 2026-12-28 for Delos 0.5.5: the gate was run on 0.5.3 only and has
-  not been rerun on 0.5.5.
+  Amended on 2026-12-28 for Delos 0.5.5: the box was ticked on the runs on
+  0.5.3. The gate passed again on 0.5.5, the version in use, on 2026-12-28.
 - [ ] Before phase 3: on that release, a cluster that has stopped completely is
   shown to resume its log from the block stores its nodes kept.
 - [x] How a node learns that it resumes a log is decided: the deployment tells
@@ -2701,14 +2711,16 @@ Fireflies view and CHOAM on one router and one identity (CHOAM's genesis casts
 its member to `ControlledIdentifierMember`,
 `support/GenesisFormation.java:56`); that identity made at the first start and
 read from disk at every later one, with its keys, KERL and identifier in the
-node's directory; five or more members; the input that gives the start mode
-(form, join or resume), whether the world has a log and whether the node is a
-padding member; view changes to CHOAM in the order that E6 finds; the address
-of each member; and the list of genesis members with the padding members
-marked, which the seed needs. A deployment on fewer than five machines adds
-padding members (D9; five: owner, 2026-12-24, after E3). `NodeBootstrap` then
-starts the node of phase 3, its tick and the operator's entry point on a port
-from the deployment; none of the three is built in phase 4.
+node's directory; five or more members (amended on 2026-12-28 for Delos 0.5.5:
+founders not a multiple of three, see "Fewer than four nodes"); the input that
+gives the start mode (form, join or resume), whether the world has a log and
+whether the node is a padding member; view changes to CHOAM in the order that
+E6 finds; the address of each member; and the list of genesis members with the
+padding members marked, which the seed needs. A deployment on fewer than five
+machines adds padding members (D9; five: owner, 2026-12-24, after E3).
+`NodeBootstrap` then starts the node of phase 3, its tick and the operator's
+entry point on a port from the deployment; none of the three is built in phase
+4.
 
 ### Phase 5: The takeover
 
@@ -2751,7 +2763,8 @@ with how far a collapse may go and the test of a split under a placement entry
 (D14; splits inside a region are proposed for phase 6), durable storage of entities (D6), and changes of bubble placement, apart
 from a reassignment, a takeover or the moves proposed for phase 6 (D12), each designed on its own; in Delos, the
 accessor for the view identifier and the repair of `deregister` (D13; amended
-on 2026-12-28 for Delos 0.5.5: both are in that release). Resuming
+on 2026-12-28 for Delos 0.5.5: both are in that release,
+`View.java` at v0.5.5). Resuming
 the log after a full stop (D5) is not among these: phase 3 waits for it (see
 "Prerequisites"). One node restarts from its stored blocks, the other defect D5
 names (owner, 2026-12-27), unless the others have accepted two or more
@@ -3108,7 +3121,8 @@ the choices under "Choices for the owner at acceptance". "Established in phase
   `View.java:355`) and a repair of `View.deregister` are planned Delos work, not
   started. This repository switches when it takes that release.
   Amended on 2026-12-28 for Delos 0.5.5: 0.5.5 has both:
-  `View.getCurrentViewId()` is public and `deregister` removes a listener.
+  `View.getCurrentViewId()` is public and `deregister`
+  removes a listener (`View.java` at v0.5.5).
 - **D14. Splits and merges.** "CHOAM for splits and merges too, in their own
   RDR". They move from the committee vote of RDR-020 to CHOAM in a separate RDR
   after phase 3. Proposed on 2026-12-29: splits and merges inside one placed
@@ -3600,6 +3614,13 @@ prerequisite is ticked. The prerequisite before it, the release itself with A3
 measured again on it, is not ticked here. The passages above
 that call PR 125 unreleased predate 0.5.2.
 
+Amended on 2026-12-28 for Delos 0.5.5: the gate was run again on 0.5.5 on
+2026-12-28, from main `51673f2cc` (PR 516) on hellmini, and passed: 12 of 12
+runs and none void, 5 and 7 members, unit timeouts of 1 and 5 seconds, three
+runs each. The 95th percentile before the stop was 258 to 296 ms, the member
+was removed after about 7.0 seconds in every run, and decisions were within the
+limit again 8.0 to 8.8 seconds after the stop.
+
 ### Decide first, hand over last
 
 Asked whether to accept three changes to this RDR, to D2, D7 and D10, the
@@ -3736,7 +3757,9 @@ The owner has not ruled on these. Accepting the RDR accepts them.
    that server (D3, D10).
 9. A world has a log from its start or not at all. A cluster without a log that
    grows gets one by being started again as a new world of five or more members
-   (D9; five is the owner's 2026-12-24 decision).
+   (D9; five is the owner's 2026-12-24 decision). Amended on 2026-12-28 for
+   Delos 0.5.5: its founders are not a multiple of three (see "Fewer than four
+   nodes").
 10. The node ticks all its bubbles in one tick, built in phase 3 in
     `DistributedBubbleNode`.
 11. The deployment says at each start whether the node forms a new world or
@@ -3867,7 +3890,8 @@ bring moves of regions, and splits inside a region, into scope as phase 6.
 - **Licensing**: Delos is AGPL-3.0, as this project is. H2 is under MPL 2.0 or
   EPL 1.0.
 - **Deployment model**: five or more members; one identity and one router for
-  Fireflies and CHOAM.
+  Fireflies and CHOAM. Amended on 2026-12-28 for Delos 0.5.5: the founders are
+  not a multiple of three (see "Fewer than four nodes").
 - **IDE compatibility**: N/A.
 - **Incremental adoption**: no path is live; nothing has to be migrated.
 - **Secret/credential lifecycle**: member identities, as for Fireflies, kept on
@@ -3940,9 +3964,11 @@ because the owner decides on them.
   Added: "Many bubbles on one machine", phase 6 and its scenarios, his directions
   of the day, and choices 18 to 24. D14 would be narrowed to changes of the set of
   regions. How a place is addressed is left open. No code changes with it.
-- 2026-12-28: Amended for the move to Delos 0.5.5 (PR 516), with the owner's
-  approval: passages that 0.5.5 makes false are marked "Amended on 2026-12-28"
-  in place. Lost epochs are handed over, two of four that were voted out are
-  not taken back, `checkpointBlockDelta` counts views, a group names its
-  founders, and a voted-out node rejoins if told. One known gap is recorded. No
-  decision, bound, gate or criterion changes.
+- 2026-12-28: Amended for the move to Delos 0.5.5 (PR 516): passages that 0.5.5
+  makes false are marked "Amended on 2026-12-28" in place. Lost epochs are
+  handed over, two of four that were voted out are not taken back,
+  `checkpointBlockDelta` counts views, a group names its founders, never a
+  multiple of three of them, and a voted-out node rejoins if told. The removal
+  gate's pass on 0.5.5 is recorded. One known gap is recorded. The owner
+  approved the proposed corrections and the recovery rule. No decision, bound,
+  gate or criterion changes.
