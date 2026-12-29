@@ -39,11 +39,11 @@ class WorldCutTest {
     @Test
     void aMarkGoesIntoTheNextBatchOnceAndReachesEveryNode() {
         var a = world.a();
-        a.saveDue = true;
+        a.markDue = Batch.Mark.SAVE;
         var batch = a.tick().newBatch();
-        assertTrue(batch.save());
+        assertTrue(batch.mark().saves());
         assertNull(a.tick().newBatch(), "one is undecided");
-        a.saveDue = false;
+        a.markDue = Batch.Mark.NONE;
 
         var before = a.maps.copy();
         world.decide(world.only(A));
@@ -55,13 +55,13 @@ class WorldCutTest {
         before.apply(new Batch(Batch.FORMAT, batch.id(), false, List.of(), null, 0, List.of(), List.of(), batch.seen()),
                      a.maps.height());
         assertArrayEquals(before.checkpoint(), a.maps.checkpoint(), "a mark changes no map");
-        a.saveDue = true;
-        assertTrue(a.tick().newBatch().save(), "the next save");
+        a.markDue = Batch.Mark.SAVE;
+        assertTrue(a.tick().newBatch().mark().saves(), "the next save");
     }
 
     @Test
     void aMarkThatComesAgainOutOfTheLogIsNone() {
-        world.a().saveDue = true;
+        world.a().markDue = Batch.Mark.SAVE;
         world.a().tick();
         var height = world.decide(world.only(A));
         world.log.repeat(height);
@@ -72,12 +72,12 @@ class WorldCutTest {
 
     @Test
     void aMarkCrossesTheWireAndIsNotInABatchThatOpensARun() {
-        var mark = new Batch(Batch.FORMAT, new BatchId(A, 1, 1), false, List.of(), null, 0, List.of(), List.of(),
-                             List.of(), List.of(), List.of(), RegionItems.NONE, true, 3);
+        var mark = new Batch(Batch.FORMAT, new BatchId(A, 1, 1), false, List.of(), null, null, 0, List.of(), List.of(),
+                             List.of(), List.of(), List.of(), RegionItems.NONE, Batch.Mark.SAVE, 3);
         assertEquals(mark, OwnershipCodec.decode(OwnershipCodec.encode(mark)));
         assertThrows(IllegalArgumentException.class,
-                     () -> new Batch(Batch.FORMAT, new BatchId(A, 1, 0), false, List.of(), null, 0, List.of(),
-                                     List.of(), List.of(), List.of(), List.of(), RegionItems.NONE, true, 3));
+                     () -> new Batch(Batch.FORMAT, new BatchId(A, 1, 0), false, List.of(), null, null, 0, List.of(),
+                                     List.of(), List.of(), List.of(), List.of(), RegionItems.NONE, Batch.Mark.SAVE, 3));
     }
 
     @Test

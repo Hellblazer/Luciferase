@@ -526,9 +526,9 @@ class SubmitRuleTest {
         var a = world.a();
         var cells = crossings.stream().collect(Collectors.<SubmitRule.Crossing, String, TetreeKey<?>>toMap(
         SubmitRule.Crossing::entityId, c -> cell(1)));
-        return SubmitRule.decide(new SubmitRule.Inputs(a.nodeView(), a.creations.snapshot(), cells, false, List.of(),
+        return SubmitRule.decide(new SubmitRule.Inputs(a.nodeView(), a.creations.snapshot(), cells, false, List.of(), null,
                                                        1, null, 1, crossings, List.of(), List.of(), null, giving, false,
-                                                       false, List.of(), Set.of(), a.view, a.view, 16, 1 << 20));
+                                                       Batch.Mark.NONE, List.of(), Set.of(), a.view, a.view, 16, 1 << 20));
     }
 
     private static List<RegionArrival> regionArrivals(World world, SubmitRule.Confirmed confirmed) {

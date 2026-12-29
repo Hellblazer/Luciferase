@@ -13,17 +13,12 @@ import com.hellblazer.luciferase.lucien.world.proto.SavedEntity;
 import com.hellblazer.luciferase.simulation.consensus.ownership.OwnershipCodec;
 
 import java.io.IOException;
-import java.nio.ByteBuffer;
-import java.nio.channels.FileChannel;
 import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
-import java.nio.file.StandardOpenOption;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Comparator;
 
 /**
@@ -55,32 +50,29 @@ public final class WorldSaveFiles {
         if (exists(folder)) {
             throw new FileAlreadyExistsException(folder.toString(), null, "holds a saved world already");
         }
+        write(folder, Manifest.newBuilder()
+                              .setTick(save.tick())
+                              .setStepMillis(save.stepMillis())
+                              .setPredatorPrey(save.run()), part(save));
+    }
+
+    /** Writes the world that {@code part} is into {@code folder}, over one that is there. */
+    static void write(Path folder, Manifest.Builder world, Part whole) throws IOException {
         Files.createDirectories(folder);
 
-        var part = part(save).toByteArray();
-        writeForced(folder.resolve(partName(0)), part);
+        var part = whole.toByteArray();
+        SafeFiles.replace(folder, partName(0), part);
 
-        var manifest = Manifest.newBuilder()
-                               .setTick(save.tick())
-                               .setStepMillis(save.stepMillis())
-                               .setPredatorPrey(save.run())
-                               .addParts(PartEntry.newBuilder()
-                                                  .setSha256(sha256(part))
-                                                  .setBubbles(save.bubbles().size())
-                                                  .setEntities(save.entities().size()))
-                               .build()
-                               .toByteString();
+        var manifest = world.addParts(PartEntry.newBuilder()
+                                               .setSha256(SafeFiles.sha256(part))
+                                               .setBubbles(whole.getBubblesCount())
+                                               .setEntities(whole.getEntitiesCount())).build().toByteString();
         var file = ManifestFile.newBuilder()
                                .setFormat(FORMAT)
                                .setManifest(manifest)
-                               .setSha256(sha256(manifest.toByteArray()))
+                               .setSha256(SafeFiles.sha256(manifest.toByteArray()))
                                .build();
-        var unfinished = folder.resolve(MANIFEST + ".tmp");
-        writeForced(unfinished, file.toByteArray());
-        Files.move(unfinished, folder.resolve(MANIFEST), StandardCopyOption.ATOMIC_MOVE);
-        // The new names are on the disk only once the folders that hold them are.
-        forceFolder(folder);
-        forceFolder(folder.toAbsolutePath().getParent());
+        SafeFiles.replace(folder, MANIFEST, file.toByteArray());
     }
 
     /**
@@ -90,6 +82,24 @@ public final class WorldSaveFiles {
      * @throws IOException         the save is damaged, or of a format this build does not read
      */
     public static WorldSave read(Path folder) throws IOException {
+        var bubbles = new ArrayList<WorldSave.Bubble>();
+        var entities = new ArrayList<WorldSave.Entity>();
+        var manifest = read(folder, bubbles, entities).manifest();
+        try {
+            check(manifest.hasPredatorPrey(), folder, "the manifest does not name the kind of run that this reads");
+            return new WorldSave(manifest.getTick(), manifest.getStepMillis(), manifest.getPredatorPrey(), bubbles,
+                                 entities);
+        } catch (IllegalArgumentException e) {
+            throw new IOException("the world saved in " + folder + " is damaged: " + e.getMessage(), e);
+        }
+    }
+
+    /** @param sha256 of the manifest's bytes. It names the whole save, since the manifest has the checksums of the parts */
+    record Read(Manifest manifest, ByteString sha256) {
+    }
+
+    static Read read(Path folder, ArrayList<WorldSave.Bubble> bubbles, ArrayList<WorldSave.Entity> entities)
+    throws IOException {
         if (!exists(folder)) {
             throw new NoSuchFileException(folder.toString(), null, "holds no saved world");
         }
@@ -100,17 +110,12 @@ public final class WorldSaveFiles {
                                       + "; this build reads format " + FORMAT);
             }
             var bytes = file.getManifest().toByteArray();
-            check(sha256(bytes).equals(file.getSha256()), folder, "the manifest's checksum is wrong");
+            check(SafeFiles.sha256(bytes).equals(file.getSha256()), folder, "the manifest's checksum is wrong");
             var manifest = Manifest.parseFrom(bytes);
-            check(manifest.hasPredatorPrey(), folder, "the manifest names no kind of run");
-
-            var bubbles = new ArrayList<WorldSave.Bubble>();
-            var entities = new ArrayList<WorldSave.Entity>();
             for (int i = 0; i < manifest.getPartsCount(); i++) {
                 readPart(folder, i, manifest, bubbles, entities);
             }
-            return new WorldSave(manifest.getTick(), manifest.getStepMillis(), manifest.getPredatorPrey(), bubbles,
-                                 entities);
+            return new Read(manifest, file.getSha256());
         } catch (IllegalArgumentException e) {
             throw new IOException("the world saved in " + folder + " is damaged: " + e.getMessage(), e);
         }
@@ -121,7 +126,7 @@ public final class WorldSaveFiles {
         var entry = manifest.getParts(index);
         var name = partName(index);
         var bytes = Files.readAllBytes(folder.resolve(name));
-        check(sha256(bytes).equals(entry.getSha256()), folder, "the checksum of " + name + " is wrong");
+        check(SafeFiles.sha256(bytes).equals(entry.getSha256()), folder, "the checksum of " + name + " is wrong");
         var part = Part.parseFrom(bytes);
         check(part.getTick() == manifest.getTick(), folder, name + " is of tick " + part.getTick()
                                                             + ", the manifest of tick " + manifest.getTick());
@@ -141,14 +146,18 @@ public final class WorldSaveFiles {
     }
 
     private static Part part(WorldSave save) {
-        var part = Part.newBuilder().setTick(save.tick());
-        save.bubbles().stream().sorted((a, b) -> a.cell().compareTo(b.cell())).forEach(
+        return part(save.tick(), save.bubbles(), save.entities());
+    }
+
+    static Part part(long tick, Collection<WorldSave.Bubble> bubbles, Collection<WorldSave.Entity> entities) {
+        var part = Part.newBuilder().setTick(tick);
+        bubbles.stream().sorted((a, b) -> a.cell().compareTo(b.cell())).forEach(
         b -> part.addBubbles(SavedBubble.newBuilder()
                                         .setId(OwnershipCodec.bubble(b.id()))
                                         .setCell(OwnershipCodec.cell(b.cell()))
                                         .setNoSplitBefore(b.noSplitBefore())
                                         .setNoCollapseBefore(b.noCollapseBefore())));
-        save.entities().stream().sorted(Comparator.comparing(WorldSave.Entity::id)).forEach(
+        entities.stream().sorted(Comparator.comparing(WorldSave.Entity::id)).forEach(
         e -> part.addEntities(SavedEntity.newBuilder()
                                          .setId(e.id())
                                          .setBubble(OwnershipCodec.bubble(e.bubble()))
@@ -163,35 +172,6 @@ public final class WorldSaveFiles {
     private static void check(boolean holds, Path folder, String otherwise) throws IOException {
         if (!holds) {
             throw new IOException("the world saved in " + folder + " is damaged: " + otherwise);
-        }
-    }
-
-    private static void writeForced(Path file, byte[] bytes) throws IOException {
-        try (var channel = FileChannel.open(file, StandardOpenOption.CREATE, StandardOpenOption.WRITE,
-                                            StandardOpenOption.TRUNCATE_EXISTING)) {
-            var buffer = ByteBuffer.wrap(bytes);
-            while (buffer.hasRemaining()) {
-                channel.write(buffer);
-            }
-            channel.force(true);
-        }
-    }
-
-    private static void forceFolder(Path folder) throws IOException {
-        // Windows opens no folder as a file, and needs none forced. A root has no parent.
-        if (folder == null || System.getProperty("os.name", "").startsWith("Windows")) {
-            return;
-        }
-        try (var channel = FileChannel.open(folder, StandardOpenOption.READ)) {
-            channel.force(true);
-        }
-    }
-
-    static ByteString sha256(byte[] bytes) {
-        try {
-            return ByteString.copyFrom(MessageDigest.getInstance("SHA-256").digest(bytes));
-        } catch (NoSuchAlgorithmException e) {
-            throw new IllegalStateException(e);
         }
     }
 }

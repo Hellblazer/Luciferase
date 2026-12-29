@@ -819,6 +819,9 @@ final class World {
                 }
             }
         }
+        if (whole.isStanding() || nodes.values().stream().anyMatch(n -> n.maps.isStanding())) {
+            return; // nothing is to run, or not everywhere
+        }
         // In the map and not removed: run, or waited for, or frozen at the owner, or the owner cannot run it now.
         map.entities().forEach((id, entry) -> {
             var owner = node(entry.owner());

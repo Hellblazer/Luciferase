@@ -58,6 +58,8 @@ class OwnershipNodesTest {
     private static final Pattern NOISE       = Pattern.compile("Get key event|block: EXECUTIONS|Publishing: EXECUTIONS|Executing");
     /** A hang guard for each wait: five JVMs share a CI runner's few cores. */
     private static final Duration WITHIN     = Duration.ofSeconds(90);
+    private static final Pattern TURNS       = Pattern.compile(
+    "\"kind\":\"(opened|over|view|votedOut|phase|committee)\"|\"kind\":\"fill\".*\"regions\":[1-9]");
     private static final Pattern VIEW        = Pattern.compile("\"kind\":\"view\".*\"nodes\":\\[([0-9,]*)]");
     private static final Pattern HANDED_OVER = Pattern.compile("\"kind\":\"begin\".*\"version\":[1-9]");
 
@@ -165,12 +167,11 @@ class OwnershipNodesTest {
         await("it to begin again", () -> records(killed, 1).stream().anyMatch(l -> l.contains("\"moving\"")));
         var back = newestCommittee();
         // the others have its regions now, and it runs nothing until it gets some again
-        filled(killed);
-        await("it to run entities again", () -> begun(records(killed, 1)) > 2);
+        awaitFilled(killed, "it to run entities again", () -> begun(records(killed, 1)) > 2);
         var seen = moves(records(killed, 1));
         var others = handedOver(records(0));
-        await("entities to go on crossing with it back",
-              () -> moves(records(killed, 1)) > seen + 2 && handedOver(records(0)) > others + 2);
+        awaitFilled(killed, "entities to go on crossing with it back",
+                    () -> moves(records(killed, 1)) > seen + 2 && handedOver(records(0)) > others + 2);
 
         // one that the others vote out while it runs: it is suspended until they have left it out, and joins them again
         var silent = killed - 1;
@@ -187,12 +188,11 @@ class OwnershipNodesTest {
         await("the others to take it back from there", () -> all(i -> lastView(i).contains(silent)));
         back = newestCommittee();
         var ran = begun(records(silent));
-        filled(silent);
-        await("it to run entities again", () -> begun(records(silent)) > ran + 2);
+        awaitFilled(silent, "it to run entities again", () -> begun(records(silent)) > ran + 2);
         var there = moves(records(silent));
         var elsewhere = handedOver(records(0));
-        await("entities to go on crossing with it in again",
-              () -> moves(records(silent)) > there + 2 && handedOver(records(0)) > elsewhere + 2);
+        awaitFilled(silent, "entities to go on crossing with it in again",
+                    () -> moves(records(silent)) > there + 2 && handedOver(records(0)) > elsewhere + 2);
 
         var gone = NODES - 1;
         everySeatHasAKeySince(back);
@@ -223,15 +223,18 @@ class OwnershipNodesTest {
         assertTrue(outcome.handovers() > 10, outcome.report());
     }
 
-    /** Node 0 is asked to get regions for this one, again if it does not know yet that this one is up. */
-    private void filled(int index) {
+    /**
+     * Wait for this, and have node 0 asked to get regions for the node until it has asked for some since the node's
+     * newest run began. One that is behind with the log when it comes back can lose its lease, and what it was given goes
+     * to the others with that run. Its next run has none until somebody asks again.
+     */
+    private void awaitFilled(int index, String what, BooleanSupplier condition) {
         var request = directory(0).resolve(OwnershipNodeMain.FILL);
-        await("regions for node " + index, () -> {
-            if (records(0).stream().anyMatch(l -> l.contains("\"kind\":\"fill\"") && l.contains("\"node\":" + index + ",")
-                                                  && !l.contains("\"regions\":0"))) {
-                return true;
-            }
-            if (!Files.exists(request)) {
+        await(what, () -> {
+            var asked = at(records(0).stream().filter(l -> l.contains("\"kind\":\"fill\"") && l.contains(
+            "\"node\":" + index + ",") && !l.contains("\"regions\":0")));
+            if (asked < at(records(index).stream().filter(l -> l.contains("\"kind\":\"opened\"")))
+                && !Files.exists(request)) {
                 try {
                     Files.move(Files.writeString(world.resolve("fill"), Integer.toString(index)), request,
                                StandardCopyOption.ATOMIC_MOVE);
@@ -239,8 +242,13 @@ class OwnershipNodesTest {
                     throw new UncheckedIOException(e);
                 }
             }
-            return false;
+            return condition.getAsBoolean();
         });
+    }
+
+    /** When the last of these was written down. All nodes are on this machine and have one clock. */
+    private static long at(Stream<String> records) {
+        return records.mapToLong(l -> Long.parseLong(l.replaceAll(".*\"at\":([0-9]+).*", "$1"))).max().orElse(Long.MIN_VALUE);
     }
 
     private static long begun(List<String> records) {
@@ -350,15 +358,15 @@ class OwnershipNodesTest {
         return IntStream.range(0, NODES).mapToObj(i -> "%n--- node %d%n%s".formatted(i, output(i))).reduce("", String::concat);
     }
 
-    /** The end of what the node printed, without what Delos says all the time, and its last committees. */
+    /** The end of what the node printed, without what Delos says all the time, and what became of its runs, views, regions and committees. */
     private String output(int index) {
         var file = directory(index).resolve("output.log");
         try {
             var lines = Files.exists(file) ? Files.readAllLines(file) : List.<String>of();
             var told = lines.stream().filter(l -> !NOISE.matcher(l).find()).toList();
-            var committees = records(index).stream().filter(l -> l.contains("\"kind\":\"committee\"")).toList();
+            var became = records(index).stream().filter(l -> TURNS.matcher(l).find()).toList();
             return String.join("\n", told.subList(Math.max(0, told.size() - 40), told.size())) + "\n" + String.join(
-            "\n", committees.subList(Math.max(0, committees.size() - 3), committees.size()));
+            "\n", became.subList(Math.max(0, became.size() - 25), became.size()));
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }

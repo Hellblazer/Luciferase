@@ -32,6 +32,10 @@ public final class RunRule {
         NOT_OPENED,
         /** The node's lease is over ({@link Lease}): the others may have given it up. It sends nothing either. */
         NO_LEASE,
+        /** The world is being loaded: some region does not have its entities from the save yet, or no backup has them. */
+        LOADING,
+        /** The world stands still after its last save ({@link Batch.Mark#STOP}). */
+        STANDING,
         /** The identifier repeats another node's, or this node has rejected it before. */
         REJECTED_IDENTIFIER,
         /** The map names another owner, or the entity is not in the map and this node did not create it. */
@@ -101,6 +105,12 @@ public final class RunRule {
         }
         if (!node.leased()) {
             return Verdict.NO_LEASE;
+        }
+        if (node.maps().isLoading()) {
+            return Verdict.LOADING;
+        }
+        if (node.maps().isStanding()) {
+            return Verdict.STANDING;
         }
         var ownership = node.maps().ownership();
         var entry = ownership.owned(entityId).orElse(null);

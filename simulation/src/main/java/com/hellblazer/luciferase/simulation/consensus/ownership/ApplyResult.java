@@ -24,7 +24,7 @@ import java.util.UUID;
  * @param regions          regions that changed hands, and those whose wait changed
  * @param regionsSkipped   region moves, region arrivals, takeovers and corrections that had no effect, and why
  * @param evicted          nodes whose run the batch closed because a second member called them silent
- * @param save             whether the batch is a save mark: the node takes its part of the save once it has carried out
+ * @param save             whether the batch is a mark at which the world is saved: the node takes its part of the save once it has carried out
  *                         the effects of this batch and before those of the next ({@link WorldCut})
  */
 public record ApplyResult(Status status, List<Moved> moved, List<Removed> removed, List<Settled> settled,
@@ -123,7 +123,9 @@ public record ApplyResult(Status status, List<Moved> moved, List<Removed> remove
         /** The run has other regions than the takeover names, or there is nothing left of it to take over. */
         OTHER_REGIONS,
         /** The run called a newer backup confirmed. */
-        OLD_BACKUP
+        OLD_BACKUP,
+        /** The world is being loaded: until it is, a region changes hands by a takeover only. */
+        LOADING
     }
 
     /** @param what the item, a {@link RegionMove}, a {@link RegionArrival}, a {@link Takeover} or a {@link Correction} */
