@@ -9,8 +9,10 @@ import com.hellblazer.luciferase.lucien.ownership.proto.*;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
@@ -34,6 +36,11 @@ public final class OwnershipMaps {
     private final PlacementMap placement;
     private       long         height;
     private       long         applications;
+    private       boolean      standing;
+    /** The save that the world began from, or null. */
+    private       Digest       loaded;
+    /** The regions that are to be filled from it, each with the height at which it was seeded. */
+    private final TreeMap<UUID, Long> loading = new TreeMap<>();
 
     public OwnershipMaps() {
         this(new OwnershipMap(), new PlacementMap());
@@ -69,11 +76,38 @@ public final class OwnershipMaps {
         return applications;
     }
 
+    /** Whether a {@link Batch.Mark#STOP} is in force: no node runs an entity. */
+    public boolean isStanding() {
+        return standing;
+    }
+
+    /** The save that the world began from ({@link SavedWorld#id}); empty if it began without entities. */
+    public Optional<Digest> loaded() {
+        return Optional.ofNullable(loaded);
+    }
+
+    /**
+     * The regions whose entities are to come from the save. Whoever hosts one fills it, a node that has started again or
+     * taken over included: as long as there is one no entity runs and nothing changes hands but by a takeover, so what
+     * the save has of it still holds. A region leaves the set when the log has a backup of it that its keepers have
+     * confirmed.
+     */
+    public Set<UUID> loading() {
+        return Collections.unmodifiableSet(loading.keySet());
+    }
+
+    public boolean isLoading() {
+        return !loading.isEmpty();
+    }
+
     /** An independent copy: a tick reads one and no other. */
     public OwnershipMaps copy() {
         var copy = new OwnershipMaps(ownership.copy(), placement.copy());
         copy.height = height;
         copy.applications = applications;
+        copy.standing = standing;
+        copy.loaded = loaded;
+        copy.loading.putAll(loading);
         return copy;
     }
 
@@ -137,13 +171,28 @@ public final class OwnershipMaps {
         }
         effects.dropped.addAll(ownership.dropTombstones(forgettable()));
         ownership.forgetBackups(this::names);
+        boolean save = applyMark(batch.mark());
         var conflicts = seeded || batch.opens() ? paddingConflicts() : List.<ApplyResult.PaddingConflict>of();
         return new ApplyResult(ApplyResult.Status.APPLIED, List.copyOf(effects.moved), List.copyOf(effects.removed),
                                List.copyOf(effects.settled),
                                List.copyOf(effects.skipped), List.copyOf(effects.duplicates),
                                List.copyOf(effects.placed), conflicts,
                                List.copyOf(effects.dropped), List.copyOf(effects.regions),
-                               List.copyOf(effects.regionsSkipped), List.copyOf(effects.evicted), batch.save());
+                               List.copyOf(effects.regionsSkipped), List.copyOf(effects.evicted), save);
+    }
+
+    /** @return whether the world is to be saved. Before it is loaded there is nothing whole to save, and nothing runs. */
+    private boolean applyMark(Batch.Mark mark) {
+        if (isLoading()) {
+            return false;
+        }
+        switch (mark) {
+            case STOP -> standing = true;
+            case GO_ON -> standing = false;
+            case NONE, SAVE -> {
+            }
+        }
+        return mark.saves();
     }
 
     /** Bubbles placed on a node whose current run has the padding mark. No node runs such a bubble. */
@@ -164,7 +213,11 @@ public final class OwnershipMaps {
             batch.placement().forEach(e -> {
                 placement.place(e, Hosting.seeded(currentRun(e.node())));
                 effects.placed.add(e);
+                if (batch.loads() != null) {
+                    loading.put(e.bubble(), height);
+                }
             });
+            loaded = batch.loads();
             return true;
         }
         return false;
@@ -272,6 +325,12 @@ public final class OwnershipMaps {
         var items = batch.regions();
         if (items.confirmed() != null) {
             ownership.confirm(batch.id().node(), batch.id().run(), items.confirmed());
+            // A backup from before the region was seeded does not have it. One that came by a takeover is awaited.
+            loading.entrySet().removeIf(e -> {
+                var hosting = placement.hosting(e.getKey()).orElseThrow();
+                return hosting.awaited() == null && e.getValue() <= items.confirmed().height()
+                       && hosts(batch, e.getKey(), hosting.epoch());
+            });
         }
         // An arrival first: a node may give a region away in the batch that says it has it.
         for (var arrival : items.arrivals()) {
@@ -305,6 +364,7 @@ public final class OwnershipMaps {
             effects.skip(arrival, ApplyResult.RegionSkipReason.NOT_AWAITED);
         } else {
             settleRegion(arrival.region(), null, effects);
+            loading.remove(arrival.region()); // it is said once a backup has the region
         }
     }
 
@@ -348,6 +408,9 @@ public final class OwnershipMaps {
             } else if (reason == null && placement.hosting(given.region()).orElseThrow().awaited() != null) {
                 reason = ApplyResult.RegionSkipReason.AWAITED;
             }
+        }
+        if (reason == null && isLoading()) {
+            reason = ApplyResult.RegionSkipReason.LOADING;
         }
         if (reason == null && !mayHost(move.target())) {
             reason = ApplyResult.RegionSkipReason.TARGET_NOT_OPEN;
@@ -586,6 +649,12 @@ public final class OwnershipMaps {
                                                                      .toBuilder()
                                                                      .setHosting(OwnershipCodec.hosting(
                                                                      placement.hosting(e.bubble()).orElseThrow()))));
+        checkpoint.setStanding(standing);
+        if (loaded != null) {
+            checkpoint.setLoaded(OwnershipCodec.digest(loaded));
+        }
+        loading.forEach((region, height) -> checkpoint.addLoading(
+        LoadingRecord.newBuilder().setRegion(OwnershipCodec.bubble(region)).setHeight(height)));
         return checkpoint.build().toByteArray();
     }
 
@@ -670,6 +739,16 @@ public final class OwnershipMaps {
             require(maps.placement.get(entry.bubble()).isEmpty(), "a bubble twice");
             maps.placement.place(entry, OwnershipCodec.hosting(record.getHosting()));
         }
+        maps.standing = checkpoint.getStanding();
+        maps.loaded = checkpoint.hasLoaded() ? OwnershipCodec.digest(checkpoint.getLoaded()) : null;
+        for (var record : checkpoint.getLoadingList()) {
+            require(maps.loaded != null, "regions to be filled from no save");
+            var region = OwnershipCodec.bubble(record.getRegion());
+            require(maps.placement.get(region).isPresent(), "a region to be filled that is in no placement map");
+            require(record.getHeight() >= 1 && record.getHeight() <= height, "a seed after the checkpoint");
+            require(maps.loading.put(region, record.getHeight()) == null, "a region to be filled twice");
+        }
+        require(!(maps.standing && maps.isLoading()), "a world that was stopped before it was loaded");
         return maps;
     }
 

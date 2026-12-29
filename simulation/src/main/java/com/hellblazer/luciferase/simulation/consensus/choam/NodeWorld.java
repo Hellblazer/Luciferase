@@ -98,6 +98,18 @@ public interface NodeWorld {
      */
     void drop(String entityId, Optional<Digest> to);
 
+    /**
+     * How far the world has gone, in the steps by which its entities count what they remember; a save has it. 0 for a
+     * world whose entities do not.
+     */
+    default long tick() {
+        return 0;
+    }
+
+    /** The world begins from a save, and goes on after this tick, the highest of the nodes it was saved on. */
+    default void begin(long tick) {
+    }
+
     /** The cell of the place, at the level of the regions' cells or a finer one: the node looks for the region above it. */
     TetreeKey<?> cellAt(Point3d position);
 }

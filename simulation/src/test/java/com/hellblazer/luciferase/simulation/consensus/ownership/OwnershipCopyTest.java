@@ -95,7 +95,7 @@ class OwnershipCopyTest {
                            + "rejected reports ended crossing removing removingLife applied refusals reassignment "
                            + "progress view failure openedRuns submitted appliedIds got unreported askedRemovals cuts "
                            + "overtaken givenUpForALaterLife takenRemovals nextRun alive built "
-                           + "maxUndecided maxBatchBytes checkpoints leased beatDue saveDue silent"), fields(TestNode.class));
+                           + "maxUndecided maxBatchBytes checkpoints leased beatDue markDue loads silent"), fields(TestNode.class));
         assertEquals(names("own repeat lastMint spent"),
                      fields(Class.forName(TestNode.class.getName() + "$Minter")));
         assertEquals(names("pending blocks awaiting ports members decoded"), fields(ScriptedLog.class));

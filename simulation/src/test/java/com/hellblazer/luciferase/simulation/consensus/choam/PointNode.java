@@ -14,6 +14,8 @@ import com.hellblazer.luciferase.simulation.consensus.choam.EntityHistory.Incarn
 import com.hellblazer.luciferase.simulation.consensus.ownership.ApplyFailure;
 import com.hellblazer.luciferase.simulation.consensus.ownership.Batch;
 import com.hellblazer.luciferase.simulation.consensus.ownership.EntityState;
+import com.hellblazer.luciferase.simulation.consensus.ownership.SavePart;
+import com.hellblazer.luciferase.simulation.consensus.ownership.SavedWorld;
 import com.hellblazer.luciferase.simulation.entity.EntityType;
 
 import javax.vecmath.Point3d;
@@ -24,8 +26,10 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Queue;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.DoubleSupplier;
 
@@ -89,6 +93,7 @@ final class PointNode {
     private final Set<String>         stuck    = new HashSet<>();
     private volatile Incarnation      incarnation;
     private volatile OwnershipSpace   space;
+    private final Queue<SavePart>     parts    = new ConcurrentLinkedQueue<>();
 
     PointNode(EntitySteps history, Incarnation incarnation, ChoamOwnershipLog log, long seed, Fault fault,
               OwnershipNode.Mail mail) {
@@ -108,9 +113,14 @@ final class PointNode {
 
     /** The member of the group this node runs on, which is made after it: from here on it ticks. */
     void attach(GroupMember member, OwnershipSpace space) {
+        attach(member, space, null);
+    }
+
+    /** The same in a world that begins from a save, or empty if that is null. */
+    void attach(GroupMember member, OwnershipSpace space, SavedWorld load) {
         this.space = space;
         log.log.attach(member);
-        node.attach(() -> GroupMember.members(member.view().getContext()), space.placement());
+        node.attach(() -> GroupMember.members(member.view().getContext()), space.placement(), load);
     }
 
     /** One start of the node, or one of its runs: what it had is gone with a run that the log has ended. */
@@ -252,6 +262,11 @@ final class PointNode {
         }
 
         @Override
+        public void saved(SavePart part) {
+            parts.add(part);
+        }
+
+        @Override
         public void given(String entityId, long version, Digest to) {
             history.given(entityId, incarnation, version, to, System.nanoTime());
         }
@@ -373,6 +388,23 @@ final class PointNode {
 
     void stop() {
         node.stop();
+    }
+
+    void standStill() {
+        node.standStill();
+    }
+
+    boolean loading() {
+        return node.loading();
+    }
+
+    boolean standing() {
+        return node.standing();
+    }
+
+    /** What the node has written down of the world, a part at each save mark. */
+    List<SavePart> parts() {
+        return List.copyOf(parts);
     }
 
     void tick(DoubleSupplier seconds) {

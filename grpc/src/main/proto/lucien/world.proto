@@ -22,10 +22,11 @@ message ManifestFile {
 
 message Manifest {
     uint64 tick = 1;                         // the last step the world had finished
-    uint32 step_millis = 2;                  // the simulated time of a step; behaviour memories count in steps
+    uint32 step_millis = 2;                  // the simulated time of a step; behaviour memories count in steps. 0: see settings
     repeated PartEntry parts = 3;
     oneof run {                              // what the program that runs the world needs besides the parts
         PredatorPreyRun predator_prey = 4;
+        bytes settings = 5;                  // of a world on several nodes: known to the program alone
     }
 }
 
@@ -89,4 +90,26 @@ message PredatorPreyEcology {
     int32 birth_company = 7;
     float prey_birth_chance = 8;
     int32 prey_birth_crowd = 9;
+}
+
+// What a node of a world on several nodes writes when it comes to the save mark in the ownership log: `node-<digest>.pb`,
+// a NodePartFile. Once those of all nodes are in one folder, the saved world above is made of them beside them, and they
+// are not needed any more. `maps` and `held` have the format of the ownership log, so only the build that wrote them
+// is sure to read them. The format is counted apart from the one above.
+
+message NodePartFile {
+    uint32 format = 1;
+    bytes part = 2;                          // a NodePart
+    bytes sha256 = 3;                        // of `part`
+}
+
+message NodePart {
+    lucien.ownership.MemberDigest mark_node = 1; // the batch that is the save mark
+    fixed64 mark_run = 2;
+    uint64 mark_sequence = 3;
+    bool last = 4;                           // no node ran an entity after the mark
+    uint64 tick = 5;                         // of the node's world; the saved world has the highest
+    bytes settings = 6;                      // for the manifest, the same in all parts
+    bytes maps = 7;                          // the ownership checkpoint at the mark, the same in all parts
+    bytes held = 8;                          // a NodeMessageRecord with the node's backup
 }

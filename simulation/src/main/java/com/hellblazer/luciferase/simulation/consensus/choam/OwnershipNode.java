@@ -7,6 +7,7 @@
  */
 package com.hellblazer.luciferase.simulation.consensus.choam;
 
+import com.google.protobuf.ByteString;
 import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.lucien.Constants;
@@ -42,6 +43,10 @@ import com.hellblazer.luciferase.simulation.consensus.ownership.RegionState;
 import com.hellblazer.luciferase.simulation.consensus.ownership.RegionStates;
 import com.hellblazer.luciferase.simulation.consensus.ownership.RegionsToGive;
 import com.hellblazer.luciferase.simulation.consensus.ownership.RunRule;
+import com.hellblazer.luciferase.simulation.consensus.ownership.SavePart;
+import com.hellblazer.luciferase.simulation.consensus.ownership.SaveTimer;
+import com.hellblazer.luciferase.simulation.consensus.ownership.SaveTimes;
+import com.hellblazer.luciferase.simulation.consensus.ownership.SavedWorld;
 import com.hellblazer.luciferase.simulation.consensus.ownership.SilenceWatch;
 import com.hellblazer.luciferase.simulation.consensus.ownership.SubmitRule;
 import com.hellblazer.luciferase.simulation.consensus.ownership.Takeover;
@@ -86,6 +91,10 @@ import java.util.stream.Collectors;
  * <p>
  * With {@link Recovery} it has a lease, reports nodes that have fallen silent, and sends backups, so that the others take
  * over from a node that dies. Without, nobody does, and one that starts again goes on from the snapshots in the map.
+ * <p>
+ * The world can be saved while it runs, and stopped with a last save ({@link #save}, {@link #standStill}). A new cluster
+ * can begin from a save ({@link #attach(Supplier, List, SavedWorld)}): each node fills the regions that it hosts, and
+ * nothing runs before the log has a confirmed backup of all of them.
  * <p>
  * An operator can have it give regions to other nodes while all of them run ({@link #give}, {@link #empty}), and have a
  * node get as many as the others have ({@link #fill}): one that comes back after a takeover has none.
@@ -155,6 +164,13 @@ public final class OwnershipNode implements OwnershipLog.Subscriber, NodeLog.Che
          * it had. A node without {@link Recovery} does not say so.
          */
         default void over(Digest node, long run) {
+        }
+
+        /**
+         * The node applied a save mark, and this is its part of the save. To write it down is for another thread: the
+         * log and the node wait for the return from here. A node whose run is not open then has no part.
+         */
+        default void saved(SavePart part) {
         }
     }
 
@@ -243,6 +259,16 @@ public final class OwnershipNode implements OwnershipLog.Subscriber, NodeLog.Che
     private       long              tickOfLastBatch;
     /** The regions as they are at first, for the node that opens the log. */
     private volatile List<PlacementEntry>  seed;
+    /** The save that the world begins from, or null. */
+    private       SavedWorld        load;
+    /** Its entities by the region that they go to; made when the first region is filled. */
+    private       Map<UUID, List<String>> toLoad;
+    /** The regions that this run has filled from it. */
+    private final Set<UUID>         filled    = new TreeSet<>();
+    /** Null if the world is not saved by itself. */
+    private final SaveTimer         saves;
+    /** The mark that this node has been asked to put into the log and has not applied. */
+    private       Batch.Mark        markAsked = Batch.Mark.NONE;
     private volatile Supplier<Set<Digest>> view;
 
     /**
@@ -253,6 +279,12 @@ public final class OwnershipNode implements OwnershipLog.Subscriber, NodeLog.Che
      */
     public OwnershipNode(Digest self, NodeLog log, NodeWorld world, Mail mail, Recovery recovery, long seed, Clock clock,
                          Watch watcher) {
+        this(self, log, world, mail, recovery, null, seed, clock, watcher);
+    }
+
+    /** @param saves when the running world is saved, alike on all nodes; null if only {@link #save} does it */
+    public OwnershipNode(Digest self, NodeLog log, NodeWorld world, Mail mail, Recovery recovery, SaveTimes saves,
+                         long seed, Clock clock, Watch watcher) {
         this.self = Objects.requireNonNull(self, "self");
         this.log = Objects.requireNonNull(log, "log");
         this.world = Objects.requireNonNull(world, "world");
@@ -266,6 +298,7 @@ public final class OwnershipNode implements OwnershipLog.Subscriber, NodeLog.Che
         this.lease = recovery == null ? null : new Lease(self, recovery.lease(), clock);
         this.watch = recovery == null ? null : new SilenceWatch(self, recovery.lease(), clock);
         this.backups = recovery == null ? null : new Backups(self, recovery.backups(), clock);
+        this.saves = saves == null ? null : new SaveTimer(self, saves, clock);
         this.creations = new CreatedEntities(clock);
         this.outbox = Outbox.start(random.nextLong());
         watcher.opened(outbox.run());
@@ -280,8 +313,77 @@ public final class OwnershipNode implements OwnershipLog.Subscriber, NodeLog.Che
      * @param seed the regions as they are to be at first, alike on all nodes
      */
     public void attach(Supplier<Set<Digest>> view, List<PlacementEntry> seed) {
-        this.seed = List.copyOf(seed);
-        this.view = view;
+        attach(view, seed, null);
+    }
+
+    /**
+     * The same, in a world that begins from a save. A node that starts again is given the same save as at its first
+     * start; once the world is loaded it takes nothing from it. The regions need not be those of the save: an entity
+     * goes to the one that covers its place, or, if none does, the cell of the region it was saved in.
+     *
+     * @param load the save, or null if the world begins empty
+     * @throws IllegalArgumentException there is a save and no {@link Recovery}, whose backups tell when it is loaded
+     * @throws IllegalStateException    the log began from another save, or from none, or it waits for one and this
+     *                                  node has none. Nothing is loaded into a world that runs
+     */
+    public void attach(Supplier<Set<Digest>> view, List<PlacementEntry> seed, SavedWorld load) {
+        if (load != null && backups == null) {
+            throw new IllegalArgumentException("a world can be loaded only by nodes that take over from one another");
+        }
+        log.lock().lock();
+        try {
+            this.seed = List.copyOf(seed);
+            this.load = load;
+            if (load != null) {
+                world.begin(load.tick());
+            }
+            this.view = view;
+            goOn();
+        } finally {
+            log.lock().unlock();
+        }
+    }
+
+    /** Whether the regions of the world still wait for their entities from the save. Nothing runs until they have them. */
+    public boolean loading() {
+        return under(maps::isLoading);
+    }
+
+    /** Whether the world stands still after {@link #standStill}, as far as this node has applied the log. */
+    public boolean standing() {
+        return under(maps::isStanding);
+    }
+
+    /** Has the world saved as it runs: each node is told of its part ({@link Watch#saved}). */
+    public void save() {
+        want(Batch.Mark.SAVE);
+    }
+
+    /**
+     * Has the world saved and stopped: no node runs an entity after the mark, so nothing that the save does not have
+     * happens later. Once the save is whole the nodes can be stopped; if it fails, {@link #goOnAgain} sets the world
+     * going again.
+     */
+    public void standStill() {
+        want(Batch.Mark.STOP);
+    }
+
+    /** Ends what {@link #standStill} began, whichever node it was asked of. */
+    public void goOnAgain() {
+        want(Batch.Mark.GO_ON);
+    }
+
+    private void want(Batch.Mark mark) {
+        under(() -> markAsked = mark);
+    }
+
+    private <T> T under(Supplier<T> action) {
+        log.lock().lock();
+        try {
+            return action.get();
+        } finally {
+            log.lock().unlock();
+        }
     }
 
     public Digest id() {
@@ -609,7 +711,7 @@ public final class OwnershipNode implements OwnershipLog.Subscriber, NodeLog.Che
             look();
             mails.addAll(readLetters(view));
             goOn();
-            step(seconds.getAsDouble(), view);
+            step(maps.isLoading() || maps.isStanding() ? 0 : seconds.getAsDouble(), view);
             if (backups != null && outbox.isOpen(self, maps) && backups.due(outbox.run())) {
                 var residents = residents(maps);
                 mails.addAll(backups.made(regions.backup(tick, maps, outbox.run(),
@@ -822,7 +924,9 @@ public final class OwnershipNode implements OwnershipLog.Subscriber, NodeLog.Che
         var crossings = new ArrayList<SubmitRule.Crossing>();
         store.forEach((id, held) -> cells.put(id, held.cell));
         var confirmed = backups == null ? null : backups.confirmed(outbox.run());
-        var giving = toGive.next(maps, outbox, regions, cells, confirmed, view);
+        // the log takes no region move before the world is loaded
+        var giving = maps.isLoading() ? RegionsToGive.Now.NOTHING
+                                      : toGive.next(maps, outbox, regions, cells, confirmed, view);
         store.forEach((id, held) -> {
             if (!dying.contains(id) && !isLeaving(id, held)) {
                 crossed(id, held).ifPresent(
@@ -832,10 +936,10 @@ public final class OwnershipNode implements OwnershipLog.Subscriber, NodeLog.Che
         var over = Set.copyOf(ended);
         ended.removeAll(over);
         var decision = SubmitRule.decide(
-        new SubmitRule.Inputs(view(), creations.snapshot(), cells, false, seed, random.nextLong(), null,
-                              tick, crossings, removals(), takeovers(view), confirmed, giving,
-                              lease != null && !quiet && lease.beatDue(),
-                              false, watch == null || quiet ? List.of() : watch.silent(maps), over,
+        new SubmitRule.Inputs(view(), creations.snapshot(), cells, false, seed, load == null ? null : load.id(),
+                              random.nextLong(), null, tick, crossings, removals(), takeovers(view), confirmed, giving,
+                              lease != null && !quiet && lease.beatDue(), markDue(view),
+                              watch == null || quiet ? List.of() : watch.silent(maps), over,
                               view, choam,
                               MAX_UNDECIDED, MAX_BATCH_BYTES));
         if (decision.outbox().run() != outbox.run()) {
@@ -855,6 +959,59 @@ public final class OwnershipNode implements OwnershipLog.Subscriber, NodeLog.Che
         return decision.submit();
     }
 
+    /** What the node was asked for, or a save if it is time for one. */
+    private Batch.Mark markDue(Set<Digest> view) {
+        if (maps.isLoading() || !maps.placement().isSeeded()) {
+            if (saves != null) {
+                saves.begin();
+            }
+            return Batch.Mark.NONE;
+        }
+        boolean due = markAsked == Batch.Mark.NONE && saves != null && !quiet && !maps.isStanding() && saves.due(view);
+        return due ? Batch.Mark.SAVE : markAsked;
+    }
+
+    /** Under the lock: fill the regions that this node hosts and that the maps want filled from the save. */
+    private void load() {
+        if (view == null || !maps.placement().isSeeded()) {
+            return; // the node does not know yet whether it has a save
+        }
+        if (load == null ? maps.isLoading() : !maps.loaded().equals(Optional.of(load.id()))) {
+            throw new IllegalStateException(self + " was given " + (load == null ? "no save" : "the save " + load.id())
+                                            + ", and the world began from " + maps.loaded()
+                                                                                  .map(id -> "the save " + id)
+                                                                                  .orElse("none"));
+        }
+        for (var region : maps.loading()) {
+            if (has(region) && filled.add(region)) {
+                fill(region);
+            }
+        }
+    }
+
+    private void fill(UUID region) {
+        if (toLoad == null) {
+            var placed = new HashMap<UUID, List<String>>();
+            load.entities().forEach((id, saved) -> {
+                var there = maps.placement().covering(world.cellAt(saved.state().position()))
+                                .or(() -> maps.placement().covering(load.regions().get(saved.region())))
+                                .orElseThrow(() -> new IllegalStateException("no region for a saved entity: " + id));
+                placed.computeIfAbsent(there.bubble(), r -> new ArrayList<>()).add(id);
+            });
+            toLoad = placed;
+        }
+        // One that came with the backup of a node that had filled the region before this one is here already.
+        var entities = toLoad.getOrDefault(region, List.of())
+                             .stream()
+                             .filter(id -> !store.containsKey(id))
+                             .map(id -> new RegionState.Resident(id, 0, load.entities().get(id).state(), false))
+                             .toList();
+        var cell = maps.placement().get(region).orElseThrow().cell();
+        entities.forEach(e -> put(e.entityId(), new Held(cell), e.state()));
+        creations.came(new RegionState(region, maps.placement().hosting(region).orElseThrow().epoch(), entities));
+        logger.info("{} filled {} with {} entities from the save", self, region, entities.size());
+    }
+
     /** Under the lock: take up the regions and the entities that the maps now let this node go on with. */
     private void goOn() {
         if (backups != null) {
@@ -872,6 +1029,7 @@ public final class OwnershipNode implements OwnershipLog.Subscriber, NodeLog.Che
             states.came(region, maps);
             built = false;
         }
+        load();
         build();
         takeUp();
     }
@@ -1103,6 +1261,7 @@ public final class OwnershipNode implements OwnershipLog.Subscriber, NodeLog.Che
         if (!left.isEmpty()) {
             post(given(left::contains));
         }
+        marked(batch, result);
     }
 
     private void crossed(Held held, OwnershipMap.Owned now) {
@@ -1112,12 +1271,36 @@ public final class OwnershipNode implements OwnershipLog.Subscriber, NodeLog.Che
         }
     }
 
+    /** After the effects of the batch, and before those of the next. */
+    private void marked(Batch batch, ApplyResult result) {
+        if (result.status() != ApplyResult.Status.APPLIED || batch.mark() == Batch.Mark.NONE) {
+            return;
+        }
+        if (batch.mark() == markAsked || markAsked == Batch.Mark.SAVE && result.save()) {
+            markAsked = Batch.Mark.NONE;
+        }
+        if (!result.save()) {
+            return;
+        }
+        if (saves != null) {
+            saves.begin();
+        }
+        if (outbox.isOpen(self, maps)) {
+            var residents = residents(maps);
+            watcher.saved(new SavePart(batch.id(), batch.mark() == Batch.Mark.STOP, world.tick(),
+                                       ByteString.copyFrom(maps.checkpoint()),
+                                       regions.backup(tick, maps, outbox.run(),
+                                                      r -> residents.getOrDefault(r, List.of()), states)));
+        }
+    }
+
     /** What the run had is gone with it, as if the process had started again. */
     private void runEnded() {
         states.clear();
         regions.clear();
         toGive.clear();
         creations.clear();
+        filled.clear();
         List.copyOf(store.keySet()).forEach(id -> drop(id, null));
         built = false;
     }

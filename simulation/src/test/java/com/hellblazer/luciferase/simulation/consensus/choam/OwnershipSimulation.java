@@ -11,6 +11,8 @@ import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.utils.Utils;
 import com.hellblazer.luciferase.simulation.consensus.choam.EntityHistory.Incarnation;
 import com.hellblazer.luciferase.simulation.consensus.ownership.OwnershipMap;
+import com.hellblazer.luciferase.simulation.consensus.ownership.SavePart;
+import com.hellblazer.luciferase.simulation.consensus.ownership.SavedWorld;
 
 import javax.vecmath.Point3d;
 import javax.vecmath.Vector3f;
@@ -91,6 +93,8 @@ final class OwnershipSimulation implements AutoCloseable {
     }
 
     private final Settings                    settings;
+    /** What the world begins from, or null. */
+    private final SavedWorld                  load;
     private final EntityHistory               history    = new EntityHistory();
     private final PartitionableRouters        network    = new PartitionableRouters();
     private final DelayedRouters              delays;
@@ -115,11 +119,17 @@ final class OwnershipSimulation implements AutoCloseable {
     private       long                        cpuAtBegin;
 
     static OwnershipSimulation start(Path directory, Settings settings) throws InterruptedException {
-        return ChoamCluster.startOrClose(new OwnershipSimulation(directory, settings), OwnershipSimulation::start);
+        return start(directory, settings, null);
     }
 
-    private OwnershipSimulation(Path directory, Settings settings) {
+    /** The same with the entities of a save; its other settings are those given. */
+    static OwnershipSimulation start(Path directory, Settings settings, SavedWorld load) throws InterruptedException {
+        return ChoamCluster.startOrClose(new OwnershipSimulation(directory, settings, load), OwnershipSimulation::start);
+    }
+
+    private OwnershipSimulation(Path directory, Settings settings, SavedWorld load) {
         this.settings = settings;
+        this.load = load;
         this.delays = new DelayedRouters(network, settings.roundTrip());
         this.cluster = ChoamCluster.builder(directory)
                                    .members(settings.nodes())
@@ -167,13 +177,27 @@ final class OwnershipSimulation implements AutoCloseable {
 
     private void start() throws InterruptedException {
         var starting = System.nanoTime();
+        if (load != null) {
+            // as if each had made its last step where the save has it: it must go on from there, whoever runs it
+            load.entities().forEach((id, saved) -> {
+                var at = saved.state().position();
+                var by = nodes.get(host(at)).incarnation();
+                creators.put(id, by);
+                history.step(id, by, 0, at, at, starting);
+            });
+        }
         cluster.startViews(settings.start());
         cluster.startChoam();
         cluster.requireActive(settings.start());
         cluster.nodes().forEach(this::attach);
         require(await(settings.start(), () -> running().stream().allMatch(PointNode::open)),
                 "The nodes' runs did not open");
-        populate();
+        if (load == null) {
+            populate();
+        } else {
+            require(await(settings.start(), () -> running().stream().noneMatch(PointNode::loading)),
+                    "The world was not loaded");
+        }
         nodes.values().forEach(PointNode::beginMeasuring);
         late.clear();
         ticker.scheduleAtFixedRate(this::sample, 0, 200, TimeUnit.MILLISECONDS);
@@ -195,7 +219,7 @@ final class OwnershipSimulation implements AutoCloseable {
     /** Begin the ticks of a node, spread over the length of one tick so that they do not all fall together. */
     private void attach(ChoamCluster.Node made) {
         var node = nodes.get(made.member().getId());
-        node.attach(made, space);
+        node.attach(made, space, load);
         var period = settings.tick().toNanos();
         var first = period * made.index() / settings.nodes();
         var due = new AtomicLong(System.nanoTime() + first);
@@ -222,6 +246,18 @@ final class OwnershipSimulation implements AutoCloseable {
             creators.put(node.create(at, new Vector3f(speed(random), speed(random), speed(random))),
                          node.incarnation());
         }
+    }
+
+    private Digest host(Point3d at) {
+        var cell = space.cellAt(at);
+        return space.placement().stream().filter(e -> e.cell().equals(cell)).findFirst().orElseThrow().node();
+    }
+
+    /** Has the world stop with a last save, and returns the parts of the running nodes. */
+    List<SavePart> standStill(Duration within) {
+        running().getFirst().standStill();
+        require(await(within, () -> running().stream().allMatch(PointNode::standing)), "The world did not stop: " + describe());
+        return running().stream().flatMap(n -> n.parts().stream()).toList();
     }
 
     private float speed(Random random) {

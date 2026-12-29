@@ -37,7 +37,9 @@ final class TestNode implements OwnershipLog.Subscriber {
     /** What its lease and its watch over the others say. The test says it: these nodes have no clock. */
     boolean                        leased   = true;
     boolean                        beatDue;
-    boolean                        saveDue;
+    Batch.Mark                     markDue = Batch.Mark.NONE;
+    /** The save that this node seeds the world with, or null. */
+    Digest                         loads;
     List<Silent>                   silent   = List.of();
     /** Entities whose next step would pass the distance limit; the test says which. */
     final Set<String>              atLimit  = new TreeSet<>();
@@ -168,7 +170,8 @@ final class TestNode implements OwnershipLog.Subscriber {
         maxBatchBytes = from.maxBatchBytes;
         leased = from.leased;
         beatDue = from.beatDue;
-        saveDue = from.saveDue;
+        markDue = from.markDue;
+        loads = from.loads;
         silent = from.silent;
     }
 
@@ -661,9 +664,9 @@ final class TestNode implements OwnershipLog.Subscriber {
         // As the tick does (RDR-025, "The node's tick"): it decides on a copy of the maps.
         var copied = new RunRule.NodeView(true, self, maps.copy(), outbox, states, regions, rejected, leased);
         var decision = SubmitRule.decide(new SubmitRule.Inputs(
-        copied, creations.snapshot(), cells, padding, seed == null ? List.of() : seed, nextRun, null, world.tick,
+        copied, creations.snapshot(), cells, padding, seed == null ? List.of() : seed, loads, nextRun, null, world.tick,
         crossings,
-        List.copyOf(removing), takeovers, confirmed, beatDue, saveDue, said,
+        List.copyOf(removing), takeovers, confirmed, RegionsToGive.Now.NOTHING, beatDue, markDue, said,
         Set.copyOf(ended), view,
         log.members(),
         maxUndecided, maxBatchBytes));
