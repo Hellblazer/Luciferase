@@ -42,12 +42,14 @@ import java.util.UUID;
  * @param broadcast   in milliseconds
  * @param batch       in milliseconds
  * @param slowestPace the milliseconds a node with nothing to order rests between two units; 0 for one that does not
+ * @param flocks      how many flocks the entities move in, see {@link Flocks}; 0 if each goes by itself
+ * @param flockRadius as a part of the world's edge
  * @param name        tells this world from another one by the same nodes
  * @author hal.hildebrand
  */
 record WorldPlan(List<Site> sites, int entities, double speed, int tick, int timeout, int viewGossip, int gossip,
                  int broadcast, int batch, int epochLength, int epochs, int unitTimeout, int checkpointDelta,
-                 int slowestPace, String name) {
+                 int slowestPace, int flocks, double flockRadius, String name) {
 
     /**
      * @param endpoint  the host and port the others call
@@ -82,12 +84,12 @@ record WorldPlan(List<Site> sites, int entities, double speed, int tick, int tim
                              (int) choam.gossip().toMillis(), (int) choam.broadcast().toMillis(),
                              (int) choam.batch().toMillis(), choam.epochLength(), choam.numberOfEpochs(),
                              (int) choam.unitTimeout().toMillis(), choam.checkpointDelta(),
-                             (int) choam.slowestPace().toMillis(), UUID.randomUUID().toString());
+                             (int) choam.slowestPace().toMillis(), 0, 0.05, UUID.randomUUID().toString());
     }
 
     WorldPlan withSites(List<Site> sites) {
         return new WorldPlan(sites, entities, speed, tick, timeout, viewGossip, gossip, broadcast, batch, epochLength,
-                             epochs, unitTimeout, checkpointDelta, slowestPace, name);
+                             epochs, unitTimeout, checkpointDelta, slowestPace, flocks, flockRadius, name);
     }
 
     /** Makes the identities of the nodes at these endpoints, each in {@code node-<i>} of the directory. */
