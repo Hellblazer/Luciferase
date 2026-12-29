@@ -1,12 +1,12 @@
 # Technical Decision Record: Parallel CI Test Workflow
 
-**Last Updated**: 2026-12-16
+**Last Updated**: 2026-12-28
 **Status**: Implemented. In use for all runs of `.github/workflows/maven.yml`.
 **Decision date**: 2026-01-13
 **Owner**: Project Maintainers
-**Impact**: 3-4x faster CI on the measured run (see Results)
+**Impact**: see Results (January 2026)
 
-The decision, context and alternatives are as of 2026-01-13. The workflow sections (Architecture, Test distribution, Implementation details, Appendix) describe `.github/workflows/maven.yml` and `simulation/pom.xml` as they are on 2026-12-16. Timings are from the first clean run (commit 94e31da, 2026-01-13) and were not re-measured.
+The decision, context and alternatives are as of 2026-01-13. The workflow sections (Architecture, Test distribution, Implementation details, Appendix) describe `.github/workflows/maven.yml` and `simulation/pom.xml` as they are on 2026-12-28. The timings in this record are from the first clean run (commit 94e31da, 2026-01-13) and describe that day's workflow; current job times are in [CI_PERFORMANCE_METRICS.md](../../.github/CI_PERFORMANCE_METRICS.md).
 
 ---
 
@@ -20,7 +20,7 @@ The CI workflow ran the test suite sequentially, which gave:
 - A 10-12 minute compile phase, dominated by dependency resolution through GitHub Packages
 - A slow feedback loop during test stabilization
 
-The simulation module had 221 test files at the time of the decision (2026-01-13). It has 454 test Java files today (counted 2026-12-16).
+The simulation module had 221 test files at the time of the decision (2026-01-13). It has 686 test Java files on 2026-12-28.
 
 ### Additional context
 
@@ -33,7 +33,7 @@ Sprint A required five consecutive clean CI runs. Run sequentially, that was 2-2
 Run compile once, then run the test batches in parallel, following the Delos repository pattern:
 
 1. **One compile job** builds all modules once and saves the Maven cache under a commit-specific key.
-2. **Five test jobs** run in parallel: four simulation batches and one job for the other modules. A fifth simulation batch (`ci-batch-5`, consensus and ghost) was folded into batch 4 on 2026-12-20 (Luciferase-8znoq.85).
+2. **Six test jobs** run in parallel: five simulation batches and one job for the other modules. A fifth batch of consensus and ghost tests was folded into batch 4 on 2026-12-20 (Luciferase-8znoq.85). The fifth batch of today holds the `consensus/choam` cluster scenes, which have their own job because they run for about eleven minutes on one test JVM.
 3. **One aggregator job** (`build-status`) reports the combined result. It runs with `if: always()`.
 4. **Maven Central first** in the repository list, so dependency resolution does not wait on GitHub Packages.
 
@@ -45,28 +45,29 @@ compile (saves cache luciferase-maven-${{ github.sha }})
    |-> test-batch-2  (simulation, -Pci-batch-2)
    |-> test-batch-3  (simulation, -Pci-batch-3)
    |-> test-batch-4  (simulation, -Pci-batch-4)
+   |-> test-batch-5  (simulation, -Pci-batch-5)
    `-> test-other-modules  (grpc, common, lucien, lucien-distributed, sentry, render, portal)
           |
           v
-       build-status  (needs all five; if: always())
+       build-status  (needs changes and all six; if: always())
 ```
 
 ---
 
 ## Test distribution
 
-The simulation tests are in five Maven profiles, `ci-batch-1` to `ci-batch-5` in `simulation/pom.xml`, run by four jobs: `test-batch-2` runs `ci-batch-2` and then `ci-batch-5`. Each profile sets surefire `<include>` patterns. The batches are run with `surefire:test`, after the compile job has built the classes.
+The simulation tests are in five Maven profiles, `ci-batch-1` to `ci-batch-5` in `simulation/pom.xml`, one job for each. Each profile sets surefire `<include>` patterns. The batches are run with `surefire:test`, after the compile job has built the classes.
 
 | Batch | Profile | Test packages (surefire includes) |
 |-------|---------|-----------------------------------|
 | 1 | `ci-batch-1` | bubble, behavior, metrics (including topology/metrics), validation, tumbler, viz, spatial, lifecycle, config, events (including topology/events), and `SingleBubble*Test` in the top-level simulation package |
 | 2 | `ci-batch-2` | von, transport |
-| 2, second step | `ci-batch-5` | consensus/choam, in one surefire JVM (the profile pins it); runs after a failed first step too |
 | 3 | `ci-batch-3` | causality, distributed/migration, distributed/grid |
-| 4 | `ci-batch-4` | distributed (top level), distributed/integration, distributed/network, delos, consensus (including consensus/committee/integration, without consensus/choam), ghost, integration (the top-level simulation/integration package), topology (top-level classes only), animation, entity, persistence, scheduling, tick, examples |
+| 4 | `ci-batch-4` | distributed (top level), distributed/integration, distributed/network, delos, consensus/committee, consensus/ownership, ghost, integration (the top-level simulation/integration package), topology (top-level classes only), animation, entity, persistence, scheduling, tick, examples |
+| 5 | `ci-batch-5` | consensus/choam, in one surefire JVM (the profile pins it) |
 | Other | none (module list) | grpc, common, lucien, lucien-distributed, sentry, render, portal |
 
-Timings from the first clean run (commit 94e31da, 2026-01-13): batch 1 1m07s, batch 2 8m42s, batch 3 4m31s, batch 4 8m28s, batch 5 48s, other modules 3m15s. Batches 2 and 4 set the total. As of 2026-12-16 both are still single jobs; the split proposed under Future improvements has not been made.
+Timings from the first clean run (commit 94e31da, 2026-01-13): batch 1 1m07s, batch 2 8m42s, batch 3 4m31s, batch 4 8m28s, batch 5 48s, other modules 3m15s. Batches 2 and 4 set the total then. Batch 5 in that list was the former consensus and ghost batch. On 2026-12-28 the job for the other modules sets the total.
 
 ---
 
@@ -90,10 +91,10 @@ The `-pl` arguments take Maven module names (directories with a `pom.xml`). The 
 
 ### 4. Workflow structure
 
-- `needs: compile` on every test job.
+- `needs: compile` on every test job, and `compile` needs `changes`, which skips both on a documentation-only change.
 - `timeout-minutes` set per job (15 for the simulation batches, 20 for the other modules).
 - `if: always()` on the aggregator, so it reports even when a test job fails.
-- `xvfb-run -a` on the test commands, for the JavaFX and portal tests.
+- `xvfb-run -a` on the test commands, for the JavaFX and portal tests, except `test-batch-5`.
 - Test commands: `./mvnw -batch-mode surefire:test -pl simulation -Pci-batch-N`. The other-modules job runs `-pl grpc,common,lucien,lucien-distributed,sentry,render,portal`, with the excluded groups passed as `-Drender.excludedGroups` and `-Dportal.excludedGroups`.
 
 ### 5. Module list correction
@@ -102,7 +103,7 @@ The first version of the workflow named modules that do not exist: `von`, `e2e-t
 
 ### 6. Aggregator
 
-`build-status` checks the result of each test job and fails if any of them is not `success`. The step prints the per-job results.
+`build-status` checks the result of each test job and fails if any of them is not `success`, or, on a documentation-only change, not `skipped`. The step prints the per-job results. It then checks the tests executed per module against `.github/test-floors.json`.
 
 ---
 
@@ -134,9 +135,9 @@ Sprint A's five-run wait was estimated at 2-2.5 hours sequential against about 1
 
 ### Negative
 
-1. Failures are spread across six jobs, so a developer must read more than one log.
+1. Failures are spread across several jobs, so a developer must read more than one log.
 2. A cache miss fails the test jobs; they do not compile. "Re-run failed jobs" fails again on a miss, and "Re-run all jobs" runs the compile job again and saves the entry.
-3. Six concurrent jobs use more runner minutes than one job.
+3. Six concurrent test jobs use more runner minutes than one job.
 4. The longest batch sets the total time. Batch membership has to be reviewed as tests are added.
 
 ### Mitigation
@@ -179,10 +180,10 @@ Rejected. The wait was too long for the stabilization work.
 
 ## Future improvements
 
-These were proposed on 2026-01-13. Status on 2026-12-16 is noted for each.
+These were proposed on 2026-01-13. Status on 2026-12-28 is noted for each.
 
-1. **Split batches 2 and 4** (the longest, about 8.5 minutes each). Not done.
-2. **Cache warming** for common dependencies in the compile job. Not done.
+1. **Split batches 2 and 4** (the longest then, about 8.5 minutes each). The batches have since been rebalanced: on 2026-12-28 eight package groups moved from batch 2 to batch 4, and the CHOAM scenes got their own job.
+2. **Cache warming** for common dependencies in the compile job. Done for the surefire provider: the compile job runs one test of `common` before it saves the cache.
 3. **Flaky test monitoring** with retries or flake detection. Some tests are disabled in CI with `@DisabledIfEnvironmentVariable(named = "CI", ...)`. No rerun or retry setting was found in the workflow or in the root and `simulation` poms.
 4. **Test categorization** with tags for fast, integration and slow tests. Not done.
 5. **Per-batch runtime tracking** and regression alerts. Not done.
