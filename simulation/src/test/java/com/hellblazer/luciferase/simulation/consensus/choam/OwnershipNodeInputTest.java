@@ -11,6 +11,7 @@ import com.hellblazer.delos.choam.support.HashedBlock;
 import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.luciferase.lucien.ownership.proto.HandoverStateRecord;
+import com.hellblazer.luciferase.lucien.ownership.proto.NodeMessageRecord;
 import com.hellblazer.luciferase.simulation.consensus.choam.EntityHistory.Incarnation;
 import com.hellblazer.luciferase.simulation.consensus.ownership.Arrival;
 import com.hellblazer.luciferase.simulation.consensus.ownership.Batch;
@@ -74,7 +75,7 @@ class OwnershipNodeInputTest {
     private OwnershipNode node(Path files) {
         log = new ChoamOwnershipLog(files, Duration.ofSeconds(1));
         return new OwnershipNode(new EntityHistory(), new Incarnation(SELF, 0), log, 1L, OwnershipNode.Fault.NONE,
-                                 (from, target, message) -> sent.add(OwnershipCodec.decodeState(message).entityId()));
+                                 (from, target, message) -> sent.add(((HandoverState) OwnershipCodec.decodeMessage(message)).entityId()));
     }
 
     @Test
@@ -90,11 +91,15 @@ class OwnershipNodeInputTest {
                                                         .setVersion(1).build();
         var noVersion = HandoverStateRecord.newBuilder().setFormat(Batch.FORMAT).setEntityId("e").setRemoved(true)
                                            .build();
-        for (var message : new byte[][] { { 1, 2, 3 }, unknownFormat.toByteArray(),
-                                          neitherStateNorRemoval.toByteArray(), noVersion.toByteArray() }) {
+        for (var message : new byte[][] { { 1, 2, 3 }, wrapped(unknownFormat), wrapped(neitherStateNorRemoval),
+                                          wrapped(noVersion) }) {
             assertDoesNotThrow(() -> node.receive(SENDER, message));
             assertNull(node.failure(), "the node goes on");
         }
+    }
+
+    private static byte[] wrapped(HandoverStateRecord state) {
+        return NodeMessageRecord.newBuilder().setFormat(state.getFormat()).setState(state).build().toByteArray();
     }
 
     @Test
@@ -103,7 +108,7 @@ class OwnershipNodeInputTest {
         applyMoves(node, List.of("left", "came"));
         assertEquals(Set.of(), node.glance().running(), "both are waited for");
 
-        assertDoesNotThrow(() -> node.receive(SENDER, OwnershipCodec.encode(new HandoverState("left", 1, null))));
+        assertDoesNotThrow(() -> node.receive(SENDER, OwnershipCodec.encodeMessage(new HandoverState("left", 1, null))));
         node.receive(SENDER, state("came"));
         assertNull(node.failure());
         assertEquals(Set.of("came"), node.glance().running());
@@ -213,7 +218,7 @@ class OwnershipNodeInputTest {
     }
 
     private static byte[] state(String entity, long version) {
-        return OwnershipCodec.encode(new HandoverState(entity, version, STATE));
+        return OwnershipCodec.encodeMessage(new HandoverState(entity, version, STATE));
     }
 
     private OwnershipSpace space;

@@ -355,6 +355,60 @@ class RecordCheckTest {
     }
 
     @Test
+    void whatAnotherNodeTookOverMayGoOnFromABackup() throws IOException {
+        try (var a = start(0, 0); var b = start(1, 0)) {
+            cutOff(a);
+            b.over(sites.get(0).id(), 7);
+            step(b, 1, 0, 0, C, C, 10_050);
+            finish(b, List.of("e"), null, "same");
+        }
+        var outcome = check(0);
+        assertEquals(List.of(), outcome.violations());
+        assertEquals(1, outcome.rewound());
+        assertEquals(1, outcome.running());
+    }
+
+    @Test
+    void anEntityThatNobodyTookOverIsFound() throws IOException {
+        try (var a = start(0, 0); var b = start(1, 0)) {
+            cutOff(a);
+            b.over(sites.get(0).id(), 7);
+            finish(b, List.of(), null, "same");
+        }
+        assertTrue(check(0).violations().stream().anyMatch(v -> v.startsWith("e runs on []")));
+    }
+
+    @Test
+    void anEntityThatWasTakenOverBeforeTheRunEndedIsFound() throws IOException {
+        try (var a = start(0, 0); var b = start(1, 0)) {
+            cutOff(a);
+            step(b, 1, 0, 0, B, B, 250);
+            b.over(sites.get(0).id(), 7);
+            finish(b, List.of("e"), null, "same");
+        }
+        assertTrue(check(0).violations().stream().anyMatch(v -> v.contains("ran twice")));
+    }
+
+    @Test
+    void aNodeThatRunsOnAfterItsRunEndedIsFound() throws IOException {
+        try (var a = start(0, 0); var b = start(1, 0)) {
+            cutOff(a);
+            b.over(sites.get(0).id(), 7);
+            step(a, 0, 0, 0, B, B, 10_500);
+            finish(b, List.of("e"), null, "same");
+        }
+        assertTrue(check(0).violations().stream().anyMatch(v -> v.contains("after the log had ended its run")));
+    }
+
+    /** Node 0 has a run that the log calls 7, and stops the entity where it cannot reach the log. */
+    private void cutOff(NodeRecords a) {
+        plan = plan.withLease(10_000);
+        a.opened(new Incarnation(sites.get(0).id(), 0), 7);
+        a.created(List.of("e"));
+        step(a, 0, 0, 0, A, B, 0);
+    }
+
+    @Test
     void aRunThatNobodySawTheEndOfIsNotSound() throws IOException {
         try (var a = start(0, 0); var b = start(1, 0)) {
             a.created(List.of("e"));

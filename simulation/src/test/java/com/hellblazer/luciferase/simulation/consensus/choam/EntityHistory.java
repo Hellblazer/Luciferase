@@ -10,6 +10,7 @@ package com.hellblazer.luciferase.simulation.consensus.choam;
 import com.hellblazer.delos.cryptography.Digest;
 
 import javax.vecmath.Point3d;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -33,6 +34,9 @@ import java.util.concurrent.ConcurrentLinkedQueue;
  * starts from that snapshot. Those are counted. To know the snapshot, and whether the log still waits for the state,
  * this is told what the log decided by every node that applies it.
  * <p>
+ * If the nodes make backups, the others take over from an evicted node. Its entities then go on at the version they had,
+ * from a place where they have been before: the one in its last backup.
+ * <p>
  * This is stricter than RDR-025 in one case. A target that takes a state up, reports that it has it without having run
  * the entity, and starts again goes on from the snapshot too ("Failures", a target that stops after the arrival is
  * recorded). The step before is then the source's, so this would report that the entity jumped. It is not told who
@@ -43,7 +47,7 @@ import java.util.concurrent.ConcurrentLinkedQueue;
  */
 final class EntityHistory implements EntitySteps {
 
-    /** One start of one node. */
+    /** One start of one node; one that is evicted while it runs counts as started again. */
     record Incarnation(Digest node, int start) {
     }
 
@@ -60,12 +64,24 @@ final class EntityHistory implements EntitySteps {
     private record Step(Incarnation by, long version, Point3d origin, Point3d end, long nanos) {
     }
 
+    /** Where an entity was after a step. */
+    private record Place(Point3d at, long nanos) {
+    }
+
+    /** So many places are remembered of each entity. */
+    private static final int TRAIL = 400;
+
     private final Map<String, Step>             last       = new ConcurrentHashMap<>();
     private final Map<String, Decided>          decided    = new ConcurrentHashMap<>();
     private final ConcurrentLinkedQueue<String> violations = new ConcurrentLinkedQueue<>();
     private final ConcurrentLinkedQueue<Long>   pauses     = new ConcurrentLinkedQueue<>();
     private final ConcurrentLinkedQueue<String> rewound    = new ConcurrentLinkedQueue<>();
     private final Set<String>                   moved      = ConcurrentHashMap.newKeySet();
+    /** Where each entity has been of late, the oldest first; each list is used inside {@link #last}'s compute only. */
+    private final Map<String, ArrayDeque<Place>> trails    = new ConcurrentHashMap<>();
+    private final Map<Long, Incarnation>        runs       = new ConcurrentHashMap<>();
+    private final Set<Incarnation>              over       = ConcurrentHashMap.newKeySet();
+    private final ConcurrentLinkedQueue<Long>   undone     = new ConcurrentLinkedQueue<>();
 
     /** Each node says the same of a move, so all but the first are ignored. */
     @Override
@@ -83,6 +99,19 @@ final class EntityHistory implements EntitySteps {
                                  (k, was) -> new Decided(was.snapshot, true, was.released || released));
     }
 
+    @Override
+    public void opened(Incarnation by, long run) {
+        runs.put(run, by);
+    }
+
+    @Override
+    public void over(Digest node, long run) {
+        var by = runs.get(run);
+        if (by != null) {
+            over.add(by);
+        }
+    }
+
     private static String key(String entityId, long version) {
         return entityId + "@" + version;
     }
@@ -93,6 +122,14 @@ final class EntityHistory implements EntitySteps {
             if (before != null) {
                 check(id, before, by, version, begin, nanos);
             }
+            var trail = trails.computeIfAbsent(id, i -> new ArrayDeque<>());
+            if (trail.isEmpty()) {
+                trail.add(new Place(new Point3d(begin), nanos));
+            }
+            trail.add(new Place(new Point3d(end), nanos));
+            if (trail.size() > TRAIL) {
+                trail.removeFirst();
+            }
             var origin = before != null && before.version == version ? before.origin : new Point3d(begin);
             return new Step(by, version, origin, new Point3d(end), nanos);
         });
@@ -100,7 +137,10 @@ final class EntityHistory implements EntitySteps {
 
     private void check(String id, Step before, Incarnation by, long version, Point3d begin, long nanos) {
         var sameNode = before.by.node().equals(by.node());
-        if (version < before.version || version == before.version && !sameNode) {
+        var takenOver = !by.equals(before.by) && over.contains(before.by);
+        if (over.contains(by)) {
+            violations.add("%s ran on %s after the log had evicted it".formatted(id, by));
+        } else if (version < before.version || version == before.version && !sameNode && !takenOver) {
             violations.add("%s ran twice: at version %d on %s after version %d on %s".formatted(id, version, by,
                                                                                                before.version,
                                                                                                before.by));
@@ -110,6 +150,8 @@ final class EntityHistory implements EntitySteps {
             boolean restarted = sameNode && by.start() > before.by.start();
             if (restarted && version == before.version && begin.equals(before.origin)
                 || !by.equals(before.by) && mayBeginAtTheSnapshot(id, version, begin, restarted)) {
+                rewound.add(id);
+            } else if (takenOver && beenAt(id, begin)) {
                 rewound.add(id);
             } else if (restarted) {
                 violations.add("%s was taken up at the wrong place: version %d on %s begins at %s, version %d began at %s and ended at %s".formatted(
@@ -123,6 +165,17 @@ final class EntityHistory implements EntitySteps {
             pauses.add(nanos - before.nanos);
             moved.add(id);
         }
+    }
+
+    private boolean beenAt(String id, Point3d place) {
+        for (var places = trails.get(id).descendingIterator(); places.hasNext(); ) {
+            var was = places.next();
+            if (was.at.equals(place)) {
+                undone.add(trails.get(id).getLast().nanos - was.nanos);
+                return true;
+            }
+        }
+        return false;
     }
 
     /** @param restarted whether the step before was this node's, in an earlier start */
@@ -144,6 +197,11 @@ final class EntityHistory implements EntitySteps {
     /** For each time an entity changed nodes, the nanoseconds between its last step on the one and its first on the other. */
     List<Long> pauses() {
         return new ArrayList<>(pauses);
+    }
+
+    /** For each entity that a takeover set back to a backup, the nanoseconds of motion that were lost. */
+    List<Long> undone() {
+        return new ArrayList<>(undone);
     }
 
     /** How often an entity went on from an earlier place, because a node had stopped and lost what it had of it. */

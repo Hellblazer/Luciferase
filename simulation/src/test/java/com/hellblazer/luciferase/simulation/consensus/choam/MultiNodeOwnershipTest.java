@@ -122,7 +122,8 @@ class MultiNodeOwnershipTest {
     /** Ways to go wrong that the tests above would have to notice. */
     @ParameterizedTest
     @EnumSource(value = OwnershipNode.Fault.class, mode = EnumSource.Mode.EXCLUDE, names = { "NONE",
-                                                                                            "STARTS_AGAIN_ELSEWHERE" })
+                                                                                            "STARTS_AGAIN_ELSEWHERE",
+                                                                                            "RUNS_WITHOUT_A_LEASE" })
     void aNodeThatBreaksTheRulesIsNoticed(OwnershipNode.Fault fault, @WorkDirectory Path dir) throws Exception {
         var settings = OwnershipSimulation.Settings.of(NODES, ENTITIES).withFault(fault);
         try (var simulation = OwnershipSimulation.start(dir, settings)) {
