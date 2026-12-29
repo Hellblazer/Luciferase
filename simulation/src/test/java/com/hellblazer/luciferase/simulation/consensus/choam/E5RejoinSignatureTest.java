@@ -39,7 +39,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * RDR-025 phase 1, E5: a member that restarts in the view that seated it, from the stores it kept and with empty ones.
- * These tests describe Delos 0.5.6 with the settings of {@link ChoamSettings#standard}, but that all of them except one
+ * These tests describe Delos 0.5.6 with the settings of {@link ChoamSettings#standard}, but that all of them except two
  * hold five epochs, and each sets the epochs of its views. The owner decided on 2026-12-26 that they run at the default
  * settings, which then held five; the default is now 50, and whether the others should hold five is his to decide.
  * <p>
@@ -65,8 +65,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * failure future and {@code active()} at its end: no failure has been reported. {@code active()} is false for a member
  * that is still synchronizing, which is not a shutdown, and true for one that is too far behind to count.
  * <p>
- * The methods run in a fixed order. The last six are the scenes with the short, stepped epochs: two and four epochs
- * behind, the two in which a member is five behind, one at the default, and one in which the lost epochs cannot be had.
+ * The methods run in a fixed order. The last seven are the scenes with the short, stepped epochs: two and four epochs
+ * behind, the two in which a member is five behind, two at the default, and one in which the lost epochs cannot be had.
  * The others come before them, and the third of those waits five epochs
  * too. The order dates from when this class ran in CI beside other test JVMs, whose load made the same five epochs take
  * 16 s in one method and 4 s under two minutes later (run 51973422512).
@@ -156,7 +156,7 @@ class E5RejoinSignatureTest {
         return left.compareTo(WAIT) < 0 ? left : WAIT;
     }
 
-    /** All that is left of {@link #BUDGET}: the bound of a wait for five epochs, see {@link #STEPPED}. */
+    /** All that is left of {@link #BUDGET}: the bound of a wait for five epochs or more, see {@link #STEPPED}. */
     private Duration remaining() {
         return Duration.ofNanos(Math.max(0, deadline - System.nanoTime()));
     }
@@ -284,6 +284,11 @@ class E5RejoinSignatureTest {
 
             if (lost) {
                 assertTakesLostEpochs(cluster, ethereal, node);
+                var took = "Epoch: " + stoppedIn + " taken from others";
+                var on = "on: " + node.member().getId();
+                assertTrue(ethereal.containing(TAKEN).stream().anyMatch(m -> m.startsWith(took) && m.contains(on)),
+                           () -> "it did not take the epoch it was stopped in, " + stoppedIn + ": "
+                           + ethereal.containing(TAKEN));
             }
             var txn = cluster.firstDecided(survivor, left());
             assertTrue(txn >= 0, "two seats and the restarted member decide nothing: " + cluster.states());
@@ -365,12 +370,27 @@ class E5RejoinSignatureTest {
     }
 
     /**
+     * At the default, 50 epochs on, the others have dropped the epoch it was in: it takes what was ordered there from
+     * them, and counts again. A member holds an epoch until it opens the one {@code epochsHeld} later, so 50 is the
+     * first distance that loses one; no scene runs 49 at the default, the four and five behind scenes show that step
+     * with five held.
+     */
+    @Test
+    @Order(12)
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
+    void atTheDefaultEpochsHeldAMemberRestartedFiftyEpochsBehindTakesTheLostEpochsAndCounts(@WorkDirectory Path dir)
+    throws Exception {
+        assertEquals(50, DEFAULT.epochsHeld(), "the default");
+        countsAgainAfter(dir, DEFAULT, 50);
+    }
+
+    /**
      * A member takes a lost epoch from what more than f of the others say alike. With one other member of the committee
      * ordering, f being one, it cannot: it stays halted, says so to a transaction offered to it, and its seat counts for
      * nothing.
      */
     @Test
-    @Order(12)
+    @Order(13)
     @Timeout(value = 60, unit = TimeUnit.SECONDS)
     void aMemberThatCannotTakeTheLostEpochsStaysHaltedAndRefusesTransactions(@WorkDirectory Path dir)
     throws Exception {
