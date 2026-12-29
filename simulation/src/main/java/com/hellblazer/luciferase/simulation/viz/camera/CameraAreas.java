@@ -8,6 +8,7 @@
  */
 package com.hellblazer.luciferase.simulation.viz.camera;
 
+import com.hellblazer.luciferase.common.time.Clock;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -58,6 +59,7 @@ final class CameraAreas implements AutoCloseable {
     private final ServerSocket listener;
     private final byte[]       address;
     private final Runnable     wish;
+    private final Clock        clock;
     private final Set<Link>    links = ConcurrentHashMap.newKeySet();
     /** What a link opens with, or null while there is no simulation. */
     private volatile byte[]    hello;
@@ -68,11 +70,13 @@ final class CameraAreas implements AutoCloseable {
      * @param listener where the others connect; closed with this
      * @param address  where browsers find this camera server, or an empty string
      * @param wish     run when a frame is wanted that was not before
+     * @param clock    says when a sign of life is due
      */
-    CameraAreas(ServerSocket listener, String address, Runnable wish) {
+    CameraAreas(ServerSocket listener, String address, Runnable wish, Clock clock) {
         this.listener = listener;
         this.address = address.getBytes(StandardCharsets.UTF_8);
         this.wish = wish;
+        this.clock = clock;
         Thread.ofPlatform().daemon().name("camera-areas").start(this::accept);
     }
 
@@ -228,16 +232,16 @@ final class CameraAreas implements AutoCloseable {
                 var out = socket.getOutputStream();
                 out.write(opening);
                 var nothing = new byte[4];
-                long said = System.nanoTime();
+                long said = clock.nanoTime();
                 boolean empty = true, far = false;
                 CameraArea measured = null;
                 CameraMap by = null;
                 while (!closed) {
                     var frame = take();
                     // Also while there are frames, but nothing in them for the other end
-                    if (System.nanoTime() - said >= LIFE_MS * 1_000_000) {
+                    if (clock.nanoTime() - said >= LIFE_MS * 1_000_000) {
                         out.write(nothing);
-                        said = System.nanoTime();
+                        said = clock.nanoTime();
                     }
                     if (frame == null) {
                         continue;
@@ -256,7 +260,7 @@ final class CameraAreas implements AutoCloseable {
                         var message = ByteBuffer.allocate(4 + part.bytes()).order(ByteOrder.LITTLE_ENDIAN).putInt(part.bytes());
                         part.write(message);
                         out.write(message.array());
-                        said = System.nanoTime();
+                        said = clock.nanoTime();
                     }
                     empty = part.size == 0;
                 }

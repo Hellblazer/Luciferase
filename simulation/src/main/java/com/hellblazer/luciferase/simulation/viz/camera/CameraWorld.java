@@ -8,6 +8,7 @@
  */
 package com.hellblazer.luciferase.simulation.viz.camera;
 
+import com.hellblazer.luciferase.common.time.Clock;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -92,18 +93,20 @@ public final class CameraWorld implements CameraFeedReader.Follower, CameraStrea
 
     /** For a simulation that has the whole world. */
     public CameraWorld(CameraStream stream) {
-        this(stream, null, "", List.of());
+        this(stream, null, "", List.of(), Clock.system());
     }
 
     /**
      * @param listener where the camera servers of other machines connect, or null; closed with this
      * @param address  where browsers find this camera server ({@code wss://...}), which the others tell theirs; may be empty
      * @param others   where the camera servers of the other machines listen. This one may be among them
+     * @param clock    says when the others are due a sign of life
      */
-    public CameraWorld(CameraStream stream, ServerSocket listener, String address, List<InetSocketAddress> others) {
+    public CameraWorld(CameraStream stream, ServerSocket listener, String address, List<InetSocketAddress> others,
+                       Clock clock) {
         this.stream = stream;
         stream.guide(this);
-        areas = listener == null ? null : new CameraAreas(listener, address, () -> wish.run());
+        areas = listener == null ? null : new CameraAreas(listener, address, () -> wish.run(), clock);
         others.forEach(at -> peers.add(new CameraPeer(at)));
         peers.forEach(CameraPeer::start);
         if (areas == null && peers.isEmpty()) {

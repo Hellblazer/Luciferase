@@ -8,6 +8,7 @@
  */
 package com.hellblazer.luciferase.simulation.viz;
 
+import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.simulation.viz.camera.CameraFeed;
 import com.hellblazer.luciferase.simulation.viz.camera.CameraFeedReader;
 import com.hellblazer.luciferase.simulation.viz.camera.CameraStream;
@@ -74,7 +75,7 @@ public final class CameraServer implements AutoCloseable {
     }
 
     private CameraServer(int port, Path feed, int worldPort, Others others) {
-        world = new CameraWorld(stream, others.listener(), others.address(), others.at());
+        world = new CameraWorld(stream, others.listener(), others.address(), others.at(), Clock.system());
         reader = new CameraFeedReader(feed, world);
         app = Javalin.create(config -> {
             config.staticFiles.add("/web");
