@@ -16,7 +16,8 @@ import java.util.stream.Collectors;
  * The answer is some of: the batch that opens the node's run; an undecided batch again, because its submission ended;
  * a withdrawal; and at most one new batch. That new batch holds removals, arrivals, releases, the moves of a closed
  * run's batches, entities frozen for placement, a reassignment and this tick's crossings, in that order, up to the size
- * limit; or it is empty, for a tombstone that waits for the node. A function of its inputs: it keeps nothing, and
+ * limit; or it is empty, for a tombstone that waits for the node or because a beat is due ({@link Lease}). Beside all
+ * that it names the nodes that this one finds silent ({@link SilenceWatch}). A function of its inputs: it keeps nothing, and
  * returns the next {@link Outbox}.
  * <p>
  * An entity with an undecided move goes on running here. It has at most one, apart from the withdrawal of it. If its
@@ -161,6 +162,9 @@ public final class SubmitRule {
      * @param reassignmentEntries  the placement changes of a reassignment this node was told to make
      * @param reassignmentMoves    its moves
      * @param reassignmentReleases and its releases
+     * @param beatDue              whether a batch is to be made even if there is nothing to put in it
+     *                             ({@link Lease#beatDue})
+     * @param silent               the nodes that have been silent for too long ({@link SilenceWatch#silent})
      * @param ended                batches whose submission has ended since the last call
      * @param view                 the members of the current Fireflies view
      * @param choamMembers         the members of CHOAM
@@ -172,7 +176,8 @@ public final class SubmitRule {
                          List<PlacementEntry> seed, long freshRun, Digest viewId, long tick, List<Crossing> crossings,
                          List<String> removals, List<Frozen> frozenForPlacement,
                          List<PlacementEntry> reassignmentEntries, List<Move> reassignmentMoves,
-                         List<Release> reassignmentReleases, Set<BatchId> ended,
+                         List<Release> reassignmentReleases, boolean beatDue, List<Silent> silent,
+                         Set<BatchId> ended,
                          Set<Digest> view, Set<Digest> choamMembers, int maxUndecided, int maxBatchBytes) {
         public Inputs {
             Objects.requireNonNull(node, "node");
@@ -185,6 +190,7 @@ public final class SubmitRule {
             Objects.requireNonNull(reassignmentEntries, "reassignmentEntries");
             Objects.requireNonNull(reassignmentMoves, "reassignmentMoves");
             Objects.requireNonNull(reassignmentReleases, "reassignmentReleases");
+            Objects.requireNonNull(silent, "silent");
             Objects.requireNonNull(ended, "ended");
             Objects.requireNonNull(view, "view");
             Objects.requireNonNull(choamMembers, "choamMembers");
@@ -447,6 +453,12 @@ public final class SubmitRule {
             return releases;
         }
 
+        /** The nodes that are silent: no undecided batch says so yet. */
+        private List<Silent> silent() {
+            var said = undecided.stream().flatMap(b -> b.silent().stream()).collect(Collectors.toSet());
+            return in.silent().stream().filter(s -> !said.contains(s)).toList();
+        }
+
         private boolean runs(String entityId) {
             var cell = in.cells().get(entityId);
             return cell != null && verdict(entityId, cell) == RunRule.Verdict.RUN;
@@ -518,7 +530,7 @@ public final class SubmitRule {
                     }
                     cut.add(move);
                 }
-                add(List.of(), cut, List.of(), List.of(), List.of());
+                add(List.of(), cut, List.of(), List.of(), List.of(), List.of());
             }
         }
 
@@ -627,7 +639,8 @@ public final class SubmitRule {
 
             // Cut at the size limit. Entries all go into the first batch of a reassignment. Arrivals and releases that are
             // left out are found in the map again.
-            var bytes = 0;
+            var silent = silent();
+            var bytes = silent.stream().mapToInt(OwnershipCodec::sizeOf).sum();
             var takenRemovals = new ArrayList<Removal>();
             var takenMoves = new ArrayList<Move>();
             boolean full = false;
@@ -664,10 +677,11 @@ public final class SubmitRule {
                     heldMoves.add(move);
                 }
             }
-            if (!settling && takenMoves.isEmpty() && entries.isEmpty() && !tombstoneWaits()) {
+            if (!settling && takenMoves.isEmpty() && entries.isEmpty() && silent.isEmpty() && !in.beatDue()
+                && !tombstoneWaits()) {
                 return null;
             }
-            return add(entries, takenMoves, takenRemovals, takenArrivals, takenReleases);
+            return add(entries, takenMoves, takenRemovals, takenArrivals, takenReleases, silent);
         }
 
         /**
@@ -730,9 +744,9 @@ public final class SubmitRule {
         }
 
         private Batch add(List<PlacementEntry> entries, List<Move> moves, List<Removal> removals,
-                          List<Arrival> arrivals, List<Release> releases) {
+                          List<Arrival> arrivals, List<Release> releases, List<Silent> silent) {
             var batch = new Batch(Batch.FORMAT, new BatchId(self, run, sequence++), false, entries, in.viewId(),
-                                  in.tick(), moves, removals, arrivals, releases, maps.height());
+                                  in.tick(), moves, removals, arrivals, releases, silent, maps.height());
             undecided.add(batch);
             submit.add(batch);
             return batch;

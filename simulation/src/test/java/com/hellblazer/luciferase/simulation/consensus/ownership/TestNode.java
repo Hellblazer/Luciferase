@@ -31,6 +31,10 @@ final class TestNode implements OwnershipLog.Subscriber {
     OwnershipMaps                  maps     = new OwnershipMaps();
     Outbox                         outbox;
     HandoverStates                 states;
+    /** What its lease and its watch over the others say. The test says it: these nodes have no clock. */
+    boolean                        leased   = true;
+    boolean                        beatDue;
+    List<Silent>                   silent   = List.of();
     /** Entities whose next step would pass the distance limit; the test says which. */
     final Set<String>              atLimit  = new TreeSet<>();
     final TreeMap<String, Resident> store   = new TreeMap<>();
@@ -159,6 +163,9 @@ final class TestNode implements OwnershipLog.Subscriber {
         built = from.built;
         maxUndecided = from.maxUndecided;
         maxBatchBytes = from.maxBatchBytes;
+        leased = from.leased;
+        beatDue = from.beatDue;
+        silent = from.silent;
     }
 
     private void startCreating() {
@@ -409,7 +416,7 @@ final class TestNode implements OwnershipLog.Subscriber {
     }
 
     RunRule.NodeView nodeView() {
-        return new RunRule.NodeView(true, self, maps, outbox, states, rejected);
+        return new RunRule.NodeView(true, self, maps, outbox, states, rejected, leased);
     }
 
     RunRule.Verdict verdict(String entityId) {
@@ -473,12 +480,13 @@ final class TestNode implements OwnershipLog.Subscriber {
                                .map(SubmitRule.Crossing::entityId)
                                .toList();
         // As the tick does (RDR-025, "The node's tick"): it decides on a copy of the maps.
-        var copied = new RunRule.NodeView(true, self, maps.copy(), outbox, states, rejected);
+        var copied = new RunRule.NodeView(true, self, maps.copy(), outbox, states, rejected, leased);
         var decision = SubmitRule.decide(new SubmitRule.Inputs(
         copied, creations.snapshot(), cells, padding, seed == null ? List.of() : seed, nextRun, null, world.tick,
         crossings,
         List.copyOf(removing), frozen, step == null ? List.of() : step.entries(),
-        step == null ? List.of() : step.moves(), step == null ? List.of() : step.releases(), Set.copyOf(ended), view,
+        step == null ? List.of() : step.moves(), step == null ? List.of() : step.releases(), beatDue, silent,
+        Set.copyOf(ended), view,
         log.members(),
         maxUndecided, maxBatchBytes));
         if (!outbox.isOpen(self, maps)) {

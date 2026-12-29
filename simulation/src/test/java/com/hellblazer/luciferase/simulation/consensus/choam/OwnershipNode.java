@@ -462,7 +462,7 @@ final class OwnershipNode implements OwnershipLog.Subscriber, ChoamOwnershipLog.
     }
 
     private RunRule.NodeView view() {
-        return new RunRule.NodeView(true, self, maps, outbox, states, rejected);
+        return new RunRule.NodeView(true, self, maps, outbox, states, rejected, true);
     }
 
     /** The entry of the bubble the body is in, if another node hosts it. */
@@ -482,7 +482,8 @@ final class OwnershipNode implements OwnershipLog.Subscriber, ChoamOwnershipLog.
         ended.removeAll(over);
         var decision = SubmitRule.decide(
         new SubmitRule.Inputs(view(), creations.snapshot(), cells, false, space.placement(), random.nextLong(), null,
-                              tick, crossings, List.of(), List.of(), List.of(), List.of(), List.of(), over, view,
+                              tick, crossings, List.of(), List.of(), List.of(), List.of(), List.of(), false,
+                              List.of(), over, view,
                               choam,
                               MAX_UNDECIDED, MAX_BATCH_BYTES));
         outbox = decision.outbox();

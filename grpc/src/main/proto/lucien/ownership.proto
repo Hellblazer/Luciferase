@@ -100,6 +100,14 @@ message ReleaseRecord {
     SourceRun source_run = 3;
 }
 
+// The sender has applied no batch of `node` for longer than a lease lasts. It counts only if `run` and `beats`, the
+// number of applied batches of that run, are those of the map at its place in the log.
+message SilentRecord {
+    MemberDigest node = 1;
+    fixed64 run = 2;
+    uint64 beats = 3;
+}
+
 message PlacementChange {
     MemberDigest lost = 1;
     SourceRun source_run = 2;
@@ -127,6 +135,7 @@ message BatchRecord {
     uint64 seen = 11;
     repeated ArrivalRecord arrivals = 12;
     repeated ReleaseRecord releases = 13;
+    repeated SilentRecord silent = 14;
 }
 
 // The state message. It goes from the node that gave the entity away to its owner and is not in the log. Either
@@ -175,6 +184,8 @@ message NodeRunRecord {
     uint64 applied_through_seen = 5;
     repeated AppliedAbove above = 6;
     repeated fixed64 closed = 7;
+    MemberDigest silent_by = 8;             // absent: no entry stands against the node since its last beat
+    MemberDigest evicted_by = 9;            // absent: not evicted. Present: `run` is closed too
 }
 
 message Checkpoint {

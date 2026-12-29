@@ -43,6 +43,7 @@ public final class OwnershipCodec {
         batch.removals().forEach(r -> record.addRemovals(removal(r)));
         batch.arrivals().forEach(a -> record.addArrivals(arrival(a)));
         batch.releases().forEach(r -> record.addReleases(release(r)));
+        batch.silent().forEach(s -> record.addSilent(silent(s)));
         return record.build().toByteArray();
     }
 
@@ -68,7 +69,8 @@ public final class OwnershipCodec {
                          record.getMovesList().stream().map(OwnershipCodec::move).toList(),
                          record.getRemovalsList().stream().map(OwnershipCodec::removal).toList(),
                          record.getArrivalsList().stream().map(OwnershipCodec::arrival).toList(),
-                         record.getReleasesList().stream().map(OwnershipCodec::release).toList(), record.getSeen());
+                         record.getReleasesList().stream().map(OwnershipCodec::release).toList(),
+                         record.getSilentList().stream().map(OwnershipCodec::silent).toList(), record.getSeen());
     }
 
     /** The bytes of a state message: what a source sends to the owner, beside the log. */
@@ -125,6 +127,23 @@ public final class OwnershipCodec {
     /** The bytes a release adds to a batch, for the size limit. */
     static int sizeOf(Release release) {
         return release(release).getSerializedSize() + 4;
+    }
+
+    /** The bytes a silent entry adds to a batch, for the size limit. */
+    static int sizeOf(Silent silent) {
+        return silent(silent).getSerializedSize() + 4;
+    }
+
+    private static SilentRecord silent(Silent silent) {
+        return SilentRecord.newBuilder()
+                           .setNode(digest(silent.node()))
+                           .setRun(silent.run())
+                           .setBeats(silent.beats())
+                           .build();
+    }
+
+    private static Silent silent(SilentRecord record) {
+        return new Silent(digest(record.getNode()), record.getRun(), record.getBeats());
     }
 
     static MemberDigest digest(Digest digest) {
