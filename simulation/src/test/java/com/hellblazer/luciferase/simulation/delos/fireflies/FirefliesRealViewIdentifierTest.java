@@ -57,6 +57,8 @@ class FirefliesRealViewIdentifierTest {
     // Delos gives an accused member 5 s to answer and waits 2 s more before it votes, so removing the stopped node takes
     // at least that long: 10 s would leave nothing for a slow runner
     private static final Duration WAIT   = Duration.ofSeconds(30);
+    // From a view being published to the listeners having it
+    private static final Duration RECEIPT = Duration.ofSeconds(10);
 
     private TestClusterBuilder.TestCluster cluster;
 
@@ -94,6 +96,7 @@ class FirefliesRealViewIdentifierTest {
         awaitSameView(4);
         start(views.subList(4, NODES), seeds);
         var full = awaitSameView(NODES);
+        awaitReceived(full, NODES);
         assertEquals(Set.copyOf(nodeIds), full.members(), "the view of all " + NODES);
 
         // An adapter made after the node joined has no view until the next view change
@@ -106,6 +109,7 @@ class FirefliesRealViewIdentifierTest {
 
         cluster.stopMember(NODES - 1);
         var after = awaitSameView(NODES - 1);
+        awaitReceived(after, NODES - 1);
         assertNotEquals(full.id(), after.id(), "the identifier changes when a member leaves");
         assertEquals(Set.copyOf(nodeIds.subList(0, NODES - 1)), after.members(), "the survivors' view");
         awaitTrue(() -> lateChanges.stream().anyMatch(c -> after.id().equals(c.viewId())),
@@ -185,8 +189,21 @@ class FirefliesRealViewIdentifierTest {
         return published(adapters.getFirst());
     }
 
+    /**
+     * A view is published before the listeners are told of it, so what they collected is read only once the first
+     * {@code count} nodes' listeners have this one.
+     */
+    private void awaitReceived(Published view, int count) throws InterruptedException {
+        awaitTrue(() -> IntStream.range(0, count).allMatch(i -> identifiers(i).contains(view.id())),
+                  "the listeners of " + count + " nodes to receive " + view.id(), RECEIPT);
+    }
+
     private void awaitTrue(BooleanSupplier condition, String what) throws InterruptedException {
-        var deadline = System.nanoTime() + WAIT.toNanos();
+        awaitTrue(condition, what, WAIT);
+    }
+
+    private void awaitTrue(BooleanSupplier condition, String what, Duration within) throws InterruptedException {
+        var deadline = System.nanoTime() + within.toNanos();
         while (!condition.getAsBoolean()) {
             if (System.nanoTime() > deadline) {
                 fail("timed out waiting for " + what + "; identifiers received per node: "
