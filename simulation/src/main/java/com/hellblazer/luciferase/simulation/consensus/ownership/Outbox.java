@@ -70,7 +70,8 @@ public final class Outbox {
         this(run, nextSequence, reports, undecided, heldRemovals, Set.of(), 0);
     }
 
-    private Outbox(long run, long nextSequence, long reports, List<Batch> undecided, List<Removal> heldRemovals, Set<Overtaken> overtaken, int givenUp) {
+    private Outbox(long run, long nextSequence, long reports, List<Batch> undecided, List<Removal> heldRemovals,
+                   Set<Overtaken> overtaken, int givenUp) {
         this.run = run;
         this.nextSequence = nextSequence;
         this.reports = reports;
@@ -294,7 +295,8 @@ public final class Outbox {
     @Override
     public boolean equals(Object other) {
         return this == other || other instanceof Outbox o && run == o.run && nextSequence == o.nextSequence
-               && reports == o.reports && undecided.equals(o.undecided) && heldRemovals.equals(o.heldRemovals) && overtaken.equals(o.overtaken) && givenUp == o.givenUp;
+               && reports == o.reports && undecided.equals(o.undecided) && heldRemovals.equals(o.heldRemovals)
+               && overtaken.equals(o.overtaken) && givenUp == o.givenUp;
     }
 
     @Override

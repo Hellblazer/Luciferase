@@ -8,7 +8,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
-import javax.vecmath.Point3d;
 import java.util.List;
 import java.util.stream.IntStream;
 

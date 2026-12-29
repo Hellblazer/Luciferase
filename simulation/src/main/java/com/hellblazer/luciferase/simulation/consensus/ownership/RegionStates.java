@@ -67,10 +67,10 @@ public final class RegionStates {
     /**
      * The node applied a batch. A region that it gave away stops here, and its state is held for sending.
      *
-     * @param result  what {@link OwnershipMaps#apply} answered
-     * @param maps    the node's, with the batch applied
-     * @param run     the node's run
-     * @param current what the node's stores hold of a region, before the batch's effects
+     * @param result   what {@link OwnershipMaps#apply} answered
+     * @param maps     the node's, with the batch applied
+     * @param run      the node's run
+     * @param current  what the node's stores hold of a region, before the batch's effects
      * @param entities the states of single entities, before they are told of the batch
      */
     public void applied(ApplyResult result, OwnershipMaps maps, long run,
@@ -206,8 +206,8 @@ public final class RegionStates {
     /**
      * The regions that this node can go on with from now, each returned once. The caller puts the entities into its
      * stores, over what these have. One that the maps give to this node in such a region and that is not among them
-     * starts from the snapshot in the map, or from the state that the map awaits. One that is {@link RegionState.Resident#removing} does not run and is to be
-     * removed.
+     * starts from the snapshot in the map, or from the state that the map awaits. One that is
+     * {@link RegionState.Resident#removing} does not run and is to be removed.
      */
     public List<RegionState> takeUp(OwnershipMaps maps, long run) {
         var ready = new ArrayList<RegionState>();

@@ -28,8 +28,8 @@ public final class OwnershipMap {
      *
      * @param from    the node that owes the state
      * @param run     that node's run then
-     * @param version the handover version: the one that the move produced by which {@code from} gave the entity away. A
-     *                reassignment leaves it as it is, so it can be lower than the entry's
+     * @param version the handover version: the one that the move produced by which {@code from} gave the entity away. It
+     *                stays when the entity's region goes to another host
      */
     public record Wait(Digest from, long run, long version) {
         public Wait {

@@ -28,12 +28,7 @@ import static org.junit.jupiter.api.Assertions.*;
  * what it holds and an identifier made again is sent to it, and the others may go on until nothing is left to do. The
  * search fails if a move or removal of one life takes effect on another in a schedule it reaches. State messages of an
  * earlier life are gone when the identifier is made again, and no node has a state of it left: either would be taken for
- * the new life's ({@link HandoverStates}). It reassigns only
- * stopped hosts and gives each life its own mark, and with its names no seed reaches either case that {@link
- * SubmitRule} leaves open. That holds for those names only: with minted ones, which sort in another order, seed 170
- * reaches the first case ({@code
- * OwnershipScenarioTest.limitAWithdrawalOutlivedByItsMoveWritesTheEarlierSnapshotOverTheNextLifes}). No search runs minted
- * names with an identifier made again.
+ * the new life's ({@link HandoverStates}). It reassigns only stopped hosts and gives each life its own mark.
  * <p>
  * The first two searches name their entities themselves ({@link TestNode#createPastTheMinter}), "e0", "e1" and so on,
  * and an identifier is made again as a caller that breaks the minting rule would make it.
@@ -42,6 +37,9 @@ import static org.junit.jupiter.api.Assertions.*;
  * {@link CreatedEntities}. Where the second would make a forgotten identifier again, this one creates through the
  * node's own path, and every node forgets its removed entities, over restarts, checkpoint joins and restores into a
  * running node.
+ * <p>
+ * The fourth search adds backups, regions that nodes give away, and nodes that find each other silent and take over from
+ * one another. The first three have no backups: what a closed run had and the maps do not have is lost there.
  */
 @Timeout(60)
 class OwnershipRandomScheduleTest {

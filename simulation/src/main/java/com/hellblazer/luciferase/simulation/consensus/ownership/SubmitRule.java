@@ -15,9 +15,10 @@ import java.util.stream.Collectors;
  * <p>
  * The answer is some of: the batch that opens the node's run; an undecided batch again, because its submission ended;
  * a withdrawal; and at most one new batch. That new batch holds the regions that have arrived and the takeovers, then
- * removals, arrivals, releases and this tick's crossings, in that order, up to the size limit; or it is empty, for a tombstone that waits for the node or because a beat is due ({@link Lease}). Beside all
- * that it names the nodes that this one finds silent ({@link SilenceWatch}). A function of its inputs: it keeps nothing, and
- * returns the next {@link Outbox}.
+ * removals, arrivals, releases and this tick's crossings, in that order, up to the size limit; or it is empty, for a
+ * tombstone that waits for the node or because a beat is due ({@link Lease}). Beside all that it names the nodes that this
+ * one finds silent ({@link SilenceWatch}). A function of its inputs: it keeps nothing, and returns the next
+ * {@link Outbox}.
  * <p>
  * An entity with an undecided move goes on running here. It has at most one, apart from the withdrawal of it. If its
  * removal is asked for meanwhile, the entity stops and the removal is held: it is submitted if the log skips the move or
@@ -56,14 +57,10 @@ import java.util.stream.Collectors;
  * supply one, and a minted one is not given again, after a restart or a restore of a checkpoint included (RDR-025,
  * "Entity identifiers"). {@link Inputs#created} takes only what {@link CreatedEntities} holds.
  * <p>
- * The log does not check who made an identifier, and a store takes any string. A node that breaks the rule, by storing
- * and submitting an entity under an identifier that it did not mint, can use one again once its tombstone is dropped,
- * and two things are then possible that the give-up above does not reach. A batch still undecided when the identifier's
- * next entity reaches this node at the version it names can remove that entity, or move it with the earlier one's
- * snapshot: it can be left behind by an operator's reassignment or, for a move and its withdrawal, by whichever of the
- * two loses, and where the move's target has left the view the node makes no withdrawal for the later entity, so the
- * batch takes it to the departed node. And two entities of one identifier that leave the same entry across a restore
- * cannot be told apart.
+ * The log does not check who made an identifier, and a store takes any string. A node that breaks the rule can use an
+ * identifier again once its tombstone is dropped. The tombstone stays until no move and no removal of the earlier entity
+ * can count any more (rule 5), so none of them reaches the next one. But two entities of one identifier that leave the
+ * same entry across a restore cannot be told apart.
  * The same rule is what lets the removals passed to {@link #decide}, which are identifiers only, be asked of no other
  * entity than the one meant.
  * <p>
@@ -117,9 +114,9 @@ import java.util.stream.Collectors;
  * A node whose run is not open, before its first opening is applied or after a late opening of an older run has closed
  * it, runs nothing ({@link RunRule}) and takes up no removal: each one asked of it is refused and counted in
  * {@link Refusals#mayNotRun}, and none is held. A refused removal is not remembered. The caller keeps the entity and
- * asks again once {@link RunRule} lets it run. A removal that the node had taken up before its run closed, in a batch
- * the log has not applied or held for a later one, is not refused: it goes into a batch of the new run, unless it is
- * overtaken.
+ * asks again once {@link RunRule} lets it run. What the node had taken up or submitted in a run that is closed goes with
+ * that run, as if the process had stopped: its new run gets the regions back, and the entities in them, through a
+ * {@link Takeover}.
  */
 public final class SubmitRule {
 
@@ -454,7 +451,8 @@ public final class SubmitRule {
             for (var id : ownership.waiting()) {
                 var wait = ownership.awaited(id).orElseThrow();
                 var release = new Release(id, wait.version());
-                if (wait.from().equals(self) && wait.run() == run && !in.node().states().holds(id, wait) && !said.contains(release)) {
+                if (wait.from().equals(self) && wait.run() == run && !in.node().states().holds(id, wait)
+                    && !said.contains(release)) {
                     releases.add(release);
                 }
             }

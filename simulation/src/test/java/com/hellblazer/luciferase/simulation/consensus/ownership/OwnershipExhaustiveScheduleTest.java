@@ -12,6 +12,7 @@ import java.security.NoSuchAlgorithmException;
 import java.util.*;
 import java.util.function.BiConsumer;
 import java.util.function.Function;
+import java.util.function.Predicate;
 
 import static com.hellblazer.luciferase.simulation.consensus.ownership.World.*;
 import static org.junit.jupiter.api.Assertions.*;
@@ -125,17 +126,35 @@ class OwnershipExhaustiveScheduleTest {
                  && regions.takeovers().isEmpty()) && batch.moves().isEmpty() && batch.removals().isEmpty();
     }
 
+    /** Whether the batch only takes over the regions of the node's earlier run, or says that they have arrived. */
+    private static boolean onlyRegions(Batch batch) {
+        return onlySettles(batch) && batch.arrivals().isEmpty() && batch.releases().isEmpty();
+    }
+
+    /**
+     * A node that opens a new run gets its regions back by two more batches. No search here is about their order with the
+     * others: they are decided when they are submitted, and A and B apply them as soon as they come to them. The random
+     * schedules take them in any order.
+     */
+    private static void regionsComeBack(World world) {
+        settle(world, OwnershipExhaustiveScheduleTest::onlyRegions);
+    }
+
     /**
      * In the searches that are not about them, an arrival or a release is decided as soon as it is submitted, and A and B
      * apply it as soon as they come to it. The fourth search takes them in any order.
      */
     private static void settleWaits(World world) {
+        settle(world, OwnershipExhaustiveScheduleTest::onlySettles);
+    }
+
+    private static void settle(World world, Predicate<Batch> which) {
         for (boolean busy = true; busy; ) {
-            var said = world.log.pending().stream().filter(s -> onlySettles(s.batch)).toList();
+            var said = world.log.pending().stream().filter(s -> which.test(s.batch)).toList();
             said.forEach(world::decide);
             busy = !said.isEmpty();
             for (var node : List.of(world.a(), world.b())) {
-                while (node.log.behind() && onlySettles(world.log.block(node.log.height() + 1))) {
+                while (node.log.behind() && which.test(world.log.block(node.log.height() + 1))) {
                     world.deliver(node);
                     node.tick();
                     busy = true;
@@ -330,6 +349,7 @@ class OwnershipExhaustiveScheduleTest {
         if (!world.b().ended.isEmpty()) {
             world.b().tick();
         }
+        regionsComeBack(world);
         world.check();
     }
 
@@ -502,6 +522,8 @@ class OwnershipExhaustiveScheduleTest {
             case REMOVE -> world.a().remove(removed);
             case CROSS -> world.a().cross(crosser, BUBBLE_C);
         }
+        others(world);
+        regionsComeBack(world);
         others(world);
         world.check();
     }
@@ -690,6 +712,7 @@ class OwnershipExhaustiveScheduleTest {
         }
         world.a().tick();
         world.b().tick();
+        regionsComeBack(world);
         world.check();
     }
 

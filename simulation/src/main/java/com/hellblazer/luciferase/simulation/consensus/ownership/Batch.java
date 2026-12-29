@@ -12,7 +12,8 @@ import java.util.Objects;
  * One batch: one CHOAM transaction (RDR-025, "The transaction").
  * <p>
  * Batch 0 of a run holds placement entries only and <em>opens</em> the run; its placement entries are the seed, and
- * it alone says whether the node is a padding member. {@code viewId} and {@code tick} are for logs and reports: no rule reads them.
+ * it alone says whether the node is a padding member. {@code viewId} and {@code tick} are for logs and reports: no rule
+ * reads them.
  *
  * @param format    the version of the batch format and of the rules that apply it
  * @param id        node, run and sequence
@@ -20,7 +21,7 @@ import java.util.Objects;
  * @param placement the seed, in batch 0 only
  * @param viewId    the Fireflies view the batch was filled in, or null
  * @param tick      the source's tick
- * @param moves     moves of entities to another owner, or to the source itself (a withdrawal)
+ * @param moves     moves of entities to another region, or back to one of the source's own (a withdrawal)
  * @param removals  entities that left the world
  * @param arrivals  entities whose state the node has received, or has kept itself
  * @param releases  entities whose state nobody will send any more

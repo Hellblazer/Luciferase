@@ -15,8 +15,8 @@ import java.util.TreeSet;
  * left the world, and the way such a node is to
  * create one (RDR-025, "Entity identifiers"). No node uses it yet: the node of a cluster with a log is phase 3.
  * <p>
- * No method takes an identifier for a new entity ({@link #came} takes those of entities that another node made), and outside this package no minter can be chosen: the public
- * constructors mint random UUIDs of version 7, and the clock that one of them takes sets only their time field. So
+ * No method takes an identifier for a new entity ({@link #came} takes those of entities that another node made), and
+ * outside this package no minter can be chosen: the public constructors mint random UUIDs of version 7, and the clock that one of them takes sets only their time field. So
  * through this class a caller cannot make an identifier again, not even by building a new object, as a restarted node
  * does.
  * <p>
