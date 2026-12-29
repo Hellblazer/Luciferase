@@ -44,7 +44,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * Five {@link OwnershipNodeMain}s, each a process of its own, that talk mutual TLS over loopback. One of them is killed
  * while entities cross between the nodes, the others go on without it, and it is started again in the same directory,
  * with the block store and the view votes it had. Then another is suspended until the others have voted it out, and it
- * joins them again while it runs.
+ * joins them again while it runs. The others take over what both had, and that of a third, which is killed for good.
  *
  * @author hal.hildebrand
  */
@@ -60,6 +60,7 @@ class OwnershipNodesTest {
     @TempDir(cleanup = CleanupMode.ON_SUCCESS)
     private Path                     world;
     private final Map<Integer, Process> processes = new HashMap<>();
+    private final Map<Integer, Set<String>> runs    = new HashMap<>();
 
     @AfterEach
     void endAll() throws InterruptedException {
@@ -137,7 +138,8 @@ class OwnershipNodesTest {
     void entitiesCrossBetweenProcessesAndNodesKilledOrVotedOutAreTakenBack() throws Exception {
         var endpoints = IntStream.range(0, NODES).mapToObj(i -> EndpointProvider.allocatePort()).toList();
         OwnershipNodeMain.prepare(world, new HashMap<>(Map.of("nodes", String.join(",", endpoints), "entities", "100",
-                                                              "speed", "0.2", "viewGossip", "50")));
+                                                              "speed", "0.2", "viewGossip", "50", "lease",
+                                                              "10000")));
         // the last one first: the others wait for the one that starts the group
         for (int i = NODES - 1; i >= 0; i--) {
             start(i);
@@ -154,26 +156,35 @@ class OwnershipNodesTest {
         start(killed);
         await("the others to take it back", () -> all(i -> lastView(i).contains(killed)));
         await("it to begin again", () -> records(killed, 1).stream().anyMatch(l -> l.contains("\"moving\"")));
-        // a node writes down every handover of the log, so these grow only while it applies the log
-        var seen = handedOver(records(killed, 1));
+        // the others have its regions now, and it runs nothing; that it notes the log's moves shows that it applies them
+        var seen = moves(records(killed, 1));
         var others = handedOver(records(0));
         await("entities to go on crossing with it back",
-              () -> handedOver(records(killed, 1)) > seen + 2 && handedOver(records(0)) > others + 2);
+              () -> moves(records(killed, 1)) > seen + 2 && handedOver(records(0)) > others + 2);
 
         // one that the others vote out while it runs: it is suspended until they have left it out, and joins them again
         var silent = killed - 1;
         signal("STOP", silent);
         try {
             await("the others to leave the silent one out", () -> all(i -> i == silent || !lastView(i).contains(silent)));
+            await("the others to take over from it", () -> all(i -> i == silent || ended(silent).stream().allMatch(
+            run -> records(i).stream().anyMatch(l -> l.contains("\"over\"") && l.contains(run)))));
         } finally {
             signal("CONT", silent);
         }
         await("it to be told so", () -> records(silent).stream().anyMatch(l -> l.contains("\"votedOut\"")));
         await("the others to take it back from there", () -> all(i -> lastView(i).contains(silent)));
-        var there = handedOver(records(silent));
+        var there = moves(records(silent));
         var elsewhere = handedOver(records(0));
         await("entities to go on crossing with it in again",
-              () -> handedOver(records(silent)) > there + 2 && handedOver(records(0)) > elsewhere + 2);
+              () -> moves(records(silent)) > there + 2 && handedOver(records(0)) > elsewhere + 2);
+
+        var gone = NODES - 1;
+        processes.remove(gone).destroyForcibly().waitFor();
+        await("the others to take over from the one that does not come back", () -> all(i -> i == gone || ended(
+        gone).stream().allMatch(run -> records(i).stream().anyMatch(l -> l.contains("\"over\"") && l.contains(run)))));
+        var without = handedOver(records(0));
+        await("entities to go on crossing with it gone", () -> handedOver(records(0)) > without + 2);
 
         var until = Instant.now().plusSeconds(3).toString();
         for (int i : processes.keySet()) {
@@ -188,11 +199,20 @@ class OwnershipNodesTest {
         }
 
         var outcome = RecordCheck.check(WorldPlan.read(world), IntStream.range(0, NODES).mapToObj(this::directory).toList(),
-                                        Duration.ofMillis(100), Set.of());
+                                        Duration.ofMillis(100), Set.of(gone));
         System.out.println(outcome.report());
         assertEquals(List.of(), outcome.violations(), outcome.report());
-        assertEquals(Set.of(0, 1, 2, 3, 4), outcome.finals(), outcome.report());
+        assertEquals(Set.of(0, 1, 2, 3), outcome.finals(), outcome.report());
+        assertEquals(100, outcome.running(), outcome.report());
         assertTrue(outcome.handovers() > 10, outcome.report());
+    }
+
+    /** The runs that the node had begun by the first call for it, as its records name them. */
+    private Set<String> ended(int index) {
+        return runs.computeIfAbsent(index, i -> records(i).stream()
+                                                          .filter(l -> l.contains("\"kind\":\"opened\""))
+                                                          .map(l -> l.replaceAll(".*(\"run\":-?[0-9]+).*", "$1"))
+                                                          .collect(Collectors.toSet()));
     }
 
     /** Send a signal to the process of a node, which this test started. */
@@ -238,6 +258,10 @@ class OwnershipNodesTest {
 
     private static long handedOver(List<String> records) {
         return records.stream().filter(l -> HANDED_OVER.matcher(l).find()).count();
+    }
+
+    private static long moves(List<String> records) {
+        return records.stream().filter(l -> l.contains("\"kind\":\"moved\"")).count();
     }
 
     private Set<Integer> lastView(int index) {

@@ -74,6 +74,18 @@ class NodeTakeoverTest {
         }
     }
 
+    /** Its new run ends the earlier one, before the others would have called it silent, and then it asks for the backup. */
+    @Test
+    void aNodeThatStartsAgainAtOnceHasWhatItRanTakenOver(@WorkDirectory Path dir) throws Exception {
+        try (var simulation = start(dir, OwnershipNode.Fault.NONE)) {
+            handovers(simulation, 50);
+            simulation.stopWhileCrossing(4, WAIT);
+            simulation.restart(4, WAIT);
+            handovers(simulation, 50);
+            assertAllRun(simulation);
+        }
+    }
+
     @Test
     void aNodeThatIsCutOffStopsItsEntitiesBeforeTheOthersRunThem(@WorkDirectory Path dir) throws Exception {
         try (var simulation = start(dir, OwnershipNode.Fault.NONE)) {

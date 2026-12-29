@@ -9,6 +9,7 @@ package com.hellblazer.luciferase.simulation.consensus.choam;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.luciferase.simulation.consensus.choam.EntityHistory.Incarnation;
 
 import javax.vecmath.Point3d;
@@ -29,7 +30,7 @@ import java.util.Objects;
  * What one start of one node did, one JSON object to a line, for {@link RecordCheck} to put together with what the other
  * nodes did. Each line is handed to the system as it is written, so a process that is killed loses none.
  * <p>
- * The steps of an entity are not written one by one. A <em>stint</em> is all steps by one start of a node at one version
+ * The steps of an entity are not written one by one. A <em>stint</em> is all steps by one run of a node at one version
  * of the entity. Its first step is written as it is made, and its last once the entity has stood still for
  * {@link #STILL_NANOS}; a <em>resume</em> takes that back if it moves again. So a stint that a kill cuts short may be left without its end. That the steps in between follow
  * one another is checked here.
@@ -71,7 +72,7 @@ final class NodeRecords implements EntitySteps, AutoCloseable {
     @Override
     public synchronized void step(String id, Incarnation by, long version, Point3d begin, Point3d end, long nanos) {
         var stint = stints.get(id);
-        if (stint != null && stint.version == version) {
+        if (stint != null && stint.version == version && stint.by.equals(by)) {
             if (!stint.end.equals(begin)) {
                 violation("%s jumped: version %d on %s went on at %s, having ended at %s".formatted(id, version, by, begin,
                                                                                                  stint.end));
@@ -102,6 +103,16 @@ final class NodeRecords implements EntitySteps, AutoCloseable {
     @Override
     public void settled(String id, long version, boolean released) {
         write("settled", "entity", id, "version", version, "released", released);
+    }
+
+    @Override
+    public void opened(Incarnation by, long run) {
+        write("opened", "run", run);
+    }
+
+    @Override
+    public void over(Digest node, long run) {
+        write("over", "run", run);
     }
 
     /** Write the ends of the stints whose entities have stood still; to be called about every second. */

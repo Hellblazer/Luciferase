@@ -47,7 +47,10 @@ interface EntitySteps {
     default void opened(Incarnation by, long run) {
     }
 
-    /** The node applied the eviction of a node: the others go on with what its run had. */
+    /**
+     * The node applied the end of a run, its node being evicted or having begun another: others may go on with what it
+     * had. Nodes that make no backups do not say so.
+     */
     default void over(Digest node, long run) {
     }
 }

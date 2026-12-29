@@ -200,7 +200,11 @@ final class OwnershipNode implements OwnershipLog.Subscriber, ChoamOwnershipLog.
     private       Digest            keepingMovesTo;
     private       BatchId           kept;
     private       int               withdrawn;
+    /** The run of each node's last batch. */
+    private final Map<Digest, Long> heard     = new HashMap<>();
     private       OwnershipMaps     maps      = new OwnershipMaps();
+    /** Whether the node says nothing only to be heard. */
+    private volatile boolean        quiet;
     /** Whether the node may run anything, as of the last look at the clock. */
     private       boolean           leased    = true;
     private volatile Incarnation    incarnation;
@@ -344,6 +348,14 @@ final class OwnershipNode implements OwnershipLog.Subscriber, ChoamOwnershipLog.
         } finally {
             log.lock().unlock();
         }
+    }
+
+    /**
+     * From here on the node submits nothing only to renew its lease, and calls nobody silent, so that the log comes to
+     * rest: for the end of a run, less than a lease before it.
+     */
+    void quiet() {
+        quiet = true;
     }
 
     /** Forget the times taken so far. */
@@ -644,7 +656,8 @@ final class OwnershipNode implements OwnershipLog.Subscriber, ChoamOwnershipLog.
         var decision = SubmitRule.decide(
         new SubmitRule.Inputs(view(), creations.snapshot(), cells, false, space.placement(), random.nextLong(), null,
                               tick, crossings, List.of(), takeovers(view), backups == null ? null : backups.confirmed(outbox.run()),
-                              lease != null && lease.beatDue(), watch == null ? List.of() : watch.silent(maps), over,
+                              lease != null && !quiet && lease.beatDue(),
+                              watch == null || quiet ? List.of() : watch.silent(maps), over,
                               view, choam,
                               MAX_UNDECIDED, MAX_BATCH_BYTES));
         if (decision.outbox().run() != outbox.run()) {
@@ -799,8 +812,14 @@ final class OwnershipNode implements OwnershipLog.Subscriber, ChoamOwnershipLog.
                 backups.applied(outbox.run());
             }
             backups.applied(maps);
+            result.evicted().forEach(e -> history.over(e.node(), e.run()));
+            if (result.status() == ApplyResult.Status.APPLIED) {
+                var before = heard.put(batch.id().node(), batch.id().run());
+                if (before != null && before != batch.id().run()) {
+                    history.over(batch.id().node(), before);
+                }
+            }
         }
-        result.evicted().forEach(e -> history.over(e.node(), e.run()));
         outbox = outbox.report(batch.id(), result);
         result.settled().forEach(s -> history.settled(s.entityId(), s.awaited().version(), s.released()));
         if (result.status() == ApplyResult.Status.APPLIED && batch.id().node().equals(self)) {
