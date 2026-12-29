@@ -867,7 +867,8 @@ local, and it gives the guarantee that matters:
   undecided batches or held, and the entity does not stand at the distance limit
   with an undecided move; and only if the placement map gives the entity's
   bubble to this node, which has no padding mark there; and, in a world with a
-  log, only while its map records its own run as current.**
+  log, only while its map records its own run as current and, once the takeover
+  is built, while its lease lasts.**
 
 The second to fifth conditions apply in a world with a log. In one
 without, nothing is transferred, and a node runs the entities of the bubbles
@@ -1109,7 +1110,8 @@ view. If the bubble was placed on another node before the move is applied, rule
 proposes it to the new node.
 
 A view change leaves every bubble where it is placed. The bubbles of a node that
-left stay placed on it until it comes back or an operator reassigns them (D10).
+left stay placed on it until it comes back, an operator reassigns them or, with
+the takeover of 2026-12-28, the other members do (D10).
 Until then no node runs that region, and entities that cross into it stay with
 their sources, which count and report them.
 
@@ -1123,7 +1125,7 @@ does.
 |---|---|
 | Source stops before its batch is queued | Its entities are gone with its memory, like every other entity it ran. The map still names it as the owner of those it once received |
 | Source stops after its batch is queued, and no state has left it | The batch is decided and the target owns the entities, unless the source is back and has opened a new run first. Then the source keeps those that the map gives it; those it had created are lost with its memory. If the batch was decided, the entities wait at the target. When the source is back and its new run is open, it submits a release for each, and the target starts them from the snapshots in the map. They lose what happened since the proposal, about one decision |
-| The same, and the source never comes back | The entities are reported, and wait for the operator's command (D10). Before 2026-12-27 the target would have started them |
+| The same, and the source never comes back | The entities are reported, and wait for a takeover or the operator's command (D10). Before 2026-12-27 the target would have started them |
 | Source stops after its state arrived | Nothing. The target runs the entity already |
 | Target stops before the decision | The source moves the entities to itself through the log, if that batch comes first |
 | Target stops after the decision and before the arrival is recorded | The source goes on holding the state while the map waits, and sends it again when the target is back |
@@ -1132,13 +1134,13 @@ does.
 | A state message comes from a node that does not owe the state | It is refused |
 | Source and target cannot reach each other, and both reach the log | The entities wait and are reported. Without the message a transfer needed no link between the two |
 | A source with states to send falls two or more checkpoints behind and gets no more blocks | It does not see the decision, runs the entities up to the distance limit, and they wait at the target until it has removed its store and restarted (see "A restart with the store kept"; the detector is design only), or until an operator acts |
-| Target stops after the decision, or stops with entities it already owned | The map names a node that is not there. The snapshots are in every node's map. The entities are reported, and wait for the node or for an operator (D10) |
+| Target stops after the decision, or stops with entities it already owned | The map names a node that is not there. The snapshots are in every node's map. The entities are reported, and wait for the node, a takeover or an operator (D10) |
 | One member of four is silent | Decisions take about ten seconds (E2 has the cause), and Fireflies removing the member does not end this (inferred from E2's silent member; not timed after the removal). Three are then left in the view, the path stops proposing (D9), and no fourth member is admitted. For the 60 seconds measured the committee of four stayed seated and went on deciding, losing some submissions. In one short-epoch run CHOAM then failed on all three (E3), which is the lost-log case below. Batches already submitted are submitted again until they are decided; their entities stay with the source until then, which runs them up to the distance limit, and are reported |
-| Fewer than three of a committee of four, or a network split that leaves no side with three | No decisions. Nothing new is proposed. Entities stay with their sources and run, those in an undecided batch up to the distance limit, except those frozen by an undecided removal or for placement, which stay frozen, those whose state is still awaited, and those of a node whose run is closed and whose new run is not decided, which it has stopped. They are counted and reported. A healed split goes on with the same log; two of four that stopped and came back with empty block stores do not (E3) |
-| The smaller side of a split | The same, for as long as it is cut off |
+| Fewer than three of a committee of four, or a network split that leaves no side with three | No decisions. Nothing new is proposed. Entities stay with their sources and run, those in an undecided batch up to the distance limit, except those frozen by an undecided removal or for placement, which stay frozen, those whose state is still awaited, and those of a node whose run is closed and whose new run is not decided, which it has stopped. They are counted and reported. With the takeover of 2026-12-28 all of them stop when the leases end, and go on when the log does. A healed split goes on with the same log; two of four that stopped and came back with empty block stores do not (E3) |
+| The smaller side of a split | The same, for as long as it is cut off. With the takeover, the larger side takes its entities over |
 | A node cannot apply a batch: applying it fails, or its `format` is unknown to the node | The node logs the reason, stops running every entity and exits. The node's executor does this itself: `CHOAM.execute` logs what the processor throws and goes on (`CHOAM.java:742-759`), so a failure left to CHOAM leaves the node running on different maps. Fireflies removes it from the view, it is reported absent, and an operator can reassign its entities (D10). If every node fails on the same batch, all of them exit and the world ends. One node on a build with a new `format` that joins makes every older node exit, when they meet its opening batch. A restart does not bring back a node that exited: it replays the same batch, unless a checkpoint covers it (inferred, not run). Recovery is a repaired build or, for a change of `format`, a new world |
 | Two processes are started on one identity directory | They would be one member twice: each opening batch closes the other's run, so each stops when it applies the other's, opens again and closes the other in turn; between the two applications both can run the same entities. The process holds a lock on a lock file in the directory while it runs (`FileChannel.tryLock`), and a second one on it does not start. A copy of the directory on another machine is not caught. Its sign is a node whose run is closed again and again, which is reported |
-| The log is lost while some nodes still run, because too few members stayed up; two of four stopped is too few when they come back with empty block stores (E3). With their stores kept, two of four that stopped together came back and the log went on, 6 of 6 (measured on Delos 0.5.3, 2026-12-27) | Transfers end for this cluster. Each node goes on running what its last map gives it; a node whose last map has its run closed runs nothing. A new log with an empty map would contradict those maps, so it may start only when every node restarts, as a new world. A node told to form a new world refuses to start with a block store, so the stores are removed first. With the release phase 3 takes, the deployment may instead stop every node and start each one to resume; that kept stores recover a log lost this way, with members halted too far behind, is not shown (Delos 0.5.3 has tests that stop a whole committee and start it again on its stores, `RestartFromStoreTest` and `RestartStallTest`; none covers this case), and which of the two it does is not decided. A restarted node never forms a genesis by itself |
+| The log is lost while some nodes still run, because too few members stayed up; two of four stopped is too few when they come back with empty block stores (E3). With their stores kept, two of four that stopped together came back and the log went on, 6 of 6 (measured on Delos 0.5.3, 2026-12-27) | Transfers end for this cluster. Each node goes on running what its last map gives it, with the takeover only until its lease ends; a node whose last map has its run closed runs nothing. A new log with an empty map would contradict those maps, so it may start only when every node restarts, as a new world. A node told to form a new world refuses to start with a block store, so the stores are removed first. With the release phase 3 takes, the deployment may instead stop every node and start each one to resume; that kept stores recover a log lost this way, with members halted too far behind, is not shown (Delos 0.5.3 has tests that stop a whole committee and start it again on its stores, `RestartFromStoreTest` and `RestartStallTest`; none covers this case), and which of the two it does is not decided. A restarted node never forms a genesis by itself |
 
 #### Restart
 
@@ -1350,16 +1352,17 @@ members as rings (Delos `support/CombinerFSM.java:147-167`; read, not run).
 
 #### Reassigning a lost node's entities
 
-Only an operator does this (D10). He names the lost node and the node that gets
-its entities. The member that takes the command (see "The operator's entry
-point") submits ordinary batches, one per tick. Placement entries in the first
-put the lost node's bubbles on the receiving node, so that the entities have
-somewhere to run, and the moves have the lost node as their source, with the
-versions and snapshots from the submitter's map. Both carry the lost node's
-current run as `source_run`. The receiving node creates the bubbles empty and
-fills them from the snapshots. Rule 2 compares the source of a move with the map
-and does not ask who submitted the batch. Entities that never moved are not in
-the map and cannot be reassigned.
+This section is the operator's command (D10). Since 2026-12-28 members also do
+it by themselves (see "Taking over a dead node's entities"). He names the lost
+node and the node that gets its entities. The member that takes the command (see
+"The operator's entry point") submits ordinary batches, one per tick. Placement
+entries in the first put the lost node's bubbles on the receiving node, so that
+the entities have somewhere to run, and the moves have the lost node as their
+source, with the versions and snapshots from the submitter's map. Both carry the
+lost node's current run as `source_run`. The receiving node creates the bubbles
+empty and fills them from the snapshots. Rule 2 compares the source of a move
+with the map and does not ask who submitted the batch. Entities that never moved
+are not in the map and cannot be reassigned.
 
 The same command releases the entities whose state the lost node still owed to
 others (D10, amended 2026-12-27). For each entity whose wait names the lost node
@@ -1415,6 +1418,125 @@ more members. A test that only needs a transfer may start four, the least a log
 allows; a runnable example starts five. Five members tolerates the loss of one.
 Losing two leaves three, which admits nobody (E3); this follows from E3 and was
 not run.
+
+#### Taking over a dead node's entities
+
+Added on 2026-12-28 (owner; see "Decisions by the owner, 2026-12-28"). Nothing
+of this section is built. The members of a world do by themselves what the
+section before leaves to an operator. The operator's command stays.
+
+A member cannot tell a dead node from one that is cut off. So a node holds a
+*lease*, renewed through the log, and stops its entities by itself when it
+cannot renew it.
+
+*Renewal.* Every batch of a node's current run that is applied renews its lease,
+batch 0 included. A node that has nothing to submit submits an empty batch, so
+that it submits one at least every 2 seconds. The map counts the applied batches
+of each node's current run, its *beats*.
+
+*The node's side.* The lease lasts 20 seconds from the moment the node *first
+submitted* the batch, and it counts only once the node has applied that batch.
+The time is not that of a repeated submission nor of the application: another
+member can have applied an earlier copy long before. A node whose lease is over
+runs no entity and sends nothing about any. It keeps them in memory, goes on
+applying the log, and runs them again when a later batch renews the lease, if
+the maps still give them to it. The check stands at the start of the tick and
+again before anything is sent. This is one more condition of the run rule.
+
+*The members' side.* Each member notes, on its own clock, when it applied the
+last batch of every other node. After 22 seconds without one it puts a *silent*
+entry into its next batch, with the node, its run and its beats. The entry
+counts only if run and beats are still those of the map at its place in the log;
+a new beat clears the entries against the node. The second entry that counts,
+from a second member, *evicts* the node: its run is closed. A member submits no
+silent entry before three batches of its own, each submitted after the silent
+node's last beat was applied, have been applied. Without that, members would
+evict each other when a log that stood still goes on.
+
+*Why no entity runs twice.* A member applies a batch after its source submitted
+it, so it counts from a later moment than the source, and 22 seconds of its
+count end after the 20 of the source. If a newer beat precedes the silent entry
+in the log, the entry has no effect. If the entry comes first, the beat belongs
+to a closed run and renews nothing. No synchronized clocks are needed, only
+clocks that run at about the same rate; the 2 seconds are for that. The second
+member is there against one bad clock, and is not needed for the argument.
+
+*What can still break it.* A machine that is suspended as a whole can wake up
+with a monotonic clock that stood still. The node compares its monotonic clock
+with its wall clock and stops running when they disagree. Members and viewers
+drop what comes from a closed run. Such a node may compute for a moment, and
+nobody takes it up. Fireflies dropping a node from the view is no evidence that
+it has stopped, and no rule here reads it.
+
+*The takeover.* The member whose silent entry evicted the node *leads*. The map
+records it. It asks the other members for the newest backup of the evicted run
+(see below), waits a second at most, and submits ordinary reassignment batches
+with the evicted run as `source_run`:
+
+- each bubble of the evicted node goes whole to one member, the one that hosts
+  the fewest bubbles, and among equals one that hosts a neighbouring bubble.
+  Unlike an operator's command, a takeover can have several receiving nodes.
+- each entity goes to the member that gets the bubble which held it, by the
+  backup, or by the map where the backup does not have the entity.
+- each state that the evicted node owed is released.
+
+The rules for a wait are those of an operator's command: a takeover keeps it. If
+the leader is evicted, whoever leads that takeover finishes the first as well.
+The refusal below four members (D9) does not apply to a takeover: the log
+decides it or does not.
+
+*Backups.* Once a second a node sends the state of all its entities, taken at
+one tick, to two other members, which keep the newest complete one in memory and
+confirm it. The two are chosen by rendezvous hashing over the view. A backup
+holds the node, its run, its tick, the height of its maps, and for each entity
+the identifier, version (0 for one that never moved), bubble, state, and whether
+its removal is undecided. It also holds the states that the node holds for
+sending, with their handover versions. The leader uses it by these rules:
+
+| Entity | It goes on from |
+|---|---|
+| In the backup with the version that the map has | The backup |
+| In the map as the evicted node's, with another version or not in the backup | The snapshot in the map |
+| In the backup with version 0, and not in the map | The backup. The move names version 0 |
+| In the backup with version 1 or more, and not in the map or with a tombstone | It has left the world, and is left out |
+| Awaited from the evicted node | The state in the backup, if it has that handover version, carried by the release; otherwise the snapshot in the map |
+| Awaited from a third node | The state that this node still holds, which it sends to the new owner |
+| In the backup with its removal undecided | It is left out if it never moved. Otherwise its new owner removes it |
+
+An entity that never moved, moved then, was removed and lost its tombstone could
+come back from an old backup. So the `seen` of a batch is no higher than the
+height in the last backup that both members have confirmed, and rule 5 keeps the
+tombstone until then.
+
+A node that is cut off would run on until its lease ends, and all of that is
+undone by a takeover. It therefore also stops running when for 5 seconds no
+member has confirmed a backup and none of its batches was applied. This only
+limits what is lost, and the argument above does not use it.
+
+*A node that comes back.* If its opening batch is applied before the eviction,
+nothing is taken over. If it is applied during a takeover, what is left of the
+takeover is skipped, as with an operator's command. In both cases the node asks
+the members for the newest backup of its last run and goes on from it, by the
+table, for what the maps still give it and for entities that never moved and are
+not in the map. After a takeover it hosts no bubble, and is the first choice for
+the next one. A node that was only cut off finds its run closed, opens a new one
+and drops what others own. An entity that it still has and that no map knows
+stands in a bubble placed elsewhere, so it is frozen for placement and proposed
+to that bubble's node.
+
+*A lost quorum.* No beat is applied, so every lease ends and the whole world
+stands still with its entities in memory. It goes on when the log does. If the
+lost members do not come back, an operator has to save the world from the
+members that are left and their backups, and start a new one from it. That is a
+design of its own.
+
+*The times.* 2, 20, 22 and 5 seconds and one backup a second are settings to
+start with. The lease has to be longer than the longest time in which the log
+decides nothing after a member stops, or the other members stop too. That time
+has not been measured on Delos 0.5.5, where a killed node left the view after 8
+to 9 seconds, against 2 to 3 on 0.5.3. With 20 seconds the entities are
+expected to run again 23 to 28 seconds after the death (estimated from decision
+times of 1 to 2.5 seconds).
 
 #### The operator's entry point
 
@@ -1828,8 +1950,10 @@ tick, so an undone entity undoes others with it, on other nodes too.
 - A source that crashes after the decision and before its state has arrived
   holds up entities that it has already given away, until it is back or an
   operator acts.
-- The region of a node that left stands empty until the node is back or an
-  operator acts.
+- The region of a node that left stands empty until the node is back, an operator
+  acts or, once the takeover is built, the other members have taken it over.
+- With the takeover, a node that cannot reach the log stops its entities after 20
+  seconds, and a lost quorum stops the whole world.
 - Transfers need four members, and stop when a quorum is gone; with two of four
   stopped they do not go on when the two are back with empty block stores (E3),
   and did go on when the two were back with their stores (2026-12-27).
@@ -1901,7 +2025,10 @@ tick, so an undone entity undoes others with it, on other nodes too.
 - **Risk**: an operator reassigns the entities of a node that still runs.
   **Mitigation**: the command shows a warning, acts only when it is confirmed,
   and refuses a lost node that is in the view unless the operator overrides
-  that; the automatic rule comes with bubble placement (D10).
+  that. The takeover does not rest on an operator's word (D10).
+- **Risk**: the log stands still for longer than a lease after a member stops,
+  and the other members stop their entities too. **Mitigation**: the time is
+  measured before the lease is set, and the entities go on when the log does.
 
 ### Failure Modes
 
@@ -2135,18 +2262,34 @@ padding members (D9; five: owner, 2026-12-24, after E3). `NodeBootstrap` then
 starts the node of phase 3, its tick and the operator's entry point on a port
 from the deployment; none of the three is built in phase 4.
 
+### Phase 5: The takeover
+
+Added on 2026-12-28. It needs the node of phase 3, except for its first two
+steps.
+
+1. Measure the longest time without a decision after one of five members is
+   killed, on the Delos version in use, and set the lease from it.
+2. The rules, as pure logic on the scripted log: the count of beats, the silent
+   entry, the eviction and its leader, several receiving nodes, a release that
+   carries a state, the checkpoint form. `format` goes up by one, so this is a
+   full stop and a new world.
+3. The lease in the run rule, with an injected clock, and the empty batch.
+4. The backups: sending, confirming, asking for the newest, a node's return from
+   its own, and the limit on `seen`.
+5. The kill test under "Test Plan", first in the simulation of several nodes.
+
 ### After this plan
 
-Named here so that nobody looks for them in a phase: splits and merges on
-CHOAM, with how far a collapse may go and the test of a split under a placement
-entry (D14), durable storage of entities (D6), and changes of bubble placement,
-apart from an operator's reassignment, with automatic reassignment (D10, D12),
-each designed on its own; in Delos, the accessor for the view identifier and
-the repair of `deregister` (D13). Resuming the log after a full stop (D5) is
-not among these: phase 3 waits for it (see "Prerequisites"). One node restarts
-from its stored blocks, the other defect D5 names (owner, 2026-12-27), unless
-the others have accepted two or more checkpoints since it stopped; then it is
-stuck and removes its store (see "A restart with the store kept").
+Named here so that nobody looks for them in a phase: splits and merges on CHOAM,
+with how far a collapse may go and the test of a split under a placement entry
+(D14), durable storage of entities (D6), and changes of bubble placement, apart
+from a reassignment or a takeover (D12), each designed on its own; in Delos, the
+accessor for the view identifier and the repair of `deregister` (D13). Resuming
+the log after a full stop (D5) is not among these: phase 3 waits for it (see
+"Prerequisites"). One node restarts from its stored blocks, the other defect D5
+names (owner, 2026-12-27), unless the others have accepted two or more
+checkpoints since it stopped; then it is stuck and removes its store (see "A
+restart with the store kept").
 
 ### Day 2 Operations
 
@@ -2159,7 +2302,7 @@ phase 3 builds.
 | Ownership map | In scope: entities per node, owners not in the view | In scope: one entity's owner, version and wait | Removal batch | In scope: digest per node, with the node's height | Checkpoint |
 | Placement map | In scope: bubbles per node, nodes not in the view | In scope: one bubble's cell and node | N/A | In scope: digest per node, with the node's height | Checkpoint |
 | Entities that wait for a state | In scope: by the node that owes it, with age | In scope | Release by that node, or by an operator (D10) | N/A | N/A |
-| Entities of an absent node | In scope | In scope | Reassignment by an operator (D10) | N/A | N/A |
+| Entities of an absent node | In scope | In scope | Reassignment by an operator, or a takeover (D10) | N/A | N/A |
 
 ### New Dependencies
 
@@ -2382,6 +2525,24 @@ or a time.
   I1 to I6 after every tick; crossings of both kinds happened, at least one move
   between nodes was applied, and the node without a bubble ticked and applied
   every block.
+- **Scenario** (takeover, scripted log and an injected clock): a node stops; is
+  cut off and goes on running; is cut off and comes back before the eviction,
+  between it and the takeover, and after; restarts at each of these moments; and
+  the leader stops during the takeover. **Verify**: I1 after every step, and
+  every entity of the last backup that has not left the world is run by one node
+  in the end.
+- **Scenario**: the same with one rule broken at a time: no lease; a lease
+  counted from the application, or from a repeated submission; members that wait
+  for less than the lease; a silent entry without the beats; a takeover that ends
+  the wait for a third node's state. **Verify**: I1 is seen to fail each time.
+- **Scenario**: the log decides nothing for longer than a lease and then goes on.
+  **Verify**: no entity runs once the leases are over, nobody is evicted, and all
+  entities go on from where they stood.
+- **Scenario**: an entity that never moved is in a backup, moves, and is removed;
+  its creator dies. **Verify**: it does not come back.
+- **Scenario** (five processes, real CHOAM): one is killed. **Verify**: within 30
+  seconds all entities run again, none was run by two nodes, none is missing, and
+  none went back by more than 2 seconds.
 - **Scenario** (real CHOAM, in process): five nodes tick, and the behaviour of
   their entities moves them between nodes under load; one is removed from the
   view and one joins. **Verify**: I2 to I5.
@@ -2446,6 +2607,10 @@ the choices under "Choices for the owner at acceptance". "Established in phase
   2026-12-27 (owner: "Yes to all three"): The same command releases the entities
   whose state the lost node still owed to others, and goes on until none waits
   for that node.
+  Amended on 2026-12-28 (owner: "yest to all 3"): The other members take over a
+  dead node's bubbles and entities by themselves, before bubble placement is
+  designed. A node that is cut off from the log stops by itself. The operator's
+  command stays.
 - **D11. Removals.** "approve all but CrossProcessMigration, hold that for phase
   1". R1 to R9 and R11 are approved, for removal in phase 3 after the new path
   works. R10 is not approved. It comes back to the owner with phase 1's results.
@@ -2987,6 +3152,46 @@ and says nothing about the Java. That a decided move finishes also assumes that
 every running node gets the next block, which a node two checkpoints behind does
 not.
 
+## Decisions by the owner, 2026-12-28
+
+### Members take over a dead node's entities
+
+In a test on five rented machines (Delos 0.5.3) one node was killed, and 80 of
+200 entities stood still to the end. He asked for a design in which the other
+nodes take them over, and decided three things on it.
+
+- *Nodes stop when they cannot reach the log.* Asked "Should nodes stop their
+  entities when they can't reach the log?", he chose "Yes, stop after about 20
+  s", which was explained as: "Dead nodes' entities are taken over by themselves.
+  If the group loses its quorum, the whole world stands still until it's back."
+  The other option kept entities running through a lost quorum, with a dead
+  node's waiting for its return or an operator.
+- *The takeover comes before bubble placement.* This amends D10, which had tied
+  the automatic rule to it. The load stays uneven until placement is designed.
+- *About a second of lost movement is acceptable.* It follows from one backup a
+  second.
+
+His words on the design's list of decisions, these three, were "yest to all 3".
+The rest of the section "Taking over a dead node's entities" is this document's
+way to meet them.
+
+The rules were checked with a small model, which is not in this repository, on
+2026-12-28: three nodes and one entity, one log that each node applies in its
+own time, and leases counted in steps.
+
+- No two nodes run the entity in all 25 million states with one node that stops,
+  restarts or is cut off, and no ordinary moves.
+- Nor in 113 million steps of random schedules with ordinary moves, up to three
+  crashes and any node evicted. The search of every schedule with ordinary moves
+  did not finish.
+- Two nodes run it when one of these is broken: there is no lease; the lease
+  counts from the application; members wait for less than the lease; the silent
+  entry does not name the beats; a takeover ends the wait for a third node's
+  state; a takeover ignores that the node has opened a new run.
+
+Backups, bubble placement, clocks of different rates and suspended machines are
+not in the model, and it says nothing about code.
+
 ## Finalization Gate
 
 ### Choices for the owner at acceptance
@@ -3054,10 +3259,13 @@ The owner has not ruled on these. Accepting the RDR accepts them.
   stop, from the block store it kept, once Delos can restart from one (owner,
   2026-12-24).
 - D3's "no entity lost" and in-memory stores: settled by D6.
-- D3's "at most one owner" and the reassignment of a lost node's entities:
-  settled by D10. The operator makes sure that the node has stopped. The refusal
-  of a lost node that is in the view is choice 14, on which the owner has not
-  ruled. The same holds for a release of the states that the node owed.
+- D3's "at most one owner" and a takeover by the other members: settled by the
+  lease (owner, 2026-12-28).
+- D3's "at most one owner" and an operator's reassignment of a lost node's
+  entities: settled by D10. The operator makes sure that the node has stopped.
+  The refusal of a lost node that is in the view is choice 14, on which the
+  owner has not ruled. The same holds for a release of the states that the node
+  owed.
 - D2 and the state message: settled by the amendment of D2. The message decides
   nothing.
 - The owner approved the removal of `MigrationLogPersistence` (R1) and held that
@@ -3185,3 +3393,8 @@ because the owner decides on them.
   this amendment; no code changes with it.
 - 2026-12-28: "Phase 2" says that its code now follows the amendment of
   2026-12-27 (`Luciferase-ut59r`). No decision changes.
+- 2026-12-28: Amended for the owner's decisions on a dead node's entities
+  (`Luciferase-ut59r`): the other members take them over from backups, and a
+  node that cannot reach the log stops its entities ("Yes, stop after about 20
+  s"; "yest to all 3"). Added: "Taking over a dead node's entities", phase 5 and
+  its scenarios. D10 is amended. No code changes with it.
