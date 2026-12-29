@@ -43,6 +43,8 @@ Settings are given to `prepare` as `name=value`:
 | `epochLength`, `epochs` | 33, 12 | Ethereal's epochs |
 | `unitTimeout` | 5000 | ms Ethereal waits for a unit |
 | `checkpointDelta` | 1000 | views of the log between two checkpoints |
+| `flocks` | 0 | how many flocks the entities move in; 0 lets each go by itself, in straight lines |
+| `flockRadius` | 0.05 | the most a member is away from the centre of its flock, as a part of the world's edge |
 | `slowestPace` | 0 | ms a node with nothing to order rests between two units of Ethereal; 0 is no rest |
 
 With `slowestPace` 0 a node with nothing to order goes through its epochs as fast as it can, as Delos 0.5.3 did. What
@@ -53,6 +55,10 @@ a quiet log waits for minutes. The hellmini measurements were made without rest.
 
 Some settings of Delos cannot be given to `prepare`, and are the same on every node: a node holds the units of 50
 Ethereal epochs for one that is behind, and it keeps Delos's default of 5 cached checkpoints.
+
+With `flocks` the entities start all over the world and need up to about 20 s to gather. A flock's centre then goes in
+a straight line at `speed` until it turns back at a face of the world, so many entities cross a border within a second
+or so. The nodes work out where a flock is from the time of day, so their clocks have to agree.
 
 The defaults are those of the simulation in one process, and suit nodes on one machine or a fast network. The gossip
 intervals also set how soon a silent node is taken for gone, so machines that are busy or far apart need longer ones.
