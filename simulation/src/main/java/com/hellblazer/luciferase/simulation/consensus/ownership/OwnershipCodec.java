@@ -77,8 +77,119 @@ public final class OwnershipCodec {
                          record.hasRegions() ? regions(record.getRegions()) : RegionItems.NONE, record.getSeen());
     }
 
+    /** The bytes of what one node sends another beside the log. */
+    public static byte[] encodeMessage(NodeMessage message) {
+        var record = NodeMessageRecord.newBuilder().setFormat(Batch.FORMAT);
+        switch (message) {
+            case HandoverState state -> record.setState(handover(state));
+            case Backup backup -> record.setBackup(backup(backup));
+            case BackupKept kept -> record.setKept(BackupKeptRecord.newBuilder()
+                                                                   .setRun(kept.run())
+                                                                   .setName(backup(kept.name())));
+            case BackupAsk ask -> {
+                var asked = BackupAskRecord.newBuilder().setNode(digest(ask.node())).setRun(ask.run());
+                if (ask.name() != null) {
+                    asked.setName(backup(ask.name()));
+                }
+                record.setAsk(asked);
+            }
+            case BackupAnswer answer -> {
+                var ask = answer.ask();
+                var answered = BackupAnswerRecord.newBuilder().setNode(digest(ask.node())).setRun(ask.run());
+                if (ask.name() != null) {
+                    answered.setName(backup(ask.name()));
+                }
+                if (answer.backup() != null) {
+                    answered.setBackup(backup(answer.backup()));
+                }
+                record.setAnswer(answered);
+            }
+        }
+        return record.build().toByteArray();
+    }
+
+    /**
+     * @throws UnknownBatchFormatException the message is of a format this build does not know
+     * @throws IllegalArgumentException    the bytes are not a message between nodes
+     */
+    public static NodeMessage decodeMessage(byte[] bytes) {
+        NodeMessageRecord record;
+        try {
+            record = NodeMessageRecord.parseFrom(bytes);
+        } catch (InvalidProtocolBufferException e) {
+            throw new IllegalArgumentException("not a message between nodes", e);
+        }
+        if (record.getFormat() != Batch.FORMAT) {
+            throw new UnknownBatchFormatException(record.getFormat());
+        }
+        return switch (record.getMessageCase()) {
+            case STATE -> handover(record.getState());
+            case BACKUP -> backup(record.getBackup());
+            case KEPT -> new BackupKept(record.getKept().getRun(), name(record.getKept().hasName(),
+                                                                       record.getKept().getName()));
+            case ASK -> new BackupAsk(digest(record.getAsk().getNode()), record.getAsk().getRun(),
+                                      name(record.getAsk().hasName(), record.getAsk().getName()));
+            case ANSWER -> {
+                var answer = record.getAnswer();
+                yield new BackupAnswer(new BackupAsk(digest(answer.getNode()), answer.getRun(),
+                                                     name(answer.hasName(), answer.getName())),
+                                       answer.hasBackup() ? backup(answer.getBackup()) : null);
+            }
+            case MESSAGE_NOT_SET -> throw new IllegalArgumentException("an empty message");
+        };
+    }
+
+    private static BackupName name(boolean has, BackupRecord name) {
+        return has ? backup(name) : null;
+    }
+
+    private static BackupStateRecord backup(Backup backup) {
+        var record = BackupStateRecord.newBuilder()
+                                      .setNode(digest(backup.node()))
+                                      .setRun(backup.run())
+                                      .setName(backup(backup.name()));
+        backup.regions().forEach(r -> record.addRegions(region(r)));
+        backup.given().forEach(r -> record.addGiven(region(r)));
+        backup.states().forEach(s -> record.addStates(handover(s)));
+        return record.build();
+    }
+
+    private static Backup backup(BackupStateRecord record) {
+        if (!record.hasName()) {
+            throw new IllegalArgumentException("a backup without a name");
+        }
+        return new Backup(digest(record.getNode()), record.getRun(), backup(record.getName()),
+                          record.getRegionsList().stream().map(OwnershipCodec::region).toList(),
+                          record.getGivenList().stream().map(OwnershipCodec::region).toList(),
+                          record.getStatesList().stream().map(OwnershipCodec::handover).toList());
+    }
+
+    private static RegionStateRecord region(RegionState region) {
+        var record = RegionStateRecord.newBuilder().setRegion(bubble(region.region())).setEpoch(region.epoch());
+        region.entities()
+              .forEach(e -> record.addEntities(ResidentRecord.newBuilder()
+                                                             .setEntityId(e.entityId())
+                                                             .setVersion(e.version())
+                                                             .setState(state(e.state()))
+                                                             .setRemoving(e.removing())));
+        return record.build();
+    }
+
+    private static RegionState region(RegionStateRecord record) {
+        return new RegionState(bubble(record.getRegion()), record.getEpoch(),
+                               record.getEntitiesList()
+                                     .stream()
+                                     .map(e -> new RegionState.Resident(e.getEntityId(), e.getVersion(),
+                                                                        state(e.getState()), e.getRemoving()))
+                                     .toList());
+    }
+
     /** The bytes of a state message: what a source sends to the owner, beside the log. */
-    public static byte[] encode(HandoverState message) {
+    static byte[] encode(HandoverState message) {
+        return handover(message).toByteArray();
+    }
+
+    private static HandoverStateRecord handover(HandoverState message) {
         var record = HandoverStateRecord.newBuilder()
                                         .setFormat(Batch.FORMAT)
                                         .setEntityId(message.entityId())
@@ -87,20 +198,24 @@ public final class OwnershipCodec {
         if (!message.removed()) {
             record.setState(state(message.state()));
         }
-        return record.build().toByteArray();
+        return record.build();
     }
 
     /**
      * @throws UnknownBatchFormatException the message is of a format this build does not know
      * @throws IllegalArgumentException    the bytes are not a state message
      */
-    public static HandoverState decodeState(byte[] bytes) {
+    static HandoverState decodeState(byte[] bytes) {
         HandoverStateRecord record;
         try {
             record = HandoverStateRecord.parseFrom(bytes);
         } catch (InvalidProtocolBufferException e) {
             throw new IllegalArgumentException("not a state message", e);
         }
+        return handover(record);
+    }
+
+    private static HandoverState handover(HandoverStateRecord record) {
         if (record.getFormat() != Batch.FORMAT) {
             throw new UnknownBatchFormatException(record.getFormat());
         }

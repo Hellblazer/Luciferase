@@ -7,6 +7,7 @@
  */
 package com.hellblazer.luciferase.simulation.consensus.choam;
 
+import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.luciferase.simulation.consensus.choam.EntityHistory.Incarnation;
 
 import javax.vecmath.Point3d;
@@ -41,4 +42,15 @@ interface EntitySteps {
      * @param released whether that is because the source has lost it
      */
     void settled(String entityId, long version, boolean released);
+
+    /** From here on this run is that of the incarnation. */
+    default void opened(Incarnation by, long run) {
+    }
+
+    /**
+     * The node applied the end of a run, its node being evicted or having begun another: others may go on with what it
+     * had. Nodes that make no backups do not say so.
+     */
+    default void over(Digest node, long run) {
+    }
 }

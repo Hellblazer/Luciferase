@@ -8,16 +8,26 @@
 package com.hellblazer.luciferase.simulation.consensus.choam;
 
 import com.hellblazer.delos.cryptography.Digest;
+import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.lucien.tetree.TetreeKey;
 import com.hellblazer.luciferase.simulation.consensus.choam.EntityHistory.Incarnation;
 import com.hellblazer.luciferase.simulation.consensus.ownership.ApplyFailure;
 import com.hellblazer.luciferase.simulation.consensus.ownership.ApplyResult;
+import com.hellblazer.luciferase.simulation.consensus.ownership.Backup;
+import com.hellblazer.luciferase.simulation.consensus.ownership.BackupAnswer;
+import com.hellblazer.luciferase.simulation.consensus.ownership.BackupAsk;
+import com.hellblazer.luciferase.simulation.consensus.ownership.BackupKept;
+import com.hellblazer.luciferase.simulation.consensus.ownership.BackupTimes;
+import com.hellblazer.luciferase.simulation.consensus.ownership.Backups;
 import com.hellblazer.luciferase.simulation.consensus.ownership.Batch;
 import com.hellblazer.luciferase.simulation.consensus.ownership.BatchId;
 import com.hellblazer.luciferase.simulation.consensus.ownership.CreatedEntities;
 import com.hellblazer.luciferase.simulation.consensus.ownership.EntityState;
 import com.hellblazer.luciferase.simulation.consensus.ownership.HandoverState;
 import com.hellblazer.luciferase.simulation.consensus.ownership.HandoverStates;
+import com.hellblazer.luciferase.simulation.consensus.ownership.Lease;
+import com.hellblazer.luciferase.simulation.consensus.ownership.LeaseTimes;
+import com.hellblazer.luciferase.simulation.consensus.ownership.NodeMessage;
 import com.hellblazer.luciferase.simulation.consensus.ownership.Outbox;
 import com.hellblazer.luciferase.simulation.consensus.ownership.OwnershipCodec;
 import com.hellblazer.luciferase.simulation.consensus.ownership.OwnershipLog;
@@ -27,6 +37,7 @@ import com.hellblazer.luciferase.simulation.consensus.ownership.PlacementEntry;
 import com.hellblazer.luciferase.simulation.consensus.ownership.RegionState;
 import com.hellblazer.luciferase.simulation.consensus.ownership.RegionStates;
 import com.hellblazer.luciferase.simulation.consensus.ownership.RunRule;
+import com.hellblazer.luciferase.simulation.consensus.ownership.SilenceWatch;
 import com.hellblazer.luciferase.simulation.consensus.ownership.SubmitRule;
 import com.hellblazer.luciferase.simulation.consensus.ownership.Takeover;
 import com.hellblazer.luciferase.simulation.consensus.ownership.Takeovers;
@@ -48,6 +59,7 @@ import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.function.DoubleSupplier;
 import java.util.function.Predicate;
 import java.util.stream.Collectors;
@@ -63,10 +75,12 @@ import java.util.stream.Collectors;
  * now and then until the log says that it has come.
  * <p>
  * This is not the node of RDR-025's phase 3. It has no bubbles, ghosts or behaviours, and its tick holds the log's lock
- * while it decides, where phase 3's is to decide on a copy of the maps. It asks for no removals, reports no silent node
- * and makes no backups. A node that starts again replays the log from its block store, opens a new run and takes over the
- * regions of its earlier one, with the snapshots that the map has of the entities; {@link #restore} is reached only where
- * a checkpoint is made.
+ * while it decides, where phase 3's is to decide on a copy of the maps. It asks for no removals. A node that starts again
+ * replays the log from its block store, opens a new run and takes over the regions of its earlier one; {@link #restore} is
+ * reached only where a checkpoint is made.
+ * <p>
+ * With {@link Recovery} it has a lease, reports nodes that have fallen silent, and sends backups, so that the others take
+ * over from a node that dies. Without, nobody does, and one that starts again goes on from the snapshots in the map.
  *
  * @author hal.hildebrand
  */
@@ -100,6 +114,11 @@ final class OwnershipNode implements OwnershipLog.Subscriber, ChoamOwnershipLog.
         Vector3f velocity(String entityId, Point3d at, Vector3f current, double seconds);
     }
 
+    /** The times of what the nodes do so that others can take over from one that dies. */
+    record Recovery(LeaseTimes lease, BackupTimes backups) {
+        static final Recovery DEFAULT = new Recovery(LeaseTimes.DEFAULT, BackupTimes.DEFAULT);
+    }
+
     /** What a node does wrong on purpose, for the test that the simulation notices. */
     enum Fault {
         NONE,
@@ -110,7 +129,9 @@ final class OwnershipNode implements OwnershipLog.Subscriber, ChoamOwnershipLog.
         /** It does not take up an entity that the log gives it. */
         DROPS_WHAT_IT_IS_GIVEN,
         /** After it has started again, it takes entities up at another place than the log says. */
-        STARTS_AGAIN_ELSEWHERE
+        STARTS_AGAIN_ELSEWHERE,
+        /** It runs its entities on when its lease is over. */
+        RUNS_WITHOUT_A_LEASE
     }
 
     /** An entity in this node's store. */
@@ -146,13 +167,13 @@ final class OwnershipNode implements OwnershipLog.Subscriber, ChoamOwnershipLog.
      *
      * @param outside the nodes in whose regions entities that this one runs are, one for each
      * @param ticked  whether it has ticked since the last batch was applied
+     * @param hosts   the nodes that have a region, by the maps
      */
     record Glance(long height, byte[] maps, Map<String, OwnershipMap.Owned> owned, Set<String> running,
-                  Set<String> created, int undecided, List<Digest> outside, boolean ticked) {
+                  Set<String> created, int undecided, List<Digest> outside, boolean ticked, Set<Digest> hosts) {
     }
 
     private final EntitySteps       history;
-    private final Incarnation       incarnation;
     private final Digest            self;
     private final ChoamOwnershipLog log;
     private final Random            random;
@@ -161,6 +182,12 @@ final class OwnershipNode implements OwnershipLog.Subscriber, ChoamOwnershipLog.
     private final Steering          steering;
     private final HandoverStates    states;
     private final RegionStates      regions;
+    /** These three are null if the nodes do not take over from one another. */
+    private final Lease             lease;
+    private final SilenceWatch      watch;
+    private final Backups           backups;
+    /** What has come of the backups and is not taken in. */
+    private final ConcurrentLinkedQueue<Letter> letters = new ConcurrentLinkedQueue<>();
     private final CreatedEntities   creations = new CreatedEntities();
     private final Map<String, Body> store     = new HashMap<>();
     private final Set<String>       rejected  = new TreeSet<>();
@@ -173,7 +200,14 @@ final class OwnershipNode implements OwnershipLog.Subscriber, ChoamOwnershipLog.
     private       Digest            keepingMovesTo;
     private       BatchId           kept;
     private       int               withdrawn;
+    /** The run of each node's last batch. */
+    private final Map<Digest, Long> heard     = new HashMap<>();
     private       OwnershipMaps     maps      = new OwnershipMaps();
+    /** Whether the node says nothing only to be heard. */
+    private volatile boolean        quiet;
+    /** Whether the node may run anything, as of the last look at the clock. */
+    private       boolean           leased    = true;
+    private volatile Incarnation    incarnation;
     private       Outbox            outbox;
     private       boolean           built;
     private       boolean           stopped;
@@ -185,11 +219,11 @@ final class OwnershipNode implements OwnershipLog.Subscriber, ChoamOwnershipLog.
 
     OwnershipNode(EntitySteps history, Incarnation incarnation, ChoamOwnershipLog log, long seed,
                   Fault fault, Mail mail) {
-        this(history, incarnation, log, seed, fault, mail, Steering.NONE);
+        this(history, incarnation, log, seed, fault, mail, Steering.NONE, null);
     }
 
     OwnershipNode(EntitySteps history, Incarnation incarnation, ChoamOwnershipLog log, long seed,
-                  Fault fault, Mail mail, Steering steering) {
+                  Fault fault, Mail mail, Steering steering, Recovery recovery) {
         this.steering = steering;
         this.history = history;
         this.incarnation = incarnation;
@@ -200,7 +234,11 @@ final class OwnershipNode implements OwnershipLog.Subscriber, ChoamOwnershipLog.
         this.mail = mail;
         this.states = new HandoverStates(self);
         this.regions = new RegionStates(self);
+        this.lease = recovery == null ? null : new Lease(self, recovery.lease(), Clock.system());
+        this.watch = recovery == null ? null : new SilenceWatch(self, recovery.lease(), Clock.system());
+        this.backups = recovery == null ? null : new Backups(self, recovery.backups(), Clock.system());
         this.outbox = Outbox.start(random.nextLong());
+        history.opened(incarnation, outbox.run());
         log.subscribe(this);
         log.checkpointed(this);
     }
@@ -312,6 +350,14 @@ final class OwnershipNode implements OwnershipLog.Subscriber, ChoamOwnershipLog.
         }
     }
 
+    /**
+     * From here on the node submits nothing only to renew its lease, and calls nobody silent, so that the log comes to
+     * rest: for the end of a run, less than a lease before it.
+     */
+    void quiet() {
+        quiet = true;
+    }
+
     /** Forget the times taken so far. */
     void beginMeasuring() {
         log.lock().lock();
@@ -410,7 +456,9 @@ final class OwnershipNode implements OwnershipLog.Subscriber, ChoamOwnershipLog.
                 }
             }
             return new Glance(maps.height(), maps.checkpoint(), Map.copyOf(maps.ownership().entities()), running,
-                              creations.snapshot().ids(), outbox.undecided().size(), outside, tick > tickOfLastBatch);
+                              creations.snapshot().ids(), outbox.undecided().size(), outside, tick > tickOfLastBatch,
+                              maps.placement().entries().stream().map(e -> e.node())
+                                  .collect(Collectors.toSet()));
         } finally {
             log.lock().unlock();
         }
@@ -429,25 +477,68 @@ final class OwnershipNode implements OwnershipLog.Subscriber, ChoamOwnershipLog.
         }
         var view = ChoamCluster.members(at.view().getContext());
         List<Batch> submit;
+        var mails = new ArrayList<Backups.Send>();
         log.lock().lock();
         try {
             if (stopped || failure != null) {
                 return;
             }
             tick++;
+            look();
+            readLetters().forEach(mails::add);
             goOn();
             move(seconds.getAsDouble());
+            if (backups != null && outbox.isOpen(self, maps) && backups.due(outbox.run())) {
+                var residents = residents(maps);
+                mails.addAll(backups.made(regions.backup(tick, maps, outbox.run(),
+                                                         r -> residents.getOrDefault(r, List.of()), states), view));
+            }
             submit = decide(view, log.members()).stream().filter(b -> !keep(b)).toList();
+            if (backups != null) {
+                mails.addAll(backups.asks(view));
+            }
             if (tick % SEND_AGAIN == 0) {
                 send(id -> true);
             }
         } finally {
             log.lock().unlock();
         }
+        post(mails);
         for (var batch : submit) {
             // a submission waits for another member, and the tick does not
             Thread.ofVirtual().start(() -> log.submit(batch).whenComplete((v, e) -> ended.add(batch.id())));
         }
+    }
+
+    /** Under the lock: may the node still run its entities? */
+    private void look() {
+        leased = lease == null || fault == Fault.RUNS_WITHOUT_A_LEASE || lease.held(maps) && !backups.alone();
+    }
+
+    /** Not under the lock: a backup has the states of all the node's entities. */
+    private void post(List<Backups.Send> mails) {
+        mails.forEach(m -> Thread.ofVirtual().start(() -> mail.send(self, m.target(),
+                                                                    OwnershipCodec.encodeMessage(m.message()))));
+    }
+
+    /** A message on backups, from the node that the connection says it is from. */
+    private record Letter(Digest from, NodeMessage message) {
+    }
+
+    /** Under the lock: take in what has come on backups. */
+    private List<Backups.Send> readLetters() {
+        var answers = new ArrayList<Backups.Send>();
+        for (var letter = letters.poll(); letter != null; letter = letters.poll()) {
+            var from = letter.from();
+            switch (letter.message()) {
+                case Backup backup -> answers.addAll(backups.keep(from, backup, maps));
+                case BackupKept kept -> backups.kept(from, kept);
+                case BackupAsk ask -> answers.addAll(backups.asked(from, ask, maps));
+                case BackupAnswer answer -> backups.answered(from, answer);
+                case HandoverState state -> throw new IllegalStateException("no letter: " + state);
+            }
+        }
+        return answers;
     }
 
     private void move(double seconds) {
@@ -502,7 +593,7 @@ final class OwnershipNode implements OwnershipLog.Subscriber, ChoamOwnershipLog.
     }
 
     private RunRule.NodeView view() {
-        return new RunRule.NodeView(true, self, maps, outbox, states, regions, rejected, true);
+        return new RunRule.NodeView(true, self, maps, outbox, states, regions, rejected, leased);
     }
 
     /** Whether this node hosts the region and has its state. */
@@ -512,18 +603,21 @@ final class OwnershipNode implements OwnershipLog.Subscriber, ChoamOwnershipLog.
 
     /** What the store holds of a region, with the versions that these maps have. */
     private List<RegionState.Resident> residents(UUID region, OwnershipMaps of) {
-        var residents = new ArrayList<RegionState.Resident>();
-        store.forEach((id, body) -> {
-            if (of.placement().covering(body.cell).filter(e -> e.bubble().equals(region)).isPresent()) {
-                var version = of.ownership().version(id);
-                residents.add(new RegionState.Resident(id, version, body.state(),
-                                                       outbox.freezes(id, version, of) || regions.removed(id)));
-            }
-        });
+        return residents(of).getOrDefault(region, List.of());
+    }
+
+    private Map<UUID, List<RegionState.Resident>> residents(OwnershipMaps of) {
+        var residents = new HashMap<UUID, List<RegionState.Resident>>();
+        store.forEach((id, body) -> of.placement().covering(body.cell).ifPresent(there -> {
+            var version = of.ownership().version(id);
+            residents.computeIfAbsent(there.bubble(), r -> new ArrayList<>())
+                     .add(new RegionState.Resident(id, version, body.state(),
+                                                   outbox.freezes(id, version, of) || regions.removed(id)));
+        }));
         return residents;
     }
 
-    /** The regions of closed runs that this node is to hand out: with no backups, from the map's snapshots alone. */
+    /** The regions of closed runs that this node is to hand out now: once it has asked the others for a backup. */
     private List<Takeover> takeovers(Set<Digest> view) {
         if (!outbox.isOpen(self, maps)) {
             return List.of();
@@ -531,8 +625,14 @@ final class OwnershipNode implements OwnershipLog.Subscriber, ChoamOwnershipLog.
         var takeovers = new ArrayList<Takeover>();
         for (var due : Takeovers.due(self, maps)) {
             var targets = due.node().equals(self) ? List.of(self) : Takeovers.receivers(maps, view);
-            if (!targets.isEmpty()) {
+            if (targets.isEmpty()) {
+                continue;
+            }
+            if (backups == null) {
                 takeovers.add(Takeovers.of(due, maps, null, targets));
+            } else {
+                backups.forTakeover(due, maps, view)
+                       .ifPresent(found -> takeovers.add(Takeovers.of(due, maps, found.backup(), targets)));
             }
         }
         return takeovers;
@@ -555,9 +655,19 @@ final class OwnershipNode implements OwnershipLog.Subscriber, ChoamOwnershipLog.
         ended.removeAll(over);
         var decision = SubmitRule.decide(
         new SubmitRule.Inputs(view(), creations.snapshot(), cells, false, space.placement(), random.nextLong(), null,
-                              tick, crossings, List.of(), takeovers(view), null, false, List.of(), over, view, choam,
+                              tick, crossings, List.of(), takeovers(view), backups == null ? null : backups.confirmed(outbox.run()),
+                              lease != null && !quiet && lease.beatDue(),
+                              watch == null || quiet ? List.of() : watch.silent(maps), over,
+                              view, choam,
                               MAX_UNDECIDED, MAX_BATCH_BYTES));
+        if (decision.outbox().run() != outbox.run()) {
+            history.opened(incarnation, decision.outbox().run());
+        }
         outbox = decision.outbox();
+        if (lease != null) {
+            lease.submitting(decision.submit());
+            watch.submitting(decision.submit());
+        }
         var now = System.nanoTime();
         decision.submit().forEach(b -> submittedAt.putIfAbsent(b.id(), now));
         return decision.submit();
@@ -565,6 +675,14 @@ final class OwnershipNode implements OwnershipLog.Subscriber, ChoamOwnershipLog.
 
     /** Under the lock: take up the regions and the entities that the maps now let this node go on with. */
     private void goOn() {
+        if (backups != null) {
+            for (var wait : regions.missing(maps, outbox.run())) {
+                var backup = backups.forRegion(wait);
+                if (backup != null) {
+                    regions.receive(backup);
+                }
+            }
+        }
         for (var region : regions.takeUp(maps, outbox.run())) {
             var cell = maps.placement().get(region.region()).orElseThrow().cell();
             region.entities().forEach(e -> store.put(e.entityId(), body(cell, e.state())));
@@ -596,9 +714,17 @@ final class OwnershipNode implements OwnershipLog.Subscriber, ChoamOwnershipLog.
     void receive(Digest from, byte[] message) {
         HandoverState state;
         try {
-            state = OwnershipCodec.decodeState(message);
+            switch (OwnershipCodec.decodeMessage(message)) {
+                case HandoverState it -> state = it;
+                case NodeMessage other -> {
+                    if (backups != null) {
+                        letters.add(new Letter(from, other)); // the next tick reads it
+                    }
+                    return;
+                }
+            }
         } catch (RuntimeException e) {
-            logger.warn("{} dropped a state message of {} bytes from: {}", self, message.length, from, e);
+            logger.warn("{} dropped a message of {} bytes from: {}", self, message.length, from, e);
             return;
         }
         came.merge(new Came(from, state.entityId()), state, (was, is) -> is.version() >= was.version() ? is : was);
@@ -654,7 +780,7 @@ final class OwnershipNode implements OwnershipLog.Subscriber, ChoamOwnershipLog.
         states.toSend(maps)
               .stream()
               .filter(s -> entities.test(s.message().entityId()))
-              .forEach(s -> mail.send(self, s.target(), OwnershipCodec.encode(s.message())));
+              .forEach(s -> mail.send(self, s.target(), OwnershipCodec.encodeMessage(s.message())));
     }
 
     private Body body(OwnershipMap.Owned owned) {
@@ -681,6 +807,19 @@ final class OwnershipNode implements OwnershipLog.Subscriber, ChoamOwnershipLog.
         regions.applied(result, maps, outbox.run(), region -> residents(region, maps), states);
         states.applied(batch.id(), result, outbox, this::state);
         boolean ofThisRun = batch.id().node().equals(self) && batch.id().run() == outbox.run();
+        if (backups != null) {
+            if (ofThisRun && result.status() == ApplyResult.Status.APPLIED) {
+                backups.applied(outbox.run());
+            }
+            backups.applied(maps);
+            result.evicted().forEach(e -> history.over(e.node(), e.run()));
+            if (result.status() == ApplyResult.Status.APPLIED) {
+                var before = heard.put(batch.id().node(), batch.id().run());
+                if (before != null && before != batch.id().run()) {
+                    history.over(batch.id().node(), before);
+                }
+            }
+        }
         outbox = outbox.report(batch.id(), result);
         result.settled().forEach(s -> history.settled(s.entityId(), s.awaited().version(), s.released()));
         if (result.status() == ApplyResult.Status.APPLIED && batch.id().node().equals(self)) {
@@ -730,6 +869,7 @@ final class OwnershipNode implements OwnershipLog.Subscriber, ChoamOwnershipLog.
         if (maps.ownership().isClosed(self, outbox.run())) {
             runEnded();
         }
+        look();
         goOn();
         // Only the states of these moves: those held from before go out again with the ticks. A node that is away has many.
         var gone = result.moved().stream().filter(m -> m.from().equals(self)).map(m -> m.move().entityId())
@@ -746,6 +886,7 @@ final class OwnershipNode implements OwnershipLog.Subscriber, ChoamOwnershipLog.
         creations.clear();
         store.clear();
         built = false;
+        incarnation = new Incarnation(self, incarnation.start() + 1);
     }
 
     private EntityState state(String entityId) {

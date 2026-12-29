@@ -33,6 +33,10 @@ import java.util.TreeMap;
  * moved on the way between them, and the times. It is to {@link OwnershipNodeMain} what {@link EntityHistory} and
  * {@link OwnershipSimulation#settle} are to the simulation in one process, and the rules are those of the former.
  * <p>
+ * If the nodes take over from one another, an entity that ran on a node whose run the log has ended goes on from that
+ * node's last backup. Where that was the records do not say, so the place is not checked, and it is counted as rewound
+ * if it is another than the last. {@link NodeTakeoverTest} checks the place, in one process.
+ * <p>
  * A run is judged only as a whole: every node of the plan has to have records, and a final but for those that are named as
  * absent. A stint that a kill has left without its end cannot be compared with the next one on another node. Those are
  * counted, not passed over.
@@ -69,7 +73,10 @@ final class RecordCheck {
     }
 
     private static final class Stint {
+        /** Counts the runs of the node over all its starts, as {@link Incarnation#start} does. */
         private final int     start;
+        /** The run by its number in the log, or null if the records do not name it. */
+        private final Long    run;
         private final int     node;
         private final long    version;
         private final long    beganAt;
@@ -79,9 +86,10 @@ final class RecordCheck {
         private       long    endedAt;
         private       Point3d end;
 
-        private Stint(int node, int start, JsonNode line, Said said) {
+        private Stint(int node, int start, Long run, JsonNode line, Said said) {
             this.node = node;
             this.start = start;
+            this.run = run;
             this.version = line.get("version").asLong();
             this.beganAt = line.get("time").asLong();
             this.begin = place(line);
@@ -102,6 +110,8 @@ final class RecordCheck {
     private final List<Run>                runs       = new ArrayList<>();
     private final Map<String, List<Stint>> stints     = new TreeMap<>();
     private final List<String>             violations = new ArrayList<>();
+    /** When a node first noted the end of a run. */
+    private final Map<Long, Long>          over       = new HashMap<>();
     private final List<Long>               pauses     = new ArrayList<>();
     private final Set<String>              moved      = new HashSet<>();
     private       int                      unchecked;
@@ -138,6 +148,8 @@ final class RecordCheck {
 
     private Run read(Path file) throws IOException {
         Run run = null;
+        Long open = null;
+        var again = 0; // how often the node began another run in this start
         var present = new HashMap<String, Stint>();
         var said = new HashMap<String, Said>();
         try (var in = Files.newBufferedReader(file)) {
@@ -161,7 +173,7 @@ final class RecordCheck {
                 }
                 switch (line.get("kind").asText()) {
                     case "begin" -> {
-                        var stint = new Stint(run.node, run.start, line, said.get(line.get("entity").asText()));
+                        var stint = new Stint(run.node, run.start * 1000 + again, open, line, said.get(line.get("entity").asText()));
                         present.put(line.get("entity").asText(), stint);
                         stints.computeIfAbsent(line.get("entity").asText(), id -> new ArrayList<>()).add(stint);
                     }
@@ -183,6 +195,11 @@ final class RecordCheck {
                     was.version != line.get("version").asLong() ? was
                                                                 : new Said(was.version, was.snapshot, true,
                                                                            was.released || line.get("released").asBoolean()));
+                    case "opened" -> {
+                        again += open == null ? 0 : 1;
+                        open = line.get("run").asLong();
+                    }
+                    case "over" -> over.merge(line.get("run").asLong(), line.get("at").asLong(), Math::min);
                     case "resume" -> { // the end before it was none
                         var stint = present.get(line.get("entity").asText());
                         if (stint != null) {
@@ -221,8 +238,20 @@ final class RecordCheck {
             var next = i + 1 < of.size() ? of.get(i + 1) : null;
             var by = new Incarnation(plan.sites().get(stint.node).id(), stint.start);
             var end = stint.end;
+            var ended = stint.run == null ? null : over.get(stint.run);
+            if (ended != null && stint.endedAt > ended + clocksDiffer) {
+                violations.add("%s ran on node %d for %d ms after the log had ended its run".formatted(id, stint.node,
+                                                                                                      (stint.endedAt - ended)
+                                                                                                      / 1_000_000));
+            }
+            var taken = ended != null && next != null && !stint.run.equals(next.run)
+                        && next.beganAt + clocksDiffer >= ended;
+            if (taken && end != null && !end.equals(next.begin)) {
+                rewound++;
+                end = next.begin;
+            }
             if (end == null && next != null) {
-                if (next.node == stint.node && next.version == stint.version) {
+                if (!taken && next.node == stint.node && next.version == stint.version) {
                     end = stint.begin; // the node has started again, and has to take the entity up from here
                 } else {
                     unchecked++;
@@ -238,6 +267,10 @@ final class RecordCheck {
             history.step(id, by, stint.version, stint.begin, stint.begin, stint.beganAt);
             history.step(id, by, stint.version, stint.begin, end == null ? stint.begin : end,
                          Math.max(stint.beganAt, stint.endedAt));
+            if (taken) {
+                history.opened(by, stint.run);
+                history.over(by.node(), stint.run);
+            }
             if (next != null && next.node != stint.node) {
                 moved.add(id);
                 if (stint.end != null) {
@@ -314,6 +347,13 @@ final class RecordCheck {
                 for (var each : line.get("entities")) {
                     var id = each.asText();
                     known.add(id);
+                    if (plan.lease() > 0) { // the others have taken over from every node that is not there
+                        var on = runners.getOrDefault(id, List.of());
+                        if (on.size() != 1 || owners.has(id) && owners.get(id).asInt() != on.getFirst()) {
+                            violations.add("%s runs on %s, and the maps say %s".formatted(id, on, owners.get(id)));
+                        }
+                        continue;
+                    }
                     List<Integer> expected;
                     if (owners.has(id)) {
                         var owner = owners.get(id).asInt();

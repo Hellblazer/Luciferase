@@ -1,6 +1,6 @@
 # Ownership nodes, one to a machine
 
-**Last Updated**: 2026-12-28
+**Last Updated**: 2026-12-29
 **Status**: Current
 
 `OwnershipNodeMain` runs the world of `OwnershipSimulation` with each node in a process of its own. The nodes find
@@ -45,6 +45,7 @@ Settings are given to `prepare` as `name=value`:
 | `checkpointDelta` | 1000 | views of the log between two checkpoints |
 | `flocks` | 0 | how many flocks the entities move in; 0 lets each go by itself, in straight lines |
 | `flockRadius` | 0.05 | the most a member is away from the centre of its flock, as a part of the world's edge |
+| `lease` | 0 | ms a node runs its entities without the log having heard from it; 0: nobody takes over from a node that dies |
 | `slowestPace` | 0 | ms a node with nothing to order rests between two units of Ethereal; 0 is no rest |
 
 With `slowestPace` 0 a node with nothing to order goes through its epochs as fast as it can, as Delos 0.5.3 did. What
@@ -59,6 +60,13 @@ Ethereal epochs for one that is behind, and it keeps Delos's default of 5 cached
 With `flocks` the entities start all over the world and need up to about 20 s to gather. A flock's centre then goes in
 a straight line at `speed` until it turns back at a face of the world, so many entities cross a border within a second
 or so. The nodes work out where a flock is from the time of day, so their clocks have to agree.
+
+With `lease=20000`, the time that RDR-025 sets, a node says something in the log at least every 2 s and sends the state
+of all its entities to two others once a second. If the log has not heard from it for 22 s, the others take over its
+entities from there, those that never changed nodes included. It has stopped them by then, if it still runs. Another
+lease changes the 2 and the 22 s in proportion. A shorter one than the longest pause of the log makes nodes stand still
+or be given up without need. A node that comes back after that has no region, and runs entities again only when it gets
+some in the takeover from another node. `settle` has to be longer than half the lease.
 
 The defaults are those of the simulation in one process, and suit nodes on one machine or a fast network. The gossip
 intervals also set how soon a silent node is taken for gone, so machines that are busy or far apart need longer ones.
@@ -84,15 +92,19 @@ echo 2027-01-05T18:00:00Z > world/node-0/until
 
 At that instant the entities stop. After `settle=SECONDS` (30) more, each node writes what it holds and ends.
 
+Take out one node at a time, and the next only when the last `committee` line of the records names nobody as `vacant`. A
+node that was away while the committee was chosen has no say in it until the next is chosen, also when it is back, and
+if one more goes in that time, the log can stand still until that one is back.
+
 To take a node out, send it TERM, or KILL for a crash. It may be started again with the same command, and is then the
 same member with the blocks and the view votes it had (`blocks` and `view.votes` in its directory). Never start a node
 from an older copy of its directory. Wait until the others have left it out: the last `view` line of their records no
-longer names it. A node that is left out again soon after it came back joins again by itself if they tell it, as below,
-and otherwise has to be started once more. Entities that had never changed nodes are lost when the node that created
-them stops, since the log does not know of them. An entity whose state a stopped node still has to send stands still
-until that node comes back. If all nodes have stopped, prepare a new world. A world that ran with Delos 0.5.3 or earlier
-cannot be run again, since its block stores are refused. Delos has no rolling upgrade: all nodes change version
-together.
+longer names it. A node that is left out again soon after it came back joins again by itself if they tell it, as
+below, and otherwise has to be started once more. Without a `lease`, entities that had never changed nodes are lost
+when the node that created them stops, since the log does not know of them. An entity whose state a stopped node still
+has to send then stands still until that node comes back. If all nodes have stopped, prepare a new world. A world that
+ran with Delos 0.5.3 or earlier cannot be run again, since its block stores are refused. Delos has no rolling upgrade:
+all nodes change version together.
 
 The others may also vote out a node that runs but has not answered them for a while. If it asks them, they tell it, and
 it joins them with a new view while its log goes on; its records get a `votedOut` line. A node that is told and whose
@@ -139,5 +151,6 @@ What the figures are:
 - **cpu, heap, network**: sampled every 5 s; the processor time as a share of all cores, the heap in use whether or not
   it is garbage, and the bytes on all interfaces but the loopback. Only Linux tells the last.
 - **rewound**: how often an entity went on from an earlier place, because a node had stopped and lost what it had of it.
+  After a takeover the check does not know the place in the backup, so it does not check the one where the entity goes on.
 
 A node that is killed leaves the last steps of its entities unwritten. The check counts those as `unchecked`.

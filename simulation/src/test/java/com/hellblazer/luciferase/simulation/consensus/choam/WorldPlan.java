@@ -18,6 +18,8 @@ import com.hellblazer.delos.stereotomy.event.proto.KeyEvent_;
 import com.hellblazer.delos.stereotomy.event.protobuf.ProtobufEventFactory;
 import com.hellblazer.delos.stereotomy.identifier.SelfAddressingIdentifier;
 import com.hellblazer.delos.stereotomy.mem.MemKERL;
+import com.hellblazer.luciferase.simulation.consensus.ownership.BackupTimes;
+import com.hellblazer.luciferase.simulation.consensus.ownership.LeaseTimes;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -44,12 +46,14 @@ import java.util.UUID;
  * @param slowestPace the milliseconds a node with nothing to order rests between two units; 0 for one that does not
  * @param flocks      how many flocks the entities move in, see {@link Flocks}; 0 if each goes by itself
  * @param flockRadius as a part of the world's edge
+ * @param lease       the milliseconds a node runs its entities without the log having heard it, see {@link #recovery}; 0
+ *                    if the nodes do not take over from one that dies
  * @param name        tells this world from another one by the same nodes
  * @author hal.hildebrand
  */
 record WorldPlan(List<Site> sites, int entities, double speed, int tick, int timeout, int viewGossip, int gossip,
                  int broadcast, int batch, int epochLength, int epochs, int unitTimeout, int checkpointDelta,
-                 int slowestPace, int flocks, double flockRadius, String name) {
+                 int slowestPace, int flocks, double flockRadius, int lease, String name) {
 
     /**
      * @param endpoint  the host and port the others call
@@ -84,12 +88,17 @@ record WorldPlan(List<Site> sites, int entities, double speed, int tick, int tim
                              (int) choam.gossip().toMillis(), (int) choam.broadcast().toMillis(),
                              (int) choam.batch().toMillis(), choam.epochLength(), choam.numberOfEpochs(),
                              (int) choam.unitTimeout().toMillis(), choam.checkpointDelta(),
-                             (int) choam.slowestPace().toMillis(), 0, 0.05, UUID.randomUUID().toString());
+                             (int) choam.slowestPace().toMillis(), 0, 0.05, 0, UUID.randomUUID().toString());
     }
 
     WorldPlan withSites(List<Site> sites) {
         return new WorldPlan(sites, entities, speed, tick, timeout, viewGossip, gossip, broadcast, batch, epochLength,
-                             epochs, unitTimeout, checkpointDelta, slowestPace, flocks, flockRadius, name);
+                             epochs, unitTimeout, checkpointDelta, slowestPace, flocks, flockRadius, lease, name);
+    }
+
+    WorldPlan withLease(int lease) {
+        return new WorldPlan(sites, entities, speed, tick, timeout, viewGossip, gossip, broadcast, batch, epochLength,
+                             epochs, unitTimeout, checkpointDelta, slowestPace, flocks, flockRadius, lease, name);
     }
 
     /** Makes the identities of the nodes at these endpoints, each in {@code node-<i>} of the directory. */
@@ -133,6 +142,14 @@ record WorldPlan(List<Site> sites, int entities, double speed, int tick, int tim
                                  Duration.ofMillis(unitTimeout), checkpointDelta)
         .withBroadcast(Duration.ofMillis(broadcast))
         .withSlowestPace(Duration.ofMillis(slowestPace));
+    }
+
+    /** How the nodes take over from one another, or null: the times are to one another as in {@link LeaseTimes#DEFAULT}. */
+    @JsonIgnore
+    OwnershipNode.Recovery recovery() {
+        return lease == 0 ? null : new OwnershipNode.Recovery(
+        new LeaseTimes(Duration.ofMillis(lease / 10), Duration.ofMillis(lease), Duration.ofMillis(lease / 10 * 11L),
+                       Duration.ofMillis(lease / 20)), BackupTimes.DEFAULT);
     }
 
     @JsonIgnore

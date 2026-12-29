@@ -31,6 +31,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Random;
+import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.concurrent.CountDownLatch;
@@ -149,6 +150,7 @@ final class OwnershipNodeMain {
                                      number(options, "slowestPace", usual.slowestPace()),
                                      number(options, "flocks", usual.flocks()),
                                      flockRadius == null ? usual.flockRadius() : Double.parseDouble(flockRadius),
+                                     number(options, "lease", usual.lease()),
                                      usual.name());
         nothingLeft(options);
         Files.createDirectories(directory);
@@ -199,6 +201,7 @@ final class OwnershipNodeMain {
         private volatile boolean               failed;
         /** Why the file that ends the run could not be read the last time, so that it is said once. */
         private       String                   unreadable;
+        private       Optional<NetworkNode.Seats> seats = Optional.empty();
         private       long                     sampledAt;
         private       long                     cpuAt;
         private       long[]                   trafficAt;
@@ -258,7 +261,7 @@ final class OwnershipNodeMain {
             NetworkNode member = null;
             try {
                 node = new OwnershipNode(records, new Incarnation(self, start), log, new SecureRandom().nextLong(),
-                                         OwnershipNode.Fault.NONE, this::send, steering());
+                                         OwnershipNode.Fault.NONE, this::send, steering(), plan.recovery());
                 var receiver = node;
                 member = new NetworkNode(plan, index, directory, bind, log, this::viewed,
                                          (from, message) -> sound(() -> receiver.receive(from, message)),
@@ -292,6 +295,16 @@ final class OwnershipNodeMain {
 
         private void viewed(Set<Digest> members) {
             records.write("view", "nodes", indices(members));
+        }
+
+        /** Write down the committee whenever there is a new one. */
+        private void committee(NetworkNode member) {
+            var now = member.seats();
+            if (!now.equals(seats)) {
+                seats = now;
+                now.ifPresent(s -> records.write("committee", "height", s.height(), "seated", indices(s.seated()),
+                                                 "vacant", indices(s.vacant())));
+            }
         }
 
         private List<Integer> indices(Set<Digest> members) {
@@ -332,6 +345,7 @@ final class OwnershipNodeMain {
             latest.set(0);
             moving = true;
             ticker.scheduleAtFixedRate(() -> sound(() -> sample(node, member)), 5, 5, TimeUnit.SECONDS);
+            ticker.scheduleAtFixedRate(() -> sound(() -> committee(member)), 0, 200, TimeUnit.MILLISECONDS);
             ticker.scheduleAtFixedRate(this::probe, 0, 200, TimeUnit.MILLISECONDS);
             ticker.scheduleAtFixedRate(() -> sound(records::sweep), 1, 1, TimeUnit.SECONDS);
             return true;
@@ -477,6 +491,11 @@ final class OwnershipNodeMain {
             }
             moving = false;
             records.phase("still");
+            // so that every node holds the same maps when it writes them down
+            if (awaitStop(until.plus(settle).minusMillis(plan.lease() / 2))) {
+                return;
+            }
+            node.quiet();
             if (awaitStop(until.plus(settle))) {
                 return;
             }
