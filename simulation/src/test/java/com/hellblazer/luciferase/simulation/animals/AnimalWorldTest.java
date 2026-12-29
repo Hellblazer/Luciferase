@@ -15,7 +15,6 @@ import com.hellblazer.luciferase.simulation.behavior.BehaviourMemory;
 import com.hellblazer.luciferase.simulation.behavior.Ecology;
 import com.hellblazer.luciferase.simulation.behavior.EntityBehavior;
 import com.hellblazer.luciferase.simulation.behavior.Intent;
-import com.hellblazer.luciferase.simulation.behavior.Offspring;
 import com.hellblazer.luciferase.simulation.behavior.Perception;
 import com.hellblazer.luciferase.simulation.consensus.ownership.EntityState;
 import com.hellblazer.luciferase.simulation.entity.EntityType;
@@ -28,6 +27,7 @@ import javax.vecmath.Vector3f;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -44,6 +44,7 @@ class AnimalWorldTest {
     private static final int               MEAL     = 600_000;
     private static final int               PATIENCE = 10;
     private static final AnimalWorld.Rules FREE     = (id, distance) -> true;
+    private static final AnimalWorld.Minter OWN_ID  = (young, proposed, parent) -> Optional.of(proposed);
     private static final Digest            WEST     = SeveralWorlds.node(0);
     private static final Digest            EAST     = SeveralWorlds.node(1);
 
@@ -52,7 +53,7 @@ class AnimalWorldTest {
     private static final String THIRD  = "00000000-0000-0000-0000-000000000003";
     private static final String PREY   = "00000000-0000-0000-0000-000000000009";
 
-    private record Straight(float sensingRadius) implements EntityBehavior {
+    record Straight(float sensingRadius) implements EntityBehavior {
         @Override
         public Vector3f computeVelocity(Perception perception, Vector3f velocity, float deltaTime) {
             var memory = perception.memory();
@@ -101,7 +102,7 @@ class AnimalWorldTest {
         return cells;
     }
 
-    private static EntityState animal(EntityType type, double x, float speed, String target, int energy) {
+    static EntityState animal(EntityType type, double x, float speed, String target, int energy) {
         return new EntityState(new Point3d(x, 200, 200), new Vector3f(speed, 0, 0), type, type == EntityType.PREY ? 0 : 100,
                                0, new BehaviourMemory(target, target == null ? 0 : 1, 0, 0, 0, energy),
                                EntityState.ContentKind.TYPE, type.name());
@@ -120,7 +121,7 @@ class AnimalWorldTest {
     }
 
     private AnimalWorld.Step step(AnimalWorld world) {
-        return world.step(++tick, FREE, Offspring::id);
+        return world.step(++tick, FREE, OWN_ID);
     }
 
     private void tell(AnimalWorld from, Digest sender, AnimalWorld to, Digest receiver) {
@@ -265,7 +266,7 @@ class AnimalWorldTest {
     @Test
     void aPreyThatItsNodeMayNotRunIsNotTaken() {
         strike();
-        assertTrue(east.step(++tick, (id, distance) -> !id.equals(PREY), Offspring::id).eaten().isEmpty());
+        assertTrue(east.step(++tick, (id, distance) -> !id.equals(PREY), OWN_ID).eaten().isEmpty());
         assertTrue(east.holds(PREY));
         tellWest();
         step(west);
@@ -336,11 +337,13 @@ class AnimalWorldTest {
         assertTrue(batches.get(EAST).ghosts().isEmpty(), "it was sent to the node it was given to");
         step(west);
         assertEquals(Set.of(PREY), west.ghosts().keySet(), "the hunters here have lost sight of it");
+        assertEquals(List.of(PREY), west.shown().stream().map(r -> r.id()).toList(), "a camera has lost sight of it");
         east.put(PREY, state);
         step(east);
         tellWest();
         step(west);
         assertEquals(Set.of(PREY), west.ghosts().keySet());
+        assertTrue(west.shown().isEmpty(), "two nodes show it to the cameras");
         assertTrue(west.batches(three, FREE).get(other).ghosts().isEmpty(), "it is still shown by the node it left");
     }
 
@@ -350,7 +353,7 @@ class AnimalWorldTest {
         for (int x : new int[] { 515, 516, 517 }) {
             var world = world(EAST);
             world.put(PREY, prey(x));
-            world.step(1, FREE, Offspring::id);
+            world.step(1, FREE, OWN_ID);
             ghosts.add(world.batches(regions, x == 516 ? FREE : (id, distance) -> false).get(WEST));
         }
         for (int running = 1; running < 4; running++) { // whichever node it is, and in whatever order they are looked at
@@ -370,7 +373,7 @@ class AnimalWorldTest {
                 var ghost = new GhostRecord(PREY, new Point3f(node, 0, 0), new Vector3f(), EntityType.PREY);
                 seeing.receive(SeveralWorlds.node(node), new NeighbourBatch(1, 1, 0, List.of(ghost), Set.of(), Set.of(),
                                                                             List.of(), List.of(), Set.of()));
-                seeing.step(node == last ? 2 : 1, FREE, Offspring::id);
+                seeing.step(node == last ? 2 : 1, FREE, OWN_ID);
             }
             assertEquals(last, seeing.ghosts().get(PREY).position().x);
         }
@@ -412,7 +415,7 @@ class AnimalWorldTest {
         var step = west.step(++tick, (id, distance) -> {
             asked.add(distance);
             return distance == 0;
-        }, Offspring::id);
+        }, OWN_ID);
         assertTrue(step.moved().isEmpty());
         assertEquals(List.of(0.0, 1.0), asked);
         assertEquals(100, west.position(PREY).orElseThrow().x);

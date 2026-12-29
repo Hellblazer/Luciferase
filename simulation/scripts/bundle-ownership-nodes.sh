@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Builds the simulation and packs OwnershipNodeMain with all it needs into
+# Builds the simulation and packs OwnershipNodeMain, AnimalNodeMain and CameraServer with all they need into
 # simulation/target/ownership-nodes.tar.gz, for a machine that has only Java 25.
-# See simulation/doc/OWNERSHIP_NODES.md.
+# See OWNERSHIP_NODES.md and ANIMAL_NODES.md in simulation/doc.
 set -euo pipefail
 
 SIM_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -17,6 +17,6 @@ rm -rf "$BUNDLE" "$TARGET/ownership-nodes-lib"
 mkdir -p "$BUNDLE"
 mv "$TARGET/ownership-nodes-lib" "$BUNDLE/lib"
 cp -R "$TARGET/classes" "$TARGET/test-classes" "$BUNDLE/"
-cp "$SIM_DIR/scripts/ownership-node" "$SIM_DIR/scripts/ownership-node-logback.xml" "$BUNDLE/"
+cp "$SIM_DIR"/scripts/{ownership-node,animal-node,camera-server,ownership-node-logback.xml} "$BUNDLE/"
 tar -czf "$TARGET/ownership-nodes.tar.gz" -C "$TARGET" ownership-nodes
 echo "$TARGET/ownership-nodes.tar.gz"
