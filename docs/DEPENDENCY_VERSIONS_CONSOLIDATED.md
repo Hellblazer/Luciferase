@@ -34,7 +34,7 @@ Root `pom.xml` `<properties>`:
 | `protobuf.version` | 4.28.3 |
 | `javafx.version` | `${java.target.version}` (25) |
 | `prime-mover.version` | 1.0.6 |
-| `delos.version` | 0.5.5 |
+| `delos.version` | 0.5.6 |
 | `jmh.version` | 1.37 |
 | `lwjgl.version` | 3.3.6 |
 | `gpu-support.version` | 1.0.11 |
@@ -97,9 +97,9 @@ See `docs/PRIMEMOVER_1_0_6_UPGRADE.md`.
 
 | Artifact | Version property |
 |----------|------------------|
-| `fireflies` | `delos.version` (0.5.5) |
-| `memberships` | `delos.version` (0.5.5) |
-| `grpc`, `cryptography`, `stereotomy` (`com.hellblazer.delos`) | `delos.version` (0.5.5) |
+| `fireflies` | `delos.version` (0.5.6) |
+| `memberships` | `delos.version` (0.5.6) |
+| `grpc`, `cryptography`, `stereotomy` (`com.hellblazer.delos`) | `delos.version` (0.5.6) |
 
 ### gRPC and Protobuf
 
@@ -206,3 +206,4 @@ To add a dependency, put its version in the root `<dependencyManagement>` (using
 - The enforcer result and build status were not re-run for this revision.
 - 2026-12-26: `delos.version` raised to 0.5.3; the Delos rows said 0.5.1, one release behind the pom before this change. No other row was compared again.
 - 2026-12-28: `delos.version` raised to 0.5.5, in the property table and the Delos rows. No other row was compared again.
+- 2026-12-29: `delos.version` raised to 0.5.6, in the property table and the Delos rows. No other row was compared again.

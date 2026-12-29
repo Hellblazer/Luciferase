@@ -10,6 +10,7 @@ package com.hellblazer.luciferase.simulation.consensus.choam;
 import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.utils.Utils;
+import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.simulation.consensus.choam.EntityHistory.Incarnation;
 
 import javax.vecmath.Point3d;
@@ -135,6 +136,7 @@ final class OwnershipNodeMain {
         }
         var usual = WorldPlan.of(List.of(), number(options, "entities", 40 * endpoints.size()));
         var speed = options.remove("speed");
+        var flockRadius = options.remove("flockRadius");
         int gossip = number(options, "gossip", usual.gossip());
         var settings = new WorldPlan(List.of(), usual.entities(), speed == null ? usual.speed() : Double.parseDouble(speed),
                                      number(options, "tick", usual.tick()), number(options, "timeout", usual.timeout()),
@@ -144,7 +146,10 @@ final class OwnershipNodeMain {
                                      number(options, "epochs", usual.epochs()),
                                      number(options, "unitTimeout", usual.unitTimeout()),
                                      number(options, "checkpointDelta", usual.checkpointDelta()),
-                                     number(options, "slowestPace", usual.slowestPace()), usual.name());
+                                     number(options, "slowestPace", usual.slowestPace()),
+                                     number(options, "flocks", usual.flocks()),
+                                     flockRadius == null ? usual.flockRadius() : Double.parseDouble(flockRadius),
+                                     usual.name());
         nothingLeft(options);
         Files.createDirectories(directory);
         settings.withSites(WorldPlan.identities(directory, endpoints)).write(directory);
@@ -253,7 +258,7 @@ final class OwnershipNodeMain {
             NetworkNode member = null;
             try {
                 node = new OwnershipNode(records, new Incarnation(self, start), log, new SecureRandom().nextLong(),
-                                         OwnershipNode.Fault.NONE, this::send);
+                                         OwnershipNode.Fault.NONE, this::send, steering());
                 var receiver = node;
                 member = new NetworkNode(plan, index, directory, bind, log, this::viewed,
                                          (from, message) -> sound(() -> receiver.receive(from, message)),
@@ -330,6 +335,11 @@ final class OwnershipNodeMain {
             ticker.scheduleAtFixedRate(this::probe, 0, 200, TimeUnit.MILLISECONDS);
             ticker.scheduleAtFixedRate(() -> sound(records::sweep), 1, 1, TimeUnit.SECONDS);
             return true;
+        }
+
+        private OwnershipNode.Steering steering() {
+            return plan.flocks() == 0 ? OwnershipNode.Steering.NONE
+                                      : new Flocks(plan.flocks(), plan.flockRadius(), plan.speed(), Clock.system());
         }
 
         private OwnershipSpace space() {

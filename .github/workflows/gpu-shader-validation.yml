@@ -138,7 +138,10 @@ jobs:
       - name: Check Mesa capabilities
         run: |
           export DISPLAY=:99.0
-          Xvfb :99 -screen 0 1024x768x24 &
+          # -noreset: by default Xvfb resets when its last client disconnects, and refuses whoever connects at that
+          # moment. The GL tests close and open the display between tests, so now and then glfwInit failed
+          # (run 52501199493). maven.yml and release.yml have it for the same reason (Luciferase-8znoq.82).
+          Xvfb :99 -screen 0 1024x768x24 -noreset &
           sleep 2
 
           echo "=== Mesa OpenGL Info ==="
@@ -218,7 +221,7 @@ jobs:
       - name: Run GL compute tests under Mesa (gl-software — GATING)
         run: |
           export DISPLAY=:99.0
-          if ! pgrep -x Xvfb >/dev/null; then Xvfb :99 -screen 0 1024x768x24 & fi
+          if ! pgrep -x Xvfb >/dev/null; then Xvfb :99 -screen 0 1024x768x24 -noreset & fi
           sleep 2
 
           # Deterministic GL compute tests (SSBO size-accounting, etc.) tagged @Tag("gl-software").
@@ -265,7 +268,7 @@ jobs:
         continue-on-error: true
         run: |
           export DISPLAY=:99.0
-          if ! pgrep -x Xvfb >/dev/null; then Xvfb :99 -screen 0 1024x768x24 & fi
+          if ! pgrep -x Xvfb >/dev/null; then Xvfb :99 -screen 0 1024x768x24 -noreset & fi
           sleep 2
 
           # -am puts common and the other upstream modules in the reactor first; none of them has
