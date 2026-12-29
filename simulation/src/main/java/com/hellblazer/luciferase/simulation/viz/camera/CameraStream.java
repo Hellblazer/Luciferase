@@ -8,8 +8,6 @@
  */
 package com.hellblazer.luciferase.simulation.viz.camera;
 
-import com.hellblazer.luciferase.simulation.bubble.EnhancedBubble;
-import com.hellblazer.luciferase.simulation.bubble.EnhancedBubble.EntityRecord;
 import io.javalin.websocket.WsConfig;
 import io.javalin.websocket.WsContext;
 import org.eclipse.jetty.websocket.api.WriteCallback;
@@ -20,8 +18,6 @@ import javax.vecmath.Point3f;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.time.Duration;
-import java.util.ArrayList;
-import java.util.Collection;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
@@ -33,11 +29,13 @@ import java.util.concurrent.atomic.AtomicInteger;
 /**
  * The cameras of the browsers that are connected, and the stream each gets: what is in its reach and nothing else
  * ({@link CameraView}). A camera is an observer. It is no entity, nothing in the simulation can sense it, and all it does
- * is read the entities once a tick is over.
+ * is look at a copy of the entities made once a tick is over.
  * <p>
  * <b>The conversation</b>, in binary messages, little-endian. The server opens with a welcome of 12 bytes: 0, the
- * {@link #VERSION} of the format, two bytes of 0, then the edge of the world and how far a camera sees (two floats). The browser sends where its camera is, three floats, whenever that changes. It gets nothing until it has
- * said so once, and an update ({@link CameraView}) with every published frame from then on.
+ * {@link #VERSION} of the format, two bytes of 0, then the edge of the world and how far a camera sees (two floats). The
+ * browser sends where its camera is, three floats, whenever that changes. It gets nothing until it has said so once, and an
+ * update ({@link CameraView}) with every published frame from then on. While there is no world to show, a connection is
+ * closed with the code 1013, try again later.
  * <p>
  * <b>A slow browser</b> does not hold up the others or pile up messages: no update is made for it until the last one has
  * been handed to the network, and the next then covers everything since. What the network itself holds back (the socket's
@@ -52,9 +50,10 @@ public final class CameraStream {
     private static final Logger   log          = LoggerFactory.getLogger(CameraStream.class);
     private static final int      WELCOME      = 0;
     private static final int      CAMERA_BYTES = 12;
-    /** WebSocket close codes: a message of the wrong kind, and one that breaks the rules. */
+    /** WebSocket close codes: a message of the wrong kind, one that breaks the rules, and nothing to show now. */
     private static final int      UNSUPPORTED  = 1003;
     private static final int      VIOLATION    = 1008;
+    private static final int      LATER        = 1013;
 
     private final Map<String, Viewer> viewers     = new ConcurrentHashMap<>();
     private final AtomicInteger       connections = new AtomicInteger();
@@ -63,7 +62,10 @@ public final class CameraStream {
         Thread.ofPlatform().daemon().name("camera-stream").factory());
 
     private volatile CameraFrame latest;
+    /** 0 while there is no world. */
     private volatile float       worldSize;
+    private volatile Runnable    arrival = () -> {
+    };
 
     /** The handlers of the cameras' web socket. */
     public void configure(WsConfig ws) {
@@ -71,8 +73,18 @@ public final class CameraStream {
             ctx.session.setIdleTimeout(Duration.ofMinutes(5));
             ctx.session.setMaxBinaryMessageSize(CAMERA_BYTES);
             var viewer = new Viewer(ctx, connections.incrementAndGet());
-            viewer.welcome();
-            viewers.put(ctx.sessionId(), viewer);
+            float world = worldSize;
+            if (world > 0) {
+                viewer.welcome(world);
+                viewers.put(ctx.sessionId(), viewer);
+            }
+            // Asked again, for the world may have gone before the viewer was among those told
+            if (worldSize == 0) {
+                viewers.remove(ctx.sessionId());
+                ctx.closeSession(LATER, "no world");
+                return;
+            }
+            arrival.run();
             log.debug("Camera {} connected ({} now)", viewer.connection, viewers.size());
         });
         ws.onBinaryMessage(ctx -> {
@@ -82,16 +94,31 @@ public final class CameraStream {
             }
         });
         ws.onMessage(ctx -> ctx.closeSession(UNSUPPORTED, "binary messages only"));
-        ws.onClose(ctx -> viewers.remove(ctx.sessionId()));
+        ws.onClose(ctx -> gone(ctx.sessionId()));
         ws.onError(ctx -> {
             log.debug("Camera socket error for {}: {}", ctx.sessionId(), String.valueOf(ctx.error()));
-            viewers.remove(ctx.sessionId());
+            gone(ctx.sessionId());
         });
     }
 
-    /** Sets the edge of the world, which the welcome holds. */
+    /** Opens the stream on a world with this edge, which the welcome holds. Until then a browser is told to come back. */
     public void setWorldSize(float worldSize) {
         this.worldSize = worldSize;
+    }
+
+    /** Has {@code arrival} run, on one of the web server's threads, whenever a browser has connected. */
+    void onArrival(Runnable arrival) {
+        this.arrival = arrival;
+    }
+
+    /** The world is gone: every browser is told to come back, and so are those that connect before there is one again. */
+    void close() {
+        worldSize = 0;
+        latest = null;
+        viewers.forEach((id, viewer) -> {
+            viewers.remove(id);
+            viewer.ctx.closeSession(LATER, "no world");
+        });
     }
 
     /** How many browsers are connected. */
@@ -100,19 +127,14 @@ public final class CameraStream {
     }
 
     /**
-     * Sends every viewer what is around its camera now. Call it from the thread that moves the entities, between ticks: they
-     * are read before this returns, and the messages are made and sent on another thread. With no viewer it does nothing.
+     * Sends every viewer what {@code frame} holds around its camera. The messages are made and sent on another thread.
      */
-    public void publish(long tick, Collection<EnhancedBubble> bubbles) {
+    public void publish(CameraFrame frame) {
         if (viewers.isEmpty()) {
             latest = null;
             return;
         }
-        var records = new ArrayList<EntityRecord>();
-        for (var bubble : bubbles) {
-            records.addAll(bubble.getAllEntityRecords());
-        }
-        latest = CameraFrame.of(tick, records);
+        latest = frame;
         // One run sends the newest frame, so a second one waiting would find nothing to do.
         if (queued.compareAndSet(false, true)) {
             try {
@@ -125,6 +147,14 @@ public final class CameraStream {
 
     public void stop() {
         sender.shutdown();
+    }
+
+    private void gone(String session) {
+        viewers.remove(session);
+        if (viewers.isEmpty()) {
+            // Whoever comes next gets a newer one.
+            latest = null;
+        }
     }
 
     private void sendAll() {
@@ -148,10 +178,10 @@ public final class CameraStream {
             this.view = new CameraView(connection);
         }
 
-        void welcome() {
+        void welcome(float world) {
             var welcome = ByteBuffer.allocate(12).order(ByteOrder.LITTLE_ENDIAN);
             welcome.put((byte) WELCOME).put((byte) VERSION).putShort((short) 0)
-                   .putFloat(worldSize).putFloat(CameraView.REACH).flip();
+                   .putFloat(world).putFloat(CameraView.REACH).flip();
             write(welcome);
         }
 
@@ -200,7 +230,7 @@ public final class CameraStream {
         public void writeFailed(Throwable failure) {
             // The browser may have missed a message, so it cannot read a later one. It connects again and starts anew.
             log.debug("Camera {} is gone: {}", connection, String.valueOf(failure));
-            viewers.remove(ctx.sessionId());
+            gone(ctx.sessionId());
             ctx.session.disconnect();
         }
     }
