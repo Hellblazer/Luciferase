@@ -56,6 +56,7 @@ class CrossProcessMigrationEntityLifecycleTest {
         dedup = new IdempotencyStore(300_000); // 5 min TTL
         metrics = new MigrationMetrics();
         migration = new CrossProcessMigration(dedup, metrics);
+        migration.setClock(new TestClock(1_000L));  // stands still: no stall can time a phase out
 
         source = createMockBubbleReference(UUID.randomUUID(), true);
         dest = createMockBubbleReference(UUID.randomUUID(), true);
