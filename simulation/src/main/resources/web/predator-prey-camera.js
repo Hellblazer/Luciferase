@@ -171,17 +171,29 @@ function drawAnimals(now) {
 let received = 0;               // bytes since the panel was last brought up to date
 const reporter = createReporter();
 
+// The ticket stands behind the # of the address, so that no web server gets to see it with the page's address.
+const ticket = new URLSearchParams(window.location.hash.slice(1)).get('ticket');
+// A new link in the same tab changes nothing but that part, and does not load the page by itself.
+window.addEventListener('hashchange', () => window.location.reload());
+
+const LOST = {
+    full: 'Full, trying again',
+    address: 'Too many cameras from your address, trying again',
+    ticket: 'This link is not valid, or no longer'
+};
+
 const link = createCameraLink({
     home: `${window.location.protocol === 'https:' ? 'wss:' : 'ws:'}//${window.location.host}`,
     createReader: createCameraReader,
     open: (address, { onMessage, onClose }) => {
-        const socket = new WebSocket(`${address}/ws/camera`);
+        const socket = ticket === null ? new WebSocket(`${address}/ws/camera`)
+                                       : new WebSocket(`${address}/ws/camera`, ['luciferase.ticket', ticket]);
         socket.binaryType = 'arraybuffer';
         socket.onmessage = ({ data }) => {
             received += data.byteLength;
             onMessage(data);
         };
-        socket.onclose = onClose;
+        socket.onclose = ({ reason }) => onClose(reason);
         return socket;
     },
     onWelcome: (welcome) => {
@@ -195,8 +207,8 @@ const link = createCameraLink({
         element('stat-predators').textContent = motion.count('PREDATOR');
         element('stat-crowded').hidden = !message.crowded;
     },
-    onLost: () => {
-        element('status-text').textContent = 'Disconnected';
+    onLost: (reason) => {
+        element('status-text').textContent = LOST[reason] ?? 'Disconnected';
     }
 });
 
