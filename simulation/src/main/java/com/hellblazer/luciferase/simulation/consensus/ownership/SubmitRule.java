@@ -461,12 +461,14 @@ public final class SubmitRule {
             var arrivals = new ArrayList<Arrival>();
             for (var id : ownership.waiting()) {
                 var entry = ownership.owned(id).orElseThrow();
-                var arrival = new Arrival(id, entry.awaited().version());
+                // most of what waits is other nodes'
                 if (entry.owner().equals(self) && RunRule.hosts(entry.bubble(), in.node())
                     && in.node().regions().has(entry.bubble(), maps.placement().hosting(entry.bubble()).orElseThrow())
-                    && in.node().states().arrived(id, entry.awaited())
-                    && !said.contains(arrival)) {
-                    arrivals.add(arrival);
+                    && in.node().states().arrived(id, entry.awaited())) {
+                    var arrival = new Arrival(id, entry.awaited().version());
+                    if (!said.contains(arrival)) {
+                        arrivals.add(arrival);
+                    }
                 }
             }
             return arrivals;
@@ -478,10 +480,11 @@ public final class SubmitRule {
             var releases = new ArrayList<Release>();
             for (var id : ownership.waiting()) {
                 var wait = ownership.awaited(id).orElseThrow();
-                var release = new Release(id, wait.version());
-                if (wait.from().equals(self) && wait.run() == run && !in.node().states().holds(id, wait)
-                    && !said.contains(release)) {
-                    releases.add(release);
+                if (wait.from().equals(self) && wait.run() == run && !in.node().states().holds(id, wait)) {
+                    var release = new Release(id, wait.version());
+                    if (!said.contains(release)) {
+                        releases.add(release);
+                    }
                 }
             }
             return releases;
