@@ -65,13 +65,22 @@ public final class OwnershipMap {
      * @param appliedThrough     every batch of the run up to this sequence has been applied
      * @param appliedThroughSeen the highest {@code seen} of those batches
      * @param above              applied batches beyond a gap: sequence to {@code seen}
-     * @param closed             runs that are closed
+     * @param closed             earlier runs, all closed
+     * @param silentBy           the member whose entry stands against the node since its last beat, or null
+     * @param evictedBy          null, or the member whose entry evicted the node and who leads the takeover: then the
+     *                           current run is closed too, until the node opens another
      */
     public record NodeRun(long run, boolean padding, long appliedThrough, long appliedThroughSeen,
-                          NavigableMap<Long, Long> above, NavigableSet<Long> closed) {
+                          NavigableMap<Long, Long> above, NavigableSet<Long> closed,
+                          Digest silentBy, Digest evictedBy) {
         public NodeRun {
             above = Collections.unmodifiableNavigableMap(new TreeMap<>(above));
             closed = Collections.unmodifiableNavigableSet(new TreeSet<>(closed));
+        }
+
+        /** How many batches of the run have been applied, batch 0 included. Each one renewed the node's lease. */
+        public long beats() {
+            return appliedThrough + 1 + above.size();
         }
     }
 
@@ -149,16 +158,16 @@ public final class OwnershipMap {
         return Collections.unmodifiableSortedMap(nodes);
     }
 
-    /** Whether {@code run} is the node's current run. */
+    /** Whether {@code run} is the node's current run, and open: not that of an evicted node. */
     public boolean isCurrent(Digest node, long run) {
         var state = nodes.get(node);
-        return state != null && state.run() == run;
+        return state != null && state.run() == run && state.evictedBy() == null;
     }
 
     /** Whether {@code run} of the node is closed: its batches have no effect any more. */
     public boolean isClosed(Digest node, long run) {
         var state = nodes.get(node);
-        return state != null && state.closed().contains(run);
+        return state != null && (state.closed().contains(run) || state.run() == run && state.evictedBy() != null);
     }
 
     /**
@@ -171,13 +180,22 @@ public final class OwnershipMap {
                && (id.sequence() <= state.appliedThrough() || state.above().containsKey(id.sequence()));
     }
 
+    /** Whether the node was evicted and has not opened a run since. */
+    public boolean isEvicted(Digest node) {
+        var state = nodes.get(node);
+        return state != null && state.evictedBy() != null;
+    }
+
     /** Whether the node's current run has the padding mark. A node that never opened a run has none. */
     public boolean isPadding(Digest node) {
         var state = nodes.get(node);
         return state != null && state.padding();
     }
 
-    /** Whether {@code sourceRun} still names the node's run: a node without a run matches the empty one only. */
+    /**
+     * Whether {@code sourceRun} still names the node's run: a node without a run matches the empty one only. The run of
+     * an evicted node goes on matching until the node opens another: a takeover names it.
+     */
     public boolean matches(Digest node, SourceRun sourceRun) {
         var state = nodes.get(node);
         if (state == null) {
@@ -225,10 +243,10 @@ public final class OwnershipMap {
             closed.addAll(previous.closed());
             closed.add(previous.run());
         }
-        nodes.put(node, new NodeRun(run, padding, 0, seen, new TreeMap<>(), closed));
+        nodes.put(node, new NodeRun(run, padding, 0, seen, new TreeMap<>(), closed, null, null));
     }
 
-    /** Records a batch of the current run as applied. */
+    /** Records a batch of the current run as applied: a beat, which clears what was said against the node. */
     void record(BatchId id, long seen) {
         var state = nodes.get(id.node());
         long through = state.appliedThrough();
@@ -239,7 +257,26 @@ public final class OwnershipMap {
             through++;
             throughSeen = Math.max(throughSeen, above.pollFirstEntry().getValue());
         }
-        nodes.put(id.node(), new NodeRun(state.run(), state.padding(), through, throughSeen, above, state.closed()));
+        nodes.put(id.node(), new NodeRun(state.run(), state.padding(), through, throughSeen, above, state.closed(),
+                                    null, null));
+    }
+
+    /**
+     * Notes that {@code member} calls the node silent.
+     *
+     * @return whether that evicted the node: another member's entry stood against it
+     */
+    boolean silent(Silent entry, Digest member) {
+        var state = nodes.get(entry.node());
+        if (state == null || state.evictedBy() != null || state.run() != entry.run() || state.beats() != entry.beats()
+            || member.equals(entry.node()) || member.equals(state.silentBy())) {
+            return false;
+        }
+        boolean second = state.silentBy() != null;
+        nodes.put(entry.node(),
+                  new NodeRun(state.run(), state.padding(), state.appliedThrough(), state.appliedThroughSeen(),
+                              state.above(), state.closed(), second ? null : member, second ? member : null));
+        return second;
     }
 
     /**

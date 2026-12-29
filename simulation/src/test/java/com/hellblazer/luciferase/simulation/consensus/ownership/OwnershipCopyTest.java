@@ -84,7 +84,7 @@ class OwnershipCopyTest {
 
     @Test
     void everyFieldOfWhatIsCopiedIsAccountedFor() throws ClassNotFoundException {
-        assertEquals(names("self held received taken gone opened"), fields(HandoverStates.class));
+        assertEquals(names("self held received taken gone opened changed allChanged"), fields(HandoverStates.class));
         assertEquals(names("minter ids"), fields(CreatedEntities.class));
         assertEquals(names("log nodes names runs identifiers minted tick checking queued cutOff creators whole "
                            + "wholeCheckpoint replayed unreadable shown everMoved ended openings dead inLog firstAt "
@@ -94,7 +94,7 @@ class OwnershipCopyTest {
                            + "rejected reports ended crossing removing removingLife applied refusals reassignment "
                            + "progress view failure openedRuns submitted appliedIds got unreported askedRemovals cuts "
                            + "overtaken givenUpForALaterLife takenRemovals placementProposals nextRun alive built "
-                           + "maxUndecided maxBatchBytes checkpoints"), fields(TestNode.class));
+                           + "maxUndecided maxBatchBytes checkpoints leased beatDue silent"), fields(TestNode.class));
         assertEquals(names("own repeat lastMint spent"),
                      fields(Class.forName(TestNode.class.getName() + "$Minter")));
         assertEquals(names("pending blocks awaiting ports members decoded"), fields(ScriptedLog.class));

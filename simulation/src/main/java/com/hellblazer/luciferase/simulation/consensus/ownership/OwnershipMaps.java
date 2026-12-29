@@ -116,6 +116,11 @@ public final class OwnershipMaps {
         for (var removal : batch.removals()) {
             applyRemoval(batch, removal, height, effects);
         }
+        for (var silent : batch.silent()) {
+            if (ownership.silent(silent, id.node())) {
+                effects.evicted.add(new ApplyResult.Evicted(silent.node(), silent.run(), id.node()));
+            }
+        }
         // Rule 4: record the batch as applied. open() did that for batch 0.
         if (!batch.opens()) {
             ownership.record(id, batch.seen());
@@ -126,7 +131,7 @@ public final class OwnershipMaps {
                                List.copyOf(effects.settled),
                                List.copyOf(effects.skipped), List.copyOf(effects.duplicates),
                                List.copyOf(effects.placed), List.copyOf(effects.placementSkipped), conflicts,
-                               List.copyOf(effects.dropped));
+                               List.copyOf(effects.dropped), List.copyOf(effects.evicted));
     }
 
     /** Bubbles placed on a node whose current run has the padding mark. No node runs such a bubble. */
@@ -285,6 +290,7 @@ public final class OwnershipMaps {
         final List<PlacementEntry>        placed           = new ArrayList<>();
         final List<PlacementEntry>        placementSkipped = new ArrayList<>();
         final List<String>                dropped          = new ArrayList<>();
+        final List<ApplyResult.Evicted>   evicted          = new ArrayList<>();
         final List<com.hellblazer.delos.cryptography.Digest> buried = new ArrayList<>();
     }
 
@@ -326,6 +332,12 @@ public final class OwnershipMaps {
                                                                           .setSequence(sequence)
                                                                           .setSeen(seen)));
             state.closed().forEach(record::addClosed);
+            if (state.silentBy() != null) {
+                record.setSilentBy(OwnershipCodec.digest(state.silentBy()));
+            }
+            if (state.evictedBy() != null) {
+                record.setEvictedBy(OwnershipCodec.digest(state.evictedBy()));
+            }
             checkpoint.addNodes(record);
         });
         placement.entries().forEach(e -> checkpoint.addPlacement(OwnershipCodec.placement(e)));
@@ -393,8 +405,13 @@ public final class OwnershipMaps {
             }
             var closed = new TreeSet<>(n.getClosedList());
             require(closed.size() == n.getClosedCount() && !closed.contains(n.getRun()), "a run closed and current");
+            require(!(n.hasSilentBy() && n.hasEvictedBy()), "a node both called silent and evicted");
+            var silentBy = n.hasSilentBy() ? OwnershipCodec.digest(n.getSilentBy()) : null;
+            var evictedBy = n.hasEvictedBy() ? OwnershipCodec.digest(n.getEvictedBy()) : null;
+            require(!node.equals(silentBy) && !node.equals(evictedBy), "a node that called itself silent");
             maps.ownership.restore(node, new OwnershipMap.NodeRun(n.getRun(), n.getPadding(), n.getAppliedThrough(),
-                                                                  n.getAppliedThroughSeen(), above, closed));
+                                                                  n.getAppliedThroughSeen(), above, closed, silentBy,
+                                                                  evictedBy));
         }
         for (var record : checkpoint.getPlacementList()) {
             require(record.hasBubble() && record.hasCell() && record.hasNode() && !record.hasChange(),

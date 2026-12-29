@@ -1426,9 +1426,12 @@ not run.
 
 #### Taking over a dead node's entities
 
-Added on 2026-12-28 (owner; see "Decisions by the owner, 2026-12-28"). Nothing
-of this section is built. The members of a world do by themselves what the
-section before leaves to an operator. The operator's command stays.
+Added on 2026-12-28 (owner; see "Decisions by the owner, 2026-12-28"). The rules
+of the lease and the eviction are built and tested as pure logic (`Lease`,
+`SilenceWatch`, the silent entry in `OwnershipMaps`). No node uses them yet, and
+the takeover and the backups are not built. The members of a world do by
+themselves what the section before leaves to an operator. The operator's command
+stays.
 
 A member cannot tell a dead node from one that is cut off. So a node holds a
 *lease*, renewed through the log, and stops its entities by itself when it
@@ -1538,11 +1541,24 @@ design of its own.
 
 *The times.* 2, 20, 22 and 5 seconds and one backup a second are settings to
 start with. The lease has to be longer than the longest time in which the log
-decides nothing after a member stops, or the other members stop too. That time
-has not been measured on Delos 0.5.5, where a killed node left the view after 8
-to 9 seconds, against 2 to 3 on 0.5.3. With 20 seconds the entities are
+decides nothing after a member stops, or the other members stop too. Measured on
+five machines with two cores each, in single short runs: at most 2.0 seconds on
+Delos 0.5.5 and 1.2 on its main branch (a336571) after one of five was killed.
+Without a failure it was up to 4.0 and 7.6 seconds, and on nodes that had just
+come back 10.9 and 12.8 on the main branch. On 0.5.5 a killed node left the view
+after 8 to 9 seconds, against 2 to 3 on 0.5.3. With 20 seconds the entities are
 expected to run again 23 to 28 seconds after the death (estimated from decision
 times of 1 to 2.5 seconds).
+
+So 20 seconds are enough after a death. They are not enough for a stall in the
+block store: H2 compacts its file while it holds the lock that storing a block
+needs. The Delos project reproduced this and saw one block wait 30.3 seconds, and
+at most 39 ms without the compaction. It can happen on any node at any time. The
+rules stay safe then. The node stops its entities, and they run again by
+themselves once it applies a recent batch of its own. If its batches don't reach
+the others either, it is evicted and its entities are taken over. But a part of
+the world stands still without need. So no node uses the lease before Delos has
+fixed this, or the lease is made longer than the stall.
 
 #### Many bubbles on one machine
 
@@ -2605,13 +2621,18 @@ Added on 2026-12-28. It needs the node of phase 3, except for its first two
 steps.
 
 1. Measure the longest time without a decision after one of five members is
-   killed, on the Delos version in use, and set the lease from it.
+   killed, on the Delos version in use, and set the lease from it. Done on
+   2026-12-28: 20 seconds are enough after a death, but not for the stall of the
+   block store (see "The times"). That has to be fixed in Delos before step 5.
 2. The rules, as pure logic on the scripted log: the count of beats, the silent
    entry, the eviction and its leader, several receiving nodes, a release that
    carries a state, the checkpoint form. `format` goes up by one, so this is a
    full stop and a new world. Since 2026-12-29 the takeover is by regions, so
    step 2 of phase 6 is done here too.
-3. The lease in the run rule, with an injected clock, and the empty batch.
+   Of these the beats, the silent entry and the eviction with its leader are
+   built, in `format` 3. The rest raises `format` again.
+3. The lease in the run rule, with an injected clock, and the empty batch. Built,
+   and checked on random schedules with drifting and suspended clocks.
 4. The backups: sending, confirming, asking for the newest, a node's return from
    its own, and the limit on `seen`.
 5. The kill test under "Test Plan", first in the simulation of several nodes.
@@ -3838,3 +3859,5 @@ because the owner decides on them.
   through the log. "Splits and merges inside one machine" replaces the section on
   splits inside a region. A bubble can now cover several regions of its machine,
   and backups name the region of each entity. No code changes with it.
+- 2026-12-29: The rules of the lease and the eviction are built (phase 5, step 3
+  and part of step 2), and the longest time without a decision is recorded.

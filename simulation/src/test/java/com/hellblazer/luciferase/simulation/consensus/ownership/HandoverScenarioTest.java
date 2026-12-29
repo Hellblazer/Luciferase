@@ -509,7 +509,7 @@ class HandoverScenarioTest {
                                .mapToObj(i -> new ApplyResult.Removed("gone-" + i, A))
                                .toList();
         var result = new ApplyResult(ApplyResult.Status.APPLIED, List.of(), removed, List.of(), List.of(), List.of(),
-                                     List.of(), List.of(), List.of(), List.of());
+                                     List.of(), List.of(), List.of(), List.of(), List.of());
         states.applied(new BatchId(A, 99, 1), result, world.b().outbox, id -> null);
         var maps = world.b().maps;
         assertFalse(states.receive(A, new HandoverState("gone-1", 1, null), maps), "the oldest that is remembered");

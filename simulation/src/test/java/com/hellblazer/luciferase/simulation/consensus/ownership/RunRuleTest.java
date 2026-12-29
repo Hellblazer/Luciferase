@@ -26,7 +26,7 @@ class RunRuleTest {
     @Test
     void aWorldWithoutALogRunsWhatItsConfigurationGivesIt() {
         var view = new RunRule.NodeView(false, A, new OwnershipMaps(), Outbox.start(1), new HandoverStates(A),
-                                        Set.of("e"));
+                                        Set.of("e"), false);
         assertEquals(RUN, RunRule.mayRun("e", false, cell(2), true, view));
     }
 

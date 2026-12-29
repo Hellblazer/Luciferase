@@ -72,7 +72,7 @@ interface GroupMember {
     static Parameters.Builder parameters(Founding founding, ChoamSettings settings) {
         return Parameters.newBuilder()
                          .setFounding(founding)
-                         .setGossipDuration(settings.gossip())
+                         .setGossipDuration(settings.broadcast())
                          .setBootstrap(BootstrapParameters.newBuilder()
                                                           .setGossipDuration(Duration.ofMillis(10))
                                                           .setMaxSyncBlocks(1_000)

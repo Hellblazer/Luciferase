@@ -22,12 +22,13 @@ import java.util.UUID;
  * @param placementSkipped reassignment changes that did not
  * @param paddingConflicts bubbles placed on a node with the padding mark, after a seed or a batch 0
  * @param dropped          identifiers whose tombstone was dropped
+ * @param evicted          nodes whose run the batch closed because a second member called them silent
  */
 public record ApplyResult(Status status, List<Moved> moved, List<Removed> removed, List<Settled> settled,
                           List<Skipped> skipped,
                           List<Duplicate> duplicates, List<PlacementEntry> placed,
                           List<PlacementEntry> placementSkipped, List<PaddingConflict> paddingConflicts,
-                          List<String> dropped) {
+                          List<String> dropped, List<Evicted> evicted) {
 
     public enum Status {
         APPLIED,
@@ -81,8 +82,12 @@ public record ApplyResult(Status status, List<Moved> moved, List<Removed> remove
     public record PaddingConflict(UUID bubble, Digest node) {
     }
 
+    /** @param leader the member whose entry evicted the node: it leads the takeover */
+    public record Evicted(Digest node, long run, Digest leader) {
+    }
+
     static ApplyResult ignored(Status status) {
         return new ApplyResult(status, List.of(), List.of(), List.of(), List.of(), List.of(), List.of(), List.of(),
-                               List.of(), List.of());
+                               List.of(), List.of(), List.of());
     }
 }
