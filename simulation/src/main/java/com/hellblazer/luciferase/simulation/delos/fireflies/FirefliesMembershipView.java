@@ -65,6 +65,10 @@ public class FirefliesMembershipView implements MembershipView<Member>, AutoClos
     public FirefliesMembershipView(View view) {
         this.view = view;
 
+        // The members already there, so that their departure is reported though this adapter never saw them join. Read
+        // before registering, so that it cannot bring back a member that a delivered view change has removed
+        getMembers().forEach(this::remember);
+
         // Register with Delos View to receive ViewChange notifications
         // Use a unique key based on this instance
         var listenerKey = "FirefliesMembershipView-" + UUID.randomUUID();
@@ -162,5 +166,12 @@ public class FirefliesMembershipView implements MembershipView<Member>, AutoClos
         // Notify all our listeners
         var change = new ViewChange<Member>(joinedMembers, leftMembers);
         listeners.forEach(listener -> listener.accept(change));
+    }
+
+    private void remember(Member member) {
+        var id = member.getId();
+        if (id != null) {
+            knownMembers.putIfAbsent(id, member);
+        }
     }
 }
