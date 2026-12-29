@@ -11,6 +11,13 @@ CONSTANTS n1, n2, n3, Path
 
 VARIABLE step
 
+\* The entity runs for a while where it is.
+Grow(n) ==
+  /\ RunsX(n) /\ ent[n].age < MaxAge
+  /\ ent' = [ent EXCEPT ![n].age = @ + 1]
+  /\ UNCHANGED <<head, todo, map, st, run, has, sent, xsent, shut, safe, last, conf, kept, crashes, cuts, bare,
+                 removed, newest, lostKeep>>
+
 Do(s) ==
   LET n == s[2] IN
   CASE s[1] = "close"   -> CloseBorder(n)
@@ -32,14 +39,16 @@ Do(s) ==
     [] s[1] = "open"    -> OpenBorder(n)
     [] s[1] = "cut"     -> CutOff(n)
     [] s[1] = "back"    -> Back(n)
+    [] s[1] = "grow"    -> Grow(n)
 
 PathInit == Init /\ step = 1
 
 \* A step whose name ends in a question mark may be left out.
-Optional(s) == s[1] \in {"cross?", "take?", "install?", "backup?", "gotR?", "beat?"}
+Optional(s) == s[1] \in {"cross?", "take?", "install?", "backup?", "gotR?", "beat?", "takeX?"}
 Required(s) == CASE s[1] = "take?" -> [s EXCEPT ![1] = "take"] [] s[1] = "install?" -> [s EXCEPT ![1] = "install"]
                  [] s[1] = "backup?" -> [s EXCEPT ![1] = "backup"] [] s[1] = "gotR?" -> [s EXCEPT ![1] = "gotR"]
                  [] s[1] = "beat?" -> [s EXCEPT ![1] = "beat"]
+                 [] s[1] = "takeX?" -> [s EXCEPT ![1] = "takeX"]
                  [] OTHER -> s
 
 PathNext ==
@@ -83,4 +92,10 @@ AstrayPath == <<
 OldBackupPath == <<
   <<"cut", n3>>, <<"cross", n1>>, <<"close", n1>>, <<"backup", n1>>, <<"move", n1, n2>>, <<"install", n2>>,
   <<"back", n3>>, <<"crash", n1>>, <<"evict", n3, n1>>, <<"take", n3, n1, 1>>, <<"install", n3>> >>
+
+\* An entity comes to a region that its host is giving away, and runs there until the region goes.
+PassingPath == <<
+  <<"close", n1>>, <<"backup", n1>>, <<"move", n1, n2>>, <<"install", n2>>, <<"backup", n2>>, <<"gotR", n2>>,
+  <<"close", n2>>, <<"backup", n2>>, <<"crossByLog", n1>>, <<"move", n2, n3>>, <<"takeX", n2>>, <<"grow", n2>>,
+  <<"backup", n2>>, <<"install", n3>>, <<"takeX?", n3>>, <<"gotX", n3>> >>
 =============================================================================

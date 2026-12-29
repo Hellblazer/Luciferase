@@ -381,7 +381,9 @@ Install(n) ==
                   IF Is(@) THEN @
                   ELSE IF m.x.is = "still"
                        THEN IF here # {} THEN found ELSE None
-                  ELSE IF Owned(m) /\ ~Is(m.x.wait) /\ Own(n, m.x.reg) /\ h2[m.x.reg] = m.reg[m.x.reg].ep
+                  \* the last host's state is newer than the one that the map may still await
+                  ELSE IF /\ Owned(m) /\ Own(n, m.x.reg) /\ h2[m.x.reg] = m.reg[m.x.reg].ep
+                          /\ ~Is(m.x.wait) \/ (here # {} /\ Broken # "awaitedOnly")
                        THEN IF here # {} THEN found ELSE [reg |-> m.x.reg, ver |-> now, age |-> m.x.age]
                   ELSE None]
   /\ UNCHANGED <<head, todo, map, st, run, sent, xsent, shut, safe, last, conf, kept, crashes, cuts, bare, removed,
