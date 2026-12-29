@@ -17,11 +17,12 @@
 
 package com.hellblazer.luciferase.simulation.delos.fireflies;
 
-import com.hellblazer.delos.context.DynamicContext;
 import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.fireflies.View;
 import com.hellblazer.delos.membership.Member;
 import com.hellblazer.luciferase.simulation.delos.MembershipView;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -30,6 +31,7 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.Consumer;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 /**
@@ -38,10 +40,29 @@ import java.util.stream.Stream;
  * Wraps a Delos Fireflies View to provide cluster membership information
  * and notifications. Adapts Delos ViewChange events (using Digests) to
  * our MembershipView.ViewChange format (using Members).
+ * <p>
+ * The view identifier and the installed view are those of the last view change Delos delivered here (RDR-025 phase 0,
+ * D13). {@link View#getCurrentViewId()} is not used: before the first view it answers a bootstrap identifier, and it
+ * answers no members. So:
+ * <ul>
+ * <li>both are null until the first view change arrives;</li>
+ * <li>an adapter made after its node joined stays null until the membership next changes. Make the adapter before
+ * {@code View.start};</li>
+ * <li>Delos gives one registration the view changes one at a time, in the order the views were installed (0.5.2 and
+ * later), so the last one delivered is the newest;</li>
+ * <li>a view with the same members as the one before is not announced, so a member that restarts and is admitted again
+ * before the others leave it out causes no view change;</li>
+ * <li>a member that is voted out is told of no more views (see {@link View#votedOut()}): its adapter keeps the last one
+ * it was given;</li>
+ * <li>the identifier names a set of members, not one installation: a membership that returns to an earlier set has that
+ * view's identifier again. {@link #installedView()} answers a new object for every announcement.</li>
+ * </ul>
  *
  * @author hal.hildebrand
  */
 public class FirefliesMembershipView implements MembershipView<Member>, AutoCloseable {
+
+    private static final Logger log = LoggerFactory.getLogger(FirefliesMembershipView.class);
 
     private final View                               view;
     /**
@@ -56,6 +77,9 @@ public class FirefliesMembershipView implements MembershipView<Member>, AutoClos
     // context.getMember(digest). We resolve leaving Digests from this cache (the previous-view
     // snapshot) instead, otherwise ViewChange.left is always empty in production.
     private final Map<Digest, Member>                knownMembers = new ConcurrentHashMap<>();
+    // Written on a Delos notification thread, read on any thread. One field, so that the identifier and the members read
+    // from it are always those of one view
+    private volatile InstalledView<Member>           installed;
 
     /**
      * Create a new FirefliesMembershipView wrapping a Delos Fireflies View.
@@ -64,6 +88,10 @@ public class FirefliesMembershipView implements MembershipView<Member>, AutoClos
      */
     public FirefliesMembershipView(View view) {
         this.view = view;
+
+        // The members already there, so that their departure is reported though this adapter never saw them join. Read
+        // before registering, so that it cannot bring back a member that a delivered view change has removed
+        getMembers().forEach(this::remember);
 
         // Register with Delos View to receive ViewChange notifications
         // Use a unique key based on this instance
@@ -101,9 +129,20 @@ public class FirefliesMembershipView implements MembershipView<Member>, AutoClos
         return (Stream<Member>) (Stream<? extends Member>) context.active();
     }
 
+    /**
+     * {@inheritDoc}
+     * <p>
+     * The listeners run inline in this adapter's one registration on the Delos view, so a listener that blocks delays
+     * the next installed view. Work that can block registers on the Delos {@link View} itself.
+     */
     @Override
     public void addListener(Consumer<ViewChange<Member>> listener) {
         listeners.add(listener);
+    }
+
+    @Override
+    public InstalledView<Member> installedView() {
+        return installed;
     }
 
     /**
@@ -112,10 +151,11 @@ public class FirefliesMembershipView implements MembershipView<Member>, AutoClos
      * Phase 7G Day 1: Committee Consensus integration.
      * This ID is used to prevent double-commit race conditions across view boundaries.
      *
-     * @return Current view context ID
+     * @return the identifier of the last view change received, or null before the first
      */
     public Digest getCurrentViewId() {
-        return view.getContext().getId();
+        var current = installed;
+        return current == null ? null : current.viewId();
     }
 
     /**
@@ -127,7 +167,7 @@ public class FirefliesMembershipView implements MembershipView<Member>, AutoClos
      */
     @SuppressWarnings("unchecked")
     private void handleDelosViewChange(com.hellblazer.delos.context.ViewChange delosChange) {
-        // Context is DynamicContext<Participant> where Participant implements Member
+        // A copy of the context as of this view; its members are Participants, which implement Member
         var context = delosChange.context();
 
         // Convert joining Digests to Members from the NEW context (joiners ARE present there).
@@ -159,8 +199,27 @@ public class FirefliesMembershipView implements MembershipView<Member>, AutoClos
             }
         }
 
-        // Notify all our listeners
-        var change = new ViewChange<Member>(joinedMembers, leftMembers);
-        listeners.forEach(listener -> listener.accept(change));
+        var members = ((Stream<?>) context.allMembers()).map(Member.class::cast).collect(Collectors.toSet());
+        members.forEach(this::remember);
+
+        // Published before the listeners run, so that one asking for the view gets this one
+        installed = new InstalledView<>(delosChange.diadem(), members);
+
+        // A listener that throws must not take the view change from those after it
+        var change = new ViewChange<Member>(joinedMembers, leftMembers, delosChange.diadem());
+        for (var listener : listeners) {
+            try {
+                listener.accept(change);
+            } catch (Exception e) {
+                log.error("Error in view change listener for view {}", change.viewId(), e);
+            }
+        }
+    }
+
+    private void remember(Member member) {
+        var id = member.getId();
+        if (id != null) {
+            knownMembers.putIfAbsent(id, member);
+        }
     }
 }

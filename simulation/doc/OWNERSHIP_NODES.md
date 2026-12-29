@@ -7,7 +7,8 @@
 each other with Fireflies, keep one CHOAM log, and hand entities to each other as RDR-025 describes: the log decides,
 and then the old owner sends the entity's state to the new one. All of it goes over Delos's mutual TLS server. The
 node itself (`OwnershipNode`, `NetworkNode`) is main code. This program is test code around it, with points for
-entities: it shows how the ownership protocol behaves on a network, and is no server for a game.
+entities: it shows how the ownership protocol behaves on a network, and is no server for a game. [ANIMAL_NODES.md](ANIMAL_NODES.md)
+has the predator/prey world on the same node.
 
 ## Pack it
 

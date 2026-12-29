@@ -213,11 +213,13 @@ public final class SocketTransport implements NetworkTransport {
      *
      * <h2>Semantics</h2>
      * <ul>
-     *   <li><strong>Message sent immediately:</strong> Message is transmitted over socket before ACK monitoring begins</li>
+     *   <li><strong>Sent in one view:</strong> the installed view is read, then the message is transmitted over the
+     *       socket. With no view yet nothing is transmitted</li>
      *   <li><strong>ACK waits for view stability:</strong> Future completes when Fireflies view has been stable for
      *       {@link com.hellblazer.luciferase.simulation.causality.FirefliesViewMonitor} threshold (default 30 ticks = 300ms at 100Hz)</li>
-     *   <li><strong>View change detection:</strong> If view ID changes between send and stability, future completes
-     *       exceptionally (view change may indicate member failure, message delivery uncertain)</li>
+     *   <li><strong>View change detection:</strong> If a view is announced after that read and before stability, the
+     *       future completes exceptionally (view change may indicate member failure, message delivery uncertain). This
+     *       holds too when the new view has the members and identifier of the old one</li>
      *   <li><strong>Timeout:</strong> Future fails after 5 seconds if view never stabilizes</li>
      * </ul>
      *
@@ -225,8 +227,8 @@ public final class SocketTransport implements NetworkTransport {
      * <p>
      * Hooks into Fireflies round timer (RealTimeController at 100Hz) instead of separate polling thread:
      * <ol>
+     *   <li>Read the installed view from {@link FirefliesMembershipView}; fail if there is none</li>
      *   <li>Send message via {@link #sendToNeighbor}</li>
-     *   <li>Capture current view ID from {@link FirefliesMembershipView}</li>
      *   <li>Register {@link com.hellblazer.luciferase.simulation.bubble.RealTimeController.TickListener}
      *       to check stability on each Fireflies tick (every 10ms)</li>
      *   <li>On each tick: check if view stable via {@link com.hellblazer.luciferase.simulation.causality.FirefliesViewMonitor#isViewStable()}</li>
@@ -253,7 +255,8 @@ public final class SocketTransport implements NetworkTransport {
      *
      * @param neighborId UUID of the target neighbor
      * @param message    Message to send
-     * @return Future that completes when view is stable, or exceptionally if view changes/timeout
+     * @return Future that completes when view is stable, or exceptionally if view changes/timeout, or at once if there
+     *         is no view yet
      * @throws IllegalArgumentException if neighborId or message is null
      * @see com.hellblazer.luciferase.simulation.causality.FirefliesViewMonitor
      * @see com.hellblazer.luciferase.simulation.delos.fireflies.FirefliesMembershipView
@@ -262,7 +265,14 @@ public final class SocketTransport implements NetworkTransport {
     public CompletableFuture<Message.Ack> sendToNeighborAsync(UUID neighborId, Message message) {
         var future = new CompletableFuture<Message.Ack>();
 
-        // Send message immediately (traditional Transport behavior)
+        // The view the message is sent in. Read before the send, so that a view announced while the message is on its
+        // way out fails the ack and cannot be taken for the view it was sent in
+        var sentIn = membership.installedView();
+        if (sentIn == null) {
+            future.completeExceptionally(new TransportException("No view yet: message not sent"));
+            return future;
+        }
+
         try {
             sendToNeighbor(neighborId, message);
         } catch (TransportException e) {
@@ -270,34 +280,20 @@ public final class SocketTransport implements NetworkTransport {
             return future;
         }
 
-        // Capture view ID AFTER successful send to avoid TOCTOU race
-        // (Fix for Luciferase-y1pd: prevents false positive failures when view changes before send)
-        var sentViewId = membership.getCurrentViewId();
-
         // Hook into Fireflies round timer to check view stability
-        // Optimization (Luciferase-hkhg): Use array to cache currentViewId across ticks to reduce allocations
-        final var cachedViewId = new Object[1];  // Single-element array for mutable capture
-        cachedViewId[0] = sentViewId;  // Initialize with sent view
-
         RealTimeController.TickListener checkStability = (simTime, lamportClock) -> {
             if (future.isDone()) {
                 return;  // Already completed or timed out
             }
 
-            var currentViewId = membership.getCurrentViewId();
-
-            // Optimization: Reference equality check first (fast path when view unchanged)
-            if (currentViewId != cachedViewId[0]) {
-                // Reference changed - check value equality to confirm actual change
-                if (!currentViewId.equals(sentViewId)) {
-                    // View changed - delivery uncertain, fail with lazy exception message
-                    future.completeExceptionally(new TransportException(
-                        String.format("View changed during send (sent in %s, now %s)", sentViewId, currentViewId)
-                    ));
-                    return;
-                }
-                // Update cache if value is the same but reference changed (unusual but possible)
-                cachedViewId[0] = currentViewId;
+            // By reference: each announcement is a new object, and a view that was left and returned to has the same
+            // identifier and members as before (Luciferase-ut59r)
+            var current = membership.installedView();
+            if (current != sentIn) {
+                future.completeExceptionally(new TransportException(
+                    String.format("View changed during send (sent in %s, now %s)", sentIn.viewId(), current.viewId())
+                ));
+                return;
             }
 
             if (viewMonitor.isViewStable()) {

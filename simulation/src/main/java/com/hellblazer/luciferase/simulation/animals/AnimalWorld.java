@@ -31,6 +31,7 @@ import javax.vecmath.Point3d;
 import javax.vecmath.Point3f;
 import javax.vecmath.Vector3f;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.EnumMap;
@@ -85,8 +86,14 @@ public final class AnimalWorld {
     /** Names the young. */
     @FunctionalInterface
     public interface Minter {
-        /** @return an id that no entity of the world ever had */
-        String id(Offspring young);
+        /**
+         * @param young    as it starts its life
+         * @param proposed an id made of the parent's and the tick, for a world that needs no other
+         * @param parentId its parent, which is here
+         * @return an id that no entity of the world ever had, or nothing if there is no place for it: then it is not born,
+         *         and its parent has given it nothing
+         */
+        Optional<String> id(EntityState young, String proposed, String parentId);
     }
 
     /**
@@ -164,7 +171,7 @@ public final class AnimalWorld {
     /** A strike of one of this world's hunters that another node is to decide. */
     private record Pending(Digest node, NeighbourBatch.Strike strike, BehaviourMemory missed, long since) {}
 
-    private record Given(Digest to, GhostRecord ghost, long at) {}
+    private record Given(Digest to, GhostRecord ghost, EntityRecord last, long at) {}
 
     /** A strike to be decided here: by a hunter of this world ({@code own}) or of another ({@code from}). */
     private record Claim(String preyId, String hunterId, Decision own, Intent.Strike strike, StrikeKey from, Point3f at) {}
@@ -277,7 +284,7 @@ public final class AnimalWorld {
         var animal = animals.get(id);
         var state = drop(id);
         if (animal != null) {
-            given.put(id, new Given(to, ghost(animal), steps));
+            given.put(id, new Given(to, ghost(animal), animal, steps));
         }
         return state;
     }
@@ -308,6 +315,16 @@ public final class AnimalWorld {
         return Optional.of(new EntityState(new Point3d(record.position()), record.velocity(), record.type(),
                                            record.sensingRadius(), record.addedBucket(), memory,
                                            EntityState.ContentKind.TYPE, record.type().name()));
+    }
+
+    /**
+     * What a camera is to see: all that are here, those that stand still included, and those given to another node that
+     * does not show them yet, so that none is out of sight on its way.
+     */
+    public Collection<EntityRecord> shown() {
+        var shown = new ArrayList<>(animals.values());
+        given.values().forEach(gone -> shown.add(gone.last()));
+        return shown;
     }
 
     public Set<String> ids() {
@@ -705,13 +722,19 @@ public final class AnimalWorld {
         int energy = type == EntityType.PREDATOR ? parent.memory.energy() / 2 : BehaviourMemory.UNSET_ENERGY;
         var young = Offspring.of(settings.seed(), tick, parentId, parent.movedTo, parent.velocity, energy, 0f,
                                  settings.worldSize());
-        var id = minter.id(young);
+        float sensing = behaviours.get(type).sensingRadius();
+        var named = minter.id(new EntityState(new Point3d(young.position()), young.velocity(), type, sensing, 0L,
+                                              young.memory(), EntityState.ContentKind.TYPE, type.name()), young.id(),
+                              parentId);
+        if (named.isEmpty()) {
+            return Optional.empty();
+        }
+        var id = named.get();
         if (animals.containsKey(id)) {
             log.error("No young one of {} at tick {}: the id {} is taken", parentId, tick, id);
             return Optional.empty();
         }
-        animals.put(id, new EntityRecord(id, young.position(), type, 0L, young.velocity(), type,
-                                         behaviours.get(type).sensingRadius(), young.memory()));
+        animals.put(id, new EntityRecord(id, young.position(), type, 0L, young.velocity(), type, sensing, young.memory()));
         if (type == EntityType.PREDATOR) {
             animals.computeIfPresent(parentId, (same, record) -> remembering(record, parent.memory.withEnergy(
             parent.memory.energy() - energy)));
