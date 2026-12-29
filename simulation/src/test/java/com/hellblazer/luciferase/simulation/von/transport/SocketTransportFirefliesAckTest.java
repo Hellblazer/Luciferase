@@ -35,11 +35,18 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.AdditionalAnswers.delegatesTo;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.mock;
 
 /**
  * Tests for SocketTransport Fireflies virtual synchrony ACK semantics.
@@ -200,13 +207,7 @@ class SocketTransportFirefliesAckTest {
      */
     @Test
     void testNoViewFailsTheAck() throws Exception {
-        var unjoined = new FirefliesMembershipView(new DelosViewDouble().view());
-        var addr = ProcessAddress.localhost("p-no-view", 0);
-        var transport = SocketTransport.create(UUID.randomUUID(), addr, unjoined, viewMonitor, controller);
-        transports.add(transport);
-        transport.listenOn(addr);
-        transport.registerMember(transport2BubbleId, addr2);
-        transport.connectTo(addr2);
+        var transport = transportWithoutView("p-no-view");
 
         var ackFuture = transport.sendToNeighborAsync(transport2BubbleId,
                                                       factory.createAck(UUID.randomUUID(), transport2BubbleId));
@@ -215,6 +216,108 @@ class SocketTransportFirefliesAckTest {
                               "ACK must fail with no view");
         assertInstanceOf(SocketTransport.TransportException.class, ex.getCause());
         assertTrue(ex.getCause().getMessage().contains("No view"), ex.getCause().getMessage());
+    }
+
+    /**
+     * A message that no view can vouch for does not leave this process. The marker sent after it, on the same
+     * connection, arrives first only if nothing was sent before it.
+     */
+    @Test
+    void testNoViewSendsNothing() throws Exception {
+        var received = new CopyOnWriteArrayList<UUID>();
+        var marker = factory.createAck(UUID.randomUUID(), transport2BubbleId);
+        var markerArrived = new CountDownLatch(1);
+        transport2.onMessage(m -> {
+            if (m instanceof Message.Ack ack) {
+                received.add(ack.ackFor());
+                if (ack.ackFor().equals(marker.ackFor())) {
+                    markerArrived.countDown();
+                }
+            }
+        });
+        var transport = transportWithoutView("p-silent");
+
+        var ackFuture = transport.sendToNeighborAsync(transport2BubbleId,
+                                                      factory.createAck(UUID.randomUUID(), transport2BubbleId));
+        transport.sendToNeighbor(transport2BubbleId, marker);
+
+        assertTrue(ackFuture.isCompletedExceptionally(), "refused at once");
+        assertTrue(markerArrived.await(60, TimeUnit.SECONDS), "the marker arrives");
+        assertEquals(List.of(marker.ackFor()), received, "only the marker was sent");
+    }
+
+    /** A view announced while the message is on its way out is not the view the message was sent in. */
+    @Test
+    void testViewChangeDuringSendFailsTheAck() throws Exception {
+        var transport = neverStableTransport("p-during");
+        afterEachWrite(transport, () -> delos.deliver(DigestAlgorithm.DEFAULT.digest("view-during-send")));
+
+        var ackFuture = transport.sendToNeighborAsync(transport2BubbleId,
+                                                      factory.createAck(UUID.randomUUID(), transport2BubbleId));
+
+        assertViewChanged(ackFuture);
+    }
+
+    /**
+     * A view that is left and returned to between two ticks has the same identifier and members as before. The ACK still
+     * fails: a member may have been out of the view in between.
+     */
+    @Test
+    void testViewThatLeavesAndReturnsFailsTheAck() throws Exception {
+        var both = List.of(DelosViewDouble.member("a"), DelosViewDouble.member("b"));
+        var idOfBoth = DigestAlgorithm.DEFAULT.digest("a and b");
+        delos.deliver(idOfBoth, both);
+        var sentIn = membership.installedView();
+        var pendingTransport = neverStableTransport("p-return");
+        var ackFuture = pendingTransport.sendToNeighborAsync(transport2BubbleId,
+                                                             factory.createAck(UUID.randomUUID(), transport2BubbleId));
+        assertFalse(ackFuture.isDone(), "pending while the view is unstable");
+
+        // Both deliveries in one tick listener: the ACK's own listener runs on the same thread and sees only the last
+        var once = new AtomicBoolean();
+        controller.addTickListener((simTime, lamportClock) -> {
+            if (once.compareAndSet(false, true)) {
+                delos.deliver(DigestAlgorithm.DEFAULT.digest("a alone"), both.subList(0, 1));
+                delos.deliver(idOfBoth, both);
+            }
+        });
+
+        assertViewChanged(ackFuture);
+        assertEquals(sentIn, membership.installedView(), "the same identifier and members as at the send");
+        assertNotSame(sentIn, membership.installedView(), "from a later announcement");
+    }
+
+    /** Run {@code then} after the transport has written a message, before its send returns. */
+    private static void afterEachWrite(SocketTransport transport, Runnable then) throws Exception {
+        var field = SocketTransport.class.getDeclaredField("connectionManager");
+        field.setAccessible(true);
+        var real = (ConnectionManager) field.get(transport);
+        var wrapped = mock(ConnectionManager.class, delegatesTo(real));
+        doAnswer(invocation -> {
+            real.sendToProcess(invocation.getArgument(0), invocation.getArgument(1));
+            then.run();
+            return null;
+        }).when(wrapped).sendToProcess(any(), any());
+        field.set(transport, wrapped);
+    }
+
+    private void assertViewChanged(CompletableFuture<Message.Ack> ackFuture) {
+        var ex = assertThrows(ExecutionException.class, () -> ackFuture.get(60, TimeUnit.SECONDS),
+                              "ACK must fail when a view is announced mid-send");
+        assertInstanceOf(SocketTransport.TransportException.class, ex.getCause(), "Cause: " + ex.getCause());
+        assertTrue(ex.getCause().getMessage().contains("View changed during send"), ex.getCause().getMessage());
+    }
+
+    /** A transport over a Delos view that has delivered nothing, connected to transport2. */
+    private SocketTransport transportWithoutView(String name) throws IOException {
+        var unjoined = new FirefliesMembershipView(new DelosViewDouble().view());
+        var addr = ProcessAddress.localhost(name, 0);
+        var transport = SocketTransport.create(UUID.randomUUID(), addr, unjoined, viewMonitor, controller);
+        transports.add(transport);
+        transport.listenOn(addr);
+        transport.registerMember(transport2BubbleId, addr2);
+        transport.connectTo(addr2);
+        return transport;
     }
 
     /** A transport whose ACKs stay pending: its view monitor saw a change and never settles. */
