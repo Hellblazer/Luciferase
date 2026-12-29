@@ -39,7 +39,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * RDR-025 phase 1, E5: a member that restarts in the view that seated it, from the stores it kept and with empty ones.
- * These tests describe Delos 0.5.5 with the settings of {@link ChoamSettings#standard}, but that all of them except one
+ * These tests describe Delos 0.5.6 with the settings of {@link ChoamSettings#standard}, but that all of them except one
  * hold five epochs, and each sets the epochs of its views. The owner decided on 2026-12-26 that they run at the default
  * settings, which then held five; the default is now 50, and whether the others should hold five is his to decide.
  * <p>
