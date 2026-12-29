@@ -401,7 +401,8 @@ class PredatorPreyGridStatusTest {
             assertTrue(counts > 0 && rows > counts && rows < html.indexOf("id=\"stat-shortfall\""),
                        "TEXT CHECK: born, caught and starved come right after the two counts");
 
-            var page = get(server.port(), "/predator-prey-grid.js").body();
+            // With the module that makes the meshes, which the page of the camera shares
+            var page = get(server.port(), "/predator-prey-grid.js").body() + get(server.port(), "/predator-prey-grid-species.js").body();
             var wiring = new String[] {
                 "import { boxesById, createEntityBoxes, createStatusPoller, statusPanels } from './predator-prey-grid-boxes.js';",
                 "const { beside, below } = statusPanels(rows);",
@@ -431,6 +432,8 @@ class PredatorPreyGridStatusTest {
                 "const carried = entityMotion.attached();",
                 "const silent = entityMotion.silent(now);",
                 "import { BODIES, createBody, createSwimPatch } from './predator-prey-grid-bodies.js';",
+                "import { createSpeciesMeshes } from './predator-prey-grid-species.js';",
+                "const { species: entitySpecies, grow: buildMesh } = createSpeciesMeshes(scene);",
                 "patchSwim(shader, {",
                 "drawEntities(currentTime);",
                 "toggle: document.getElementById('toggle-reach'),",

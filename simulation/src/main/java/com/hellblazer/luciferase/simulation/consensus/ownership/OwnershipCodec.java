@@ -302,15 +302,15 @@ public final class OwnershipCodec {
         return new Digest(algorithm, words);
     }
 
-    static BubbleId bubble(UUID id) {
+    public static BubbleId bubble(UUID id) {
         return BubbleId.newBuilder().setMost(id.getMostSignificantBits()).setLeast(id.getLeastSignificantBits()).build();
     }
 
-    static UUID bubble(BubbleId record) {
+    public static UUID bubble(BubbleId record) {
         return new UUID(record.getMost(), record.getLeast());
     }
 
-    private static CellKey cell(TetreeKey<?> key) {
+    public static CellKey cell(TetreeKey<?> key) {
         return CellKey.newBuilder()
                       .setLevel(key.getLevel())
                       .setLowBits(key.getLowBits())
@@ -318,7 +318,7 @@ public final class OwnershipCodec {
                       .build();
     }
 
-    private static TetreeKey<?> cell(CellKey record) {
+    public static TetreeKey<?> cell(CellKey record) {
         return TetreeKey.create((byte) record.getLevel(), record.getLowBits(), record.getHighBits());
     }
 
@@ -398,7 +398,8 @@ public final class OwnershipCodec {
         return new Release(record.getEntityId(), record.getVersion());
     }
 
-    static EntityStateRecord state(EntityState state) {
+    /** An entity's state as moves, state messages and saved worlds carry it. */
+    public static EntityStateRecord state(EntityState state) {
         var position = state.position();
         var velocity = state.velocity();
         var memory = state.memory();
@@ -432,7 +433,8 @@ public final class OwnershipCodec {
         return record.build();
     }
 
-    static EntityState state(EntityStateRecord record) {
+    /** @throws IllegalArgumentException the record is not a whole state */
+    public static EntityState state(EntityStateRecord record) {
         if (!record.hasMemory()) {
             // Read as it is, a missing memory is an energy of 0: a hunter that has starved.
             throw new IllegalArgumentException("a state without a behaviour memory");
