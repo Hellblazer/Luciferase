@@ -48,16 +48,18 @@ import java.util.stream.Collectors;
  * t4: E ends up in both B and D ← CORRUPTION!
  * </pre>
  * <p>
- * Solution: Check proposal.viewId() == getCurrentViewId() before execution.
- * If view changed, abort proposal and return false (triggers retry in new view).
+ * Solution: check proposal.viewId() against the current view when the vote starts, and before execution check that no view
+ * has been announced since. If one has, abort the proposal and return false (triggers retry in the new view). The second
+ * check holds the installed view and compares by reference: a membership that leaves and returns to the same members has
+ * the same identifier again. Votes carry the identifier only; the node that counts them makes this check.
  * <p>
  * WORKFLOW:
  * 1. requestConsensus(proposal) called with current view ID
- * 2. Verify proposal.viewId matches current view (abort if stale)
+ * 2. Verify a view is installed and proposal.viewId matches it (abort if not)
  * 3. Select committee using ViewCommitteeSelector
  * 4. Submit to CommitteeVotingProtocol for voting
  * 5. Wait for vote result via CompletableFuture
- * 6. Before executing, verify viewId still matches (abort if changed)
+ * 6. Before executing, verify no view has been announced since step 2 (abort if one has)
  * 7. Return approval decision
  * <p>
  * VIEW CHANGE HANDLING:
@@ -156,14 +158,14 @@ public class ViewCommitteeConsensus {
      * <p>
      * Workflow:
      * 1. Validate proposal inputs (Byzantine protection)
-     * 2. Check proposal.viewId == getCurrentViewId() (abort if stale)
+     * 2. Check there is an installed view and proposal.viewId == getCurrentViewId() (abort if not)
      * 3. Select committee for current view
      * 4. Submit to voting protocol
      * 5. Return CompletableFuture that resolves to approval decision
-     * 6. Before execution, verify viewId still matches (abort if changed)
+     * 6. Before execution, verify no view has been announced since step 2 (abort if one has)
      *
      * @param proposal migration proposal with viewId
-     * @return CompletableFuture<Boolean> - true if approved, false if rejected or view changed
+     * @return CompletableFuture<Boolean> - true if approved, false if rejected, or there is no view, or the view changed
      */
     public CompletableFuture<Boolean> requestConsensus(MigrationProposal proposal) {
         Objects.requireNonNull(proposal, "proposal must not be null");
@@ -176,11 +178,14 @@ public class ViewCommitteeConsensus {
             return CompletableFuture.completedFuture(false);
         }
 
+        // The view the vote starts in, compared by reference from here on (Luciferase-ut59r). Read before the
+        // identifier, so that a view announced between the two reads is seen by the checks below
+        var startedIn = viewMonitor.installedView();
         var currentViewId = getCurrentViewId();
 
-        // CRITICAL: View ID verification - abort if proposal from old view
-        if (!proposal.viewId().equals(currentViewId)) {
-            log.debug("Proposal {} has stale viewId (proposal={}, current={}), aborting",
+        // CRITICAL: View ID verification - abort if there is no view, or the proposal is from another one
+        if (startedIn == null || !proposal.viewId().equals(currentViewId)) {
+            log.debug("Proposal {} has no view or a stale viewId (proposal={}, current={}), aborting",
                      proposal.proposalId(), proposal.viewId(), currentViewId);
             return CompletableFuture.completedFuture(false);
         }
@@ -226,7 +231,7 @@ public class ViewCommitteeConsensus {
         // the two writes above. If the view has since changed, onViewChange may have run its scan
         // before either entry was visible; clean up both ourselves and reject (fail-closed, never an
         // orphaned slot or a stale-view proposal entering voting).
-        if (!proposal.viewId().equals(getCurrentViewId())) {
+        if (viewMonitor.installedView() != startedIn) {
             log.debug("View changed during reservation for proposal {}, releasing slot and aborting",
                      proposal.proposalId());
             inFlightByEntity.remove(entityId, proposal.proposalId());
@@ -239,8 +244,8 @@ public class ViewCommitteeConsensus {
 
         // Wrap voting future with view ID verification
         return votingFuture.thenApply(approved -> {
-            // CRITICAL: Double-check viewId before allowing execution
-            if (!proposal.viewId().equals(getCurrentViewId())) {
+            // CRITICAL: no view announced during the vote, or no execution
+            if (viewMonitor.installedView() != startedIn) {
                 log.warn("View changed during voting for proposal {}, aborting execution", proposal.proposalId());
                 pendingProposals.remove(proposal.proposalId());
                 inFlightByEntity.remove(entityId, proposal.proposalId());

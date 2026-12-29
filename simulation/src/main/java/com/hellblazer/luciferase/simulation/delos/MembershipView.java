@@ -85,7 +85,8 @@ public interface MembershipView<M> {
      * A view change that was never announced here, because this view was made after it, is not reported: the answer is
      * null until the next one.
      *
-     * @return the view last announced, or null before the first; a new object for each announcement
+     * @return the view last announced, or null before the first; a new object for each announcement, and the same one
+     *         until the next, so that readers may compare by reference
      */
     InstalledView<M> installedView();
 

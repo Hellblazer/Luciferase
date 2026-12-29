@@ -431,6 +431,17 @@ public class FirefliesViewMonitor {
     }
 
     /**
+     * The view last announced, as {@link MembershipView#installedView()} answers it. It is the same object until the next
+     * announcement, so a caller that holds it and later compares by reference sees every announcement in between, one
+     * that returns to an earlier view included. The identifier alone cannot: the same members have the same one.
+     *
+     * @return the installed view, or null before the first and if the membership view announces none
+     */
+    public MembershipView.InstalledView<?> installedView() {
+        return membershipView.installedView();
+    }
+
+    /**
      * Get current view ID (diadem) for proposal tagging.
      * <p>
      * This ID uniquely identifies the current membership view and is used
