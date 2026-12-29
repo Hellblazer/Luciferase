@@ -886,7 +886,8 @@ proposed, because of back-pressure, too few members or an absent target, goes on
 running. The bubbles that a split makes lie inside the cell of the entry and
 resolve to it. A node of phase 3 neither splits nor collapses a bubble; the RDR
 on splits and merges (D14) has to keep this rule, and so does a split inside a
-region, as described under "Many bubbles on one machine".
+region. For a bubble that covers several regions, "Splits and merges inside one
+machine" says which region counts.
 
 *Run* means that the node computes behaviour, moves the entity, or lets anything
 act on it. The source stops running the entity before it sends the state, and
@@ -1553,7 +1554,9 @@ A world has far more bubbles than machines. This section says which machine
 hosts which, how one machine divides its share, and how a share moves. Four
 words:
 
-- A *region* is one cell of the placement map with the bubble or bubbles in it.
+- A *region* is one cell of the placement map with the bubble or bubbles in it. A
+  bubble can also cover several regions of one machine (see "Splits and merges
+  inside one machine").
 - A *machine* is one member of the cluster. Where the text above says node, a
   machine is meant here.
 - A *worker* is one operating system process on a machine that runs regions.
@@ -1815,17 +1818,33 @@ least busy survivor gets the longest piece. A machine then has two stretches for
 a while. Giving the stretch to the two neighbours would keep the layout tidier
 and need up to twice the room on each machine.
 
-##### Splits and merges inside a region
+##### Splits and merges inside one machine
 
-D14 sends splits and merges to CHOAM in an RDR of their own. That is narrowed:
+D14 sends splits and merges to CHOAM in an RDR of their own. The owner narrowed
+that on 2026-12-29: only those between machines go through the log, and those
+inside one machine stay local. How this is done is proposed here:
 
-- A split or a collapse whose cells all lie inside one region needs no log. The
-  other machines know the region and not its bubbles. It has to keep the
-  clearance that RDR-024 asks for, and the smallest leaf is fixed for the world,
-  since the distance limit L is computed from it.
-- Changing the set of regions, dividing one or joining eight, still needs the
-  log, even when all of them are on one machine. That stays with the separate
-  RDR.
+- *Bubbles change, regions do not.* A machine splits and merges its bubbles as
+  it likes and tells nobody. The other machines know its regions and not its
+  bubbles. The regions in the placement map stay as they are.
+- *Inside a region.* A split has to keep the clearance that RDR-024 asks for, and
+  the smallest leaf is fixed for the world, since the distance limit L is
+  computed from it.
+- *Across regions.* A bubble may cover a cell above the regions if every region
+  in that cell is on this machine. An entity in such a bubble belongs to the
+  region that its position is in, or, once it has left the bubble's cell, to the
+  last one it was in. Backups name the region of each entity, so that a takeover
+  can still hand out the regions one by one.
+- *Before a region moves.* The machine first splits every bubble that reaches
+  across the border it is about to close (step 1 above). The move itself is as
+  described.
+- *Between machines.* A merge of bubbles on two machines is a move of regions to
+  one of them, through the log, and then a local merge. A split whose parts go to
+  two machines is a local split and then a move.
+- *Finer or coarser regions.* A region is the smallest thing that can move. One
+  that is too full for any machine has to be divided in the placement map before
+  its parts can go to different machines. Dividing a region, or joining eight,
+  goes through the log and stays with the separate RDR.
 
 ##### What was checked, and what was not
 
@@ -1850,6 +1869,8 @@ The model is no proof. It takes the argument for the lease from the section
 above, puts the content of the backup into the takeover entry instead of
 fetching it afterwards, and has no removals, tombstones, checkpoints or second
 entity. A TLA+ model of the full rules comes before any code.
+
+Bubbles that cover several regions are not in the model either.
 
 Not measured: workers in separate processes under the real simulation, the state
 of a region on the wire, and any of this on more than one machine.
@@ -2611,7 +2632,7 @@ on its own, since it changes no rule.
    and to empty a machine.
 4. The figures on load and border traffic in the batches.
 5. The host process and its workers over Unix domain sockets.
-6. Splits and collapses inside a region.
+6. Splits and merges of bubbles inside one machine.
 7. Shifts of a border by the machines themselves, if the figures of step 4 show
    that they are worth it.
 
@@ -2619,7 +2640,7 @@ on its own, since it changes no rule.
 
 Named here so that nobody looks for them in a phase: splits and merges on CHOAM,
 with how far a collapse may go and the test of a split under a placement entry
-(D14; splits inside a region are in phase 6), durable storage of entities (D6), and changes of bubble placement, apart
+(D14; those inside one machine are in phase 6), durable storage of entities (D6), and changes of bubble placement, apart
 from a reassignment, a takeover or the moves of phase 6 (D12), each designed on its own; in Delos, the
 accessor for the view identifier and the repair of `deregister` (D13). Resuming
 the log after a full stop (D5) is not among these: phase 3 waits for it (see
@@ -2979,8 +3000,8 @@ the choices under "Choices for the owner at acceptance". "Established in phase
   started. This repository switches when it takes that release.
 - **D14. Splits and merges.** "CHOAM for splits and merges too, in their own
   RDR". They move from the committee vote of RDR-020 to CHOAM in a separate RDR
-  after phase 3. Narrowed on 2026-12-29 (choice 23): splits and merges inside
-  one placed region need no log.
+  after phase 3. Narrowed by the owner on 2026-12-29: only splits and merges
+  between machines go through the log, and those inside one machine stay local.
 - **D15. Bubble placement.** "record placement in the CHOAM log, fix the
   criticals".
   - *Proposed realisation.* Which node hosts a bubble is a fact in the log,
@@ -3572,6 +3593,11 @@ answered "Accept all seven". The answer said that the takeover is then built in
 the new form, in which all survivors share a dead machine's stretch. How a place
 is addressed was not part of the question.
 
+The same day he narrowed D14 further than choice 23 does. He was asked whether to
+narrow it "so that only bubble splits and merges between machines go in the
+ownership log. Those inside one machine would stay local", and answered yes. The
+way this is done, under "Splits and merges inside one machine", is proposed.
+
 ## Finalization Gate
 
 ### Choices for the owner at acceptance
@@ -3647,7 +3673,8 @@ on one machine".
     computes the layout for all.
 22. A dead machine's stretch goes in pieces to all survivors.
 23. Splits and collapses inside one region need no log. This narrows D14 and ends
-    choice 16 in phase 6.
+    choice 16 in phase 6. Widened the same day from one region to one machine
+    (D14).
 24. Shifts for balance start as an operator's request and become automatic only
     if measurements show a gain.
 
@@ -3713,7 +3740,8 @@ reassignment (proposed under D15), the node's tick, and the operator's entry
 point. Out of scope: every other change of placement, moving of whole bubbles,
 `BubbleMigrator` and its defects, ghost exchange between nodes, durable
 entity stores, and splits and merges. The amendment of 2026-12-29 brings
-moves of regions, and splits inside a region, into scope as phase 6.
+moves of regions, and splits and merges inside one machine, into scope as
+phase 6.
 
 ### Cross-Cutting Concerns
 
@@ -3806,3 +3834,7 @@ because the owner decides on them.
   narrowed, and phase 5 builds the takeover by regions. Added from the study of
   addressing, as proposals: an order for keys of different levels, and what the
   bound on pieces covers. No code changes with it.
+- 2026-12-29: The owner narrowed D14: only splits and merges between machines go
+  through the log. "Splits and merges inside one machine" replaces the section on
+  splits inside a region. A bubble can now cover several regions of its machine,
+  and backups name the region of each entity. No code changes with it.
