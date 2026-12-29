@@ -155,7 +155,6 @@ public final class AnimalNodeMain {
         this.saves = new AnimalSaves(AnimalPlan.node(world, index),
                                      PredatorPreyGridSimulation.recordOf(config).toByteString(), records::note);
         this.stopFile = new StopFile(AnimalPlan.node(world, index), clock);
-        this.stood = Files.exists(AnimalPlan.node(world, index).resolve(AnimalSaves.STOPPED));
         this.regions = new AnimalRegions(config.worldSize(), CELL_EDGE);
     }
 
@@ -386,6 +385,9 @@ public final class AnimalNodeMain {
         // before that an animal could leave for a node that has not begun
         if (!reach("moving", () -> node.opened(all))) {
             return false;
+        }
+        if (!node.standing()) {
+            saves.goesOn(); // it may have gone on while this node was down
         }
         moving = true;
         ticker.scheduleAtFixedRate(() -> sound(() -> sample(log, node, animals, member)), 1, 1, TimeUnit.SECONDS);

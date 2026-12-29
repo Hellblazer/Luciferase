@@ -98,7 +98,7 @@ to another machine soon: a disk that is lost takes its part of each save with it
 To go on instead, delete the file `stop`. Stopping a process with a TERM never stops the world.
 
 If a node is dead, the others take over its animals also while the world stands still. The nodes that get them then save once
-more, so `stopped` names a newer mark: do step 3 again with that one.
+more, so their `stopped` names a newer mark: do step 3 again with that one. The mark that sorts last is the newest.
 
 **To start a new world from a save**, with the same or another number of nodes and the same or a newer build:
 
