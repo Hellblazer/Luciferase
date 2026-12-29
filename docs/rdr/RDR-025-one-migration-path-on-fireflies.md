@@ -527,8 +527,9 @@ with no answer from the receiver.
   `FirefliesRealViewIdentifierTest`: six nodes join in three waves and one is
   stopped. Each listener registered before its node joined received every view
   from that node's first one on, in order, each with its own identifier. A
-  listener registered later hears only of later views, and a member that has
-  been voted out is told of no more.
+  listener registered later hears only of later views. A member that has been
+  voted out is told of no more; that is from Delos's documentation of
+  `View.votedOut()`, and the spike does not vote a running member out.
 - [ ] **A2**: Pausing at the distance limit and for the length of the handover
   looks acceptable. Status: Unverified (D7). Method: look at it once phase 3
   works. Phase 1 measured the time of a decision (E1 under "Established in

@@ -53,6 +53,10 @@ import java.util.stream.Collectors;
  * check holds the installed view and compares by reference: a membership that leaves and returns to the same members has
  * the same identifier again. Votes carry the identifier only; the node that counts them makes this check.
  * <p>
+ * Not covered: the identifier tagged on a proposal and on each vote is compared as an identifier, so a membership that
+ * leaves and returns between the tagging and the start of the vote, or one that only a voter saw, goes unnoticed. A count
+ * each node keeps for itself cannot be compared between nodes; closing this needs a number the nodes agree on.
+ * <p>
  * WORKFLOW:
  * 1. requestConsensus(proposal) called with current view ID
  * 2. Verify a view is installed and proposal.viewId matches it (abort if not)
