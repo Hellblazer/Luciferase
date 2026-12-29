@@ -6,11 +6,11 @@
 **Owner**: Project Maintainers
 **Impact**: see Results (January 2026)
 
-The decision, context and alternatives are as of 2026-01-13. The workflow sections (Architecture, Test distribution, Implementation details, Appendix) describe `.github/workflows/maven.yml` and `simulation/pom.xml` as they are on 2026-12-28. The timings in this record are from the first clean run (commit 94e31da, 2026-01-13) and describe that day's workflow; current job times are in [CI_PERFORMANCE_METRICS.md](../../.github/CI_PERFORMANCE_METRICS.md).
+Each section heading says whether the section is history (as of 2026-01-13) or current (`.github/workflows/maven.yml` and `simulation/pom.xml` as they are on 2026-12-28). The timings in this record are from the first clean run (commit 94e31da, 2026-01-13) and describe that day's workflow; current job times are in [CI_PERFORMANCE_METRICS.md](../../.github/CI_PERFORMANCE_METRICS.md).
 
 ---
 
-## Context
+## Context (history, 2026-01-13)
 
 ### Problem statement
 
@@ -28,7 +28,7 @@ Sprint A required five consecutive clean CI runs. Run sequentially, that was 2-2
 
 ---
 
-## Decision
+## Decision (current, 2026-12-28)
 
 Run compile once, then run the test batches in parallel, following the Delos repository pattern:
 
@@ -54,7 +54,7 @@ compile (saves cache luciferase-maven-${{ github.sha }})
 
 ---
 
-## Test distribution
+## Test distribution (current, 2026-12-28)
 
 The simulation tests are in five Maven profiles, `ci-batch-1` to `ci-batch-5` in `simulation/pom.xml`, one job for each. Each profile sets surefire `<include>` patterns. The batches are run with `surefire:test`, after the compile job has built the classes.
 
@@ -67,11 +67,11 @@ The simulation tests are in five Maven profiles, `ci-batch-1` to `ci-batch-5` in
 | 5 | `ci-batch-5` | consensus/choam, in one surefire JVM (the profile pins it) |
 | Other | none (module list) | grpc, common, lucien, lucien-distributed, sentry, render, portal |
 
-Timings from the first clean run (commit 94e31da, 2026-01-13): batch 1 1m07s, batch 2 8m42s, batch 3 4m31s, batch 4 8m28s, batch 5 48s, other modules 3m15s. Batches 2 and 4 set the total then. Batch 5 in that list was the former consensus and ghost batch. On 2026-12-28 the job for the other modules sets the total.
+Timings from the first clean run (commit 94e31da, 2026-01-13): batch 1 1m07s, batch 2 8m42s, batch 3 4m31s, batch 4 8m28s, batch 5 48s, other modules 3m15s. Batches 2 and 4 set the total then. Batch 5 in that list was the former consensus and ghost batch. On run 52406328352 (2026-12-28) the job for the other modules set the total.
 
 ---
 
-## Implementation details
+## Implementation details (current, 2026-12-28)
 
 ### 1. Compile job caching
 
@@ -79,7 +79,7 @@ The compile job saves the Maven cache under `luciferase-maven-${{ github.sha }}`
 
 The cache holds `~/.m2/repository` and `**/target/`, so test jobs do not recompile.
 
-### 2. Maven Central first
+### 2. Maven Central first (history, 2026-01-13)
 
 Before the change, Maven tried the GitHub Packages repositories first. Dependency resolution then waited for timeouts of 5 to 10 minutes or more. The fix puts Maven Central first in the repository list.
 
@@ -97,7 +97,7 @@ The `-pl` arguments take Maven module names (directories with a `pom.xml`). The 
 - `xvfb-run -a` on the test commands, for the JavaFX and portal tests, except `test-batch-5`.
 - Test commands: `./mvnw -batch-mode surefire:test -pl simulation -Pci-batch-N`. The other-modules job runs `-pl grpc,common,lucien,lucien-distributed,sentry,render,portal`, with the excluded groups passed as `-Drender.excludedGroups` and `-Dportal.excludedGroups`.
 
-### 5. Module list correction
+### 5. Module list correction (history, 2026-01-13)
 
 The first version of the workflow named modules that do not exist: `von`, `e2e-test` and `gpu-test-framework`. `von` is a package in `simulation`; `e2e-test` is not in the repository; `gpu-test-framework` is an external dependency. The list was corrected to the modules in the root `pom.xml`.
 
@@ -107,7 +107,7 @@ The first version of the workflow named modules that do not exist: `von`, `e2e-t
 
 ---
 
-## Results
+## Results (history, 2026-01-13)
 
 ### Performance (first clean run, commit 94e31da, 2026-01-13)
 
@@ -125,7 +125,7 @@ Sprint A's five-run wait was estimated at 2-2.5 hours sequential against about 1
 
 ---
 
-## Consequences
+## Consequences (current, 2026-12-28)
 
 ### Positive
 
@@ -138,17 +138,17 @@ Sprint A's five-run wait was estimated at 2-2.5 hours sequential against about 1
 1. Failures are spread across several jobs, so a developer must read more than one log.
 2. A cache miss fails the test jobs; they do not compile. "Re-run failed jobs" fails again on a miss, and "Re-run all jobs" runs the compile job again and saves the entry.
 3. Six concurrent test jobs use more runner minutes than one job.
-4. The longest batch sets the total time. Batch membership has to be reviewed as tests are added.
+4. After compile, the longest test job sets the total time, and it need not be a simulation batch: on run 52406328352 it was `test-other-modules`. Job times have to be reviewed as tests are added.
 
 ### Mitigation
 
 - The architecture is documented here and in the workflow comments.
-- The restore-key fallback covers most cache misses.
+- A cache miss is not covered by a fallback: the test jobs need the exact key and fail without it. The compile job's `restore-keys` only speed up its own build.
 - Batch membership is set in the `ci-batch-N` profiles in `simulation/pom.xml`. Rebalance there.
 
 ---
 
-## Alternatives considered
+## Alternatives considered (history, 2026-01-13)
 
 ### 1. Surefire parallel execution in one job
 
@@ -168,7 +168,7 @@ Rejected. The wait was too long for the stabilization work.
 
 ---
 
-## Lessons learned
+## Lessons learned (history, 2026-01-13)
 
 1. Dependency resolution mattered more than test execution. The repository order gave the largest compile speedup.
 2. SHA-specific cache keys with a fallback chain gave deterministic caching with few misses.
@@ -178,7 +178,7 @@ Rejected. The wait was too long for the stabilization work.
 
 ---
 
-## Future improvements
+## Future improvements (history, with status as of 2026-12-28)
 
 These were proposed on 2026-01-13. Status on 2026-12-28 is noted for each.
 
@@ -190,7 +190,7 @@ These were proposed on 2026-01-13. Status on 2026-12-28 is noted for each.
 
 ---
 
-## References
+## References (current, 2026-12-28)
 
 - Delos workflow (reference implementation): `Delos/.github/workflows/maven.yml` in the sister repository
 - Sprint A epic: Luciferase-k91e
@@ -199,7 +199,7 @@ These were proposed on 2026-01-13. Status on 2026-12-28 is noted for each.
 
 ---
 
-## Approval and review
+## Approval and review (history, 2026-01-13)
 
 **Decision approved by**: Development team
 **Implementation**: 2026-01-13

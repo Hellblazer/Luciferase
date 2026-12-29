@@ -28,26 +28,32 @@ The test jobs restore the compile job's cache, `~/.m2/repository` and every `tar
 
 ## Job times
 
-One pull request run, and the median and range of five successful pushes to `main`, all on 2026-12-28. All six runs were made before `test-batch-5` became its own job: the CHOAM scenes were then the second step of `test-batch-2`.
+One pull request run of the current packages, and the median and range of five successful pushes to `main` before PR 516, all on 2026-12-28. None of the six includes the split: `test-batch-5` was not yet its own job, and the CHOAM scenes were the second step of `test-batch-2`.
 
-| Job | Run 52406328352 (commit `048088514`) | Five runs of `main`, median (range) |
-|-----|--------------------------------------|-------------------------------------|
+| Job | Run 52406328352 (commit `048088514`) | Five runs of `main` before PR 516, median (range) |
+|-----|--------------------------------------|---------------------------------------------------|
 | changes | 6 s | 9 s (8 to 12) |
 | compile | 221 s | 195 s (150 to 227) |
 | test-batch-1 | 231 s | 279 s (268 to 320) |
-| test-batch-2, both steps | 765 s | 735 s (678 to 746) |
+| test-batch-2, both steps | 765 s | not comparable |
 | test-batch-3 | 187 s | 186 s (176 to 194) |
-| test-batch-4 | 121 s | 103 s (69 to 190) |
+| test-batch-4 | 121 s | not comparable |
 | test-other-modules | 1026 s | 994 s (654 to 1018) |
 | build-status | 12 s | 13 s (11 to 17) |
 
-The five `main` runs are 52298798501, 52314654767, 52327236040, 52349246285 and 52376176379.
+The five `main` runs are 52298798501, 52314654767, 52327236040, 52349246285 and 52376176379. They ran Delos 0.5.3, not 0.5.5, and had eight package groups in `test-batch-2` that PR 516 moved to `test-batch-4`, so their figures for those two jobs and for the CHOAM step are left out.
 
-Run 52406328352 took 21 min 26 s from the start of `changes` to the end of `build-status`, along the path changes, compile, `test-other-modules`, `build-status`. `test-other-modules` used 1026 s of its 1200 s limit; in its Maven reactor lucien took 10:20 and render 4:30. The compile job's "Check CI test coverage" step took 120 s of the 221 s.
+Three later `main` runs, 52409718055, 52415279926 and 52416123307, failed in `test-batch-3` on `CrossProcessMigrationTest.testWeakReferenceGCRace`: a migration phase ran over its 100 ms bound. The change that splits `test-batch-2` also fixes that test.
 
-In `test-batch-2` on that run the von and transport step took 16 s (498 tests) and the CHOAM step 689 s (124 tests). Across the five `main` runs the CHOAM step took 597 to 663 s.
+Run 52406328352 took 21 min 26 s from the start of `changes` to the end of `build-status`, along the path changes, compile, `test-other-modules`, `build-status`. `test-other-modules` used 1026 s of its 1200 s limit; in its Maven reactor lucien took 10:20 and render 4:30. The compile job's "Check CI test coverage" step took 120 s of the 221 s. In `test-batch-2` the von and transport step took 16 s (498 tests) and the CHOAM step 689 s (124 tests).
 
-TO FILL AFTER CI (first run of the split): test-batch-2 ____ s, test-batch-5 ____ s, run ____ (commit ____, ____).
+## The split of test-batch-2
+
+The split had not run when this was written. `test-batch-2` without the consensus step and `test-batch-5` are not yet measured.
+
+The estimate for `test-batch-5` is the consensus step's measured time plus the job's setup, from the step times of run 52406328352: 689 s for the CHOAM step plus 33 s (set up job 2, checkout 3, GraalVM 19, Maven wrapper 3, cache restore 5, post-restore 1; the new job has no apt step) is 722 s. With the seconds between steps and variation between runners, that is 720 to 750 s of its 900 s limit.
+
+The split leaves the end-to-end time unchanged on a run like 52406328352, where compile then `test-other-modules` (1026 s of its 1200 s limit) is the longest path. `test-other-modules` is not always that long: on `main` run 52298798501 it took 654 s and the old `test-batch-2`, at 746 s, ended last. On such a run `test-batch-5` ends last, and the split saves only what left the job, the 16 s von and transport step and the 21 s apt step.
 
 ## What the guards check
 

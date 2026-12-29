@@ -90,7 +90,7 @@ The render and portal overrides add `memory-intensive` (render) and `javafx` (po
 
 ## Timings
 
-Pull request run 52406328352 (2026-12-28, commit `048088514`) took about 21 minutes: compile (221 s), then `test-other-modules` (1026 s), the longest job. The job times of that run and of `main`, and the times since `test-batch-5` became its own job, are in `.github/CI_PERFORMANCE_METRICS.md`.
+Pull request run 52406328352 (2026-12-28, commit `048088514`) took about 21 minutes: compile (221 s), then `test-other-modules` (1026 s), the longest job. For job times, see `.github/CI_PERFORMANCE_METRICS.md`.
 
 ---
 
