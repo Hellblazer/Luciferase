@@ -539,6 +539,7 @@ public final class PredatorPreyGridDemo {
         simulation.setTickHook(() -> {
             if (simulation.currentTick() % frameStride == 0) {
                 server.publishEntityFrame(simulation.currentTick());
+                server.cameraStream().publish(simulation.currentTick(), simulation.grid().getAllBubbles());
             }
             var built = status.build(simulation);
             if (playback != null) {

@@ -899,6 +899,20 @@ export function createEntityMotion(options = {}) {
          * object each time.
          */
         attached: () => playhead === null ? null : sample,
+        /** Calls visit(id, x, y, z) for each entity the last write() drew that is not shrinking away, with where it was. */
+        shown: (visit) => {
+            for (const [id, track] of tracks) {
+                const s = track.state;
+                if (s[AGE] > 0 && s[SHRINKING] < 0) {
+                    visit(id, s[PX], s[PY], s[PZ]);
+                }
+            }
+        },
+        /** Where the last write() drew the entity `id`, {x, y, z}; null when it is not there, or is shrinking away. */
+        position: (id) => {
+            const s = tracks.get(id)?.state;
+            return s !== undefined && s[AGE] > 0 && s[SHRINKING] < 0 ? { x: s[PX], y: s[PY], z: s[PZ] } : null;
+        },
         /** Forgets what was attached to the frames so far (the stream that sent it has closed). */
         dropAttached: () => {
             extras.fill(null);
