@@ -3,7 +3,8 @@
  * page goes from one to the next as its camera does. While the camera is near the border it has two connections and tells
  * both where it is; it draws what the first sends until that one says to go over, so there is no gap.
  * <p>
- * When the server is gone, or silent for SILENT_MS while there are others, the page tries the next one it knows.
+ * When the server is gone, or silent for SILENT_MS while there are others, the page tries the next one it knows. A server
+ * may also be full, and then the page asks again later. Without a valid ticket none lets it in, so it stops asking.
  * <p>
  * Every server counts ticks of its own. The page goes on counting from the last update that it drew: it places the first
  * one of another server by the time that has passed since.
@@ -20,10 +21,11 @@ const SETTLE = 0.05;            // how much one update counts in the pace and in
  * Options:
  *   home       the address of the server the page came from, as in 'ws://host:port'
  *   createReader  makes the reader of one connection (createCameraReader of predator-prey-camera-stream.js)
- *   open       (address, {onMessage(buffer), onClose()}) -> a connection with send(buffer) and close()
+ *   open       (address, {onMessage(buffer), onClose(reason)}) -> a connection with send(buffer) and close()
  *   onWelcome  called with the welcome of the first server, and of each that is connected after a loss
  *   onUpdate   (update, now): each update to draw, with its tick on the page's own count
- *   onLost     there is no connection
+ *   onLost     (reason): there is no connection. The reason is what the server gave: 'full' and 'address' when it has no
+ *              room, in all or for this address, 'ticket', others, or none
  *   clock      milliseconds; the time of performance.now() unless given
  *
  * `start(now)` connects. `tell(message)` sends where the camera is. `check(now)`, called with every drawn frame, looks after
@@ -55,7 +57,7 @@ export function createCameraLink({ home, createReader, open, onWelcome, onUpdate
                     receive(link, buffer, clock());
                 }
             },
-            onClose: () => lost(link, clock())
+            onClose: (reason) => lost(link, clock(), reason)
         });
         return link;
     }
@@ -144,7 +146,7 @@ export function createCameraLink({ home, createReader, open, onWelcome, onUpdate
         onUpdate({ ...message, tick }, now);
     }
 
-    function lost(link, now) {
+    function lost(link, now, reason) {
         if (link.closed) {
             return;
         }
@@ -159,7 +161,11 @@ export function createCameraLink({ home, createReader, open, onWelcome, onUpdate
             promote(now);
             return;
         }
-        onLost();
+        onLost(reason);
+        if (reason === 'ticket') {
+            first = null;
+            return;
+        }
         next(link, now);
     }
 

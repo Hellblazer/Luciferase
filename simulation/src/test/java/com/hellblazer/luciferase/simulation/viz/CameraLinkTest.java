@@ -22,7 +22,7 @@ class CameraLinkTest {
     private static final String SERVERS = """
         (createLink) => {
             const opened = [], drawn = [];
-            let now = 0, lost = 0;
+            let now = 0, lost = 0, why = null;
             const link = createLink({
                 home: 'a', clock: () => now, createReader: () => ({ read: (message) => {
                     if (message === 'rubbish') throw new Error('rubbish');
@@ -33,7 +33,7 @@ class CameraLinkTest {
                     opened.push(it);
                     return { close: () => { it.open = false; }, send: () => { it.sent++; } };
                 },
-                onWelcome: () => {}, onLost: () => { lost++; },
+                onWelcome: () => {}, onLost: (reason) => { lost++; why = reason; },
                 onUpdate: (m) => { drawn.push(m.from + ' ' + Math.round(m.tick)); }
             });
             const say = (i, message) => opened[i].handlers.onMessage(message);
@@ -44,9 +44,9 @@ class CameraLinkTest {
                 others: (i, a) => say(i, { kind: 'addresses', addresses: a.split(',') }),
                 place: (i, address, over) => say(i, { kind: 'place', address, now: over }),
                 update: (i, tick) => say(i, { kind: 'update', from: opened[i].address, tick, entities: [] }),
-                drop: (i) => { opened[i].open = false; opened[i].handlers.onClose(); },
+                drop: (i, reason) => { opened[i].open = false; opened[i].handlers.onClose(reason); },
                 connections: () => opened.map((c) => c.address + (c.open ? '+' : '-')).join(' '),
-                sent: (i) => opened[i].sent, lost: () => lost,
+                sent: (i) => opened[i].sent, lost: () => lost, why: () => why,
                 drawn: () => drawn.splice(0).join(', ')
             };
         }""";
@@ -167,6 +167,22 @@ class CameraLinkTest {
         assertEquals("a- b+", connections());
         page.invokeMember("rubbish", 1);
         assertEquals("a- b- c+", connections());
+    }
+
+    /** One that has no room is like one that is gone, but the page can say why. Without a ticket there is no use in asking. */
+    @Test
+    void asksAgainWhereItWasFullAndNotWhereItsTicketIsRefused() {
+        page.invokeMember("place", 0, "b", true);
+        page.invokeMember("drop", 1, "full");
+        assertEquals("a+ b-", connections(), "the first goes on");
+        page.invokeMember("drop", 0, "address");
+        assertEquals("address", page.invokeMember("why").asString());
+        assertEquals("a- b- b+", connections());
+        page.invokeMember("drop", 2, "ticket");
+        assertEquals("ticket", page.invokeMember("why").asString());
+        pass(5000);
+        pass(5000);
+        assertEquals("a- b- b-", connections());
     }
 
     @Test
