@@ -24,13 +24,15 @@ import java.util.UUID;
  * @param regions          regions that changed hands, and those whose wait changed
  * @param regionsSkipped   region moves, region arrivals, takeovers and corrections that had no effect, and why
  * @param evicted          nodes whose run the batch closed because a second member called them silent
+ * @param save             whether the batch is a save mark: the node takes its part of the save once it has carried out
+ *                         the effects of this batch and before those of the next ({@link WorldCut})
  */
 public record ApplyResult(Status status, List<Moved> moved, List<Removed> removed, List<Settled> settled,
                           List<Skipped> skipped,
                           List<Duplicate> duplicates, List<PlacementEntry> placed,
                           List<PaddingConflict> paddingConflicts,
                           List<String> dropped, List<RegionChange> regions,
-                          List<RegionSkipped> regionsSkipped, List<Evicted> evicted) {
+                          List<RegionSkipped> regionsSkipped, List<Evicted> evicted, boolean save) {
 
     public enum Status {
         APPLIED,
@@ -134,6 +136,6 @@ public record ApplyResult(Status status, List<Moved> moved, List<Removed> remove
 
     static ApplyResult ignored(Status status) {
         return new ApplyResult(status, List.of(), List.of(), List.of(), List.of(), List.of(), List.of(), List.of(),
-                               List.of(), List.of(), List.of(), List.of());
+                               List.of(), List.of(), List.of(), List.of(), false);
     }
 }

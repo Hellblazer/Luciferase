@@ -143,7 +143,7 @@ public final class OwnershipMaps {
                                List.copyOf(effects.skipped), List.copyOf(effects.duplicates),
                                List.copyOf(effects.placed), conflicts,
                                List.copyOf(effects.dropped), List.copyOf(effects.regions),
-                               List.copyOf(effects.regionsSkipped), List.copyOf(effects.evicted));
+                               List.copyOf(effects.regionsSkipped), List.copyOf(effects.evicted), batch.save());
     }
 
     /** Bubbles placed on a node whose current run has the padding mark. No node runs such a bubble. */

@@ -90,12 +90,12 @@ class OwnershipCopyTest {
         assertEquals(names("log nodes names runs identifiers minted tick checking queued cutOff creators whole "
                            + "wholeCheckpoint replayed unreadable shown everMoved ended openings dead inLog firstAt "
                            + "current closed livesKeptApart lives asked holdMail mail absent handed ageing ages sentAt "
-                           + "goBack wentBack departed goneWithARun deleted backups kept"), fields(World.class));
+                           + "goBack wentBack departed goneWithARun deleted backups kept saves"), fields(World.class));
         assertEquals(names("self log world padding seed maps outbox states regions confirmed atLimit store copies minter creations "
                            + "rejected reports ended crossing removing removingLife applied refusals reassignment "
                            + "progress view failure openedRuns submitted appliedIds got unreported askedRemovals cuts "
                            + "overtaken givenUpForALaterLife takenRemovals nextRun alive built "
-                           + "maxUndecided maxBatchBytes checkpoints leased beatDue silent"), fields(TestNode.class));
+                           + "maxUndecided maxBatchBytes checkpoints leased beatDue saveDue silent"), fields(TestNode.class));
         assertEquals(names("own repeat lastMint spent"),
                      fields(Class.forName(TestNode.class.getName() + "$Minter")));
         assertEquals(names("pending blocks awaiting ports members decoded"), fields(ScriptedLog.class));

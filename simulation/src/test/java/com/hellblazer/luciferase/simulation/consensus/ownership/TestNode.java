@@ -37,6 +37,7 @@ final class TestNode implements OwnershipLog.Subscriber {
     /** What its lease and its watch over the others say. The test says it: these nodes have no clock. */
     boolean                        leased   = true;
     boolean                        beatDue;
+    boolean                        saveDue;
     List<Silent>                   silent   = List.of();
     /** Entities whose next step would pass the distance limit; the test says which. */
     final Set<String>              atLimit  = new TreeSet<>();
@@ -167,6 +168,7 @@ final class TestNode implements OwnershipLog.Subscriber {
         maxBatchBytes = from.maxBatchBytes;
         leased = from.leased;
         beatDue = from.beatDue;
+        saveDue = from.saveDue;
         silent = from.silent;
     }
 
@@ -353,6 +355,11 @@ final class TestNode implements OwnershipLog.Subscriber {
         if (world.keep(backup)) {
             confirmed = SubmitRule.Confirmed.of(backup);
         }
+    }
+
+    /** The node's part of a save, once it has carried out the effects of the mark's batch. */
+    Backup part() {
+        return regions.backup(Math.max(1, world.tick), maps, outbox.run(), region -> residents(region, maps), states);
     }
 
     /** The regions of closed runs that this node is to hand out now. */
@@ -543,6 +550,11 @@ final class TestNode implements OwnershipLog.Subscriber {
         store.put(entityId, new Resident(cell, store.get(entityId).state()));
     }
 
+    /** The node has run the entity on, to this state. */
+    void hold(String entityId, TetreeKey<?> cell, EntityState state) {
+        store.put(entityId, new Resident(cell, state));
+    }
+
     /** The entity has left its cell for {@code bubble}; said again every tick until it is gone. */
     void cross(String entityId, UUID bubble) {
         crossing.put(entityId, bubble);
@@ -553,6 +565,9 @@ final class TestNode implements OwnershipLog.Subscriber {
      * decision rule's to take up or refuse.
      */
     void remove(String entityId) {
+        if (world.saves != null) {
+            world.saves.asked(entityId);
+        }
         boolean runs = running().contains(entityId);
         if (runs && maps.ownership().creator(entityId).isEmpty() && !outbox.moves(entityId, 0, maps)) {
             world.deleted.add(entityId);
@@ -648,7 +663,7 @@ final class TestNode implements OwnershipLog.Subscriber {
         var decision = SubmitRule.decide(new SubmitRule.Inputs(
         copied, creations.snapshot(), cells, padding, seed == null ? List.of() : seed, nextRun, null, world.tick,
         crossings,
-        List.copyOf(removing), takeovers, confirmed, beatDue, said,
+        List.copyOf(removing), takeovers, confirmed, beatDue, saveDue, said,
         Set.copyOf(ended), view,
         log.members(),
         maxUndecided, maxBatchBytes));
@@ -832,6 +847,9 @@ final class TestNode implements OwnershipLog.Subscriber {
             runEnded();
         }
         exchange();
+        if (world.saves != null) {
+            world.saves.applied(this, result);
+        }
     }
 
     private boolean hosts(TetreeKey<?> cell) {
