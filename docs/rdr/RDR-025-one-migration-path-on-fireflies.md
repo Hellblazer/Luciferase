@@ -1338,9 +1338,11 @@ Delos 0.5.3, 2026-12-27; figures under "Decisions by the owner, 2026-12-27"),
   longer cost the seat. Shown by `E5RejoinSignatureTest`: a member five behind
   with 5 held counts again
   (`aMemberRestartedFiveEpochsBehindTakesTheLostEpochsAndCountsTowardsTheQuorum`);
-  20 behind at the default loses none; with fewer than f+1 others to give them,
-  the member stays halted and answers UNAVAILABLE. Beyond 50 behind: not run
-  here.
+  20 behind at the default loses none; 50 behind at the default, the first
+  distance at which the others have dropped its epoch, takes the lost epochs
+  and counts again (added 2026-12-29); with fewer than f+1 others to give them,
+  the member stays halted and answers UNAVAILABLE. More than 50 behind: not
+  run here.
 - *Measured*: a member that halts and is left running holds a seat again in a
   later view, with no operator and no wipe: 34 of 36 did, and the other 2 still
   read `halted()` when they were checked.
