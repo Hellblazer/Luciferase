@@ -145,6 +145,7 @@ class CrossProcessMigrationRollbackFidelityTest {
 
         // Migration must have failed (COMMIT could not complete).
         assertFalse(result.success(), "Migration must fail when COMMIT is rejected");
+        assertEquals("COMMIT_FAILED", result.reason(), "the COMMIT refusal, not a timeout, must end it");
 
         // The source must have had the entity restored with its REAL state.
         var restored = source.restored.get();
@@ -182,6 +183,7 @@ class CrossProcessMigrationRollbackFidelityTest {
         var result = migration.migrate(entityId, recordingSource, dest).get(60, TimeUnit.SECONDS);
 
         assertFalse(result.success());
+        assertEquals("COMMIT_FAILED", result.reason(), "the COMMIT refusal, not a timeout, must end it");
         var restored = recordingSource.restored.get();
         assertNotNull(restored);
         assertEquals(entityId, restored.entityId());
@@ -210,10 +212,10 @@ class CrossProcessMigrationRollbackFidelityTest {
 
         var migration = coordinator();
 
-        assertDoesNotThrow(() -> {
-            var result = migration.migrate(entityId, recordingSource, dest).get(60, TimeUnit.SECONDS);
-            assertFalse(result.success(), "Migration aborts when COMMIT is rejected");
-        }, "Rollback of an identity-only (null position/content) snapshot must not NPE");
+        var result = assertDoesNotThrow(() -> migration.migrate(entityId, recordingSource, dest).get(60, TimeUnit.SECONDS),
+                                        "Rollback of an identity-only (null position/content) snapshot must not NPE");
+        assertFalse(result.success(), "Migration aborts when COMMIT is rejected");
+        assertEquals("COMMIT_FAILED", result.reason(), "the COMMIT refusal, not a timeout, must end it");
 
         var restored = recordingSource.restored.get();
         assertNotNull(restored, "Rollback must still restore the identity-only snapshot");

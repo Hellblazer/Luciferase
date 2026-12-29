@@ -203,7 +203,7 @@ class CrossProcessMigrationTest {
         var result = migration.migrate(entityId, source, dest).get(60, TimeUnit.SECONDS);
 
         assertFalse(result.success());
-        assertTrue(result.reason().contains("TIMEOUT") || result.reason().contains("PREPARE_FAILED"));
+        assertEquals("TIMEOUT", result.reason());
 
         // Verify metrics
         assertEquals(0, metrics.getSuccessfulMigrations());
