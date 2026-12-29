@@ -66,6 +66,17 @@ class PredatorPreyGridOracleTest {
                    "the split came first and the collapse is inside the run: " + result);
     }
 
+    /** The same with the bubbles sharing one index, as the demo runs, and no ghost sent. */
+    @Test
+    void theGridRunWithASharedIndexEqualsTheUnpartitionedRun() {
+        try (var sim = new PredatorPreyGridSimulation(OracleHarness.small(7L, 1))) {
+            var result = OracleHarness.compare("SMALL seed 7, shared index, 260 ticks", sim, 260);
+            System.out.println("ORACLE " + result);
+            OracleHarness.assertCoverage(result);
+            assertEquals(0, result.ghostsSent());
+        }
+    }
+
     /** Two refinement levels: leaves of two sizes. */
     @Test
     void theGridRunEqualsTheUnpartitionedRunWithTwoRefinementLevels() {
@@ -146,7 +157,7 @@ class PredatorPreyGridOracleTest {
     @Test
     void aGridWithoutGhostsIsReportedAsADifferentSensedSetOnTheFirstTick() {
         try (var sim = new PredatorPreyGridSimulation(OracleHarness.small(7L, 1))) {
-            sim.setGhostsEnabled(false);
+            sim.setSensing(PredatorPreyGridSimulation.Sensing.OWN_BUBBLE);
             var failure = assertThrows(AssertionError.class, () -> OracleHarness.compare("negative control", sim, 10));
             var message = failure.getMessage();
             assertTrue(message.startsWith("tick 1, entity ") && message.contains(": sensed set differs"),
@@ -197,7 +208,7 @@ class PredatorPreyGridOracleTest {
         var config = new PredatorPreyGridSimulation.Config(2L, 256f, 2, 60, 0.05f, 40, 8, 30, 20, 10, 20, 1);
         float k = 10f;
         var fastest = new float[1];
-        try (var sim = new PredatorPreyGridSimulation(config)) {
+        try (var sim = GhostWorld.exchanging(config)) {
             var demoMax = Math.max(sim.behaviorFor(EntityType.PREY).getMaxSpeed(), sim.behaviorFor(EntityType.PREDATOR).getMaxSpeed());
             var result = OracleHarness.compare("256 world, speeds x10, 250 ticks", sim, 250, b -> new Faster(b, k, fastest));
             System.out.println("ORACLE " + result + " fastest speed " + fastest[0] + " (the demo's behaviours cap at " + demoMax + ")");
@@ -253,7 +264,7 @@ class PredatorPreyGridOracleTest {
     @Test
     void entitiesHeldByABubbleWhoseLeafDoesNotContainThemStillEqualTheOracle() {
         var config = new PredatorPreyGridSimulation.Config(3L, 512f, 2, 80, 0.05f, 20, 6, 100_000, 10, 10, 20, 1);
-        try (var sim = new PredatorPreyGridSimulation(config)) {
+        try (var sim = GhostWorld.exchanging(config)) {
             var misplaced = new int[1];
             sim.setTickHook(() -> misplaced[0] += misplaceEntitiesNearFaces(sim, 12));
             var result = OracleHarness.compare("entities outside their leaf, 120 ticks", sim, 120);

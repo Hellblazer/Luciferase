@@ -105,15 +105,16 @@ import java.util.concurrent.atomic.AtomicLong;
  *       counter advances, each bubble takes the entity box of its snapshot ({@link EnhancedBubble#entityBox()},
  *       RDR-024 step 2, Luciferase-rfxk9.5) and discards the ghosts of the last tick; a snapshot that refuses a record
  *       (a non-finite position or velocity) throws before any of these, so that tick changes nothing.</li>
- *   <li><b>Advertise</b>: every bubble whose entity box is not empty sends an {@link Advert} (its leaf key, entity box,
+ *   <li><b>Advertise</b> (nothing, unless the bubbles exchange ghosts; see below): every bubble whose entity box is not empty sends an {@link Advert} (its leaf key, entity box,
  *       R and tick) to each leaf that touches its own, read from {@link TetreeBubbleGrid#resolveAdjacentLeafKeys} at
  *       this moment.</li>
- *   <li><b>Send</b>: every bubble sends one {@link GhostBatch} to each neighbour whose advert it received, holding the
+ *   <li><b>Send</b>: the records of every snapshot are indexed as one ({@link Sensing#SHARED}). When the bubbles exchange
+ *       ghosts instead, every bubble sends one {@link GhostBatch} to each neighbour whose advert it received, holding the
  *       snapshot entities that pass the {@link GhostRule} against that advert; an empty batch is still sent. Once
  *       every batch is sent, each bubble stores the batches it received, by sender.</li>
  *   <li><b>Sense</b>: every entity computes its next velocity through a {@link Perception} over its bubble's
- *       snapshot and, when its declared sensing radius is above zero, the ghosts its bubble holds, with a random
- *       stream that depends on the run seed, its id and the tick. Nothing is written: not a position, not a
+ *       snapshot or, when its declared sensing radius is above zero, over every bubble's (the ghosts its bubble holds
+ *       stand in for the others' when they are exchanged), with a random stream that depends on the run seed, its id and the tick. Nothing is written: not a position, not a
  *       velocity, not an owner.</li>
  *   <li><b>Resolve</b>: of the hunters that struck one prey ({@link Intent.Strike}), the one with the lowest id takes
  *       it. This reads and settles decisions only, so it does not matter which bubble owns either of them.</li>
@@ -135,7 +136,12 @@ import java.util.concurrent.atomic.AtomicLong;
  *       before any advert reads one.</li>
  * </ol>
  * Every entity therefore senses the state at the start of the tick, whichever entity or leaf is visited first, and
- * no order in the tick can change the trajectory ({@code PredatorPreyGridVisitOrderTest}). Ghosts are valid for the
+ * no order in the tick can change the trajectory ({@code PredatorPreyGridVisitOrderTest}).
+ * <p>
+ * <b>Sensing across bubbles.</b> All the bubbles of a run are in one process, so by default they share one index over
+ * every snapshot and send one another nothing ({@link Sensing#SHARED}). The ghost exchange is what bubbles in different
+ * processes need, and a test runs it here ({@link Sensing#EXCHANGED}); the trajectory is the same, bit for bit
+ * ({@code PredatorPreyGridTrajectoryDigestTest}). Exchanged ghosts are valid for the
  * tick they were sent in: nothing expires by a clock and nothing caps their number, so a bubble holds a ghost of
  * every entity its own entities can sense, and no bubble holds an id as owned and as a ghost after any phase.
  */
@@ -354,7 +360,8 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
 
     /**
      * A leaf and its records as the tick began, with the leaf's key and what its entities sense: the snapshot
-     * alone until the send phase has stored the bubble's ghosts, then the snapshot merged with them.
+     * alone until the send phase, then every bubble's or, when ghosts are exchanged, the snapshot merged with the
+     * bubble's ghosts.
      */
     private static final class Snapshot {
         private final EnhancedBubble bubble;
@@ -409,6 +416,16 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
     /** The phases of a tick, in order. */
     enum Phase { SNAPSHOT, ADVERTISE, SEND, SENSE, RESOLVE, REMOVE, APPLY, BIRTH, TOPOLOGY }
 
+    /** How an entity senses those of the other bubbles. */
+    enum Sensing {
+        /** From one index over the snapshots of all bubbles, which are in this process. The default. */
+        SHARED,
+        /** From the ghosts its bubble was sent, as when the other bubbles are in another process. */
+        EXCHANGED,
+        /** Not at all, as the demo ran before RDR-024 step 3b. For tests that show what the others change. */
+        OWN_BUBBLE
+    }
+
     /** Told when each phase of a tick starts and finishes. For tests and measurement; the default does nothing. */
     interface PhaseListener {
         default void started(Phase phase) {}
@@ -459,10 +476,9 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
     /** When set, the entities of each bubble are visited in this order in the sense and apply phases. Set by a test. */
     private volatile Comparator<EnhancedBubble.EntityRecord> entityOrder;
     private volatile PhaseListener phaseListener = new PhaseListener() {};
-    /** The messages of the advertise and send phases; replaceable by a test that records them. */
+    /** The messages of the advertise and send phases, when ghosts are exchanged; replaceable by a test that records them. */
     private volatile BubbleExchange exchange = new InProcessBubbleExchange();
-    /** False only in a test that runs the demo as it ran before step 3b. */
-    private volatile boolean ghostsEnabled = true;
+    private volatile Sensing sensing = Sensing.SHARED;
     private final AtomicLong slackBeyondClearance = new AtomicLong();
     private final AtomicLong advertsFromNonCandidates = new AtomicLong();
     /** Ids of the bubbles whose slack past the clearance bound has been logged already (once per bubble). */
@@ -667,10 +683,12 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
     void setPhaseListener(PhaseListener listener) { this.phaseListener = listener != null ? listener : new PhaseListener() {}; }
 
     /**
-     * Replaces the exchange the advertise and send phases use, from the next tick on; null restores a fresh in-process
-     * exchange. For a test that records the messages or reorders their delivery.
+     * Replaces the exchange the advertise and send phases use under {@link Sensing#EXCHANGED}, from the next tick on; null
+     * restores a fresh in-process exchange. For a test that records the messages or reorders their delivery.
      */
-    void setExchange(BubbleExchange replacement) { this.exchange = replacement != null ? replacement : new InProcessBubbleExchange(); }
+    void setExchange(BubbleExchange replacement) {
+        this.exchange = replacement != null ? replacement : new InProcessBubbleExchange();
+    }
 
     /**
      * Makes the exchange return every mailbox in an order shuffled with a stream seeded by {@code seed}: the same as
@@ -680,19 +698,20 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
     void setDeliveryShuffle(long seed) {
         var shuffled = new InProcessBubbleExchange();
         shuffled.setDeliveryShuffle(new Random(seed));
-        this.exchange = shuffled;
+        setExchange(shuffled);
     }
 
     /**
-     * Turns the ghost exchange off (false) or on (true, the default). Off, the advertise and send phases run and
-     * send nothing and every entity senses its own bubble's snapshot only, as the demo did before step 3b. For tests
-     * that show what ghosts change; the demo runs with ghosts.
+     * How an entity senses those of other bubbles, from the next tick on. For tests: the demo leaves it at
+     * {@link Sensing#SHARED}. With anything but {@link Sensing#EXCHANGED} the advertise phase does nothing and no bubble
+     * sends or holds a ghost.
      */
-    void setGhostsEnabled(boolean enabled) { this.ghostsEnabled = enabled; }
+    void setSensing(Sensing sensing) { this.sensing = java.util.Objects.requireNonNull(sensing, "sensing"); }
 
     /**
      * Day 2 counter (RDR-024 step 3b): the ghosts bubble {@code bubbleId} held after the send phase of the last tick,
-     * counting an entity once for each sender that sent it; zero for a bubble that did not exist then. The demo's status
+     * counting an entity once for each sender that sent it; zero for a bubble that did not exist then, and for every
+     * bubble unless ghosts are exchanged ({@link Sensing}), which the demo does not. The demo's status
      * ({@code GET /api/status}) reports it per leaf.
      */
     public int ghostsHeld(UUID bubbleId) { return ghostsHeld.getOrDefault(bubbleId, 0); }
@@ -705,7 +724,8 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
      * {@code R_max + slackA + slackB} was at or above the clearance of the smaller of A and B, counted once per bubble per
      * tick, over the whole run. Past that bound the candidate set (the leaves that touch the sender's) can miss a neighbour that
      * one of the bubble's entities outside its leaf senses; see {@link Advert}. A candidate with no entities has slack 0. Only
-     * candidates are examined, and a bubble with no entities is not counted. Diagnostic: nothing is refused or stopped. Zero in an
+     * candidates are examined, and a bubble with no entities is not counted. Nothing is counted unless ghosts are exchanged:
+     * a shared index has no candidates and misses no neighbour. Diagnostic: nothing is refused or stopped. Zero in an
      * ordinary run. The first time for each bubble is logged at error.
      */
     public long slackBeyondClearance() { return slackBeyondClearance.get(); }
@@ -803,10 +823,11 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
         listener.finished(Phase.SNAPSHOT);
 
         // Advertise and send run after the snapshot phase, so every box they read is this tick's.
+        var mode = sensing;
         var exchanged = exchange;
         exchanged.clear();
         listener.started(Phase.ADVERTISE);
-        if (ghostsEnabled) {
+        if (mode == Sensing.EXCHANGED) {
             advertise(snapshots, exchanged);
         }
         listener.finished(Phase.ADVERTISE);
@@ -814,15 +835,17 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
         listener.started(Phase.SEND);
         var held = new HashMap<UUID, Integer>();
         var sent = new HashMap<UUID, Integer>();
-        if (ghostsEnabled) {
+        if (mode == Sensing.EXCHANGED) {
             sendBatches(snapshots, exchanged, sent);
             receiveBatches(snapshots, exchanged, held, cellSide);
+        } else if (mode == Sensing.SHARED) {
+            share(snapshots, cellSide);
         }
         ghostsHeld = Map.copyOf(held);
         ghostsSent = Map.copyOf(sent);
         listener.finished(Phase.SEND);
 
-        // Sense: every entity decides its next velocity from its bubble's snapshot. Nothing is written.
+        // Sense: every entity decides its next velocity from the snapshots. Nothing is written.
         listener.started(Phase.SENSE);
         var decisions = new ArrayList<Decision>();
         for (var snapshot : snapshots) {
@@ -990,8 +1013,28 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
     }
 
     // ---------------------------------------------------------------------------------------------
-    // Ghost exchange (RDR-024 step 3b)
+    // Sensing across bubbles: one shared index, or the ghost exchange (RDR-024 step 3b)
     // ---------------------------------------------------------------------------------------------
+
+    /**
+     * Has the entities of every bubble sense one index over all the snapshots. The records are the snapshots' own, read
+     * only, so nothing is copied. An entity finds in it exactly what its own snapshot merged with its bubble's ghosts
+     * would answer, as long as each id is held by one bubble. An id held by two, which only a bug can cause, is sensed
+     * twice, where the exchange hides one of the copies. The leaves are taken in key order, so the copies always come in the
+     * same order, whichever leaf the tick visits first.
+     */
+    private static void share(List<Snapshot> snapshots, float cellSide) {
+        var records = new ArrayList<EnhancedBubble.EntityRecord>();
+        var byKey = new ArrayList<>(snapshots);
+        byKey.sort((a, b) -> a.key().compareTo(b.key()));
+        for (var snapshot : byKey) {
+            records.addAll(snapshot.frozen().records());
+        }
+        var all = BubbleSnapshot.ofOwned(records, cellSide);
+        for (var snapshot : snapshots) {
+            snapshot.sensed = all;
+        }
+    }
 
     /**
      * The test the {@link #slackBeyondClearance()} counter applies to a pair of leaves A and B:
@@ -1135,15 +1178,15 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
     // Movement and ownership
     // ---------------------------------------------------------------------------------------------
 
-    /** One entity's decision: its velocity from what it senses in its bubble's snapshot. Reads the snapshot only. */
+    /** One entity's decision: its velocity from what it senses. Reads the snapshots only. */
     private Decision sense(Snapshot snapshot, EnhancedBubble.EntityRecord record) {
         var id       = record.id();
         var position = record.position();
         var behavior = behaviorOf.get(record.type());
 
-        // What the entity senses: its own bubble as it was when the tick began, out to the radius its record
+        // What the entity senses: the bubbles as they were when the tick began, out to the radius its record
         // carries, with a random stream that depends on the run seed, its id and this tick only.
-        // An entity that declares a radius of zero senses its own bubble only and never reads a ghost. What it
+        // An entity that declares a radius of zero senses its own bubble only. What it
         // remembers is its own record's, so it comes with the entity whichever bubble owns it.
         var source = record.sensingRadius() > 0f ? snapshot.sensed : snapshot.frozen();
         var perception = Perception.of(source, id, position, record.sensingRadius(), tick, config.seed(),
