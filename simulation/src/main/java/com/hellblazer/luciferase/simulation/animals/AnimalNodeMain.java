@@ -20,6 +20,9 @@ import com.hellblazer.luciferase.simulation.consensus.choam.OwnershipNode;
 import com.hellblazer.luciferase.simulation.consensus.choam.StateMail;
 import com.hellblazer.luciferase.simulation.consensus.ownership.EntityState;
 import com.hellblazer.luciferase.simulation.consensus.ownership.PlacementEntry;
+import com.hellblazer.luciferase.simulation.consensus.ownership.RegionState;
+import com.hellblazer.luciferase.simulation.consensus.ownership.SavePart;
+import com.hellblazer.luciferase.simulation.consensus.ownership.SavedWorld;
 import com.hellblazer.luciferase.simulation.viz.PredatorPreyGridSimulation;
 import com.hellblazer.luciferase.simulation.viz.PredatorPreyGridSimulation.Config;
 
@@ -38,7 +41,9 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
@@ -46,22 +51,28 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BooleanSupplier;
+import java.util.stream.Collectors;
 
 /**
  * One node of the predator/prey world, as a process of its own.
  *
  * <pre>
- * prepare DIR nodes=HOST:PORT,HOST:PORT,... [setting=value ...]   makes the plan and the nodes' identities
+ * prepare DIR nodes=HOST:PORT,HOST:PORT,... [from=SAVE] [setting=value ...]   makes the plan and the nodes' identities
  * run DIR INDEX [bind=HOST:PORT] [starts=SECONDS] [camera=FILE]   is one node, until it is stopped
  * check DIR [absent=INDEX,...]                                    whether an animal was lost or doubled
+ * complete SAVES [mark=NAME]                                      makes saves of the parts of all nodes
  * </pre>
  *
  * A node may be stopped and run again. If the first start fails on some nodes after they have all seen each other, or if all
- * nodes stop, the group does not form again: prepare a new world.
+ * nodes stop, the group does not form again: prepare a new world, from a save if there is one.
  * {@code camera} is a socket file, at which a camera server on the same machine can follow the animals of this node.
  * A machine needs the plan and the directory of its own node only. The animals stand still from when a file
  * {@value #REST} is in the node's directory: with that on all nodes, and some seconds later, their records can be checked.
  * With a file {@value #EMPTY} there the node gives its animals to the others, for the machine to be taken out.
+ * <p>
+ * Every few minutes each node writes its part of a save ({@link AnimalSaves}). A file {@value StopFile#STOP} in the directory
+ * of one node stops the whole world with a last save, and it goes on once that file is taken away. To stop a process does
+ * neither.
  */
 public final class AnimalNodeMain {
 
@@ -72,7 +83,6 @@ public final class AnimalNodeMain {
     private static final Duration ASK_AGAIN = Duration.ofSeconds(30);
     private static final String   ANIMALS   = "luciferase.simulation.Animals";
     private static final int      CELL_EDGE = 512;
-    private static final int      GROUPS    = 12;
     /** As in RDR-025, "Distance limit", for cells of 512. */
     private static final float    DISTANCE_LIMIT = 74;
     private static final Duration TICK      = Duration.ofMillis(PredatorPreyGridSimulation.TICK_MS);
@@ -93,7 +103,11 @@ public final class AnimalNodeMain {
     private final Path                     camera;
     private final boolean                  again;
     private final AnimalRecords            records;
+    /** What the world begins from, or null. */
+    private final SavedWorld               save;
     private final Config                   config;
+    private final AnimalSaves              saves;
+    private final StopFile                 stopFile;
     private final AnimalRegions            regions;
     private final CountDownLatch           stop   = new CountDownLatch(1);
     private final CountDownLatch           ended  = new CountDownLatch(1);
@@ -113,6 +127,10 @@ public final class AnimalNodeMain {
     private          boolean               emptied;
     /** When the node last asked for regions, or null. */
     private          Long                  asked;
+    /** The world stood still after a last save when this was last looked at. */
+    private          boolean               stood;
+    /** The regions that were in this node's part of the newest save. */
+    private volatile Set<UUID>             inPart = Set.of();
     private volatile boolean               moving;
     /** Told to rest, and not stopped. */
     private volatile boolean               resting;
@@ -132,7 +150,11 @@ public final class AnimalNodeMain {
         refuse(options);
         this.records = new AnimalRecords(AnimalPlan.node(world, index), clock);
         this.again = records.again();
-        this.config = config(plan);
+        this.save = plan.save(world).orElse(null);
+        this.config = plan.config(Optional.ofNullable(save), world);
+        this.saves = new AnimalSaves(AnimalPlan.node(world, index),
+                                     PredatorPreyGridSimulation.recordOf(config).toByteString(), records::note);
+        this.stopFile = new StopFile(AnimalPlan.node(world, index), clock);
         this.regions = new AnimalRegions(config.worldSize(), CELL_EDGE);
     }
 
@@ -149,8 +171,9 @@ public final class AnimalNodeMain {
                 if (nodes == null) {
                     usage();
                 }
+                var from = options.remove("from");
                 Files.createDirectories(directory);
-                AnimalPlan.prepare(directory, List.of(nodes.split(",")), options);
+                AnimalPlan.prepare(directory, List.of(nodes.split(",")), options, from == null ? null : Path.of(from));
             }
             case "run" -> {
                 if (rest.isEmpty()) {
@@ -166,17 +189,36 @@ public final class AnimalNodeMain {
                 refuse(options);
                 var without = new HashSet<Integer>();
                 Arrays.stream(absent.split(",")).filter(s -> !s.isEmpty()).map(Integer::valueOf).forEach(without::add);
-                var outcome = AnimalRecords.check(directory, AnimalPlan.read(directory).members().size(), without);
+                var plan = AnimalPlan.read(directory);
+                var first = plan.save(directory).map(s -> s.entities().keySet()).orElse(Set.of());
+                var outcome = AnimalRecords.check(directory, plan.members().size(), without, first);
                 System.out.println(outcome);
                 System.exit(outcome.sound() ? 0 : 1);
+            }
+            case "complete" -> {
+                var options = options(rest);
+                var mark = options.remove("mark");
+                refuse(options);
+                System.exit(complete(directory, mark) ? 0 : 1);
             }
             default -> usage();
         }
     }
 
+    /** @return whether that mark is a save now, or the newest if none is named */
+    private static boolean complete(Path directory, String mark) throws IOException {
+        var found = AnimalSaves.complete(directory);
+        found.forEach((name, it) -> System.out.println((it.save() ? "save " : "no save ") + name + " " + it.what()));
+        var asked = mark != null ? found.get(mark) : found.isEmpty() ? null : found.lastEntry().getValue();
+        if (asked == null) {
+            System.out.println("no part of " + (mark == null ? "any save" : mark) + " in " + directory);
+        }
+        return asked != null && asked.save();
+    }
+
     private static void usage() {
-        System.err.println("usage: prepare DIR nodes=HOST:PORT,... [setting=value...] | run DIR INDEX [bind=HOST:PORT]"
-                           + " [starts=SECONDS] [camera=FILE] | check DIR [absent=INDEX,...]");
+        System.err.println("usage: prepare DIR nodes=HOST:PORT,... [from=SAVE] [setting=value...] | run DIR INDEX [bind=HOST:PORT]"
+                           + " [starts=SECONDS] [camera=FILE] | check DIR [absent=INDEX,...] | complete SAVES [mark=NAME]");
         System.exit(64);
     }
 
@@ -196,13 +238,6 @@ public final class AnimalNodeMain {
             options.put(parts[0], parts[1]);
         }
         return options;
-    }
-
-    private static Config config(AnimalPlan plan) {
-        var demo = Config.defaults();
-        return new Config(plan.seed(), demo.worldSize(), GROUPS, plan.number("prey"), demo.groupSpread(),
-                          plan.number("scattered"), plan.number("hunters"), demo.splitThreshold(), demo.collapseThreshold(),
-                          demo.topologyCheckInterval(), demo.minAgeTicks(), demo.maxRefinementLevels());
     }
 
     /** @return what the process is to end with */
@@ -240,16 +275,22 @@ public final class AnimalNodeMain {
             throw new UncheckedIOException(e);
         }
         var log = new ChoamOwnershipLog(blocks, plan.time("timeout"));
-        var settings = new AnimalWorld.Settings(plan.seed(), config.worldSize(), config.ecology(), TICK.toMillis() / 1000f,
+        var settings = new AnimalWorld.Settings(config.seed(), config.worldSize(), config.ecology(), TICK.toMillis() / 1000f,
                                                 DemoScale.HUNTER_BURST, DISTANCE_LIMIT, plan.number("lag"), plan.number("patience"));
         long run = clock.currentTimeMillis();
         animals = new AnimalNode(self, run, 0, settings,
                                      PredatorPreyGridSimulation.behaviours(config), regions, this::tell, this::stepped);
         var node = new OwnershipNode(self, log, animals, (from, to, message) -> network.send(to, message), plan.recovery(),
-                                     new SecureRandom().nextLong(), clock, new OwnershipNode.Watch() {
+                                     plan.saves(), new SecureRandom().nextLong(), clock, new OwnershipNode.Watch() {
             @Override
             public void over(Digest gone, long run) {
                 records.note("over", plan.members().indexOf(gone));
+            }
+
+            @Override
+            public void saved(SavePart part) {
+                inPart = part.held().regions().stream().map(RegionState::region).collect(Collectors.toSet());
+                saves.write(part);
             }
         });
         NetworkNode member = null;
@@ -277,6 +318,7 @@ public final class AnimalNodeMain {
             if (member != null) {
                 member.close();
             }
+            saves.close();
             if (feed != null) {
                 feed.close();
             }
@@ -318,24 +360,34 @@ public final class AnimalNodeMain {
         if (!reach("view", () -> again ? member.members().contains(self) : member.members().equals(all))) {
             return false;
         }
+        if (save != null) {
+            records.peopled(); // the others would take them from the save in its stead
+        }
         records.joined();
         member.choam().start();
         if (!reach("active", () -> member.choam().active())) {
             return false;
         }
         log.attach(member);
-        node.attach(() -> GroupMember.members(member.view().getContext()), regions.placement(plan.members()));
+        node.attach(() -> GroupMember.members(member.view().getContext()), regions.placement(plan.members()), save);
         tick(node);
         if (!reach("open", node::open)) {
             return false;
         }
-        if (!again) {
+        if (save != null) {
+            if (!reach("loaded", () -> !node.loading())) {
+                return false;
+            }
+        } else if (!again) {
             populate(node);
             records.peopled();
         }
         // before that an animal could leave for a node that has not begun
         if (!reach("moving", () -> node.opened(all))) {
             return false;
+        }
+        if (!node.standing()) {
+            saves.goesOn(); // it may have gone on while this node was down
         }
         moving = true;
         ticker.scheduleAtFixedRate(() -> sound(() -> sample(log, node, animals, member)), 1, 1, TimeUnit.SECONDS);
@@ -462,6 +514,26 @@ public final class AnimalNodeMain {
         }
     }
 
+    private void stopOrGoOn(OwnershipNode node, boolean stands) {
+        try {
+            switch (stopFile.look(stands)) {
+                case STAND_STILL -> {
+                    records.note("phase", "stopping");
+                    node.standStill();
+                }
+                case GO_ON -> {
+                    records.note("phase", "goingOn");
+                    node.goOnAgain();
+                }
+                case COMPLAIN -> records.note("notStopped", "the log has not taken the stop in: does it have a majority?");
+                case NOTHING -> {
+                }
+            }
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
     private void sample(ChoamOwnershipLog log, OwnershipNode node, AnimalNode animals, NetworkNode member) {
         CompletableFuture<Void> failure = member.failure();
         if (failure.isDone()) {
@@ -471,7 +543,22 @@ public final class AnimalNodeMain {
         if (node.failure() != null) {
             throw new IllegalStateException("a block could not be applied: " + node.failure());
         }
-        if (moving) {
+        boolean stands = node.standing();
+        if (stands != stood) {
+            stood = stands;
+            records.note("phase", stands ? "standing" : "going");
+            if (!stands) {
+                saves.goesOn();
+                records.moving();
+            }
+        }
+        stopOrGoOn(node, stands);
+        if (stands && node.open() && !inPart.containsAll(node.regions())) {
+            // A node died before the stop, or after it. That save may lack what this one has now, so there has to be another.
+            records.note("phase", "savingAgain");
+            node.save();
+        }
+        if (moving && !stands) {
             share(node);
         }
         if (moving && Files.exists(AnimalPlan.node(directory, index).resolve(REST))) {
@@ -486,7 +573,7 @@ public final class AnimalNodeMain {
                                + busy.getAndSet(0) / made / 1_000 + " latestMs=" + latest.getAndSet(0) / 1_000_000
                                + " decisionMs=" + (decisions.isEmpty() ? "-" : decisions.get(decisions.size() / 2) / 1_000_000)
                                + " vacant=" + member.seats().map(s -> s.vacant().size()).orElse(-1));
-        if (resting) {
+        if (resting || stands) {
             log.lock().lock();
             try {
                 records.held(animals.ids());

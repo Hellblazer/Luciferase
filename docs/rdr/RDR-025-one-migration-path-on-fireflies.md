@@ -2245,7 +2245,9 @@ As built on the nodes (`OwnershipNode`):
   their leases until they are stopped. If the save fails, a batch with *go on* sets
   the world going again. Whether the world stands is in the maps and in their
   checkpoint. Two operators who ask two nodes for a stop and for going on at the
-  same time get them in the order of the log.
+  same time get them in the order of the log. The regions of a node that is dead are
+  taken over while the world stands, and a save asked for after that is a last save
+  as well.
 - *Writing it down* (`ClusterSaveFiles`). A node hands its part to its program,
   which writes it on another thread, with a checksum, into a folder that is named
   after the mark. When the parts of all nodes that the maps at the mark ask for are
@@ -2279,10 +2281,13 @@ undecided and one node dead, load into clusters of four to seven nodes with ever
 entity one step on from where it was saved, and so do worlds whose regions are of
 another size. Nodes that die or start again during the loading are covered too. On
 CHOAM, in one process, with 200 entities: five nodes of which one dies, then four;
-and four, then five. Not tested: separate machines, and a save of many entities.
+and four, then five. By hand, `AnimalNodeMain` with a process for each node: 245
+animals on five nodes, then on six. Not tested: separate machines, and a save of
+many entities.
 
-Not built: bringing the parts of different machines into one folder, how long saves
-are kept, and the commands for a stop, an upgrade and a start from a save. A program
+`simulation/doc/ANIMAL_NODES.md` has the commands of `AnimalNodeMain` for a stop, for
+making a save of the parts and for a start from it. Not built: a way of its own to
+bring the parts of different machines together, and how long saves are kept. A program
 that keeps more than entities, like the counters of the predator/prey run, gives it
 as settings that are alike on all nodes; what differs between nodes has no place
 in a save yet.

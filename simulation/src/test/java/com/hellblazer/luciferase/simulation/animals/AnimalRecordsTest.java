@@ -56,7 +56,7 @@ class AnimalRecordsTest {
     }
 
     private Outcome check(Integer... absent) throws IOException {
-        return AnimalRecords.check(world, 2, Set.of(absent));
+        return AnimalRecords.check(world, 2, Set.of(absent), Set.of());
     }
 
     @Test
@@ -111,6 +111,26 @@ class AnimalRecordsTest {
         assertTrue(check().sound());
         write(1);
         assertThrows(IOException.class, this::check);
+    }
+
+    @Test
+    void thoseOfTheSaveCountAsBorn() throws IOException {
+        write(1, "eaten s2");
+        held(0, "a", "b", "c", "s1");
+        held(1, "d");
+        assertTrue(AnimalRecords.check(world, 2, Set.of(), Set.of("s1", "s2")).sound());
+        assertEquals(Set.of("s3"), AnimalRecords.check(world, 2, Set.of(), Set.of("s1", "s2", "s3")).missing());
+    }
+
+    @Test
+    void whatWasHeldBeforeTheWorldWentOnIsForgotten() throws IOException {
+        try (var records = new AnimalRecords(AnimalPlan.node(world, 0), clock)) {
+            records.held(Set.of("a", "b", "c"));
+            held(1, "d");
+            assertTrue(check().sound());
+            records.moving();
+            assertThrows(IOException.class, this::check);
+        }
     }
 
     @Test

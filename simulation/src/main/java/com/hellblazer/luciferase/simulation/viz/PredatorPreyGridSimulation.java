@@ -655,6 +655,19 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
     }
 
     private PredatorPreyRun runRecord() {
+        return recordOf(config).toBuilder()
+                              .setInitialPrey(initialPrey)
+                              .setInitialHunters(initialHunters)
+                              .setCatches(catches.get())
+                              .setContestedStrikes(contestedStrikes.get())
+                              .setPreyBorn(preyBorn.get())
+                              .setHuntersBorn(huntersBorn.get())
+                              .setStarved(starved.get())
+                              .build();
+    }
+
+    /** The configuration as a save has it, without the counts of what has happened in the world. */
+    public static PredatorPreyRun recordOf(Config config) {
         var e = config.ecology();
         return PredatorPreyRun.newBuilder()
                               .setSeed(config.seed())
@@ -679,17 +692,11 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
                                                              .setBirthCompany(e.birthCompany())
                                                              .setPreyBirthChance(e.preyBirthChance())
                                                              .setPreyBirthCrowd(e.preyBirthCrowd()))
-                              .setInitialPrey(initialPrey)
-                              .setInitialHunters(initialHunters)
-                              .setCatches(catches.get())
-                              .setContestedStrikes(contestedStrikes.get())
-                              .setPreyBorn(preyBorn.get())
-                              .setHuntersBorn(huntersBorn.get())
-                              .setStarved(starved.get())
                               .build();
     }
 
-    private static Config configOf(PredatorPreyRun run) {
+    /** @throws IllegalArgumentException no simulation can run with it */
+    public static Config configOf(PredatorPreyRun run) {
         var e = run.getEcology();
         return new Config(run.getSeed(), run.getWorldSize(), run.getGroupCount(), run.getPreyPerGroup(), run.getGroupSpread(),
                           run.getScatteredPrey(), run.getPredators(), run.getSplitThreshold(), run.getCollapseThreshold(),

@@ -171,6 +171,15 @@ public final class ClusterSaveFiles {
         }
     }
 
+    /**
+     * Copies the save, without the nodes' parts that it was made of, to a folder of its own.
+     *
+     * @throws java.nio.file.FileAlreadyExistsException there is a save already
+     */
+    public static void copy(Path folder, Path to) throws IOException {
+        WorldSaveFiles.copy(folder, to);
+    }
+
     private static OwnershipMaps maps(Path folder, Part part) throws IOException {
         try {
             return OwnershipMaps.restore(part.part().maps().toByteArray(), part.part().height());

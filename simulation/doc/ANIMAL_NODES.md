@@ -43,6 +43,7 @@ Settings are given to `prepare` as `name=value`; times are in ms:
 | `broadcast` | 100 | between two rounds in which blocks are passed on |
 | `batch` | 60 | between two batches of a producer; lower costs processor time |
 | `timeout` | 5000 | after which a submission to the log is made again |
+| `saves` | 300000 | between two saves of the running world |
 
 ## Run it
 
@@ -64,10 +65,52 @@ A node writes its births, deaths and a line a second to `world/node-<i>/records-
 - **To take a machine out** without a stop, make the file `empty` in its node's directory (`touch world/node-0/empty`).
   The node gives all its animals to the others and writes `phase emptied` to its records when it has none left; then stop
   it. Without the file it asks for animals again.
-- **All nodes stopped:** the group does not form again. Prepare a new world. The same is true if the first start fails on
-  some nodes after they have all seen each other.
+- **All nodes stopped:** the group does not form again. Prepare a new world, from a save if there is one. The same is true
+  if the first start fails on some nodes after they have all seen each other.
 - **A node that cannot keep up** leaves ticks out, so its animals go slower. After a long step it also waits a third of the
   time the step took, for its log to keep up. Otherwise its lease would run out and all its animals would stand still.
+
+## Save it, stop it and start it again
+
+While the world runs, each node writes its part of a save every five minutes (`saves`), into a directory for each save:
+`world/node-<i>/saves/<mark>/node-<digest>.pb`. A part has another name until it is whole, and holds no keys. Copy the parts
+to another machine soon: a disk that is lost takes its part of each save with it. Nothing deletes old ones yet.
+
+**To stop the world** without losing anything:
+
+1. Make the file `stop` in the directory of one node (`touch world/node-0/stop`). All animals stand still, and stay so if a
+   node starts again.
+2. When a node has written its part of this last save, the file `stopped` in its directory has the name of the mark. The
+   records of node 0 say `notStopped` if the log doesn't take the stop in within 30 seconds, as when most nodes are down;
+   then only an earlier save is left.
+3. Bring the parts together and make a save of them. The parts of a mark have different names, so the directories can be
+   copied over one another:
+
+   ```bash
+   for i in 0 1 2 3 4; do rsync -a machine-$i:world/node-$i/saves/ saves/; done
+   ./animal-node complete saves mark=<mark>
+   ```
+
+   It ends with 0 if that mark is a whole save now, and otherwise says which nodes' parts are missing or what is damaged.
+   Without `mark` it looks at the newest. Use the build that wrote the parts.
+4. Stop the processes once the save is whole, and not before.
+
+To go on instead, delete the file `stop`. Stopping a process with a TERM never stops the world.
+
+If a node is dead, the others take over its animals also while the world stands still. The nodes that get them then save once
+more, so their `stopped` names a newer mark: do step 3 again with that one. The mark that sorts last is the newest.
+
+**To start a new world from a save**, with the same or another number of nodes and the same or a newer build:
+
+```bash
+./animal-node prepare next nodes=10.0.0.1:7000,... from=saves/<mark>
+```
+
+Copy `next/save` to every machine beside the plan. The animals, their ids, the seed and the numbers of animals are those of
+the save; the other settings can be given. Never run the old world and the new one as if they were one: before the new one
+goes on, the old one has to stand still or be gone. To go back, stop the new one and delete `stop` in the old.
+
+A build that doesn't know the format of a save refuses it.
 
 ## Watch it
 
@@ -91,6 +134,8 @@ server have to be of the same build. A node that has no region, as after others 
 2. After some seconds each node has listed the animals it holds in `held.txt`.
 3. Collect the `node-<i>` directories in one place and run `./animal-node check world`, with `absent=2` if node 2 died
    for good. Its records are needed too.
+
+After a `stop` the same can be checked without `rest`. A world that began from a save is checked against that save.
 
 The check counts all births and deaths against what is held. It ends with 0 if no animal is missing, back from the dead
 or on two nodes. It leaves out what a dead node did in its last 3 seconds.
