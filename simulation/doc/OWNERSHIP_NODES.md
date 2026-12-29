@@ -92,6 +92,10 @@ echo 2027-01-05T18:00:00Z > world/node-0/until
 
 At that instant the entities stop. After `settle=SECONDS` (30) more, each node writes what it holds and ends.
 
+Take out one node at a time, and the next only when the last `committee` line of the records names nobody as `vacant`. A
+node that was away while the committee was chosen has no say in it until the next is chosen, also when it is back, and
+if one more goes in that time, the log can stand still until that one is back.
+
 To take a node out, send it TERM, or KILL for a crash. It may be started again with the same command, and is then the
 same member with the blocks and the view votes it had (`blocks` and `view.votes` in its directory). Never start a node
 from an older copy of its directory. Wait until the others have left it out: the last `view` line of their records no

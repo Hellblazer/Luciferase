@@ -1555,6 +1555,17 @@ again, with the old identity or a new one (from 0.5.2; `E3MembershipLossTest`,
 stands. How many of five or more may stop together on 0.5.5 is not established
 here.
 
+Added on 2026-12-29: five members also tolerate one loss after another only once
+the committee has been chosen anew in between. The four seats of the committee
+that orders the log are given for one of its terms. A member that cannot be
+reached while the committee is chosen gets a seat without a key
+(`ViewAssembly.complete` in Delos) and has no say for that whole term, also when
+it is back a second later. If another member dies in that term, two of the four
+seats are silent, nothing is decided, and so no next committee is chosen either:
+the log stands still until the dead one comes back, though four of five nodes
+run. A takeover does not help, since it needs the log. `NetworkNode.seats` tells
+which seats have no key, and a node writes them down with each committee.
+
 #### Taking over a dead node's entities
 
 Added on 2026-12-28 (owner; see "Decisions by the owner, 2026-12-28"). The rules

@@ -51,6 +51,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class OwnershipNodesTest {
 
     private static final int     NODES       = 5;
+    private static final Pattern NOISE       = Pattern.compile("Get key event|block: EXECUTIONS|Publishing: EXECUTIONS|Executing");
     /** A hang guard for each wait: five JVMs share a CI runner's few cores. */
     private static final Duration WITHIN     = Duration.ofSeconds(90);
     private static final Pattern VIEW        = Pattern.compile("\"kind\":\"view\".*\"nodes\":\\[([0-9,]*)]");
@@ -164,6 +165,7 @@ class OwnershipNodesTest {
 
         // one that the others vote out while it runs: it is suspended until they have left it out, and joins them again
         var silent = killed - 1;
+        everySeatHasAKey();
         signal("STOP", silent);
         try {
             await("the others to leave the silent one out", () -> all(i -> i == silent || !lastView(i).contains(silent)));
@@ -180,6 +182,7 @@ class OwnershipNodesTest {
               () -> moves(records(silent)) > there + 2 && handedOver(records(0)) > elsewhere + 2);
 
         var gone = NODES - 1;
+        everySeatHasAKey();
         processes.remove(gone).destroyForcibly().waitFor();
         await("the others to take over from the one that does not come back", () -> all(i -> i == gone || ended(
         gone).stream().allMatch(run -> records(i).stream().anyMatch(l -> l.contains("\"over\"") && l.contains(run)))));
@@ -205,6 +208,17 @@ class OwnershipNodesTest {
         assertEquals(Set.of(0, 1, 2, 3), outcome.finals(), outcome.report());
         assertEquals(100, outcome.running(), outcome.report());
         assertTrue(outcome.handovers() > 10, outcome.report());
+    }
+
+    /**
+     * Wait for a committee without a vacant seat ({@link NetworkNode.Seats}). A node that was away while the committee was
+     * chosen has no say in it when it is back, and the four seats tolerate one such: the log would stop with the next
+     * node that dies.
+     */
+    private void everySeatHasAKey() {
+        await("a committee in which every seat has a key", () -> all(
+        i -> records(i).stream().filter(l -> l.contains("\"kind\":\"committee\"")).reduce((a, b) -> b).orElse("").contains(
+        "\"vacant\":[]")));
     }
 
     /** The runs that the node had begun by the first call for it, as its records name them. */
@@ -284,12 +298,15 @@ class OwnershipNodesTest {
         return IntStream.range(0, NODES).mapToObj(i -> "%n--- node %d%n%s".formatted(i, output(i))).reduce("", String::concat);
     }
 
-    /** The end of what the node printed. */
+    /** The end of what the node printed, without what Delos says all the time, and its last committees. */
     private String output(int index) {
         var file = directory(index).resolve("output.log");
         try {
             var lines = Files.exists(file) ? Files.readAllLines(file) : List.<String>of();
-            return String.join("\n", lines.subList(Math.max(0, lines.size() - 25), lines.size()));
+            var told = lines.stream().filter(l -> !NOISE.matcher(l).find()).toList();
+            var committees = records(index).stream().filter(l -> l.contains("\"kind\":\"committee\"")).toList();
+            return String.join("\n", told.subList(Math.max(0, told.size() - 40), told.size())) + "\n" + String.join(
+            "\n", committees.subList(Math.max(0, committees.size() - 3), committees.size()));
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }
