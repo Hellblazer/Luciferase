@@ -191,6 +191,14 @@ message ConfirmedBackup {
     BackupRecord backup = 2;
 }
 
+// What a batch says about the whole world.
+enum WorldMark {
+    MARK_NONE = 0;
+    MARK_SAVE = 1;                               // every node writes down its part of the world here
+    MARK_STOP = 2;                               // the same, and no node runs an entity from here on
+    MARK_GO_ON = 3;                              // they run again
+}
+
 message BatchRecord {
     uint32 format = 1;
     MemberDigest node = 2;
@@ -207,7 +215,9 @@ message BatchRecord {
     repeated ReleaseRecord releases = 13;
     repeated SilentRecord silent = 14;
     RegionItemsRecord regions = 15;
-    bool save = 16;                         // a save mark: every node writes down its part of the world here
+    reserved 16;                            // format 5: whether it is a save mark
+    WorldMark mark = 17;
+    MemberDigest loads = 18;                // batch 0 with a seed only: the save that fills the regions
 }
 
 // The state message. It goes from the node that gave the entity away to its owner and is not in the log. Either
@@ -324,4 +334,13 @@ message Checkpoint {
     repeated TombstoneRecord tombstones = 3;
     repeated NodeRunRecord nodes = 4;
     repeated PlacementRecord placement = 5;
+    bool standing = 6;                      // no node runs an entity
+    MemberDigest loaded = 7;                // the save the world began from; absent if it began empty
+    repeated LoadingRecord loading = 8;     // absent: the world is not being loaded
+}
+
+// A region that is to be filled from the save, and is not in a confirmed backup of its host yet.
+message LoadingRecord {
+    BubbleId region = 1;
+    uint64 height = 2;                      // of the block that seeded it
 }

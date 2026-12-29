@@ -177,10 +177,10 @@ class WorldSaveFilesTest {
         Files.write(folder.resolve(WorldSaveFiles.partName(0)), bytes);
         var file = ManifestFile.parseFrom(Files.readAllBytes(folder.resolve(WorldSaveFiles.MANIFEST)));
         var manifest = Manifest.parseFrom(file.getManifest()).toBuilder();
-        manifest.getPartsBuilder(0).setSha256(WorldSaveFiles.sha256(bytes));
+        manifest.getPartsBuilder(0).setSha256(SafeFiles.sha256(bytes));
         var changed = manifest.build().toByteString();
         Files.write(folder.resolve(WorldSaveFiles.MANIFEST),
-                    file.toBuilder().setManifest(changed).setSha256(WorldSaveFiles.sha256(changed.toByteArray())).build()
+                    file.toBuilder().setManifest(changed).setSha256(SafeFiles.sha256(changed.toByteArray())).build()
                         .toByteArray());
     }
 

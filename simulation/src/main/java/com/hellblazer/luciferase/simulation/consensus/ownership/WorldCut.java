@@ -17,7 +17,7 @@ import java.util.TreeSet;
 import java.util.UUID;
 
 /**
- * The whole world at one place in the log (RDR-025, "Saving a world"): where the log has a save mark ({@link Batch#save}),
+ * The whole world at one place in the log (RDR-025, "Saving a world"): where the log has a save mark ({@link Batch.Mark#SAVE}),
  * each node writes down what it has, and the parts are put together here. The nodes come to the mark at different times and
  * do not stop for it.
  * <p>
@@ -50,7 +50,7 @@ public record WorldCut(long height, Map<String, Saved> entities, Set<String> lea
     /**
      * A region or an entity whose state is in no part.
      *
-     * @param region the region
+     * @param region the region; null if it is only that the node writes a part and it is not there
      * @param entity the entity, or null if the whole region is missing
      * @param node   the node that has to have it: its part is not there, or its run has ended and another node has not
      *               taken over from it yet

@@ -47,7 +47,15 @@ public final class OwnershipCodec {
         if (!batch.regions().equals(RegionItems.NONE)) {
             record.setRegions(regions(batch.regions()));
         }
-        record.setSave(batch.save());
+        record.setMark(switch (batch.mark()) {
+            case NONE -> WorldMark.MARK_NONE;
+            case SAVE -> WorldMark.MARK_SAVE;
+            case STOP -> WorldMark.MARK_STOP;
+            case GO_ON -> WorldMark.MARK_GO_ON;
+        });
+        if (batch.loads() != null) {
+            record.setLoads(digest(batch.loads()));
+        }
         return record.build().toByteArray();
     }
 
@@ -69,14 +77,21 @@ public final class OwnershipCodec {
                          new BatchId(digest(record.getNode()), record.getRun(), record.getSequence()),
                          record.getPadding(),
                          record.getPlacementList().stream().map(OwnershipCodec::placement).toList(),
+                         record.hasLoads() ? digest(record.getLoads()) : null,
                          record.hasViewId() ? digest(record.getViewId()) : null, record.getTick(),
                          record.getMovesList().stream().map(OwnershipCodec::move).toList(),
                          record.getRemovalsList().stream().map(OwnershipCodec::removal).toList(),
                          record.getArrivalsList().stream().map(OwnershipCodec::arrival).toList(),
                          record.getReleasesList().stream().map(OwnershipCodec::release).toList(),
                          record.getSilentList().stream().map(OwnershipCodec::silent).toList(),
-                         record.hasRegions() ? regions(record.getRegions()) : RegionItems.NONE, record.getSave(),
-                         record.getSeen());
+                         record.hasRegions() ? regions(record.getRegions()) : RegionItems.NONE,
+                         switch (record.getMark()) {
+                             case MARK_NONE -> Batch.Mark.NONE;
+                             case MARK_SAVE -> Batch.Mark.SAVE;
+                             case MARK_STOP -> Batch.Mark.STOP;
+                             case MARK_GO_ON -> Batch.Mark.GO_ON;
+                             case UNRECOGNIZED -> throw new IllegalArgumentException("an unknown mark");
+                         }, record.getSeen());
     }
 
     /** The bytes of what one node sends another beside the log. */
@@ -402,6 +417,14 @@ public final class OwnershipCodec {
     private static Silent silent(SilentRecord record) {
         return new Silent(digest(record.getNode()), record.getRun(), record.getBeats(),
                           record.getByOperator());
+    }
+
+    public static MemberDigest member(Digest node) {
+        return digest(node);
+    }
+
+    public static Digest member(MemberDigest record) {
+        return digest(record);
     }
 
     static MemberDigest digest(Digest digest) {

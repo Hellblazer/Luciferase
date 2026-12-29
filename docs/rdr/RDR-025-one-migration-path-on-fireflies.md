@@ -601,7 +601,8 @@ things below have changed too: see "What the rules by region replace".
 | `removals` | A list of removals |
 | `arrivals` | A list of entries that say *arrived*: the sender owns the entity and has its state |
 | `releases` | A list of entries that say *release*: nobody will send the state of the entity any more |
-| `save` | Whether the batch is a save mark (since `format` 5). It changes no map. See "Saving a world" |
+| `loads` | In a batch 0 with a seed only: the save that the regions of the seed are filled from, named by its digest (since `format` 6). None if the world begins empty. See "Loading a world" |
+| `mark` | What the batch says about the whole world (since `format` 6; `format` 5 had a yes or no, `save`): nothing, *save*, *stop* (a last save, after which no entity runs) or *go on*. None in a batch 0. See "Saving a world" |
 | `seen` | The height of the last applied block in the copy of the maps from which the node filled the batch. Rule 5 reads it |
 
 A *move* holds the entity identifier, the *ownership version* the source
@@ -816,6 +817,14 @@ because each draws 73 random bits of its own in every millisecond in which it
 mints. A clock reading below 0, or of 2^48 milliseconds or more, does not fit
 version 7's time field and is refused. A simulation in a single process keeps
 the identifiers it has.
+
+One exception (owner, 2026-12-29, with the design of saves): a world that begins
+from a save keeps the identifiers of its entities. An identifier used again is a
+danger as long as some node still holds a state, a removal or a late message of
+its earlier life. So a save is loaded only into a new cluster: its log is empty,
+all its nodes start without stores, and it happens once, before any entity runs.
+The versions begin at 0 again. The log records which save it was, and a node that
+is given another one, or a world that runs already, refuses ("Loading a world").
 
 A plain counter under the node's member identity is not used, because the maps
 keep no highest identifier for a restarted node to go on from: an entity that
@@ -2157,15 +2166,16 @@ of a region on the wire, and any of this on more than one machine.
 
 #### Saving a world
 
-Built on 2026-12-29 as pure logic, in `format` 5. The owner approved the design of
-saves on that day. No node writes a save yet, and nothing can load one.
+Built on 2026-12-29: the rules first, in `format` 5, then the nodes and the files,
+in `format` 6. The owner approved the design of saves on that day. What is missing
+is at the end of "Loading a world".
 
 The log orders everything that moves an entity between nodes, so a place in it is
 a place at which the whole world can be written down without stopping it. This is
 a snapshot of a distributed system in the known sense, with the log in place of
 the markers on each connection.
 
-- *The mark.* A node to which a save is due sets `save` in its next batch, or
+- *The mark.* A node to which a save is due sets `mark` in its next batch, or
   submits an empty batch for it. It asks for no second mark while one of its own
   is undecided. The batch identifier names the mark. A repeated batch is ignored
   like any other, its mark with it. Batch 0 cannot be a mark.
@@ -2196,10 +2206,59 @@ way at the mark. Leaving out what is on its way, or taking the parts before the
 effects of the batch, fails them. The search in which identifiers are used again
 is not checked, because the check cannot tell the two lives of one apart.
 
-Not built: who asks for a mark and when, the last save before a planned stop,
-where the parts are kept, and loading. Loading into a new world keeps the
-identifiers, against the rule that each is minted once, and needs an amendment
-of "Entity identifiers" first.
+As built on the nodes (`OwnershipNode`):
+
+- *Who asks* (`SaveTimer`). A world can be saved every so often, by default every
+  five minutes from the last mark. The first member of the view asks for the mark.
+  Each further one asks if there is none ten seconds after the one before it was
+  due. Two marks do no harm. `OwnershipNode.save` asks at once.
+- *A planned stop* (`OwnershipNode.standStill`). The mark *stop* is a save, and from
+  it on no node runs an entity, proposes a crossing or removes anything. So the
+  save has all that ever happened. The nodes go on applying the log and renewing
+  their leases until they are stopped. If the save fails, a batch with *go on* sets
+  the world going again. Whether the world stands is in the maps and in their
+  checkpoint. Two operators who ask two nodes for a stop and for going on at the
+  same time get them in the order of the log.
+- *Writing it down* (`ClusterSaveFiles`). A node hands its part to its program,
+  which writes it on another thread, with a checksum, into a folder that is named
+  after the mark. When the parts of all nodes that the maps at the mark ask for are
+  in one folder, any program puts them together, writes the world in the format of
+  a world on one machine (`world.proto`) and its manifest last. Without a manifest
+  the folder is no save. Only the parts asked for count, so whoever does it
+  makes the same save.
+
+##### Loading a world
+
+A new cluster begins from a save. Its nodes may be others, more or fewer, and its
+regions need not be those of the save. All its nodes are given the same save.
+
+- *The log.* The batch that seeds the regions names the save. From there on each
+  region is *to be filled*, and as long as there is such a region no entity runs, no
+  region is moved and no mark counts.
+- *Filling.* Whoever hosts a region to be filled puts into it the entities whose
+  places it covers. If no region covers a place, the cell of the region that had the
+  entity decides. Since nothing runs, what the save has holds until the end: a node
+  that starts again, or that takes a region over from one that died, fills it from
+  the save again.
+- *The end.* A region is filled once its host has a confirmed backup of it from after
+  the seed, or, after a takeover, once the new host reports its arrival, which it
+  does only with such a backup. So once anything runs, no entity depends on the save
+  any more, and a node that starts again later takes nothing from it.
+- *What it needs.* Nodes with leases and backups. Without them there is nothing to
+  tell that a region is filled, and loading is refused.
+
+Tested on a log driven by hand: worlds stopped at random moments, with batches
+undecided and one node dead, load into clusters of four to seven nodes with every
+entity one step on from where it was saved, and so do worlds whose regions are of
+another size. Nodes that die or start again during the loading are covered too. On
+CHOAM, in one process, with 200 entities: five nodes of which one dies, then four;
+and four, then five. Not tested: separate machines, and a save of many entities.
+
+Not built: bringing the parts of different machines into one folder, how long saves
+are kept, and the commands for a stop, an upgrade and a start from a save. A program
+that keeps more than entities, like the counters of the predator/prey run, gives it
+as settings that are alike on all nodes; what differs between nodes has no place
+in a save yet.
 
 #### The operator's entry point
 
@@ -4313,3 +4372,7 @@ because the owner decides on them.
 - 2026-12-29: The save mark and the putting together of the nodes' parts are built
   as pure logic, in `format` 5. Added: "Saving a world". No rule on who owns an
   entity changes.
+- 2026-12-29: Nodes write their parts of a save, a world is stopped with a last
+  save, and a new cluster, of another size if need be, begins from it, in `format` 6.
+  Added: "Loading a world". "Entity identifiers" has an exception for a world that
+  begins from a save (owner).
