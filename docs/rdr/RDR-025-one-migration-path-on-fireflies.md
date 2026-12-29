@@ -1334,14 +1334,17 @@ Delos 0.5.3, 2026-12-27; figures under "Decisions by the owner, 2026-12-27"),
   Amended on 2026-12-28 for Delos 0.5.5: the figures in this point are 0.5.3's,
   with 5 epochs held, and so is what it says about losing the seat and about
   setting `epochsHeld`. CHOAM holds 50 epochs by default (0.5.4: 30; 0.5.3: 5),
-  and a member further behind takes the lost epochs from more than f of the
+  and a member that has lost epochs takes them from more than f of the
   others and goes on in the same view (Delos ADR-0014), so passing epochs no
   longer cost the seat. Shown by `E5RejoinSignatureTest`: a member five behind
   with 5 held counts again
   (`aMemberRestartedFiveEpochsBehindTakesTheLostEpochsAndCountsTowardsTheQuorum`);
-  20 behind at the default loses none; with fewer than f+1 others to give them,
-  the member stays halted and answers UNAVAILABLE. Beyond 50 behind: not run
-  here.
+  20 behind at the default loses none; 50 behind at the default takes the lost
+  epochs and counts again (added 2026-12-29); with fewer than f+1 others to
+  give them, the member stays halted and answers UNAVAILABLE. By Delos's rule
+  a member holds an epoch until it opens the one `epochsHeld` later, so 50 is
+  the first distance that loses one; 49 behind and more than 50 behind are not
+  run here.
 - *Measured*: a member that halts and is left running holds a seat again in a
   later view, with no operator and no wipe: 34 of 36 did, and the other 2 still
   read `halted()` when they were checked.
