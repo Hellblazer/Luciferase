@@ -43,10 +43,11 @@ class LeaseScheduleTest {
     static SubmitRule.Decision decide(Digest self, OwnershipMaps maps, Outbox outbox, boolean leased, long freshRun,
                                       boolean beatDue, List<Silent> silent, Set<BatchId> ended) {
         var members = Set.of(A, B, C, P, Q);
-        var node = new RunRule.NodeView(true, self, maps, outbox, new HandoverStates(self), Set.of(), leased);
+        var node = new RunRule.NodeView(true, self, maps, outbox, new HandoverStates(self), new RegionStates(self), Set.of(),
+                                        leased);
         return SubmitRule.decide(
         new SubmitRule.Inputs(node, new CreatedEntities(() -> "none").snapshot(), Map.of(), false, List.of(), freshRun,
-                              null, 0, List.of(), List.of(), List.of(), List.of(), List.of(), List.of(), beatDue,
+                              null, 0, List.of(), List.of(), List.of(), null, beatDue,
                               silent, ended, members, members, 8, 1 << 16));
     }
 

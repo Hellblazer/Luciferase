@@ -246,14 +246,14 @@ class OwnershipNodeInputTest {
 
     private void giveBack(OwnershipNode node, BatchId batch, String entity) {
         node.decided(new Batch(Batch.FORMAT, batch, false, List.of(), null, 0,
-                               List.of(new Move(entity, 1, SELF, SENDER, bubbleOf(SENDER), STATE, null)), List.of(),
+                               List.of(new Move(entity, 1, bubbleOf(SELF), 1, bubbleOf(SENDER), STATE)), List.of(),
                                List.of(new Arrival(entity, 1)), List.of(), 0), batch.sequence() + 3);
     }
 
     /** The owner of {@code e} says in this batch that it has the state of that version, and moves it to the other. */
     private void sayItHasAndGiveBack(OwnershipNode node, BatchId batch, Digest to, long version) {
         node.decided(new Batch(Batch.FORMAT, batch, false, List.of(), null, 0,
-                               List.of(new Move("e", version, batch.node(), to, bubbleOf(to), STATE, null)), List.of(),
+                               List.of(new Move("e", version, bubbleOf(batch.node()), 1, bubbleOf(to), STATE)), List.of(),
                                List.of(new Arrival("e", version)), List.of(), 0), version + 3);
     }
 
@@ -273,7 +273,7 @@ class OwnershipNodeInputTest {
                                List.of(), 0), 1);
         node.decided(new Batch(Batch.FORMAT, new BatchId(SELF, run, 0), false, List.of(), null, 0, List.of(),
                                List.of(), 0), 2);
-        var moves = entities.stream().map(id -> new Move(id, 0, SENDER, SELF, bubble, STATE, null)).toList();
+        var moves = entities.stream().map(id -> new Move(id, 0, bubbleOf(SENDER), 1, bubble, STATE)).toList();
         node.decided(new Batch(Batch.FORMAT, new BatchId(SENDER, 5, 1), false, List.of(), null, 0, moves, List.of(),
                                0), 3);
         return run;

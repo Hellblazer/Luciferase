@@ -12,6 +12,7 @@ import java.util.Set;
 import static com.hellblazer.luciferase.simulation.consensus.ownership.RunRule.Verdict.*;
 import static com.hellblazer.luciferase.simulation.consensus.ownership.World.*;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -25,7 +26,7 @@ class RunRuleTest {
 
     @Test
     void aWorldWithoutALogRunsWhatItsConfigurationGivesIt() {
-        var view = new RunRule.NodeView(false, A, new OwnershipMaps(), Outbox.start(1), new HandoverStates(A),
+        var view = new RunRule.NodeView(false, A, new OwnershipMaps(), Outbox.start(1), new HandoverStates(A), new RegionStates(A),
                                         Set.of("e"), false);
         assertEquals(RUN, RunRule.mayRun("e", false, cell(2), true, view));
     }
@@ -132,7 +133,7 @@ class RunRuleTest {
             if (released) {
                 world.log.append(OwnershipCodec.encode(
                 new Batch(Batch.FORMAT, new BatchId(A, world.a().outbox.run(), 99), false, List.of(), null, 0,
-                          List.of(), List.of(), List.of(), List.of(new Release("e", 1, null)), 0)));
+                          List.of(), List.of(), List.of(), List.of(new Release("e", 1)), 0)));
                 world.catchUp(world.b());
             } else {
                 assertTrue(world.hand(world.mail.getFirst()));
@@ -143,10 +144,23 @@ class RunRuleTest {
     }
 
     @Test
-    void anEntityInABubblePlacedElsewhereOrNowhereDoesNotRun() {
+    void anEntityInARegionOfAnotherHostOrInNoneDoesNotRun() {
         var world = World.open();
-        assertEquals(PLACED_ELSEWHERE, ask(world, world.a(), "e", true, 2));
-        assertEquals(PLACED_ELSEWHERE, ask(world, world.a(), "e", true, 5), "no entry covers the cell");
+        assertEquals(NOT_HOST, ask(world, world.a(), "e", true, 2));
+        assertEquals(NOT_HOST, ask(world, world.a(), "e", true, 5), "no entry covers the cell");
+    }
+
+    @Test
+    void anEntityInARegionWhoseStateHasNotComeDoesNotRun() {
+        var world = World.open();
+        world.give(BUBBLE_C, world.c(), A, 101);
+        world.catchUp(world.a());
+        assertEquals(AWAITED, ask(world, world.a(), "e", true, 3));
+        assertEquals(RUN, ask(world, world.a(), "e", true, 1), "its own");
+        world.catchUp(world.c());
+        assertEquals(NOT_HOST, ask(world, world.c(), "e", true, 3));
+        assertEquals(RUN, ask(world, world.a(), "e", true, 3), "the state came, though the log does not say so yet");
+        assertNotNull(world.a().maps.placement().hosting(BUBBLE_C).orElseThrow().awaited());
     }
 
     @Test

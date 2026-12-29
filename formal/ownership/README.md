@@ -4,7 +4,7 @@
 
 [RegionTakeover.tla](RegionTakeover.tla) models the rules of
 [RDR-025](../../docs/rdr/RDR-025-one-migration-path-on-fireflies.md) under "Moving a region", "When a machine dies" and
-"Backups". Nothing of them is in the Java yet. It is made to come before the code.
+"Backups". The Java has them in `simulation/.../consensus/ownership`, and the nodes do not make backups yet.
 
 There are three nodes, two regions and one entity. One log orders everything, and each node applies it at its own pace.
 A node can crash and restart, or be cut off and come back.
@@ -37,7 +37,8 @@ allow it if the dead node had not yet said in the log that a newer one was confi
 
 ## What the model showed
 
-These rules were missing from RDR-025 and were added to it with this model. A larger run than the listed ones found the last:
+These rules were missing from RDR-025 and were added to it with this model. The random schedules of the Java
+tests found the last, and a larger run than the listed ones the one before it:
 
 | Rule | Without it |
 | --- | --- |
@@ -45,6 +46,7 @@ These rules were missing from RDR-025 and were added to it with this model. A la
 | A takeover may not name a backup older than the last that the dead run called confirmed | `OldBackupWithout`: `OneRuns` fails |
 | A tombstone stays until every run with a region has a confirmed backup from after the removal, and no region waits for an older state | `RemovalWithout`: `StaysRemoved` fails |
 | It also stays until the run that sent a region which has not arrived has such a backup | `SourceWithout`: `StaysRemoved` fails |
+| An entity that comes with its region goes on from the region's state, also if the maps still await it from the node before | `PassingWithout`: `Fresh` fails |
 
 The other controls leave out rules that RDR-025 had already, and each fails. One rule turned out not to be needed here:
 with the first rule above, the states of regions that moved together may also arrive one by one (`OneByOne` holds). RDR-025
@@ -58,10 +60,10 @@ still sends them together.
   applies the log and what each step chooses. That reaches faults that need more events than the first way can try. Each
   path has a run that shows that its end is reached.
 
-On 2026-12-29 all 32 runs ended as expected.
+On 2026-12-29 all 35 runs ended as expected.
 
 These larger runs of `RegionTakeover` were made by hand on the same day, because they take 10 to 40 minutes each. None
-found a fault in the rules as they are now. An earlier `removals` run found the last rule of the table above.
+found a fault in the rules as they are now. An earlier `removals` run found the last but one of the table above.
 
 | Entries besides the end of a run | `MaxEntries` | `MaxRun` | `MaxTick` | `MaxCrashes` | `MaxAge` | States |
 | --- | --- | --- | --- | --- | --- | --- |

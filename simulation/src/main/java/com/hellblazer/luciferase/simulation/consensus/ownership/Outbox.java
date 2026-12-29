@@ -26,8 +26,8 @@ import java.util.stream.Stream;
  * the map's entry for the identifier stands. The outbox is told when an entry changes:
  * by the effects of each applied batch ({@link #report}) and, where a checkpoint delivers none, by the maps before and
  * after it ({@link #restored}). From then on the item is overtaken. One that is held is given up at once. One in an
- * undecided batch is marked: the batch is still submitted until it is decided, but the item is not taken out of it to
- * be proposed again if its run closes, and no withdrawal is made for it. {@link SubmitRule} counts what is given up in
+ * undecided batch is marked: the batch is still submitted until it is decided, but no
+ * withdrawal is made for it. {@link SubmitRule} counts what is given up in
  * {@link SubmitRule.Refusals#overtaken}.
  * <p>
  * Two changes do not overtake a removal that is held because a move of its entity is undecided. If the move gives the
@@ -51,7 +51,6 @@ public final class Outbox {
     private final long                       nextSequence;
     private final long                       reports;
     private final List<Batch>                undecided;
-    private final List<Move>                 heldMoves;
     private final List<Removal>              heldRemovals;
     private final Set<Overtaken>             overtaken;
     private final int                        givenUp;
@@ -63,23 +62,20 @@ public final class Outbox {
      * @param reports      how many applied batches the node has told this outbox of, to be compared with
      *                     {@link OwnershipMaps#applications}
      * @param undecided    batches that the node did not yet know as applied or closed when it last decided, in the
-     *                     order they were made. A closed run's stay until the new run opens
-     * @param heldMoves    moves of a closed run's batches that have not gone into a batch of the new run
+     *                     order they were made
      * @param heldRemovals removals that are not in a batch yet: of an entity with an undecided move, held back at the
-     *                     limit, cut for size, or taken out of a closed run's batch
+     *                     limit, or cut for size
      */
-    public Outbox(long run, long nextSequence, long reports, List<Batch> undecided, List<Move> heldMoves,
-                  List<Removal> heldRemovals) {
-        this(run, nextSequence, reports, undecided, heldMoves, heldRemovals, Set.of(), 0);
+    public Outbox(long run, long nextSequence, long reports, List<Batch> undecided, List<Removal> heldRemovals) {
+        this(run, nextSequence, reports, undecided, heldRemovals, Set.of(), 0);
     }
 
-    private Outbox(long run, long nextSequence, long reports, List<Batch> undecided, List<Move> heldMoves,
-                   List<Removal> heldRemovals, Set<Overtaken> overtaken, int givenUp) {
+    private Outbox(long run, long nextSequence, long reports, List<Batch> undecided, List<Removal> heldRemovals,
+                   Set<Overtaken> overtaken, int givenUp) {
         this.run = run;
         this.nextSequence = nextSequence;
         this.reports = reports;
         this.undecided = List.copyOf(undecided);
-        this.heldMoves = List.copyOf(heldMoves);
         this.heldRemovals = List.copyOf(heldRemovals);
         this.overtaken = Collections.unmodifiableSet(overtaken);
         this.givenUp = givenUp;
@@ -88,7 +84,6 @@ public final class Outbox {
             batch.moves().forEach(m -> index(m.entityId(), m.version(), batch.id(), false));
             batch.removals().forEach(r -> index(r.entityId(), r.version(), batch.id(), true));
         }
-        this.heldMoves.forEach(m -> index(m.entityId(), m.version(), null, false));
         this.heldRemovals.forEach(r -> index(r.entityId(), r.version(), null, true));
     }
 
@@ -102,7 +97,6 @@ public final class Outbox {
         this.nextSequence = from.nextSequence;
         this.reports = reports;
         this.undecided = from.undecided;
-        this.heldMoves = from.heldMoves;
         this.heldRemovals = from.heldRemovals;
         this.overtaken = from.overtaken;
         this.givenUp = from.givenUp;
@@ -111,7 +105,7 @@ public final class Outbox {
 
     /** The outbox of a node that has just started with the random run {@code run}. */
     public static Outbox start(long run) {
-        return new Outbox(run, 0, 0, List.of(), List.of(), List.of());
+        return new Outbox(run, 0, 0, List.of(), List.of());
     }
 
     /**
@@ -146,12 +140,12 @@ public final class Outbox {
                       result.removed().stream().map(ApplyResult.Removed::entityId))
               .filter(waiting::containsKey)
               .forEach(changed::add);
-        // Of the held removals, those that a move of the node's own takes along, and whether to where it is.
-        var following = new HashMap<String, Move>();
+        // Of the held removals, those that a move of the entity takes along, and whether it stays with this node.
+        var following = new HashMap<String, Boolean>();
         for (var moved : result.moved()) {
             var move = moved.move();
-            if (move.sourceRun() == null && holdsRemoval(move.entityId(), move.version())) {
-                following.put(move.entityId(), move);
+            if (holdsRemoval(move.entityId(), move.version())) {
+                following.put(move.entityId(), moved.now().awaited() == null);
             }
         }
         return after(rest, reports + 1, changed, following);
@@ -188,24 +182,23 @@ public final class Outbox {
      * This outbox with the undecided batches {@code rest} and {@code reportsNow} reports, after the entries of the
      * entities {@code changed} have changed. The held removals of those in {@code following} go where the move went.
      */
-    private Outbox after(List<Batch> rest, long reportsNow, Set<String> changed, Map<String, Move> following) {
+    private Outbox after(List<Batch> rest, long reportsNow, Set<String> changed, Map<String, Boolean> following) {
         if (changed.isEmpty() && rest == undecided) {
             return new Outbox(this, reportsNow);
         }
-        var moves = heldMoves.stream().filter(m -> !changed.contains(m.entityId())).toList();
         var removals = new ArrayList<Removal>();
-        int dropped = heldMoves.size() - moves.size();
+        int dropped = 0;
         for (var removal : heldRemovals) {
-            var move = following.get(removal.entityId());
+            var stays = following.get(removal.entityId());
             if (!changed.contains(removal.entityId())) {
                 removals.add(removal);
-            } else if (move == null || move.version() != removal.version()) {
+            } else if (stays == null) {
                 dropped++;
-            } else if (move.target().equals(move.source())) {
-                removals.add(new Removal(removal.entityId(), removal.version() + 1));
+            } else if (stays) {
+                removals.add(new Removal(removal.entityId(), removal.version() + 1, removal.region(), removal.epoch()));
             }
         }
-        return new Outbox(run, nextSequence, reportsNow, rest, moves, removals, marks(rest, changed),
+        return new Outbox(run, nextSequence, reportsNow, rest, removals, marks(rest, changed),
                           givenUp + dropped);
     }
 
@@ -227,9 +220,8 @@ public final class Outbox {
      * The outbox that {@link SubmitRule} remembers after a decision: the marks of the batches that are still undecided
      * stay, and what was given up has been counted.
      */
-    Outbox decided(long run, long nextSequence, long reports, List<Batch> undecided, List<Move> heldMoves,
-                   List<Removal> heldRemovals) {
-        return new Outbox(run, nextSequence, reports, undecided, heldMoves, heldRemovals, marks(undecided, Set.of()),
+    Outbox decided(long run, long nextSequence, long reports, List<Batch> undecided, List<Removal> heldRemovals) {
+        return new Outbox(run, nextSequence, reports, undecided, heldRemovals, marks(undecided, Set.of()),
                           0);
     }
 
@@ -257,10 +249,6 @@ public final class Outbox {
 
     public List<Batch> undecided() {
         return undecided;
-    }
-
-    public List<Move> heldMoves() {
-        return heldMoves;
     }
 
     public List<Removal> heldRemovals() {
@@ -307,19 +295,19 @@ public final class Outbox {
     @Override
     public boolean equals(Object other) {
         return this == other || other instanceof Outbox o && run == o.run && nextSequence == o.nextSequence
-               && reports == o.reports && undecided.equals(o.undecided) && heldMoves.equals(o.heldMoves)
-               && heldRemovals.equals(o.heldRemovals) && overtaken.equals(o.overtaken) && givenUp == o.givenUp;
+               && reports == o.reports && undecided.equals(o.undecided) && heldRemovals.equals(o.heldRemovals)
+               && overtaken.equals(o.overtaken) && givenUp == o.givenUp;
     }
 
     @Override
     public int hashCode() {
-        return Objects.hash(run, nextSequence, reports, undecided, heldMoves, heldRemovals, overtaken, givenUp);
+        return Objects.hash(run, nextSequence, reports, undecided, heldRemovals, overtaken, givenUp);
     }
 
     @Override
     public String toString() {
         return "Outbox[run=" + run + ", nextSequence=" + nextSequence + ", reports=" + reports + ", undecided="
-               + undecided + ", heldMoves=" + heldMoves + ", heldRemovals=" + heldRemovals + ", overtaken="
+               + undecided + ", heldRemovals=" + heldRemovals + ", overtaken="
                + overtaken + ", givenUp=" + givenUp + "]";
     }
 }

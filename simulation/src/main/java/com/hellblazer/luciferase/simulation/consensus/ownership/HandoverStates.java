@@ -6,6 +6,7 @@ package com.hellblazer.luciferase.simulation.consensus.ownership;
 import com.hellblazer.delos.cryptography.Digest;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -13,6 +14,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
+import java.util.UUID;
 import java.util.function.Function;
 
 /**
@@ -79,8 +81,11 @@ public final class HandoverStates {
      * at no others. One batch changes few of the entities, and a node applies many batches in a row when it catches up.
      */
     private final TreeSet<String>                          changed  = new TreeSet<>();
-    /** Whether the next {@link #takeUp} has to look at all: the first one, and that after a checkpoint. */
+    /** Whether the next {@link #takeUp} has to look at all: the first one, one after a checkpoint, or a change of hosts. */
     private       boolean                                  allChanged = true;
+
+    /** The regions that changed hands since the last {@link #takeUp}: what was taken up in them before is void. */
+    private final HashSet<UUID>                            regions  = new HashSet<>();
 
     /** @param self the node's member digest */
     public HandoverStates(Digest self) {
@@ -104,6 +109,7 @@ public final class HandoverStates {
         copy.opened = opened;
         copy.changed.addAll(changed);
         copy.allChanged = allChanged;
+        copy.regions.addAll(regions);
         return copy;
     }
 
@@ -129,24 +135,19 @@ public final class HandoverStates {
         result.moved().forEach(moved -> changed.add(moved.move().entityId()));
         result.settled().forEach(settled -> changed.add(settled.entityId()));
         changed.addAll(result.dropped());
+        // The entities of a region that changed hands have another owner, and no move of theirs says so. If it is this
+        // node again, its stores are built anew, and the states that came for them are to be written over the snapshots.
+        result.regions().stream().filter(ApplyResult.RegionChange::moved).forEach(r -> regions.add(r.region()));
+        allChanged |= !regions.isEmpty();
         for (var moved : result.moved()) {
             var id = moved.move().entityId();
-            var now = moved.now();
-            if (now.owner().equals(self)) {
+            var wait = moved.now().awaited();
+            // One that goes to a region of the node's earlier run is the node's own, and awaited from itself.
+            if (wait == null) {
                 continue;
             }
-            var had = taken.remove(id);
-            var wait = now.awaited();
-            if (wait == null || !wait.from().equals(self)) {
-                continue;
-            }
-            boolean ran = had != null && wait.equals(had.awaited());
-            if (!ran && holds(id, wait)) {
-                continue; // reassigned before this node's state got to the first owner: the new one gets it
-            }
-            if (ran) {
-                hold(id, wait.version(), had.removed(), current.apply(id));
-            } else if (opened && moved.move().sourceRun() == null) {
+            taken.remove(id);
+            if (opened && wait.from().equals(self) && wait.run() == outbox.run()) {
                 hold(id, wait.version(), outbox.holdsRemoval(id, moved.move().version()), current.apply(id));
             }
         }
@@ -167,7 +168,7 @@ public final class HandoverStates {
         for (var id : now.waiting()) {
             var entry = now.owned(id).orElseThrow();
             var wait = entry.awaited();
-            if (!wait.from().equals(self)) {
+            if (!wait.from().equals(self) || wait.run() != outbox.run()) {
                 continue;
             }
             var had = taken.get(id);
@@ -184,12 +185,37 @@ public final class HandoverStates {
         // that left the world stays marked for as long as it is this node's at the same version.
         taken.entrySet().removeIf(e -> !e.getValue().removed()
                                        && !before.ownership().owned(e.getKey()).equals(now.owned(e.getKey())));
+        after.placement()
+             .entries()
+             .stream()
+             .map(PlacementEntry::bubble)
+             .filter(r -> before.placement()
+                                .hosting(r)
+                                .filter(h -> h.epoch() == after.placement().hosting(r).orElseThrow().epoch())
+                                .isEmpty())
+             .forEach(regions::add);
         opened |= now.isCurrent(self, outbox.run()) || now.isClosed(self, outbox.run());
         // The removals that the checkpoint covers: those with a tombstone, and those whose tombstone is gone already.
         before.ownership().entities().keySet().stream().filter(id -> now.version(id) == 0).forEach(this::remember);
         now.tombstones().keySet().forEach(this::remember);
         allChanged = true;
         prune(now, everything());
+    }
+
+    /** The node's run is over: nothing that it held counts any more. What it saw removed it still remembers. */
+    public void clear() {
+        held.clear();
+        received.clear();
+        taken.clear();
+        changed.clear();
+        regions.clear();
+        opened = false;
+        allChanged = true;
+    }
+
+    /** The states held for sending, for the node's backup. */
+    List<HandoverState> states() {
+        return List.copyOf(held.values());
     }
 
     private void remember(String entityId) {
@@ -245,6 +271,7 @@ public final class HandoverStates {
     public List<HandoverState> takeUp(OwnershipMaps maps) {
         var map = maps.ownership();
         var states = new ArrayList<HandoverState>();
+        forgetTakenInMovedRegions(map);
         for (var id : allChanged ? map.waiting() : changed) {
             var entry = map.owned(id).orElse(null);
             if (entry == null || entry.awaited() == null || !entry.owner().equals(self)) {
@@ -260,6 +287,27 @@ public final class HandoverStates {
         changed.clear();
         allChanged = false;
         return states;
+    }
+
+    private void forgetTakenInMovedRegions(OwnershipMap map) {
+        taken.keySet().removeIf(id -> map.owned(id).filter(e -> regions.contains(e.bubble())).isPresent());
+        regions.clear();
+    }
+
+    /**
+     * This node has taken up a region ({@link RegionStates#takeUp}). An entity in it whose state the map still awaits had
+     * come to the last host, which ran it on: that state counts, and not the one that the map waits for. To be called
+     * before {@link #takeUp}.
+     */
+    public void came(RegionState region, OwnershipMaps maps) {
+        var map = maps.ownership();
+        forgetTakenInMovedRegions(map);
+        for (var entity : region.entities()) {
+            var wait = map.awaited(entity.entityId()).orElse(null);
+            if (wait != null) {
+                taken.put(entity.entityId(), new Taken(wait, entity.version(), entity.removing()));
+            }
+        }
     }
 
     /** What this node has for the wait: its own state, if it is the one that owes it, or the one it received. */

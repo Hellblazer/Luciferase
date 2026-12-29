@@ -84,16 +84,17 @@ class OwnershipCopyTest {
 
     @Test
     void everyFieldOfWhatIsCopiedIsAccountedFor() throws ClassNotFoundException {
-        assertEquals(names("self held received taken gone opened changed allChanged"), fields(HandoverStates.class));
+        assertEquals(names("self held received taken gone opened changed allChanged regions"), fields(HandoverStates.class));
+        assertEquals(names("self held received backups taken removing"), fields(RegionStates.class));
         assertEquals(names("minter ids"), fields(CreatedEntities.class));
         assertEquals(names("log nodes names runs identifiers minted tick checking queued cutOff creators whole "
                            + "wholeCheckpoint replayed unreadable shown everMoved ended openings dead inLog firstAt "
                            + "current closed livesKeptApart lives asked holdMail mail absent handed ageing ages sentAt "
-                           + "goBack wentBack departed"), fields(World.class));
-        assertEquals(names("self log world padding seed maps outbox states atLimit store copies minter creations "
+                           + "goBack wentBack departed goneWithARun deleted backups kept"), fields(World.class));
+        assertEquals(names("self log world padding seed maps outbox states regions confirmed atLimit store copies minter creations "
                            + "rejected reports ended crossing removing removingLife applied refusals reassignment "
                            + "progress view failure openedRuns submitted appliedIds got unreported askedRemovals cuts "
-                           + "overtaken givenUpForALaterLife takenRemovals placementProposals nextRun alive built "
+                           + "overtaken givenUpForALaterLife takenRemovals nextRun alive built "
                            + "maxUndecided maxBatchBytes checkpoints leased beatDue silent"), fields(TestNode.class));
         assertEquals(names("own repeat lastMint spent"),
                      fields(Class.forName(TestNode.class.getName() + "$Minter")));

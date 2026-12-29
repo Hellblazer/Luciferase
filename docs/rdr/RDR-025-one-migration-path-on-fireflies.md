@@ -587,7 +587,8 @@ entity stood still for the whole decision (Alternative 6).
 #### The transaction
 
 One batch is one CHOAM transaction. A new `ownership.proto` in the `grpc`
-module defines it.
+module defines it. Since `format` 4 moves name regions and epochs, and other
+things below have changed too: see "What the rules by region replace".
 
 | Field | Meaning |
 |---|---|
@@ -1477,6 +1478,10 @@ ADR-0020). A member that is not named forms no genesis, whenever it joins.
 
 #### Reassigning a lost node's entities
 
+Replaced on 2026-12-29: the command now evicts the node and takes its regions
+over in one entry (see "What the rules by region replace"). The warnings and the
+checks of the view below still hold.
+
 This section is the operator's command (D10). Since 2026-12-28 members also do
 it by themselves (see "Taking over a dead node's entities"). He names the lost
 node and the node that gets its entities. The member that takes the command (see
@@ -1554,8 +1559,8 @@ here.
 
 Added on 2026-12-28 (owner; see "Decisions by the owner, 2026-12-28"). The rules
 of the lease and the eviction are built and tested as pure logic (`Lease`,
-`SilenceWatch`, the silent entry in `OwnershipMaps`). No node uses them yet, and
-the takeover and the backups are not built. The members of a world do by
+`SilenceWatch`, the silent entry in `OwnershipMaps`), and so is the takeover
+(`Takeovers`). No node uses them yet, and no node makes backups. The members of a world do by
 themselves what the section before leaves to an operator. The operator's command
 stays.
 
@@ -2010,6 +2015,45 @@ each survivor comes close to that and moves nothing else, so it is chosen (choic
 least busy survivor gets the longest piece. A machine then has two stretches for
 a while. Giving the stretch to the two neighbours would keep the layout tidier
 and need up to twice the room on each machine.
+
+##### What the rules by region replace
+
+Built on 2026-12-29 as pure logic, in `format` 4 (phase 5, step 2). No node makes
+backups yet. The sections before "Many bubbles on one machine" describe `format`
+3. These points of theirs no longer hold:
+
+- *A move names regions, not nodes.* It holds the region that the entity leaves,
+  that region's epoch, and the region it goes to. Whoever hosts the target region
+  when the log decides gets the entity. `source_run` is gone from every entry, and
+  so are the changes of the placement map in an ordinary batch.
+- *Nothing is frozen for placement.* An entity is where its region is, so no node
+  can own one whose bubble is elsewhere.
+- *A closed run is like a stopped process.* A live node whose run is closed, by an
+  eviction or by a late opening, forgets its entities, the states that it holds
+  and its undecided batches, and opens a new run. It used to keep its memory and
+  propose its moves and removals again. The new run gets the regions of the old
+  one back by a takeover, from the last backup. So one way serves every end of a
+  run. What the old run did after its last backup is lost, as in a crash. That
+  includes a removal: an entity that never moved and was deleted after the last
+  backup is in the world again.
+- *Without a backup* a takeover goes on from the snapshots in the maps, and
+  entities that never moved are lost. That is so in every case until the nodes
+  make backups.
+- *Takeovers have one form.* The member whose entry evicted the node leads; if it
+  has been evicted too, whoever leads its takeover. A node that is back leads those
+  of its own earlier runs. The log skips a second takeover of one run.
+- *An operator's command* is a silent entry that evicts at once, without a second
+  member, and a takeover with the one receiver that he names. It works on a node
+  that has opened a run. The regions that a seed gives to a node that never opened
+  one stay where they are.
+- *The last host's state counts.* An entity can come to a region that its host is
+  about to give away: the move is decided before the region's, and the host learns
+  of both later. It takes up the entity's state and runs it, and the region goes
+  before the arrival is in the log. The maps then still await the state from the
+  node before. The next host goes on from what came with the region, which is
+  newer. The random schedules found this, and the model has it (`Passing`).
+- *An entity whose state has not come* is left out of its region's state and of a
+  backup, because what the host has of it is an older snapshot.
 
 ##### Splits and merges inside one machine
 
@@ -2875,8 +2919,9 @@ steps.
    carries a state, the checkpoint form. `format` goes up by one, so this is a
    full stop and a new world. Since 2026-12-29 the takeover is by regions, so
    step 2 of phase 6 is done here too.
-   Of these the beats, the silent entry and the eviction with its leader are
-   built, in `format` 3. The rest raises `format` again.
+   All of it is built, in `format` 4, with step 2 of phase 6, and checked by the
+   scenarios, by every order of small cases and by random schedules in which
+   regions change hands and nodes die.
 3. The lease in the run rule, with an injected clock, and the empty batch. Built,
    and checked on random schedules with drifting and suspended clocks.
 4. The backups: sending, confirming, asking for the newest, a node's return from
@@ -2894,7 +2939,7 @@ on its own, since it changes no rule.
    log: owner by region, epoch, region wait, the takeover by regions. `format`
    goes up by one. Phase 5 is not built yet, so it builds the takeover in this
    form at once and needs these rules first. There is then one new world instead
-   of two. The model is done (`formal/ownership`).
+   of two. The model (`formal/ownership`) and the rules are done.
 3. The move of a region in the node, and the operator's requests to move regions
    and to empty a machine.
 4. The figures on load and border traffic in the batches.
@@ -4167,3 +4212,6 @@ because the owner decides on them.
   owner approved the factual corrections and the recovery rule: two of four
   that the others have voted past are not taken back, and all are stopped and
   started as one group. No decision, bound, gate or criterion changes.
+- 2026-12-29: The region rules are built as pure logic, in `format` 4 (phase 5,
+  step 2, and phase 6, step 2). Added: "What the rules by region replace". A run
+  that is closed now loses what it did after its last backup, also on a live node.
