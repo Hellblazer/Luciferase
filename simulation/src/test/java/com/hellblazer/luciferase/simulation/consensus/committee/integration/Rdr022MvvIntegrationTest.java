@@ -285,6 +285,7 @@ class Rdr022MvvIntegrationTest {
     private static class NoopMembershipView implements MembershipView<Member> {
         @Override public void addListener(Consumer<MembershipView.ViewChange<Member>> listener) {}
         @Override public Stream<Member> getMembers() { return Stream.empty(); }
+        @Override public InstalledView<Member> installedView() { return null; }  // announces no view
         @Override public Stream<Member> activeMembers() { return Stream.empty(); }
     }
 }

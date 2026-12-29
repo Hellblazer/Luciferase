@@ -65,6 +65,11 @@ public class ViewCommitteeConsensusLifecycleTest {
     private static final class EmptyView
         implements com.hellblazer.luciferase.simulation.delos.MembershipView<com.hellblazer.delos.membership.Member> {
         @Override
+        public InstalledView<com.hellblazer.delos.membership.Member> installedView() {
+            return null;  // this double announces no view
+        }
+
+        @Override
         public void addListener(
             java.util.function.Consumer<ViewChange<com.hellblazer.delos.membership.Member>> listener) {
         }

@@ -373,6 +373,11 @@ public class CommitteeP2PIntegrationTest {
      */
     private static class MockMembershipView implements com.hellblazer.luciferase.simulation.delos.MembershipView<com.hellblazer.delos.membership.Member> {
         @Override
+        public InstalledView<com.hellblazer.delos.membership.Member> installedView() {
+            return null;  // this double announces no view
+        }
+
+        @Override
         public void addListener(java.util.function.Consumer listener) {
             // Mock - no listeners needed
         }

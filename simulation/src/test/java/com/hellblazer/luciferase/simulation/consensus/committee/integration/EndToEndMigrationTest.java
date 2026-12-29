@@ -366,6 +366,11 @@ public class EndToEndMigrationTest {
     // Mock MembershipView
     private static class MockMembershipView implements MembershipView<Member> {
         @Override
+        public InstalledView<Member> installedView() {
+            return null;  // this double announces no view
+        }
+
+        @Override
         public void addListener(Consumer<ViewChange<Member>> listener) {}
 
         @Override

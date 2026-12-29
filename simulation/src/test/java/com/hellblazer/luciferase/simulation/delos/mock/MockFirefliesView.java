@@ -41,6 +41,7 @@ public class MockFirefliesView<M> implements MembershipView<M> {
     private final Set<M>                          members   = ConcurrentHashMap.newKeySet();
     private final Set<M>                          inactive  = ConcurrentHashMap.newKeySet();
     private final List<Consumer<ViewChange<M>>>  listeners = new CopyOnWriteArrayList<>();
+    private volatile InstalledView<M>             installed;
 
     /**
      * Add a member to the view and notify listeners.
@@ -50,7 +51,8 @@ public class MockFirefliesView<M> implements MembershipView<M> {
     public void addMember(M member) {
         inactive.remove(member);
         if (members.add(member)) {
-            notifyListeners(new ViewChange<>(List.of(member), List.of()));
+            publish();
+            notifyListeners(new ViewChange<>(List.of(member), List.of(), null));
         }
     }
 
@@ -62,7 +64,8 @@ public class MockFirefliesView<M> implements MembershipView<M> {
     public void removeMember(M member) {
         inactive.remove(member);
         if (members.remove(member)) {
-            notifyListeners(new ViewChange<>(List.of(), List.of(member)));
+            publish();
+            notifyListeners(new ViewChange<>(List.of(), List.of(member), null));
         }
     }
 
@@ -96,6 +99,19 @@ public class MockFirefliesView<M> implements MembershipView<M> {
     @Override
     public void addListener(Consumer<ViewChange<M>> listener) {
         listeners.add(listener);
+    }
+
+    /**
+     * The members as of the last {@link #addMember} or {@link #removeMember} that changed them, those marked inactive
+     * included; null before the first. The mock does not identify its views.
+     */
+    @Override
+    public InstalledView<M> installedView() {
+        return installed;
+    }
+
+    private void publish() {
+        installed = new InstalledView<>(null, members);
     }
 
     private void notifyListeners(ViewChange<M> change) {

@@ -17,6 +17,9 @@
 
 package com.hellblazer.luciferase.simulation.delos;
 
+import com.hellblazer.delos.cryptography.Digest;
+
+import java.util.Set;
 import java.util.function.Consumer;
 import java.util.stream.Stream;
 
@@ -71,12 +74,40 @@ public interface MembershipView<M> {
     void addListener(Consumer<ViewChange<M>> listener);
 
     /**
+     * The view last announced: its identifier and all its members. Readers can poll it; no listener is needed.
+     * <p>
+     * Its members are the set the members of the view agreed on. {@link #activeMembers()} is not: it is this member's own
+     * opinion of who is reachable now, two members of one view can disagree on it, and it changes with no view change.
+     * <p>
+     * A view change that was never announced here, because this view was made after it, is not reported: the answer is
+     * null until the next one.
+     *
+     * @return the view last announced, or null before the first; a new object for each announcement
+     */
+    InstalledView<M> installedView();
+
+    /**
      * Represents a change in cluster membership.
      *
      * @param joined  members that joined the cluster
      * @param left    members that left the cluster
+     * @param viewId  identifier of the view this change installed (the Delos diadem, a digest over the view's members),
+     *                or null from a membership view that does not identify its views, such as a test double
      * @param <M>     the member type
      */
-    record ViewChange<M>(java.util.List<M> joined, java.util.List<M> left) {
+    record ViewChange<M>(java.util.List<M> joined, java.util.List<M> left, Digest viewId) {
+    }
+
+    /**
+     * One installed view: the identifier and members of one announcement.
+     *
+     * @param viewId  the view's identifier, or null from a test double
+     * @param members all members of the view, those this member cannot reach at the moment included
+     * @param <M>     the member type
+     */
+    record InstalledView<M>(Digest viewId, Set<M> members) {
+        public InstalledView {
+            members = Set.copyOf(members);
+        }
     }
 }

@@ -350,6 +350,11 @@ public class CommitteeServiceImplTest {
     private static class StubMembershipView
         implements com.hellblazer.luciferase.simulation.delos.MembershipView<
             com.hellblazer.delos.membership.Member> {
+        @Override
+        public InstalledView<com.hellblazer.delos.membership.Member> installedView() {
+            return null;  // this double announces no view
+        }
+
         @Override public void addListener(java.util.function.Consumer listener) {}
         @Override
         public java.util.stream.Stream<com.hellblazer.delos.membership.Member> getMembers() {

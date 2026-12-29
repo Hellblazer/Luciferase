@@ -460,6 +460,13 @@ class GhostPhysicsIntegrationTest {
      * Mock membership view for testing view change callbacks.
      */
     private static class MockMembershipView implements MembershipView<Object> {
+
+        private volatile InstalledView<Object> installed;
+
+        @Override
+        public InstalledView<Object> installedView() {
+            return installed;
+        }
         private final Set<Object> members = Collections.synchronizedSet(new HashSet<>());
         private final List<java.util.function.Consumer<MembershipView.ViewChange<Object>>> listeners = new java.util.concurrent.CopyOnWriteArrayList<>();
 
@@ -488,7 +495,8 @@ class GhostPhysicsIntegrationTest {
             members.removeAll(left);
 
             // Notify listeners
-            var change = new MembershipView.ViewChange<>(joined, left);
+            installed = new InstalledView<>(null, members);
+            var change = new MembershipView.ViewChange<>(joined, left, null);
             for (var listener : listeners) {
                 listener.accept(change);
             }
