@@ -377,34 +377,89 @@ public class TetreeBubbleGrid {
      * @throws IllegalArgumentException if {@code cubeEdge} is not such an edge or {@code targetFrameMs <= 0}
      */
     public byte createOneCubeBubbles(float cubeEdge, long targetFrameMs) {
-        if (targetFrameMs <= 0) {
-            throw new IllegalArgumentException("Target frame time must be positive, got: " + targetFrameMs);
+        byte level = levelOfCube(cubeEdge);
+        materializePartition(oneCubeKeys(level), level, targetFrameMs);
+        return level;
+    }
+
+    /**
+     * Puts back the leaves that a grid made by {@link #createOneCubeBubbles} had after splits and collapses: one empty
+     * bubble for each entry, with the identifier given. As there, bubbles already in the grid are replaced.
+     *
+     * @param cubeEdge      the edge the grid was made with
+     * @param leaves        the leaf cells and their bubbles' identifiers
+     * @param targetFrameMs per-bubble frame-time budget
+     * @return the level of the six cells the grid was made with
+     * @throws IllegalArgumentException if the leaves do not tile the cube, each point in one leaf; the grid is left as
+     *                                  it was. Also as {@link #createOneCubeBubbles}
+     */
+    public byte restoreOneCubeBubbles(float cubeEdge, Map<TetreeKey<?>, UUID> leaves, long targetFrameMs) {
+        byte level = levelOfCube(cubeEdge);
+        // Take 8 leaves with one parent for that parent until nothing is left to take: only a tiling comes down to the
+        // six cells the cube started as.
+        var tiles = new HashSet<TetreeKey<?>>(leaves.keySet());
+        for (byte l = Constants.getMaxRefinementLevel(); l > level; l--) {
+            var children = new HashMap<TetreeKey<?>, Integer>();
+            for (var iterator = tiles.iterator(); iterator.hasNext(); ) {
+                var key = iterator.next();
+                if (key.getLevel() == l) {
+                    children.merge(Tet.tetrahedron(key).parent().tmIndex(), 1, Integer::sum);
+                    iterator.remove();
+                }
+            }
+            for (var entry : children.entrySet()) {
+                if (entry.getValue() != 8 || !tiles.add(entry.getKey())) {
+                    throw new IllegalArgumentException("the leaves do not tile the cube of edge " + cubeEdge + ": cell "
+                                                       + entry.getKey() + " has " + entry.getValue()
+                                                       + " of its 8 children" + (entry.getValue() == 8 ? " and is a leaf itself" : ""));
+                }
+            }
         }
+        if (!tiles.equals(new HashSet<>(oneCubeKeys(level)))) {
+            throw new IllegalArgumentException("the leaves do not tile the cube of edge " + cubeEdge + ": they make up "
+                                               + tiles.size() + " cells that are not its six");
+        }
+        materializePartition(leaves, level, targetFrameMs);
+        return level;
+    }
+
+    /** The level from 1 to the maximum whose cube edge is {@code cubeEdge}. */
+    private static byte levelOfCube(float cubeEdge) {
         byte maxLevel = Constants.getMaxRefinementLevel();
-        byte level = -1;
         // Level 0 is the root tetrahedron's level, not a cube of six leaves this grid can register.
         for (byte l = 1; l <= maxLevel; l++) {
             if (Constants.lengthAtLevel(l) == cubeEdge) {
-                level = l;
-                break;
+                return l;
             }
         }
-        if (level < 0) {
-            throw new IllegalArgumentException("cubeEdge must be the cube edge of a Tetree level from 1 to " + maxLevel
-                                               + " (a power of two from 1 to " + Constants.lengthAtLevel((byte) 1)
-                                               + "), got: " + cubeEdge);
-        }
+        throw new IllegalArgumentException("cubeEdge must be the cube edge of a Tetree level from 1 to " + maxLevel
+                                           + " (a power of two from 1 to " + Constants.lengthAtLevel((byte) 1)
+                                           + "), got: " + cubeEdge);
+    }
 
+    /** The six Kuhn tetrahedra of the cube at the origin at {@code level}, by type. */
+    private static List<TetreeKey<?>> oneCubeKeys(byte level) {
         var keys = new ArrayList<TetreeKey<?>>(6);
         for (byte type = 0; type < 6; type++) {
             keys.add(new Tet(0, 0, 0, level, type).tmIndex());
         }
-        materializePartition(keys, level, targetFrameMs);
-        return level;
+        return keys;
     }
 
-    /** Replaces the grid's bubbles with one new bubble per key, all at {@code level}, and publishes the level. */
+    /** As {@link #materializePartition(Map, byte, long)}, with a random identifier for each bubble. */
     private void materializePartition(Collection<TetreeKey<?>> keys, byte level, long targetFrameMs) {
+        var ids = new LinkedHashMap<TetreeKey<?>, UUID>();
+        for (var key : keys) {
+            ids.put(key, UUID.randomUUID());
+        }
+        materializePartition(ids, level, targetFrameMs);
+    }
+
+    /** Replaces the grid's bubbles with one new bubble per entry and publishes {@code level} as that of the partition. */
+    private void materializePartition(Map<TetreeKey<?>, UUID> ids, byte level, long targetFrameMs) {
+        if (targetFrameMs <= 0) {
+            throw new IllegalArgumentException("Target frame time must be positive, got: " + targetFrameMs);
+        }
         indexLock.writeLock().lock();
         try {
             bubblesByKey.clear();
@@ -417,9 +472,9 @@ public class TetreeBubbleGrid {
         // level would keep the first one's deeper level and locate every point too deep.
         maxLeafLevel.set(-1);
         neighborFinder.clearCache();
-        for (var key : keys) {
-            var bubble = new EnhancedBubble(UUID.randomUUID(), level, targetFrameMs);
-            addBubble(bubble, key);
+        for (var entry : ids.entrySet()) {
+            var key = entry.getKey();
+            addBubble(new EnhancedBubble(entry.getValue(), (byte) key.getLevel(), targetFrameMs), key);
         }
 
         partitionLevel = level;
