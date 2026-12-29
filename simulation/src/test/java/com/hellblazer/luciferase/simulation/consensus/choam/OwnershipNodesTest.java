@@ -8,6 +8,7 @@
 package com.hellblazer.luciferase.simulation.consensus.choam;
 
 import com.hellblazer.delos.archipelago.EndpointProvider;
+import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.delos.choam.Parameters;
 import com.hellblazer.delos.utils.Utils;
 import org.junit.jupiter.api.AfterEach;
@@ -20,6 +21,7 @@ import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.SecureRandom;
 import java.nio.file.StandardCopyOption;
 import java.time.Duration;
 import java.time.Instant;
@@ -34,6 +36,7 @@ import java.util.function.Predicate;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -101,8 +104,10 @@ class OwnershipNodesTest {
         Runnable votedOut = () -> {
             throw new IllegalStateException("it cannot be written down");
         };
-        try (var node = new NetworkNode(WorldPlan.read(world), 0, directory(0), null, new LedgerExecutor(directory(0)),
-                                        members -> { }, (from, message) -> { }, votedOut)) {
+        try (var node = new NetworkNode(WorldPlan.read(world).group(), 0,
+                                        DiskIdentity.load(WorldPlan.keys(directory(0)), new SecureRandom(),
+                                                          WatchedIdentity.PASSWORD).member(), directory(0), null, new LedgerExecutor(directory(0)),
+                                        members -> { }, (from, message) -> { }, votedOut, Clock.system())) {
             assertDoesNotThrow(() -> OwnershipNodeMain.requireUp(node));
             node.comeBack();
             var ended = assertThrows(IllegalStateException.class, () -> OwnershipNodeMain.requireUp(node));
@@ -129,7 +134,7 @@ class OwnershipNodesTest {
         given.put("nodes", "a:1,b:2,c:3,d:4");
         OwnershipNodeMain.prepare(directory, given);
         var plan = WorldPlan.read(directory);
-        var founding = GroupMember.founding(GroupMember.founders(plan.members(), ChoamCluster.BIAS), plan.choam(),
+        var founding = GroupMember.founding(GroupMember.founders(plan.members(), GroupMember.BIAS), plan.choam(),
                                             plan.nonce());
         return GroupMember.parameters(founding, plan.choam());
     }
@@ -157,6 +162,7 @@ class OwnershipNodesTest {
         start(killed);
         await("the others to take it back", () -> all(i -> lastView(i).contains(killed)));
         await("it to begin again", () -> records(killed, 1).stream().anyMatch(l -> l.contains("\"moving\"")));
+        var back = newestCommittee();
         // the others have its regions now, and it runs nothing; that it notes the log's moves shows that it applies them
         var seen = moves(records(killed, 1));
         var others = handedOver(records(0));
@@ -165,7 +171,7 @@ class OwnershipNodesTest {
 
         // one that the others vote out while it runs: it is suspended until they have left it out, and joins them again
         var silent = killed - 1;
-        everySeatHasAKey();
+        everySeatHasAKeySince(back);
         signal("STOP", silent);
         try {
             await("the others to leave the silent one out", () -> all(i -> i == silent || !lastView(i).contains(silent)));
@@ -176,13 +182,14 @@ class OwnershipNodesTest {
         }
         await("it to be told so", () -> records(silent).stream().anyMatch(l -> l.contains("\"votedOut\"")));
         await("the others to take it back from there", () -> all(i -> lastView(i).contains(silent)));
+        back = newestCommittee();
         var there = moves(records(silent));
         var elsewhere = handedOver(records(0));
         await("entities to go on crossing with it in again",
               () -> moves(records(silent)) > there + 2 && handedOver(records(0)) > elsewhere + 2);
 
         var gone = NODES - 1;
-        everySeatHasAKey();
+        everySeatHasAKeySince(back);
         processes.remove(gone).destroyForcibly().waitFor();
         await("the others to take over from the one that does not come back", () -> all(i -> i == gone || ended(
         gone).stream().allMatch(run -> records(i).stream().anyMatch(l -> l.contains("\"over\"") && l.contains(run)))));
@@ -211,14 +218,29 @@ class OwnershipNodesTest {
     }
 
     /**
-     * Wait for a committee without a vacant seat ({@link NetworkNode.Seats}). A node that was away while the committee was
-     * chosen has no say in it when it is back, and the four seats tolerate one such: the log would stop with the next
-     * node that dies.
+     * Wait for a committee without a vacant seat ({@link NetworkNode.Seats}) that began after the given one. A node that
+     * was away while the committee was chosen has no say in it when it is back, and the four seats tolerate one such: the
+     * log would stop with the next node that dies. The next committee is chosen while the present one is in office, so one
+     * that was there when the node came back does not do: its successor may have been chosen before.
      */
-    private void everySeatHasAKey() {
-        await("a committee in which every seat has a key", () -> all(
-        i -> records(i).stream().filter(l -> l.contains("\"kind\":\"committee\"")).reduce((a, b) -> b).orElse("").contains(
-        "\"vacant\":[]")));
+    private void everySeatHasAKeySince(long height) {
+        await("a committee in which every seat has a key, after the one at " + height, () -> all(i -> {
+            var newest = committees(i).reduce((a, b) -> b).orElse("");
+            return newest.contains("\"vacant\":[]") && height(newest) > height;
+        }));
+    }
+
+    /** The height at which the newest committee that a node knows of began. */
+    private long newestCommittee() {
+        return processes.keySet().stream().flatMap(this::committees).mapToLong(OwnershipNodesTest::height).max().orElseThrow();
+    }
+
+    private Stream<String> committees(int index) {
+        return records(index).stream().filter(l -> l.contains("\"kind\":\"committee\""));
+    }
+
+    private static long height(String committee) {
+        return Long.parseLong(committee.replaceAll(".*\"height\":([0-9]+).*", "$1"));
     }
 
     /** The runs that the node had begun by the first call for it, as its records name them. */

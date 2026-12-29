@@ -68,13 +68,13 @@ class OwnershipNodeInputTest {
     /** The entities whose states the node has sent, in order. */
     private final List<String> sent = new ArrayList<>();
 
-    private OwnershipNode node() {
+    private PointNode node() {
         return node(directory);
     }
 
-    private OwnershipNode node(Path files) {
+    private PointNode node(Path files) {
         log = new ChoamOwnershipLog(files, Duration.ofSeconds(1));
-        return new OwnershipNode(new EntityHistory(), new Incarnation(SELF, 0), log, 1L, OwnershipNode.Fault.NONE,
+        return new PointNode(new EntityHistory(), new Incarnation(SELF, 0), log, 1L, PointNode.Fault.NONE,
                                  (from, target, message) -> sent.add(((HandoverState) OwnershipCodec.decodeMessage(message)).entityId()));
     }
 
@@ -224,7 +224,7 @@ class OwnershipNodeInputTest {
     private OwnershipSpace space;
 
     /** A node with a place in a space of two. No member of a group: it applies what the test gives it, and does not tick. */
-    private OwnershipNode attached() {
+    private PointNode attached() {
         var node = node();
         space = new OwnershipSpace(List.of(SELF, SENDER));
         node.attach(null, space);
@@ -249,14 +249,14 @@ class OwnershipNodeInputTest {
         assertEquals(List.of("e", "f"), sent);
     }
 
-    private void giveBack(OwnershipNode node, BatchId batch, String entity) {
+    private void giveBack(PointNode node, BatchId batch, String entity) {
         node.decided(new Batch(Batch.FORMAT, batch, false, List.of(), null, 0,
                                List.of(new Move(entity, 1, bubbleOf(SELF), 1, bubbleOf(SENDER), STATE)), List.of(),
                                List.of(new Arrival(entity, 1)), List.of(), 0), batch.sequence() + 3);
     }
 
     /** The owner of {@code e} says in this batch that it has the state of that version, and moves it to the other. */
-    private void sayItHasAndGiveBack(OwnershipNode node, BatchId batch, Digest to, long version) {
+    private void sayItHasAndGiveBack(PointNode node, BatchId batch, Digest to, long version) {
         node.decided(new Batch(Batch.FORMAT, batch, false, List.of(), null, 0,
                                List.of(new Move("e", version, bubbleOf(batch.node()), 1, bubbleOf(to), STATE)), List.of(),
                                List.of(new Arrival("e", version)), List.of(), 0), version + 3);
@@ -271,7 +271,7 @@ class OwnershipNodeInputTest {
      *
      * @return the node's run
      */
-    private long applyMoves(OwnershipNode node, List<String> entities) {
+    private long applyMoves(PointNode node, List<String> entities) {
         var run = new Random(1L).nextLong(); // the node's, from its seed
         var bubble = bubbleOf(SELF);
         node.decided(new Batch(Batch.FORMAT, new BatchId(SENDER, 5, 0), false, space.placement(), null, 0, List.of(),

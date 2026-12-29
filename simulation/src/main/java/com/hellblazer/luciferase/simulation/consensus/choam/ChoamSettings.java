@@ -10,7 +10,7 @@ package com.hellblazer.luciferase.simulation.consensus.choam;
 import java.time.Duration;
 
 /**
- * The CHOAM settings that phase 1 of RDR-025 varies. All members of a group take the same.
+ * The CHOAM settings that a deployment may want to vary. All members of a group take the same.
  *
  * @param gossip          the time between two gossip rounds of the block producer, which bring what was not received
  * @param broadcast       the time between two rounds in which CHOAM passes on blocks and asks for those it misses
@@ -24,7 +24,7 @@ import java.time.Duration;
  *
  * @author hal.hildebrand
  */
-record ChoamSettings(Duration gossip, Duration broadcast, Duration batch, int epochLength, int numberOfEpochs,
+public record ChoamSettings(Duration gossip, Duration broadcast, Duration batch, int epochLength, int numberOfEpochs,
                      Duration unitTimeout, int checkpointDelta, int epochsHeld, Duration slowestPace) {
 
     /**
@@ -34,54 +34,54 @@ record ChoamSettings(Duration gossip, Duration broadcast, Duration batch, int ep
     static final int EPOCHS_HELD = 50;
 
     /** With {@code gossip} for both kinds of rounds. */
-    ChoamSettings(Duration gossip, Duration batch, int epochLength, int numberOfEpochs, Duration unitTimeout,
+    public ChoamSettings(Duration gossip, Duration batch, int epochLength, int numberOfEpochs, Duration unitTimeout,
                   int checkpointDelta) {
         this(gossip, gossip, batch, epochLength, numberOfEpochs, unitTimeout, checkpointDelta, EPOCHS_HELD,
              Duration.ZERO);
     }
 
-    /** Delos's TestCHOAM epoch shape, gossiping every 5 ms, with no checkpoint in the life of a test. */
-    static ChoamSettings standard() {
+    /** The epoch shape of Delos's TestCHOAM, gossiping every 5 ms, with no checkpoint in the life of a test. */
+    public static ChoamSettings standard() {
         return new ChoamSettings(Duration.ofMillis(5), Duration.ofMillis(15), 33, 12, Duration.ofSeconds(5), 1_000);
     }
 
     /** Both kinds of rounds at this interval. */
-    ChoamSettings withGossip(Duration gossip) {
+    public ChoamSettings withGossip(Duration gossip) {
         return new ChoamSettings(gossip, gossip, batch, epochLength, numberOfEpochs, unitTimeout, checkpointDelta,
                                  epochsHeld, slowestPace);
     }
 
-    ChoamSettings withBroadcast(Duration broadcast) {
+    public ChoamSettings withBroadcast(Duration broadcast) {
         return new ChoamSettings(gossip, broadcast, batch, epochLength, numberOfEpochs, unitTimeout, checkpointDelta,
                                  epochsHeld, slowestPace);
     }
 
-    ChoamSettings withBatch(Duration batch) {
+    public ChoamSettings withBatch(Duration batch) {
         return new ChoamSettings(gossip, broadcast, batch, epochLength, numberOfEpochs, unitTimeout, checkpointDelta,
                                  epochsHeld, slowestPace);
     }
 
-    ChoamSettings withEpochs(int epochLength, int numberOfEpochs) {
+    public ChoamSettings withEpochs(int epochLength, int numberOfEpochs) {
         return new ChoamSettings(gossip, broadcast, batch, epochLength, numberOfEpochs, unitTimeout, checkpointDelta,
                                  epochsHeld, slowestPace);
     }
 
-    ChoamSettings withUnitTimeout(Duration unitTimeout) {
+    public ChoamSettings withUnitTimeout(Duration unitTimeout) {
         return new ChoamSettings(gossip, broadcast, batch, epochLength, numberOfEpochs, unitTimeout, checkpointDelta,
                                  epochsHeld, slowestPace);
     }
 
-    ChoamSettings withCheckpointDelta(int checkpointDelta) {
+    public ChoamSettings withCheckpointDelta(int checkpointDelta) {
         return new ChoamSettings(gossip, broadcast, batch, epochLength, numberOfEpochs, unitTimeout, checkpointDelta,
                                  epochsHeld, slowestPace);
     }
 
-    ChoamSettings withEpochsHeld(int epochsHeld) {
+    public ChoamSettings withEpochsHeld(int epochsHeld) {
         return new ChoamSettings(gossip, broadcast, batch, epochLength, numberOfEpochs, unitTimeout, checkpointDelta,
                                  epochsHeld, slowestPace);
     }
 
-    ChoamSettings withSlowestPace(Duration slowestPace) {
+    public ChoamSettings withSlowestPace(Duration slowestPace) {
         return new ChoamSettings(gossip, broadcast, batch, epochLength, numberOfEpochs, unitTimeout, checkpointDelta,
                                  epochsHeld, slowestPace);
     }

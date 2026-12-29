@@ -179,15 +179,40 @@
             <groupId>com.hellblazer.delos</groupId>
             <artifactId>stereotomy</artifactId>
         </dependency>
-        <!-- Delos needs these at run time; only simulation's tests name their classes. -->
+        <!-- The node of a world on several machines (consensus/choam, RDR-025 phase 3): CHOAM, TLS between the nodes, and
+             the identity on disk. -->
+        <dependency>
+            <groupId>com.hellblazer.delos</groupId>
+            <artifactId>choam</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.hellblazer.delos</groupId>
+            <artifactId>ethereal</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.hellblazer.delos</groupId>
+            <artifactId>protocols</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>io.netty</groupId>
+            <artifactId>netty-handler</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.liquibase</groupId>
+            <artifactId>liquibase-core</artifactId>
+        </dependency>
         <dependency>
             <groupId>org.jooq</groupId>
             <artifactId>joou</artifactId>
-            <scope>runtime</scope>
         </dependency>
         <dependency>
             <groupId>io.micrometer</groupId>
             <artifactId>micrometer-core</artifactId>
+        </dependency>
+        <dependency>
+            <!-- liquibase-core cannot run without it, and does not bring it -->
+            <groupId>org.yaml</groupId>
+            <artifactId>snakeyaml</artifactId>
             <scope>runtime</scope>
         </dependency>
 
@@ -198,40 +223,6 @@
         </dependency>
 
         <!-- Test Only Dependencies Below This Line-->
-        <!-- CHOAM and the identity-on-disk support (RDR-025 phase 1). Test scope while only tests use them:
-             dependency:analyze fails a compile-scope dependency that only tests use. Phase 3 changes all three
-             to compile with the first main code that uses them. -->
-        <dependency>
-            <groupId>com.hellblazer.delos</groupId>
-            <artifactId>choam</artifactId>
-            <scope>test</scope>
-        </dependency>
-        <dependency>
-            <groupId>com.hellblazer.delos</groupId>
-            <artifactId>ethereal</artifactId>
-            <scope>test</scope>
-        </dependency>
-        <dependency>
-            <groupId>com.hellblazer.delos</groupId>
-            <artifactId>protocols</artifactId>
-            <scope>test</scope>
-        </dependency>
-        <dependency>
-            <!-- NetworkNode makes the TLS contexts of its server and clients -->
-            <groupId>io.netty</groupId>
-            <artifactId>netty-handler</artifactId>
-            <scope>test</scope>
-        </dependency>
-        <dependency>
-            <groupId>org.liquibase</groupId>
-            <artifactId>liquibase-core</artifactId>
-            <scope>test</scope>
-        </dependency>
-        <dependency>
-            <groupId>org.yaml</groupId>
-            <artifactId>snakeyaml</artifactId>
-            <scope>test</scope>
-        </dependency>
         <dependency>
             <groupId>org.junit.jupiter</groupId>
             <artifactId>junit-jupiter</artifactId>

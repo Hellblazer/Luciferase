@@ -133,9 +133,9 @@ class E3MembershipLossTest {
     @Timeout(value = 120, unit = TimeUnit.SECONDS)
     void twoOfFourStoppedAreNotTakenBackWhileTheOtherTwoRun(boolean kept, @WorkDirectory Path dir) throws Exception {
         var files = List.of(dir.resolve("first"), dir.resolve("second"));
-        var disks = new ArrayList<DiskIdentity>();
-        var reloaded = new ArrayList<DiskIdentity>();
-        files.forEach(f -> disks.add(DiskIdentity.create(f, ChoamCluster.entropy(111 + disks.size()))));
+        var disks = new ArrayList<WatchedIdentity>();
+        var reloaded = new ArrayList<WatchedIdentity>();
+        files.forEach(f -> disks.add(WatchedIdentity.create(f, ChoamCluster.entropy(111 + disks.size()))));
         var builder = ChoamCluster.builder(dir).viewGossip(ChoamCluster.QUICK_VIEWS);
         disks.forEach(builder::diskMember);
         try (var fireflies = new LogWatch("com.hellblazer.delos.fireflies.View");
@@ -147,7 +147,7 @@ class E3MembershipLossTest {
             load(cluster, 0, 10);
 
             gone.forEach(cluster::stop);
-            disks.forEach(DiskIdentity::close);
+            disks.forEach(WatchedIdentity::close);
             disks.clear();
             // the survivors have voted, and have waited for the third vote for long enough to say so
             assertTrue(Utils.waitForCondition((int) SAID.toMillis(), 100,
@@ -158,7 +158,7 @@ class E3MembershipLossTest {
 
             var returned = new ArrayList<ChoamCluster.Node>();
             for (int i = 0; i < 2; i++) {
-                reloaded.add(DiskIdentity.load(files.get(i), ChoamCluster.entropy(113 + i)));
+                reloaded.add(WatchedIdentity.load(files.get(i), ChoamCluster.entropy(113 + i)));
                 var member = reloaded.getLast().member();
                 assertEquals(ids.get(i), member.getId(), "the identity on disk");
                 var node = kept ? cluster.rejoinFromStores(gone.get(i), member) : cluster.rejoin(gone.get(i), member);
@@ -187,8 +187,8 @@ class E3MembershipLossTest {
                 }
             }
         } finally {
-            disks.forEach(DiskIdentity::close);
-            reloaded.forEach(DiskIdentity::close);
+            disks.forEach(WatchedIdentity::close);
+            reloaded.forEach(WatchedIdentity::close);
         }
     }
 
@@ -229,7 +229,7 @@ class E3MembershipLossTest {
     }
 
     private static boolean admits(ChoamCluster.Node by, Member member) {
-        return ChoamCluster.members(by.view().getContext()).contains(member.getId());
+        return GroupMember.members(by.view().getContext()).contains(member.getId());
     }
 
     private void load(ChoamCluster cluster, long from, int count) {

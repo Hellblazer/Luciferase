@@ -47,8 +47,8 @@ final class RejoinScenario implements AutoCloseable {
     private final ChoamCluster cluster;
     private final int          index;
     private final Digest       id;
-    private       DiskIdentity disk;
-    private       DiskIdentity reloaded;
+    private       WatchedIdentity disk;
+    private       WatchedIdentity reloaded;
     private       long         next = 1;
     private       long         checkpointAtStop;
     private       long         anchorHeight = -1;
@@ -77,7 +77,7 @@ final class RejoinScenario implements AutoCloseable {
 
     private RejoinScenario(Path dir, ChoamSettings settings, Duration viewGossip) {
         identityFiles = dir.resolve("identity");
-        disk = DiskIdentity.create(identityFiles, ChoamCluster.entropy(101));
+        disk = WatchedIdentity.create(identityFiles, ChoamCluster.entropy(101));
         try {
             id = disk.member().getId();
             cluster = ChoamCluster.builder(dir)
@@ -215,7 +215,7 @@ final class RejoinScenario implements AutoCloseable {
     /** Start the member from its files, with an empty block store, synchronizing from the chosen block. */
     ChoamCluster.Node restart(Anchor anchor) throws InterruptedException {
         phase("restart asked");
-        reloaded = DiskIdentity.load(identityFiles, ChoamCluster.entropy(102));
+        reloaded = WatchedIdentity.load(identityFiles, ChoamCluster.entropy(102));
         var node = cluster.restart(index, reloaded.member(), n -> queue(n, anchor));
         phase("member started");
         return node;
