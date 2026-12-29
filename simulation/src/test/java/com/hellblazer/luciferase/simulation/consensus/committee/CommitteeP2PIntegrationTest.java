@@ -378,6 +378,11 @@ public class CommitteeP2PIntegrationTest {
         }
 
         @Override
+        public boolean identifiesViews() {
+            return false;
+        }
+
+        @Override
         public void addListener(java.util.function.Consumer listener) {
             // Mock - no listeners needed
         }

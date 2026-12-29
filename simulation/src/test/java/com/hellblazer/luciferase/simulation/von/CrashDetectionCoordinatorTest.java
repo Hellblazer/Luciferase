@@ -125,6 +125,11 @@ class CrashDetectionCoordinatorTest {
         }
 
         @Override
+        public boolean identifiesViews() {
+            return false;
+        }
+
+        @Override
         public Stream<UUID> getMembers() {
             return members.stream();
         }

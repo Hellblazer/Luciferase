@@ -110,6 +110,11 @@ public class MockFirefliesView<M> implements MembershipView<M> {
         return installed;
     }
 
+    @Override
+    public boolean identifiesViews() {
+        return false;
+    }
+
     private void publish() {
         installed = new InstalledView<>(null, members);
     }

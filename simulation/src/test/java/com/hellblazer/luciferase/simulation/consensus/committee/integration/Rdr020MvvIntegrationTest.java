@@ -703,6 +703,7 @@ class Rdr020MvvIntegrationTest {
         @Override public void addListener(Consumer<MembershipView.ViewChange<Member>> listener) {}
         @Override public Stream<Member> getMembers() { return Stream.empty(); }
         @Override public InstalledView<Member> installedView() { return null; }  // announces no view
+        @Override public boolean identifiesViews() { return false; }
         @Override public Stream<Member> activeMembers() { return Stream.empty(); }
     }
 }

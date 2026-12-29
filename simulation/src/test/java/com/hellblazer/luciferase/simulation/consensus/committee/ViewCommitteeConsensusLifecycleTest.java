@@ -70,6 +70,11 @@ public class ViewCommitteeConsensusLifecycleTest {
         }
 
         @Override
+        public boolean identifiesViews() {
+            return false;
+        }
+
+        @Override
         public void addListener(
             java.util.function.Consumer<ViewChange<com.hellblazer.delos.membership.Member>> listener) {
         }

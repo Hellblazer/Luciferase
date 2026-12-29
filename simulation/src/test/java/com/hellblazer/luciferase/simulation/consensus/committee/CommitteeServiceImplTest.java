@@ -355,6 +355,11 @@ public class CommitteeServiceImplTest {
             return null;  // this double announces no view
         }
 
+        @Override
+        public boolean identifiesViews() {
+            return false;
+        }
+
         @Override public void addListener(java.util.function.Consumer listener) {}
         @Override
         public java.util.stream.Stream<com.hellblazer.delos.membership.Member> getMembers() {

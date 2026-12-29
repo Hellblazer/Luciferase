@@ -129,6 +129,12 @@ public class FirefliesMembershipView implements MembershipView<Member>, AutoClos
         return (Stream<Member>) (Stream<? extends Member>) context.active();
     }
 
+    /**
+     * {@inheritDoc}
+     * <p>
+     * The listeners run inline in this adapter's one registration on the Delos view, so a listener that blocks delays
+     * the next installed view. Work that can block registers on the Delos {@link View} itself.
+     */
     @Override
     public void addListener(Consumer<ViewChange<Member>> listener) {
         listeners.add(listener);

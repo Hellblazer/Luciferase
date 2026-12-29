@@ -347,6 +347,11 @@ public class ViewIdRaceConditionTest {
         }
 
         @Override
+        public boolean identifiesViews() {
+            return false;
+        }
+
+        @Override
         public void addListener(java.util.function.Consumer<ViewChange<Member>> listener) {}
 
         @Override

@@ -135,7 +135,7 @@ public class FirefliesViewMonitor {
     private volatile boolean hasChanged = false;
 
     /**
-     * Whether the membership view identifies its views. Only {@code FirefliesMembershipView} does.
+     * Whether the membership view identifies its views ({@link MembershipView#identifiesViews()}).
      */
     private final boolean identifiesViews;
 
@@ -199,19 +199,15 @@ public class FirefliesViewMonitor {
         this.config = new Configuration(stabilityThresholdTicks);
         this.currentMembers = Collections.synchronizedSet(new HashSet<>());
 
-        // Initialize members from view
-        membershipView.getMembers().forEach(currentMembers::add);
-        // hasChanged starts as false (initially stable, no changes yet)
-        this.hasChanged = false;
-
-        this.identifiesViews = membershipView instanceof com.hellblazer.luciferase.simulation.delos.fireflies.FirefliesMembershipView;
+        this.identifiesViews = membershipView.identifiesViews();
 
         // Register for view change notifications
         membershipView.addListener(this::handleViewChange);
 
-        // A view received before now has no notification coming. The lock keeps a change arriving meanwhile from
-        // being overwritten with the view before it.
+        // Read after registering: what happened before the listener was in place is not notified. The lock keeps a
+        // change arriving meanwhile from being applied first and then overwritten with what was there before it.
         synchronized (this) {
+            membershipView.getMembers().forEach(currentMembers::add);
             recordedViewId = getCurrentViewId();
         }
 
@@ -444,10 +440,8 @@ public class FirefliesViewMonitor {
      * @return Current view ID; null before the first view change, and always if membershipView doesn't expose it
      */
     public com.hellblazer.delos.cryptography.Digest getCurrentViewId() {
-        if (membershipView instanceof com.hellblazer.luciferase.simulation.delos.fireflies.FirefliesMembershipView fmv) {
-            return fmv.getCurrentViewId();
-        }
-        return null;  // Mock views won't have this
+        var installed = membershipView.installedView();
+        return installed == null ? null : installed.viewId();
     }
 
     /**

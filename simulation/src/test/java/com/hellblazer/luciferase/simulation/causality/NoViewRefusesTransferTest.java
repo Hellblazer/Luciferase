@@ -12,6 +12,7 @@ import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.luciferase.common.time.TestClock;
 import com.hellblazer.luciferase.simulation.bubble.EnhancedBubble;
 import com.hellblazer.luciferase.simulation.bubble.EnhancedBubbleMigrationIntegration;
+import com.hellblazer.luciferase.simulation.delos.MembershipView;
 import com.hellblazer.luciferase.simulation.delos.fireflies.FirefliesMembershipView;
 import com.hellblazer.luciferase.simulation.delos.mock.DelosViewDouble;
 import com.hellblazer.luciferase.simulation.delos.mock.MockFirefliesView;
@@ -20,6 +21,8 @@ import com.hellblazer.luciferase.simulation.distributed.migration.OptimisticMigr
 import org.junit.jupiter.api.Test;
 
 import java.util.UUID;
+import java.util.function.Consumer;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -112,6 +115,45 @@ class NoViewRefusesTransferTest {
         } finally {
             bubble.close();
         }
+    }
+
+    @Test
+    void aWrapperOfAViewWithIdentifiersIsRefusedToo() {
+        var wrapped = new FirefliesViewMonitor(wrapping(view), THRESHOLD);
+        wrapped.onTick(1_000L);
+
+        assertFalse(wrapped.checkStability().stable(), "no view has been received");
+
+        delos.deliver(DigestAlgorithm.DEFAULT.digest("first"));
+        wrapped.onTick(2_000L);
+
+        assertTrue(wrapped.checkStability().stable());
+        assertEquals(DigestAlgorithm.DEFAULT.digest("first"), wrapped.getCurrentViewId());
+    }
+
+    /** A membership view that passes on to another, as a decorator does. */
+    private static <M> MembershipView<M> wrapping(MembershipView<M> inner) {
+        return new MembershipView<>() {
+            @Override
+            public Stream<M> getMembers() {
+                return inner.getMembers();
+            }
+
+            @Override
+            public Stream<M> activeMembers() {
+                return inner.activeMembers();
+            }
+
+            @Override
+            public void addListener(Consumer<ViewChange<M>> listener) {
+                inner.addListener(listener);
+            }
+
+            @Override
+            public InstalledView<M> installedView() {
+                return inner.installedView();
+            }
+        };
     }
 
     @Test

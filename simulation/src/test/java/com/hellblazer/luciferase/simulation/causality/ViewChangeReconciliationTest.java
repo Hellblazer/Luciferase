@@ -431,6 +431,11 @@ class ViewChangeReconciliationTest {
             return installed;
         }
 
+        @Override
+        public boolean identifiesViews() {
+            return false;
+        }
+
         private final Set<Object> members = Collections.synchronizedSet(new HashSet<>());
         private final List<java.util.function.Consumer<ViewChange<Object>>> listeners = new CopyOnWriteArrayList<>();
 

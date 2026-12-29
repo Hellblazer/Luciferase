@@ -261,6 +261,11 @@ public class ByzantineRobustnessIntegrationTest {
         }
 
         @Override
+        public boolean identifiesViews() {
+            return false;
+        }
+
+        @Override
         public void addListener(Consumer<ViewChange<Member>> listener) {}
 
         @Override
