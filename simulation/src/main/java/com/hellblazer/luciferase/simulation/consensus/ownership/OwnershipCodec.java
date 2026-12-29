@@ -47,6 +47,7 @@ public final class OwnershipCodec {
         if (!batch.regions().equals(RegionItems.NONE)) {
             record.setRegions(regions(batch.regions()));
         }
+        record.setSave(batch.save());
         return record.build().toByteArray();
     }
 
@@ -74,7 +75,8 @@ public final class OwnershipCodec {
                          record.getArrivalsList().stream().map(OwnershipCodec::arrival).toList(),
                          record.getReleasesList().stream().map(OwnershipCodec::release).toList(),
                          record.getSilentList().stream().map(OwnershipCodec::silent).toList(),
-                         record.hasRegions() ? regions(record.getRegions()) : RegionItems.NONE, record.getSeen());
+                         record.hasRegions() ? regions(record.getRegions()) : RegionItems.NONE, record.getSave(),
+                         record.getSeen());
     }
 
     /** The bytes of what one node sends another beside the log. */
