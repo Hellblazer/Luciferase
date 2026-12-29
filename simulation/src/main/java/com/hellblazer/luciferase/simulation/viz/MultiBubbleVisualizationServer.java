@@ -348,6 +348,14 @@ public class MultiBubbleVisualizationServer {
     }
 
     /**
+     * Sends browsers that ask for the camera page to the {@link CameraServer} on {@code port} of this machine, which has the
+     * same page. Call it before {@link #start()}.
+     */
+    void redirectCameraPage(int port) {
+        CameraServer.redirect(app, "/predator-prey-camera.html", port);
+    }
+
+    /**
      * Replaces the bubble list and all of its geometry in one step and broadcasts the bubble
      * boundaries once. Use this after a topology change: the four separate setters each broadcast, and
      * the first of them pairs new geometry with the old bubble list.
