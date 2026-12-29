@@ -426,14 +426,14 @@ class CameraStreamTest {
             var quiet = new Browser(client, server.port());
             quiet.next();
             var stream = server.cameraStream();
-            stream.publish(1, List.of());
+            stream.publish(CameraFrame.of(1, List.of()));
             quiet.camera(1, 2, 3);
             // The camera's message is on its way: publish until it is there. The first update is of a later tick than 1.
             long tick = 1;
             var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
             String update = null;
             while (update == null && System.nanoTime() < deadline) {
-                stream.publish(++tick, List.of());
+                stream.publish(CameraFrame.of(++tick, List.of()));
                 update = quiet.messages.poll(20, TimeUnit.MILLISECONDS);
             }
             assertNotNull(update, "no update in 10 s");
