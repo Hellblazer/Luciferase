@@ -35,8 +35,13 @@ import com.hellblazer.luciferase.simulation.consensus.ownership.OwnershipLog;
 import com.hellblazer.luciferase.simulation.consensus.ownership.OwnershipMap;
 import com.hellblazer.luciferase.simulation.consensus.ownership.OwnershipMaps;
 import com.hellblazer.luciferase.simulation.consensus.ownership.PlacementEntry;
+import com.hellblazer.luciferase.simulation.consensus.ownership.RegionAsk;
+import com.hellblazer.luciferase.simulation.consensus.ownership.RegionGiven;
+import com.hellblazer.luciferase.simulation.consensus.ownership.RegionMove;
+import com.hellblazer.luciferase.simulation.consensus.ownership.RegionShares;
 import com.hellblazer.luciferase.simulation.consensus.ownership.RegionState;
 import com.hellblazer.luciferase.simulation.consensus.ownership.RegionStates;
+import com.hellblazer.luciferase.simulation.consensus.ownership.RegionsToGive;
 import com.hellblazer.luciferase.simulation.consensus.ownership.RunRule;
 import com.hellblazer.luciferase.simulation.consensus.ownership.SavePart;
 import com.hellblazer.luciferase.simulation.consensus.ownership.SaveTimer;
@@ -50,6 +55,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import javax.vecmath.Point3d;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
@@ -80,7 +86,7 @@ import java.util.stream.Collectors;
  * now and then until the log says that it has come.
  * <p>
  * Of RDR-025's phase 3 this lacks several parts: its tick holds the log's lock while it decides, where phase 3's is to
- * decide on a copy of the maps, and it takes no reassignment from an operator. A node that starts again replays the log
+ * decide on a copy of the maps, and it takes no reassignment of a lost node's entities from an operator. A node that starts again replays the log
  * from its block store and opens a new run; {@link #restore} is reached only where a checkpoint is made.
  * <p>
  * With {@link Recovery} it has a lease, reports nodes that have fallen silent, and sends backups, so that the others take
@@ -89,6 +95,9 @@ import java.util.stream.Collectors;
  * The world can be saved while it runs, and stopped with a last save ({@link #save}, {@link #standStill}). A new cluster
  * can begin from a save ({@link #attach(Supplier, List, SavedWorld)}): each node fills the regions that it hosts, and
  * nothing runs before the log has a confirmed backup of all of them.
+ * <p>
+ * An operator can have it give regions to other nodes while all of them run ({@link #give}, {@link #empty}), and have a
+ * node get as many as the others have ({@link #fill}): one that comes back after a takeover has none.
  *
  * @author hal.hildebrand
  */
@@ -100,6 +109,8 @@ public final class OwnershipNode implements OwnershipLog.Subscriber, NodeLog.Che
     private static final int MAX_BATCH_BYTES = 256 * 1024;
     /** A state that the log still waits for is sent again after this many ticks. */
     private static final int SEND_AGAIN      = 10;
+    /** For so long a node asks others for the regions that an operator wants moved. */
+    private static final Duration ASK_FOR    = Duration.ofSeconds(30);
     /**
      * How far an entity may run outside its region with a move undecided, as a part of the edge of a bubble's cell: what
      * RDR-025, "Distance limit", works out for cells of 512 is 74.
@@ -139,6 +150,13 @@ public final class OwnershipNode implements OwnershipLog.Subscriber, NodeLog.Che
          * @param released whether that is because the source has lost it
          */
         default void settled(String entityId, long version, boolean released) {
+        }
+
+        /**
+         * This node has stopped the entity because the log gave its region to that node, which goes on from here at the
+         * same version. Told before the state is sent.
+         */
+        default void given(String entityId, long version, Digest to) {
         }
 
         /**
@@ -204,6 +222,10 @@ public final class OwnershipNode implements OwnershipLog.Subscriber, NodeLog.Che
     private final Mail              mail;
     private final HandoverStates    states;
     private final RegionStates      regions;
+    /** The regions that the node is to give to others. */
+    private final RegionsToGive     toGive;
+    /** What an operator has asked other nodes for, through this one. */
+    private final List<Wanted>      wanted    = new ArrayList<>();
     /** These three are null if the nodes do not take over from one another. */
     private final Lease             lease;
     private final SilenceWatch      watch;
@@ -246,7 +268,7 @@ public final class OwnershipNode implements OwnershipLog.Subscriber, NodeLog.Che
     /** Null if the world is not saved by itself. */
     private final SaveTimer         saves;
     /** The mark that this node has been asked to put into the log and has not applied. */
-    private       Batch.Mark        wanted    = Batch.Mark.NONE;
+    private       Batch.Mark        markAsked = Batch.Mark.NONE;
     private volatile Supplier<Set<Digest>> view;
 
     /**
@@ -272,6 +294,7 @@ public final class OwnershipNode implements OwnershipLog.Subscriber, NodeLog.Che
         this.random = new Random(seed);
         this.states = new HandoverStates(self);
         this.regions = new RegionStates(self);
+        this.toGive = new RegionsToGive(self);
         this.lease = recovery == null ? null : new Lease(self, recovery.lease(), clock);
         this.watch = recovery == null ? null : new SilenceWatch(self, recovery.lease(), clock);
         this.backups = recovery == null ? null : new Backups(self, recovery.backups(), clock);
@@ -351,7 +374,7 @@ public final class OwnershipNode implements OwnershipLog.Subscriber, NodeLog.Che
     }
 
     private void want(Batch.Mark mark) {
-        under(() -> wanted = mark);
+        under(() -> markAsked = mark);
     }
 
     private <T> T under(Supplier<T> action) {
@@ -397,6 +420,138 @@ public final class OwnershipNode implements OwnershipLog.Subscriber, NodeLog.Che
             store.put(id, held);
             return id;
         });
+    }
+
+    /** A region that another node is to give to {@code target}. It is asked again until the region has moved, or in vain. */
+    private record Wanted(Digest host, RegionMove.Given region, Digest target, long until) {
+    }
+
+    /**
+     * The node gives these regions to another, while both run (RDR-025, "Moving a region"). That takes a few seconds: it
+     * backs the regions up first. {@link #giving} says which have not gone yet. The node keeps those whose receiver
+     * leaves the view meanwhile.
+     *
+     * @return those of them that it will give, as things are: it has them, and the receiver is up
+     */
+    public Set<UUID> give(Collection<UUID> regions, Digest target) {
+        var view = members();
+        log.lock().lock();
+        try {
+            var accepted = new TreeSet<UUID>();
+            for (var region : regions) {
+                var hosting = maps.placement().hosting(region);
+                if (hosting.isPresent() && give(new RegionMove.Given(region, hosting.get().epoch()), target, view)) {
+                    accepted.add(region);
+                }
+            }
+            return accepted;
+        } finally {
+            log.lock().unlock();
+        }
+    }
+
+    private boolean give(RegionMove.Given region, Digest target, Set<Digest> view) {
+        return outbox.isOpen(self, maps) && toGive.ask(region.region(), region.epoch(), target, maps, outbox.run(), tick,
+                                                       view);
+    }
+
+    /**
+     * The node gives all its regions to the others, in pieces of the curve, so that its machine can be taken out without
+     * a loss. It can get regions again, in a takeover for one, so it is to be stopped once {@link #regions} is empty.
+     *
+     * @return the regions that it will give
+     */
+    public Set<UUID> empty() {
+        var view = members();
+        log.lock().lock();
+        try {
+            var others = Takeovers.receivers(maps, view).stream().filter(n -> !n.equals(self)).toList();
+            var accepted = new TreeSet<UUID>();
+            if (!others.isEmpty()) {
+                var own = maps.placement().hostedBy(self, outbox.run());
+                Takeovers.share(own, maps, others).forEach((region, target) -> {
+                    var epoch = maps.placement().hosting(region).orElseThrow().epoch();
+                    if (give(new RegionMove.Given(region, epoch), target, view)) {
+                        accepted.add(region);
+                    }
+                });
+            }
+            return accepted;
+        } finally {
+            log.lock().unlock();
+        }
+    }
+
+    /**
+     * A node, this one or another, gets as many regions as each of the others has: a stretch of the curve that leaves
+     * these the most alike. The nodes that have the regions are asked for them, again and again for half a minute.
+     *
+     * @return the regions that it is to get; none if it has its share, or is not up as far as this node knows
+     */
+    public Set<UUID> fill(Digest node) {
+        var view = members();
+        log.lock().lock();
+        try {
+            if (!outbox.isOpen(self, maps)) {
+                return Set.of();
+            }
+            var stretch = RegionShares.stretchFor(node, maps, Takeovers.receivers(maps, view));
+            var until = clock.nanoTime() + ASK_FOR.toNanos();
+            wanted.removeIf(w -> w.target().equals(node));
+            stretch.forEach(e -> wanted.add(
+            new Wanted(e.node(), new RegionMove.Given(e.bubble(), maps.placement().hosting(e.bubble()).orElseThrow().epoch()),
+                       node, until)));
+            return stretch.stream().map(PlacementEntry::bubble).collect(Collectors.toCollection(TreeSet::new));
+        } finally {
+            log.lock().unlock();
+        }
+    }
+
+    private Set<Digest> members() {
+        var view = this.view;
+        return view == null ? Set.of() : view.get();
+    }
+
+    /** The regions that this node has been asked to give and still has. */
+    public Set<UUID> giving() {
+        log.lock().lock();
+        try {
+            return toGive.closed().stream().filter(r -> hostOf(r).equals(self)).collect(Collectors.toCollection(TreeSet::new));
+        } finally {
+            log.lock().unlock();
+        }
+    }
+
+    /** The regions that the maps give to this node, those included whose state it waits for. */
+    public Set<UUID> regions() {
+        log.lock().lock();
+        try {
+            return maps.placement().placedOn(self).stream().map(PlacementEntry::bubble)
+                       .collect(Collectors.toCollection(TreeSet::new));
+        } finally {
+            log.lock().unlock();
+        }
+    }
+
+    /** Under the lock: ask for the regions that are wanted and have not moved. */
+    private List<Backups.Send> askForRegions(Set<Digest> view) {
+        wanted.removeIf(w -> clock.nanoTime() - w.until() >= 0
+                             || maps.placement().hosting(w.region().region()).orElseThrow().epoch() != w.region().epoch());
+        var asks = new ArrayList<Backups.Send>();
+        wanted.stream()
+              .collect(Collectors.groupingBy(w -> List.of(w.host(), w.target())))
+              .values()
+              .forEach(some -> {
+                  var first = some.getFirst();
+                  if (first.host().equals(self)) {
+                      some.forEach(w -> give(w.region(), w.target(), view));
+                  } else {
+                      asks.add(new Backups.Send(first.host(), new RegionAsk(first.target(), some.stream()
+                                                                                                .map(Wanted::region)
+                                                                                                .toList())));
+                  }
+              });
+        return asks;
     }
 
     /** How many withdrawals of this node's have taken effect. */
@@ -554,7 +709,7 @@ public final class OwnershipNode implements OwnershipLog.Subscriber, NodeLog.Che
             }
             tick++;
             look();
-            readLetters().forEach(mails::add);
+            mails.addAll(readLetters(view));
             goOn();
             step(maps.isLoading() || maps.isStanding() ? 0 : seconds.getAsDouble(), view);
             if (backups != null && outbox.isOpen(self, maps) && backups.due(outbox.run())) {
@@ -568,6 +723,8 @@ public final class OwnershipNode implements OwnershipLog.Subscriber, NodeLog.Che
             }
             if (tick % SEND_AGAIN == 0) {
                 send(id -> true);
+                mails.addAll(given(region -> true));
+                mails.addAll(askForRegions(view));
             }
         } finally {
             log.lock().unlock();
@@ -590,16 +747,18 @@ public final class OwnershipNode implements OwnershipLog.Subscriber, NodeLog.Che
                                                                     OwnershipCodec.encodeMessage(m.message()))));
     }
 
-    /** A message on backups, from the node that the connection says it is from. */
+    /** A message on backups or regions, from the node that the connection says it is from. */
     private record Letter(Digest from, NodeMessage message) {
     }
 
-    /** Under the lock: take in what has come on backups. */
-    private List<Backups.Send> readLetters() {
+    /** Under the lock: take in what has come on backups and regions. */
+    private List<Backups.Send> readLetters(Set<Digest> view) {
         var answers = new ArrayList<Backups.Send>();
         for (var letter = letters.poll(); letter != null; letter = letters.poll()) {
             var from = letter.from();
             switch (letter.message()) {
+                case RegionGiven given -> regions.receive(from, given.run(), given.state(), maps);
+                case RegionAsk ask -> ask.regions().forEach(r -> give(r, ask.target(), view));
                 case Backup backup -> answers.addAll(backups.keep(from, backup, maps));
                 case BackupKept kept -> backups.kept(from, kept);
                 case BackupAsk ask -> answers.addAll(backups.asked(from, ask, maps));
@@ -659,7 +818,7 @@ public final class OwnershipNode implements OwnershipLog.Subscriber, NodeLog.Che
             held.copy = false;
             held.at = world.cellAt(position);
             var there = held.there(id);
-            if (there.isPresent() && has(there.get().bubble())) {
+            if (there.isPresent() && has(there.get().bubble()) && isFree(held, there.get())) {
                 held.cell = there.get().cell(); // into another region of this node: no batch
                 held.beyond = 0;
             } else {
@@ -669,10 +828,28 @@ public final class OwnershipNode implements OwnershipLog.Subscriber, NodeLog.Che
         step.removed().stream().filter(store::containsKey).forEach(dying::add);
     }
 
+    /** Whether the entity goes there, into a region of this node, without the log: neither region is to be given away. */
+    private boolean isFree(Held held, PlacementEntry there) {
+        return toGive.closed().isEmpty() || held.cell.equals(there.cell()) || toGive.isFree(regionOf(held), there.bubble());
+    }
+
+    private UUID regionOf(Held held) {
+        return maps.placement().covering(held.cell).orElseThrow().bubble();
+    }
+
+    /** Whether its region is about to go to another node, so that no move is proposed that takes the entity out of it. */
+    private boolean isLeaving(String id, Held held) {
+        return !toGive.closed().isEmpty() && (toGive.isLeaving(regionOf(held)) || maps.ownership()
+                                                                                     .owned(id)
+                                                                                     .map(OwnershipMap.Owned::bubble)
+                                                                                     .filter(toGive::isLeaving)
+                                                                                     .isPresent());
+    }
+
     /** @param step how far the entity would go now */
     private boolean mayRun(String id, Held held, double step) {
         boolean atLimit = step > 0 && held.beyond + step > LIMIT * Constants.lengthAtLevel(held.cell.getLevel());
-        return !dying.contains(id)
+        return !dying.contains(id) && !(atLimit && isLeaving(id, held))
                && RunRule.mayRun(id, creations.contains(id), held.cell, atLimit, view()) == RunRule.Verdict.RUN;
     }
 
@@ -732,6 +909,11 @@ public final class OwnershipNode implements OwnershipLog.Subscriber, NodeLog.Che
         return held.there(id).filter(there -> !there.node().equals(self));
     }
 
+    /** The entry of the region that the entity has gone to and that only the log can bring it to. */
+    private Optional<PlacementEntry> crossed(String id, Held held) {
+        return held.there(id).filter(there -> !there.node().equals(self) || !isFree(held, there));
+    }
+
     /** The entities to remove, but for those whose removal waits for the log: the rule does not remember a refused one. */
     private List<String> removals() {
         return dying.stream().filter(id -> !outbox.freezes(id, maps.ownership().version(id), maps)).toList();
@@ -740,10 +922,14 @@ public final class OwnershipNode implements OwnershipLog.Subscriber, NodeLog.Che
     private List<Batch> decide(Set<Digest> view, Set<Digest> choam) {
         var cells = new TreeMap<String, TetreeKey<?>>();
         var crossings = new ArrayList<SubmitRule.Crossing>();
+        store.forEach((id, held) -> cells.put(id, held.cell));
+        var confirmed = backups == null ? null : backups.confirmed(outbox.run());
+        // the log takes no region move before the world is loaded
+        var giving = maps.isLoading() ? RegionsToGive.Now.NOTHING
+                                      : toGive.next(maps, outbox, regions, cells, confirmed, view);
         store.forEach((id, held) -> {
-            cells.put(id, held.cell);
-            if (!dying.contains(id)) {
-                elsewhere(id, held).ifPresent(
+            if (!dying.contains(id) && !isLeaving(id, held)) {
+                crossed(id, held).ifPresent(
                 there -> crossings.add(new SubmitRule.Crossing(id, there.bubble(), world.state(id))));
             }
         });
@@ -751,8 +937,7 @@ public final class OwnershipNode implements OwnershipLog.Subscriber, NodeLog.Che
         ended.removeAll(over);
         var decision = SubmitRule.decide(
         new SubmitRule.Inputs(view(), creations.snapshot(), cells, false, seed, load == null ? null : load.id(),
-                              random.nextLong(), null,
-                              tick, crossings, removals(), takeovers(view), backups == null ? null : backups.confirmed(outbox.run()),
+                              random.nextLong(), null, tick, crossings, removals(), takeovers(view), confirmed, giving,
                               lease != null && !quiet && lease.beatDue(), markDue(view),
                               watch == null || quiet ? List.of() : watch.silent(maps), over,
                               view, choam,
@@ -782,8 +967,8 @@ public final class OwnershipNode implements OwnershipLog.Subscriber, NodeLog.Che
             }
             return Batch.Mark.NONE;
         }
-        boolean due = wanted == Batch.Mark.NONE && saves != null && !quiet && !maps.isStanding() && saves.due(view);
-        return due ? Batch.Mark.SAVE : wanted;
+        boolean due = markAsked == Batch.Mark.NONE && saves != null && !quiet && !maps.isStanding() && saves.due(view);
+        return due ? Batch.Mark.SAVE : markAsked;
     }
 
     /** Under the lock: fill the regions that this node hosts and that the maps want filled from the save. */
@@ -874,7 +1059,7 @@ public final class OwnershipNode implements OwnershipLog.Subscriber, NodeLog.Che
             switch (OwnershipCodec.decodeMessage(message)) {
                 case HandoverState it -> state = it;
                 case NodeMessage other -> {
-                    if (backups != null) {
+                    if (backups != null || other instanceof RegionGiven || other instanceof RegionAsk) {
                         letters.add(new Letter(from, other)); // the next tick reads it
                     }
                     return;
@@ -944,6 +1129,15 @@ public final class OwnershipNode implements OwnershipLog.Subscriber, NodeLog.Che
               .forEach(s -> mail.send(self, s.target(), OwnershipCodec.encodeMessage(s.message())));
     }
 
+    /** The states of the regions that this node gave away, for as long as the log waits for them. */
+    private List<Backups.Send> given(Predicate<UUID> which) {
+        return regions.toSend(maps)
+                      .stream()
+                      .filter(s -> which.test(s.state().region()))
+                      .map(s -> new Backups.Send(s.target(), new RegionGiven(outbox.run(), s.state())))
+                      .toList();
+    }
+
     private TetreeKey<?> cellOf(OwnershipMap.Owned owned) {
         return maps.placement().get(owned.bubble()).orElseThrow().cell();
     }
@@ -1004,7 +1198,11 @@ public final class OwnershipNode implements OwnershipLog.Subscriber, NodeLog.Che
         for (var change : result.regions()) {
             if (change.moved() && !RunRule.hosts(change.region(), view())) {
                 var host = hostOf(change.region());
+                boolean given = ofThisRun && change.from().equals(self) && regions.holds(change.region());
                 residents(change.region(), maps).forEach(e -> {
+                    if (given) {
+                        watcher.given(e.entityId(), e.version(), host);
+                    }
                     drop(e.entityId(), host);
                     creations.went(e.entityId());
                 });
@@ -1015,9 +1213,6 @@ public final class OwnershipNode implements OwnershipLog.Subscriber, NodeLog.Che
             var now = moved.now();
             watcher.moved(id, now.version(), now.state().position(), now.awaited() != null);
             boolean toItself = ofThisRun && moved.from().equals(self) && now.owner().equals(self);
-            if (toItself) {
-                withdrawn++; // no region changes hands while a move waits here, so it is nothing else
-            }
             if (now.owner().equals(self)) {
                 // a withdrawal: the entity never stopped here. Not so in the blocks of an earlier start, which come again
                 boolean ranOn = toItself && now.awaited() == null && store.containsKey(id);
@@ -1025,6 +1220,10 @@ public final class OwnershipNode implements OwnershipLog.Subscriber, NodeLog.Che
                     drop(id, self); // built with its region
                 } else if (!ranOn) {
                     putCopy(id, now);
+                } else if (store.get(id).cell.equals(cellOf(now))) {
+                    withdrawn++;
+                } else {
+                    crossed(store.get(id), now); // from one region of this node to another, one of which is to go
                 }
             } else if (moved.from().equals(self)) {
                 drop(id, now.owner());
@@ -1057,7 +1256,19 @@ public final class OwnershipNode implements OwnershipLog.Subscriber, NodeLog.Che
         if (!gone.isEmpty()) {
             send(gone::contains);
         }
+        var left = result.regions().stream().filter(c -> c.moved() && c.from().equals(self))
+                         .map(ApplyResult.RegionChange::region).collect(Collectors.toSet());
+        if (!left.isEmpty()) {
+            post(given(left::contains));
+        }
         marked(batch, result);
+    }
+
+    private void crossed(Held held, OwnershipMap.Owned now) {
+        held.cell = cellOf(now);
+        if (held.at != null && maps.placement().covering(held.at).filter(e -> e.bubble().equals(now.bubble())).isPresent()) {
+            held.beyond = 0;
+        }
     }
 
     /** After the effects of the batch, and before those of the next. */
@@ -1065,8 +1276,8 @@ public final class OwnershipNode implements OwnershipLog.Subscriber, NodeLog.Che
         if (result.status() != ApplyResult.Status.APPLIED || batch.mark() == Batch.Mark.NONE) {
             return;
         }
-        if (batch.mark() == wanted || wanted == Batch.Mark.SAVE && result.save()) {
-            wanted = Batch.Mark.NONE;
+        if (batch.mark() == markAsked || markAsked == Batch.Mark.SAVE && result.save()) {
+            markAsked = Batch.Mark.NONE;
         }
         if (!result.save()) {
             return;
@@ -1087,6 +1298,7 @@ public final class OwnershipNode implements OwnershipLog.Subscriber, NodeLog.Che
     private void runEnded() {
         states.clear();
         regions.clear();
+        toGive.clear();
         creations.clear();
         filled.clear();
         List.copyOf(store.keySet()).forEach(id -> drop(id, null));

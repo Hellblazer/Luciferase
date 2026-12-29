@@ -274,6 +274,18 @@ message BackupAnswerRecord {
     BackupStateRecord backup = 4;           // absent: the sender has none
 }
 
+// What the sender had of a region that the log has given to the receiver. `run` is the sender's.
+message RegionGivenRecord {
+    fixed64 run = 1;
+    RegionStateRecord state = 2;
+}
+
+// An operator wants the receiver to give these regions of its own to `target`.
+message RegionAskRecord {
+    MemberDigest target = 1;
+    repeated RegionEpoch regions = 2;
+}
+
 // What one node sends another beside the log. `format` is that of the batches.
 message NodeMessageRecord {
     uint32 format = 1;
@@ -283,6 +295,8 @@ message NodeMessageRecord {
         BackupKeptRecord kept = 4;
         BackupAskRecord ask = 5;
         BackupAnswerRecord answer = 6;
+        RegionGivenRecord given = 7;
+        RegionAskRecord give = 8;
     }
 }
 

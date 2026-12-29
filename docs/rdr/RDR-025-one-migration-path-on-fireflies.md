@@ -521,9 +521,15 @@ with no answer from the receiver.
 
 ### Critical Assumptions
 
-- [ ] **A1**: A Fireflies listener gives every view change to the repository,
-  with its changing identifier. Status: Unverified. Method: Spike, two real
-  views with `TestClusterBuilder` (phase 0).
+- [x] **A1**: A Fireflies listener gives every view change to the repository,
+  with its changing identifier. Status: Verified on Delos 0.5.6 (2026-12-29).
+  Method: Spike with real views from `TestClusterBuilder` (phase 0),
+  `FirefliesRealViewIdentifierTest`: six nodes join in three waves and one is
+  stopped. Each listener registered before its node joined received every view
+  from that node's first one on, in order, each with its own identifier. A
+  listener registered later hears only of later views. A member that has been
+  voted out is told of no more; that is from Delos's documentation of
+  `View.votedOut()`, and the spike does not vote a running member out.
 - [ ] **A2**: Pausing at the distance limit and for the length of the handover
   looks acceptable. Status: Unverified (D7). Method: look at it once phase 3
   works. Phase 1 measured the time of a decision (E1 under "Established in
@@ -1991,6 +1997,27 @@ its regions before maintenance; that is the same entry many times.
 The pause of a moved region is one message long, plus the start at the
 receiver. It has not been measured.
 
+As built (`RegionsToGive`, `OwnershipNode`), with what the steps leave open:
+
+- *Requests.* `give` names regions and a receiver, `empty` gives all regions of a
+  node to the others in pieces of the curve, and `fill` gets a node, one that has
+  come back for example, as many regions as the others have: the stretch that
+  leaves these the most alike. Nothing calls `fill` by itself (choice 24). They
+  are methods of the node; the operator's entry point below is not built yet.
+- *Each region by itself.* Regions asked for together go as soon as each is ready,
+  so they may go in several batches. A batch has one receiver, and one such batch
+  of a node is undecided at a time.
+- *Before it goes.* Once the backup is confirmed the node proposes no further
+  move out of the region. An entity that leaves it then goes with the region, and
+  a correction tells the log where it is.
+- *Not in one batch.* An entity may not go into a region in the batch that gives
+  the region away. The log would move the entity first, and the state sent with the
+  region would not have it. The first tests on CHOAM found this.
+- *A receiver that is lost.* If it leaves the view, or its run ends, before the
+  batch is proposed, the node keeps the region and opens the border again. If the
+  batch is undecided, it waits for the log.
+- An emptied machine can get regions again, in a takeover, for as long as it runs.
+
 ##### When a machine dies
 
 The takeover above keeps its lease, its eviction and its backups. Three things
@@ -2889,9 +2916,18 @@ node was restarted is gone (D6).
 
 ### Phase 0: The real view identifier
 
-`MembershipView.ViewChange` carries the identifier from the Delos notification
-and `FirefliesMembershipView` returns the last one received, or null before the
-first (D13). A null refuses a transfer. The phase settles A1. If a listener does
+`MembershipView.ViewChange` carries the identifier from the Delos notification.
+`MembershipView.installedView()` returns the *installed view*: the identifier and
+all the members of the view last announced, both taken from one notification. It
+is null before the first, and it is set before any listener runs. Its members are
+the set that the members of the view agreed on, which `activeMembers()`, one
+node's own opinion of who is reachable, is not.
+`FirefliesMembershipView.getCurrentViewId()` returns that identifier, or null
+before the first view (D13). A null refuses a transfer. The identifier names a
+set of members, so a membership that returns to an earlier set has that view's
+identifier again. Code that must notice any change in between compares the
+installed view object, which is new for each announcement, and not the
+identifier. The phase settles A1. If a listener does
 not get every view change, the phase does not end: CHOAM would miss changes of
 its membership too. The finding goes to the owner, and the RDR is revised before
 phase 3.
@@ -3075,8 +3111,8 @@ steps.
    dies, starts again at once or later, or is cut off; and with five processes
    (`OwnershipNodesTest`), where one of them is killed for good at the end. The
    latter does not check how far entities went back. Neither checks the bound of
-   30 seconds. A node that comes back after a takeover has no region until
-   another takeover gives it one, or until step 3 of phase 6.
+   30 seconds. A node that comes back after a takeover has no region until it
+   gets some by a request (step 3 of phase 6) or another takeover.
 
 ### Phase 6: Regions along the curve
 
@@ -3091,7 +3127,9 @@ on its own, since it changes no rule.
    form at once and needs these rules first. There is then one new world instead
    of two. The model (`formal/ownership`) and the rules are done.
 3. The move of a region in the node, and the operator's requests to move regions
-   and to empty a machine.
+   and to empty a machine. Built, as methods of the node, and tested on CHOAM in
+   one process (`RegionMoveTest`) and with five (`OwnershipNodesTest`). The HTTP
+   entry point for them is not built.
 4. The figures on load and border traffic in the batches.
 5. The host process and its workers over Unix domain sockets.
 6. Splits and merges of bubbles inside one machine.
@@ -3470,6 +3508,12 @@ the choices under "Choices for the owner at acceptance". "Established in phase
   Amended on 2026-12-28 for Delos 0.5.5: 0.5.5 has both:
   `View.getCurrentViewId()` is public and `deregister`
   removes a listener (`View.java` at v0.5.5).
+  Amended on 2026-12-29 (phase 0, on Delos 0.5.6): the sentence "This repository
+  switches when it takes that release" is withdrawn. Before the first view the
+  accessor returns the *bootstrap identifier* (the one a node starts with), not
+  null, so a node with no view would not be refused a transfer. It also returns
+  no members, and the installed view needs the identifier and the members of one
+  announcement. Phase 0 takes both from the delivered view change.
 - **D14. Splits and merges.** "CHOAM for splits and merges too, in their own
   RDR". They move from the committee vote of RDR-020 to CHOAM in a separate RDR
   after phase 3. Narrowed by the owner on 2026-12-29: only splits and merges
@@ -4230,7 +4274,7 @@ tested.
 | `RuntimeParameters` checkpointer and restorer | Delos choam 0.5.1 | Source search; restorer called in phase 1 (A4) |
 | `FileKeyStore`, `UniKERLDirect`, `Stereotomy.controlOf(Identifier)` | Delos stereotomy 0.5.1 | Source search; run from disk in phase 1 (A4) |
 | `ViewChange.diadem()` | Delos memberships 0.5.1 | Source search |
-| `View.register(String, Consumer)` | Delos fireflies 0.5.1 | Source search; first-view behaviour open (A1) |
+| `View.register(String, Consumer)` | Delos fireflies 0.5.1 | Source search; first-view behaviour settled on 0.5.6 (A1) |
 
 The Delos rows were checked on 0.5.1. Phase 3 takes a later release (see
 "Prerequisites").
@@ -4372,6 +4416,13 @@ because the owner decides on them.
 - 2026-12-29: The save mark and the putting together of the nodes' parts are built
   as pure logic, in `format` 5. Added: "Saving a world". No rule on who owns an
   entity changes.
+- 2026-12-29: Phase 0 is built (PR 537). The text of phase 0 now names
+  `installedView()`, A1 is recorded as verified on Delos 0.5.6, and D13's
+  "switches when it takes that release" is withdrawn, with the reason. No
+  decision of the owner is reworded.
+- 2026-12-29: Regions move between running nodes (phase 6, step 3), on request. A
+  node that has come back after a takeover can get regions again, and a machine can
+  be emptied. Added: "As built" under "Moving a region". No decision changes.
 - 2026-12-29: Nodes write their parts of a save, a world is stopped with a last
   save, and a new cluster, of another size if need be, begins from it, in `format` 6.
   Added: "Loading a world". "Entity identifiers" has an exception for a world that

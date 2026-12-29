@@ -666,7 +666,7 @@ final class TestNode implements OwnershipLog.Subscriber {
         var decision = SubmitRule.decide(new SubmitRule.Inputs(
         copied, creations.snapshot(), cells, padding, seed == null ? List.of() : seed, loads, nextRun, null, world.tick,
         crossings,
-        List.copyOf(removing), takeovers, confirmed, beatDue, markDue, said,
+        List.copyOf(removing), takeovers, confirmed, RegionsToGive.Now.NOTHING, beatDue, markDue, said,
         Set.copyOf(ended), view,
         log.members(),
         maxUndecided, maxBatchBytes));

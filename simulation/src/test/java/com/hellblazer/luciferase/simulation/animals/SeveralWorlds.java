@@ -10,11 +10,9 @@ package com.hellblazer.luciferase.simulation.animals;
 
 import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
-import com.hellblazer.luciferase.lucien.Constants;
 import com.hellblazer.luciferase.lucien.tetree.Tet;
 import com.hellblazer.luciferase.lucien.tetree.TetreeKey;
 import com.hellblazer.luciferase.simulation.behavior.DemoScale;
-import com.hellblazer.luciferase.simulation.behavior.Offspring;
 import com.hellblazer.luciferase.simulation.consensus.ownership.EntityState;
 import com.hellblazer.luciferase.simulation.viz.PredatorPreyGridSimulation;
 import com.hellblazer.luciferase.simulation.viz.PredatorPreyGridSimulation.Config;
@@ -22,11 +20,11 @@ import com.hellblazer.luciferase.simulation.viz.PredatorPreyGridSimulation.Confi
 import javax.vecmath.Point3d;
 import javax.vecmath.Point3f;
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Random;
 import java.util.Set;
 import java.util.TreeMap;
@@ -57,7 +55,7 @@ final class SeveralWorlds {
     final List<Digest>                   nodes  = new ArrayList<>();
     final Map<Digest, List<Tet>>         regions = new HashMap<>();
     private final Map<TetreeKey<?>, Integer> hosts = new HashMap<>();
-    private final byte                   level;
+    private final AnimalRegions          cells;
     private final Network                network;
     private final Random                 random;
     private final List<Parcel>           parcels    = new ArrayList<>();
@@ -88,45 +86,23 @@ final class SeveralWorlds {
         random = new Random(network.seed());
         var config = from.config();
         tick = from.currentTick();
-        byte l = 0;
-        while (Constants.lengthAtLevel(l) != CELL_EDGE) {
-            l++;
-        }
-        level = l;
+        cells = new AnimalRegions(config.worldSize(), CELL_EDGE);
         for (int i = 0; i < count; i++) {
             nodes.add(node(i));
             regions.put(nodes.get(i), new ArrayList<>());
             worlds.add(new AnimalWorld(nodes.get(i), 1, settings(config, 2 * network.holdUp()),
                                        PredatorPreyGridSimulation.behaviours(config)));
         }
-        var cells = cells((int) config.worldSize());
-        for (int i = 0; i < cells.size(); i++) {
-            int host = i * count / cells.size();
-            hosts.put(cells.get(i).tmIndex(), host);
-            regions.get(nodes.get(host)).add(cells.get(i));
+        for (var entry : cells.placement(nodes)) {
+            hosts.put(entry.cell(), nodes.indexOf(entry.node()));
+            regions.get(entry.node()).add(entry.cell().toTet());
         }
         states(from).forEach((id, state) -> worlds.get(hostOf(new Point3f(state.position()))).put(id, state));
         tell();
     }
 
-    @SuppressWarnings({"unchecked", "rawtypes"})
-    private List<Tet> cells(int edge) {
-        var cells = new ArrayList<Tet>();
-        for (int x = 0; x < edge; x += CELL_EDGE) {
-            for (int y = 0; y < edge; y += CELL_EDGE) {
-                for (int z = 0; z < edge; z += CELL_EDGE) {
-                    for (byte type = 0; type < 6; type++) {
-                        cells.add(new Tet(x, y, z, level, type));
-                    }
-                }
-            }
-        }
-        cells.sort(Comparator.comparing(tet -> (Comparable) tet.tmIndex()));
-        return cells;
-    }
-
     private int hostOf(Point3f p) {
-        return hosts.get(Tet.locatePointS0Tree(p.x, p.y, p.z, level).tmIndex());
+        return hosts.get(cells.cellAt(new Point3d(p)));
     }
 
     static Map<String, EntityState> states(PredatorPreyGridSimulation simulation) {
@@ -168,7 +144,7 @@ final class SeveralWorlds {
             return true;
         });
         for (var world : worlds) {
-            var step = world.step(tick, (id, distance) -> true, Offspring::id);
+            var step = world.step(tick, (id, distance) -> true, (young, proposed, parent) -> Optional.of(proposed));
             births += step.born().size();
             catches += step.eaten().size();
             starved += step.starved().size();

@@ -267,6 +267,11 @@ final class PointNode {
         }
 
         @Override
+        public void given(String entityId, long version, Digest to) {
+            history.given(entityId, incarnation, version, to, System.nanoTime());
+        }
+
+        @Override
         public void over(Digest by, long run) {
             history.over(by, run);
         }
@@ -446,6 +451,10 @@ final class PointNode {
         } finally {
             log.lock().unlock();
         }
+    }
+
+    OwnershipNode node() {
+        return node;
     }
 
     int untimed() {

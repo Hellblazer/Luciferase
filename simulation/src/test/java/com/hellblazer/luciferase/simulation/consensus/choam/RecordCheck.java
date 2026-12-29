@@ -85,6 +85,8 @@ final class RecordCheck {
         private final Said    said;
         private       long    endedAt;
         private       Point3d end;
+        /** The member that goes on with the entity at the same version, or null: its region was not given away. */
+        private       String  givenTo;
 
         private Stint(int node, int start, Long run, JsonNode line, Said said) {
             this.node = node;
@@ -195,6 +197,12 @@ final class RecordCheck {
                     was.version != line.get("version").asLong() ? was
                                                                 : new Said(was.version, was.snapshot, true,
                                                                            was.released || line.get("released").asBoolean()));
+                    case "given" -> {
+                        var stint = present.get(line.get("entity").asText());
+                        if (stint != null && stint.version == line.get("version").asLong()) {
+                            stint.givenTo = line.get("to").asText();
+                        }
+                    }
                     case "opened" -> {
                         again += open == null ? 0 : 1;
                         open = line.get("run").asLong();
@@ -267,6 +275,10 @@ final class RecordCheck {
             history.step(id, by, stint.version, stint.begin, stint.begin, stint.beganAt);
             history.step(id, by, stint.version, stint.begin, end == null ? stint.begin : end,
                          Math.max(stint.beganAt, stint.endedAt));
+            if (stint.givenTo != null) {
+                plan.members().stream().filter(m -> m.toString().equals(stint.givenTo)).forEach(
+                to -> history.given(id, by, stint.version, to, stint.endedAt));
+            }
             if (taken) {
                 history.opened(by, stint.run);
                 history.over(by.node(), stint.run);

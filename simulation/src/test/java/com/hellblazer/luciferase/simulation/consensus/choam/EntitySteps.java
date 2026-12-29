@@ -43,6 +43,10 @@ interface EntitySteps {
      */
     void settled(String entityId, long version, boolean released);
 
+    /** The node has stopped the entity, and that one goes on with it at the same version: its region was given away. */
+    default void given(String entityId, Incarnation by, long version, Digest to, long nanos) {
+    }
+
     /** From here on this run is that of the incarnation. */
     default void opened(Incarnation by, long run) {
     }

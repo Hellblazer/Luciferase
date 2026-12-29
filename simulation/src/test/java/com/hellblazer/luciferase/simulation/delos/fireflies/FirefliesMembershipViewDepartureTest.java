@@ -20,9 +20,11 @@ package com.hellblazer.luciferase.simulation.delos.fireflies;
 import com.hellblazer.delos.context.DynamicContext;
 import com.hellblazer.delos.context.ViewChange;
 import com.hellblazer.delos.cryptography.Digest;
+import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.fireflies.View;
 import com.hellblazer.delos.membership.Member;
 import com.hellblazer.luciferase.simulation.delos.MembershipView;
+import com.hellblazer.luciferase.simulation.delos.mock.DelosViewDouble;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
@@ -66,7 +68,7 @@ class FirefliesMembershipViewDepartureTest {
         var mockView = mock(View.class);
         var mockContext = mock(DynamicContext.class);
         when(mockView.getContext()).thenReturn(mockContext);
-        when(mockContext.allMembers()).thenReturn(Stream.empty());
+        when(mockContext.allMembers()).thenAnswer(invocation -> Stream.empty());
 
         var adapter = new FirefliesMembershipView(mockView);
         var delosListener = captureDelosListener(mockView);
@@ -127,5 +129,23 @@ class FirefliesMembershipViewDepartureTest {
 
         assertThat(changes).hasSize(1);
         assertThat(changes.get(0).left()).containsExactly(member);
+    }
+
+    @Test
+    void aMemberPresentBeforeTheAdapterWasMadeIsReportedWhenItLeaves() {
+        // Made after View.start: no join of these members is ever delivered to this adapter
+        var delos = new DelosViewDouble();
+        var stays = DelosViewDouble.member("stays");
+        var leaves = DelosViewDouble.member("leaves");
+        delos.live(List.of(stays, leaves), List.of(stays, leaves));
+        var adapter = new FirefliesMembershipView(delos.view());
+        var changes = new ArrayList<MembershipView.ViewChange<Member>>();
+        adapter.addListener(changes::add);
+
+        delos.live(List.of(stays), List.of(stays));
+        delos.deliver(DigestAlgorithm.DEFAULT.digest("without"), List.of(stays), List.of(), List.of(leaves));
+
+        assertThat(changes).hasSize(1);
+        assertThat(changes.getFirst().left()).containsExactly(leaves);
     }
 }

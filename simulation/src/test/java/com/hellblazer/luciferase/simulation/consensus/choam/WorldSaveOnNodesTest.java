@@ -11,6 +11,7 @@ import com.google.protobuf.ByteString;
 import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.luciferase.simulation.consensus.ownership.EntityState;
+import com.hellblazer.luciferase.simulation.consensus.ownership.OwnershipMaps;
 import com.hellblazer.luciferase.simulation.consensus.ownership.SavePart;
 import com.hellblazer.luciferase.simulation.consensus.ownership.SaveTimes;
 import com.hellblazer.luciferase.simulation.consensus.ownership.SavedWorld;
@@ -146,6 +147,39 @@ class WorldSaveOnNodesTest {
             loaded.until(name + ": not all run", () -> loaded.firstRun.size() == ENTITIES);
             assertGoesOnFrom(save, loaded);
         }
+    }
+
+    /** The mark is decided at every stage of the move of all regions of a node: asked, closed, given, arrived. */
+    @Test
+    void nothingIsLostWhileRegionsAreOnTheirWay() throws Exception {
+        int onTheirWay = 0;
+        for (int batches = 0; batches < 40; batches += 2) {
+            var old = running(5);
+            var emptied = old.ids.get(2);
+            assertFalse(old.node(emptied).empty().isEmpty());
+            for (int i = 0; i < batches; i++) {
+                old.tick();
+                old.apply(Math.min(1, old.waiting()));
+            }
+            old.node(old.ids.getFirst()).standStill();
+            while (!old.all(OwnershipNode::standing)) {
+                old.tick();
+                old.apply(Math.min(1, old.waiting()));
+            }
+            var maps = OwnershipMaps.restore(old.parts.getFirst().maps().toByteArray(), old.parts.getFirst().height());
+            if (maps.placement()
+                    .entries()
+                    .stream()
+                    .anyMatch(e -> maps.placement().hosting(e.bubble()).orElseThrow().awaited() != null)) {
+                onTheirWay++;
+            }
+            var save = save(old.parts, 5);
+            assertEquals(old.firstRun.keySet(), save.entities().keySet());
+            var loaded = new WalkerCluster("new", 4, save, null, 2);
+            loaded.until("not all run", () -> loaded.firstRun.size() == ENTITIES);
+            assertGoesOnFrom(save, loaded);
+        }
+        assertTrue(onTheirWay > 0, "no region was on its way at a mark");
     }
 
     @Test

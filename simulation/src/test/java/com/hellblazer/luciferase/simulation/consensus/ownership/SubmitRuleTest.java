@@ -4,6 +4,7 @@
 package com.hellblazer.luciferase.simulation.consensus.ownership;
 
 import com.hellblazer.delos.cryptography.Digest;
+import com.hellblazer.luciferase.lucien.tetree.TetreeKey;
 import org.junit.jupiter.api.Test;
 import javax.vecmath.Point3d;
 import org.junit.jupiter.api.Timeout;
@@ -13,6 +14,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.UUID;
+import java.util.stream.Collectors;
 
 import static com.hellblazer.luciferase.simulation.consensus.ownership.World.*;
 import static org.junit.jupiter.api.Assertions.*;
@@ -477,6 +480,55 @@ class SubmitRuleTest {
         assertEquals(at, batchWith(world, new SubmitRule.Confirmed(at, Map.of())).regions().confirmed());
         assertEquals(a.maps.height(), batchWith(world, null).seen());
         assertEquals(0, batchWith(world, SubmitRule.Confirmed.NOTHING).seen());
+    }
+
+    /**
+     * In one batch the log moves the entity before its target region. The state that goes with the region is without the
+     * entity, so the two may not go together.
+     */
+    @Test
+    void anEntityDoesNotGoIntoARegionInTheBatchThatGivesItAway() {
+        var world = World.open();
+        var a = world.a();
+        a.createPastTheMinter("in", cell(1));
+        a.createPastTheMinter("out", cell(1));
+        var given = new RegionMove(B, List.of(new RegionMove.Given(BUBBLE_B, 1)), List.of());
+        var batch = decide(world, List.of(crossing("in", BUBBLE_B), crossing("out", BUBBLE_C)),
+                           new RegionsToGive.Now(Set.of(BUBBLE_B), given)).newBatch();
+        assertEquals(given, batch.regions().move());
+        assertEquals(List.of("out"), moved(batch));
+        assertEquals(List.of("in"), moved(decide(world, List.of(crossing("in", BUBBLE_B)),
+                                                 RegionsToGive.Now.NOTHING).newBatch()));
+    }
+
+    /** A crossing between two regions of the node needs no log, but for one whose border is closed. */
+    @Test
+    void anEntityCrossesAClosedBorderInTheNodeThroughTheLog() {
+        var world = World.open();
+        world.give(BUBBLE_C, world.c(), A, 101);
+        world.deliverAll();
+        world.a().createPastTheMinter("e", cell(1));
+        var crossing = List.of(crossing("e", BUBBLE_C));
+        for (var closed : List.of(BUBBLE_A, BUBBLE_C)) {
+            assertEquals(List.of("e"), moved(decide(world, crossing, new RegionsToGive.Now(Set.of(closed), null)).newBatch()));
+        }
+        for (var now : List.of(RegionsToGive.Now.NOTHING, new RegionsToGive.Now(Set.of(BUBBLE_B), null))) {
+            var batch = decide(world, crossing, now).newBatch();
+            assertTrue(batch == null || batch.moves().isEmpty(), now::toString);
+        }
+    }
+
+    private static SubmitRule.Crossing crossing(String id, UUID target) {
+        return new SubmitRule.Crossing(id, target, TestNode.state(1));
+    }
+
+    private static SubmitRule.Decision decide(World world, List<SubmitRule.Crossing> crossings, RegionsToGive.Now giving) {
+        var a = world.a();
+        var cells = crossings.stream().collect(Collectors.<SubmitRule.Crossing, String, TetreeKey<?>>toMap(
+        SubmitRule.Crossing::entityId, c -> cell(1)));
+        return SubmitRule.decide(new SubmitRule.Inputs(a.nodeView(), a.creations.snapshot(), cells, false, List.of(), null,
+                                                       1, null, 1, crossings, List.of(), List.of(), null, giving, false,
+                                                       Batch.Mark.NONE, List.of(), Set.of(), a.view, a.view, 16, 1 << 20));
     }
 
     private static List<RegionArrival> regionArrivals(World world, SubmitRule.Confirmed confirmed) {

@@ -35,7 +35,8 @@ import java.util.concurrent.ConcurrentLinkedQueue;
  * this is told what the log decided by every node that applies it.
  * <p>
  * If the nodes make backups, the others take over from an evicted node. Its entities then go on at the version they had,
- * from a place where they have been before: the one in its last backup.
+ * from a place where they have been before: the one in its last backup. If a node gives a region to another, its entities
+ * go on there at the version they had too, from the very place where they were.
  * <p>
  * This is stricter than RDR-025 in one case. A target that takes a state up, reports that it has it without having run
  * the entity, and starts again goes on from the snapshot too ("Failures", a target that stops after the arrival is
@@ -68,6 +69,10 @@ final class EntityHistory implements EntitySteps {
     private record Place(Point3d at, long nanos) {
     }
 
+    /** That the log has given the region of an entity to another node, which goes on with it at the same version. */
+    private record Given(Incarnation by, long version, Digest to) {
+    }
+
     /** So many places are remembered of each entity. */
     private static final int TRAIL = 400;
 
@@ -79,6 +84,7 @@ final class EntityHistory implements EntitySteps {
     private final Set<String>                   moved      = ConcurrentHashMap.newKeySet();
     /** Where each entity has been of late, the oldest first; each list is used inside {@link #last}'s compute only. */
     private final Map<String, ArrayDeque<Place>> trails    = new ConcurrentHashMap<>();
+    private final Map<String, Given>            given      = new ConcurrentHashMap<>();
     private final Map<Long, Incarnation>        runs       = new ConcurrentHashMap<>();
     private final Set<Incarnation>              over       = ConcurrentHashMap.newKeySet();
     private final ConcurrentLinkedQueue<Long>   undone     = new ConcurrentLinkedQueue<>();
@@ -97,6 +103,11 @@ final class EntityHistory implements EntitySteps {
     public void settled(String entityId, long version, boolean released) {
         decided.computeIfPresent(key(entityId, version),
                                  (k, was) -> new Decided(was.snapshot, true, was.released || released));
+    }
+
+    @Override
+    public void given(String entityId, Incarnation by, long version, Digest to, long nanos) {
+        given.put(entityId, new Given(by, version, to));
     }
 
     @Override
@@ -140,7 +151,8 @@ final class EntityHistory implements EntitySteps {
         var takenOver = !by.equals(before.by) && over.contains(before.by);
         if (over.contains(by)) {
             violations.add("%s ran on %s after the log had evicted it".formatted(id, by));
-        } else if (version < before.version || version == before.version && !sameNode && !takenOver) {
+        } else if (version < before.version || version == before.version && !sameNode && !takenOver
+                                               && !new Given(before.by, version, by.node()).equals(given.get(id))) {
             violations.add("%s ran twice: at version %d on %s after version %d on %s".formatted(id, version, by,
                                                                                                before.version,
                                                                                                before.by));

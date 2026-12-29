@@ -296,11 +296,14 @@ Historical reference:
 ```java
 // SocketTransport hooks into Fireflies round timer (100Hz)
 public CompletableFuture<Message.Ack> sendToNeighborAsync(UUID neighborId, Message message) {
-    1. Send message immediately via socket
-    2. Capture current Fireflies view ID
+    1. Read the installed view (membership.installedView()), before sending
+       - If there is no view yet → send nothing, complete exceptionally
+    2. Send message via socket
     3. Register RealTimeController.TickListener (checks every 10ms)
     4. On each tick:
-       - If view changed → complete exceptionally (delivery uncertain)
+       - If the installed view is not the same object as in step 1 → complete
+         exceptionally (delivery uncertain). A membership that leaves and returns
+         has the same identifier, so identifiers are not compared.
        - If view stable → complete successfully (delivery guaranteed)
     5. Auto-cleanup: Remove listener when future completes
     6. Timeout: 5 seconds if view never stabilizes
