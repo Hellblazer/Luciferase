@@ -21,7 +21,7 @@ import java.util.UUID;
  * @param states  the states of entities that it had given away and still held for sending
  */
 public record Backup(Digest node, long run, BackupName name, List<RegionState> regions, List<RegionState> given,
-                     List<HandoverState> states) {
+                     List<HandoverState> states) implements NodeMessage {
 
     public Backup {
         Objects.requireNonNull(node, "node");

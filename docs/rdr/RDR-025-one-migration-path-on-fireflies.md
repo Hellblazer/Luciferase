@@ -607,6 +607,7 @@ things below have changed too: see "What the rules by region replace".
 | `removals` | A list of removals |
 | `arrivals` | A list of entries that say *arrived*: the sender owns the entity and has its state |
 | `releases` | A list of entries that say *release*: nobody will send the state of the entity any more |
+| `save` | Whether the batch is a save mark (since `format` 5). It changes no map. See "Saving a world" |
 | `seen` | The height of the last applied block in the copy of the maps from which the node filled the batch. Rule 5 reads it |
 
 A *move* holds the entity identifier, the *ownership version* the source
@@ -1561,13 +1562,24 @@ again, with the old identity or a new one (from 0.5.2; `E3MembershipLossTest`,
 stands. How many of five or more may stop together on 0.5.5 is not established
 here.
 
+Added on 2026-12-29: five members also tolerate one loss after another only once
+the committee has been chosen anew in between. The four seats of the committee
+that orders the log are given for one of its terms. A member that cannot be
+reached while the committee is chosen gets a seat without a key
+(`ViewAssembly.complete` in Delos) and has no say for that whole term, also when
+it is back a second later. If another member dies in that term, two of the four
+seats are silent, nothing is decided, and so no next committee is chosen either:
+the log stands still until the dead one comes back, though four of five nodes
+run. A takeover does not help, since it needs the log. `NetworkNode.seats` tells
+which seats have no key, and a node writes them down with each committee.
+
 #### Taking over a dead node's entities
 
 Added on 2026-12-28 (owner; see "Decisions by the owner, 2026-12-28"). The rules
 of the lease and the eviction are built and tested as pure logic (`Lease`,
 `SilenceWatch`, the silent entry in `OwnershipMaps`), and so is the takeover
-(`Takeovers`). No node uses them yet, and no node makes backups. The members of a world do by
-themselves what the section before leaves to an operator. The operator's command
+(`Takeovers`). The backups are built too (`Backups`), and the nodes of the tests on
+CHOAM use all of it since 2026-12-29. The members of a world do by themselves what the section before leaves to an operator. The operator's command
 stays.
 
 A member cannot tell a dead node from one that is cut off. So a node holds a
@@ -1615,7 +1627,8 @@ it has stopped, and no rule here reads it.
 
 *The takeover.* The member whose silent entry evicted the node *leads*. The map
 records it. It asks the other members for the newest backup of the evicted run
-(see below), waits a second at most, and submits ordinary reassignment batches
+(see below), waits a second at most, or up to five if the map says that a backup
+was confirmed and no answer has it or a newer one, and submits ordinary reassignment batches
 with the evicted run as `source_run`:
 
 - each bubble of the evicted node goes whole to one member, the one that hosts
@@ -1660,6 +1673,13 @@ undone by a takeover. It therefore also stops running when for 5 seconds no
 member has confirmed a backup and none of its batches was applied. This only
 limits what is lost, and the argument above does not use it.
 
+Added on 2026-12-29: a member keeps only the newest backup of a run that is open,
+and takes none of a run that is closed. A leader and a new host keep what they
+were sent in answer, so that others can ask them too. A member drops the backups
+of a closed run when its maps no longer name that run. A backup is one message, so it has
+to fit into one call: gRPC takes 4 MB unless it is told otherwise. How many
+entities that is was not measured.
+
 *A node that comes back.* If its opening batch is applied before the eviction,
 nothing is taken over. If it is applied during a takeover, what is left of the
 takeover is skipped, as with an operator's command. In both cases the node asks
@@ -1700,6 +1720,11 @@ come back 10.9 and 12.8 on the main branch. On 0.5.5 a killed node left the view
 after 8 to 9 seconds, against 2 to 3 on 0.5.3. With 20 seconds the entities are
 expected to run again 23 to 28 seconds after the death (estimated from decision
 times of 1 to 2.5 seconds).
+
+Measured on 2026-12-29 with these times, in three runs with five nodes and 200
+entities in one process, on a machine with four cores and with a stand-in for the
+signatures: all entities ran again 22.7 to 23.0 seconds after the death, and those
+of the dead node went back by 0.6 to 0.7 seconds.
 
 So 20 seconds are enough after a death. They are not enough for a stall in the
 block store: H2 compacts its file while it holds the lock that storing a block
@@ -2024,8 +2049,7 @@ and need up to twice the room on each machine.
 
 ##### What the rules by region replace
 
-Built on 2026-12-29 as pure logic, in `format` 4 (phase 5, step 2). No node makes
-backups yet. The sections before "Many bubbles on one machine" describe `format`
+Built on 2026-12-29, in `format` 4 (phase 5, step 2). The sections before "Many bubbles on one machine" describe `format`
 3. These points of theirs no longer hold:
 
 - *A move names regions, not nodes.* It holds the region that the entity leaves,
@@ -2043,8 +2067,8 @@ backups yet. The sections before "Many bubbles on one machine" describe `format`
   includes a removal: an entity that never moved and was deleted after the last
   backup is in the world again.
 - *Without a backup* a takeover goes on from the snapshots in the maps, and
-  entities that never moved are lost. That is so in every case until the nodes
-  make backups.
+  entities that never moved are lost. That is so if no member has one, and always
+  on nodes that are set to make none.
 - *Takeovers have one form.* The member whose entry evicted the node leads; if it
   has been evicted too, whoever leads its takeover. A node that is back leads those
   of its own earlier runs. The log skips a second takeover of one run.
@@ -2133,6 +2157,52 @@ the new border rule they may also come one by one.
 
 Not measured: workers in separate processes under the real simulation, the state
 of a region on the wire, and any of this on more than one machine.
+
+#### Saving a world
+
+Built on 2026-12-29 as pure logic, in `format` 5. The owner approved the design of
+saves on that day. No node writes a save yet, and nothing can load one.
+
+The log orders everything that moves an entity between nodes, so a place in it is
+a place at which the whole world can be written down without stopping it. This is
+a snapshot of a distributed system in the known sense, with the log in place of
+the markers on each connection.
+
+- *The mark.* A node to which a save is due sets `save` in its next batch, or
+  submits an empty batch for it. It asks for no second mark while one of its own
+  is undecided. The batch identifier names the mark. A repeated batch is ignored
+  like any other, its mark with it. Batch 0 cannot be a mark.
+- *A node's part.* When a node has carried out the effects of the mark's batch,
+  and before those of the next one, it writes down what it would put into a
+  backup: the state of each region that it hosts, the regions and the entities
+  that it has given away and whose arrival the log does not have yet. So a part
+  is a `Backup`, taken at a height that all nodes share. A node that applies
+  blocks faster than its stores follow keeps a copy of the maps at the mark. The
+  world runs on: nodes come to the mark at different times.
+- *Putting it together* (`WorldCut`). All maps are equal at the mark. A region is
+  taken from its host if the host has its state, otherwise from the node that
+  gave it away. The same holds for a single entity that is on its way; if its
+  source has lost it, the snapshot in the map counts, from which its owner would
+  go on too. What the maps have at another version is left out, and so is an
+  entity whose removal is proposed.
+- *What a save is worth.* No entity is missing or there twice, and none is older
+  than it was when the mark was decided, unless a node stopped in between. The
+  result says which nodes' parts it lacks. One that lacks any is no save.
+- *A node that stops around the mark* writes no part. If the maps at the mark
+  still name it as a host, that save cannot be completed, and the next one,
+  after the takeover, can.
+
+The random schedules take every block for a mark and put the world together at
+each one for which the parts are there. In 600 schedules that gave about 9,400
+whole worlds. Among them were 1,960 entities and 177 regions that were on their
+way at the mark. Leaving out what is on its way, or taking the parts before the
+effects of the batch, fails them. The search in which identifiers are used again
+is not checked, because the check cannot tell the two lives of one apart.
+
+Not built: who asks for a mark and when, the last save before a planned stop,
+where the parts are kept, and loading. Loading into a new world keeps the
+identifiers, against the rule that each is minted once, and needs an amendment
+of "Entity identifiers" first.
 
 #### The operator's entry point
 
@@ -2940,8 +3010,15 @@ steps.
 3. The lease in the run rule, with an injected clock, and the empty batch. Built,
    and checked on random schedules with drifting and suspended clocks.
 4. The backups: sending, confirming, asking for the newest, a node's return from
-   its own, and the limit on `seen`.
+   its own, and the limit on `seen`. Built, and used by the nodes of the tests on
+   CHOAM.
 5. The kill test under "Test Plan", first in the simulation of several nodes.
+   Built with shorter leases: in one process (`NodeTakeoverTest`), where a node
+   dies, starts again at once or later, or is cut off; and with five processes
+   (`OwnershipNodesTest`), where one of them is killed for good at the end. The
+   latter does not check how far entities went back. Neither checks the bound of
+   30 seconds. A node that comes back after a takeover has no region until
+   another takeover gives it one, or until step 3 of phase 6.
 
 ### Phase 6: Regions along the curve
 
@@ -4236,6 +4313,13 @@ because the owner decides on them.
 - 2026-12-29: The region rules are built as pure logic, in `format` 4 (phase 5,
   step 2, and phase 6, step 2). Added: "What the rules by region replace". A run
   that is closed now loses what it did after its last backup, also on a live node.
+- 2026-12-29: The backups are built (phase 5, step 4), and nodes on CHOAM take over
+  from one that dies or is cut off (step 5, with shorter leases). A leader waits up
+  to five seconds, not one, for a backup that the map knows to exist. Added: times
+  measured in one process, and what the kill tests do not check.
+- 2026-12-29: The save mark and the putting together of the nodes' parts are built
+  as pure logic, in `format` 5. Added: "Saving a world". No rule on who owns an
+  entity changes.
 - 2026-12-29: Phase 0 is built (PR 537). The text of phase 0 now names
   `installedView()`, A1 is recorded as verified on Delos 0.5.6, and D13's
   "switches when it takes that release" is withdrawn, with the reason. No

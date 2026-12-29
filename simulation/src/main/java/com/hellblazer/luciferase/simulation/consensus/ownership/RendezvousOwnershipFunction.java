@@ -72,6 +72,11 @@ public final class RendezvousOwnershipFunction implements SpatialOwnershipFuncti
         return maxMember;
     }
 
+    /** The weight of a member for something that belongs to {@code node}. */
+    static long weight(Digest node, Digest member) {
+        return mix64(mix64(memberFingerprint(node)) ^ memberFingerprint(member));
+    }
+
     /**
      * Combine key parts into a single stable fingerprint.
      */

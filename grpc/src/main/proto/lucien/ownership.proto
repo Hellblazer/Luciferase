@@ -207,6 +207,7 @@ message BatchRecord {
     repeated ReleaseRecord releases = 13;
     repeated SilentRecord silent = 14;
     RegionItemsRecord regions = 15;
+    bool save = 16;                         // a save mark: every node writes down its part of the world here
 }
 
 // The state message. It goes from the node that gave the entity away to its owner and is not in the log. Either
@@ -217,6 +218,62 @@ message HandoverStateRecord {
     uint64 version = 3;
     EntityStateRecord state = 4;
     bool removed = 5;
+}
+
+// An entity in a region's state. `version` is 0 for one that never moved. `removing`: its removal was undecided.
+message ResidentRecord {
+    string entity_id = 1;
+    uint64 version = 2;
+    EntityStateRecord state = 3;
+    bool removing = 4;
+}
+
+message RegionStateRecord {
+    BubbleId region = 1;
+    uint64 epoch = 2;
+    repeated ResidentRecord entities = 3;
+}
+
+// All that a run held at one tick.
+message BackupStateRecord {
+    MemberDigest node = 1;
+    fixed64 run = 2;
+    BackupRecord name = 3;
+    repeated RegionStateRecord regions = 4;
+    repeated RegionStateRecord given = 5;
+    repeated HandoverStateRecord states = 6;
+}
+
+// The sender keeps this backup of the receiver's.
+message BackupKeptRecord {
+    fixed64 run = 1;
+    BackupRecord name = 2;
+}
+
+// Who has a backup of the closed run: that of the name, or without one the newest?
+message BackupAskRecord {
+    MemberDigest node = 1;
+    fixed64 run = 2;
+    BackupRecord name = 3;
+}
+
+message BackupAnswerRecord {
+    MemberDigest node = 1;
+    fixed64 run = 2;
+    BackupRecord name = 3;                  // as asked
+    BackupStateRecord backup = 4;           // absent: the sender has none
+}
+
+// What one node sends another beside the log. `format` is that of the batches.
+message NodeMessageRecord {
+    uint32 format = 1;
+    oneof message {
+        HandoverStateRecord state = 2;
+        BackupStateRecord backup = 3;
+        BackupKeptRecord kept = 4;
+        BackupAskRecord ask = 5;
+        BackupAnswerRecord answer = 6;
+    }
 }
 
 // The owner waits for the state that `from` owes it. `version` is the handover version.

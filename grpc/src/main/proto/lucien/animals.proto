@@ -1,0 +1,53 @@
+syntax = "proto3";
+
+option java_multiple_files = true;
+option java_package = "com.hellblazer.luciferase.lucien.animals.proto";
+option java_outer_classname = "AnimalsProto";
+option objc_class_prefix = "Ani";
+
+package lucien.animals;
+
+// What one node of a clustered animal world tells another after each tick, beside the ownership log. It is sent 20
+// times a second to every other node, mostly ghosts, so the ghosts are written as columns: 41 bytes for each.
+
+// Ids, in order. Those that are UUIDs in their usual form are 16 bytes each in `uuids`, the more significant half
+// first. If one of them is not, all are in `names` and `uuids` is empty.
+message IdColumn {
+    bytes uuids = 1;
+    repeated string names = 2;
+}
+
+message GhostColumns {
+    IdColumn ids = 1;
+    repeated float positions = 2;           // x, y, z of each
+    repeated float velocities = 3;          // x, y, z of each
+    repeated string types = 4;              // EntityType names, those that occur
+    bytes marks = 5;                        // of each: 1 the sender may not run it, 2 it has given it away,
+                                            // and 4 times the index in `types`
+}
+
+message StrikeRecord {
+    uint64 number = 1;
+    string hunter_id = 2;
+    string prey_id = 3;
+    float x = 4;
+    float y = 5;
+    float z = 6;
+}
+
+message AnswerRecord {
+    fixed64 run = 1;
+    uint64 number = 2;
+    bool caught = 3;
+}
+
+message NeighbourBatchRecord {
+    uint32 format = 1;
+    fixed64 run = 2;
+    int64 tick = 3;
+    double slack = 4;
+    GhostColumns ghosts = 5;
+    repeated StrikeRecord strikes = 6;
+    repeated AnswerRecord answers = 7;
+    IdColumn eaten = 8;
+}

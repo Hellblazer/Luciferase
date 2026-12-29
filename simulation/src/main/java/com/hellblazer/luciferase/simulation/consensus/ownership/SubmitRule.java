@@ -16,8 +16,8 @@ import java.util.stream.Collectors;
  * The answer is some of: the batch that opens the node's run; an undecided batch again, because its submission ended;
  * a withdrawal; and at most one new batch. That new batch holds the regions that have arrived and the takeovers, then
  * removals, arrivals, releases and this tick's crossings, in that order, up to the size limit; or it is empty, for a
- * tombstone that waits for the node or because a beat is due ({@link Lease}). Beside all that it names the nodes that this
- * one finds silent ({@link SilenceWatch}). A function of its inputs: it keeps nothing, and returns the next
+ * tombstone that waits for the node or because a beat ({@link Lease}) or a save is due. Beside all that it names the
+ * nodes that this one finds silent ({@link SilenceWatch}). A function of its inputs: it keeps nothing, and returns the next
  * {@link Outbox}.
  * <p>
  * An entity with an undecided move goes on running here. It has at most one, apart from the withdrawal of it. If its
@@ -180,6 +180,8 @@ public final class SubmitRule {
      *                             latter reports a region as soon as it has its state, and what it then loses is lost
      * @param beatDue              whether a batch is to be made even if there is nothing to put in it
      *                             ({@link Lease#beatDue})
+     * @param saveDue              whether the node wants a save mark in the log ({@link Batch#save}). It says so on every
+     *                             tick until it has applied one; the rule puts no second mark beside an undecided one
      * @param silent               the nodes that have been silent for too long ({@link SilenceWatch#silent})
      * @param ended                batches whose submission has ended since the last call
      * @param view                 the members of the current Fireflies view
@@ -191,6 +193,7 @@ public final class SubmitRule {
                          boolean padding,
                          List<PlacementEntry> seed, long freshRun, Digest viewId, long tick, List<Crossing> crossings,
                          List<String> removals, List<Takeover> takeovers, Confirmed confirmed, boolean beatDue,
+                         boolean saveDue,
                          List<Silent> silent,
                          Set<BatchId> ended,
                          Set<Digest> view, Set<Digest> choamMembers, int maxUndecided, int maxBatchBytes) {
@@ -206,6 +209,16 @@ public final class SubmitRule {
             Objects.requireNonNull(ended, "ended");
             Objects.requireNonNull(view, "view");
             Objects.requireNonNull(choamMembers, "choamMembers");
+        }
+
+        /** Of a node that wants no save. */
+        public Inputs(RunRule.NodeView node, CreatedEntities.Snapshot created, Map<String, TetreeKey<?>> cells,
+                      boolean padding, List<PlacementEntry> seed, long freshRun, Digest viewId, long tick,
+                      List<Crossing> crossings, List<String> removals, List<Takeover> takeovers, Confirmed confirmed,
+                      boolean beatDue, List<Silent> silent, Set<BatchId> ended, Set<Digest> view,
+                      Set<Digest> choamMembers, int maxUndecided, int maxBatchBytes) {
+            this(node, created, cells, padding, seed, freshRun, viewId, tick, crossings, removals, takeovers, confirmed,
+                 beatDue, false, silent, ended, view, choamMembers, maxUndecided, maxBatchBytes);
         }
     }
 
@@ -548,7 +561,7 @@ public final class SubmitRule {
                     }
                     cut.add(move);
                 }
-                add(cut, List.of(), List.of(), List.of(), List.of(), RegionItems.NONE);
+                add(cut, List.of(), List.of(), List.of(), List.of(), RegionItems.NONE, false);
             }
         }
 
@@ -660,6 +673,7 @@ public final class SubmitRule {
                     takenReleases.add(release);
                 }
             }
+            boolean save = in.saveDue() && undecided.stream().noneMatch(Batch::save);
             boolean settling = !(takenRemovals.isEmpty() && takenArrivals.isEmpty() && takenReleases.isEmpty());
             for (var move : moves) {
                 bytes += OwnershipCodec.sizeOf(move);
@@ -669,12 +683,12 @@ public final class SubmitRule {
                 }
             }
             if (!settling && takenMoves.isEmpty() && silent.isEmpty() && regionArrivals.isEmpty() && takeovers.isEmpty()
-                && !in.beatDue() && !tombstoneWaits()) {
+                && !in.beatDue() && !save && !tombstoneWaits()) {
                 return null;
             }
             var name = in.confirmed() == null ? null : in.confirmed().name();
             return add(takenMoves, takenRemovals, takenArrivals, takenReleases, silent,
-                       new RegionItems(name, regionArrivals, null, takeovers));
+                       new RegionItems(name, regionArrivals, null, takeovers), save);
         }
 
         private Optional<Move> crossingMove(Crossing crossing) {
@@ -710,9 +724,9 @@ public final class SubmitRule {
         }
 
         private Batch add(List<Move> moves, List<Removal> removals, List<Arrival> arrivals, List<Release> releases,
-                          List<Silent> silent, RegionItems regions) {
+                          List<Silent> silent, RegionItems regions, boolean save) {
             var batch = new Batch(Batch.FORMAT, new BatchId(self, run, sequence), false, List.of(), in.viewId(),
-                                  in.tick(), moves, removals, arrivals, releases, silent, regions, seen());
+                                  in.tick(), moves, removals, arrivals, releases, silent, regions, save, seen());
             sequence++;
             undecided.add(batch);
             submit.add(batch);
