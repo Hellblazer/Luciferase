@@ -293,6 +293,7 @@ class CrossProcessMigration2PCInstrumentationTest {
         var entityId = UUID.randomUUID().toString();
         var sourceId = UUID.randomUUID();
         var migration = new CrossProcessMigration(new IdempotencyStore(), new MigrationMetrics());
+        migration.setClock(new TickingClock(1000L, 0L));
         var source = new Source(sourceId, snapshotFor(entityId, sourceId));
         var dest = new Dest(UUID.randomUUID(), true);
         var result = migration.migrate(entityId, source, dest).get(60, TimeUnit.SECONDS);
