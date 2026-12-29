@@ -126,6 +126,19 @@ final class World {
     /** Entities that never moved and left the world when the undecided move that held their removal was skipped. */
     final Set<String>                 departed  = new HashSet<>();
 
+    /** Entities that were in no map and in no backup when the run that held them ended. */
+    final Set<String>                 goneWithARun = new HashSet<>();
+
+    /**
+     * Entities that never moved and that their node deleted. One is in the world again if the node's run then ends and its
+     * last backup, from before that, still has it: what a run did since its last backup is lost with it.
+     */
+    final Set<String>                 deleted = new HashSet<>();
+
+    /** Whether nodes make a backup every tick, which others keep: without it a node that stops loses what never moved. */
+    boolean                           backups;
+    private final Map<Digest, TreeMap<Long, Backup>> kept = new HashMap<>();
+
     static String wait(String entityId, OwnershipMap.Wait wait) {
         return entityId + "|" + wait.version() + "|" + wait.from();
     }
@@ -142,6 +155,30 @@ final class World {
                 hand(letter);
             }
         }
+        sendRegions(node);
+    }
+
+    /** The regions that the node gave away go on their way too, and are not held back. */
+    private void sendRegions(TestNode node) {
+        for (var send : node.regions.toSend(node.maps)) {
+            var to = node(send.target());
+            if (!absent.contains(node) && !absent.contains(to) && to.alive && to.failure == null) {
+                handed |= to.receive(node.self, node.outbox.run(), send.state());
+            }
+        }
+    }
+
+    /**
+     * Appends a batch with which {@code from} gives the region to {@code to}, as phase 6's node will submit one. Nobody
+     * has applied it yet.
+     */
+    void give(UUID region, TestNode from, Digest to, long sequence) {
+        var epoch = from.maps.placement().hosting(region).orElseThrow().epoch();
+        log.append(OwnershipCodec.encode(
+        new Batch(Batch.FORMAT, new BatchId(from.self, from.outbox.run(), sequence), false, List.of(), null, 0,
+                  List.of(), List.of(), List.of(), List.of(), List.of(),
+                  new RegionItems(null, List.of(), new RegionMove(to, List.of(new RegionMove.Given(region, epoch)),
+                                                                  from.corrections()), List.of()), 0)));
     }
 
     /** The message arrives, if its receiver is up; whether it was kept. */
@@ -151,6 +188,7 @@ final class World {
         if (!to.alive || to.failure != null) {
             return false;
         }
+        var had = to.got.size();
         var kept = to.receive(letter.from(), OwnershipCodec.decodeState(OwnershipCodec.encode(letter.message())));
         if (kept && !letter.message().removed()) {
             var m = letter.message();
@@ -160,7 +198,8 @@ final class World {
                        () -> "two states of " + m.entityId() + " under handover version " + m.version() + ": " + was
                              + " and " + age);
         }
-        handed |= kept;
+        // One that comes again changes nothing: the receiver may not be able to say yet that it has the state.
+        handed |= to.got.size() > had;
         return kept;
     }
 
@@ -188,13 +227,13 @@ final class World {
             var state = resident.state();
             var last = ages.get(id);
             if (last != null && last != state.position().y) {
-                var entry = node.maps.ownership().owned(id).orElseThrow();
-                var snapshot = entry.state().position().y;
-                // The newest handover up to the entry: an arrival leaves the version as it is, a reassignment raises it.
-                var newest = sentAt.getOrDefault(id, new TreeMap<>()).floorEntry(entry.version());
+                var entry = node.maps.ownership().owned(id).orElse(null);
+                var snapshot = entry == null ? null : entry.state().position().y;
+                // The newest handover up to the entry: an arrival leaves the version as it is.
+                var newest = sentAt.getOrDefault(id, new TreeMap<>()).floorEntry(entry == null ? 0 : entry.version());
                 var sent = newest == null ? null : newest.getValue();
-                assertTrue(goBack.contains(id) && (snapshot == state.position().y
-                                                   || sent != null && sent == state.position().y),
+                Double age = state.position().y;
+                assertTrue(goBack.contains(id) && (age.equals(snapshot) || age.equals(sent) || isBackedUp(id, age)),
                            () -> id + " stopped at " + last + " and goes on at " + state.position().y + " on " + node
                                  + ", where the snapshot has " + snapshot + " and its last source sent " + sent);
                 wentBack++;
@@ -209,6 +248,16 @@ final class World {
                                                                      state.memory(), state.contentKind(),
                                                                      state.content())));
         }
+    }
+
+    /** Whether the last backup of some run has the entity at that age. */
+    private boolean isBackedUp(String entityId, double age) {
+        return kept.values()
+                   .stream()
+                   .flatMap(runs -> runs.values().stream())
+                   .flatMap(b -> Stream.concat(b.regions().stream(), b.given().stream()))
+                   .flatMap(r -> r.entities().stream())
+                   .anyMatch(e -> e.entityId().equals(entityId) && e.state().position().y == age);
     }
 
     static double mark(EntityState state) {
@@ -252,6 +301,21 @@ final class World {
     /** A cell at level 1; the cells of different {@code i} are disjoint. */
     static TetreeKey<?> cell(int i) {
         return TetreeKey.create((byte) 1, i, 0);
+    }
+
+    /** The region that the seed gives the node. */
+    static UUID home(Digest node) {
+        return node.equals(A) ? BUBBLE_A : node.equals(B) ? BUBBLE_B : BUBBLE_C;
+    }
+
+    /** A move out of {@code source}'s region of the seed, as long as that has not changed hands. */
+    static Move moveFrom(Digest source, String entityId, long version, UUID target, EntityState state) {
+        return new Move(entityId, version, home(source), 1, target, state);
+    }
+
+    /** A removal in {@code owner}'s region of the seed, as long as that has not changed hands. */
+    static Removal removalAt(Digest owner, String entityId, long version) {
+        return new Removal(entityId, version, home(owner), 1);
     }
 
     static List<PlacementEntry> seed() {
@@ -303,6 +367,10 @@ final class World {
         goBack.addAll(from.goBack);
         wentBack = from.wentBack;
         departed.addAll(from.departed);
+        goneWithARun.addAll(from.goneWithARun);
+        deleted.addAll(from.deleted);
+        backups = from.backups;
+        from.kept.forEach((node, runs) -> kept.put(node, new TreeMap<>(runs)));
     }
 
     /**
@@ -451,9 +519,8 @@ final class World {
      */
     boolean open(TestNode node) {
         replay();
-        var runs = openings.get(node.self);
-        var current = runs == null ? null : runs.floorEntry((long) node.log.height());
-        return current != null && node.openedRuns.contains(current.getValue());
+        var current = currentRun(node);
+        return current != null && node.openedRuns.contains(current);
     }
 
     /** Whether two nodes have made an entity under the identifier. */
@@ -631,6 +698,43 @@ final class World {
         throw new AssertionError("the world does not settle: " + log.pending());
     }
 
+    /**
+     * The node's run ends with what it holds. An entity that never moved, or whose move was not decided, is in no map:
+     * it goes with the run, unless the run's last backup has it.
+     */
+    void runGone(TestNode node, Collection<String> entityIds) {
+        var backup = kept(node.self, node.outbox.run());
+        var backedUp = new HashSet<String>();
+        if (backup != null) {
+            Stream.concat(backup.regions().stream(), backup.given().stream()).forEach(r -> r.entities().forEach(e -> {
+                backedUp.add(e.entityId());
+                if (e.version() == 0 && e.removing() && entityIds.contains(e.entityId())) {
+                    deleted.add(e.entityId()); // not taken up from there
+                }
+            }));
+        }
+        for (var id : entityIds) {
+            if (node.maps.ownership().creator(id).isEmpty() && !backedUp.contains(id)) {
+                goneWithARun.add(id);
+            }
+        }
+    }
+
+    /** The others keep the backup, unless the log has closed the run: what may be named by then must stay as it is. */
+    boolean keep(Backup backup) {
+        replay();
+        if (!whole.ownership().isCurrent(backup.node(), backup.run())) {
+            return false;
+        }
+        kept.computeIfAbsent(backup.node(), n -> new TreeMap<>()).put(backup.run(), backup);
+        return true;
+    }
+
+    /** The newest backup of the run, or null. */
+    Backup kept(Digest node, long run) {
+        return kept.getOrDefault(node, new TreeMap<>()).get(run);
+    }
+
     /** The live nodes that run the entity. */
     List<TestNode> runners(String entityId) {
         return nodes.values().stream().filter(n -> n.running().contains(entityId)).toList();
@@ -709,7 +813,7 @@ final class World {
                 return;
             }
             var waits = entry.awaited() != null && !owner.got.contains(wait(id, entry.awaited()));
-            assertTrue(waits || waitsForTheLog(owner, id, entry.version()) || placedElsewhere(whole, owner, id),
+            assertTrue(waits || waitsForTheLog(owner, id, entry.version()) || lacksRegion(whole, owner, id),
                        () -> "I2: " + id + " is owned by " + owner + ", which does not run it and has no listed reason");
         });
         // Never in the map: run or frozen by its creator, held there by a padding member, or waiting for its run to open.
@@ -722,8 +826,8 @@ final class World {
                 if (shown.containsKey(id) || ended.getOrDefault(id, Set.of()).contains(node.self) || run.contains(id)) {
                     continue;
                 }
-                assertTrue(waitsForTheLog(node, id, 0) || placedElsewhere(whole, node, id)
-                           || node.log.behind() && placedElsewhere(node.maps, node, id),
+                assertTrue(waitsForTheLog(node, id, 0) || lacksRegion(whole, node, id)
+                           || node.log.behind() && lacksRegion(node.maps, node, id),
                            () -> "I2: " + id + " is in no map and " + node + ", its creator, does not run it");
             }
         }
@@ -745,13 +849,31 @@ final class World {
                            .anyMatch(r -> r.entityId().equals(entityId) && r.version() == version));
     }
 
-    /** Whether the node holds the entity in a bubble that {@code maps} places on another node, or on none. */
-    private static boolean placedElsewhere(OwnershipMaps maps, TestNode node, String entityId) {
+    /** The run that the log makes current for the node, at the height that the node has applied; or null. */
+    private Long currentRun(TestNode node) {
+        var runs = openings.get(node.self);
+        var current = runs == null ? null : runs.floorEntry((long) node.log.height());
+        return current == null ? null : current.getValue();
+    }
+
+    /**
+     * Whether, by {@code maps}, the run that the node has open does not host the region that the entity is in, or that region
+     * waits for its state. By both places: that in the map, and that in the node's store.
+     */
+    private boolean lacksRegion(OwnershipMaps maps, TestNode node, String entityId) {
         var resident = node.store.get(entityId);
-        return resident != null && maps.placement()
-                                        .entries()
-                                        .stream()
-                                        .noneMatch(e -> e.cell().equals(resident.cell()) && e.node().equals(node.self));
+        return Stream.concat(maps.ownership().owned(entityId).map(OwnershipMap.Owned::bubble).stream(),
+                             resident == null ? Stream.empty()
+                                              : maps.placement().entries().stream()
+                                                    .filter(e -> e.cell().equals(resident.cell()))
+                                                    .map(PlacementEntry::bubble))
+                     .anyMatch(region -> {
+                         var hosting = maps.placement().hosting(region).orElseThrow();
+                         return !maps.placement().get(region).orElseThrow().node().equals(node.self)
+                                || !hosting.run().run().stream().boxed().toList().equals(
+                         Stream.ofNullable(currentRun(node)).toList())
+                                || hosting.awaited() != null;
+                     });
     }
 
     /** I5: the live nodes that applied the whole log have maps with equal bytes. */

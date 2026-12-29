@@ -45,7 +45,8 @@ class RegionStatesTest {
         assertEquals(List.of(), result.regionsSkipped());
         assertEquals(List.of(), result.skipped());
         for (var node : List.of(a, b, c)) {
-            node.applied(result, maps, RUN, region -> List.of(resident("in" + region.getLeastSignificantBits(), 0)));
+            node.applied(result, maps, RUN, region -> List.of(resident("in" + region.getLeastSignificantBits(), 0)),
+                         new HandoverStates(A));
         }
     }
 
@@ -163,11 +164,11 @@ class RegionStatesTest {
         // "moved" goes to C's region first, and "gone" is removed after it moved.
         give(A, C, R2, 1);
         apply(new Batch(Batch.FORMAT, new BatchId(A, RUN, ++sequence), false, List.of(), null, 0,
-                        List.of(new Move("moved", 0, A, C, R2, TestNode.state(1), null),
-                                new Move("gone", 0, A, A, R1, TestNode.state(1), null),
-                                new Move("same", 0, A, A, R1, TestNode.state(1), null)), List.of(), 0));
+                        List.of(new Move("moved", 0, R1, 1, R2, TestNode.state(1)),
+                                new Move("gone", 0, R1, 1, R1, TestNode.state(1)),
+                                new Move("same", 0, R1, 1, R1, TestNode.state(1))), List.of(), 0));
         apply(new Batch(Batch.FORMAT, new BatchId(A, RUN, ++sequence), false, List.of(), null, 0, List.of(),
-                        List.of(new Removal("gone", 1)), 0));
+                        List.of(new Removal("gone", 1, R1, 1)), 0));
         give(A, B, R1, 1);
         b.receive(A, RUN, new RegionState(R1, 1, List.of(resident("moved", 0), resident("gone", 1), resident("same", 1),
                                                          resident("still", 0), resident("dropped", 3),

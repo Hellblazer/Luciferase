@@ -278,11 +278,13 @@ public final class OwnershipCodec {
                            .setNode(digest(silent.node()))
                            .setRun(silent.run())
                            .setBeats(silent.beats())
+                           .setByOperator(silent.byOperator())
                            .build();
     }
 
     private static Silent silent(SilentRecord record) {
-        return new Silent(digest(record.getNode()), record.getRun(), record.getBeats());
+        return new Silent(digest(record.getNode()), record.getRun(), record.getBeats(),
+                          record.getByOperator());
     }
 
     static MemberDigest digest(Digest digest) {
@@ -331,54 +333,53 @@ public final class OwnershipCodec {
     }
 
     static PlacementRecord placement(PlacementEntry entry) {
-        var record = PlacementRecord.newBuilder()
-                                    .setBubble(bubble(entry.bubble()))
-                                    .setCell(cell(entry.cell()))
-                                    .setNode(digest(entry.node()));
-        if (entry.change() != null) {
-            record.setChange(PlacementChange.newBuilder()
-                                            .setLost(digest(entry.change().lost()))
-                                            .setSourceRun(sourceRun(entry.change().sourceRun())));
-        }
-        return record.build();
+        return PlacementRecord.newBuilder()
+                              .setBubble(bubble(entry.bubble()))
+                              .setCell(cell(entry.cell()))
+                              .setNode(digest(entry.node()))
+                              .build();
     }
 
     static PlacementEntry placement(PlacementRecord record) {
-        var change = record.hasChange() ? new PlacementEntry.Change(digest(record.getChange().getLost()),
-                                                                    sourceRun(record.getChange().getSourceRun()))
-                                        : null;
-        return new PlacementEntry(bubble(record.getBubble()), cell(record.getCell()), digest(record.getNode()), change);
+        return new PlacementEntry(bubble(record.getBubble()), cell(record.getCell()), digest(record.getNode()));
     }
 
     private static MoveRecord move(Move move) {
-        var record = MoveRecord.newBuilder()
-                               .setEntityId(move.entityId())
-                               .setVersion(move.version())
-                               .setSource(digest(move.source()))
-                               .setTarget(digest(move.target()))
-                               .setTargetBubble(bubble(move.targetBubble()))
-                               .setState(state(move.state()));
-        if (move.sourceRun() != null) {
-            record.setSourceRun(sourceRun(move.sourceRun()));
-        }
-        return record.build();
+        return MoveRecord.newBuilder()
+                         .setEntityId(move.entityId())
+                         .setVersion(move.version())
+                         .setRegion(bubble(move.region()))
+                         .setEpoch(move.epoch())
+                         .setTarget(bubble(move.targetBubble()))
+                         .setState(state(move.state()))
+                         .build();
     }
 
     private static Move move(MoveRecord record) {
-        if (!(record.hasSource() && record.hasTarget() && record.hasTargetBubble() && record.hasState())) {
+        if (!(record.hasRegion() && record.hasTarget() && record.hasState())) {
             throw new IllegalArgumentException("a move with a part missing: " + record.getEntityId());
         }
-        return new Move(record.getEntityId(), record.getVersion(), digest(record.getSource()),
-                        digest(record.getTarget()), bubble(record.getTargetBubble()), state(record.getState()),
-                        record.hasSourceRun() ? sourceRun(record.getSourceRun()) : null);
+        return new Move(record.getEntityId(), record.getVersion(), bubble(record.getRegion()), record.getEpoch(),
+                        bubble(record.getTarget()), state(record.getState()));
     }
 
     private static RemovalRecord removal(Removal removal) {
-        return RemovalRecord.newBuilder().setEntityId(removal.entityId()).setVersion(removal.version()).build();
+        return RemovalRecord.newBuilder()
+                            .setEntityId(removal.entityId())
+                            .setVersion(removal.version())
+                            .setRegion(bubble(removal.region()))
+                            .setEpoch(removal.epoch())
+                            .build();
     }
 
     private static Removal removal(RemovalRecord record) {
-        return new Removal(record.getEntityId(), record.getVersion());
+        if (!record.hasRegion()) {
+            throw new IllegalArgumentException("a removal without a region: " + record.getEntityId());
+        }
+        if (record.getEpoch() < 1) {
+            throw new IllegalArgumentException("a removal without an epoch: " + record.getEntityId());
+        }
+        return new Removal(record.getEntityId(), record.getVersion(), bubble(record.getRegion()), record.getEpoch());
     }
 
     private static ArrivalRecord arrival(Arrival arrival) {
@@ -390,16 +391,11 @@ public final class OwnershipCodec {
     }
 
     private static ReleaseRecord release(Release release) {
-        var record = ReleaseRecord.newBuilder().setEntityId(release.entityId()).setVersion(release.version());
-        if (release.sourceRun() != null) {
-            record.setSourceRun(sourceRun(release.sourceRun()));
-        }
-        return record.build();
+        return ReleaseRecord.newBuilder().setEntityId(release.entityId()).setVersion(release.version()).build();
     }
 
     private static Release release(ReleaseRecord record) {
-        return new Release(record.getEntityId(), record.getVersion(),
-                           record.hasSourceRun() ? sourceRun(record.getSourceRun()) : null);
+        return new Release(record.getEntityId(), record.getVersion());
     }
 
     static EntityStateRecord state(EntityState state) {

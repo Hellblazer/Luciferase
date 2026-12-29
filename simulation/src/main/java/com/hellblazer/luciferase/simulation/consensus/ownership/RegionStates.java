@@ -38,6 +38,8 @@ public final class RegionStates {
     private final Map<Digest, TreeMap<Long, Backup>>  backups  = new TreeMap<>(OwnershipMap.NODE_ORDER);
     /** The epoch at which this node has each region's state. */
     private final TreeMap<UUID, Long>                 taken    = new TreeMap<>();
+    /** Entities that came with the mark that they are to leave the world, and their versions. */
+    private final TreeMap<String, Long>               removing = new TreeMap<>();
 
     private record Received(long run, RegionState state) {
     }
@@ -54,6 +56,7 @@ public final class RegionStates {
         received.forEach((region, from) -> copy.received.computeIfAbsent(region, r -> senders()).putAll(from));
         backups.forEach((node, runs) -> copy.backups.put(node, new TreeMap<>(runs)));
         copy.taken.putAll(taken);
+        copy.removing.putAll(removing);
         return copy;
     }
 
@@ -68,8 +71,10 @@ public final class RegionStates {
      * @param maps    the node's, with the batch applied
      * @param run     the node's run
      * @param current what the node's stores hold of a region, before the batch's effects
+     * @param entities the states of single entities, before they are told of the batch
      */
-    public void applied(ApplyResult result, OwnershipMaps maps, long run, Function<UUID, List<RegionState.Resident>> current) {
+    public void applied(ApplyResult result, OwnershipMaps maps, long run,
+                        Function<UUID, List<RegionState.Resident>> current, HandoverStates entities) {
         if (!maps.ownership().isCurrent(self, run)) {
             clear();
             return;
@@ -80,11 +85,65 @@ public final class RegionStates {
                 && !(change.host().equals(self) && change.now().isOf(run))
                 && wait != null && !wait.held() && wait.isFor(self, run) && wait.epoch() == change.was().epoch()
                 && has(change.region(), change.was())) {
-                held.put(change.region(),
-                         new RegionState(change.region(), change.was().epoch(), current.apply(change.region())));
+                held.put(change.region(), new RegionState(change.region(), change.was().epoch(),
+                                                          present(change.region(), maps, current, entities)));
             }
         }
         prune(maps, run);
+    }
+
+    /**
+     * The node's maps {@code before} were replaced by a checkpoint's, {@code after}, which delivers no effects. A region
+     * that was given away in between is held for sending, if this node had it. To be called before the node brings its
+     * stores to the new maps, and before it tells {@code entities} of them.
+     */
+    public void restored(OwnershipMaps before, OwnershipMaps after, long run,
+                         Function<UUID, List<RegionState.Resident>> current, HandoverStates entities) {
+        for (var region : after.placement().awaitedFrom(self, run)) {
+            var wait = after.placement().hosting(region).orElseThrow().awaited();
+            var was = before.placement().hosting(region).orElse(null);
+            if (!wait.held() && was != null && was.epoch() == wait.epoch() && was.isOf(run) && has(region, was)
+                && before.placement().get(region).orElseThrow().node().equals(self)) {
+                held.put(region, new RegionState(region, was.epoch(), present(region, before, current, entities)));
+            }
+        }
+        prune(after, run);
+    }
+
+    /**
+     * The node's backup now: all that it has at this tick (RDR-025, "Backups"). An entity whose state has not come yet is
+     * left out, since what the node's stores have of it is a snapshot.
+     *
+     * @param tick     the node's; a later backup of the run has a higher one
+     * @param current  what the node's stores hold of a region
+     * @param entities the states of single entities
+     */
+    public Backup backup(long tick, OwnershipMaps maps, long run, Function<UUID, List<RegionState.Resident>> current,
+                         HandoverStates entities) {
+        var regions = new ArrayList<RegionState>();
+        for (var region : maps.placement().hostedBy(self, run)) {
+            var now = maps.placement().hosting(region).orElseThrow();
+            if (has(region, now)) {
+                regions.add(new RegionState(region, now.epoch(), present(region, maps, current, entities)));
+            }
+        }
+        return new Backup(self, run, new BackupName(tick, maps.height()), regions, held(), entities.states());
+    }
+
+    /** What the node has of the region: not the copy of a snapshot of an entity whose state has not come yet. */
+    private static List<RegionState.Resident> present(UUID region, OwnershipMaps maps,
+                                                      Function<UUID, List<RegionState.Resident>> current,
+                                                      HandoverStates entities) {
+        var there = new ArrayList<RegionState.Resident>();
+        for (var entity : current.apply(region)) {
+            var wait = maps.ownership().awaited(entity.entityId()).orElse(null);
+            if (entities.removed(entity.entityId())) {
+                there.add(new RegionState.Resident(entity.entityId(), entity.version(), entity.state(), true));
+            } else if (wait == null || entities.arrived(entity.entityId(), wait)) {
+                there.add(entity);
+            }
+        }
+        return there;
     }
 
     /** The run is over: nothing that it held counts any more. */
@@ -93,6 +152,7 @@ public final class RegionStates {
         received.clear();
         backups.clear();
         taken.clear();
+        removing.clear();
     }
 
     /**
@@ -146,7 +206,7 @@ public final class RegionStates {
     /**
      * The regions that this node can go on with from now, each returned once. The caller puts the entities into its
      * stores, over what these have. One that the maps give to this node in such a region and that is not among them
-     * starts from the snapshot in the map. One that is {@link RegionState.Resident#removing} does not run and is to be
+     * starts from the snapshot in the map, or from the state that the map awaits. One that is {@link RegionState.Resident#removing} does not run and is to be
      * removed.
      */
     public List<RegionState> takeUp(OwnershipMaps maps, long run) {
@@ -159,8 +219,11 @@ public final class RegionStates {
             var state = state(region, now.awaited());
             if (state != null) {
                 taken.put(region, now.epoch());
-                ready.add(new RegionState(region, now.epoch(),
-                                          state.entities().stream().filter(e -> counts(e, maps)).toList()));
+                var entities = state.entities().stream().filter(e -> counts(e, maps)).toList();
+                entities.stream()
+                        .filter(RegionState.Resident::removing)
+                        .forEach(e -> removing.put(e.entityId(), e.version()));
+                ready.add(new RegionState(region, now.epoch(), entities));
             }
         }
         prune(maps, run);
@@ -189,15 +252,26 @@ public final class RegionStates {
 
     /**
      * Whether a new host takes the entity up from the state: the maps put it on this host at that version, or do not know
-     * it and it never moved. Not one that the maps still await from elsewhere.
+     * it and it never moved. The maps may still await its state from the node that it came from: the last host had it, so
+     * what that one has is newer ({@link HandoverStates#came}).
      */
     private boolean counts(RegionState.Resident entity, OwnershipMaps maps) {
         var entry = maps.ownership().owned(entity.entityId()).orElse(null);
         if (entry != null) {
-            return entry.version() == entity.version() && entry.owner().equals(self) && entry.awaited() == null;
+            return entry.version() == entity.version() && entry.owner().equals(self);
         }
         return entity.version() == 0 && !entity.removing()
                && maps.ownership().tombstone(entity.entityId()).isEmpty();
+    }
+
+    /** Whether the entity is to leave the world: it came so with its region. It does not run, and is to be removed. */
+    boolean removed(String entityId) {
+        return removing.containsKey(entityId);
+    }
+
+    /** The entities {@link #removed}, in order. */
+    List<String> removed() {
+        return List.copyOf(removing.keySet());
     }
 
     /** Whether this node, the host, has the region's state and may run it. */
@@ -231,6 +305,10 @@ public final class RegionStates {
     }
 
     private void prune(OwnershipMaps maps, long run) {
+        removing.entrySet().removeIf(e -> maps.ownership()
+                                              .owned(e.getKey())
+                                              .filter(o -> o.owner().equals(self) && o.version() == e.getValue())
+                                              .isEmpty());
         var placement = maps.placement();
         held.values().removeIf(s -> {
             var wait = placement.hosting(s.region()).orElseThrow().awaited();

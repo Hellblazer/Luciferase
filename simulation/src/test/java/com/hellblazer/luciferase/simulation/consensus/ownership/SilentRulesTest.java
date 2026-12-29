@@ -124,13 +124,11 @@ class SilentRulesTest {
         assertEquals(ApplyResult.Status.CLOSED_RUN, apply(C, RUN_C, 1, new Silent(A, RUN_A, 2)).status());
         assertNull(node(A).silentBy());
         assertEquals(1, node(C).beats());
-        assertTrue(maps.ownership().matches(C, SourceRun.of(RUN_C)), "a takeover names the evicted run");
 
         assertEquals(ApplyResult.Status.APPLIED, apply(C, RUN_C + 1, 0).status());
         assertFalse(maps.ownership().isEvicted(C));
         assertTrue(maps.ownership().isCurrent(C, RUN_C + 1));
         assertTrue(maps.ownership().isClosed(C, RUN_C));
-        assertFalse(maps.ownership().matches(C, SourceRun.of(RUN_C)), "what is left of the takeover is skipped");
     }
 
     @Test
@@ -192,7 +190,7 @@ class SilentRulesTest {
         Decider(Digest self, OwnershipMaps maps) {
             this.self = self;
             this.maps = maps;
-            outbox = new Outbox(RUN_A, 1, maps.applications(), List.of(), List.of(), List.of());
+            outbox = new Outbox(RUN_A, 1, maps.applications(), List.of(), List.of());
         }
 
         SubmitRule.Decision decide(boolean beatDue, List<Silent> silent) {

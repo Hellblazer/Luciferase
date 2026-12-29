@@ -73,15 +73,15 @@ class RegionRulesTest {
         return say(leader, run, new RegionItems(null, List.of(), null, List.of(takeover)));
     }
 
-    private ApplyResult move(String id, long version, Digest source, long run, Digest target, UUID region) {
+    private ApplyResult move(String id, long version, Digest source, long run, UUID from, UUID to) {
         return apply(new Batch(Batch.FORMAT, new BatchId(source, run, ++sequence), false, List.of(), null, 0,
-                               List.of(new Move(id, version, source, target, region, TestNode.state(1), null)),
+                               List.of(new Move(id, version, from, hosting(from).epoch(), to, TestNode.state(1))),
                                List.of(), 0));
     }
 
     private void moveAndArrive(String id, long version, Digest source, long run, Digest target, long targetRun,
                                UUID region) {
-        assertEquals(1, move(id, version, source, run, target, region).moved().size());
+        assertEquals(1, move(id, version, source, run, source.equals(B) ? B1 : A1, region).moved().size());
         apply(new Batch(Batch.FORMAT, new BatchId(target, targetRun, ++sequence), false, List.of(), null, 0, List.of(),
                         List.of(), List.of(new Arrival(id, version + 1)), List.of(), 0));
         assertTrue(maps.ownership().awaited(id).isEmpty());
@@ -251,8 +251,8 @@ class RegionRulesTest {
     void aStateThatTheDeadNodeOwedComesFromItsBackup() {
         give(A, RUN_A, C, List.of(given(A1, 1)));
         long moved = height;
-        move("e", 0, A, RUN_A, B, B1);
-        move("f", 0, A, RUN_A, B, B1);
+        move("e", 0, A, RUN_A, A2, B1);
+        move("f", 0, A, RUN_A, A2, B1);
         evict(A, RUN_A);
         var backup = new BackupName(7, height - 1);
         var result = take(B, RUN_B, new Takeover(A, RUN_A, backup, List.of(to(A2, B, true)), List.of(),
@@ -336,12 +336,55 @@ class RegionRulesTest {
         assertEquals(List.of("after", "before"), atC.takeUp(maps).stream().map(HandoverState::entityId).toList());
     }
 
+    /** A flock flies on while its target changes hands: the move names the region, so it goes to the new host. */
+    @Test
+    void aMoveDecidedAfterTheTakeoverOfItsTargetGoesToTheNewHost() {
+        evict(A, RUN_A);
+        take(B, RUN_B, takeover(null, to(A1, C, false), to(A2, B, false)));
+        var result = move("e", 0, B, RUN_B, B1, A1);
+        assertEquals(List.of(), result.skipped());
+        assertEquals(C, owned("e").owner());
+        assertEquals(new OwnershipMap.Wait(B, RUN_B, 1), owned("e").awaited());
+        assertNull(move("f", 0, B, RUN_B, B1, A2).moved().getFirst().now().awaited(), "B has the region itself now");
+    }
+
+    @Test
+    void anOldHostCannotMoveOrRemoveWhatWentWithItsRegion() {
+        moveAndArrive("e", 0, B, RUN_B, A, RUN_A, A1);
+        give(A, RUN_A, C, List.of(given(A1, 1)));
+        arrived(C, RUN_C, A1, 2);
+        give(C, RUN_C, A, List.of(given(A1, 2)));
+        for (long epoch : new long[] { 1, 2 }) {
+            var batch = new Batch(Batch.FORMAT, new BatchId(A, RUN_A, ++sequence), false, List.of(), null, 0,
+                                  List.of(new Move("e", 1, A1, epoch, C1, TestNode.state(1)),
+                                          new Move("new", 0, A1, epoch, C1, TestNode.state(1))),
+                                  List.of(new Removal("e", 1, A1, epoch)), 0);
+            assertEquals(List.of(ApplyResult.SkipReason.NOT_HOST, ApplyResult.SkipReason.NOT_HOST,
+                                 ApplyResult.SkipReason.NOT_HOST),
+                         apply(batch).skipped().stream().map(ApplyResult.Skipped::reason).toList());
+        }
+        assertEquals(A, owned("e").owner());
+    }
+
+    @Test
+    void anOperatorsEntryEvictsAtOnceWhateverTheBeatsSay() {
+        var result = apply(new Batch(Batch.FORMAT, new BatchId(C, RUN_C, ++sequence), false, List.of(), null, 0,
+                                     List.of(), List.of(), List.of(), List.of(),
+                                     List.of(new Silent(A, RUN_A, 99, true)), 0));
+        assertEquals(List.of(new ApplyResult.Evicted(A, RUN_A, C)), result.evicted());
+        assertTrue(maps.ownership().isEvicted(A));
+        assertTrue(apply(new Batch(Batch.FORMAT, new BatchId(C, RUN_C, ++sequence), false, List.of(), null, 0,
+                                   List.of(), List.of(), List.of(), List.of(),
+                                   List.of(new Silent(B, RUN_B + 1, 1, true)), 0)).evicted().isEmpty(), "another run");
+        assertFalse(maps.ownership().isEvicted(B));
+    }
+
     private static ApplyResult opened() {
         return ApplyResult.ignored(ApplyResult.Status.APPLIED);
     }
 
     private void moveInto(HandoverStates source, Outbox outbox, String id) {
-        var result = move(id, 0, B, RUN_B, A, A1);
+        var result = move(id, 0, B, RUN_B, B1, A1);
         assertEquals(1, result.moved().size());
         source.applied(new BatchId(B, RUN_B, sequence), result, outbox, e -> TestNode.state(2));
     }

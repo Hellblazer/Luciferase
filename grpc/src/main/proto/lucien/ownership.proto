@@ -74,16 +74,17 @@ message EntityStateRecord {
 message MoveRecord {
     string entity_id = 1;
     uint64 version = 2;
-    MemberDigest source = 3;
-    MemberDigest target = 4;
-    BubbleId target_bubble = 5;
+    BubbleId region = 3;                    // the one it leaves, which the sender hosts
+    uint64 epoch = 4;                       // of that region
+    BubbleId target = 5;
     EntityStateRecord state = 6;
-    SourceRun source_run = 7;
 }
 
 message RemovalRecord {
     string entity_id = 1;
     uint64 version = 2;
+    BubbleId region = 3;                    // the one that the map has it in, which the sender hosts
+    uint64 epoch = 4;                       // of that region
 }
 
 // The sender owns the entity and has its state. `version` is the handover version, the one that the move produced
@@ -93,11 +94,10 @@ message ArrivalRecord {
     uint64 version = 2;
 }
 
-// Nobody will send the state any more. `source_run` is present only in an operator's release.
+// The sender owes the state and does not have it any more.
 message ReleaseRecord {
     string entity_id = 1;
     uint64 version = 2;
-    SourceRun source_run = 3;
 }
 
 // The sender has applied no batch of `node` for longer than a lease lasts. It counts only if `run` and `beats`, the
@@ -106,20 +106,15 @@ message SilentRecord {
     MemberDigest node = 1;
     fixed64 run = 2;
     uint64 beats = 3;
+    bool by_operator = 4;                   // counts at once, whatever `beats` says
 }
 
-message PlacementChange {
-    MemberDigest lost = 1;
-    SourceRun source_run = 2;
-}
-
-// A seed entry of a batch 0 (no `change`), a reassignment's change, or an entry of the placement map.
+// A seed entry of a batch 0, or an entry of the placement map.
 message PlacementRecord {
     BubbleId bubble = 1;
     CellKey cell = 2;
     MemberDigest node = 3;
-    PlacementChange change = 4;
-    HostingRecord hosting = 5;              // in a checkpoint only
+    HostingRecord hosting = 4;              // in a checkpoint only
 }
 
 // One backup of a run, named by its tick. `height` is that of the maps in it.

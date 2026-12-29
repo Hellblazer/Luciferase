@@ -10,31 +10,17 @@ import java.util.Objects;
 import java.util.UUID;
 
 /**
- * A bubble, its cell and the node that hosts it (RDR-025, "The placement map"). A seed entry and an entry of the map
- * have no {@code change}; an entry that an operator's reassignment puts into a batch names the lost node and its run.
+ * A region: a bubble, its cell and the node that hosts it (RDR-025, "The placement map").
  *
  * @param bubble the bubble's identifier
  * @param cell   the partition cell of the bubble
- * @param node   the hosting node; in a change, the receiving node
- * @param change null, except in a reassignment's entry
+ * @param node   the hosting node
  */
-public record PlacementEntry(UUID bubble, TetreeKey<?> cell, Digest node, Change change) {
+public record PlacementEntry(UUID bubble, TetreeKey<?> cell, Digest node) {
 
     public PlacementEntry {
         Objects.requireNonNull(bubble, "bubble");
         Objects.requireNonNull(cell, "cell");
         Objects.requireNonNull(node, "node");
-    }
-
-    public PlacementEntry(UUID bubble, TetreeKey<?> cell, Digest node) {
-        this(bubble, cell, node, null);
-    }
-
-    /** What makes a placement entry a reassignment's: the lost node and the run the command started with. */
-    public record Change(Digest lost, SourceRun sourceRun) {
-        public Change {
-            Objects.requireNonNull(lost, "lost");
-            Objects.requireNonNull(sourceRun, "sourceRun");
-        }
     }
 }

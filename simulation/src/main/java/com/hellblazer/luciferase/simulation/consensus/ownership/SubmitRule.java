@@ -14,9 +14,8 @@ import java.util.stream.Collectors;
  * "Restart" and "Phase 2".)
  * <p>
  * The answer is some of: the batch that opens the node's run; an undecided batch again, because its submission ended;
- * a withdrawal; and at most one new batch. That new batch holds removals, arrivals, releases, the moves of a closed
- * run's batches, entities frozen for placement, a reassignment and this tick's crossings, in that order, up to the size
- * limit; or it is empty, for a tombstone that waits for the node or because a beat is due ({@link Lease}). Beside all
+ * a withdrawal; and at most one new batch. That new batch holds the regions that have arrived and the takeovers, then
+ * removals, arrivals, releases and this tick's crossings, in that order, up to the size limit; or it is empty, for a tombstone that waits for the node or because a beat is due ({@link Lease}). Beside all
  * that it names the nodes that this one finds silent ({@link SilenceWatch}). A function of its inputs: it keeps nothing, and
  * returns the next {@link Outbox}.
  * <p>
@@ -27,7 +26,7 @@ import java.util.stream.Collectors;
  * <p>
  * What the map waits for is read from the map on every call. An owner that has taken up the state says so, an owner
  * whose source says "removed" submits the removal instead, and a node that owes a state it does not have, after a
- * restart, releases the entity. An owner proposes no move of an entity while the map waits for its state.
+ * checkpoint, releases the entity. An owner proposes no move of an entity while the map waits for its state.
  * <p>
  * Three things are the caller's to do before it asks. It has told its {@link HandoverStates} of each applied batch and
  * has taken up what they return ({@link HandoverStates#takeUp}). It carries out what the blocks it has applied did to
@@ -136,10 +135,30 @@ public final class SubmitRule {
     }
 
     /**
-     * An entity this node holds in a bubble that is placed on another node, also while the node waits for its state or a
-     * move of it is undecided: a candidate to propose there.
+     * The newest backup of the node's run that both holders have confirmed.
+     *
+     * @param name    the backup, or null as long as none of this run is confirmed
+     * @param regions the regions whose state it has, each with its epoch
      */
-    public record Frozen(String entityId, EntityState state) {
+    public record Confirmed(BackupName name, Map<UUID, Long> regions) {
+
+        /** Before the first of the run is confirmed. */
+        public static final Confirmed NOTHING = new Confirmed(null, Map.of());
+
+        public Confirmed {
+            regions = Map.copyOf(regions);
+        }
+
+        public static Confirmed of(Backup backup) {
+            return new Confirmed(backup.name(), backup.regions()
+                                                      .stream()
+                                                      .collect(Collectors.toMap(RegionState::region,
+                                                                                RegionState::epoch)));
+        }
+
+        long height() {
+            return name == null ? 0 : name.height();
+        }
     }
 
     /**
@@ -158,10 +177,10 @@ public final class SubmitRule {
      *                             were carried out; the rule takes identifiers only and cannot tell a request about an
      *                             earlier entity of one. One of an entity that may not run is refused and not
      *                             remembered
-     * @param frozenForPlacement   entities held that are placed elsewhere
-     * @param reassignmentEntries  the placement changes of a reassignment this node was told to make
-     * @param reassignmentMoves    its moves
-     * @param reassignmentReleases and its releases
+     * @param takeovers            the closed runs whose regions this node is to give to others or to itself
+     *                             ({@link Takeovers})
+     * @param confirmed            the newest confirmed backup of the node's run; null on a node that makes no backups. The
+     *                             latter reports a region as soon as it has its state, and what it then loses is lost
      * @param beatDue              whether a batch is to be made even if there is nothing to put in it
      *                             ({@link Lease#beatDue})
      * @param silent               the nodes that have been silent for too long ({@link SilenceWatch#silent})
@@ -174,9 +193,8 @@ public final class SubmitRule {
     public record Inputs(RunRule.NodeView node, CreatedEntities.Snapshot created, Map<String, TetreeKey<?>> cells,
                          boolean padding,
                          List<PlacementEntry> seed, long freshRun, Digest viewId, long tick, List<Crossing> crossings,
-                         List<String> removals, List<Frozen> frozenForPlacement,
-                         List<PlacementEntry> reassignmentEntries, List<Move> reassignmentMoves,
-                         List<Release> reassignmentReleases, boolean beatDue, List<Silent> silent,
+                         List<String> removals, List<Takeover> takeovers, Confirmed confirmed, boolean beatDue,
+                         List<Silent> silent,
                          Set<BatchId> ended,
                          Set<Digest> view, Set<Digest> choamMembers, int maxUndecided, int maxBatchBytes) {
         public Inputs {
@@ -186,10 +204,7 @@ public final class SubmitRule {
             Objects.requireNonNull(seed, "seed");
             Objects.requireNonNull(crossings, "crossings");
             Objects.requireNonNull(removals, "removals");
-            Objects.requireNonNull(frozenForPlacement, "frozenForPlacement");
-            Objects.requireNonNull(reassignmentEntries, "reassignmentEntries");
-            Objects.requireNonNull(reassignmentMoves, "reassignmentMoves");
-            Objects.requireNonNull(reassignmentReleases, "reassignmentReleases");
+            Objects.requireNonNull(takeovers, "takeovers");
             Objects.requireNonNull(silent, "silent");
             Objects.requireNonNull(ended, "ended");
             Objects.requireNonNull(view, "view");
@@ -248,7 +263,6 @@ public final class SubmitRule {
 
         private final List<Batch>   submit       = new ArrayList<>();
         private final List<Batch>   undecided    = new ArrayList<>();
-        private final List<Move>    heldMoves    = new ArrayList<>();
         private final List<Removal> heldRemovals = new ArrayList<>();
         private final List<String>  departed     = new ArrayList<>();
 
@@ -279,7 +293,6 @@ public final class SubmitRule {
             run = outbox.run();
             sequence = outbox.nextSequence();
             outbox.undecided().stream().filter(b -> !ownership.isApplied(b.id())).forEach(undecided::add);
-            heldMoves.addAll(outbox.heldMoves());
             heldRemovals.addAll(outbox.heldRemovals());
             overtaken = outbox.givenUp();
         }
@@ -288,9 +301,6 @@ public final class SubmitRule {
             resubmit();
             open();
             boolean open = ownership.isCurrent(self, run);
-            if (open) {
-                retireClosedRuns();
-            }
             dropStale();
             Batch newBatch = null;
             if (open) {
@@ -303,7 +313,7 @@ public final class SubmitRule {
             if (maps.applications() != applications) {
                 throw new IllegalStateException("a batch was applied while the node was deciding");
             }
-            var next = in.node().outbox().decided(run, sequence, applications, undecided, heldMoves, heldRemovals);
+            var next = in.node().outbox().decided(run, sequence, applications, undecided, heldRemovals);
             return new Decision(List.copyOf(submit), next, newBatch, List.copyOf(departed),
                                 new Refusals(fewerThanFour, targetAbsent, targetPadding, atLimit, mayNotRun,
                                              overtaken));
@@ -316,65 +326,43 @@ public final class SubmitRule {
                      .forEach(submit::add);
         }
 
-        /** The first act of a run: batch 0. A closed run is replaced by a new one. */
+        /**
+         * The first act of a run: batch 0. A closed run is replaced by a new one, which begins with nothing, as after a
+         * restart: what the old run had, others may start from its backup. So what waited for the log is given up.
+         */
         private void open() {
             if (ownership.isClosed(self, run)) {
                 run = in.freshRun();
                 sequence = 0;
+                overtaken += heldRemovals.size() + undecided.stream()
+                                                            .mapToInt(b -> b.moves().size() + b.removals().size())
+                                                            .sum();
+                undecided.clear();
+                heldRemovals.clear();
             }
             if (sequence == 0 && !ownership.isCurrent(self, run)) {
                 var batch = new Batch(Batch.FORMAT, new BatchId(self, run, 0), in.padding(),
                                       in.padding() ? List.of() : in.seed(), in.viewId(), in.tick(), List.of(),
-                                      List.of(), maps.height());
+                                      List.of(), seen());
                 undecided.add(batch);
                 submit.add(batch);
                 sequence = 1;
             }
         }
 
-        /**
-         * The run is open, so the batches of earlier runs have no effect any more. They leave the undecided batches,
-         * and what they held waits for a batch of this run, unless it is overtaken. A withdrawal is dropped: with its
-         * batch dead the entity is the node's already. A reassignment's contents are computed again by
-         * {@link Reassignment}, and arrivals and releases from the map.
-         */
-        private void retireClosedRuns() {
-            var outbox = in.node().outbox();
-            for (var iterator = undecided.iterator(); iterator.hasNext(); ) {
-                var batch = iterator.next();
-                if (batch.id().run() == run) {
-                    continue;
-                }
-                for (var move : batch.moves()) {
-                    if (!move.source().equals(self) || move.target().equals(self)) {
-                        continue;
-                    }
-                    if (outbox.isOvertaken(batch.id(), move.entityId())) {
-                        overtaken++;
-                    } else {
-                        heldMoves.add(move);
-                    }
-                }
-                for (var removal : batch.removals()) {
-                    if (outbox.isOvertaken(batch.id(), removal.entityId())) {
-                        overtaken++;
-                    } else {
-                        heldRemovals.add(removal);
-                    }
-                }
-                iterator.remove();
-            }
+        /** What rule 5 may take as safe: see {@link Inputs#confirmed}. A run has no backup before it is open. */
+        private long seen() {
+            return in.confirmed() == null ? maps.height() : sequence == 0 ? 0 : in.confirmed().height();
         }
 
-        /** Held items that are no longer this node's to propose: another version, or an entity that is not its own. */
+        /** Held removals that are no longer this node's to propose: another version, or an entity that is not its own. */
         private void dropStale() {
-            int held = heldMoves.size() + heldRemovals.size();
-            heldMoves.removeIf(m -> m.version() != ownership.version(m.entityId()) || !mine(m.entityId()));
+            int held = heldRemovals.size();
             heldRemovals.removeIf(r -> r.version() != ownership.version(r.entityId())
                                        || !ownership.owned(r.entityId())
                                                     .map(e -> e.owner().equals(self))
                                                     .orElseGet(() -> mine(r.entityId())));
-            overtaken += held - heldMoves.size() - heldRemovals.size();
+            overtaken += held - heldRemovals.size();
         }
 
         /** Whether the entity is still this node's to move. One it no longer holds is not: it left with a block. */
@@ -391,8 +379,8 @@ public final class SubmitRule {
         }
 
         /**
-         * The removal of an entity that this node may run. An entity that is frozen, by an undecided removal or for
-         * placement, refuses another, and so does one whose state has not come (RDR-025, "The entity between proposal
+         * The removal of an entity that this node may run. An entity with an undecided removal refuses another, and so
+         * does one whose state has not come (RDR-025, "The entity between proposal
          * and decision").
          */
         private Optional<Removal> removal(String entityId) {
@@ -400,12 +388,31 @@ public final class SubmitRule {
                 mayNotRun++;
                 return Optional.empty();
             }
-            return Optional.of(new Removal(entityId, ownership.version(entityId)));
+            return Optional.of(new Removal(entityId, ownership.version(entityId), leaves(entityId), 0));
         }
 
         /** The distance limit is left out: an entity that stands at it has a move undecided, and can be removed. */
         private RunRule.Verdict verdict(String entityId, TetreeKey<?> cell) {
             return RunRule.mayRun(entityId, in.created().contains(entityId), cell, false, in.node());
+        }
+
+        /** The region that a move or a removal takes the entity out of: the map's, or else the one that it stands in. */
+        private UUID leaves(String entityId) {
+            return ownership.owned(entityId)
+                            .map(OwnershipMap.Owned::bubble)
+                            .or(() -> Optional.ofNullable(in.cells().get(entityId))
+                                              .flatMap(maps.placement()::covering)
+                                              .map(PlacementEntry::bubble))
+                            .orElse(null);
+        }
+
+        private long epoch(UUID region) {
+            return maps.placement().hosting(region).orElseThrow().epoch();
+        }
+
+        private Move move(String entityId, UUID target, EntityState state) {
+            var region = leaves(entityId);
+            return new Move(entityId, ownership.version(entityId), region, epoch(region), target, state);
         }
 
         /** Whether the owner may propose a move of it: none is undecided, and the map does not wait for its state. */
@@ -420,8 +427,7 @@ public final class SubmitRule {
             var version = ownership.version(entityId);
             return undecided.stream()
                             .flatMap(b -> b.moves().stream())
-                            .anyMatch(m -> m.version() == version && m.entityId().equals(entityId) && m.source()
-                                                                                                       .equals(self));
+                            .anyMatch(m -> m.version() == version && m.entityId().equals(entityId));
         }
 
         /** The owner has the states: no undecided batch says so yet. */
@@ -431,7 +437,9 @@ public final class SubmitRule {
             for (var id : ownership.waiting()) {
                 var entry = ownership.owned(id).orElseThrow();
                 var arrival = new Arrival(id, entry.awaited().version());
-                if (entry.owner().equals(self) && in.node().states().arrived(id, entry.awaited())
+                if (entry.owner().equals(self) && RunRule.hosts(entry.bubble(), in.node())
+                    && in.node().regions().has(entry.bubble(), maps.placement().hosting(entry.bubble()).orElseThrow())
+                    && in.node().states().arrived(id, entry.awaited())
                     && !said.contains(arrival)) {
                     arrivals.add(arrival);
                 }
@@ -445,8 +453,8 @@ public final class SubmitRule {
             var releases = new ArrayList<Release>();
             for (var id : ownership.waiting()) {
                 var wait = ownership.awaited(id).orElseThrow();
-                var release = new Release(id, wait.version(), null);
-                if (wait.from().equals(self) && !in.node().states().holds(id, wait) && !said.contains(release)) {
+                var release = new Release(id, wait.version());
+                if (wait.from().equals(self) && wait.run() == run && !in.node().states().holds(id, wait) && !said.contains(release)) {
                     releases.add(release);
                 }
             }
@@ -457,6 +465,28 @@ public final class SubmitRule {
         private List<Silent> silent() {
             var said = undecided.stream().flatMap(b -> b.silent().stream()).collect(Collectors.toSet());
             return in.silent().stream().filter(s -> !said.contains(s)).toList();
+        }
+
+        /** The regions whose state this node has, and a confirmed backup of its own: no undecided batch says so yet. */
+        private List<RegionArrival> regionArrivals() {
+            var said = undecided.stream().flatMap(b -> b.regions().arrivals().stream()).collect(Collectors.toSet());
+            return in.node()
+                     .regions()
+                     .arrived(maps, run)
+                     .stream()
+                     .filter(a -> in.confirmed() == null || Long.valueOf(a.epoch())
+                                                                .equals(in.confirmed().regions().get(a.region())))
+                     .filter(a -> !said.contains(a))
+                     .toList();
+        }
+
+        /** The takeovers asked for, of runs that no undecided batch takes over. */
+        private List<Takeover> takeovers() {
+            var said = undecided.stream()
+                                .flatMap(b -> b.regions().takeovers().stream())
+                                .map(t -> new BatchId(t.node(), t.run(), 0))
+                                .collect(Collectors.toSet());
+            return in.takeovers().stream().filter(t -> !said.contains(new BatchId(t.node(), t.run(), 0))).toList();
         }
 
         private boolean runs(String entityId) {
@@ -484,40 +514,30 @@ public final class SubmitRule {
         }
 
         /**
-         * A target that left the view: the source takes its entities back through the log, or sends them to where the
-         * entry that covers them has gone. Not counted as the tick's new batch.
+         * A target whose host left the view: the source takes its entities back through the log. Not counted as the
+         * tick's new batch.
          */
         private void withdraw() {
             var moves = new LinkedHashMap<String, Move>();
             var outbox = in.node().outbox();
-            // Entities with an undecided move of this node's, at their current version, to a node that is there.
+            // Entities with an undecided move, at their current version, to a region whose host is there.
             var goingSomewhere = undecided.stream()
                                           .flatMap(b -> b.moves().stream())
-                                          .filter(m -> m.source().equals(self) && m.version() == ownership.version(
-                                          m.entityId()) && (m.target().equals(self) || in.view().contains(m.target())))
+                                          .filter(m -> m.version() == ownership.version(m.entityId()) && isThere(m))
                                           .map(Move::entityId)
                                           .collect(Collectors.toSet());
             for (var batch : undecided) {
                 for (var move : batch.moves()) {
-                    if (!move.source().equals(self) || move.target().equals(self) || in.view().contains(move.target())
-                        || move.version() != ownership.version(move.entityId()) || !mine(move.entityId())
+                    if (isThere(move) || move.version() != ownership.version(move.entityId()) || !mine(move.entityId())
                         || outbox.isOvertaken(batch.id(), move.entityId())
                         || goingSomewhere.contains(move.entityId())) {
                         continue;
                     }
                     var cell = in.cells().get(move.entityId());
                     var entry = cell == null ? Optional.<PlacementEntry>empty() : maps.placement().covering(cell);
-                    if (entry.isEmpty()) {
-                        continue;
+                    if (entry.filter(e -> RunRule.hosts(e.bubble(), in.node())).isPresent()) {
+                        moves.put(move.entityId(), move(move.entityId(), entry.get().bubble(), move.state()));
                     }
-                    var target = entry.get().node();
-                    if (!target.equals(self) && !(four() && in.view().contains(target)
-                                                  && !ownership.isPadding(target))) {
-                        continue;
-                    }
-                    moves.put(move.entityId(),
-                              new Move(move.entityId(), move.version(), self, target, entry.get().bubble(),
-                                       move.state(), null));
                 }
             }
             if (!moves.isEmpty()) {
@@ -530,8 +550,16 @@ public final class SubmitRule {
                     }
                     cut.add(move);
                 }
-                add(List.of(), cut, List.of(), List.of(), List.of(), List.of());
+                add(cut, List.of(), List.of(), List.of(), List.of(), RegionItems.NONE);
             }
+        }
+
+        /** Whether the region that the move goes to has a host that is in the view, or this node as its host. */
+        private boolean isThere(Move move) {
+            return maps.placement()
+                       .get(move.targetBubble())
+                       .filter(e -> e.node().equals(self) || in.view().contains(e.node()))
+                       .isPresent();
         }
 
         /** The one new batch of this tick, or null. */
@@ -554,12 +582,15 @@ public final class SubmitRule {
                     });
                 }
             }
-            for (var entityId : in.node().states().removed()) {
+            var gone = new TreeSet<>(in.node().states().removed());
+            gone.addAll(in.node().regions().removed());
+            for (var entityId : gone) {
                 // Removed at its source. The removal ends the wait: an arrival before it could be the last that is heard
                 // of this node, and the entity would come back from the snapshot.
                 var version = ownership.version(entityId);
-                if (!in.node().outbox().freezes(entityId, version, maps) && named.add(entityId)) {
-                    removals.add(new Removal(entityId, version));
+                if (!in.node().outbox().freezes(entityId, version, maps) && RunRule.hosts(leaves(entityId), in.node())
+                    && named.add(entityId)) {
+                    removals.add(new Removal(entityId, version, leaves(entityId), 0));
                 }
             }
             heldRemovals.clear();
@@ -576,51 +607,16 @@ public final class SubmitRule {
                 }
                 return false;
             });
+            removals.replaceAll(r -> {
+                var region = leaves(r.entityId());
+                return new Removal(r.entityId(), r.version(), region, epoch(region));
+            });
             var arrivals = arrivals();
             var releases = releases();
+            var regionArrivals = regionArrivals();
+            var takeovers = takeovers();
 
             var moves = new ArrayList<Move>();
-            // What a closed run's batches held, proposed again.
-            var again = new ArrayList<Move>();
-            var proposedAgain = new HashSet<String>();
-            for (var held : heldMoves) {
-                var entry = maps.placement().get(held.targetBubble()).orElse(null);
-                if (entry == null || entry.node().equals(self) || named.contains(held.entityId())
-                    || !proposable(entry.node())) {
-                    continue;
-                }
-                named.add(held.entityId());
-                proposedAgain.add(held.entityId());
-                again.add(new Move(held.entityId(), held.version(), self, entry.node(), entry.bubble(), held.state(),
-                                   null));
-            }
-            heldMoves.clear();
-            moves.addAll(again);
-
-            for (var frozen : in.frozenForPlacement()) {
-                frozenMove(frozen).filter(m -> named.add(m.entityId())).ifPresent(moves::add);
-            }
-
-            List<PlacementEntry> entries = List.of();
-            var operators = List.<Release>of();
-            if (!in.reassignmentEntries().isEmpty() || !in.reassignmentMoves().isEmpty()
-                || !in.reassignmentReleases().isEmpty()) {
-                if (four()) {
-                    entries = in.reassignmentEntries();
-                    operators = in.reassignmentReleases();
-                    for (var move : in.reassignmentMoves()) {
-                        if (move.version() == ownership.version(move.entityId())
-                            && !in.node().outbox().freezes(move.entityId(), move.version(), maps)
-                            && !in.node().outbox().moves(move.entityId(), move.version(), maps)
-                            && named.add(move.entityId())) {
-                            moves.add(move);
-                        }
-                    }
-                } else {
-                    fewerThanFour += in.reassignmentMoves().size() + in.reassignmentReleases().size();
-                }
-            }
-
             for (var crossing : in.crossings()) {
                 if (!named.contains(crossing.entityId())) {
                     crossingMove(crossing).ifPresent(m -> {
@@ -631,14 +627,14 @@ public final class SubmitRule {
             }
 
             if (limited) {
-                atLimit += removals.size() + arrivals.size() + releases.size() + operators.size() + moves.size();
+                atLimit += removals.size() + arrivals.size() + releases.size() + regionArrivals.size()
+                           + takeovers.size() + moves.size();
                 heldRemovals.addAll(removals);
-                heldMoves.addAll(again);
                 return null;
             }
 
-            // Cut at the size limit. Entries all go into the first batch of a reassignment. Arrivals and releases that are
-            // left out are found in the map again.
+            // Cut at the size limit, which regions do not count against: a takeover names all of a run's at once. Arrivals
+            // and releases that are left out are found in the map again.
             var silent = silent();
             var bytes = silent.stream().mapToInt(OwnershipCodec::sizeOf).sum();
             var takenRemovals = new ArrayList<Removal>();
@@ -658,7 +654,6 @@ public final class SubmitRule {
                 }
             }
             var takenReleases = new ArrayList<Release>();
-            releases.addAll(operators);
             for (var release : releases) {
                 bytes += OwnershipCodec.sizeOf(release);
                 full |= !(takenRemovals.isEmpty() && takenArrivals.isEmpty() && takenReleases.isEmpty())
@@ -673,44 +668,15 @@ public final class SubmitRule {
                 full |= (settling || !takenMoves.isEmpty()) && bytes > in.maxBatchBytes();
                 if (!full) {
                     takenMoves.add(move);
-                } else if (proposedAgain.contains(move.entityId())) {
-                    heldMoves.add(move);
                 }
             }
-            if (!settling && takenMoves.isEmpty() && entries.isEmpty() && silent.isEmpty() && !in.beatDue()
-                && !tombstoneWaits()) {
+            if (!settling && takenMoves.isEmpty() && silent.isEmpty() && regionArrivals.isEmpty() && takeovers.isEmpty()
+                && !in.beatDue() && !tombstoneWaits()) {
                 return null;
             }
-            return add(entries, takenMoves, takenRemovals, takenArrivals, takenReleases, silent);
-        }
-
-        /**
-         * An entity placed elsewhere (RDR-025, "a node that owns an entity whose bubble is placed on another node"): to
-         * the bubble the ownership map names, or for one that never moved the entry that covers the bubble that holds
-         * it, on the node where that entry is placed.
-         * <p>
-         * The bubble the map names can be this node's own while the node holds the entity in another, placed elsewhere:
-         * two reassignments that overlap split a node's bubbles. The node then proposes a move to itself, which builds
-         * the entity again in the bubble the map names. It goes to no other node, so four members are not needed.
-         */
-        private Optional<Move> frozenMove(Frozen frozen) {
-            var cell = in.cells().get(frozen.entityId());
-            if (cell == null || verdict(frozen.entityId(), cell) != RunRule.Verdict.PLACED_ELSEWHERE
-                || !movable(frozen.entityId())) {
-                return Optional.empty();
-            }
-            var entry = ownership.owned(frozen.entityId())
-                                 .map(e -> maps.placement().get(e.bubble()))
-                                 .orElseGet(() -> maps.placement().covering(cell));
-            if (entry.isEmpty()) {
-                return Optional.empty();
-            }
-            var target = entry.get().node();
-            if (!target.equals(self) && !proposable(target)) {
-                return Optional.empty();
-            }
-            return Optional.of(new Move(frozen.entityId(), ownership.version(frozen.entityId()), self, target,
-                                        entry.get().bubble(), frozen.state(), null));
+            var name = in.confirmed() == null ? null : in.confirmed().name();
+            return add(takenMoves, takenRemovals, takenArrivals, takenReleases, silent,
+                       new RegionItems(name, regionArrivals, null, takeovers));
         }
 
         private Optional<Move> crossingMove(Crossing crossing) {
@@ -721,32 +687,35 @@ public final class SubmitRule {
             if (entry.isEmpty() || entry.get().node().equals(self) || !proposable(entry.get().node())) {
                 return Optional.empty();
             }
-            return Optional.of(new Move(crossing.entityId(), ownership.version(crossing.entityId()), self,
-                                        entry.get().node(), crossing.targetBubble(), crossing.state(), null));
+            return Optional.of(move(crossing.entityId(), crossing.targetBubble(), crossing.state()));
         }
 
         /**
-         * A tombstone of an entity this node created is dropped only after a batch whose {@code seen} is at or above
-         * the removal (rule 5). Such a batch is wanted unless one that will release it is on its way: an undecided one,
-         * or one the log has decided above a lower sequence that it has not, which the map counts when the gap closes.
+         * A tombstone is dropped only after every run that has a region, or that a region's state is awaited from, has a
+         * batch whose {@code seen} is at or above the removal (rule 5). Such a batch is wanted of this node if it can make
+         * one now, and unless one is on its way: an undecided one, or one the log has decided above a lower sequence that
+         * it has not, which the map counts when the gap closes.
          */
         private boolean tombstoneWaits() {
-            var height = ownership.highestTombstone(self);
-            if (height.isEmpty()) {
+            var height = ownership.highestTombstone();
+            if (height.isEmpty() || seen() < height.getAsLong()
+                || maps.placement().hostedBy(self, run).isEmpty() && maps.placement().awaitedFrom(self, run).isEmpty()) {
                 return false;
             }
             long removal = height.getAsLong();
             boolean decided = ownership.node(self)
                                        .filter(state -> state.run() == run)
-                                       .map(state -> state.above().values().stream().anyMatch(seen -> seen >= removal))
+                                       .map(state -> state.appliedThroughSeen() >= removal
+                                                     || state.above().values().stream().anyMatch(seen -> seen >= removal))
                                        .orElse(false);
             return !decided && undecided.stream().noneMatch(b -> b.id().run() == run && b.seen() >= removal);
         }
 
-        private Batch add(List<PlacementEntry> entries, List<Move> moves, List<Removal> removals,
-                          List<Arrival> arrivals, List<Release> releases, List<Silent> silent) {
-            var batch = new Batch(Batch.FORMAT, new BatchId(self, run, sequence++), false, entries, in.viewId(),
-                                  in.tick(), moves, removals, arrivals, releases, silent, maps.height());
+        private Batch add(List<Move> moves, List<Removal> removals, List<Arrival> arrivals, List<Release> releases,
+                          List<Silent> silent, RegionItems regions) {
+            var batch = new Batch(Batch.FORMAT, new BatchId(self, run, sequence), false, List.of(), in.viewId(),
+                                  in.tick(), moves, removals, arrivals, releases, silent, regions, seen());
+            sequence++;
             undecided.add(batch);
             submit.add(batch);
             return batch;

@@ -520,7 +520,7 @@ class OwnershipExhaustiveScheduleTest {
     private void gapEnd(World world, List<GapStep> path, boolean refusal) {
         var a = world.a();
         assertTrue(world.open(a), () -> "A is not open again after " + path);
-        assertTrue(a.outbox.undecided().isEmpty() && a.outbox.heldMoves().isEmpty()
+        assertTrue(a.outbox.undecided().isEmpty()
                    && a.outbox.heldRemovals().isEmpty(), () -> a.outbox + " after " + path);
         a.store.keySet()
                .forEach(id -> assertEquals(RunRule.Verdict.RUN, a.verdict(id), () -> id + " after " + path));

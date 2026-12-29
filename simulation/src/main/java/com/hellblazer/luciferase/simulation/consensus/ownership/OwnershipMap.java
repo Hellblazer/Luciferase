@@ -94,7 +94,6 @@ public final class OwnershipMap {
     private final TreeMap<String, Tombstone>        tombstones = new TreeMap<>();
     /** The owned entities whose entry has a wait: what a node asks for every tick. */
     private final TreeSet<String>                   waiting    = new TreeSet<>();
-    private final TreeMap<Digest, NavigableSet<String>> byCreator = new TreeMap<>(NODE_ORDER);
     private final TreeMap<Digest, NodeRun>          nodes      = new TreeMap<>(NODE_ORDER);
     /** Per node and run the newest backup that the run called confirmed, while the maps name the run. */
     private final TreeMap<Digest, NavigableMap<Long, BackupName>> confirmed = new TreeMap<>(NODE_ORDER);
@@ -106,7 +105,7 @@ public final class OwnershipMap {
         var copy = new OwnershipMap();
         copy.owned.putAll(owned);
         copy.waiting.addAll(waiting);
-        tombstones.forEach(copy::putTombstone);
+        copy.tombstones.putAll(tombstones);
         copy.nodes.putAll(nodes);
         confirmed.forEach((node, runs) -> copy.confirmed.put(node, new TreeMap<>(runs)));
         return copy;
@@ -201,25 +200,19 @@ public final class OwnershipMap {
         return state != null && state.padding();
     }
 
-    /**
-     * Whether {@code sourceRun} still names the node's run: a node without a run matches the empty one only. The run of
-     * an evicted node goes on matching until the node opens another: a takeover names it.
-     */
-    public boolean matches(Digest node, SourceRun sourceRun) {
-        var state = nodes.get(node);
-        if (state == null) {
-            return sourceRun.run().isEmpty();
-        }
-        return sourceRun.run().isPresent() && sourceRun.run().getAsLong() == state.run();
+    /** The greatest removal height among the tombstones. */
+    public OptionalLong highestTombstone() {
+        return tombstones.values().stream().mapToLong(Tombstone::height).max();
     }
 
-    /** The greatest removal height among the tombstones of the entities the node created. */
-    public OptionalLong highestTombstone(Digest creator) {
-        var ids = byCreator.get(creator);
-        if (ids == null) {
-            return OptionalLong.empty();
-        }
-        return ids.stream().mapToLong(id -> tombstones.get(id).height()).max();
+    /**
+     * Up to which height the backups of the run reach, as far as the map knows: for the current run, the highest
+     * {@code seen} of its batches ({@link NodeRun#appliedThroughSeen}); for a closed one, the height of the newest backup
+     * that it called confirmed.
+     */
+    long safeThrough(Digest node, long run) {
+        return isCurrent(node, run) ? nodes.get(node).appliedThroughSeen()
+                                    : confirmed(node, run).map(BackupName::height).orElse(0L);
     }
 
     /** The newest backup that the run called confirmed: a takeover names no older one. */
@@ -257,12 +250,7 @@ public final class OwnershipMap {
     void bury(String entityId, Tombstone tombstone) {
         owned.remove(entityId);
         waiting.remove(entityId);
-        putTombstone(entityId, tombstone);
-    }
-
-    private void putTombstone(String entityId, Tombstone tombstone) {
         tombstones.put(entityId, tombstone);
-        byCreator.computeIfAbsent(tombstone.creator(), k -> new TreeSet<>()).add(entityId);
     }
 
     /** Closes the node's current run, if any, and makes {@code run} current. */
@@ -294,39 +282,30 @@ public final class OwnershipMap {
     /**
      * Notes that {@code member} calls the node silent.
      *
-     * @return whether that evicted the node: another member's entry stood against it
+     * @return whether that evicted the node: another member's entry stood against it, or an operator said it
      */
     boolean silent(Silent entry, Digest member) {
         var state = nodes.get(entry.node());
-        if (state == null || state.evictedBy() != null || state.run() != entry.run() || state.beats() != entry.beats()
-            || member.equals(entry.node()) || member.equals(state.silentBy())) {
+        if (state == null || state.evictedBy() != null || state.run() != entry.run()
+            || member.equals(entry.node())
+            || !entry.byOperator() && (state.beats() != entry.beats() || member.equals(state.silentBy()))) {
             return false;
         }
-        boolean second = state.silentBy() != null;
+        boolean second = state.silentBy() != null || entry.byOperator();
         nodes.put(entry.node(),
                   new NodeRun(state.run(), state.padding(), state.appliedThrough(), state.appliedThroughSeen(),
                               state.above(), state.closed(), second ? null : member, second ? member : null));
         return second;
     }
 
-    /**
-     * Drops each tombstone of {@code creator}'s entities whose removal the creator's current run has applied all its
-     * batches past: a batch of it with a {@code seen} at or above the removal's height.
-     */
-    List<String> dropTombstones(Digest creator) {
-        var ids = byCreator.get(creator);
-        var state = nodes.get(creator);
-        if (ids == null || state == null) {
-            return List.of();
-        }
-        var dropped = ids.stream().filter(id -> state.appliedThroughSeen() >= tombstones.get(id).height()).toList();
-        dropped.forEach(id -> {
-            tombstones.remove(id);
-            ids.remove(id);
-        });
-        if (ids.isEmpty()) {
-            byCreator.remove(creator);
-        }
+    /** Drops each tombstone of a removal at or below {@code height}. */
+    List<String> dropTombstones(long height) {
+        var dropped = tombstones.entrySet()
+                                .stream()
+                                .filter(t -> t.getValue().height() <= height)
+                                .map(Map.Entry::getKey)
+                                .toList();
+        dropped.forEach(tombstones::remove);
         return dropped;
     }
 
@@ -335,6 +314,6 @@ public final class OwnershipMap {
     }
 
     void restore(String entityId, Tombstone tombstone) {
-        putTombstone(entityId, tombstone);
+        tombstones.put(entityId, tombstone);
     }
 }

@@ -19,7 +19,6 @@ import java.util.UUID;
  * @param skipped          moves, removals, arrivals and releases that had no effect, and why
  * @param duplicates       first moves of an identifier that the map holds under another creator
  * @param placed           placement entries that took effect
- * @param placementSkipped reassignment changes that did not
  * @param paddingConflicts bubbles placed on a node with the padding mark, after a seed or a batch 0
  * @param dropped          identifiers whose tombstone was dropped
  * @param regions          regions that changed hands, and those whose wait changed
@@ -29,7 +28,7 @@ import java.util.UUID;
 public record ApplyResult(Status status, List<Moved> moved, List<Removed> removed, List<Settled> settled,
                           List<Skipped> skipped,
                           List<Duplicate> duplicates, List<PlacementEntry> placed,
-                          List<PlacementEntry> placementSkipped, List<PaddingConflict> paddingConflicts,
+                          List<PaddingConflict> paddingConflicts,
                           List<String> dropped, List<RegionChange> regions,
                           List<RegionSkipped> regionsSkipped, List<Evicted> evicted) {
 
@@ -48,9 +47,14 @@ public record ApplyResult(Status status, List<Moved> moved, List<Removed> remove
         REMOVED,
         VERSION,
         NOT_OWNER,
-        TARGET_NOT_HOSTING,
+        /**
+         * The sender's run does not host the region that the item names at that epoch, or the map has the entity in
+         * another region.
+         */
+        NOT_HOST,
+        /** The region that the entity should go to is not in the placement map. */
+        NO_SUCH_REGION,
         TARGET_PADDING,
-        SOURCE_RUN_CHANGED,
         /** A removal of an entity that is not in the map. */
         NOT_IN_MAP,
         /** An owner's own move, a withdrawal included, of an entity whose state it still waits for. */
@@ -61,7 +65,8 @@ public record ApplyResult(Status status, List<Moved> moved, List<Removed> remove
         NOT_OWING
     }
 
-    public record Moved(Move move, OwnershipMap.Owned now) {
+    /** @param from the node that gave the entity away: the sender of the batch */
+    public record Moved(Move move, Digest from, OwnershipMap.Owned now) {
     }
 
     public record Removed(String entityId, Digest owner) {
@@ -129,6 +134,6 @@ public record ApplyResult(Status status, List<Moved> moved, List<Removed> remove
 
     static ApplyResult ignored(Status status) {
         return new ApplyResult(status, List.of(), List.of(), List.of(), List.of(), List.of(), List.of(), List.of(),
-                               List.of(), List.of(), List.of(), List.of(), List.of());
+                               List.of(), List.of(), List.of(), List.of());
     }
 }

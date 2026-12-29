@@ -42,15 +42,13 @@ class OwnershipWireTest {
 
     @Test
     void aBatchComesBackFromItsBytesWithEveryField() {
-        var move = new Move("e", 3, A, B, BUBBLE_B, FULL, SourceRun.of(-5));
-        var bare = new Move("f", 0, A, C, BUBBLE_C, BARE, null);
-        var never = new Move("g", 1, A, C, BUBBLE_C, BARE, SourceRun.none());
-        var change = new PlacementEntry(BUBBLE_A, cell(1), B, new PlacementEntry.Change(A, SourceRun.none()));
-        var batch = new Batch(Batch.FORMAT, new BatchId(A, Long.MIN_VALUE, 9), false, List.of(change), C, 42,
-                              List.of(move, bare, never), List.of(new Removal("h", 2)),
+        var move = new Move("e", 3, BUBBLE_A, 7, BUBBLE_B, FULL);
+        var bare = new Move("f", 0, BUBBLE_C, Long.MAX_VALUE, BUBBLE_A, BARE);
+        var batch = new Batch(Batch.FORMAT, new BatchId(A, Long.MIN_VALUE, 9), false, List.of(), C, 42,
+                              List.of(move, bare), List.of(new Removal("h", 2, BUBBLE_C, 5)),
                               List.of(new Arrival("i", 1), new Arrival("j", Long.MAX_VALUE)),
-                              List.of(new Release("k", 4, null), new Release("l", 5, SourceRun.of(-6)),
-                                      new Release("m", 6, SourceRun.none())), 17);
+                              List.of(new Release("k", 4), new Release("l", 5)),
+                              List.of(new Silent(B, 6, 7), new Silent(C, 8, 9, true)), 17);
         var back = OwnershipCodec.decode(OwnershipCodec.encode(batch));
         assertEquals(batch, back);
         var opening = new Batch(Batch.FORMAT, new BatchId(B, 1, 0), true, seed(), null, 0, List.of(), List.of(), 0);
@@ -96,7 +94,7 @@ class OwnershipWireTest {
         assertEquals(maps.ownership().tombstones(), restored.ownership().tombstones());
         assertEquals(maps.ownership().nodes(), restored.ownership().nodes());
         assertEquals(List.copyOf(maps.placement().entries()), List.copyOf(restored.placement().entries()));
-        assertEquals(maps.ownership().highestTombstone(A), restored.ownership().highestTombstone(A));
+        assertEquals(maps.ownership().highestTombstone(), restored.ownership().highestTombstone());
 
         var checkpoint = Checkpoint.parseFrom(bytes);
         assertEquals(Batch.FORMAT, checkpoint.getFormat());
@@ -135,8 +133,8 @@ class OwnershipWireTest {
         var maps = new OwnershipMaps();
         maps.apply(opening(A, seed()), 1);
         maps.apply(opening(B, List.of()), 2);
-        maps.apply(moving(A, new Move("waits", 0, A, B, BUBBLE_B, FULL, null),
-                          new Move("stays", 0, A, A, BUBBLE_A, BARE, null)), 3);
+        maps.apply(moving(A, moveFrom(A, "waits", 0, BUBBLE_B, FULL),
+                          moveFrom(A, "stays", 0, BUBBLE_A, BARE)), 3);
         var restored = OwnershipMaps.restore(maps.checkpoint(), 3);
         assertEquals(maps, restored);
         assertArrayEquals(maps.checkpoint(), restored.checkpoint());
@@ -196,13 +194,13 @@ class OwnershipWireTest {
     void anArrivalOrAReleaseThatNoNodeCouldMakeIsRefused() throws Exception {
         for (var version : List.of(0L, -1L)) {
             assertThrows(IllegalArgumentException.class, () -> new Arrival("e", version));
-            assertThrows(IllegalArgumentException.class, () -> new Release("e", version, null));
+            assertThrows(IllegalArgumentException.class, () -> new Release("e", version));
         }
         assertThrows(IllegalArgumentException.class, () -> new Arrival("", 1));
-        assertThrows(IllegalArgumentException.class, () -> new Release("half\uD800", 1, null));
+        assertThrows(IllegalArgumentException.class, () -> new Release("half\uD800", 1));
         var record = BatchRecord.parseFrom(OwnershipCodec.encode(
         new Batch(Batch.FORMAT, new BatchId(A, 1, 1), false, List.of(), null, 0, List.of(), List.of(),
-                  List.of(new Arrival("e", 1)), List.of(new Release("f", 1, null)), 0)));
+                  List.of(new Arrival("e", 1)), List.of(new Release("f", 1)), 0)));
         var broken = List.of(record.toBuilder().setArrivals(0, record.getArrivals(0).toBuilder().clearVersion()).build(),
                              record.toBuilder().setReleases(0, record.getReleases(0).toBuilder().clearEntityId()).build());
         broken.forEach(bytes -> assertThrows(IllegalArgumentException.class,
@@ -211,9 +209,9 @@ class OwnershipWireTest {
 
     @Test
     void theOrderBatchesMadeTheEntriesInDoesNotShowInTheBytes() {
-        var fromA = moving(A, new Move("z", 0, A, B, BUBBLE_B, BARE, null),
-                           new Move("a", 0, A, C, BUBBLE_C, BARE, null));
-        var fromC = moving(C, new Move("m", 0, C, A, BUBBLE_A, BARE, null));
+        var fromA = moving(A, moveFrom(A, "z", 0, BUBBLE_B, BARE),
+                           moveFrom(A, "a", 0, BUBBLE_C, BARE));
+        var fromC = moving(C, moveFrom(C, "m", 0, BUBBLE_A, BARE));
         var orders = List.of(List.of(opening(A, seed()), opening(B, List.of()), opening(C, List.of()), fromA, fromC),
                              List.of(opening(C, List.of()), opening(B, List.of()), opening(A, seed()), fromC, fromA));
         var bytes = new ArrayList<byte[]>();
@@ -230,7 +228,7 @@ class OwnershipWireTest {
 
     @Test
     void aMoveWithAPartMissingOrAnIdentifierThatCannotBeWrittenIsRefused() throws Exception {
-        var batch = moving(A, new Move("e", 0, A, B, BUBBLE_B, FULL, null));
+        var batch = moving(A, moveFrom(A, "e", 0, BUBBLE_B, FULL));
         var record = BatchRecord.parseFrom(OwnershipCodec.encode(batch));
         var move = record.getMoves(0);
         var broken = new LinkedHashMap<String, BatchRecord>();
@@ -240,8 +238,9 @@ class OwnershipWireTest {
                                                        .setState(move.getState().toBuilder().clearMemory()))
                                       .build());
         broken.put("no target bubble",
-                   record.toBuilder().setMoves(0, move.toBuilder().clearTargetBubble()).build());
-        broken.put("no source", record.toBuilder().setMoves(0, move.toBuilder().clearSource()).build());
+                   record.toBuilder().setMoves(0, move.toBuilder().clearTarget()).build());
+        broken.put("no region", record.toBuilder().setMoves(0, move.toBuilder().clearRegion()).build());
+        broken.put("no epoch", record.toBuilder().setMoves(0, move.toBuilder().clearEpoch()).build());
         broken.put("empty id", record.toBuilder().setMoves(0, move.toBuilder().setEntityId("")).build());
         broken.put("algorithm + 256", record.toBuilder()
                                             .setNode(record.getNode().toBuilder()
@@ -252,14 +251,14 @@ class OwnershipWireTest {
         broken.forEach((what, bytes) -> assertThrows(IllegalArgumentException.class,
                                                      () -> OwnershipCodec.decode(bytes.toByteArray()), what));
         for (var id : List.of("", "half\uD800", "\uDC00")) {
-            assertThrows(IllegalArgumentException.class, () -> new Move(id, 0, A, B, BUBBLE_B, FULL, null), id);
-            assertThrows(IllegalArgumentException.class, () -> new Removal(id, 1), id);
+            assertThrows(IllegalArgumentException.class, () -> moveFrom(A, id, 0, BUBBLE_B, FULL), id);
+            assertThrows(IllegalArgumentException.class, () -> removalAt(B, id, 1), id);
         }
         assertThrows(IllegalArgumentException.class,
                      () -> new EntityState(new Point3d(), null, null, 0f, 0L,
                                            new BehaviourMemory("\uD800", 0, 0, 0), null, null));
         // A pair of surrogates is one character and goes through.
-        var paired = moving(A, new Move("e\uD83D\uDE00", 0, A, B, BUBBLE_B, FULL, null));
+        var paired = moving(A, moveFrom(A, "e\uD83D\uDE00", 0, BUBBLE_B, FULL));
         assertEquals(paired, OwnershipCodec.decode(OwnershipCodec.encode(paired)));
     }
 
@@ -267,9 +266,9 @@ class OwnershipWireTest {
     void contentComesBackFromABatchAndFromACheckpointAndAbsentContentStaysAbsent() throws Exception {
         var text = carrying(EntityState.ContentKind.STRING, "");
         var type = carrying(EntityState.ContentKind.TYPE, EntityType.PREDATOR.name());
-        var batch = moving(A, new Move("text", 0, A, B, BUBBLE_B, text, null),
-                           new Move("type", 0, A, B, BUBBLE_B, type, null),
-                           new Move("bare", 0, A, B, BUBBLE_B, BARE, null));
+        var batch = moving(A, moveFrom(A, "text", 0, BUBBLE_B, text),
+                           moveFrom(A, "type", 0, BUBBLE_B, type),
+                           moveFrom(A, "bare", 0, BUBBLE_B, BARE));
         var bytes = OwnershipCodec.encode(batch);
         assertEquals(batch, OwnershipCodec.decode(bytes));
         var bare = BatchRecord.parseFrom(bytes).getMoves(2).getState();
@@ -296,8 +295,7 @@ class OwnershipWireTest {
         var most = "x".repeat(4096);
         var mostOfTwoByteCharacters = "\u00e9".repeat(2048);
         for (var content : List.of(most, mostOfTwoByteCharacters)) {
-            var batch = moving(A, new Move("e", 0, A, B, BUBBLE_B, carrying(EntityState.ContentKind.STRING, content),
-                                           null));
+            var batch = moving(A, moveFrom(A, "e", 0, BUBBLE_B, carrying(EntityState.ContentKind.STRING, content)));
             assertEquals(batch, OwnershipCodec.decode(OwnershipCodec.encode(batch)));
         }
         for (var content : List.of(most + "x", mostOfTwoByteCharacters + "\u00e9", "half\uD800")) {
@@ -309,7 +307,7 @@ class OwnershipWireTest {
         assertThrows(IllegalArgumentException.class, () -> carrying(EntityState.ContentKind.TYPE, "DRAGON"));
 
         var good = BatchRecord.parseFrom(OwnershipCodec.encode(
-        moving(A, new Move("e", 0, A, B, BUBBLE_B, carrying(EntityState.ContentKind.STRING, "AAAA"), null))));
+        moving(A, moveFrom(A, "e", 0, BUBBLE_B, carrying(EntityState.ContentKind.STRING, "AAAA")))));
         var move = good.getMoves(0);
         var state = move.getState();
         var broken = new LinkedHashMap<String, BatchRecord>();

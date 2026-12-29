@@ -10,7 +10,6 @@ import com.hellblazer.luciferase.lucien.ownership.proto.*;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashSet;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.TreeMap;
@@ -136,13 +135,13 @@ public final class OwnershipMaps {
         if (!batch.opens()) {
             ownership.record(id, batch.seen());
         }
-        dropTombstones(batch, effects);
+        effects.dropped.addAll(ownership.dropTombstones(forgettable()));
         ownership.forgetBackups(this::names);
         var conflicts = seeded || batch.opens() ? paddingConflicts() : List.<ApplyResult.PaddingConflict>of();
         return new ApplyResult(ApplyResult.Status.APPLIED, List.copyOf(effects.moved), List.copyOf(effects.removed),
                                List.copyOf(effects.settled),
                                List.copyOf(effects.skipped), List.copyOf(effects.duplicates),
-                               List.copyOf(effects.placed), List.copyOf(effects.placementSkipped), conflicts,
+                               List.copyOf(effects.placed), conflicts,
                                List.copyOf(effects.dropped), List.copyOf(effects.regions),
                                List.copyOf(effects.regionsSkipped), List.copyOf(effects.evicted));
     }
@@ -168,21 +167,6 @@ public final class OwnershipMaps {
             });
             return true;
         }
-        for (var entry : batch.placement()) {
-            var change = entry.change();
-            boolean stands = ownership.matches(change.lost(), change.sourceRun())
-                             && placement.get(entry.bubble()).map(e -> e.node().equals(change.lost())).orElse(false)
-                             && !ownership.isPadding(entry.node()) && ownership.node(entry.node()).isPresent();
-            if (stands) {
-                var current = placement.get(entry.bubble()).orElseThrow();
-                var hosting = placement.hosting(entry.bubble()).orElseThrow();
-                placement.place(new PlacementEntry(current.bubble(), current.cell(), entry.node()),
-                                new Hosting(currentRun(entry.node()), hosting.epoch() + 1, null));
-                effects.placed.add(entry);
-            } else {
-                effects.placementSkipped.add(entry);
-            }
-        }
         return false;
     }
 
@@ -193,21 +177,21 @@ public final class OwnershipMaps {
             effects.skipped.add(new ApplyResult.Skipped(arrival.entityId(), ApplyResult.SkipReason.NOT_AWAITED));
         } else if (!entry.owner().equals(batch.id().node())) {
             effects.skipped.add(new ApplyResult.Skipped(arrival.entityId(), ApplyResult.SkipReason.NOT_OWNER));
+        } else if (!hosts(batch, entry.bubble())) {
+            effects.skipped.add(new ApplyResult.Skipped(arrival.entityId(), ApplyResult.SkipReason.NOT_HOST));
         } else {
             settle(arrival.entityId(), entry, false, effects);
         }
     }
 
-    /** Rule 1: the node that owes the state will not send it, by its own word or an operator's. */
+    /** Rule 1: the node that owes the state will not send it. */
     private void applyRelease(Batch batch, Release release, Effects effects) {
         var entry = ownership.owned(release.entityId()).orElse(null);
         ApplyResult.SkipReason reason = null;
         if (entry == null || entry.awaited() == null || entry.awaited().version() != release.version()) {
             reason = ApplyResult.SkipReason.NOT_AWAITED;
-        } else if (release.sourceRun() == null) {
-            reason = entry.awaited().from().equals(batch.id().node()) ? null : ApplyResult.SkipReason.NOT_OWING;
-        } else if (!ownership.matches(entry.awaited().from(), release.sourceRun())) {
-            reason = ApplyResult.SkipReason.SOURCE_RUN_CHANGED;
+        } else if (!(entry.awaited().from().equals(batch.id().node()) && entry.awaited().run() == batch.id().run())) {
+            reason = ApplyResult.SkipReason.NOT_OWING;
         }
         if (reason != null) {
             effects.skipped.add(new ApplyResult.Skipped(release.entityId(), reason));
@@ -222,48 +206,47 @@ public final class OwnershipMaps {
     }
 
     /**
-     * Rule 2. What becomes of the wait is there for "at most one owner": the node that owes the state may still run the
-     * entity, however long ago the log gave it away. So an owner that does not have the entity yet cannot move it, not
-     * even to itself, and an operator's move hands the wait on to the new owner.
+     * Rule 2. The fence is the region that the entity leaves: the sender's run has to host it at the epoch named, so an
+     * old host cannot give away what it no longer has. What becomes of the wait is there for "at most one owner": the
+     * node that owes the state may still run the entity, however long ago the log gave it away. So an owner that does
+     * not have the entity yet cannot move it, not even to itself.
      */
     private void applyMove(Batch batch, Move move, Effects effects) {
+        var self = batch.id().node();
+        long run = batch.id().run();
         var entry = ownership.owned(move.entityId()).orElse(null);
         var creator = ownership.creator(move.entityId()).orElse(null);
-        if (move.version() == 0 && creator != null && !creator.equals(move.source())) {
-            effects.duplicates.add(new ApplyResult.Duplicate(move.entityId(), creator, move.source()));
+        if (move.version() == 0 && creator != null && !creator.equals(self)) {
+            effects.duplicates.add(new ApplyResult.Duplicate(move.entityId(), creator, self));
         }
+        var target = placement.get(move.targetBubble()).orElse(null);
         ApplyResult.SkipReason reason = null;
         if (ownership.tombstone(move.entityId()).isPresent()) {
             reason = ApplyResult.SkipReason.REMOVED;
         } else if (move.version() != ownership.version(move.entityId())) {
             reason = ApplyResult.SkipReason.VERSION;
-        } else if (entry != null && !entry.owner().equals(move.source())) {
+        } else if (entry != null && !entry.owner().equals(self)) {
             reason = ApplyResult.SkipReason.NOT_OWNER;
-        } else if (move.sourceRun() == null && entry != null && entry.awaited() != null) {
+        } else if (entry != null && entry.awaited() != null) {
             reason = ApplyResult.SkipReason.AWAITED;
-        } else if (!placement.get(move.targetBubble()).map(e -> e.node().equals(move.target())).orElse(false)) {
-            reason = ApplyResult.SkipReason.TARGET_NOT_HOSTING;
-        } else if (ownership.isPadding(move.target())) {
+        } else if (!hosts(batch, move.region(), move.epoch())
+                   || entry != null && !entry.bubble().equals(move.region())) {
+            reason = ApplyResult.SkipReason.NOT_HOST;
+        } else if (target == null) {
+            reason = ApplyResult.SkipReason.NO_SUCH_REGION;
+        } else if (ownership.isPadding(target.node())) {
             reason = ApplyResult.SkipReason.TARGET_PADDING;
-        } else if (move.sourceRun() != null && !ownership.matches(move.source(), move.sourceRun())) {
-            reason = ApplyResult.SkipReason.SOURCE_RUN_CHANGED;
         }
         if (reason != null) {
             effects.skipped.add(new ApplyResult.Skipped(move.entityId(), reason));
             return;
         }
-        OwnershipMap.Wait wait;
-        if (move.sourceRun() != null) {
-            wait = entry == null ? null : entry.awaited();
-        } else {
-            wait = move.target().equals(move.source()) ? null
-                                                       : new OwnershipMap.Wait(move.source(), batch.id().run(),
-                                                                               move.version() + 1);
-        }
-        var now = new OwnershipMap.Owned(move.target(), move.targetBubble(), move.version() + 1,
-                                         entry == null ? move.source() : entry.creator(), move.state(), wait);
+        boolean stays = hosts(batch, move.targetBubble());
+        var now = new OwnershipMap.Owned(target.node(), move.targetBubble(), move.version() + 1,
+                                         entry == null ? self : entry.creator(), move.state(),
+                                         stays ? null : new OwnershipMap.Wait(self, run, move.version() + 1));
         ownership.put(move.entityId(), now);
-        effects.moved.add(new ApplyResult.Moved(move, now));
+        effects.moved.add(new ApplyResult.Moved(move, self, now));
     }
 
     private SourceRun currentRun(Digest node) {
@@ -277,7 +260,7 @@ public final class OwnershipMaps {
     }
 
     /** The entities whose state the run owes. */
-    private List<String> owedBy(Digest node, long run) {
+    List<String> owedBy(Digest node, long run) {
         return ownership.waiting().stream().filter(id -> {
             var wait = ownership.awaited(id).orElseThrow();
             return wait.run() == run && wait.from().equals(node);
@@ -308,6 +291,11 @@ public final class OwnershipMaps {
         return batch.id().node().equals(host) && placement.hosting(region)
                                                           .filter(h -> h.isOf(batch.id().run()) && h.epoch() == epoch)
                                                           .isPresent();
+    }
+
+    /** Whether the sender's run hosts the region. */
+    private boolean hosts(Batch batch, UUID region) {
+        return placement.hosting(region).filter(h -> hosts(batch, region, h.epoch())).isPresent();
     }
 
     private void applyRegionArrival(Batch batch, RegionArrival arrival, Effects effects) {
@@ -486,6 +474,8 @@ public final class OwnershipMaps {
             reason = ApplyResult.SkipReason.VERSION;
         } else if (!entry.owner().equals(batch.id().node())) {
             reason = ApplyResult.SkipReason.NOT_OWNER;
+        } else if (!entry.bubble().equals(removal.region()) || !hosts(batch, removal.region(), removal.epoch())) {
+            reason = ApplyResult.SkipReason.NOT_HOST;
         }
         if (reason != null) {
             effects.skipped.add(new ApplyResult.Skipped(removal.entityId(), reason));
@@ -493,17 +483,32 @@ public final class OwnershipMaps {
         }
         ownership.bury(removal.entityId(), new OwnershipMap.Tombstone(entry.version() + 1, entry.creator(), height));
         effects.removed.add(new ApplyResult.Removed(removal.entityId(), entry.owner()));
-        effects.buried.add(entry.creator());
     }
 
     /**
-     * Rule 5. A tombstone's condition can change only when its creator's run does, which is by the creator's own batch,
-     * or when the tombstone is made.
+     * Rule 5: up to which height removals can be forgotten. An entity that never moved is in no map, so what tells it from
+     * one that was removed, once the tombstone is gone, is that nobody can start again from a state older than the
+     * removal: every run that has a region has a backup from after it, and so has the state that a region waits for. That
+     * state comes from its source, or from the source's backup if the source dies first, so the source's backup counts too.
      */
-    private void dropTombstones(Batch batch, Effects effects) {
-        var creators = new LinkedHashSet<>(effects.buried);
-        creators.add(batch.id().node());
-        creators.forEach(creator -> effects.dropped.addAll(ownership.dropTombstones(creator)));
+    long forgettable() {
+        if (ownership.tombstones().isEmpty()) {
+            return 0;
+        }
+        long through = Long.MAX_VALUE;
+        for (var entry : placement.entries()) {
+            var hosting = placement.hosting(entry.bubble()).orElseThrow();
+            var run = hosting.run().run();
+            through = Math.min(through, run.isEmpty() ? 0 : ownership.safeThrough(entry.node(), run.getAsLong()));
+            var wait = hosting.awaited();
+            if (wait != null) {
+                through = Math.min(through, wait.height());
+                if (wait.backup() == null) {
+                    through = Math.min(through, ownership.safeThrough(wait.from(), wait.run()));
+                }
+            }
+        }
+        return through;
     }
 
     private static final class Effects {
@@ -513,12 +518,10 @@ public final class OwnershipMaps {
         final List<ApplyResult.Skipped>   skipped          = new ArrayList<>();
         final List<ApplyResult.Duplicate> duplicates       = new ArrayList<>();
         final List<PlacementEntry>        placed           = new ArrayList<>();
-        final List<PlacementEntry>        placementSkipped = new ArrayList<>();
         final List<String>                dropped          = new ArrayList<>();
         final List<ApplyResult.RegionChange>  regions        = new ArrayList<>();
         final List<ApplyResult.RegionSkipped> regionsSkipped = new ArrayList<>();
         final List<ApplyResult.Evicted>   evicted          = new ArrayList<>();
-        final List<Digest> buried = new ArrayList<>();
 
         void skip(Object what, ApplyResult.RegionSkipReason reason) {
             regionsSkipped.add(new ApplyResult.RegionSkipped(what, reason));
@@ -661,7 +664,7 @@ public final class OwnershipMaps {
             }
         }
         for (var record : checkpoint.getPlacementList()) {
-            require(record.hasBubble() && record.hasCell() && record.hasNode() && record.hasHosting() && !record.hasChange(),
+            require(record.hasBubble() && record.hasCell() && record.hasNode() && record.hasHosting(),
                     "not an entry of a placement map");
             var entry = OwnershipCodec.placement(record);
             require(maps.placement.get(entry.bubble()).isEmpty(), "a bubble twice");
