@@ -43,6 +43,17 @@ The port is the first argument, else the `predatorprey.port` system property, el
 
 **Fly Inside** in the page (or `predator-prey-camera.html`) puts a camera among the animals. That page gets only the animals within 200 units of its camera, the nearest 1,000 when there are more, over `/ws/camera`: about 0.07 Mbit/s with the demo's 2,000 animals. The camera only watches: the animals move exactly as they would without it. Click an animal to follow it; the keys are on the page.
 
+**Cameras in a process of their own.** `CameraServer` serves the same camera page and stream from a second process on the same machine, so viewers cannot slow down or crash the simulation. From `simulation/`, in two terminals and in any order:
+
+```bash
+mvn process-classes exec:java -Dexec.mainClass="com.hellblazer.luciferase.simulation.viz.PredatorPreyGridDemo" \
+  -Dpredatorprey.cameraFeed=/tmp/predator-prey.sock -Dpredatorprey.cameraPort=7082
+mvn process-classes exec:java -Dexec.mainClass="com.hellblazer.luciferase.simulation.viz.CameraServer" \
+  -Dcamera.feed=/tmp/predator-prey.sock -Dcamera.worldPort=7081
+```
+
+**Fly Inside** then opens the camera page at port 7082. The two talk over the socket file, which only your user can open. Either one can be stopped and started again while the other runs, and the page connects again by itself.
+
 From an IDE or Maven test runner, `PredatorPreyGridWebDemo` (a JUnit class in the test tree) starts the same demo: `mvn test -pl simulation -Dtest=PredatorPreyGridWebDemo`.
 
 The log prints a `PPDEMO` line every 100 ticks with the entity total seen by the accountant, by the bubbles and as distinct ids, the validation result, and the split and collapse counts. The three totals stay equal unless a topology rollback lists an entity it could not restore. Then the probe's `unrestored=` count is above zero. A record that the rollback could not put back is declared lost when a bubble added by the failed split or collapse still held it, when no bubble would take it back, or when the splitter's own put-back threw: it is logged in full at error, its accountant entry and that bubble are removed, and all three totals fall by one together. A duplicate id at the destination keeps one copy, so the totals stay equal. The accountant total and the bubble total differ only when the rollback found no record, no bubble object or no accountant entry for an entity; that entity is listed and counted in `unrestored=`. Per-bubble counts can differ from the accountant's after a duplicate or a failed move while the totals stay equal.
