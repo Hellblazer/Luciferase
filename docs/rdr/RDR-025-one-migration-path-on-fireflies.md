@@ -62,6 +62,8 @@ The owner decided the following on 2026-12-23.
   default), with one consensus submission per batch. (The owner's words: "go
   with CHOAM, batch transfers per tick".) The limit of "durable" is stated in
   D5: with CHOAM 0.5.1 the log lasts as long as enough members stay up.
+  Amended on 2026-12-28 for Delos 0.5.5: 0.5.5 can also start a stopped group
+  from its stores (see "What happens at a restart").
 
 Later the same day he answered the questions that the previous version of this
 document left open. Those answers are D5 to D14, under "Decisions by the owner,
@@ -177,6 +179,8 @@ with D4. The rejected design is Alternative 1.
   ran before.
 - The demo and most tests run on one node.
 
+Amended on 2026-12-28: main has used Delos 0.5.5 since PR 516.
+
 ## Research Findings
 
 ### Investigation
@@ -247,6 +251,17 @@ What CHOAM leaves to the application:
   (`CHOAM.java:754-757`), so an executor that throws leaves its node with a
   different state from the others.
 
+Amended on 2026-12-28 for Delos 0.5.5: the points above were read and run on
+0.5.1. From 0.5.4 a transaction names its view and is put into the blocks of
+that view once, and the session submits what a view ended without in the next
+view (Delos ADR-0022). A member that takes up a view from a checkpoint cancels
+what was waiting instead (ADR-0022, item 5). A batch that the application
+submits again is a new transaction and can still be applied twice
+(`E4RepeatsAndLossesTest`). A submission that no member may have taken ends
+with `TransactionFailed` and is not applied while the members are correct. A
+committee member also checks now that a transaction's source is the member that
+submits it and that the source signed it (`CHOAM.submit` at v0.5.5).
+
 #### What a decision costs
 
 Milliseconds from `submit` until the last live node applied the transaction. In
@@ -275,6 +290,11 @@ at the tail. A submission per tick from every node is sustained. A member that
 stops costs about ten seconds per decision. Phase 1 traced this to Ethereal's
 gossip retry and found that a membership change in Fireflies does not end it
 (E2 under "Established in phase 1").
+
+Amended on 2026-12-28 for Delos 0.5.5: the ten seconds, here and in the table
+above, is a finding on 0.5.1, and so is that a membership change does not end
+it. The retry it was traced to is removed by Delos PR 125, merged and in v0.5.2
+and later. Four members with one stopped were not re-measured on 0.5.5.
 
 Delos publishes figures too, and they do not settle the matter.
 `docs/PERFORMANCE_TUNING.md:40-51` states 80 to 120 ms for a write,
@@ -308,6 +328,14 @@ checkpoints since it stopped, when it is stuck. A node that restarts while
 others run keeps its block store (owner, 2026-12-27; see "Restart" and
 "Decisions by the owner, 2026-12-27"). The table above is what 0.5.1 did.
 
+Amended on 2026-12-28 for Delos 0.5.5: the limit above on a node that restarts
+is 0.5.3's and was not run on 0.5.5 (see "A restart with the store kept"). Its
+recovery guide starts a stopped group on its own files, each block store with
+the `.consensus` directory beside it (`DISASTER_RECOVERY.md`, S-02, at v0.5.5).
+The group goes on with its chain if a quorum of the newest committee comes back
+with its files; a group stopped within seconds of its first block may not. Not
+run here.
+
 What was not established about CHOAM: what it does when the view of a running
 cluster falls to three members, or when two of four stop and come back; what
 brings the latency down; how it behaves over a real network; whether checkpoints
@@ -333,6 +361,12 @@ first view; and whether two quick view changes can reach a listener out of
 order, which the code permits because each notification runs on its own virtual
 thread (`View.java:522-548`). `View.deregister` (`:173-175`) removes a listener
 by value from a map keyed by name, so it removes nothing.
+
+Amended on 2026-12-28 for Delos 0.5.5: `View.register` states that each
+registration is given the views one at a time and in the order they were
+installed, and that one made before the start is given the first view.
+`deregister` removes the listener, and `getCurrentViewId()` is public
+(`View.java` at v0.5.5).
 
 #### The committee vote in this repository
 
@@ -477,6 +511,9 @@ with no answer from the receiver.
   findings on Delos 0.5.1; on 0.5.3 a node restarts from its stored blocks
   unless it is two or more checkpoints behind, when it is stuck (measured
   2026-12-27, see "Decisions by the owner, 2026-12-27").
+  Amended on 2026-12-28 for Delos 0.5.5: that limit was not run on 0.5.5, and
+  0.5.5 can also start a stopped group from its stores (see "What happens at a
+  restart").
 - **Verified** (source): the view identifier in use is constant.
 - **Verified** (grep over `src/main`): no path is constructed by production
   code. Of their parts, `NodeBootstrap` constructs the event log and three
@@ -500,10 +537,13 @@ with no answer from the receiver.
   under "Established in phase 1"). Phase 3 waits for the Delos release under
   "Prerequisites", A3 is measured again on it, and all 12 removal runs
   described there have to pass (owner, 2026-12-24).
+  Amended on 2026-12-28 for Delos 0.5.5: the removal runs passed on 0.5.3 and
+  again on 0.5.5 on 2026-12-28 (see "The removal gate, run on Delos 0.5.3").
 - [ ] **A4**: A restarted node can rejoin and gets the whole decided state.
   Status: Fails on Delos 0.5.1 (A4 under "Established in phase 1"). Method:
   Spike with a checkpoint and an identity read from disk (phase 1). Phase 3
   does not start before it holds.
+  Amended on 2026-12-28 for Delos 0.5.5: `A4RejoinTest`'s three cases pass.
 - [ ] **A5**: Nodes fail by stopping. A node that lies can keep a copy of an
   entity it gave away, and no log prevents that. Status: Assumed.
 
@@ -621,6 +661,10 @@ the handover version, and the fields of a snapshot or the mark "removed" (see
 Losing, repeating or delaying the message cannot change who owns the entity. It
 can only make the entity wait. Whether messages are batched per target and tick
 or sent at once is not decided.
+
+Amended on 2026-12-28: the test node takes waiting messages in together and
+keeps the newest of each entity from each sender; it does not queue one per
+message (`OwnershipNode`).
 
 #### The ownership map
 
@@ -856,6 +900,10 @@ key at each call (`support/BlockBuilders.java:231-240`). Two members could hold
 different seeds. The header of an ordinary block hashes its transactions
 (`support/BlockProducerImpl.java:116-127`). This was read and not run.
 
+Amended on 2026-12-28 for Delos 0.5.5: a group's founding holds a digest of the
+settings and genesis data, and a founder whose own differ takes no part (Delos
+ADR-0020), so the reason given here is 0.5.1's. The seed stays a transaction.
+
 #### What "at most one owner" means
 
 The log's order is the decision. Two nodes apply the same block at different
@@ -973,6 +1021,9 @@ The pause was simulated, not measured, with 8 nodes, leaves of 512 and L at 74.
 While a dead member is still on the committee a decision takes about ten seconds
 (E2), so most crossing entities then reach the limit and stand still.
 
+Amended on 2026-12-28 for Delos 0.5.5: the ten seconds is 0.5.1's and was not
+re-measured with four members (see "What a decision costs").
+
 #### The node's tick
 
 A node holds the set of bubbles that the placement map gives it: none, one or
@@ -1050,7 +1101,10 @@ splits and merges in a cluster to their own RDR.
 #### Submitting until it is decided
 
 A future that ends in a timeout, a cancellation or an error says nothing about
-the outcome. The source submits the same batch again, with the same identifier,
+the outcome (amended on 2026-12-28 for Delos 0.5.5: `TransactionFailed` is the
+exception while the members are correct, ADR-0022; the rule that follows does
+not change).
+The source submits the same batch again, with the same identifier,
 until its map records the batch as applied or its run as closed. The batches of
 a closed run leave the set of undecided batches when the new run opens. It does
 not wait to execute the batch itself, because a node never executes a batch that
@@ -1140,12 +1194,12 @@ does.
 | Source and target cannot reach each other, and both reach the log | The entities wait and are reported. Without the message a transfer needed no link between the two |
 | A source with states to send falls two or more checkpoints behind and gets no more blocks | It does not see the decision, runs the entities up to the distance limit, and they wait at the target until it has removed its store and restarted (see "A restart with the store kept"; the detector is design only), or until an operator acts |
 | Target stops after the decision, or stops with entities it already owned | The map names a node that is not there. The snapshots are in every node's map. The entities are reported, and wait for the node, a takeover or an operator (D10) |
-| One member of four is silent | Decisions take about ten seconds (E2 has the cause), and Fireflies removing the member does not end this (inferred from E2's silent member; not timed after the removal). Three are then left in the view, the path stops proposing (D9), and no fourth member is admitted. For the 60 seconds measured the committee of four stayed seated and went on deciding, losing some submissions. In one short-epoch run CHOAM then failed on all three (E3), which is the lost-log case below. Batches already submitted are submitted again until they are decided; their entities stay with the source until then, which runs them up to the distance limit, and are reported |
-| Fewer than three of a committee of four, or a network split that leaves no side with three | No decisions. Nothing new is proposed. Entities stay with their sources and run, those in an undecided batch up to the distance limit, except those frozen by an undecided removal or for placement, which stay frozen, those whose state is still awaited, and those of a node whose run is closed and whose new run is not decided, which it has stopped. They are counted and reported. With the takeover of 2026-12-28 all of them stop when the leases end, and go on when the log does. A healed split goes on with the same log; two of four that stopped and came back with empty block stores do not (E3) |
+| One member of four is silent | Decisions take about ten seconds (E2 has the cause), and Fireflies removing the member does not end this (inferred from E2's silent member; not timed after the removal). Three are then left in the view, the path stops proposing (D9), and no fourth member is admitted. For the 60 seconds measured the committee of four stayed seated and went on deciding, losing some submissions. In one short-epoch run CHOAM then failed on all three (E3), which is the lost-log case below. Batches already submitted are submitted again until they are decided; their entities stay with the source until then, which runs them up to the distance limit, and are reported. Amended on 2026-12-28 for Delos 0.5.5: a view of three does admit a fourth member again (`E3MembershipLossTest`). The ten seconds, and that removal does not end it, are 0.5.1's: Delos PR 125 (v0.5.2 and later) removed the cause, and four members were not re-measured. |
+| Fewer than three of a committee of four, or a network split that leaves no side with three | No decisions. Nothing new is proposed. Entities stay with their sources and run, those in an undecided batch up to the distance limit, except those frozen by an undecided removal or for placement, which stay frozen, those whose state is still awaited, and those of a node whose run is closed and whose new run is not decided, which it has stopped. They are counted and reported. With the takeover of 2026-12-28 all of them stop when the leases end, and go on when the log does. A healed split goes on with the same log; two of four that stopped and came back with empty block stores do not (E3). Amended on 2026-12-28 for Delos 0.5.5: two of four that stopped are not taken back once the other two have voted on a view without them, with stores kept or empty (`E3MembershipLossTest.twoOfFourStoppedAreNotTakenBackWhileTheOtherTwoRun`, Delos ADR-0023). A split into two and two does not heal once both sides have voted (ADR-0023, recovery guide S-03a; not run here). |
 | The smaller side of a split | The same, for as long as it is cut off. With the takeover, the larger side takes its entities over |
 | A node cannot apply a batch: applying it fails, or its `format` is unknown to the node | The node logs the reason, stops running every entity and exits. The node's executor does this itself: `CHOAM.execute` logs what the processor throws and goes on (`CHOAM.java:742-759`), so a failure left to CHOAM leaves the node running on different maps. Fireflies removes it from the view, it is reported absent, and an operator can reassign its entities (D10). If every node fails on the same batch, all of them exit and the world ends. One node on a build with a new `format` that joins makes every older node exit, when they meet its opening batch. A restart does not bring back a node that exited: it replays the same batch, unless a checkpoint covers it (inferred, not run). Recovery is a repaired build or, for a change of `format`, a new world |
 | Two processes are started on one identity directory | They would be one member twice: each opening batch closes the other's run, so each stops when it applies the other's, opens again and closes the other in turn; between the two applications both can run the same entities. The process holds a lock on a lock file in the directory while it runs (`FileChannel.tryLock`), and a second one on it does not start. A copy of the directory on another machine is not caught. Its sign is a node whose run is closed again and again, which is reported |
-| The log is lost while some nodes still run, because too few members stayed up; two of four stopped is too few when they come back with empty block stores (E3). With their stores kept, two of four that stopped together came back and the log went on, 6 of 6 (measured on Delos 0.5.3, 2026-12-27) | Transfers end for this cluster. Each node goes on running what its last map gives it, with the takeover only until its lease ends; a node whose last map has its run closed runs nothing. A new log with an empty map would contradict those maps, so it may start only when every node restarts, as a new world. A node told to form a new world refuses to start with a block store, so the stores are removed first. With the release phase 3 takes, the deployment may instead stop every node and start each one to resume; that kept stores recover a log lost this way, with members halted too far behind, is not shown (Delos 0.5.3 has tests that stop a whole committee and start it again on its stores, `RestartFromStoreTest` and `RestartStallTest`; none covers this case), and which of the two it does is not decided. A restarted node never forms a genesis by itself |
+| The log is lost while some nodes still run, because too few members stayed up; two of four stopped is too few when they come back with empty block stores (E3). With their stores kept, two of four that stopped together came back and the log went on, 6 of 6 (measured on Delos 0.5.3, 2026-12-27) | Transfers end for this cluster. Each node goes on running what its last map gives it, with the takeover only until its lease ends; a node whose last map has its run closed runs nothing. A new log with an empty map would contradict those maps, so it may start only when every node restarts, as a new world. A node told to form a new world refuses to start with a block store, so the stores are removed first. With the release phase 3 takes, the deployment may instead stop every node and start each one to resume; that kept stores recover a log lost this way, with members halted too far behind, is not shown (Delos 0.5.3 has tests that stop a whole committee and start it again on its stores, `RestartFromStoreTest` and `RestartStallTest`; none covers this case), and which of the two it does is not decided. A restarted node never forms a genesis by itself. Amended on 2026-12-28 for Delos 0.5.5: the 6 of 6 is 0.5.3 only. Two of four are not taken back once the other two have voted on a view without them, stores kept or not (E3). With the stores kept the way out is to stop all four and start them as one group (recovery guide S-03a); with the stores of those two lost the chain cannot go on and a new world is needed. Neither is run here. |
 
 #### Restart
 
@@ -1164,6 +1218,12 @@ the identity from both. No Delos code or test does this from disk: its key file
 test deletes the file first, and each H2 URL in its Java sources is an in-memory
 one. The A4 test is the first use.
 
+Amended on 2026-12-28 for Delos 0.5.5: a node also keeps what it has voted on
+in a file (`view.votes` in the test nodes' directories; Delos ADR-0023), and is
+never started from an older copy of that file or of its keys (recovery guide
+S-01). The statement above about H2 URLs was read on 0.5.1; 0.5.5's sources
+also have file URLs (`DemesneImpl`).
+
 A node that comes back with a new identity is a new member. It owns nothing and
 hosts nothing. The bubbles and entities of its old identity stay with the old
 digest and wait for an operator (D10), who can name the new member as the
@@ -1174,8 +1234,9 @@ and lets CHOAM bring it the blocks it lacks. It keeps its block store (owner,
 2026-12-27: "go with keep the store"). CHOAM gives a checkpoint only to a node
 without state (Delos 0.5.3 `CHOAM.requireRecoverable`), so a node with a store
 gets blocks and no checkpoint. The map is still empty at the start: the store
-holds blocks, and the maps are to be rebuilt by applying them (design only; that
-replay is not measured). CHOAM 0.5.1 required an empty store; 0.5.3 does not. A
+holds blocks, and the maps are to be rebuilt by applying them (design only;
+that replay is not measured). CHOAM 0.5.1 required an empty store; 0.5.3 does
+not. (Amended on 2026-12-28: `requireRecoverable` is the same at v0.5.5.) A
 node that finds itself stuck behind the others removes its store and joins with
 an empty one, by the rule under "A restart with the store kept" below. A
 restarting node must not act on a half-replayed log. So its first act is to
@@ -1193,21 +1254,21 @@ the log or from the checkpoint.
 A running member can be given a checkpoint too: CHOAM's stall recovery
 synchronizes again and restores one into it (`RecoveryCoordinator`). That was
 read on 0.5.1. On 0.5.3 a node with state asks for the blocks it missed and is
-refused a checkpoint (`CHOAM.recover`, `requireRecoverable`), so what follows
-applies to a node that is restored from a checkpoint, at a start. A checkpoint
-delivers no effects. After a restore, at a start or while running, the node
-tells its outbox, which needs the maps from before the restore and the restored
-ones (see "What the node gives up"), and before it decides again brings its
-stores to what the maps hold. It keeps an entity that they give it, and one that
-it created and that they have no record of. It also keeps one that it created
-and that they record another creator for, and rejects it. If they wait for this
-node to send an entity's state, and it still has the entity, it stops it and
-keeps the state for sending; if it does not have it, it submits a release. It
-drops the rest, and builds from its snapshot each entity that they give it,
-unless it already holds the entity and their entry for it (creator, version,
-bubble, wait and snapshot) is the one that the maps held before the restore.
-The version alone does not tell, because it starts again when an identifier is
-used again.
+refused a checkpoint (`CHOAM.recover`, `requireRecoverable`; the same at
+v0.5.5), so what follows applies to a node that is restored from a checkpoint,
+at a start. A checkpoint delivers no effects. After a restore, at a start or
+while running, the node tells its outbox, which needs the maps from before the
+restore and the restored ones (see "What the node gives up"), and before it
+decides again brings its stores to what the maps hold. It keeps an entity that
+they give it, and one that it created and that they have no record of. It also
+keeps one that it created and that they record another creator for, and rejects
+it. If they wait for this node to send an entity's state, and it still has the
+entity, it stops it and keeps the state for sending; if it does not have it, it
+submits a release. It drops the rest, and builds from its snapshot each entity
+that they give it, unless it already holds the entity and their entry for it
+(creator, version, bubble, wait and snapshot) is the one that the maps held
+before the restore. The version alone does not tell, because it starts again
+when an identifier is used again.
 
 The node does not ask `CHOAM.active()` whether it has caught up. After a rejoin
 through a checkpoint that call turns true at the first reconfiguration block,
@@ -1216,6 +1277,10 @@ on Delos main `14642eae`; reported, not reproduced here). `currentHeight()` is
 the height of the node's own head (`CHOAM.java:431-434`, read at v0.5.1). Phase
 1 tests whether a rejoined node has caught up by comparing the node's height
 with the heights that other members report (A4).
+
+Amended on 2026-12-28 for Delos 0.5.5: PR 117 is merged and in v0.5.2 and
+later. Whether `active()` still turns true early was not checked; the node's
+rule does not change.
 
 The log recovers less than a whole world. It gives back who owns each entity
 that an applied move has put in the map, and its state at the last such move.
@@ -1237,6 +1302,10 @@ and entities whose first move is still undecided included (D6). An entity that
 has moved comes back with its state at the last applied move and nothing later,
 and a removed one stays removed. A node that restarts while others run keeps
 its store too, and loses the same entities.
+
+Amended on 2026-12-28 for Delos 0.5.5: the release main uses has a way to
+resume after a full stop (recovery guide S-02; see "What happens at a
+restart"). No test here does it.
 
 ##### A restart with the store kept
 
@@ -1260,7 +1329,18 @@ Delos 0.5.3, 2026-12-27; figures under "Decisions by the owner, 2026-12-27"),
   checks; each epoch held costs memory. A deployment that wants a planned
   restart to keep its seat sets it above the epochs that pass in its longest
   downtime plus catch-up, measured under its own load. No value above 5 was
-  run here.
+  run on 0.5.3.
+  Amended on 2026-12-28 for Delos 0.5.5: the figures in this point are 0.5.3's,
+  with 5 epochs held, and so is what it says about losing the seat and about
+  setting `epochsHeld`. CHOAM holds 50 epochs by default (0.5.4: 30; 0.5.3: 5),
+  and a member further behind takes the lost epochs from more than f of the
+  others and goes on in the same view (Delos ADR-0014), so passing epochs no
+  longer cost the seat. Shown by `E5RejoinSignatureTest`: a member five behind
+  with 5 held counts again
+  (`aMemberRestartedFiveEpochsBehindTakesTheLostEpochsAndCountsTowardsTheQuorum`);
+  20 behind at the default loses none; with fewer than f+1 others to give them,
+  the member stays halted and answers UNAVAILABLE. Beyond 50 behind: not run
+  here.
 - *Measured*: a member that halts and is left running holds a seat again in a
   later view, with no operator and no wipe: 34 of 36 did, and the other 2 still
   read `halted()` when they were checked.
@@ -1276,6 +1356,12 @@ Delos 0.5.3, 2026-12-27; figures under "Decisions by the owner, 2026-12-27"),
   view that is not the others'. Its submissions get no answer. Its log fills
   with "Rejected pending block" warnings, 526 to 714 in each stuck run and none
   in a run that caught up. With an empty store the same member catches up.
+  Amended on 2026-12-28 for Delos 0.5.5: `checkpointBlockDelta` counts views,
+  not blocks, and defaults to 170, so members keep the blocks of 171 to 342
+  views (Delos ADR-0016). The runs here set it to 1 on 0.5.3 and were not
+  rerun. "No CHOAM call reports it" is 0.5.3 only: 0.5.5 reports a node that
+  cannot go on from its store, and logs `Cannot go on from the store` (recovery
+  guide S-01; not run here). The rule for removing a store is unchanged.
 - *Measured*: a member that has caught up can have its submissions refused for
   up to 14 seconds, and can wait up to 45 seconds for its seat. A node therefore does not read
   "my opening batch is not applied yet" as being stuck.
@@ -1305,6 +1391,21 @@ Delos 0.5.3, 2026-12-27; figures under "Decisions by the owner, 2026-12-27"),
   seconds after it in the from-disk runs. Log lengths differed: a few blocks
   in the from-disk runs, about 30 to 500 in the kept-store catch-ups, 800 to
   1,000 in the stale runs. Catch-up of a long log was not measured.
+- *Amended on 2026-12-28 for Delos 0.5.5, files lost* (recovery guide S-01; not
+  run here): a node that has lost its key or its `.votes` file, or has only an
+  older copy, is not started again, and a new member joins in its place. One
+  that has lost its block store, `.consensus` directory or SQL state sets all
+  three aside and starts with its key and `.votes` file.
+- *Amended on 2026-12-28 for Delos 0.5.5, voted out*: a running node that the
+  others vote out of the Fireflies view is told so if it asks them before their
+  view has changed once more (`View.votedOut()`). Its `View` is then final: the
+  node stops it and joins with a new one, and keeps CHOAM and its store. This
+  is not the stuck rule: no store is removed. A node that has itself shunned
+  all the others does not ask them (Delos ADR-0023), so it is never told, even
+  in time; a network partition is where that happens. A node that is not told
+  stays out until it is restarted. Shown for one node of five suspended
+  (`OwnershipNodesTest`). A partition, and an absence of more than 50 epochs,
+  are not run here.
 - *Measured*: while one committee member is halted or without its seat, stopping
   a second stops the log for as long as the second is away. If the second is
   back within 0 to 2 epochs the log goes on. If it is back seven epochs later
@@ -1314,6 +1415,13 @@ Delos 0.5.3, 2026-12-27; figures under "Decisions by the owner, 2026-12-27"),
   that view, and nothing built or tested gets the cluster out (read in Delos
   0.5.3, not run further here). It is an outage. Three to six epochs were
   not run, and every run was at epoch length 33.
+  Amended on 2026-12-28 for Delos 0.5.5: this point is 0.5.3's. "A halted
+  member makes no more units in that view" is false on 0.5.5: it takes the lost
+  epochs and goes on in the view, unless fewer than f+1 others can give them
+  (Delos ADR-0014). With 5 epochs held, a second member five behind beside one
+  that took its lost epochs takes them too, and both count
+  (`E5RejoinSignatureTest.besideAMemberThatTookLostEpochsASecondFiveEpochsBehindDoesTooAndBothCount`).
+  A second stop while the first is still halted: not run here.
 - *Design only*: so the deployment stops or restarts no member of the current
   view's committee while another member of that committee is away, halted or
   without its seat. A member whose view is not the others' counts as without
@@ -1323,6 +1431,10 @@ Delos 0.5.3, 2026-12-27; figures under "Decisions by the owner, 2026-12-27"),
   deployment learns the state of the other members, and how it serializes
   restarts, is not designed. The rule cannot bind a crash. A second member that
   crashes is the case the kept store is for: it comes back with its blocks.
+  Amended on 2026-12-28 for Delos 0.5.5: in a view of four this holds while
+  three of the four run. Once two are down and the other two have voted on a
+  view without them, they are not taken back, with stores kept or empty (E3;
+  Delos ADR-0023). The case with a first member halted: not run here.
 - *Design only, not measured*: a process that crashes (every stop measured was a
   clean close in one JVM), a crash between removing the store and joining
   again, a damaged or lost store, a partition, and the replay of the kept chain
@@ -1354,6 +1466,11 @@ not started and `generateGenesis` is set on no node, and a node that joins it is
 given the same input. Otherwise a log could begin when a fourth member joins:
 with the flag set, a started CHOAM forms a genesis once its context has as many
 members as rings (Delos `support/CombinerFSM.java:147-167`; read, not run).
+
+Amended on 2026-12-28 for Delos 0.5.5: there is no `generateGenesis`. A group
+names its founders in a `Founding` before it starts, a member forms the genesis
+if it is named, and one that is not needs only the founding's digest (Delos
+ADR-0020). A member that is not named forms no genesis, whenever it joins.
 
 #### Reassigning a lost node's entities
 
@@ -1423,6 +1540,12 @@ more members. A test that only needs a transfer may start four, the least a log
 allows; a runnable example starts five. Five members tolerates the loss of one.
 Losing two leaves three, which admits nobody (E3); this follows from E3 and was
 not run.
+
+Amended on 2026-12-28 for Delos 0.5.5: a view of three does admit a fourth
+again, with the old identity or a new one (from 0.5.2; `E3MembershipLossTest`,
+`E3ViewBelowItsRingCountTest`). That five members tolerate the loss of one
+stands. How many of five or more may stop together on 0.5.5 is not established
+here.
 
 #### Taking over a dead node's entities
 
@@ -1534,11 +1657,24 @@ and drops what others own. An entity that it still has and that no map knows
 stands in a bubble placed elsewhere, so it is frozen for placement and proposed
 to that bubble's node.
 
+Amended on 2026-12-28 for Delos 0.5.5: a node that the others voted out is in
+the view again only if it is told and joins anew, and one that is cut off and
+has shunned all the others is never told and stays out until it is restarted
+(see "A restart with the store kept").
+
 *A lost quorum.* No beat is applied, so every lease ends and the whole world
 stands still with its entities in memory. It goes on when the log does. If the
 lost members do not come back, an operator has to save the world from the
 members that are left and their backups, and start a new one from it. That is a
 design of its own.
+
+Amended on 2026-12-28 for Delos 0.5.5: in a group of four, once the others have
+voted on a view without the lost members, those are not taken back, and the log
+goes on only after all are stopped and started as one group (Delos ADR-0023,
+recovery guide S-03a; not run here). That start needs a quorum of the committee
+with their stores, three of four, so the store of at least one lost member too.
+In a takeover the lost machines may be dead: if neither store can be had, the
+chain cannot go on, and a new founding begins another.
 
 *The times.* 2, 20, 22 and 5 seconds and one backup a second are settings to
 start with. The lease has to be longer than the longest time in which the log
@@ -1971,6 +2107,9 @@ under `viz` already serve HTTP with Javalin (`viz/BubbleBoundsServer`,
   not who asked for it. This is a stated limit. Nothing further on checks it:
   CHOAM asks only whether the submitter is a member (`CHOAM.java:973-987`), and
   rule 2 does not ask who submitted.
+  Amended on 2026-12-28 for Delos 0.5.5: CHOAM also checks that the member
+  signed the transaction (`CHOAM.submit` at v0.5.5). Neither check says who at
+  that machine asked.
 - *Reports.* Wherever this document says that something is reported (D3), the
   node that finds it logs a warning, raises a counter and adds the report to
   `GET /api/reports`. Nothing is pushed to the operator. Watching the node's log
@@ -2026,6 +2165,19 @@ and no batch is decided while two are stopped. In phase 1's cluster of four the
 log did not go on after two members came back with empty block stores (E3);
 with their stores kept it did (measured on Delos 0.5.3, 2026-12-27). The
 entities on the other machines keep running.
+
+Amended on 2026-12-28 for Delos 0.5.5: the founders named in a founding number
+3f + 1 or 3f + 2, f at least 1 (Delos ADR-0020), and `Founding` refuses a list
+of any other length. The members of a world may be more than its founders: of
+five, the test nodes name four (`GroupMember.founders`). Which members found a
+world is not decided here.
+
+Amended on 2026-12-28 for Delos 0.5.5: the kept-store result is 0.5.3 only.
+Neither an empty nor a kept store brings back two of four once the other two
+have voted on a view without them (`E3MembershipLossTest`); all four are
+stopped and started as one group, which needs the kept stores (recovery guide
+S-03a; not run here). E3's is a group of four, all on the committee; for five
+or more it is not established here.
 
 #### Where transfers meet RDR-024
 
@@ -2103,14 +2255,14 @@ path adds.
 |---|---|
 | The ownership map and its rules | CHOAM orders opaque messages; the application supplies the `TransactionExecutor` |
 | The placement map | No record of it exists in either. Fireflies knows members and not bubbles, and the resolver in this repository computes an owner that hosting need not match (RDR-020, contract C3) |
-| Batch identifier | Repeats seen in the log, and nothing in `Producer.processTransactions` (`:302-332`) removes them |
+| Batch identifier | Repeats seen in the log, and nothing in `Producer.processTransactions` (`:302-332`) removes them. Amended on 2026-12-28 for Delos 0.5.5: it does remove a repeat of one transaction (ADR-0022), not a batch submitted again |
 | Submitting again after a failed future | Losses seen; `Session.java:239-249` and `Producer.java:396-401` |
 | Tombstones | The map is this repository's own; CHOAM keeps no application state |
 | Ownership version | A batch that was proposed before another one was decided can come after it in the log |
 | The state message | CHOAM carries what was submitted before the decision, and the final state exists only after it. Fireflies agrees on membership and delivers no application messages |
 | The wait, and the arrived and release entries | The log is the only record that all nodes read alike, and CHOAM does not know that a state is owed |
 | The distance limit, and freezing the entity for a removal | The layer knows nothing of the simulation |
-| Runs, and the batch that opens one | A submission can wait in a committee member's queue after its sender has stopped. And a node cannot ask CHOAM whether it has caught up: in one run `active()` answered true when the node had applied 25 blocks of a log of more than 71 |
+| Runs, and the batch that opens one | A submission can wait in a committee member's queue after its sender has stopped. And a node cannot ask CHOAM whether it has caught up: in one run `active()` answered true when the node had applied 25 blocks of a log of more than 71 (on 0.5.1; amended on 2026-12-28: not checked on 0.5.5) |
 | Reports for an operator, and his entry point | Not a concern of the layer |
 
 What the first draft and the memo before it had, and D4 makes unnecessary:
@@ -2241,7 +2393,8 @@ operator's override cover the failures.
 **Pros**: no new dependency; works with two nodes; a transfer costs three
 exchanges on the network and a few disk writes, where CHOAM takes about a
 second; the decision is on disk and survives a stop of all nodes, which CHOAM
-0.5.1's log does not (D5).
+0.5.1's log does not (D5). (Amended on 2026-12-28: 0.5.5 has a way to start a
+stopped group from its stores, not run here.)
 
 **Cons**: six messages, five new record types, two compaction rules and a
 restart protocol, all ours. The outcome cannot be read while the source is
@@ -2365,6 +2518,9 @@ tick, so an undone entity undoes others with it, on other nodes too.
   stopped they do not go on when the two are back with empty block stores (E3),
   and did go on when the two were back with their stores (2026-12-27).
   Everything else in the simulation goes on.
+  Amended on 2026-12-28 for Delos 0.5.5: that last result is 0.5.3's. Two of
+  four are not taken back even with their stores once the other two have voted
+  on a view without them (E3; see "Failures").
 - Placement is fixed when the world starts. A member that joins later hosts no
   bubble, unless an operator reassigns those of a lost node to it, until the RDR
   on bubble placement.
@@ -2387,15 +2543,29 @@ tick, so an undone entity undoes others with it, on other nodes too.
   store after a full stop (owner, 2026-12-24). A node that restarts while
   others run keeps its store as well (owner, 2026-12-27).
   No node forms a genesis by itself.
+  Amended on 2026-12-28 for Delos 0.5.5: 0.5.5 has a way to start a stopped
+  group from its stores (recovery guide S-02 and S-03a), not run here.
 - **Risk**: a kept store that is two or more checkpoints behind is stuck, and
   no CHOAM call reports it; its log fills with "Rejected pending block"
   warnings (measured on 0.5.3, 2026-12-27). **Mitigation**: the
   node detects it from what other members report and removes its store
   ("A restart with the store kept"). The detector is design only.
+  Amended on 2026-12-28 for Delos 0.5.5: 0.5.5 reports a node that cannot go on
+  from its store, so "no CHOAM call reports it" is 0.5.3 only. The detector
+  here is unchanged.
 - **Risk**: a second committee member stops while one is halted or without its
   seat, and the log stops (measured). **Mitigation**: the restart rule for
   planned stops, and the kept store for a crash; a second member that stays
   away seven epochs is not recovered by either.
+  Amended on 2026-12-28 for Delos 0.5.5: seven epochs is 0.5.3's figure. With 5
+  epochs held, lost epochs are taken from the others (E5 shows five behind).
+  Seven with a halted first member: not run here.
+- **Known gap** (accepted by the owner on 2026-12-28):
+  `E5RejoinSignatureTest.aMemberRestartedInTheEpochTheOthersAreInCountsTowardsTheQuorum`
+  failed once in about 125 runs on Delos 0.5.5, with nothing decided 22.5 s
+  after the restart. The cause is not established. The test now waits about 30
+  s there, marked as a workaround, and the longer wait is not shown to be
+  enough.
 - **Risk**: two limits of CHOAM beside D5's, reported by the Delos PR 117
   investigation of 2026-12-23 on Delos main `14642eae` and not reproduced here.
   A member that accepts a new checkpoint deletes blocks that a joining node was
@@ -2407,6 +2577,13 @@ tick, so an undone entity undoes others with it, on other nodes too.
   **Mitigation**: A4, which holds phase 3 back while the Delos version in use
   does either. The owner directed both repaired in Delos; the work is in
   progress and unreleased (the session's report, 2026-12-23).
+  Amended on 2026-12-28 for Delos 0.5.5: PR 117 is merged and in v0.5.2 and
+  later, and so is the second repair, in PR 119. By PR 117's description a
+  member keeps the blocks back to the preceding checkpoint, where it had
+  deleted them; what a member two or more checkpoints behind does on 0.5.5 was
+  not run here. By PR 119's description a committee forms when at least 2f+1 of
+  its 3f+1 seats have a consensus key, and a seat without one counts as one
+  fault.
 - **Risk**: phase 1 finds behaviour that this design cannot live with.
   **Mitigation**: phase 3 waits for E1 to E6 and A4, and for A3 measured again
   (see "Prerequisites"), and nothing is removed before.
@@ -2416,6 +2593,8 @@ tick, so an undone entity undoes others with it, on other nodes too.
   not start until the gate there passes, all 12 removal runs (see
   "Prerequisites"). Phase 1 traced the seconds to Ethereal's gossip retry (E2),
   whose fix is on Delos PR 125, not released.
+  Amended on 2026-12-28 for Delos 0.5.5: PR 125 is merged and in v0.5.2 and
+  later, and the removal runs passed on 0.5.3 and on 0.5.5.
 - **Risk**: an executor that differs between nodes splits the map silently.
   **Mitigation**: the rules read no outside state; the map writes a digest that
   tests compare; the executor catches its own exceptions, and the node then
@@ -2424,6 +2603,10 @@ tick, so an undone entity undoes others with it, on other nodes too.
 - **Risk**: CHOAM refuses to reconfigure when more than 85% of the heap is in
   use (`support/ReconfigurationCoordinator.java:92-95`, `:145-157`), and a large
   simulation can reach that. **Mitigation**: an alert below that level.
+  Amended on 2026-12-28 for Delos 0.5.5: it does not refuse. Above that level
+  (85% by default) it logs a warning and reconfigures
+  (`support/ReconfigurationCoordinator.java:90-93` at v0.5.5). The mitigation
+  is not changed here.
 - **Risk**: the constant view identifier has hidden faults in the code that
   compares it. **Mitigation**: phase 0.
 - **Risk**: the old paths are half removed. **Mitigation**: phase 3 is not done
@@ -2459,6 +2642,10 @@ tick, so an undone entity undoes others with it, on other nodes too.
   stopped (E3). It does not recover a node that exited on a batch that it
   cannot apply; that takes a repaired build or, for a change of `format`, a new
   world.
+  Amended on 2026-12-28 for Delos 0.5.5: after two of four have stopped, once
+  the other two have voted on a view without them, a kept store is not enough
+  either; all four are stopped and started as one group (recovery guide S-03a;
+  not run here).
 
 ## Implementation Plan
 
@@ -2499,6 +2686,8 @@ it.
   Passed on Delos 0.5.3 on 2026-12-26, 12 of 12 runs, with the test asserting
   the criteria through `RemovalGate`; ticked on the owner's word of 2026-12-27
   (see "The removal gate, run on Delos 0.5.3").
+  Amended on 2026-12-28 for Delos 0.5.5: the box was ticked on the runs on
+  0.5.3. The gate passed again on 0.5.5, the version in use, on 2026-12-28.
 - [ ] Before phase 3: on that release, a cluster that has stopped completely is
   shown to resume its log from the block stores its nodes kept.
 - [x] How a node learns that it resumes a log is decided: the deployment tells
@@ -2717,7 +2906,9 @@ Named here so that nobody looks for them in a phase: splits and merges on CHOAM,
 with how far a collapse may go and the test of a split under a placement entry
 (D14; those inside one machine are in phase 6), durable storage of entities (D6), and changes of bubble placement, apart
 from a reassignment, a takeover or the moves of phase 6 (D12), each designed on its own; in Delos, the
-accessor for the view identifier and the repair of `deregister` (D13). Resuming
+accessor for the view identifier and the repair of `deregister` (D13; amended
+on 2026-12-28 for Delos 0.5.5: both are in that release,
+`View.java` at v0.5.5). Resuming
 the log after a full stop (D5) is not among these: phase 3 waits for it (see
 "Prerequisites"). One node restarts from its stored blocks, the other defect D5
 names (owner, 2026-12-27), unless the others have accepted two or more
@@ -2749,6 +2940,8 @@ phase 3 builds.
 
 The Delos versions above are those of phase 1. Phase 3 takes the release under
 "Prerequisites".
+
+Amended on 2026-12-28 for Delos 0.5.5: main uses 0.5.5 since PR 516.
 
 ## Test Plan
 
@@ -3028,6 +3221,9 @@ the choices under "Choices for the owner at acceptance". "Established in phase
   blocks, and that a cluster that stopped completely does not resume its log,
   are defects of CHOAM 0.5.1. They are to be fixed in Delos and not worked
   around here.
+  Amended on 2026-12-28 for Delos 0.5.5: both have changes in Delos releases;
+  what was run on them is under "What happens at a restart" and "A restart with
+  the store kept".
 - **D6. What "no entity lost" means.** "no entity lost by a transfer, durable
   storage is its own RDR". D3 is read that way. What a crash loses is stated
   under "Restart". Durable storage of entities is future work in a separate RDR.
@@ -3073,6 +3269,9 @@ the choices under "Choices for the owner at acceptance". "Established in phase
   received. A public accessor in Delos (the method is package-private today,
   `View.java:355`) and a repair of `View.deregister` are planned Delos work, not
   started. This repository switches when it takes that release.
+  Amended on 2026-12-28 for Delos 0.5.5: 0.5.5 has both:
+  `View.getCurrentViewId()` is public and `deregister`
+  removes a listener (`View.java` at v0.5.5).
 - **D14. Splits and merges.** "CHOAM for splits and merges too, in their own
   RDR". They move from the committee vote of RDR-020 to CHOAM in a separate RDR
   after phase 3. Narrowed by the owner on 2026-12-29: only splits and merges
@@ -3117,9 +3316,10 @@ Phase 1 ran on 2026-12-23, on the branch `feature/ut59r-phase1-choam-cluster`
 `simulation`, package `consensus/choam`. They run CHOAM on real Fireflies
 views. Results are on Delos 0.5.1 unless another version is named. Some runs
 were repeated on Delos `6314bfe9`, an unreleased commit of the joiner fixes
-(Delos PR 119). Every cluster, those of seven members included, had a committee
-of four, because a view of up to seven members has four rings. The tests submit
-with `Session.submit(Message, Duration)`. hellmini is a lab Mac.
+(Delos PR 119; amended on 2026-12-28: released in v0.5.2 and later). Every
+cluster, those of seven members included, had a committee of four, because a
+view of up to seven members has four rings. The tests submit with
+`Session.submit(Message, Duration)`. hellmini is a lab Mac.
 
 - **E1. Decision time.** Measure the time from submission to the last node's
   apply, in milliseconds and in ticks (median, 95th percentile, longest), for
@@ -3186,6 +3386,10 @@ with `Session.submit(Message, Duration)`. hellmini is a lab Mac.
   with a window of 120 seconds, none of four recovered. `6314bfe9` also did not
   recover with default epochs. None of this was measured with the gossip retry
   turned off.
+  Amended on 2026-12-28 for Delos 0.5.5: these results are those of 0.5.1 and
+  `6314bfe9`. Delos PRs 119, 124 and 125 are merged and in v0.5.2 and later, so
+  "a draft" and "neither is released" above no longer hold. Four members with
+  one silent were not re-measured.
 - **E3. Four members falling to three or two.** Remove one member of a running
   cluster of four from the Fireflies view. Show the state of CHOAM on the other
   three, what happens to batches already submitted, and whether the same log
@@ -3221,6 +3425,18 @@ with `Session.submit(Message, Duration)`. hellmini is a lab Mac.
   Because of this, a cluster runs with at least five members. Changing
   Fireflies is separate Delos work, not started, and phase 3 does not wait for
   it.
+
+  Amended on 2026-12-28 for Delos 0.5.5: the results above are 0.5.1's. From
+  0.5.2 a view of three admits a fourth again. Two of four that stopped are not
+  taken back once the other two have voted on a view without them, with stores
+  kept or empty, identities read from disk (`E3MembershipLossTest`). E3 heals
+  its split after about 10 seconds, goes on with the same log, and does not
+  check whether a side had voted; ADR-0023 and recovery guide S-03a say that a
+  view does not recover once both sides have voted (not run here). From 0.5.4 a
+  `View` refuses a bias below 3 (`ChoamClusterTest`). Delos has since changed
+  how a view is voted on (ADR-0023). How many of five or more may stop together
+  is not established here. Fireflies has been changed, so "not started" above
+  no longer holds.
 - **E4. Repeats and losses.** Count the transactions applied more than once and
   those never applied, under load, across a view change and across a checkpoint.
   Show that a repeat stands at the same place in every node's log, how many
@@ -3251,6 +3467,8 @@ with `Session.submit(Message, Duration)`. hellmini is a lab Mac.
   Where the repeats arise was not traced. Delos PR 118, a draft, makes Ethereal
   order a unit once, because a unit ordered twice can execute a transaction
   twice. Neither version measured contains it.
+  Amended on 2026-12-28 for Delos 0.5.5: PR 118 is merged and in v0.5.2 and
+  later.
 - **E5. The signature message after a restart.** Reproduce the line
   "Self-produced unit ... failed signature verification" (`ethereal`
   `Creator.java:230`) in a member that rejoins. Show why its own unit fails, and
@@ -3318,6 +3536,11 @@ with `Session.submit(Message, Duration)`. hellmini is a lab Mac.
   without). On `6314bfe9` every trial that reached the restart caught up, 4 of
   4 one checkpoint behind and 6 of 6 two behind; in six further trials no
   checkpoint was written in time and nothing was restarted.
+
+  Amended on 2026-12-28 for Delos 0.5.5: these results are 0.5.1's, and some
+  are of the unreleased commit `6314bfe9` where the text names it. PRs 117 and
+  119 are merged and in v0.5.2 and later, and `A4RejoinTest`'s three cases pass
+  on 0.5.5.
 
 ### Required follow-up edits by the owner
 
@@ -3443,9 +3666,10 @@ contradicts what it finds, so that a mistaken restart cannot silently discard a
 store or fork a world. The examples he had been given earlier were a node told
 to resume with no store, and one told to form a world with one. He was also
 told, and not asked separately, that a node restarting alone while the others
-run then joins with an empty block store, which CHOAM 0.5.1 requires anyway;
-the session called that case still undecided afterwards. This RDR takes the
-empty store as the consequence of the three modes.
+run then joins with an empty block store, which CHOAM 0.5.1 requires anyway
+(amended on 2026-12-28: 0.5.3 and later do not require it); the session called
+that case still undecided afterwards. This RDR takes the empty store as the
+consequence of the three modes.
 
 Not decided: the form the mode takes (a flag, a configuration entry or a file),
 which contradictions beyond the two examples are refused, and whether a node
@@ -3552,6 +3776,13 @@ answered "yes, tick the removal gate and merge 501" (2026-12-27), so the
 prerequisite is ticked. The prerequisite before it, the release itself with A3
 measured again on it, is not ticked here. The passages above
 that call PR 125 unreleased predate 0.5.2.
+
+Amended on 2026-12-28 for Delos 0.5.5: the gate was run again on 0.5.5 on
+2026-12-28, from main `51673f2cc` (PR 516) on hellmini, and passed: 12 of 12
+runs and none void, 5 and 7 members, unit timeouts of 1 and 5 seconds, three
+runs each. The 95th percentile before the stop was 258 to 296 ms, the member
+was removed after about 7.0 seconds in every run, and decisions were within the
+limit again 8.0 to 8.8 seconds after the stop.
 
 ### Decide first, hand over last
 
@@ -3806,6 +4037,10 @@ tested.
 The Delos rows were checked on 0.5.1. Phase 3 takes a later release (see
 "Prerequisites").
 
+Amended on 2026-12-28 for Delos 0.5.5: `View.register` now states that a
+registration made before the start is given the first view (see "What Fireflies
+provides").
+
 ### Scope Verification
 
 The minimum viable validation is in scope and is the exit of phase 2, which
@@ -3920,3 +4155,12 @@ because the owner decides on them.
   may not name a backup older than the last confirmed one, a new host waits for the
   backup until it has reported the arrival, and rule 5 asks every run that has a
   region, or that sent one which has not arrived yet, not only the creator. No code changes with it.
+- 2026-12-28: Amended for the move to Delos 0.5.5 (PR 516): passages that 0.5.5
+  makes false are marked "Amended on 2026-12-28" in place. Lost epochs are
+  handed over, two of four are not taken back once the other two have voted on
+  a view without them, `checkpointBlockDelta` counts views, a group names its
+  founders, 3f+1 or 3f+2 of them, and a voted-out node rejoins if told. The
+  removal gate's pass on 0.5.5 is recorded. One known gap is recorded. The
+  owner approved the factual corrections and the recovery rule: two of four
+  that the others have voted past are not taken back, and all are stopped and
+  started as one group. No decision, bound, gate or criterion changes.
