@@ -146,7 +146,7 @@ public final class RunRule {
     }
 
     /** Whether the node's present run hosts the region. */
-    static boolean hosts(UUID region, NodeView node) {
+    public static boolean hosts(UUID region, NodeView node) {
         var placement = node.maps().placement();
         return region != null && placement.get(region).filter(e -> e.node().equals(node.self())).isPresent()
                && placement.hosting(region).orElseThrow().isOf(node.outbox().run());

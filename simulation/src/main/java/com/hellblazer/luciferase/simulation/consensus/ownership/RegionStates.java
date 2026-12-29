@@ -265,7 +265,7 @@ public final class RegionStates {
     }
 
     /** Whether the entity is to leave the world: it came so with its region. It does not run, and is to be removed. */
-    boolean removed(String entityId) {
+    public boolean removed(String entityId) {
         return removing.containsKey(entityId);
     }
 
@@ -275,7 +275,7 @@ public final class RegionStates {
     }
 
     /** Whether this node, the host, has the region's state and may run it. */
-    boolean has(UUID region, Hosting hosting) {
+    public boolean has(UUID region, Hosting hosting) {
         return hosting.awaited() == null || Long.valueOf(hosting.epoch()).equals(taken.get(region));
     }
 
