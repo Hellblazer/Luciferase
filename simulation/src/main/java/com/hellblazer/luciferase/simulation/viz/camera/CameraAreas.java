@@ -228,13 +228,18 @@ final class CameraAreas implements AutoCloseable {
                 var out = socket.getOutputStream();
                 out.write(opening);
                 var nothing = new byte[4];
+                long said = System.nanoTime();
                 boolean empty = true, far = false;
                 CameraArea measured = null;
                 CameraMap by = null;
                 while (!closed) {
                     var frame = take();
-                    if (frame == null) {
+                    // Also while there are frames, but nothing in them for the other end
+                    if (System.nanoTime() - said >= LIFE_MS * 1_000_000) {
                         out.write(nothing);
+                        said = System.nanoTime();
+                    }
+                    if (frame == null) {
                         continue;
                     }
                     var asked = area;
@@ -251,6 +256,7 @@ final class CameraAreas implements AutoCloseable {
                         var message = ByteBuffer.allocate(4 + part.bytes()).order(ByteOrder.LITTLE_ENDIAN).putInt(part.bytes());
                         part.write(message);
                         out.write(message.array());
+                        said = System.nanoTime();
                     }
                     empty = part.size == 0;
                 }

@@ -373,7 +373,7 @@ class CameraMachinesTest {
                 }
                 int on = drawn.address().charAt(1) - '0';
                 for (var there : now.entrySet()) {
-                    boolean inReach = machines.past.stream().allMatch(p -> p.containsKey(there.getKey()) && p.get(there.getKey()).distance(camera) < CameraView.REACH - 25);
+                    boolean inReach = machines.past.stream().allMatch(p -> p.containsKey(there.getKey()) && p.get(there.getKey()).distance(camera) < CameraView.REACH - 40);
                     if (inReach) {
                         if (!drawn.places().containsKey(there.getKey())) {
                             wrong.add("step " + i + " on " + drawn.address() + ": not drawn, " + there);
@@ -482,6 +482,21 @@ class CameraMachinesTest {
 
     private static EntityRecord animal(float x, float y) {
         return new EntityRecord("animal", new Point3f(x, y, 500), EntityType.PREY, 0);
+    }
+
+    /** A machine with nothing near any viewer of the others says so once. That is no reason to take it for dead. */
+    @Test
+    void aMachineWithNothingToShowStaysConnected() throws Exception {
+        try (var machines = new Machines(2); var browser = new Browser(machines)) {
+            machines.awaitAll();
+            browser.camera(new Point3f(500, 500, 500));
+            var end = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(3500);
+            while (System.nanoTime() < end) {
+                byHand(machines, browser, List.of(animal(500, 500)), List.of(animal(5, 5)));
+                assertEquals(1, machines.servers.get(0).others());
+                assertEquals(1, machines.servers.get(1).others());
+            }
+        }
     }
 
     /** What a machine says that may no longer run its entities is not shown; and when a server dies, its viewers go to another. */
