@@ -135,6 +135,17 @@ public class FirefliesViewMonitor {
     private volatile boolean hasChanged = false;
 
     /**
+     * Whether the membership view identifies its views ({@link MembershipView#identifiesViews()}).
+     */
+    private final boolean identifiesViews;
+
+    /**
+     * Identifier of the last view this monitor has recorded. Null before the first, and always null when the membership
+     * view does not identify its views. Written under this monitor's lock.
+     */
+    private volatile com.hellblazer.delos.cryptography.Digest recordedViewId;
+
+    /**
      * Metrics: Total view changes detected.
      */
     private final AtomicLong totalViewChanges = new AtomicLong(0L);
@@ -188,13 +199,17 @@ public class FirefliesViewMonitor {
         this.config = new Configuration(stabilityThresholdTicks);
         this.currentMembers = Collections.synchronizedSet(new HashSet<>());
 
-        // Initialize members from view
-        membershipView.getMembers().forEach(currentMembers::add);
-        // hasChanged starts as false (initially stable, no changes yet)
-        this.hasChanged = false;
+        this.identifiesViews = membershipView.identifiesViews();
 
         // Register for view change notifications
         membershipView.addListener(this::handleViewChange);
+
+        // Read after registering: what happened before the listener was in place is not notified. The lock keeps a
+        // change arriving meanwhile from being applied first and then overwritten with what was there before it.
+        synchronized (this) {
+            membershipView.getMembers().forEach(currentMembers::add);
+            recordedViewId = getCurrentViewId();
+        }
 
         log.debug("FirefliesViewMonitor created: threshold={} ticks", stabilityThresholdTicks);
     }
@@ -231,6 +246,9 @@ public class FirefliesViewMonitor {
 
         // Reset stable state on view change
         wasStable.set(false);
+
+        // Last, so that whoever sees this identifier as recorded also sees the change above
+        recordedViewId = change.viewId();
 
         log.debug("View change detected: joined={}, left={}, members={}, time={}",
                  joined.size(), left.size(), currentMembers.size(), currentTime);
@@ -281,6 +299,9 @@ public class FirefliesViewMonitor {
     /**
      * Check view stability with viewId for race-free migration validation.
      * <p>
+     * A view that identifies its views is not stable while it has no identifier, which refuses transfers until the
+     * first view arrives (RDR-025 phase 0), nor while its identifier is one this monitor has not recorded yet.
+     * <p>
      * Returns both stability status and current viewId. Migration code should:
      * 1. Call checkStability() to get stability + viewId
      * 2. If stable, prepare migration
@@ -295,6 +316,10 @@ public class FirefliesViewMonitor {
      */
     public ViewStabilityCheck checkStability() {
         var currentViewId = getCurrentViewId();
+
+        if (identifiesViews && (currentViewId == null || !currentViewId.equals(recordedViewId))) {
+            return new ViewStabilityCheck(false, currentViewId);
+        }
 
         // If no changes have occurred yet, view is stable (no perturbations)
         if (!hasChanged) {
@@ -406,19 +431,28 @@ public class FirefliesViewMonitor {
     }
 
     /**
+     * The view last announced, as {@link MembershipView#installedView()} answers it. It is the same object until the next
+     * announcement, so a caller that holds it and later compares by reference sees every announcement in between, one
+     * that returns to an earlier view included. The identifier alone cannot: the same members have the same one.
+     *
+     * @return the installed view, or null before the first and if the membership view announces none
+     */
+    public MembershipView.InstalledView<?> installedView() {
+        return membershipView.installedView();
+    }
+
+    /**
      * Get current view ID (diadem) for proposal tagging.
      * <p>
      * This ID uniquely identifies the current membership view and is used
      * to prevent double-commit race conditions across view boundaries.
      * Phase 7G Day 1: Committee Consensus integration.
      *
-     * @return Current view ID (null if membershipView doesn't expose it)
+     * @return Current view ID; null before the first view change, and always if membershipView doesn't expose it
      */
     public com.hellblazer.delos.cryptography.Digest getCurrentViewId() {
-        if (membershipView instanceof com.hellblazer.luciferase.simulation.delos.fireflies.FirefliesMembershipView fmv) {
-            return fmv.getCurrentViewId();
-        }
-        return null;  // Mock views won't have this
+        var installed = membershipView.installedView();
+        return installed == null ? null : installed.viewId();
     }
 
     /**

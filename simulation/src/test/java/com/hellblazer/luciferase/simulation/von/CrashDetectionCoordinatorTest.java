@@ -16,6 +16,7 @@ import org.junit.jupiter.api.Test;
 import javax.vecmath.Point3f;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.UUID;
 import java.util.function.Consumer;
@@ -116,6 +117,17 @@ class CrashDetectionCoordinatorTest {
     private static final class FakeMembershipView implements MembershipView<UUID> {
         private final List<Consumer<ViewChange<UUID>>> listeners = new ArrayList<>();
         private final List<UUID> members = new ArrayList<>();
+        private volatile InstalledView<UUID> installed;
+
+        @Override
+        public InstalledView<UUID> installedView() {
+            return installed;
+        }
+
+        @Override
+        public boolean identifiesViews() {
+            return false;
+        }
 
         @Override
         public Stream<UUID> getMembers() {
@@ -136,7 +148,8 @@ class CrashDetectionCoordinatorTest {
         void fireViewChange(List<UUID> joined, List<UUID> left) {
             members.addAll(joined);
             members.removeAll(left);
-            var change = new ViewChange<>(joined, left);
+            installed = new InstalledView<>(null, new HashSet<>(members));
+            var change = new ViewChange<>(joined, left, null);
             listeners.forEach(l -> l.accept(change));
         }
     }
