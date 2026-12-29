@@ -148,7 +148,8 @@ class PredatorPreyGridExchangeMeasurementTest {
         int predators = Math.round(entities / 28f);
         var config = new PredatorPreyGridSimulation.Config(42L, world, 0, 0, 0.05f, entities - predators, predators, 150, 60, 20, 300, 1);
         try (var sim = new PredatorPreyGridSimulation(config)) {
-            sim.setGhostsEnabled(ghosts);
+            sim.setSensing(ghosts ? PredatorPreyGridSimulation.Sensing.EXCHANGED
+                                  : PredatorPreyGridSimulation.Sensing.OWN_BUBBLE);
             var timer = new Timer();
             sim.setPhaseListener(timer);
             long[] sent = new long[TICKS + 1], held = new long[TICKS + 1];
@@ -257,7 +258,8 @@ class PredatorPreyGridExchangeMeasurementTest {
             assertEquals(defaults, config, "the measured configuration drifted from Config.defaults()");
         }
         try (var sim = new PredatorPreyGridSimulation(config)) {
-            sim.setGhostsEnabled(ghosts);
+            sim.setSensing(ghosts ? PredatorPreyGridSimulation.Sensing.EXCHANGED
+                                  : PredatorPreyGridSimulation.Sensing.OWN_BUBBLE);
             var timer = new Timer(ticks);
             sim.setPhaseListener(timer);
             var splitTicks = new java.util.ArrayList<Integer>();

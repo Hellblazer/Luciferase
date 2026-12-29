@@ -51,8 +51,13 @@ class PredatorPreyGridVisitOrderTest {
         // A fixed permutation of the leaves: ordered by a mix of the leaf's key, so it is the same on every run
         // (bubble ids are random, keys are not).
         var shuffled = trajectory(sim -> sim.setVisitOrder(Comparator.comparingLong(b -> leafMix(sim, b))));
+        // The same with ghosts sent from bubble to bubble in that order, in place of the shared index.
+        var exchanged = trajectory(sim -> {
+            sim.setSensing(PredatorPreyGridSimulation.Sensing.EXCHANGED);
+            sim.setVisitOrder(Comparator.comparingLong(b -> leafMix(sim, b)));
+        });
 
-        for (var other : List.of(byIdAscending, byIdDescending, shuffled)) {
+        for (var other : List.of(byIdAscending, byIdDescending, shuffled, exchanged)) {
             assertSameTrajectory(gridOrder, other);
         }
     }

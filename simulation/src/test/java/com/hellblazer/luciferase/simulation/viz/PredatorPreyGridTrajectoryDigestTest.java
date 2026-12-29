@@ -21,7 +21,7 @@ import java.util.concurrent.TimeUnit;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
- * A digest of the demo's whole trajectory on the small configuration with ghosts on, so a change that is meant to leave the
+ * A digest of the demo's whole trajectory on the small configuration, so a change that is meant to leave the
  * results alone but changes their order, or any position or velocity, shows as a digest difference (Luciferase-ewa3t critique,
  * carried by the follow-up beads of RDR-024).
  * <p>
@@ -29,6 +29,10 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
  * raw bits of its position and velocity. The raw bits: a difference in the last place of one coordinate changes the digest.
  * The oracle test compares the grid with an unpartitioned run; this pins the grid run to itself across changes, which the oracle
  * cannot do for a change that moves both runs the same way (a different result order in {@code Perception}, say).
+ * <p>
+ * <b>One digest, two ways to sense.</b> The bubbles of the demo share one index over all entities; bubbles in different processes
+ * exchange ghosts. The two must give the same run to the last bit, so both are held to the one constant, which was taken from
+ * the exchange before the shared index existed.
  * <p>
  * <b>What a failure means.</b> The trajectory changed. If that was intended (a behaviour, the seed, the spawn, the tick order),
  * recompute the digest by running this test, check that the oracle test still passes, and replace the constant, saying why in the
@@ -40,12 +44,22 @@ class PredatorPreyGridTrajectoryDigestTest {
     /** Long enough to pass the first split (tick 10) and the first collapse (tick 180) of the small configuration. */
     private static final int TICKS = 240;
 
-    /** SHA-256 over {@link #TICKS} ticks of {@link PredatorPreyGridSimulationTest#SMALL} with ghosts on. */
-    private static final String SMALL_GHOSTS_ON = "9a650abfe4cc0b1e33aed49b64456c2476f8a012397e6cb9e3ebd21e8c6759f0";
+    /** SHA-256 over {@link #TICKS} ticks of {@link PredatorPreyGridSimulationTest#SMALL}, whichever way the bubbles sense one another. */
+    private static final String SMALL = "9a650abfe4cc0b1e33aed49b64456c2476f8a012397e6cb9e3ebd21e8c6759f0";
 
     @Test
     void theSmallConfigurationTrajectoryDigestIsPinned() throws Exception {
+        assertPinned(PredatorPreyGridSimulation.Sensing.SHARED);
+    }
+
+    @Test
+    void exchangedGhostsGiveTheSameTrajectoryAsTheSharedIndex() throws Exception {
+        assertPinned(PredatorPreyGridSimulation.Sensing.EXCHANGED);
+    }
+
+    private static void assertPinned(PredatorPreyGridSimulation.Sensing sensing) throws Exception {
         try (var sim = new PredatorPreyGridSimulation(PredatorPreyGridSimulationTest.SMALL)) {
+            sim.setSensing(sensing);
             var digest = MessageDigest.getInstance("SHA-256");
             long firstSplit = -1;
             long firstCollapse = -1;
@@ -61,7 +75,10 @@ class PredatorPreyGridTrajectoryDigestTest {
             }
             assertEquals(10L, firstSplit, "the run passes the first split, or the digest says nothing about topology changes");
             assertEquals(180L, firstCollapse, "and the first collapse");
-            assertEquals(SMALL_GHOSTS_ON, HexFormat.of().formatHex(digest.digest()),
+            assertEquals(sensing == PredatorPreyGridSimulation.Sensing.EXCHANGED, sim.grid().getAllBubbles().stream()
+                                                                                     .anyMatch(b -> sim.ghostsHeld(b.id()) > 0),
+                         "only bubbles that exchange ghosts hold any");
+            assertEquals(SMALL, HexFormat.of().formatHex(digest.digest()),
                          "the trajectory changed; see the class comment");
         }
     }
