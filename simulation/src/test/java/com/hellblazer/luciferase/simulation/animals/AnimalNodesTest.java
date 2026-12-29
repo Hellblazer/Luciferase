@@ -41,6 +41,7 @@ import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.locks.ReentrantLock;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -358,6 +359,36 @@ class AnimalNodesTest {
         }
         assertTrue(handovers > 500, () -> handovers + " handovers");
         assertTrue(born > 0 && dead.size() > 0, () -> born + " born, " + dead.size() + " dead");
+        assertNoneLost(Set.of());
+    }
+
+    /** A machine is taken out and comes back, and not one animal stops for it for long. */
+    @Test
+    void aNodeGivesItsAnimalsAwayAndGetsOthers() throws InterruptedException {
+        populate();
+        for (int i = 0; i < 100; i++) {
+            tick();
+        }
+        var host = hosts.get(ids.get(2));
+        assertTrue(host.animals.ids().size() > 50, () -> host.animals.ids().size() + " animals on the node");
+        assertFalse(host.node.empty().isEmpty());
+        for (int i = 0; !host.node.regions().isEmpty() || !host.animals.ids().isEmpty(); i++) {
+            tick();
+            assertTrue(i < 1000, () -> host.node.regions().size() + " regions, " + host.animals.ids().size() + " animals left");
+        }
+        for (int i = 0; i < 100; i++) {
+            tick();
+        }
+        assertEquals(Set.of(), host.ran);
+        assertFalse(host.node.fill(host.id).isEmpty());
+        for (int i = 0; host.node.regions().isEmpty() || host.ran.isEmpty(); i++) {
+            tick();
+            assertTrue(i < 1000, () -> host.node.regions().size() + " regions, " + host.ran.size() + " animals run");
+        }
+        for (int i = 0; i < 100; i++) {
+            tick();
+        }
+        assertTrue(running() > known.size() - dead.size() - 40, () -> running() + " of " + (known.size() - dead.size()) + " run");
         assertNoneLost(Set.of());
     }
 

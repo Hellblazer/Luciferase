@@ -50,10 +50,10 @@ final class AnimalPlan {
     Map.entry("lag", "2"), // the ticks that a message between two nodes is expected to take at most
     Map.entry("patience", "20"), // the ticks after which a node that says nothing is left out of account
     Map.entry("lease", "20000"), // how long a node runs its animals without the log having heard it
-    Map.entry("viewGossip", "10"), // between two rounds of Fireflies
+    Map.entry("viewGossip", "50"), // between two rounds of Fireflies
     Map.entry("gossip", "250"), // between two rounds of the producers of the log, which only repair
     Map.entry("broadcast", "100"), // between two rounds in which blocks are passed on
-    Map.entry("batch", "15"),
+    Map.entry("batch", "60"),
     Map.entry("timeout", "5000")); // after which something is given to the log again
 
     private final Properties values;
