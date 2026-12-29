@@ -84,7 +84,7 @@ class OwnershipCopyTest {
 
     @Test
     void everyFieldOfWhatIsCopiedIsAccountedFor() throws ClassNotFoundException {
-        assertEquals(names("self held received taken gone opened"), fields(HandoverStates.class));
+        assertEquals(names("self held received taken gone opened changed allChanged"), fields(HandoverStates.class));
         assertEquals(names("minter ids"), fields(CreatedEntities.class));
         assertEquals(names("log nodes names runs identifiers minted tick checking queued cutOff creators whole "
                            + "wholeCheckpoint replayed unreadable shown everMoved ended openings dead inLog firstAt "

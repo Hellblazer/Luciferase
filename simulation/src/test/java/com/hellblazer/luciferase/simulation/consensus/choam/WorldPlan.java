@@ -38,15 +38,16 @@ import java.util.UUID;
  * @param tick        the milliseconds between two ticks of a node
  * @param timeout     the milliseconds one submission may take before it is made again
  * @param viewGossip  the milliseconds between two gossip rounds of Fireflies
- * @param gossip      the milliseconds between two gossip rounds of CHOAM
- * @param batch       see {@link ChoamSettings}, as the next four
+ * @param gossip      see {@link ChoamSettings}, as the next six; in milliseconds
+ * @param broadcast   in milliseconds
+ * @param batch       in milliseconds
  * @param slowestPace the milliseconds a node with nothing to order rests between two units; 0 for one that does not
  * @param name        tells this world from another one by the same nodes
  * @author hal.hildebrand
  */
 record WorldPlan(List<Site> sites, int entities, double speed, int tick, int timeout, int viewGossip, int gossip,
-                 int batch, int epochLength, int epochs, int unitTimeout, int checkpointDelta, int slowestPace,
-                 String name) {
+                 int broadcast, int batch, int epochLength, int epochs, int unitTimeout, int checkpointDelta,
+                 int slowestPace, String name) {
 
     /**
      * @param endpoint  the host and port the others call
@@ -78,14 +79,15 @@ record WorldPlan(List<Site> sites, int entities, double speed, int tick, int tim
     static WorldPlan of(List<Site> sites, int entities) {
         var choam = ChoamSettings.standard();
         return new WorldPlan(sites, entities, 0.1, 50, 5_000, (int) ChoamCluster.DEFAULT_VIEWS.toMillis(),
-                             (int) choam.gossip().toMillis(), (int) choam.batch().toMillis(), choam.epochLength(),
-                             choam.numberOfEpochs(), (int) choam.unitTimeout().toMillis(), choam.checkpointDelta(),
+                             (int) choam.gossip().toMillis(), (int) choam.broadcast().toMillis(),
+                             (int) choam.batch().toMillis(), choam.epochLength(), choam.numberOfEpochs(),
+                             (int) choam.unitTimeout().toMillis(), choam.checkpointDelta(),
                              (int) choam.slowestPace().toMillis(), UUID.randomUUID().toString());
     }
 
     WorldPlan withSites(List<Site> sites) {
-        return new WorldPlan(sites, entities, speed, tick, timeout, viewGossip, gossip, batch, epochLength, epochs,
-                             unitTimeout, checkpointDelta, slowestPace, name);
+        return new WorldPlan(sites, entities, speed, tick, timeout, viewGossip, gossip, broadcast, batch, epochLength,
+                             epochs, unitTimeout, checkpointDelta, slowestPace, name);
     }
 
     /** Makes the identities of the nodes at these endpoints, each in {@code node-<i>} of the directory. */
@@ -127,6 +129,7 @@ record WorldPlan(List<Site> sites, int entities, double speed, int tick, int tim
     ChoamSettings choam() {
         return new ChoamSettings(Duration.ofMillis(gossip), Duration.ofMillis(batch), epochLength, epochs,
                                  Duration.ofMillis(unitTimeout), checkpointDelta)
+        .withBroadcast(Duration.ofMillis(broadcast))
         .withSlowestPace(Duration.ofMillis(slowestPace));
     }
 
