@@ -44,6 +44,12 @@ class E3MembershipLossTest {
 
     private static final Duration WAIT = Duration.ofSeconds(20);
     private static final Duration NONE = Duration.ofSeconds(5);
+    /**
+     * How long the survivors may take to say that the view cannot change. By Fireflies' defaults in Delos 0.5.6 they
+     * vote about 7 s after a member died ({@code rebuttalTime} 5 s and {@code quietTime} 2 s) and say it after waiting
+     * four times that for the others, so about 35 s in all. In 0.5.5 it was four times {@code rebuttalTime} alone.
+     */
+    private static final Duration SAID = Duration.ofSeconds(50);
 
     @Test
     @Timeout(value = 60, unit = TimeUnit.SECONDS)
@@ -124,7 +130,7 @@ class E3MembershipLossTest {
      */
     @ParameterizedTest(name = "stores kept: {0}")
     @ValueSource(booleans = { true, false })
-    @Timeout(value = 60, unit = TimeUnit.SECONDS)
+    @Timeout(value = 120, unit = TimeUnit.SECONDS)
     void twoOfFourStoppedAreNotTakenBackWhileTheOtherTwoRun(boolean kept, @WorkDirectory Path dir) throws Exception {
         var files = List.of(dir.resolve("first"), dir.resolve("second"));
         var disks = new ArrayList<DiskIdentity>();
@@ -144,7 +150,7 @@ class E3MembershipLossTest {
             disks.forEach(DiskIdentity::close);
             disks.clear();
             // the survivors have voted, and have waited for the third vote for long enough to say so
-            assertTrue(Utils.waitForCondition(30_000, 100,
+            assertTrue(Utils.waitForCondition((int) SAID.toMillis(), 100,
                                               () -> survivors.stream()
                                                              .allMatch(s -> saidItCannotChange(fireflies, s))),
                        "the survivors did not vote on a view without the two: " + cluster.states());

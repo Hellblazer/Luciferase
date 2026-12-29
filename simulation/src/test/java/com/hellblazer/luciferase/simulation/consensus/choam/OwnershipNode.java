@@ -50,7 +50,8 @@ import java.util.stream.Collectors;
 /**
  * One node of an {@link OwnershipSimulation} or of an {@link OwnershipNodeMain}, from one start to its stop: it moves the entities that {@link RunRule}
  * lets it run, reports those that have left its region, and submits what {@link SubmitRule} says. The entities move by
- * themselves, in straight lines, turning back at the faces of the world; no test puts a crossing into a batch.
+ * themselves, in straight lines unless a {@link Steering} says otherwise, turning back at the faces of the world; no
+ * test puts a crossing into a batch.
  * <p>
  * An entity goes on moving here while its move waits for the log, up to the distance limit. When this node applies the
  * decision it stops the entity and sends what it has of it to the new owner, over the {@link Mail}, and sends it again
@@ -81,6 +82,16 @@ final class OwnershipNode implements OwnershipLog.Subscriber, ChoamOwnershipLog.
     @FunctionalInterface
     interface Mail {
         void send(Digest from, Digest target, byte[] message);
+    }
+
+    /** Says how an entity goes on at each step. */
+    @FunctionalInterface
+    interface Steering {
+        /** Straight on. */
+        Steering NONE = (entityId, at, current, seconds) -> current;
+
+        /** @return the velocity for the next step, which takes these seconds; {@code current} is not changed */
+        Vector3f velocity(String entityId, Point3d at, Vector3f current, double seconds);
     }
 
     /** What a node does wrong on purpose, for the test that the simulation notices. */
@@ -138,6 +149,7 @@ final class OwnershipNode implements OwnershipLog.Subscriber, ChoamOwnershipLog.
     private final Random            random;
     private final Fault             fault;
     private final Mail              mail;
+    private final Steering          steering;
     private final HandoverStates    states;
     private final CreatedEntities   creations = new CreatedEntities();
     private final Map<String, Body> store     = new HashMap<>();
@@ -163,6 +175,12 @@ final class OwnershipNode implements OwnershipLog.Subscriber, ChoamOwnershipLog.
 
     OwnershipNode(EntitySteps history, Incarnation incarnation, ChoamOwnershipLog log, long seed,
                   Fault fault, Mail mail) {
+        this(history, incarnation, log, seed, fault, mail, Steering.NONE);
+    }
+
+    OwnershipNode(EntitySteps history, Incarnation incarnation, ChoamOwnershipLog log, long seed,
+                  Fault fault, Mail mail, Steering steering) {
+        this.steering = steering;
         this.history = history;
         this.incarnation = incarnation;
         this.self = incarnation.node();
@@ -418,10 +436,12 @@ final class OwnershipNode implements OwnershipLog.Subscriber, ChoamOwnershipLog.
     private void move(double seconds) {
         var now = System.nanoTime();
         store.forEach((id, body) -> {
-            var step = body.velocity.length() * seconds;
+            var velocity = steering.velocity(id, body.position, body.velocity, seconds);
+            var step = velocity.length() * seconds;
             if (!mayRun(id, body, step)) {
                 return;
             }
+            body.velocity.set(velocity);
             var begin = new Point3d(body.position);
             body.position.x = along(body.position.x, body.velocity.x, seconds, turned -> body.velocity.x = turned);
             body.position.y = along(body.position.y, body.velocity.y, seconds, turned -> body.velocity.y = turned);
