@@ -53,7 +53,7 @@ class PredatorPreyGridGhostGuardTest {
      */
     @Test
     void aGhostOfAnIdTheReceiverOwnsIsRefusedWhenTheBatchIsStored() {
-        try (var sim = new PredatorPreyGridSimulation(GhostWorld.EMPTY)) {
+        try (var sim = GhostWorld.exchanging(GhostWorld.EMPTY)) {
             var sensing = new GhostWorld.Sensing(R);
             sim.bindBehavior(EntityType.PREY, sensing);
             var face = GhostWorld.firstFace(sim);
@@ -97,7 +97,7 @@ class PredatorPreyGridGhostGuardTest {
 
     @Test
     void aBubbleWhoseEntityLiesPastTheClearanceBoundIsCountedAndTheRunGoesOn() {
-        try (var sim = new PredatorPreyGridSimulation(WORLD_128)) {
+        try (var sim = GhostWorld.exchanging(WORLD_128)) {
             sim.bindBehavior(EntityType.PREY, new GhostWorld.Sensing(R));
             var keys = GhostWorld.leafKeys(sim);
             var b = sim.grid().getBubble(keys.get(0));
@@ -162,7 +162,7 @@ class PredatorPreyGridGhostGuardTest {
     @Test
     void theBoundIsTheClearanceOfTheSmallerLeafOfThePair() {
         var config = new PredatorPreyGridSimulation.Config(1L, 512f, 0, 0, 0.05f, 0, 0, 5, 2, 10, 20, 1);
-        try (var sim = new PredatorPreyGridSimulation(config)) {
+        try (var sim = GhostWorld.exchanging(config)) {
             sim.bindBehavior(EntityType.PREY, new GhostWorld.Sensing(R));
             var crowded = GhostWorld.leafKeys(sim).get(0);
             var middle = GhostWorld.centroid(crowded);
@@ -213,7 +213,7 @@ class PredatorPreyGridGhostGuardTest {
     @Test
     void aSmallLeafThatIsNotACandidateDoesNotSetTheBound() {
         var config = new PredatorPreyGridSimulation.Config(1L, 512f, 0, 0, 0.05f, 0, 0, 5, 2, 10, 20, 2);
-        try (var sim = new PredatorPreyGridSimulation(config)) {
+        try (var sim = GhostWorld.exchanging(config)) {
             sim.bindBehavior(EntityType.PREY, new GhostWorld.Sensing(R));
             var middle = GhostWorld.centroid(GhostWorld.leafKeys(sim).get(0));
             for (int i = 0; i < 6; i++) {
@@ -272,7 +272,7 @@ class PredatorPreyGridGhostGuardTest {
      */
     @Test
     void twoBubblesWhoseSlacksAreEachUnderTheBoundButSumPastItAreCounted() {
-        try (var sim = new PredatorPreyGridSimulation(WORLD_128)) {
+        try (var sim = GhostWorld.exchanging(WORLD_128)) {
             sim.bindBehavior(EntityType.PREY, new GhostWorld.Sensing(R));
             var keys = GhostWorld.leafKeys(sim);
             double[] slacks = new double[2];
@@ -308,7 +308,7 @@ class PredatorPreyGridGhostGuardTest {
     /** {@code hasEntity} answers as {@code getEntities().contains} does, for an owned id and a missing one. */
     @Test
     void hasEntityAgreesWithTheEntitySet() {
-        try (var sim = new PredatorPreyGridSimulation(GhostWorld.EMPTY)) {
+        try (var sim = GhostWorld.exchanging(GhostWorld.EMPTY)) {
             var bubble = sim.grid().getBubble(GhostWorld.leafKeys(sim).get(0));
             var other = sim.grid().getBubble(GhostWorld.leafKeys(sim).get(1));
             var id = GhostWorld.placeIn(sim, bubble, GhostWorld.centroid(GhostWorld.leafKeys(sim).get(0)), EntityType.PREY, R,
@@ -323,7 +323,7 @@ class PredatorPreyGridGhostGuardTest {
     @Test
     void ordinaryRunsNeverGoPastTheBoundOrSeeAnAdvertFromANonCandidate() {
         for (var config : List.of(PredatorPreyGridSimulationTest.SMALL, PredatorPreyGridSimulation.Config.defaults())) {
-            try (var sim = new PredatorPreyGridSimulation(config)) {
+            try (var sim = GhostWorld.exchanging(config)) {
                 int ticks = config == PredatorPreyGridSimulationTest.SMALL ? 260 : 60;
                 for (int t = 0; t < ticks; t++) {
                     sim.tick();
@@ -388,7 +388,7 @@ class PredatorPreyGridGhostGuardTest {
 
     @Test
     void anAdvertFromALeafThatDoesNotTouchTheReceiverIsCountedAndAnsweredWithNothing() {
-        try (var sim = new PredatorPreyGridSimulation(PredatorPreyGridSimulationTest.SMALL)) {
+        try (var sim = GhostWorld.exchanging(PredatorPreyGridSimulationTest.SMALL)) {
             while (sim.splitsSucceeded() == 0) {
                 sim.tick();
             }
@@ -432,7 +432,7 @@ class PredatorPreyGridGhostGuardTest {
      */
     @Test
     void anEntityAtExactlyRInFloatIsSentBecauseOfTheToleranceTheSenderAdds() {
-        try (var sim = new PredatorPreyGridSimulation(GhostWorld.EMPTY)) {
+        try (var sim = GhostWorld.exchanging(GhostWorld.EMPTY)) {
             var sensing = new GhostWorld.Sensing(R);
             sim.bindBehavior(EntityType.PREY, sensing);
             var face = GhostWorld.firstFace(sim);

@@ -43,6 +43,8 @@ import static org.junit.jupiter.api.Assertions.*;
 class BubbleEntityStoreRejectedPositionTest {
 
     private static final Point3f HOME = new Point3f(100f, 200f, 300f);
+    /** Past the end of the index's domain, so a move here is filed at once. A move inside the domain waits for a search. */
+    private static final Point3f OUTSIDE = new Point3f(2.5e6f, 5f, 5f);
 
     private static BubbleEntityStore newStore() {
         return new BubbleEntityStore((byte) 10, new RealTimeController(UUID.randomUUID(), "rejected-position", 100));
@@ -242,8 +244,8 @@ class BubbleEntityStoreRejectedPositionTest {
         store.addEntity("e1", HOME, "content");
         index.refuse = true;
 
-        // The Tetree has no reason to refuse this position; the index does, both times
-        var thrown = assertThrows(IllegalStateException.class, () -> store.updateEntityPosition("e1", new Point3f(5f, 5f, 5f)));
+        // The index refuses the new position, and then the old one, which it has no reason to refuse
+        var thrown = assertThrows(IllegalStateException.class, () -> store.updateEntityPosition("e1", OUTSIDE));
 
         assertGoneAndTold(store, listener, thrown, "index refuses insert of " + new StringEntityID("e1"));
     }
@@ -279,7 +281,7 @@ class BubbleEntityStoreRejectedPositionTest {
             index.refuse = true;
             index.failDiscard = true;
 
-            var thrown = assertThrows(IllegalStateException.class, () -> store.updateEntityPosition(longId, new Point3f(5f, 5f, 5f)));
+            var thrown = assertThrows(IllegalStateException.class, () -> store.updateEntityPosition(longId, OUTSIDE));
 
             assertFalse(store.hasEntity(longId));
             assertTrue(thrown.getSuppressed().length >= 2, "the restore failure and the removal failure are attached");
@@ -302,7 +304,8 @@ class BubbleEntityStoreRejectedPositionTest {
         index.refuse = true;
         index.partial = true;
 
-        var thrown = assertThrows(IllegalStateException.class, () -> store.updateEntityPosition("e1", new Point3f(5f, 5f, 5f)));
+        // The Tetree itself refuses the new position; the restore is the insert that files the entity and then refuses it
+        var thrown = assertThrows(IllegalArgumentException.class, () -> store.updateEntityPosition("e1", OUTSIDE));
 
         assertEquals(1, thrown.getSuppressed().length);
         assertFalse(store.hasEntity("e1"));
@@ -340,7 +343,7 @@ class BubbleEntityStoreRejectedPositionTest {
             }
         };
 
-        assertThrows(IllegalArgumentException.class, () -> store.updateEntityPosition("e1", new Point3f(5f, 5f, 5f)));
+        assertThrows(IllegalArgumentException.class, () -> store.updateEntityPosition("e1", OUTSIDE));
         for (var reader : readers) {
             reader.join(10_000);
             assertFalse(reader.isAlive(), reader.getName());

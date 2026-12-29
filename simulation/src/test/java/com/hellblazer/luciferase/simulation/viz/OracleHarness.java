@@ -481,7 +481,7 @@ final class OracleHarness {
 
     /** Runs {@code config} for {@code ticks} on the grid and on the oracle in step and compares them every tick. */
     static Result compare(String name, PredatorPreyGridSimulation.Config config, int ticks) {
-        try (var sim = new PredatorPreyGridSimulation(config)) {
+        try (var sim = GhostWorld.exchanging(config)) {
             return compare(name, sim, ticks);
         }
     }
@@ -492,7 +492,7 @@ final class OracleHarness {
      */
     static Result compare(String name, PredatorPreyGridSimulation.Config config, int ticks,
                           Consumer<PredatorPreyGridSimulation> eachTick) {
-        try (var sim = new PredatorPreyGridSimulation(config)) {
+        try (var sim = GhostWorld.exchanging(config)) {
             return compare(name, sim, ticks, UnaryOperator.identity(), UnaryOperator.identity(), eachTick);
         }
     }
