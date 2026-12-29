@@ -840,9 +840,9 @@ it counts padding members like any other.
   padding member or has no open run. These rules read no view; the command does,
   when it starts and again immediately before its first batch. Every other
   change belongs to the RDR on bubble placement (D12).
-- *Proposed on 2026-12-29.* A seed that gives each node a stretch of the
-  space-filling curve instead of hashed cells, and moves of whole regions: see
-  "Many bubbles on one machine".
+- *Accepted on 2026-12-29, not built.* A seed that gives each node a stretch of
+  the space-filling curve instead of hashed cells, and moves of whole regions:
+  see "Many bubbles on one machine".
 - *Lookup.* The node for a position is the one in the entry whose cell
   contains the position. A split refines a cell (RDR-018), so its bubbles stay
   on the node of the entry. Nothing here merges bubbles of two nodes.
@@ -886,7 +886,7 @@ proposed, because of back-pressure, too few members or an absent target, goes on
 running. The bubbles that a split makes lie inside the cell of the entry and
 resolve to it. A node of phase 3 neither splits nor collapses a bubble; the RDR
 on splits and merges (D14) has to keep this rule, and so does a split inside a
-region, as proposed under "Many bubbles on one machine".
+region, as described under "Many bubbles on one machine".
 
 *Run* means that the node computes behaviour, moves the entity, or lets anything
 act on it. The source stops running the entity before it sends the state, and
@@ -1478,8 +1478,8 @@ records it. It asks the other members for the newest backup of the evicted run
 with the evicted run as `source_run`:
 
 - each bubble of the evicted node goes whole to one member, the one that hosts
-  the fewest bubbles, and among equals one that hosts a neighbouring bubble. A
-  different choice is proposed under "Many bubbles on one machine".
+  the fewest bubbles, and among equals one that hosts a neighbouring bubble.
+  Choice 22 replaces this rule: see "Many bubbles on one machine".
   Unlike an operator's command, a takeover can have several receiving nodes.
 - each entity goes to the member that gets the bubble which held it, by the
   backup, or by the map where the backup does not have the entity.
@@ -1546,7 +1546,8 @@ times of 1 to 2.5 seconds).
 #### Many bubbles on one machine
 
 Proposed on 2026-12-29 at the owner's request (see "Decisions by the owner,
-2026-12-28"). Nothing of this section is built, and he has not ruled on it.
+2026-12-28"). He accepted choices 18 to 24, which sum it up, on 2026-12-29.
+Nothing of this section is built.
 
 A world has far more bubbles than machines. This section says which machine
 hosts which, how one machine divides its share, and how a share moves. Four
@@ -1558,7 +1559,10 @@ words:
 - A *worker* is one operating system process on a machine that runs regions.
 - A *stretch* is a set of regions that follow one another along the tetrahedral
   space-filling curve, the order in which `TetreeKey` numbers the cells of one
-  level.
+  level. It is made of whole regions. In a replay of the demo by the addressing
+  study (below), cuts at the borders of split bubbles instead left 4 to 6% of
+  the bubbles across two stretches once bubbles had joined again, and cuts at
+  the borders of unsplit cells none.
 
 *Two separate sizes.* Two things are chosen independently for the most part:
 
@@ -1633,7 +1637,7 @@ one to the log, so regions that exchange many entities belong on one machine.
 ##### Each machine gets a stretch of the curve
 
 The seed as planned hashes each cell (`RendezvousOwnershipFunction`), which
-spreads neighbours over all machines. Proposed instead: the seed sorts the regions along
+spreads neighbours over all machines. Instead, the seed sorts the regions along
 the curve and cuts the line into one stretch for each machine that is not
 padding, of about equal load, or of equal numbers of regions where the load is
 not known. The members are taken in the order of their digests, so everyone who
@@ -1670,22 +1674,29 @@ Does a stretch work with Luciferase's keys?
   are therefore one range at each level, and a split changes no border.
 - *Regions of different size.* `TetreeKey.compareTo` compares the level first.
   It does not give the order along the curve for keys of different levels. The
-  seed uses one level, so this does not arise in it.
+  seed uses one level, so this does not arise in it. Where levels mix, the
+  study proposes a second order next to `compareTo`, which stays as it is: shift
+  each key to level 21, compare without sign, and put the coarser key first when
+  they are equal.
 - *Compact.* Mostly. The five stretches of the big world had one or two pieces
   each that hang together through faces, and up to three with ten machines.
   Burstedde, Holke and Isaac give a bound for tetrahedra that grows with the
   depth of the refinement (at most 2L + 1 pieces, "Bounds on the number of
-  discontinuities of Morton-type space-filling curves", Theorem 2). Mesh codes
+  discontinuities of Morton-type space-filling curves", Theorem 2). It is for
+  one root tetrahedron. The world is a cube of six, so the bound does not cover
+  it directly; the study found at most 10 pieces at level 4. Mesh codes
   divide their work in this way, with weights for uneven load (t8code; Holke,
   "Scalable Algorithms for Parallel Tree-based Adaptive Mesh Refinement with
   General Element Types", arXiv 1803.04970, section 3).
 
 *Open: how a place is addressed.* The owner has asked whether a hierarchical
 address in the manner of Ted Nelson's tumblers fits the curve, with a bubble as
-a span on one global line. That is studied on its own. Until it is settled this
-section fixes only that the regions have an order along the curve and that a
-machine is not part of a region's address. The placement map goes on naming a
-machine for each region, so it can hold any layout.
+a span on one global line. A study of this, done on 2026-12-29, proposes to keep
+the `TetreeKey`s as addresses, with the second order above, and he has not ruled
+on it. Until it is settled this section fixes only that the regions have an order
+along the curve and that a machine is not part of a region's address. The
+placement map goes on naming a machine for each region, so it can hold any
+layout.
 
 *Consistent hashing* is the other candidate, and the owner asked for it too. It
 needs no agreement on the seed, and when a machine dies only that machine's
@@ -1705,8 +1716,8 @@ The members do, without a central scheduler. Two ways were weighed:
 - *Propose and order.* A machine proposes one move of its own regions, and the
   log accepts it if nothing about those regions has changed since.
 
-The second is proposed. Only the machine that runs a region can close its border
-and back it up, and the check needs no more than the region's epoch (below). So
+The second is chosen (choice 21). Only the machine that runs a region can close
+its border and back it up, and the check needs no more than the region's epoch (below). So
 that the proposals are sensible, every machine puts a few figures into its
 batches: entities and time per tick for its share, and what crosses each end of
 its stretch. No rule reads them, so a wrong figure can cause a bad proposal and
@@ -1799,7 +1810,7 @@ change:
 | Each region by hash | 1.46 and 1.52, at worst 1.98 | 20% | 30% and 29% |
 
 With five machines the four survivors must carry 1.25 on average. One piece for
-each survivor comes close to that and moves nothing else, so it is proposed: the
+each survivor comes close to that and moves nothing else, so it is chosen (choice 22): the
 least busy survivor gets the longest piece. A machine then has two stretches for
 a while. Giving the stretch to the two neighbours would keep the layout tidier
 and need up to twice the room on each machine.
@@ -2577,7 +2588,8 @@ steps.
 2. The rules, as pure logic on the scripted log: the count of beats, the silent
    entry, the eviction and its leader, several receiving nodes, a release that
    carries a state, the checkpoint form. `format` goes up by one, so this is a
-   full stop and a new world.
+   full stop and a new world. Since 2026-12-29 the takeover is by regions, so
+   step 2 of phase 6 is done here too.
 3. The lease in the run rule, with an injected clock, and the empty batch.
 4. The backups: sending, confirming, asking for the newest, a node's return from
    its own, and the limit on `seen`.
@@ -2585,14 +2597,16 @@ steps.
 
 ### Phase 6: Regions along the curve
 
-Proposed on 2026-12-29, after phase 5 in this order. The seed of step 1 can go
-into phase 3 on its own, since it changes no rule.
+Accepted on 2026-12-29 with choices 18 to 24. It comes after phase 5 in this
+order, except for the takeover in step 2. The seed of step 1 can go into phase 3
+on its own, since it changes no rule.
 
 1. The seed by stretches of the curve.
 2. A TLA+ model of the region rules, then the rules as pure logic on the scripted
    log: owner by region, epoch, region wait, the takeover by regions. `format`
-   goes up by one. If this is accepted before phase 5 is built, phase 5 builds
-   the takeover in this form at once, and there is one new world instead of two.
+   goes up by one. Phase 5 is not built yet, so it builds the takeover in this
+   form at once and needs these rules first. There is then one new world instead
+   of two.
 3. The move of a region in the node, and the operator's requests to move regions
    and to empty a machine.
 4. The figures on load and border traffic in the batches.
@@ -2605,8 +2619,8 @@ into phase 3 on its own, since it changes no rule.
 
 Named here so that nobody looks for them in a phase: splits and merges on CHOAM,
 with how far a collapse may go and the test of a split under a placement entry
-(D14; splits inside a region are proposed for phase 6), durable storage of entities (D6), and changes of bubble placement, apart
-from a reassignment, a takeover or the moves proposed for phase 6 (D12), each designed on its own; in Delos, the
+(D14; splits inside a region are in phase 6), durable storage of entities (D6), and changes of bubble placement, apart
+from a reassignment, a takeover or the moves of phase 6 (D12), each designed on its own; in Delos, the
 accessor for the view identifier and the repair of `deregister` (D13). Resuming
 the log after a full stop (D5) is not among these: phase 3 waits for it (see
 "Prerequisites"). One node restarts from its stored blocks, the other defect D5
@@ -2965,8 +2979,8 @@ the choices under "Choices for the owner at acceptance". "Established in phase
   started. This repository switches when it takes that release.
 - **D14. Splits and merges.** "CHOAM for splits and merges too, in their own
   RDR". They move from the committee vote of RDR-020 to CHOAM in a separate RDR
-  after phase 3. Proposed on 2026-12-29: splits and merges inside one placed
-  region need no log.
+  after phase 3. Narrowed on 2026-12-29 (choice 23): splits and merges inside
+  one placed region need no log.
 - **D15. Bubble placement.** "record placement in the CHOAM log, fix the
   criticals".
   - *Proposed realisation.* Which node hosts a bubble is a fact in the log,
@@ -3551,14 +3565,19 @@ December in UTC):
 - *Stretches of the curve.* "this is literally what I was hoping would be at
   least feasable".
 
-These are directions and questions, not rulings. How the section "Many bubbles on
-one machine" meets them is proposed; choices 18 to 24 list what he has to decide.
+These are directions and questions, not rulings. Choices 18 to 24 list how the
+section "Many bubbles on one machine" meets them. Later on 29 December he was
+asked "Accept choices 18 to 24 in RDR-025, now that PR 519 is merged?" and
+answered "Accept all seven". The answer said that the takeover is then built in
+the new form, in which all survivors share a dead machine's stretch. How a place
+is addressed was not part of the question.
 
 ## Finalization Gate
 
 ### Choices for the owner at acceptance
 
-The owner has not ruled on these. Accepting the RDR accepts them.
+The owner has not ruled on 1 to 17 one by one. Accepting the RDR accepted them. He
+accepted 18 to 24 on 2026-12-29.
 
 1. The placement map is seeded once, by the resolver, without the padding
    members, and the first seed in the log wins (D15).
@@ -3614,8 +3633,8 @@ The owner has not ruled on these. Accepting the RDR accepts them.
     to "at most one owner", after a reassignment while the lost node still runs
     (D3, D17).
 
-The next seven were added on 2026-12-29 and are not accepted. They are the
-proposal of "Many bubbles on one machine".
+The next seven were added and accepted on 2026-12-29. They sum up "Many bubbles
+on one machine".
 
 18. One member for each machine. Its other processes have no vote and are not in
     the log.
@@ -3693,8 +3712,8 @@ to node wiring. In scope: the placement map, its seed and its change by a
 reassignment (proposed under D15), the node's tick, and the operator's entry
 point. Out of scope: every other change of placement, moving of whole bubbles,
 `BubbleMigrator` and its defects, ghost exchange between nodes, durable
-entity stores, and splits and merges. The amendment proposed on 2026-12-29 would
-bring moves of regions, and splits inside a region, into scope as phase 6.
+entity stores, and splits and merges. The amendment of 2026-12-29 brings
+moves of regions, and splits inside a region, into scope as phase 6.
 
 ### Cross-Cutting Concerns
 
@@ -3783,3 +3802,7 @@ because the owner decides on them.
   Added: "Many bubbles on one machine", phase 6 and its scenarios, his directions
   of the day, and choices 18 to 24. D14 would be narrowed to changes of the set of
   regions. How a place is addressed is left open. No code changes with it.
+- 2026-12-29: The owner accepted choices 18 to 24 ("Accept all seven"). D14 is
+  narrowed, and phase 5 builds the takeover by regions. Added from the study of
+  addressing, as proposals: an order for keys of different levels, and what the
+  bound on pieces covers. No code changes with it.
