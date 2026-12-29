@@ -7,7 +7,10 @@ import com.hellblazer.delos.cryptography.Digest;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Collectors;
@@ -25,6 +28,11 @@ class RegionStatesTest {
     private final RegionStates  a    = new RegionStates(A);
     private final RegionStates  b    = new RegionStates(B);
     private final RegionStates  c    = new RegionStates(C);
+    /** The states of single entities, of A, B and C. */
+    private final List<HandoverStates>     states   = List.of(new HandoverStates(A), new HandoverStates(B),
+                                                              new HandoverStates(C));
+    /** What is in a region's cells, besides one entity that never moved. */
+    private final Map<UUID, RegionState.Resident> visitors = new HashMap<>();
     private long height;
     private long sequence;
 
@@ -44,10 +52,25 @@ class RegionStatesTest {
         var result = maps.apply(batch, ++height);
         assertEquals(List.of(), result.regionsSkipped());
         assertEquals(List.of(), result.skipped());
-        for (var node : List.of(a, b, c)) {
-            node.applied(result, maps, RUN, region -> List.of(resident("in" + region.getLeastSignificantBits(), 0)),
-                         new HandoverStates(A));
+        var nodes = List.of(a, b, c);
+        for (int i = 0; i < nodes.size(); i++) {
+            nodes.get(i).applied(result, maps, RUN, this::inside, states.get(i));
+            states.get(i).applied(batch.id(), result, Outbox.start(RUN), id -> TestNode.state(1));
         }
+    }
+
+    private List<RegionState.Resident> inside(UUID region) {
+        var inside = new ArrayList<>(List.of(resident("in" + region.getLeastSignificantBits(), 0)));
+        if (visitors.containsKey(region)) {
+            inside.add(visitors.get(region));
+        }
+        return inside;
+    }
+
+    /** A moves an entity from R2 to R1. */
+    private void visit(String id) {
+        apply(new Batch(Batch.FORMAT, new BatchId(A, RUN, ++sequence), false, List.of(), null, 0,
+                        List.of(new Move(id, 0, R2, 1, R1, TestNode.state(1))), List.of(), 0));
     }
 
     private void say(Digest node, long run, RegionItems items) {
@@ -189,6 +212,68 @@ class RegionStatesTest {
         assertEquals(List.of(), a.toSend(maps));
         assertEquals(Set.of("in1"), ids(a.takeUp(maps, RUN)));
         assertTrue(runs(a, R1));
+    }
+
+    /** The host had the entity's state and ran it on, and gave the region away before its arrival was in the log. */
+    @Test
+    void whatTheLastHostHadCountsOverTheStateThatTheMapsStillAwait() {
+        give(A, B, R1, 1);
+        assertTrue(b.receive(A, RUN, a.toSend(maps).getFirst().state(), maps));
+        b.takeUp(maps, RUN);
+        say(B, RUN, new RegionItems(null, b.arrived(maps, RUN), null, List.of()));
+        visit("bird");
+        var old = new HandoverState("bird", 1, TestNode.state(1));
+        assertTrue(states.get(1).receive(A, old, maps));
+        assertEquals(1, states.get(1).takeUp(maps).size());
+        visitors.put(R1, new RegionState.Resident("bird", 1, TestNode.state(7), false));
+        give(B, C, R1, 2);
+
+        assertTrue(maps.ownership().awaited("bird").isPresent());
+        assertTrue(c.receive(B, RUN, b.toSend(maps).getFirst().state(), maps));
+        var region = c.takeUp(maps, RUN).getFirst();
+        assertEquals(Set.of("in1", "bird"), ids(List.of(region)));
+        states.get(2).came(region, maps);
+        assertTrue(states.get(2).arrived("bird", maps.ownership().awaited("bird").orElseThrow()));
+        states.get(2).receive(A, old, maps);
+        assertEquals(List.of(), states.get(2).takeUp(maps), "A's state is older than what C runs");
+    }
+
+    @Test
+    void aSnapshotOfAnEntityWhoseStateHasNotComeStaysOutOfTheRegionsState() {
+        give(A, B, R1, 1);
+        assertTrue(b.receive(A, RUN, a.toSend(maps).getFirst().state(), maps));
+        b.takeUp(maps, RUN);
+        say(B, RUN, new RegionItems(null, b.arrived(maps, RUN), null, List.of()));
+        visit("bird");
+        visitors.put(R1, resident("bird", 1));
+        assertEquals(Set.of("in1"), ids(b.backup(1, maps, RUN, this::inside, states.get(1)).regions()));
+        give(B, C, R1, 2);
+        assertEquals(Set.of("in1"), ids(b.held()));
+
+        assertTrue(c.receive(B, RUN, b.toSend(maps).getFirst().state(), maps));
+        states.get(2).came(c.takeUp(maps, RUN).getFirst(), maps);
+        assertTrue(states.get(2).receive(A, new HandoverState("bird", 1, TestNode.state(1)), maps));
+        assertEquals(1, states.get(2).takeUp(maps).size(), "C waits for A's state");
+    }
+
+    /** The node builds its stores anew when it gets a region again, so what it took up the first time does not count. */
+    @Test
+    void aStateTakenUpBeforeTheRegionWentAndCameBackIsTakenUpAgain() {
+        give(A, B, R1, 1);
+        assertTrue(b.receive(A, RUN, a.toSend(maps).getFirst().state(), maps));
+        b.takeUp(maps, RUN);
+        say(B, RUN, new RegionItems(null, b.arrived(maps, RUN), null, List.of()));
+        visit("bird");
+        var state = new HandoverState("bird", 1, TestNode.state(1));
+        assertTrue(states.get(1).receive(A, state, maps));
+        assertEquals(List.of(state), states.get(1).takeUp(maps));
+        give(B, C, R1, 2);
+        assertEquals(List.of(), states.get(1).takeUp(maps));
+        assertTrue(c.receive(B, RUN, b.toSend(maps).getFirst().state(), maps));
+        c.takeUp(maps, RUN);
+        say(C, RUN, new RegionItems(null, c.arrived(maps, RUN), null, List.of()));
+        give(C, B, R1, 3);
+        assertEquals(List.of(state), states.get(1).takeUp(maps));
     }
 
     @Test
