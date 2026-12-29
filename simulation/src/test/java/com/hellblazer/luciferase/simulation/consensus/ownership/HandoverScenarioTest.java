@@ -3,6 +3,7 @@
  */
 package com.hellblazer.luciferase.simulation.consensus.ownership;
 
+import com.hellblazer.delos.cryptography.Digest;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -58,6 +59,12 @@ class HandoverScenarioTest {
     private World.Mail onlyLetter() {
         assertEquals(1, world.mail.size(), () -> world.mail.toString());
         return world.mail.getFirst();
+    }
+
+    private static void assertOwes(Digest from, long version, OwnershipMap.Wait wait, String... why) {
+        assertNotNull(wait, () -> String.join("", why));
+        assertEquals(from, wait.from(), () -> String.join("", why));
+        assertEquals(version, wait.version(), () -> String.join("", why));
     }
 
     private OwnershipMap.Wait awaited(TestNode node) {
@@ -221,7 +228,7 @@ class HandoverScenarioTest {
             world.catchUp(world.b());
             world.catchUp(world.c());
             tick(3);
-            assertEquals(new OwnershipMap.Wait(A, 1), awaited(world.b()));
+            assertOwes(A, 1, awaited(world.b()));
             assertEquals(lagging ? List.of(world.a()) : List.of(), world.runners(entity));
             world.mail.clear();
 
@@ -245,7 +252,7 @@ class HandoverScenarioTest {
         world.c().reassignment = Reassignment.start(B, C, world.c().maps);
         world.settle(world.a(), world.b());
         assertEquals(C, owner(world.c(), entity));
-        assertEquals(new OwnershipMap.Wait(A, 1), awaited(world.c()), "A still owes it");
+        assertOwes(A, 1, awaited(world.c()), "A still owes it");
         tick(3);
         assertEquals(List.of(world.a()), world.runners(entity), "it has applied nothing and runs the entity");
 
@@ -315,7 +322,7 @@ class HandoverScenarioTest {
                 world.c().tick();
                 world.decide(world.only(C));
                 world.deliverAll();
-                assertEquals(new OwnershipMap.Wait(A, 1), awaited(world.a()));
+                assertOwes(A, 1, awaited(world.a()));
                 assertEquals(removed ? List.of() : List.of(world.a()), world.runners(entity));
                 var held = age(world.a(), entity);
                 tick(3);
@@ -336,7 +343,7 @@ class HandoverScenarioTest {
                 } else {
                     world.catchUp(world.a());
                 }
-                assertEquals(new OwnershipMap.Wait(A, 1), awaited(world.a()));
+                assertOwes(A, 1, awaited(world.a()));
                 assertEquals(new HandoverState(entity, 1, removed ? null : last), onlyLetter().message());
                 world.settle();
                 assertEquals(removed ? List.of() : List.of(world.c()), world.runners(entity));
@@ -390,7 +397,7 @@ class HandoverScenarioTest {
         world.a().restartFrom(world.c().maps.checkpoint(), world.c().log.height());
         assertEquals(A, owner(world.a(), entity));
         assertEquals(now.version() + 2, world.a().maps.ownership().version(entity));
-        assertEquals(new OwnershipMap.Wait(A, 1), awaited(world.a()));
+        assertOwes(A, 1, awaited(world.a()));
         assertEquals(present, age(world.a(), entity), "not back to the state it held for B");
         assertEquals(List.of(world.a()), world.runners(entity));
         world.settle(world.b());
@@ -421,8 +428,8 @@ class HandoverScenarioTest {
         world.decide(world.only(A));
         world.catchUp(world.a()); // its new run is open, and the release is submitted but not decided
         world.catchUp(world.c());
-        var owed = new OwnershipMap.Wait(A, 1);
-        assertEquals(owed, awaited(world.a()));
+        var owed = awaited(world.a());
+        assertOwes(A, 1, owed);
 
         world.a().restartFrom(world.c().maps.checkpoint(), world.c().log.height());
         assertEquals(List.of(), world.runners(entity), "it runs the copy as the state that it owes");
@@ -509,7 +516,7 @@ class HandoverScenarioTest {
                                .mapToObj(i -> new ApplyResult.Removed("gone-" + i, A))
                                .toList();
         var result = new ApplyResult(ApplyResult.Status.APPLIED, List.of(), removed, List.of(), List.of(), List.of(),
-                                     List.of(), List.of(), List.of(), List.of(), List.of());
+                                     List.of(), List.of(), List.of(), List.of(), List.of(), List.of(), List.of());
         states.applied(new BatchId(A, 99, 1), result, world.b().outbox, id -> null);
         var maps = world.b().maps;
         assertFalse(states.receive(A, new HandoverState("gone-1", 1, null), maps), "the oldest that is remembered");

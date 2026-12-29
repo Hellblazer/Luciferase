@@ -141,7 +141,7 @@ class OwnershipWireTest {
         assertEquals(maps, restored);
         assertArrayEquals(maps.checkpoint(), restored.checkpoint());
         assertEquals(maps.ownership().entities(), restored.ownership().entities());
-        assertEquals(new OwnershipMap.Wait(A, 1), restored.ownership().awaited("waits").orElseThrow());
+        assertEquals(new OwnershipMap.Wait(A, 1, 1), restored.ownership().awaited("waits").orElseThrow());
         assertEquals(java.util.Set.of("waits"), restored.ownership().waiting());
 
         // The arrival ends it on both, and shows in the bytes.

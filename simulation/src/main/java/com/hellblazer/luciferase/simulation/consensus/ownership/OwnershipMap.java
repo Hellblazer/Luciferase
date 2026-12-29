@@ -6,6 +6,7 @@ package com.hellblazer.luciferase.simulation.consensus.ownership;
 import com.hellblazer.delos.cryptography.Digest;
 
 import java.util.*;
+import java.util.function.BiPredicate;
 
 /**
  * The ownership map (RDR-025, "The ownership map"): for each entity that was ever moved its owner, bubble, version,
@@ -26,10 +27,11 @@ public final class OwnershipMap {
      * The owner of an entity still has to get its state from the node that ran it before.
      *
      * @param from    the node that owes the state
+     * @param run     that node's run then
      * @param version the handover version: the one that the move produced by which {@code from} gave the entity away. A
      *                reassignment leaves it as it is, so it can be lower than the entry's
      */
-    public record Wait(Digest from, long version) {
+    public record Wait(Digest from, long run, long version) {
         public Wait {
             Objects.requireNonNull(from, "from");
         }
@@ -50,6 +52,10 @@ public final class OwnershipMap {
 
         Owned waitingFor(Wait wait) {
             return new Owned(owner, bubble, version, creator, state, wait);
+        }
+
+        Owned in(UUID region, Digest host) {
+            return new Owned(host, region, version, creator, state, awaited);
         }
     }
 
@@ -90,6 +96,8 @@ public final class OwnershipMap {
     private final TreeSet<String>                   waiting    = new TreeSet<>();
     private final TreeMap<Digest, NavigableSet<String>> byCreator = new TreeMap<>(NODE_ORDER);
     private final TreeMap<Digest, NodeRun>          nodes      = new TreeMap<>(NODE_ORDER);
+    /** Per node and run the newest backup that the run called confirmed, while the maps name the run. */
+    private final TreeMap<Digest, NavigableMap<Long, BackupName>> confirmed = new TreeMap<>(NODE_ORDER);
 
     OwnershipMap() {
     }
@@ -100,6 +108,7 @@ public final class OwnershipMap {
         copy.waiting.addAll(waiting);
         tombstones.forEach(copy::putTombstone);
         copy.nodes.putAll(nodes);
+        confirmed.forEach((node, runs) -> copy.confirmed.put(node, new TreeMap<>(runs)));
         return copy;
     }
 
@@ -213,7 +222,28 @@ public final class OwnershipMap {
         return ids.stream().mapToLong(id -> tombstones.get(id).height()).max();
     }
 
+    /** The newest backup that the run called confirmed: a takeover names no older one. */
+    public Optional<BackupName> confirmed(Digest node, long run) {
+        return Optional.ofNullable(confirmed.getOrDefault(node, Collections.emptyNavigableMap()).get(run));
+    }
+
+    SortedMap<Digest, NavigableMap<Long, BackupName>> confirmed() {
+        return Collections.unmodifiableSortedMap(confirmed);
+    }
+
     // Changes, made by OwnershipMaps only.
+
+    /** Batches of one run can be applied out of order, so the newest counts and not the last. */
+    void confirm(Digest node, long run, BackupName backup) {
+        confirmed.computeIfAbsent(node, n -> new TreeMap<>())
+                 .merge(run, backup, (was, is) -> is.tick() >= was.tick() ? is : was);
+    }
+
+    /** Forgets the backups of closed runs that {@code named} does not want any more. */
+    void forgetBackups(BiPredicate<Digest, Long> named) {
+        confirmed.forEach((node, runs) -> runs.keySet().removeIf(run -> isClosed(node, run) && !named.test(node, run)));
+        confirmed.values().removeIf(Map::isEmpty);
+    }
 
     void put(String entityId, Owned entry) {
         owned.put(entityId, entry);

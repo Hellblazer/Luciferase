@@ -22,13 +22,16 @@ import java.util.UUID;
  * @param placementSkipped reassignment changes that did not
  * @param paddingConflicts bubbles placed on a node with the padding mark, after a seed or a batch 0
  * @param dropped          identifiers whose tombstone was dropped
+ * @param regions          regions that changed hands, and those whose wait changed
+ * @param regionsSkipped   region moves, region arrivals, takeovers and corrections that had no effect, and why
  * @param evicted          nodes whose run the batch closed because a second member called them silent
  */
 public record ApplyResult(Status status, List<Moved> moved, List<Removed> removed, List<Settled> settled,
                           List<Skipped> skipped,
                           List<Duplicate> duplicates, List<PlacementEntry> placed,
                           List<PlacementEntry> placementSkipped, List<PaddingConflict> paddingConflicts,
-                          List<String> dropped, List<Evicted> evicted) {
+                          List<String> dropped, List<RegionChange> regions,
+                          List<RegionSkipped> regionsSkipped, List<Evicted> evicted) {
 
     public enum Status {
         APPLIED,
@@ -82,12 +85,50 @@ public record ApplyResult(Status status, List<Moved> moved, List<Removed> remove
     public record PaddingConflict(UUID bubble, Digest node) {
     }
 
+    /**
+     * @param region the region
+     * @param from   its host before
+     * @param was    its run, epoch and wait before
+     * @param host   its host now: the same as {@code from} if only the wait changed
+     * @param now    its run, epoch and wait now
+     */
+    public record RegionChange(UUID region, Digest from, Hosting was, Digest host, Hosting now) {
+
+        /** Whether the region changed hands, be it to another run of the same node. */
+        public boolean moved() {
+            return was.epoch() != now.epoch();
+        }
+    }
+
+    public enum RegionSkipReason {
+        /** The region is not hosted by the sender's run at that epoch. */
+        NOT_HOST,
+        /** The sender still waits for the region's state. */
+        AWAITED,
+        /** No wait of that epoch: it has ended. */
+        NOT_AWAITED,
+        /** The receiving node's run is not open, or it has the padding mark. */
+        TARGET_NOT_OPEN,
+        /** The entity is at another version, or not in a region of the node. */
+        CORRECTION,
+        /** The run is not closed. */
+        RUN_OPEN,
+        /** The run has other regions than the takeover names, or there is nothing left of it to take over. */
+        OTHER_REGIONS,
+        /** The run called a newer backup confirmed. */
+        OLD_BACKUP
+    }
+
+    /** @param what the item, a {@link RegionMove}, a {@link RegionArrival}, a {@link Takeover} or a {@link Correction} */
+    public record RegionSkipped(Object what, RegionSkipReason reason) {
+    }
+
     /** @param leader the member whose entry evicted the node: it leads the takeover */
     public record Evicted(Digest node, long run, Digest leader) {
     }
 
     static ApplyResult ignored(Status status) {
         return new ApplyResult(status, List.of(), List.of(), List.of(), List.of(), List.of(), List.of(), List.of(),
-                               List.of(), List.of(), List.of());
+                               List.of(), List.of(), List.of(), List.of(), List.of());
     }
 }

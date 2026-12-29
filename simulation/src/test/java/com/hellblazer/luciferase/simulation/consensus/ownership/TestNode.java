@@ -307,7 +307,7 @@ final class TestNode implements OwnershipLog.Subscriber {
     boolean receive(Digest from, HandoverState message) {
         var kept = states.receive(from, message, maps);
         if (kept) {
-            got.add(World.wait(message.entityId(), new OwnershipMap.Wait(from, message.version())));
+            got.add(World.wait(message.entityId(), new OwnershipMap.Wait(from, 0, message.version())));
         }
         takeUp();
         return kept;

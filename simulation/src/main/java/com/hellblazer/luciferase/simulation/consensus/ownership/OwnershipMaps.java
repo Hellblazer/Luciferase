@@ -4,6 +4,7 @@
 package com.hellblazer.luciferase.simulation.consensus.ownership;
 
 import com.google.protobuf.InvalidProtocolBufferException;
+import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.luciferase.lucien.ownership.proto.*;
 
 import java.util.ArrayList;
@@ -11,8 +12,10 @@ import java.util.Arrays;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
+import java.util.UUID;
 
 /**
  * The ownership map and the placement map, and the five rules that apply a batch to them (RDR-025, "The ownership
@@ -97,6 +100,13 @@ public final class OwnershipMaps {
         }
         if (batch.opens()) {
             ownership.open(id.node(), id.run(), batch.padding(), batch.seen());
+            // A region that a seed gave to a node before it had a run belongs to the first that it opens.
+            placement.placedOn(id.node()).forEach(e -> {
+                var hosting = placement.hosting(e.bubble()).orElseThrow();
+                if (hosting.run().run().isEmpty()) {
+                    placement.host(e.bubble(), new Hosting(SourceRun.of(id.run()), hosting.epoch(), hosting.awaited()));
+                }
+            });
         } else if (!ownership.isCurrent(id.node(), id.run())) {
             return ApplyResult.ignored(ApplyResult.Status.NOT_CURRENT_RUN);
         }
@@ -111,11 +121,12 @@ public final class OwnershipMaps {
             applyRelease(batch, release, effects);
         }
         for (var move : batch.moves()) {
-            applyMove(move, effects);
+            applyMove(batch, move, effects);
         }
         for (var removal : batch.removals()) {
             applyRemoval(batch, removal, height, effects);
         }
+        applyRegions(batch, effects);
         for (var silent : batch.silent()) {
             if (ownership.silent(silent, id.node())) {
                 effects.evicted.add(new ApplyResult.Evicted(silent.node(), silent.run(), id.node()));
@@ -126,12 +137,14 @@ public final class OwnershipMaps {
             ownership.record(id, batch.seen());
         }
         dropTombstones(batch, effects);
+        ownership.forgetBackups(this::names);
         var conflicts = seeded || batch.opens() ? paddingConflicts() : List.<ApplyResult.PaddingConflict>of();
         return new ApplyResult(ApplyResult.Status.APPLIED, List.copyOf(effects.moved), List.copyOf(effects.removed),
                                List.copyOf(effects.settled),
                                List.copyOf(effects.skipped), List.copyOf(effects.duplicates),
                                List.copyOf(effects.placed), List.copyOf(effects.placementSkipped), conflicts,
-                               List.copyOf(effects.dropped), List.copyOf(effects.evicted));
+                               List.copyOf(effects.dropped), List.copyOf(effects.regions),
+                               List.copyOf(effects.regionsSkipped), List.copyOf(effects.evicted));
     }
 
     /** Bubbles placed on a node whose current run has the padding mark. No node runs such a bubble. */
@@ -150,7 +163,7 @@ public final class OwnershipMaps {
                 return false;
             }
             batch.placement().forEach(e -> {
-                placement.place(e);
+                placement.place(e, Hosting.seeded(currentRun(e.node())));
                 effects.placed.add(e);
             });
             return true;
@@ -162,7 +175,9 @@ public final class OwnershipMaps {
                              && !ownership.isPadding(entry.node()) && ownership.node(entry.node()).isPresent();
             if (stands) {
                 var current = placement.get(entry.bubble()).orElseThrow();
-                placement.place(new PlacementEntry(current.bubble(), current.cell(), entry.node()));
+                var hosting = placement.hosting(entry.bubble()).orElseThrow();
+                placement.place(new PlacementEntry(current.bubble(), current.cell(), entry.node()),
+                                new Hosting(currentRun(entry.node()), hosting.epoch() + 1, null));
                 effects.placed.add(entry);
             } else {
                 effects.placementSkipped.add(entry);
@@ -211,7 +226,7 @@ public final class OwnershipMaps {
      * entity, however long ago the log gave it away. So an owner that does not have the entity yet cannot move it, not
      * even to itself, and an operator's move hands the wait on to the new owner.
      */
-    private void applyMove(Move move, Effects effects) {
+    private void applyMove(Batch batch, Move move, Effects effects) {
         var entry = ownership.owned(move.entityId()).orElse(null);
         var creator = ownership.creator(move.entityId()).orElse(null);
         if (move.version() == 0 && creator != null && !creator.equals(move.source())) {
@@ -242,12 +257,222 @@ public final class OwnershipMaps {
             wait = entry == null ? null : entry.awaited();
         } else {
             wait = move.target().equals(move.source()) ? null
-                                                       : new OwnershipMap.Wait(move.source(), move.version() + 1);
+                                                       : new OwnershipMap.Wait(move.source(), batch.id().run(),
+                                                                               move.version() + 1);
         }
         var now = new OwnershipMap.Owned(move.target(), move.targetBubble(), move.version() + 1,
                                          entry == null ? move.source() : entry.creator(), move.state(), wait);
         ownership.put(move.entityId(), now);
         effects.moved.add(new ApplyResult.Moved(move, now));
+    }
+
+    private SourceRun currentRun(Digest node) {
+        return ownership.node(node).map(n -> SourceRun.of(n.run())).orElseGet(SourceRun::none);
+    }
+
+    /** Whether the maps still name the run: a backup of it can still be asked for. */
+    public boolean names(Digest node, long run) {
+        return !placement.hostedBy(node, run).isEmpty() || !placement.awaitedFrom(node, run).isEmpty()
+               || !owedBy(node, run).isEmpty();
+    }
+
+    /** The entities whose state the run owes. */
+    private List<String> owedBy(Digest node, long run) {
+        return ownership.waiting().stream().filter(id -> {
+            var wait = ownership.awaited(id).orElseThrow();
+            return wait.run() == run && wait.from().equals(node);
+        }).toList();
+    }
+
+    /** RDR-025, "Moving a region" and "When a machine dies"; the model is formal/ownership/RegionTakeover.tla. */
+    private void applyRegions(Batch batch, Effects effects) {
+        var items = batch.regions();
+        if (items.confirmed() != null) {
+            ownership.confirm(batch.id().node(), batch.id().run(), items.confirmed());
+        }
+        // An arrival first: a node may give a region away in the batch that says it has it.
+        for (var arrival : items.arrivals()) {
+            applyRegionArrival(batch, arrival, effects);
+        }
+        if (items.move() != null) {
+            applyRegionMove(batch, items.move(), effects);
+        }
+        for (var takeover : items.takeovers()) {
+            applyTakeover(batch, takeover, effects);
+        }
+    }
+
+    /** Whether the sender's run, which is current, hosts the region at that epoch. */
+    private boolean hosts(Batch batch, UUID region, long epoch) {
+        var host = placement.get(region).map(PlacementEntry::node).orElse(null);
+        return batch.id().node().equals(host) && placement.hosting(region)
+                                                          .filter(h -> h.isOf(batch.id().run()) && h.epoch() == epoch)
+                                                          .isPresent();
+    }
+
+    private void applyRegionArrival(Batch batch, RegionArrival arrival, Effects effects) {
+        if (!hosts(batch, arrival.region(), arrival.epoch())) {
+            effects.skip(arrival, ApplyResult.RegionSkipReason.NOT_HOST);
+        } else if (placement.hosting(arrival.region()).orElseThrow().awaited() == null) {
+            effects.skip(arrival, ApplyResult.RegionSkipReason.NOT_AWAITED);
+        } else {
+            settleRegion(arrival.region(), null, effects);
+        }
+    }
+
+    private void settleRegion(UUID region, Hosting.Wait wait, Effects effects) {
+        var was = placement.hosting(region).orElseThrow();
+        var host = placement.get(region).orElseThrow().node();
+        var now = was.waitingFor(wait);
+        placement.host(region, now);
+        effects.regions.add(new ApplyResult.RegionChange(region, host, was, host, now));
+    }
+
+    /** The region changes hands, and with it every entity that the map puts there. */
+    private void give(UUID region, Digest host, Hosting.Wait wait, Effects effects) {
+        var entry = placement.get(region).orElseThrow();
+        var was = placement.hosting(region).orElseThrow();
+        var now = new Hosting(currentRun(host), was.epoch() + 1, wait);
+        placement.place(new PlacementEntry(region, entry.cell(), host), now);
+        effects.regions.add(new ApplyResult.RegionChange(region, entry.node(), was, host, now));
+    }
+
+    /** The owner of an entity follows its region. */
+    private void ownersFollow(Set<UUID> regions, Digest from) {
+        var follow = new ArrayList<String>();
+        ownership.entities().forEach((id, e) -> {
+            if (regions.contains(e.bubble()) && e.owner().equals(from)) {
+                follow.add(id);
+            }
+        });
+        for (var id : follow) {
+            var entry = ownership.owned(id).orElseThrow();
+            ownership.put(id, entry.in(entry.bubble(), placement.get(entry.bubble()).orElseThrow().node()));
+        }
+    }
+
+    private void applyRegionMove(Batch batch, RegionMove move, Effects effects) {
+        var self = batch.id().node();
+        ApplyResult.RegionSkipReason reason = null;
+        for (var given : move.regions()) {
+            if (!hosts(batch, given.region(), given.epoch())) {
+                reason = ApplyResult.RegionSkipReason.NOT_HOST;
+            } else if (reason == null && placement.hosting(given.region()).orElseThrow().awaited() != null) {
+                reason = ApplyResult.RegionSkipReason.AWAITED;
+            }
+        }
+        if (reason == null && !mayHost(move.target())) {
+            reason = ApplyResult.RegionSkipReason.TARGET_NOT_OPEN;
+        }
+        if (reason == null && !move.corrections().stream().allMatch(c -> isOf(c, self))) {
+            reason = ApplyResult.RegionSkipReason.CORRECTION;
+        }
+        if (reason != null) {
+            effects.skip(move, reason);
+            return;
+        }
+        move.corrections().forEach(c -> ownership.put(c.entityId(), ownership.owned(c.entityId())
+                                                                             .orElseThrow()
+                                                                             .in(c.region(), self)));
+        var regions = new HashSet<UUID>();
+        for (var given : move.regions()) {
+            regions.add(given.region());
+            give(given.region(), move.target(),
+                 new Hosting.Wait(self, batch.id().run(), given.epoch(), height, false, null), effects);
+        }
+        ownersFollow(regions, self);
+    }
+
+    /** Whether the correction is about an entity as the map has it, and stays among the node's regions. */
+    private boolean isOf(Correction correction, Digest node) {
+        return ownership.owned(correction.entityId())
+                        .filter(e -> e.version() == correction.version() && e.owner().equals(node))
+                        .isPresent() && placement.get(correction.region()).filter(r -> r.node().equals(node)).isPresent();
+    }
+
+    private boolean mayHost(Digest node) {
+        return ownership.node(node).filter(n -> ownership.isCurrent(node, n.run())).isPresent()
+               && !ownership.isPadding(node);
+    }
+
+    private void applyTakeover(Batch batch, Takeover takeover, Effects effects) {
+        var dead = takeover.node();
+        long run = takeover.run();
+        var self = batch.id().node();
+        var lost = new HashSet<>(placement.hostedBy(dead, run));
+        var owed = new HashSet<>(placement.awaitedFrom(dead, run));
+        owed.removeIf(r -> placement.hosting(r).orElseThrow().awaited().held());
+        var states = owedBy(dead, run);
+        var named = new HashSet<UUID>();
+        takeover.regions().forEach(r -> named.add(r.region()));
+        ApplyResult.RegionSkipReason reason = null;
+        if (!ownership.isClosed(dead, run)) {
+            reason = ApplyResult.RegionSkipReason.RUN_OPEN;
+        } else if (!named.equals(lost) || lost.isEmpty() && owed.isEmpty() && states.isEmpty()) {
+            reason = ApplyResult.RegionSkipReason.OTHER_REGIONS;
+        } else if (takeover.backup() != null && ownership.confirmed(dead, run)
+                                                         .filter(c -> c.tick() > takeover.backup().tick())
+                                                         .isPresent()) {
+            reason = ApplyResult.RegionSkipReason.OLD_BACKUP;
+        } else if (takeover.regions().stream().anyMatch(r -> !mayHost(r.target()) && !mayHost(self))) {
+            reason = ApplyResult.RegionSkipReason.TARGET_NOT_OPEN;
+        }
+        if (reason != null) {
+            effects.skip(takeover, reason);
+            return;
+        }
+        // What the backup shows of the entities counts for those that the map still has as it was then.
+        for (var correction : takeover.corrections()) {
+            var entry = ownership.owned(correction.entityId()).orElse(null);
+            if (entry == null || entry.version() != correction.version() || !entry.owner().equals(dead)
+                || !lost.contains(entry.bubble())) {
+                effects.skip(correction, ApplyResult.RegionSkipReason.CORRECTION);
+                continue;
+            }
+            var region = lost.contains(correction.region()) ? correction.region() : entry.bubble();
+            ownership.put(correction.entityId(), entry.in(region, dead));
+            if (entry.awaited() != null) {
+                settle(correction.entityId(), ownership.owned(correction.entityId()).orElseThrow(), false, effects);
+            }
+        }
+        // The states that the run owed: from the backup, or else the snapshot that the map has.
+        for (var id : states) {
+            var entry = ownership.owned(id).orElseThrow();
+            if (entry.awaited() == null) {
+                continue;
+            }
+            var state = takeover.states()
+                                .stream()
+                                .filter(s -> s.entityId().equals(id) && s.version() == entry.awaited().version())
+                                .map(Takeover.Owed::state)
+                                .findFirst()
+                                .orElse(entry.state());
+            settle(id, new OwnershipMap.Owned(entry.owner(), entry.bubble(), entry.version(), entry.creator(), state,
+                                              entry.awaited()), true, effects);
+        }
+        for (var region : takeover.regions()) {
+            var was = placement.hosting(region.region()).orElseThrow();
+            var wait = was.awaited();
+            if (wait == null || region.arrived()) {
+                wait = fromBackup(takeover, was.epoch(), height);
+            } else if (owed.contains(region.region())) {
+                wait = fromBackup(takeover, wait.epoch(), wait.height());
+            }
+            give(region.region(), mayHost(region.target()) ? region.target() : self, wait, effects);
+        }
+        for (var region : owed) {
+            if (!lost.contains(region)) {
+                var wait = placement.hosting(region).orElseThrow().awaited();
+                settleRegion(region, fromBackup(takeover, wait.epoch(), wait.height()), effects);
+            }
+        }
+        ownersFollow(lost, dead);
+    }
+
+    private static Hosting.Wait fromBackup(Takeover takeover, long epoch, long height) {
+        var backup = takeover.backup();
+        return new Hosting.Wait(takeover.node(), takeover.run(), epoch,
+                                backup == null ? height : Math.min(height, backup.height()), true, backup);
     }
 
     /** Rule 3. */
@@ -290,8 +515,14 @@ public final class OwnershipMaps {
         final List<PlacementEntry>        placed           = new ArrayList<>();
         final List<PlacementEntry>        placementSkipped = new ArrayList<>();
         final List<String>                dropped          = new ArrayList<>();
+        final List<ApplyResult.RegionChange>  regions        = new ArrayList<>();
+        final List<ApplyResult.RegionSkipped> regionsSkipped = new ArrayList<>();
         final List<ApplyResult.Evicted>   evicted          = new ArrayList<>();
-        final List<com.hellblazer.delos.cryptography.Digest> buried = new ArrayList<>();
+        final List<Digest> buried = new ArrayList<>();
+
+        void skip(Object what, ApplyResult.RegionSkipReason reason) {
+            regionsSkipped.add(new ApplyResult.RegionSkipped(what, reason));
+        }
     }
 
     /** The checkpoint of both maps: {@code format}, and every entry in sorted order. */
@@ -309,6 +540,7 @@ public final class OwnershipMaps {
                      if (e.awaited() != null) {
                          record.setAwaited(WaitRecord.newBuilder()
                                                      .setFrom(OwnershipCodec.digest(e.awaited().from()))
+                                                     .setRun(e.awaited().run())
                                                      .setVersion(e.awaited().version()));
                      }
                      checkpoint.addOwned(record);
@@ -338,9 +570,19 @@ public final class OwnershipMaps {
             if (state.evictedBy() != null) {
                 record.setEvictedBy(OwnershipCodec.digest(state.evictedBy()));
             }
+            ownership.confirmed()
+                     .getOrDefault(node, java.util.Collections.emptyNavigableMap())
+                     .forEach((run, backup) -> record.addConfirmed(ConfirmedBackup.newBuilder()
+                                                                                  .setRun(run)
+                                                                                  .setBackup(OwnershipCodec.backup(
+                                                                                  backup))));
             checkpoint.addNodes(record);
         });
-        placement.entries().forEach(e -> checkpoint.addPlacement(OwnershipCodec.placement(e)));
+        placement.entries()
+                 .forEach(e -> checkpoint.addPlacement(OwnershipCodec.placement(e)
+                                                                     .toBuilder()
+                                                                     .setHosting(OwnershipCodec.hosting(
+                                                                     placement.hosting(e.bubble()).orElseThrow()))));
         return checkpoint.build().toByteArray();
     }
 
@@ -377,7 +619,8 @@ public final class OwnershipMaps {
                 require(awaited.hasFrom(), "a wait for no node");
                 require(awaited.getVersion() >= 1 && awaited.getVersion() <= e.getVersion(),
                         "a wait for a move that was not applied");
-                wait = new OwnershipMap.Wait(OwnershipCodec.digest(awaited.getFrom()), awaited.getVersion());
+                wait = new OwnershipMap.Wait(OwnershipCodec.digest(awaited.getFrom()), awaited.getRun(),
+                                             awaited.getVersion());
             }
             maps.ownership.put(id, new OwnershipMap.Owned(OwnershipCodec.digest(e.getOwner()),
                                                           OwnershipCodec.bubble(e.getBubble()), e.getVersion(),
@@ -412,13 +655,17 @@ public final class OwnershipMaps {
             maps.ownership.restore(node, new OwnershipMap.NodeRun(n.getRun(), n.getPadding(), n.getAppliedThrough(),
                                                                   n.getAppliedThroughSeen(), above, closed, silentBy,
                                                                   evictedBy));
+            for (var c : n.getConfirmedList()) {
+                require(c.hasBackup() && maps.ownership.confirmed(node, c.getRun()).isEmpty(), "a run's backup twice");
+                maps.ownership.confirm(node, c.getRun(), OwnershipCodec.backup(c.getBackup()));
+            }
         }
         for (var record : checkpoint.getPlacementList()) {
-            require(record.hasBubble() && record.hasCell() && record.hasNode() && !record.hasChange(),
+            require(record.hasBubble() && record.hasCell() && record.hasNode() && record.hasHosting() && !record.hasChange(),
                     "not an entry of a placement map");
             var entry = OwnershipCodec.placement(record);
             require(maps.placement.get(entry.bubble()).isEmpty(), "a bubble twice");
-            maps.placement.place(entry);
+            maps.placement.place(entry, OwnershipCodec.hosting(record.getHosting()));
         }
         return maps;
     }

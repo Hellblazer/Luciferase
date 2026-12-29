@@ -119,6 +119,81 @@ message PlacementRecord {
     CellKey cell = 2;
     MemberDigest node = 3;
     PlacementChange change = 4;
+    HostingRecord hosting = 5;              // in a checkpoint only
+}
+
+// One backup of a run, named by its tick. `height` is that of the maps in it.
+message BackupRecord {
+    uint64 tick = 1;
+    uint64 height = 2;
+}
+
+// The host waits for the region's state from `run` of `from`. `held`: that run is closed, and the state is in
+// `backup`; without one the host goes on from what the maps hold.
+message RegionWaitRecord {
+    MemberDigest from = 1;
+    fixed64 run = 2;
+    uint64 epoch = 3;
+    uint64 height = 4;
+    bool held = 5;
+    BackupRecord backup = 6;
+}
+
+message HostingRecord {
+    SourceRun run = 1;                      // empty: the host has not opened a run
+    uint64 epoch = 2;
+    RegionWaitRecord awaited = 3;
+}
+
+message RegionEpoch {
+    BubbleId region = 1;
+    uint64 epoch = 2;
+}
+
+// The entity is in another region than the map says.
+message CorrectionRecord {
+    string entity_id = 1;
+    uint64 version = 2;
+    BubbleId region = 3;
+}
+
+message RegionMoveRecord {
+    MemberDigest target = 1;
+    repeated RegionEpoch regions = 2;
+    repeated CorrectionRecord corrections = 3;
+}
+
+message TakenRegion {
+    BubbleId region = 1;
+    MemberDigest target = 2;
+    bool arrived = 3;                       // the backup has the region at its present epoch
+}
+
+message OwedState {
+    string entity_id = 1;
+    uint64 version = 2;
+    EntityStateRecord state = 3;
+}
+
+message TakeoverRecord {
+    MemberDigest node = 1;
+    fixed64 run = 2;
+    BackupRecord backup = 3;                // absent: none was found
+    repeated TakenRegion regions = 4;
+    repeated CorrectionRecord corrections = 5;
+    repeated OwedState states = 6;
+}
+
+message RegionItemsRecord {
+    BackupRecord confirmed = 1;
+    repeated RegionEpoch arrivals = 2;
+    RegionMoveRecord move = 3;
+    repeated TakeoverRecord takeovers = 4;
+}
+
+message ConfirmedBackup {
+    fixed64 run = 1;
+    BackupRecord backup = 2;
 }
 
 message BatchRecord {
@@ -136,6 +211,7 @@ message BatchRecord {
     repeated ArrivalRecord arrivals = 12;
     repeated ReleaseRecord releases = 13;
     repeated SilentRecord silent = 14;
+    RegionItemsRecord regions = 15;
 }
 
 // The state message. It goes from the node that gave the entity away to its owner and is not in the log. Either
@@ -152,6 +228,7 @@ message HandoverStateRecord {
 message WaitRecord {
     MemberDigest from = 1;
     uint64 version = 2;
+    fixed64 run = 3;
 }
 
 message OwnedRecord {
@@ -186,6 +263,7 @@ message NodeRunRecord {
     repeated fixed64 closed = 7;
     MemberDigest silent_by = 8;             // absent: no entry stands against the node since its last beat
     MemberDigest evicted_by = 9;            // absent: not evicted. Present: `run` is closed too
+    repeated ConfirmedBackup confirmed = 10;
 }
 
 message Checkpoint {

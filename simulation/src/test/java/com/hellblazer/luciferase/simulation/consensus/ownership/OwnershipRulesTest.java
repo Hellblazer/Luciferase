@@ -128,7 +128,7 @@ class OwnershipRulesTest {
         open();
         apply(moving(1, A, RUN_A, move("e", 0, A, B, BUBBLE_B)));
         var entry = maps.ownership().owned("e").orElseThrow();
-        assertEquals(new OwnershipMap.Owned(B, BUBBLE_B, 1, A, TestNode.state(1), new OwnershipMap.Wait(A, 1)), entry);
+        assertEquals(new OwnershipMap.Owned(B, BUBBLE_B, 1, A, TestNode.state(1), new OwnershipMap.Wait(A, RUN_A, 1)), entry);
         apply(arriving(9, B, RUN_B, new Arrival("e", 1)));
         apply(moving(1, B, RUN_B, move("e", 1, B, C, BUBBLE_C)));
         entry = maps.ownership().owned("e").orElseThrow();
@@ -164,7 +164,7 @@ class OwnershipRulesTest {
     void aMoveMakesTheNewOwnerWaitForTheSourceAndAWithdrawalForNobody() {
         open();
         apply(moving(1, A, RUN_A, move("e", 0, A, B, BUBBLE_B), move("stays", 0, A, A, BUBBLE_A)));
-        assertEquals(new OwnershipMap.Wait(A, 1), awaited("e"));
+        assertEquals(new OwnershipMap.Wait(A, RUN_A, 1), awaited("e"));
         assertNull(awaited("stays"));
         assertEquals(Set.of("e"), maps.ownership().waiting());
         assertEquals(Set.of("e"), maps.copy().ownership().waiting());
@@ -182,7 +182,7 @@ class OwnershipRulesTest {
         assertEquals(waiting, maps.ownership().owned("e").orElseThrow());
 
         var result = apply(arriving(3, B, RUN_B, new Arrival("e", 1)));
-        assertEquals(List.of(new ApplyResult.Settled("e", B, new OwnershipMap.Wait(A, 1), false)), result.settled());
+        assertEquals(List.of(new ApplyResult.Settled("e", B, new OwnershipMap.Wait(A, RUN_A, 1), false)), result.settled());
         assertEquals(waiting.waitingFor(null), maps.ownership().owned("e").orElseThrow(), "nothing else changes");
         assertTrue(maps.ownership().waiting().isEmpty());
         assertEquals(ApplyResult.SkipReason.NOT_AWAITED, skipped(apply(arriving(4, B, RUN_B, new Arrival("e", 1)))));
@@ -201,11 +201,11 @@ class OwnershipRulesTest {
         assertEquals(ApplyResult.SkipReason.NOT_AWAITED,
                      skipped(apply(releasing(3, A, RUN_A, new Release("own", 2, null)))));
         var own = apply(releasing(4, A, RUN_A, new Release("own", 1, null)));
-        assertEquals(List.of(new ApplyResult.Settled("own", B, new OwnershipMap.Wait(A, 1), true)), own.settled());
+        assertEquals(List.of(new ApplyResult.Settled("own", B, new OwnershipMap.Wait(A, RUN_A, 1), true)), own.settled());
 
         assertEquals(ApplyResult.SkipReason.SOURCE_RUN_CHANGED,
                      skipped(apply(releasing(2, C, RUN_C, new Release("ops", 1, SourceRun.of(RUN_A + 1))))));
-        assertEquals(new OwnershipMap.Wait(A, 1), awaited("ops"));
+        assertEquals(new OwnershipMap.Wait(A, RUN_A, 1), awaited("ops"));
         var operators = apply(releasing(3, C, RUN_C, new Release("ops", 1, SourceRun.of(RUN_A))));
         assertTrue(operators.settled().getFirst().released());
         assertTrue(maps.ownership().waiting().isEmpty());
@@ -230,7 +230,7 @@ class OwnershipRulesTest {
                                    List.of(), 0));
         assertEquals(1, both.settled().size());
         assertEquals(1, both.moved().size());
-        assertEquals(new OwnershipMap.Wait(B, 2), awaited("e"));
+        assertEquals(new OwnershipMap.Wait(B, RUN_B, 2), awaited("e"));
     }
 
     @Test
@@ -241,10 +241,10 @@ class OwnershipRulesTest {
         var entry = maps.ownership().owned("e").orElseThrow();
         assertEquals(C, entry.owner());
         assertEquals(2, entry.version());
-        assertEquals(new OwnershipMap.Wait(A, 1), entry.awaited(), "A still owes it, for the move it made");
+        assertEquals(new OwnershipMap.Wait(A, RUN_A, 1), entry.awaited(), "A still owes it, for the move it made");
         apply(moving(1, B, RUN_B, operators("e", 2, C, RUN_C, A, BUBBLE_A)));
         assertEquals(A, maps.ownership().owned("e").orElseThrow().owner());
-        assertEquals(new OwnershipMap.Wait(A, 1), awaited("e"));
+        assertEquals(new OwnershipMap.Wait(A, RUN_A, 1), awaited("e"));
         assertEquals(ApplyResult.SkipReason.NOT_OWNER, skipped(apply(arriving(2, C, RUN_C, new Arrival("e", 1)))));
         assertEquals(1, apply(arriving(2, A, RUN_A, new Arrival("e", 1))).settled().size());
         // An operator's move of one that nobody waits for makes nobody wait: its source is lost.
@@ -258,7 +258,7 @@ class OwnershipRulesTest {
         apply(moving(1, A, RUN_A, move("e", 0, A, B, BUBBLE_B)));
         apply(opening(A, RUN_A + 1, false, List.of(), 0));
         apply(opening(B, RUN_B + 1, false, List.of(), 0));
-        assertEquals(new OwnershipMap.Wait(A, 1), awaited("e"));
+        assertEquals(new OwnershipMap.Wait(A, RUN_A, 1), awaited("e"));
         var result = apply(batch(B, RUN_B + 1, 1, List.of(), List.of(new Removal("e", 1)), 0));
         assertEquals(1, result.removed().size());
         assertTrue(result.settled().isEmpty(), "the wait goes with the entry");
