@@ -9,9 +9,11 @@
 package com.hellblazer.luciferase.simulation.animals;
 
 import com.google.protobuf.ByteString;
+import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.simulation.consensus.ownership.SavePart;
 import com.hellblazer.luciferase.simulation.consensus.ownership.WorldCut;
 import com.hellblazer.luciferase.simulation.persistence.ClusterSaveFiles;
+import com.hellblazer.luciferase.simulation.persistence.SaveRetention;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -33,6 +35,8 @@ import java.util.function.BiConsumer;
  * own: neither the log nor the animals wait for the disk. The parts of all nodes in one folder make a save
  * ({@link #complete}).
  * <p>
+ * Its own old parts go after each save ({@link SaveRetention}).
+ * <p>
  * Once the part of a last save is written, the file {@value #STOPPED} in the node's directory names its folder.
  */
 final class AnimalSaves implements AutoCloseable {
@@ -44,6 +48,7 @@ final class AnimalSaves implements AutoCloseable {
     private final Path                       directory;
     private final ByteString                 settings;
     private final BiConsumer<String, Object> notes;
+    private final Clock                      clock;
     private final ExecutorService            writer = Executors.newSingleThreadExecutor(
     Thread.ofPlatform().name("saves").factory());
 
@@ -52,17 +57,19 @@ final class AnimalSaves implements AutoCloseable {
      * @param settings  of the world, the same on all nodes
      * @param notes     where to note what became of each part
      */
-    AnimalSaves(Path directory, ByteString settings, BiConsumer<String, Object> notes) {
+    AnimalSaves(Path directory, ByteString settings, BiConsumer<String, Object> notes, Clock clock) {
         this.directory = Objects.requireNonNull(directory, "directory");
         this.settings = Objects.requireNonNull(settings, "settings");
         this.notes = Objects.requireNonNull(notes, "notes");
+        this.clock = Objects.requireNonNull(clock, "clock");
     }
 
     /** Has the part written. A disk that fails costs this save, and not the world that runs. */
     void write(SavePart part) {
         writer.execute(() -> {
+            var now = clock.currentTimeMillis();
             try {
-                var folder = ClusterSaveFiles.write(directory.resolve(SAVES), part, settings).getFileName().toString();
+                var folder = ClusterSaveFiles.write(directory.resolve(SAVES), part, settings, now).getFileName().toString();
                 if (part.last()) {
                     // whole at any moment for one who waits for it
                     var unfinished = Files.writeString(directory.resolve(STOPPED + ".new"), folder + "\n");
@@ -72,8 +79,18 @@ final class AnimalSaves implements AutoCloseable {
             } catch (IOException | RuntimeException e) {
                 log.error("No part of the save at {} in {}", part.height(), directory, e);
                 notes.accept("notSaved", e);
+                return;
             }
+            clearOld(now);
         });
+    }
+
+    private void clearOld(long now) {
+        try {
+            SaveRetention.clearOwn(directory.resolve(SAVES), now);
+        } catch (IOException | RuntimeException e) {
+            log.warn("Old parts of saves stay in {}", directory, e);
+        }
     }
 
     /** The world goes on after a last save. */

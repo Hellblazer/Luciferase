@@ -23,6 +23,7 @@ import com.hellblazer.luciferase.simulation.consensus.ownership.PlacementEntry;
 import com.hellblazer.luciferase.simulation.consensus.ownership.RegionState;
 import com.hellblazer.luciferase.simulation.consensus.ownership.SavePart;
 import com.hellblazer.luciferase.simulation.consensus.ownership.SavedWorld;
+import com.hellblazer.luciferase.simulation.persistence.SaveRetention;
 import com.hellblazer.luciferase.simulation.viz.PredatorPreyGridSimulation;
 import com.hellblazer.luciferase.simulation.viz.PredatorPreyGridSimulation.Config;
 
@@ -61,6 +62,7 @@ import java.util.stream.Collectors;
  * run DIR INDEX [bind=HOST:PORT] [starts=SECONDS] [camera=FILE]   is one node, until it is stopped
  * check DIR [absent=INDEX,...]                                    whether an animal was lost or doubled
  * complete SAVES [mark=NAME]                                      makes saves of the parts of all nodes
+ * clear SAVES                                                     deletes the old ones there ({@link SaveRetention})
  * </pre>
  *
  * A node may be stopped and run again. If the first start fails on some nodes after they have all seen each other, or if all
@@ -153,7 +155,7 @@ public final class AnimalNodeMain {
         this.save = plan.save(world).orElse(null);
         this.config = plan.config(Optional.ofNullable(save), world);
         this.saves = new AnimalSaves(AnimalPlan.node(world, index),
-                                     PredatorPreyGridSimulation.recordOf(config).toByteString(), records::note);
+                                     PredatorPreyGridSimulation.recordOf(config).toByteString(), records::note, clock);
         this.stopFile = new StopFile(AnimalPlan.node(world, index), clock);
         this.regions = new AnimalRegions(config.worldSize(), CELL_EDGE);
     }
@@ -201,6 +203,10 @@ public final class AnimalNodeMain {
                 refuse(options);
                 System.exit(complete(directory, mark) ? 0 : 1);
             }
+            case "clear" -> {
+                refuse(options(rest));
+                SaveRetention.clear(directory).forEach(name -> System.out.println("cleared " + name));
+            }
             default -> usage();
         }
     }
@@ -218,7 +224,8 @@ public final class AnimalNodeMain {
 
     private static void usage() {
         System.err.println("usage: prepare DIR nodes=HOST:PORT,... [from=SAVE] [setting=value...] | run DIR INDEX [bind=HOST:PORT]"
-                           + " [starts=SECONDS] [camera=FILE] | check DIR [absent=INDEX,...] | complete SAVES [mark=NAME]");
+                           + " [starts=SECONDS] [camera=FILE] | check DIR [absent=INDEX,...] | complete SAVES [mark=NAME]"
+                           + " | clear SAVES");
         System.exit(64);
     }
 

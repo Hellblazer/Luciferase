@@ -88,6 +88,16 @@ public final class WorldSaveFiles {
         SafeFiles.replace(to, MANIFEST, Files.readAllBytes(folder.resolve(MANIFEST)));
     }
 
+    /** Deletes the files of a save, the manifest first. */
+    static void delete(Path folder) throws IOException {
+        Files.deleteIfExists(folder.resolve(MANIFEST));
+        try (var files = Files.newDirectoryStream(folder, "{part-*.pb,world.pb}*")) {
+            for (var file : files) {
+                Files.delete(file);
+            }
+        }
+    }
+
     /**
      * Reads the save in {@code folder}, checking every part against the manifest first.
      *

@@ -112,4 +112,5 @@ message NodePart {
     bytes settings = 6;                      // for the manifest, the same in all parts
     bytes maps = 7;                          // the ownership checkpoint at the mark, the same in all parts
     bytes held = 8;                          // a NodeMessageRecord with the node's backup
+    uint64 written_at_millis = 9;            // since 1970, by the node's clock; 0 if not known
 }

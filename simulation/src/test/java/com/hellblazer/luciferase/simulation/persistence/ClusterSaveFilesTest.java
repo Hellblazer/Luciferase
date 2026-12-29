@@ -79,7 +79,7 @@ class ClusterSaveFilesTest {
     }
 
     private Path write(SavePart part) throws IOException {
-        return ClusterSaveFiles.write(saves, part, SETTINGS);
+        return ClusterSaveFiles.write(saves, part, SETTINGS, 1);
     }
 
     private Path whole(int more) throws IOException {
@@ -190,7 +190,7 @@ class ClusterSaveFilesTest {
         assertThrows(IOException.class, () -> ClusterSaveFiles.complete(folder));
 
         Files.delete(folder.resolve(name));
-        ClusterSaveFiles.write(saves, part(B, 1, 9), ByteString.copyFromUtf8("other settings"));
+        ClusterSaveFiles.write(saves, part(B, 1, 9), ByteString.copyFromUtf8("other settings"), 1);
         assertThrows(IOException.class, () -> ClusterSaveFiles.complete(folder));
 
         Files.copy(folder.resolve(ClusterSaveFiles.partName(A)), folder.resolve(ClusterSaveFiles.partName(STRANGER)));
