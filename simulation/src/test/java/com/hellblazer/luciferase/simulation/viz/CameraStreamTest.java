@@ -325,7 +325,7 @@ class CameraStreamTest {
         read.execute(first);
         assertThrows(RuntimeException.class, () -> read.execute(second + "00"), "a byte too many");
         assertThrows(RuntimeException.class, () -> reader().execute("09000000"), "no such kind");
-        assertThrows(RuntimeException.class, () -> reader().execute("0002000000000000" + "00000000"), "another version");
+        assertThrows(RuntimeException.class, () -> reader().execute("0001000000000000" + "00000000"), "another version");
     }
 
     // ---- over the web socket ----

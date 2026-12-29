@@ -6,6 +6,7 @@
 
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { createCameraLink } from './predator-prey-camera-link.js';
 import { cameraMessage, createCameraReader } from './predator-prey-camera-stream.js';
 import { createFlight, createFollower, createReporter, pick } from './predator-prey-camera-control.js';
 import { BODIES } from './predator-prey-grid-bodies.js';
@@ -17,7 +18,6 @@ const BACKGROUND = 0x0a0a1e;
 // A body's scale against the world's edge, before the body-size control: the same as in the view of the whole world.
 const ENTITY_WORLD_FRACTION = 0.01;
 const FLY_SPEED = 60, FAST = 3;         // world units a second, and what Shift makes of it
-const RECONNECT_MS = 2000;
 const NOTICE_MS = 5000;
 const MARK_SPACING = 50;                // world units between the specks that show the camera's own movement
 
@@ -168,47 +168,37 @@ function drawAnimals(now) {
 // Connection
 // ============================================================================
 
-let socket = null;
-let ready = false;              // the welcome has come, so the server can be told where the camera is
 let received = 0;               // bytes since the panel was last brought up to date
 const reporter = createReporter();
 
-function connect() {
-    const scheme = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const reader = createCameraReader();
-    const opened = new WebSocket(`${scheme}//${window.location.host}/ws/camera`);
-    socket = opened;
-    opened.binaryType = 'arraybuffer';
-    opened.onmessage = ({ data }) => {
-        received += data.byteLength;
-        let message;
-        try {
-            message = reader.read(data);
-        } catch (error) {
-            // Without this message the later ones make no sense. A new connection starts with everything in reach.
-            console.error('The camera stream cannot be read:', error);
-            opened.onmessage = null;
-            opened.close();
-            return;
-        }
-        if (message.kind === 'welcome') {
-            applyWelcome(message);
-            reporter.reset();
-            ready = true;
-            element('status-text').textContent = 'Connected';
-        } else {
-            motion.frame(message.entities, performance.now(), message.tick);
-            element('stat-prey').textContent = motion.count('PREY');
-            element('stat-predators').textContent = motion.count('PREDATOR');
-            element('stat-crowded').hidden = !message.crowded;
-        }
-    };
-    opened.onclose = () => {
-        ready = false;
+const link = createCameraLink({
+    home: `${window.location.protocol === 'https:' ? 'wss:' : 'ws:'}//${window.location.host}`,
+    createReader: createCameraReader,
+    open: (address, { onMessage, onClose }) => {
+        const socket = new WebSocket(`${address}/ws/camera`);
+        socket.binaryType = 'arraybuffer';
+        socket.onmessage = ({ data }) => {
+            received += data.byteLength;
+            onMessage(data);
+        };
+        socket.onclose = onClose;
+        return socket;
+    },
+    onWelcome: (welcome) => {
+        applyWelcome(welcome);
+        reporter.reset();
+        element('status-text').textContent = 'Connected';
+    },
+    onUpdate: (message, now) => {
+        motion.frame(message.entities, now, message.tick);
+        element('stat-prey').textContent = motion.count('PREY');
+        element('stat-predators').textContent = motion.count('PREDATOR');
+        element('stat-crowded').hidden = !message.crowded;
+    },
+    onLost: () => {
         element('status-text').textContent = 'Disconnected';
-        setTimeout(connect, RECONNECT_MS);
-    };
-}
+    }
+});
 
 // ============================================================================
 // Getting about
@@ -323,6 +313,7 @@ let frames = 0;
 function animate() {
     requestAnimationFrame(animate);
     const now = performance.now();
+    link.check(now);
     const elapsed = Math.min(now - lastTime, 100);
     lastTime = now;
     if (worldSize > 0) {
@@ -330,8 +321,8 @@ function animate() {
         moveCamera(elapsed);
         controls.update();
         updateMarks();
-        if (ready && socket.readyState === WebSocket.OPEN && reporter.due(camera.position, now)) {
-            socket.send(cameraMessage(camera.position.x, camera.position.y, camera.position.z));
+        if (reporter.due(camera.position, now)) {
+            link.tell(cameraMessage(camera.position.x, camera.position.y, camera.position.z));
         }
     }
     renderer.render(scene, camera);
@@ -346,5 +337,5 @@ function animate() {
     }
 }
 
-connect();
+link.start(performance.now());
 animate();
