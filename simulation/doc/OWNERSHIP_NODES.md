@@ -1,6 +1,6 @@
 # Ownership nodes, one to a machine
 
-**Last Updated**: 2026-12-29
+**Last Updated**: 2026-12-30
 **Status**: Current
 
 `OwnershipNodeMain` runs the world of `OwnershipSimulation` with each node in a process of its own. The nodes find
@@ -82,11 +82,13 @@ On machine `i`, for the first start of a world:
 JAVA_OPTS=-Xmx2g ./ownership-node run world 0 mode=form
 ```
 
-Each start has to say which it is; a node does not work it out from its directory:
+Each start has to say which it is; a node does not work it out from its directory. A command or a service file that
+runs `run` without `mode=` fails at once. Once a node has joined the others, `mode=form` is refused: what starts it again,
+a service file for one, needs `mode=resume`.
 
 | Option | The start |
 | --- | --- |
-| `mode=form` | the first of a new world, and again of a node whose first start ended before its log had started |
+| `mode=form` | the first of a new world, and again of a node whose first start ended before it had joined the others |
 | `mode=resume` | of a node that kept its directory: `blocks`, `blocks.consensus`, `view.votes` and `identity` |
 | `mode=join` | of a node whose block store has been set aside; it gets the log from the others |
 | `others-stopped=N` | with `resume` or `join`, after all the nodes have stopped: node `N` starts the view again |
@@ -118,7 +120,10 @@ their records no longer names it. Then start it again with `mode=resume`:
 ```
 
 It is the same member with the blocks, consensus keys and view votes it had. It refuses to start if one of them is not
-there, and `mode=form` or `mode=join` is refused while a block store is there. Never start a node from an older copy of
+there, and `mode=form` or `mode=join` is refused while a block store is there. `mode=form` is also refused for a node that
+has been in this world (the file `joined` in its directory): it would make its entities a second time. An ownership node
+makes its entities with `mode=form` only, so if node 0's first start fails after the others have got past their view step,
+prepare a new world. Never start a node from an older copy of
 its directory, and never one that has lost `view.votes`: it can vote against what it voted before. A second process on
 the same directory does not start, since the first holds a lock on `identity/lock`. A node that is left out again soon
 after it came back joins again by itself if they tell it, as below, and otherwise has to be started once more. Without a
@@ -149,10 +154,12 @@ with `mode=resume`:
 ./ownership-node run world 1 mode=resume others-stopped=1
 ```
 
-Give `others-stopped` for that start only. A node started with it while the others run asks only node `N`, and node `N`
-started with it then starts a view of its own.
-This brings back the group and its log. The entities were in the memory of the processes, so the world does not come
-back as it was; to measure, prepare a new one. The full stop has been run with `animal-node` and not with these nodes.
+A node goes on once its view holds more than half of the nodes of the plan; one that was told another `N` than most can
+be left in a smaller view, and then gives up and says why. Give `others-stopped` for that start only. A node started with
+it while the others run asks only node `N`, and node `N` started with it then starts a view of its own, and gives up.
+This brings back the group and its log. The entities were in the memory of the processes, and so were the backups that
+each node held of the entities of others, so the world does not come back as it was; to measure, prepare a new one. The
+full stop has been run with `animal-node` and not with these nodes.
 
 The others may also vote out a node that runs but has not answered them for a while. If it asks them, they tell it, and
 it joins them with a new view while its log goes on; its records get a `votedOut` line. It has three attempts of 60
