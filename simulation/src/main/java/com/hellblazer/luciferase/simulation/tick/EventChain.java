@@ -43,7 +43,8 @@ public final class EventChain {
      * @param evaluated          the controller's {@code getTotalEvents()}: an event is counted once, when its evaluation
      *                           first returns or throws, which for one that blocks is when it blocks
      * @param onControllerThread whether the caller is on a thread the controller's events run on, as
-     *                           {@link ControllerThreads#isCurrent()} answers
+     *                           {@link ControllerThreads#isCurrent()} answers. A wait asks once, so the answer must be
+     *                           one that nothing changes while the calling thread waits
      * @param clock              what the waits for the chain are timed by: its {@code nanoTime()} must advance with real
      *                           time
      */
@@ -99,10 +100,14 @@ public final class EventChain {
      */
     public boolean awaitEnd(Duration bound) {
         var deadline = clock.nanoTime() + bound.toNanos();
+        // Asked once: finding out may walk the stack, and only the calling thread, which waits here, changes the answer
+        if (!hasEnded() && onControllerThread.getAsBoolean()) {
+            return false;
+        }
         var interrupted = false;
         try {
             while (!hasEnded()) {
-                if (onControllerThread.getAsBoolean() || clock.nanoTime() - deadline >= 0) {
+                if (clock.nanoTime() - deadline >= 0) {
                     return false;
                 }
                 LockSupport.parkNanos(100_000);

@@ -15,7 +15,9 @@ import java.time.Duration;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -69,6 +71,21 @@ class EventChainTest {
 
         assertTrue(answered.await(30, TimeUnit.SECONDS), "it did not wait out its bound");
         assertFalse(ended.get());
+    }
+
+    /** Whose thread it is does not change while it waits, and finding out may walk its stack: a wait asks once. */
+    @Test
+    void aWaitAsksOnceWhetherItsThreadIsTheControllers() {
+        var counts = new AtomicInteger(); // the event is counted by the fifth time the count is read
+        var asked = new AtomicInteger();
+        var waiting = new EventChain(() -> counts.incrementAndGet() < 5 ? 0 : 1, () -> {
+            asked.incrementAndGet();
+            return false;
+        }, Clock.system());
+        waiting.end();
+
+        assertTrue(waiting.awaitEnd(Duration.ofSeconds(60)));
+        assertEquals(1, asked.get());
     }
 
     @Entity
