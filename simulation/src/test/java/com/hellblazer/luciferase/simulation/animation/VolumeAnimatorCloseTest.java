@@ -1,6 +1,7 @@
 package com.hellblazer.luciferase.simulation.animation;
 
 import com.hellblazer.luciferase.common.time.Clock;
+import com.hellblazer.luciferase.simulation.tick.EventEnds;
 import com.hellblazer.primeMover.runtime.Kairos;
 import org.junit.jupiter.api.Test;
 
@@ -11,7 +12,6 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -197,13 +197,13 @@ class VolumeAnimatorCloseTest {
 
     /**
      * Prime-Mover's stop() does not wait for the frame being evaluated. close() stops the controller only once the
-     * frame is over, and nothing is thrown on the frame's thread.
+     * frame is over, and the frame does not fail.
      */
     @Test
     void closeUnderAFrameThrowsNothingOnItsThread() throws Exception {
         var inFrame = new CountDownLatch(1);
         var release = new CountDownLatch(1);
-        var frameThread = new AtomicReference<Thread>();
+        var held = new AtomicBoolean();
         var uncaught = new CopyOnWriteArrayList<Throwable>();
         var handler = Thread.getDefaultUncaughtExceptionHandler();
         Thread.setDefaultUncaughtExceptionHandler((thread, thrown) -> uncaught.add(thrown));
@@ -218,7 +218,7 @@ class VolumeAnimatorCloseTest {
 
                 @Override
                 public long nanoTime() {
-                    if (Thread.currentThread() != testThread && frameThread.compareAndSet(null, Thread.currentThread())) {
+                    if (Thread.currentThread() != testThread && held.compareAndSet(false, true)) {
                         inFrame.countDown();
                         try {
                             release.await(60, TimeUnit.SECONDS);
@@ -232,13 +232,15 @@ class VolumeAnimatorCloseTest {
             animator.start();
             assertTrue(inFrame.await(60, TimeUnit.SECONDS));
             var controller = VolumeAnimatorTestAccessor.getController(animator);
+            var ends = EventEnds.of(controller); // of the held frame
             try {
                 animator.close(); // gives up waiting: the frame is held
                 assertEquals(0L, controller.getSimulationEnd(), "not stopped under the frame");
             } finally {
                 release.countDown();
             }
-            assertTrue(frameThread.get().join(Duration.ofSeconds(60)));
+            ends.await();
+            assertEquals(List.of(), ends.failures(), "the held frame ran to its end without throwing");
             var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60);
             while (controller.getSimulationEnd() == 0) {
                 assertTrue(System.nanoTime() < deadline, "the controller was left running");

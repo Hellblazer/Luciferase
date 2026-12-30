@@ -303,7 +303,7 @@ class CrossProcessMigrationEndingTest {
         assertTrue(await(migration.migrate(id, ENTITY, a, b)).success());
     }
 
-    /** The controller does not count an event that threw; stop() stops it all the same. */
+    /** An event that threw is over, although its thread goes on to run others: stop() stops the controller. */
     @Test
     void stopStopsTheControllerAfterAMigrationThrew() throws Exception {
         b.onAdd = () -> {

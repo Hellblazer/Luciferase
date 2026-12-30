@@ -938,10 +938,13 @@ class SimulationBubbleTest {
                 controller.stop();
                 stopped.countDown();
             });
+            var ends = EventEnds.of(simulation.getController());
 
             simulation.start();
 
             assertTrue(stopped.await(60, TimeUnit.SECONDS), "the controller was left running");
+            ends.await();
+            assertEquals(List.of(), ends.failures(), "the tick that shut its bubble down did not fail");
             assertEquals(List.of(), uncaught);
         } finally {
             Thread.setDefaultUncaughtExceptionHandler(handler);
@@ -1102,12 +1105,13 @@ class SimulationBubbleTest {
     void restartWhileATickIsInFlightRunsOneChain() throws Exception {
         var uncaught = new CopyOnWriteArrayList<Throwable>();
         var handler = Thread.getDefaultUncaughtExceptionHandler();
-        // Prime-Mover evaluates events on threads of its own: what escapes one reaches nobody but this handler
+        // A tick that fails is logged, and seen by a listener below; only what escapes the event loop reaches this
         Thread.setDefaultUncaughtExceptionHandler((thread, thrown) -> uncaught.add(thrown));
         var parking = new ParkingBehavior(new RandomWalkBehavior(new Random(42), 5.0f, 10.0f, 0.1f,
                                                                  WorldBounds.DEFAULT), 0);
         try {
             simulation = new SimulationBubble(bubble, parking, 16L);
+            var ends = EventEnds.of(simulation.getController());
             simulation.start();
             assertTrue(parking.parked.await(60, TimeUnit.SECONDS));
 
@@ -1126,6 +1130,7 @@ class SimulationBubbleTest {
                        ticks + " ticks in " + simulatedMs + " ms of simulated time");
             simulation.setStopWaitForTesting(Duration.ofSeconds(60));
             simulation.stop();
+            assertEquals(List.of(), ends.failures(), "no tick failed");
             assertEquals(List.of(), uncaught);
         } finally {
             parking.release.countDown();
@@ -1134,8 +1139,8 @@ class SimulationBubbleTest {
     }
 
     /**
-     * shutdown() does not stop the controller under a tick that is still in flight: Prime-Mover would then throw on the
-     * tick's thread ({@code Devi.java:678}).
+     * shutdown() does not stop the controller under a tick that is still in flight: Prime-Mover's stop() does not wait
+     * for it, so the stop is made once the tick has returned.
      */
     @Test
     void shutdownLeavesTheControllerToATickStillInFlight() throws Exception {
@@ -1155,11 +1160,13 @@ class SimulationBubbleTest {
                 controller.stop();
             });
 
+            var ends = EventEnds.of(simulation.getController()); // of the held tick
             simulation.shutdown(); // gives up: the tick is held
             assertEquals(0, stops.get(), "no controller is stopped under a tick in flight");
             parking.release.countDown();
 
-            assertTrue(parking.thread.join(Duration.ofSeconds(60)));
+            ends.await();
+            assertEquals(List.of(), ends.failures(), "the held tick ran to its end without throwing");
             await().atMost(Duration.ofSeconds(60)).until(() -> stops.get() == 1);
             assertEquals(List.of(), uncaught);
         } finally {
