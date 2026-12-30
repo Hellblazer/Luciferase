@@ -31,7 +31,7 @@ import static org.junit.jupiter.api.Assertions.*;
  * Source pins for the cube root in the GPU readers (Luciferase-r8jrw). Headless: no GPU, no OpenCL, no GL.
  *
  * <p>The OpenCL kernel runs only where there is a GPU, and the GLSL shader is compiled by glslangValidator in the
- * "GPU Shader Validation" workflow, which also runs it under Mesa software GL 4.5 in a best-effort step (this laptop
+ * "GPU Shader Validation" workflow, which also runs it under Mesa software GL 4.5 in a gating step (this laptop
  * has GL 4.1, and the compute shader needs 4.3). What can be checked without running either is that the text they carry means
  * what the CPU reader means. These tests parse the cube-root table and the Bey child cases out of both sources and
  * evaluate them against {@link ESVTChildGeometry}, and pin the structure that carries the vertices through the

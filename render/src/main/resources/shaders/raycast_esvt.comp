@@ -13,8 +13,8 @@
  *
  * Based on CPU implementation in ESVTTraversal.java
  *
- * Status: compiled by glslang (validate-shaders) and by Mesa (mesa-software-test, gating step). The best-effort step
- * of that job runs ESVTGPUIntegrationTest, which renders a voxel-built sphere (a cube root tree) from five cameras
+ * Status: compiled by glslang (validate-shaders) and by Mesa (mesa-software-test, gl-software step). The ESVT step
+ * of that job, which gates it too, runs ESVTGPUIntegrationTest, which renders a voxel-built sphere (a cube root tree) from five cameras
  * and compares the lit pixels with the CPU reader's hits. ESVTCubeRootSourcePinTest and ESVTShaderSourcePinTest pin
  * its text. It needs GL 4.3; macOS stops at 4.1.
  */

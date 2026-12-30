@@ -74,7 +74,7 @@ Test methods in `esvo/validation/ESVOReferenceValidationTest.java` (six, as of 2
 - `testCriticalBugChildIndexing()`: passed in September 2025
 - `testCriticalBugNodeStructure()`: passed in September 2025
 
-The sibling class `ESVOAlgorithmValidationTest` is `@Disabled` (pending gpu-framework integration). It is not part of the guardrail set. `ESVOCrossValidationTest` was removed: its OpenCL runner returned an empty array and reported itself unavailable, so its three disabled tests could not fail.
+The sibling class `ESVOAlgorithmValidationTest` is not part of the guardrail set; it compares the OpenCL kernel with the CPU reader and needs `RUN_GPU_TESTS=true` for the kernel half (checked 2026-12-23). `ESVOCrossValidationTest` was removed: its OpenCL runner returned an empty array and reported itself unavailable, so its three disabled tests could not fail.
 
 These tests serve as regression protection for the unified architecture.
 
