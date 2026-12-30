@@ -76,7 +76,7 @@ trap stop_nodes EXIT
 "$BUNDLE/ownership-node" prepare "$WORLD" "nodes=$ADDRESSES" ${SETTINGS[@]+"${SETTINGS[@]}"} > "$OUT/prepare.log" 2>&1
 
 for ((i = 0; i < NODES; i++)); do
-    JAVA_OPTS="${JAVA_OPTS:--Xmx1g}" "$BUNDLE/ownership-node" run "$WORLD" "$i" > "$OUT/node-$i.log" 2>&1 &
+    JAVA_OPTS="${JAVA_OPTS:--Xmx1g}" "$BUNDLE/ownership-node" run "$WORLD" "$i" mode=form > "$OUT/node-$i.log" 2>&1 &
     PIDS+=("$!")
 done
 

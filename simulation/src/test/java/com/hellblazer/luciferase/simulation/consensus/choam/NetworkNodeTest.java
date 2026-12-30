@@ -4,7 +4,17 @@
 package com.hellblazer.luciferase.simulation.consensus.choam;
 
 import com.hellblazer.delos.archipelago.EndpointProvider;
+import com.hellblazer.delos.context.DynamicContext;
+import com.hellblazer.delos.context.ViewChange;
+import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
+import com.hellblazer.delos.fireflies.View;
+import java.util.function.UnaryOperator;
+import java.util.concurrent.CountDownLatch;
+import java.lang.reflect.Proxy;
+import java.lang.reflect.InvocationTargetException;
+import com.hellblazer.delos.utils.Threads;
+import com.hellblazer.delos.stereotomy.KERL;
 import com.hellblazer.delos.utils.Utils;
 import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.simulation.consensus.ownership.ApplyFailure;
@@ -28,18 +38,22 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import java.util.stream.LongStream;
 import java.util.stream.Stream;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -104,6 +118,9 @@ class NetworkNodeTest {
         }
     }
 
+    /** What the members made from now on use in place of their key event logs. */
+    private UnaryOperator<KERL.AppendKERL> around = UnaryOperator.identity();
+
     /** A member of the group of this test: a node with what it was made of. */
     private final class Member {
         private final int               index;
@@ -112,6 +129,8 @@ class NetworkNodeTest {
         private final DiskIdentity      disk;
         private final NetworkNode       node;
         private volatile Runnable       votedOut = () -> {
+        };
+        private volatile Consumer<Set<Digest>> viewed = members -> {
         };
         private       boolean           closed;
 
@@ -122,11 +141,11 @@ class NetworkNodeTest {
             this.log = new ChoamOwnershipLog(files, Duration.ofSeconds(5));
             log.subscribe(ledger);
             log.checkpointed(ledger);
-            this.disk = DiskIdentity.load(WorldPlan.keys(home), new SecureRandom(), WatchedIdentity.PASSWORD);
+            this.disk = DiskIdentity.load(WorldPlan.keys(home), new SecureRandom(), WatchedIdentity.PASSWORD, around);
             var made = false;
             try {
-                this.node = new NetworkNode(plan, index, disk.member(), home, null, mode, rejoin, log, members -> {
-                }, (from, message) -> {
+                this.node = new NetworkNode(plan, index, disk.member(), home, null, mode, rejoin, log,
+                                            members -> viewed.accept(members), (from, message) -> {
                 }, () -> votedOut.run(), Clock.system());
                 log.attach(node);
                 made = true;
@@ -196,11 +215,229 @@ class NetworkNodeTest {
 
     @Test
     @Timeout(60)
-    void onlyAResumedNodeCanBeToldThatTheOthersAreStopped() throws IOException {
+    void aNodeResumesOnlyWithItsStoreItsConsensusKeysAndItsVotes() throws IOException {
+        member(0, NetworkNode.StartMode.FORM).close();
+        member(0, NetworkNode.StartMode.RESUME).close();
+
+        for (var needed : List.of("blocks.consensus", "view.votes")) {
+            var there = node(0).resolve(needed);
+            var aside = directory.resolve(needed + ".aside");
+            Files.move(there, aside);
+            var refused = assertThrows(IllegalStateException.class, () -> member(0, NetworkNode.StartMode.RESUME),
+                                       needed);
+            assertTrue(refused.getMessage().contains(needed), refused.getMessage());
+            assertTrue(!Files.exists(there), "a refused start writes nothing");
+            Files.move(aside, there);
+        }
+        member(0, NetworkNode.StartMode.RESUME).close();
+    }
+
+    /** What the view tells comes on its own threads, also while the node closes. */
+    @Test
+    @Timeout(60)
+    void aClosedNodeHandsNoViewToChoamAndItsViewHasEnded() throws Exception {
+        var members = form();
+        var seen = new CopyOnWriteArrayList<Set<Digest>>();
+        members.getFirst().viewed = seen::add;
+        var node = members.getFirst().node;
+        var change = new ViewChange(node.view().getContext(), DigestAlgorithm.DEFAULT.getOrigin(), List.of(),
+                                    List.of());
+        node.feed(change);
+        assertEquals(1, seen.size(), "a change of the view it has is handed on");
+
+        members.forEach(Member::close);
+
+        for (var member : members) {
+            assertTrue(member.node.view().awaitTermination(Duration.ZERO), "node " + member.index + " view threads");
+        }
+        node.feed(change);
+        assertEquals(1, seen.size(), "nothing is handed to a CHOAM that is closed");
+    }
+
+    /** The launcher shuts the key event log down after this, and the view's threads read it. */
+    @Test
+    @Timeout(60)
+    void closeWaitsForAThreadOfTheViewThatReadsTheKeyEventLog() throws Exception {
+        var armed = new AtomicBoolean();
+        var held = new CountDownLatch(1);
+        var letGo = new CountDownLatch(1);
+        around = kerl -> holdingAViewThread(kerl, armed, held, letGo);
+        var first = member(0, NetworkNode.StartMode.FORM);
+        around = UnaryOperator.identity();
+        var members = new ArrayList<>(List.of(first));
+        for (int i = 1; i < MEMBERS; i++) {
+            members.add(member(i, NetworkNode.StartMode.FORM));
+        }
+        start(members, false);
+        await("the views", () -> members.stream().allMatch(m -> m.node.members().size() == MEMBERS));
+        armed.set(true);
+        members.getLast().close(); // the others change their view, and read the log for it
+        assertTrue(held.await(30, TimeUnit.SECONDS), "a thread of the view has read the log");
+
+        var closing = Thread.ofVirtual().start(first.node::close);
+        try {
+            // a slow host can only make this pass
+            assertFalse(closing.join(Duration.ofSeconds(5)), "close returned with that thread at work");
+        } finally {
+            letGo.countDown();
+        }
+        assertTrue(closing.join(Duration.ofSeconds(30)), "close returns once the thread is done");
+    }
+
+    /** The first call on the log that a thread of a view makes, once armed, stays until it is let go. */
+    private static KERL.AppendKERL holdingAViewThread(KERL.AppendKERL kerl, AtomicBoolean armed, CountDownLatch held,
+                                                      CountDownLatch letGo) {
+        return (KERL.AppendKERL) Proxy.newProxyInstance(KERL.AppendKERL.class.getClassLoader(),
+                                                        new Class<?>[] { KERL.AppendKERL.class },
+                                                        (proxy, method, arguments) -> {
+            var stack = Thread.currentThread().getStackTrace();
+            var ofAView = Arrays.stream(stack).anyMatch(f -> f.getClassName().startsWith(View.class.getName()))
+                          && Arrays.stream(stack).anyMatch(f -> f.getClassName().startsWith(Threads.class.getName()));
+            if (ofAView && armed.compareAndSet(true, false)) {
+                held.countDown();
+                // the view interrupts its threads as it stops, and this one is in the middle of a read
+                while (letGo.getCount() > 0) {
+                    try {
+                        letGo.await();
+                    } catch (InterruptedException e) {
+                        // go on waiting
+                    }
+                }
+            }
+            try {
+                return method.invoke(kerl, arguments);
+            } catch (InvocationTargetException e) {
+                throw e.getCause();
+            }
+        });
+    }
+
+    /** E6: the view's listeners run late, and one change can come after the next has been made. */
+    @Test
+    @Timeout(60)
+    void aViewChangeThatIsNoLongerTheViewIsDropped() throws Exception {
+        var members = form();
+        var seen = new CopyOnWriteArrayList<Set<Digest>>();
+        var first = members.getFirst();
+        first.viewed = seen::add;
+        DynamicContext<com.hellblazer.delos.membership.Member> stale = DynamicContext.<com.hellblazer.delos.membership.Member>newBuilder()
+                                                                                    .setCardinality(MEMBERS)
+                                                                                    .build();
+        stale.activate(first.disk.member()); // one member of the four that the view has
+        var before = first.node.members();
+
+        first.node.feed(new ViewChange(stale, DigestAlgorithm.DEFAULT.getOrigin(), List.of(), List.of()));
+
+        assertEquals(List.of(), seen);
+        assertEquals(before, first.node.members());
+    }
+
+    @Test
+    @Timeout(60)
+    void aMemberRestartedWithItsStoreRejoinsTheGroupThatRuns() throws Exception {
+        var members = form();
+        var before = submit(members.getLast(), members);
+        members.getFirst().close(); // the first of the plan, which started the group
+        await("the others to leave it out", () -> members.subList(1, MEMBERS).stream().allMatch(
+        m -> m.node.installedView().members().size() == MEMBERS - 1));
+
+        var back = member(0, NetworkNode.StartMode.RESUME);
+        back.node.startView();
+        await("it to be in the view of all", () -> Stream.concat(Stream.of(back), members.subList(1, MEMBERS).stream())
+                                                         .allMatch(m -> m.node.members().size() == MEMBERS));
+        back.node.choam().start();
+        await("it to take part", () -> back.node.choam().active());
+
+        var all = List.of(back, members.get(1), members.get(2), members.get(3));
+        var after = submit(back, all);
+        assertTrue(back.ledger.decided.containsAll(List.of(before, after)), back.ledger.decided.toString());
+    }
+
+    @Test
+    @Timeout(60)
+    void aStoppedGroupStartsAgainFromAnotherNodeWhenTheFirstLostItsStore() throws Exception {
+        var members = form();
+        var before = submit(members.get(1), members);
+        members.forEach(Member::close);
+        Files.delete(node(0).resolve("blocks"));
+        deleteTree(node(0).resolve("blocks.consensus"));
+
+        var again = new ArrayList<Member>();
+        again.add(member(0, NetworkNode.StartMode.JOIN));
+        for (int i = 1; i < MEMBERS; i++) {
+            again.add(member(i, NetworkNode.StartMode.RESUME));
+        }
+        again.getFirst().node.startView();
+        again.subList(1, MEMBERS).forEach(m -> m.node.startViewAfterFullStop(1));
+        await("the views", () -> again.stream().allMatch(m -> m.node.members().size() == MEMBERS));
+        again.forEach(m -> m.node.choam().start());
+        await("CHOAM", () -> again.stream().allMatch(m -> m.node.choam().active()));
+
+        var after = submit(again.getFirst(), again);
+        assertTrue(again.getFirst().ledger.decided.containsAll(List.of(before, after)),
+                   again.getFirst().ledger.decided.toString());
+    }
+
+    @Test
+    @Timeout(60)
+    void aNodeThatCannotMakeItsNewViewHasNoViewAndReportsTheVote() throws Exception {
+        var member = member(0, NetworkNode.StartMode.FORM, new NetworkNode.Rejoin(2, Duration.ofSeconds(60)));
+        member.node.startView();
+        await("its view", () -> member.node.installedView() != null);
+        var reports = new AtomicInteger();
+        member.votedOut = reports::incrementAndGet;
+        member.node.views = () -> {
+            throw new IllegalStateException("no view to be had");
+        };
+
+        member.node.comeBack();
+
+        assertEquals(1, reports.get(), "reported, though no new view could be made");
+        assertNull(member.node.installedView(), "the view it was voted out of is not handed out");
+        assertTrue(member.node.failure().isCompletedExceptionally());
+        assertTrue(member.node.failure().exceptionNow().getMessage().contains("in 2 attempts"),
+                   member.node.failure().exceptionNow().getMessage());
+    }
+
+    /** Voted out again before it was back in: that is one more attempt, not the first of a new row. */
+    @Test
+    @Timeout(60)
+    void theAttemptsDoNotStartOverWhenTheNewViewIsVotedOutToo() throws Exception {
+        var member = member(0, NetworkNode.StartMode.JOIN, new NetworkNode.Rejoin(1, Duration.ofSeconds(60)));
+        member.node.startView(); // nobody answers, so no attempt ends
+
+        member.node.comeBack();
+        assertTrue(!member.node.failure().isDone(), "one attempt is under way");
+        member.node.comeBack();
+
+        assertTrue(member.node.failure().isDone(), "the one attempt is used up");
+        assertEquals(2, member.node.votedOutCount());
+    }
+
+    @Test
+    @Timeout(60)
+    void aReportThatThrowsDoesNotStopTheAttemptToJoin() throws Exception {
+        var member = member(0, NetworkNode.StartMode.JOIN, new NetworkNode.Rejoin(1, Duration.ofSeconds(60)));
+        member.node.startView();
+        var first = member.node.view();
+        member.votedOut = () -> {
+            throw new IllegalStateException("it cannot be written down");
+        };
+
+        assertDoesNotThrow(member.node::comeBack);
+
+        assertNotSame(first, member.node.view(), "a new view is on its way");
+        assertTrue(!member.node.failure().isDone());
+    }
+
+    @Test
+    @Timeout(60)
+    void aStoppedGroupIsStartedByANodeThatKeptItsStore() throws IOException {
         var form = member(0, NetworkNode.StartMode.FORM);
-        assertThrows(IllegalStateException.class, () -> form.node.startView(true));
+        assertThrows(IllegalStateException.class, () -> form.node.startViewAfterFullStop(0));
         var join = member(1, NetworkNode.StartMode.JOIN);
-        assertThrows(IllegalStateException.class, () -> join.node.startView(true));
+        assertThrows(IllegalStateException.class, () -> join.node.startViewAfterFullStop(1));
+        assertThrows(IndexOutOfBoundsException.class, () -> join.node.startViewAfterFullStop(MEMBERS));
     }
 
     @Test
@@ -213,16 +450,21 @@ class NetworkNodeTest {
 
     @Test
     @Timeout(60)
-    void aLogThatFailsFailsTheNode() throws IOException {
+    void aLogThatFailsFailsTheNode() throws Exception {
         var member = member(0, NetworkNode.StartMode.FORM);
         assertTrue(!member.node.failure().isDone());
         member.ledger.unreadable = true;
+        var told = new CompletableFuture<Boolean>();
+        member.node.failure()
+              .whenComplete((done, e) -> told.complete(member.log.lock().isHeldByCurrentThread()));
 
         member.log.restore(new byte[0], 4);
 
+        await("the node's failure", () -> member.node.failure().isDone());
         assertTrue(member.node.failure().isCompletedExceptionally(), "the launcher is told to exit");
         assertTrue(member.node.failure().exceptionNow().getMessage().contains("height 4"),
                    member.node.failure().exceptionNow().getMessage());
+        assertEquals(false, told.get(10, TimeUnit.SECONDS), "who is told does not hold the log up");
     }
 
     @Test
@@ -249,7 +491,7 @@ class NetworkNodeTest {
             nothingYet.set(out.node.installedView() == null);
             told.set(true);
         };
-        out.node.comeBack(); // as its view does when the others have told it
+        tellVotedOut(out.node);
 
         assertTrue(told.get());
         assertTrue(nothingYet.get(), "the new view has not installed one, and the old one's is not handed out");
@@ -264,6 +506,18 @@ class NetworkNodeTest {
 
         var after = submit(out, members);
         assertTrue(out.ledger.decided.containsAll(List.of(before, after)), out.ledger.decided.toString());
+
+        // the new view hands its changes to CHOAM, as the first did
+        members.getFirst().close();
+        await("the next change to reach its CHOAM", () -> out.node.members().size() == MEMBERS - 1);
+    }
+
+    /** What a view does when the others tell it that they have voted it out. */
+    @SuppressWarnings("unchecked")
+    private static void tellVotedOut(NetworkNode node) throws ReflectiveOperationException {
+        var field = View.class.getDeclaredField("votedOut");
+        field.setAccessible(true);
+        ((CompletableFuture<Digest>) field.get(node.view())).complete(node.id());
     }
 
     @Test
@@ -325,10 +579,10 @@ class NetworkNodeTest {
         return members;
     }
 
-    private void start(List<Member> members, boolean othersStopped) {
+    private void start(List<Member> members, boolean allStopped) {
         members.forEach(m -> {
-            if (othersStopped) {
-                m.node.startView(true);
+            if (allStopped) {
+                m.node.startViewAfterFullStop(0);
             } else {
                 m.node.startView();
             }
@@ -339,7 +593,11 @@ class NetworkNodeTest {
     }
 
     private Member member(int index, NetworkNode.StartMode mode) throws IOException {
-        var member = new Member(index, mode, NetworkNode.Rejoin.STANDARD);
+        return member(index, mode, NetworkNode.Rejoin.STANDARD);
+    }
+
+    private Member member(int index, NetworkNode.StartMode mode, NetworkNode.Rejoin rejoin) throws IOException {
+        var member = new Member(index, mode, rejoin);
         started.add(member);
         return member;
     }

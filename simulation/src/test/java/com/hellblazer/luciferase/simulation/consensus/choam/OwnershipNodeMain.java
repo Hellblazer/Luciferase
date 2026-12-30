@@ -48,7 +48,8 @@ import java.util.stream.Collectors;
  *
  * <pre>
  * prepare DIR nodes=HOST:PORT,HOST:PORT,... [entities=N] [gossip=MS] ...   makes the plan and the nodes' identities
- * run DIR INDEX [settle=SECONDS] [starts=SECONDS] [bind=HOST:PORT]         is one node, until it is stopped or done
+ * run DIR INDEX mode=form|join|resume [others-stopped=INDEX] [settle=SECONDS] [starts=SECONDS] [bind=HOST:PORT]
+ *                                                                          is one node, until it is stopped or done
  * check DIR [clocks=MS] [absent=INDEX,...] [RECORDS...]                    puts the nodes' records together
  * </pre>
  *
@@ -93,7 +94,8 @@ final class OwnershipNodeMain {
     }
 
     private static void usage() {
-        System.err.println("usage: prepare DIR nodes=HOST:PORT,... [name=value...] | run DIR INDEX [name=value...]"
+        System.err.println("usage: prepare DIR nodes=HOST:PORT,... [name=value...] | run DIR INDEX mode=form|join|resume"
+                           + " [others-stopped=INDEX] [settle=SECONDS] [starts=SECONDS] [bind=HOST:PORT]"
                            + " | check DIR [clocks=MS] [absent=INDEX,...] [RECORDS...]");
         System.exit(64);
     }
@@ -191,6 +193,8 @@ final class OwnershipNodeMain {
         private final Duration                 settle;
         private final Duration                 starts;
         private final int                      start;
+        /** What the deployment says of this start. */
+        private final NodeStart                told;
         private final NodeRecords              records;
         private final Digest                   self;
         private final CountDownLatch           stop     = new CountDownLatch(1);
@@ -202,6 +206,7 @@ final class OwnershipNodeMain {
         private final AtomicLong               threadLate = new AtomicLong();
         private volatile boolean               moving;
         private volatile NetworkNode           network;
+        private volatile MemberReports         reports;
         private volatile boolean               failed;
         /** Why the file that ends the run could not be read the last time, so that it is said once. */
         private       String                   unreadable;
@@ -215,6 +220,7 @@ final class OwnershipNodeMain {
             this.index = index;
             this.directory = world.resolve("node-" + index);
             this.self = plan.sites().get(index).id();
+            this.told = NodeStart.from(options);
             this.bind = options.remove("bind");
             this.settle = Duration.ofSeconds(number(options, "settle", 30));
             this.starts = Duration.ofSeconds(number(options, "starts", 120));
@@ -269,14 +275,17 @@ final class OwnershipNodeMain {
                 node = new PointNode(records, new Incarnation(self, start), log, new SecureRandom().nextLong(),
                                          PointNode.Fault.NONE, this::send, steering(), plan.recovery());
                 var receiver = node;
-                member = new NetworkNode(plan.group(), index,
-                                         DiskIdentity.load(WorldPlan.keys(directory), new SecureRandom(),
-                                                           WatchedIdentity.PASSWORD).member(), directory, bind,
-                                         start > 0 ? NetworkNode.StartMode.RESUME : NetworkNode.StartMode.FORM,
+                // the identity first: it holds the directory against a second process of this node
+                var identity = DiskIdentity.load(WorldPlan.keys(directory), new SecureRandom(),
+                                                 WatchedIdentity.PASSWORD);
+                told.prepare(directory);
+                member = new NetworkNode(plan.group(), index, identity.member(), directory, bind, told.mode(),
                                          NetworkNode.Rejoin.STANDARD, log, this::viewed,
                                          (from, message) -> sound(() -> receiver.receive(from, message)),
                                          () -> records.write("votedOut"), Clock.system());
                 network = member;
+                reports = new MemberReports(member::behindTheStores, member::halted,
+                                            (what, value) -> records.write(what, "value", value));
                 if (begin(node, member)) {
                     end(node);
                 }
@@ -324,10 +333,12 @@ final class OwnershipNodeMain {
         /** @return whether the entities move now; not if the process has been told to stop */
         private boolean begin(PointNode node, NetworkNode member) {
             var all = Set.copyOf(plan.members());
-            member.startView(start > 0);
-            if (!reach("view", () -> start > 0 ? member.members().contains(self) : member.members().equals(all))) {
+            var forms = told.mode() == NetworkNode.StartMode.FORM; // then it makes its entities
+            told.startView(member);
+            if (!reach("view", () -> forms ? member.members().equals(all) : member.members().contains(self))) {
                 return false;
             }
+            told.choamStarts(directory);
             member.choam().start();
             if (!reach("active", () -> member.choam().active())) {
                 return false;
@@ -337,7 +348,7 @@ final class OwnershipNodeMain {
             if (!reach("open", node::open)) {
                 return false;
             }
-            if (start == 0) {
+            if (forms) {
                 records.created(populate(node));
             }
             // before that an entity could leave for a node that has not begun
@@ -372,8 +383,10 @@ final class OwnershipNodeMain {
 
         /** @return false if the process has been told to stop */
         private boolean reach(String phase, BooleanSupplier condition) {
+            // a node that is behind the others' stores, or has halted, may never get there, and says so meanwhile
+            var reached = reports.watching(condition);
             var there = Utils.waitForCondition((int) starts.toMillis(), 20,
-                                               () -> stop.getCount() == 0 || condition.getAsBoolean());
+                                               () -> stop.getCount() == 0 || reached.getAsBoolean());
             if (!there) {
                 throw new IllegalStateException("Not " + phase + " after " + starts);
             }
@@ -442,6 +455,7 @@ final class OwnershipNodeMain {
         }
 
         private void sample(PointNode node, NetworkNode member) {
+            reports.look();
             var now = System.nanoTime();
             var cpu = system().getProcessCpuTime();
             var traffic = traffic();

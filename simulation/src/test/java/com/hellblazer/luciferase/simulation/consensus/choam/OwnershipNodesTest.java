@@ -164,7 +164,7 @@ class OwnershipNodesTest {
                                                               "10000")));
         // the last one first: the others wait for the one that starts the group
         for (int i = NODES - 1; i >= 0; i--) {
-            start(i);
+            start(i, "form");
         }
         await("the nodes to begin", () -> all(i -> records(i).stream().anyMatch(l -> l.contains("\"moving\""))));
         await("entities to cross to every node", () -> all(i -> handedOver(records(i)) > 2));
@@ -175,7 +175,7 @@ class OwnershipNodesTest {
         var before = handedOver(records(0));
         await("entities to go on crossing without it", () -> handedOver(records(0)) > before);
 
-        start(killed);
+        start(killed, "resume");
         await("the others to take it back", () -> all(i -> lastView(i).contains(killed)));
         await("it to begin again", () -> records(killed, 1).stream().anyMatch(l -> l.contains("\"moving\"")));
         var back = newestCommittee();
@@ -308,12 +308,13 @@ class OwnershipNodesTest {
         assertEquals(0, kill.waitFor(), "kill -" + name);
     }
 
-    private void start(int index) throws IOException {
+    private void start(int index, String mode) throws IOException {
         var log = directory(index).resolve("output.log").toFile();
         processes.put(index, new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin", "java").toString(),
                                                 "-Xmx384m", "-cp", System.getProperty("java.class.path"),
                                                 OwnershipNodeMain.class.getName(), "run", world.toString(),
-                                                Integer.toString(index), "settle=45").redirectErrorStream(true)
+                                                Integer.toString(index), "mode=" + mode,
+                                                "settle=45").redirectErrorStream(true)
                                                                                     .redirectOutput(
                                                                                     ProcessBuilder.Redirect.appendTo(log))
                                                                                     .start());
