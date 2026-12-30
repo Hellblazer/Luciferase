@@ -78,8 +78,8 @@ import java.util.stream.Stream;
  * its consensus keys and what it has voted on. It may start again only after the others have left it out of their views.
  * The deployment tells it at each start which {@link StartMode} applies, and it refuses one that its directory
  * contradicts. After a stop of the whole group the deployment also says which node starts the view again
- * ({@link #startViewAfterFullStop}). CHOAM's {@code Session} keeps what it knows of its transactions under {@code user.home}, so the launcher
- * of a process sets that for the node it runs.
+ * ({@link #startViewAfterFullStop}). CHOAM's {@code Session} keeps what it knows of its transactions under
+ * {@code user.home}, so the launcher of a process sets that for the node it runs.
  * <p>
  * The others may also vote it out while it runs, when it has not answered them for a while. Its view takes no more part
  * then, and if they tell it ({@link View#votedOut()}), it stops that one and joins them with a new one, as often as its
@@ -444,8 +444,8 @@ public final class NetworkNode implements GroupMember, AutoCloseable {
 
     /**
      * Another service between the members, over the same connections, for what need not go through the
-     * {@link OwnershipNode}. To be opened on every member before {@link #startView}
-     * or {@link #startViewAfterFullStop}.
+     * {@link OwnershipNode}. To be opened on every member before {@link #startView} or
+     * {@link #startViewAfterFullStop}.
      *
      * @param name     of the service, the same on all members
      * @param receiver told of each message that comes, with the member it is from; on a thread of the connection

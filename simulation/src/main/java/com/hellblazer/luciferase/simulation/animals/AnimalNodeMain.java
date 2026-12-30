@@ -237,8 +237,9 @@ public final class AnimalNodeMain {
     }
 
     private static void usage() {
-        System.err.println("usage: prepare DIR nodes=HOST:PORT,... [from=SAVE] [setting=value...] | run DIR INDEX mode=form|join|resume"
-                           + " [others-stopped=INDEX] [bind=HOST:PORT] [starts=SECONDS] [camera=FILE] | check DIR [absent=INDEX,...] | complete SAVES [mark=NAME]"
+        System.err.println("usage: prepare DIR nodes=HOST:PORT,... [from=SAVE] [setting=value...]"
+                           + " | run DIR INDEX mode=form|join|resume [others-stopped=INDEX] [bind=HOST:PORT]"
+                           + " [starts=SECONDS] [camera=FILE] | check DIR [absent=INDEX,...] | complete SAVES [mark=NAME]"
                            + " | clear SAVES");
         System.exit(64);
     }
