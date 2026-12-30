@@ -351,9 +351,13 @@ RDR asks to change D4**, and stage 1 doesn't depend on the outcome.
 **Against submitting early.** The owner's direction for the pause is to submit the
 change before the entity reaches the border. No design of it is written yet. If the
 decision is there in time, a crossing that could be foreseen has no pause, and then
-the pause is no reason for stage 2. The decision took 0.4 to 0.6 s at the median on
-one machine and 1.04 s on five rented ones, so an entity's leg would have to be
-known about that long ahead, and longer for the slow decisions.
+the pause is no reason for stage 2. An entity's leg would have to be known as long
+ahead as a decision takes. With Delos 0.5.5 that was, at the median, 0.40 s (4 nodes,
+speed 0.1), 0.49 s (4 nodes, speed 0.5) and 0.64 s (7 nodes, speed 0.1) with all nodes
+on one machine, one run each, and 1.04 s on five rented machines. The slowest
+twentieth took 0.55, 0.67 and 0.94 s or more on the one machine (T2
+`Luciferase/handover-pause-measurement-hellmini-2026-12-28`). With 0.5.6, which `main`
+uses, the pause hasn't been measured.
 
 What stage 2 would still have for itself:
 
