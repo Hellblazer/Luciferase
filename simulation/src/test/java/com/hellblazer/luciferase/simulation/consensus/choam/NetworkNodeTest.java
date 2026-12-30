@@ -37,6 +37,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -478,6 +479,7 @@ class NetworkNodeTest {
         assertNotNull(seen);
         assertEquals(MEMBERS, seen.members().size());
         var choam = out.node.choam();
+        var first = out.node.view();
 
         // it answers no more, so the others vote it out; it is not told, so it goes on with the view it had
         out.node.view().stop();
@@ -507,9 +509,18 @@ class NetworkNodeTest {
         var after = submit(out, members);
         assertTrue(out.ledger.decided.containsAll(List.of(before, after)), out.ledger.decided.toString());
 
+        assertEquals(Set.of("choam"), listeners(first), "the view it left is not listened to any more");
         // the new view hands its changes to CHOAM, as the first did
         members.getFirst().close();
         await("the next change to reach its CHOAM", () -> out.node.members().size() == MEMBERS - 1);
+    }
+
+    /** The names under which something listens to a view. */
+    @SuppressWarnings("unchecked")
+    private static Set<String> listeners(View view) throws ReflectiveOperationException {
+        var field = View.class.getDeclaredField("viewChangeListeners");
+        field.setAccessible(true);
+        return Set.copyOf(((Map<String, ?>) field.get(view)).keySet());
     }
 
     /** What a view does when the others tell it that they have voted it out. */

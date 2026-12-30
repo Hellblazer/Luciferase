@@ -402,6 +402,7 @@ public final class NetworkNode implements GroupMember, AutoCloseable {
         attempts++;
         try {
             view.stop();
+            left.removeIf(NetworkNode::ended);
             left.add(view);
             adopt(views.get());
             var attempted = view;
@@ -409,6 +410,16 @@ public final class NetworkNode implements GroupMember, AutoCloseable {
                               .whenComplete((done, e) -> Thread.ofVirtual().start(() -> attemptEnded(attempted, e)));
         } catch (Throwable e) {
             joinAgain(e);
+        }
+    }
+
+    /** Whether nothing of a stopped view is at work any more, so that {@link #close()} has nothing to wait for. */
+    private static boolean ended(View view) {
+        try {
+            return view.awaitTermination(Duration.ZERO);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return false;
         }
     }
 
