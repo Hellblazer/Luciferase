@@ -8,7 +8,7 @@ import java.util.Objects;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.LockSupport;
 import java.util.concurrent.locks.ReentrantLock;
-import java.util.function.IntSupplier;
+import java.util.function.LongSupplier;
 
 /**
  * The events of one run of a tick that reschedules itself on a Prime-Mover controller. Each event calls
@@ -32,18 +32,18 @@ import java.util.function.IntSupplier;
  */
 public final class EventChain {
 
-    private final IntSupplier evaluated;
+    private final LongSupplier evaluated;
     private final Clock       clock;
     private volatile boolean  stopped;
     private volatile boolean  failed;
     private volatile Thread   evaluating;
-    private volatile int      endedAt   = -1;   // the events evaluated when the last one ran; -1 before that
+    private volatile long     endedAt   = -1;   // the events evaluated when the last one ran; -1 before that
 
     /**
      * @param evaluated the number of events the controller has finished evaluating
      * @param clock     what the waits for the chain are timed by: its {@code nanoTime()} must advance with real time
      */
-    public EventChain(IntSupplier evaluated, Clock clock) {
+    public EventChain(LongSupplier evaluated, Clock clock) {
         this.evaluated = Objects.requireNonNull(evaluated, "evaluated");
         this.clock = Objects.requireNonNull(clock, "clock");
     }
@@ -64,7 +64,7 @@ public final class EventChain {
 
     /** The running event posts no successor. */
     public void end() {
-        endedAt = evaluated.getAsInt();
+        endedAt = evaluated.getAsLong();
     }
 
     /** The running event threw: it posts no successor, and the controller will not count it. */
@@ -91,7 +91,7 @@ public final class EventChain {
             return thrower != null && !thrower.isAlive();
         }
         var at = endedAt;
-        return at >= 0 && evaluated.getAsInt() > at;
+        return at >= 0 && evaluated.getAsLong() > at;
     }
 
     /**
