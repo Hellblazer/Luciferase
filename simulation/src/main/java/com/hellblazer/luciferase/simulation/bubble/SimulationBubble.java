@@ -66,11 +66,11 @@ import java.util.function.Consumer;
  *
  * <p>
  * <b>Controller scope</b>: a bubble has one Prime-Mover {@code RealTimeController} for its life. It runs from the first
- * {@link #start()} to {@link #shutdown()}; {@link #stop()} leaves it running with nothing to do, because one started
- * again right after a stop can lose events ({@link EventChain}). {@code Kairos.setController} is thread-local, so
- * {@link #start()} binds the controller to the calling thread only while it posts the first tick and puts the caller's
- * binding back; later ticks are posted from the controller's own thread. Several simulations can be built and started
- * on one thread.
+ * {@link #start()} to {@link #shutdown()}; {@link #stop()} leaves it running with nothing to do, because one stopped
+ * and started again with {@code start()} begins its clock at zero, and would hold the next tick back until that clock
+ * reached the tick's time. {@code Kairos.setController} is thread-local, so {@link #start()} binds the controller to
+ * the calling thread only while it posts the first tick and puts the caller's binding back; later ticks are posted from
+ * the controller's own thread. Several simulations can be built and started on one thread.
  * <p>
  * <b>Stopping</b>: {@link #stop()} waits up to two seconds for the tick in flight (not at all when called from a tick);
  * two ticks never run at once, also across a restart. A restart takes up the controller's time where it would stand had
@@ -275,8 +275,9 @@ public class SimulationBubble {
     /**
      * Stop the simulation for good and release resources: {@link #start()} throws from here on.
      * <p>
-     * The controller is stopped where the stop cannot catch a tick ({@link EventChain}): once the stopped run's last tick
-     * has been evaluated, or while its queued tick is more than a second off. This waits up to two seconds for that,
+     * The controller is stopped while no tick is being evaluated, as its {@code stop()} does not wait for one
+     * ({@link EventChain}): once the stopped run's last tick has been evaluated, or while its queued tick is more than
+     * a second off, which the stop then drops. This waits up to two seconds for that,
      * after {@link #stop()} has waited up to two seconds for a tick in flight. Where neither holds by then, as with a
      * tick interval of a few seconds or a tick still running, a thread of its own stops the controller when one does.
      * Called from within a tick, this leaves all of that to another thread.
@@ -298,7 +299,7 @@ public class SimulationBubble {
         bubble.close();
     }
 
-    /** Stop the controller where that cannot break a tick ({@link EventChain}), now or from a thread that waits. */
+    /** Stop the controller while no tick is being evaluated ({@link EventChain}), now or from a thread that waits. */
     private void stopController() {
         var ending = chain;
         if (ending == null || nextTickFarOff() || ending.awaitEnd(stopWait) || nextTickFarOff()) {
@@ -315,8 +316,8 @@ public class SimulationBubble {
 
     /**
      * Whether no tick is being evaluated and the stopped run's queued one is over a second off, as with a long tick
-     * interval, so that stopping the controller cannot catch it. Each event runs on a thread of its own, which ends
-     * with its evaluation.
+     * interval, so that stopping the controller drops that tick and leaves none running. Each event runs on a thread of
+     * its own, which ends with its evaluation.
      */
     private boolean nextTickFarOff() {
         var last = lastTick;
@@ -385,7 +386,7 @@ public class SimulationBubble {
 
     /**
      * Get the bubble's Prime-Mover controller, the same one for its life. A caller does not stop it: {@link #shutdown()}
-     * does, and one started again after a stop can lose events ({@link EventChain}).
+     * does. A stop drops the queued tick, and a later {@code start()} begins the controller's clock at zero.
      *
      * @return RealTimeController
      */

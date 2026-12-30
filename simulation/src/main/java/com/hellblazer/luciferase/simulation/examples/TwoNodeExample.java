@@ -254,8 +254,9 @@ public class TwoNodeExample {
 
     /**
      * Stop the node's ticks, then the controller and the network channel. The controller is stopped only once no tick is
-     * queued on it or being evaluated, since Prime-Mover, stopped while it evaluates an event, throws on that event's
-     * thread ({@link EventChain}). A tick still running after two seconds leaves it running: the JVM is on its way out.
+     * queued on it or being evaluated: its {@code stop()} does not wait for the running tick, and drops a queued one,
+     * after which the ticks never read ended ({@link EventChain}). A tick still running after two seconds leaves it
+     * running: the JVM is on its way out.
      */
     static void shutDownNode(String nodeName, EventChain ticks, RealTimeController controller, Object networkChannel) {
         ticks.stop();

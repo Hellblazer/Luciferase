@@ -601,7 +601,9 @@ jobs:
   test-other-modules:
     needs: compile
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    # A hang guard. The job took 14 to 17 minutes on its runs of 2026-12-29, and a slow
+    # runner on 2026-12-30 reached 20 minutes while render's tests were still passing.
+    timeout-minutes: 30
     outputs:
       summary: ${{ steps.summary.outputs.summary }}
     permissions:

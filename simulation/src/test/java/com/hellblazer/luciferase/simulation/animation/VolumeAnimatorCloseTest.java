@@ -112,8 +112,9 @@ class VolumeAnimatorCloseTest {
     }
 
     /**
-     * close() is final: a start() after it, on a thread still bound to the controller (close() came from another one),
-     * would start the stopped controller again, and Prime-Mover can then lose events and run two at once.
+     * close() is final: a start() after it is refused, also on a thread still bound to the controller (close() came
+     * from another one), where it would start the stopped controller again, its clock back at zero and the frames held
+     * back until that clock reached their times.
      */
     @Test
     void aClosedAnimatorDoesNotStartAgain() throws Exception {
@@ -195,8 +196,8 @@ class VolumeAnimatorCloseTest {
     }
 
     /**
-     * Prime-Mover's controller, stopped while it evaluates a frame, throws on the frame's own thread once the frame
-     * returns. close() stops it only once the frame is over.
+     * Prime-Mover's stop() does not wait for the frame being evaluated. close() stops the controller only once the
+     * frame is over, and nothing is thrown on the frame's thread.
      */
     @Test
     void closeUnderAFrameThrowsNothingOnItsThread() throws Exception {
