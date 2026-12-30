@@ -41,6 +41,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -102,6 +103,7 @@ class GrpcBalanceExchangeTest {
             .addGhostElements(invalid)
             .addGhostElements(valid2)
             .setNeedsFurtherRefinement(false)
+            .setComplete(true)
             .setTimestamp(System.currentTimeMillis())
             .build();
 
@@ -112,6 +114,23 @@ class GrpcBalanceExchangeTest {
         assertEquals("valid-1", domain.ghostElements().get(0).getContent());
         assertEquals(new MortonKey(200L, (byte) 3), domain.ghostElements().get(1).getSpatialKey());
         assertEquals(1, domain.responderRank());
+        assertFalse(domain.complete(), "a response with an element that could not be read says less than is held");
+    }
+
+    @Test
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
+    void requestRefinementIsCompleteOnlyWhereTheResponderSaysSo() throws Exception {
+        var answer = RefinementResponse.newBuilder()
+            .setResponderRank(1)
+            .setRoundNumber(1)
+            .addGhostElements(validGhostProto(new MortonKey(100L, (byte) 3), 1001L, "valid", 1));
+
+        client.refinementResponse = answer.build();
+        assertFalse(adapter.requestRefinementAsync(1, 0L, 1, 3, List.of()).get().complete(),
+                    "a responder that does not set the flag, as one that predates it, is not taken as complete");
+
+        client.refinementResponse = answer.setComplete(true).build();
+        assertTrue(adapter.requestRefinementAsync(1, 0L, 1, 3, List.of()).get().complete());
     }
 
     @Test
@@ -139,14 +158,15 @@ class GrpcBalanceExchangeTest {
 
     @Test
     @Timeout(value = 60, unit = TimeUnit.SECONDS)
-    void requestRefinementNullClientResponseMapsToEmpty() throws Exception {
-        client.refinementResponse = null;  // wrapped client returns null when no connection
+    void requestRefinementNullClientResponseFailsTheRequest() {
+        // The wrapped client returns null when the request got no response. That is a failed request: as an empty
+        // response it read as an answer, and a balance counted a dead rank as one that had nothing to send.
+        client.refinementResponse = null;
 
-        var domain = adapter.requestRefinementAsync(1, 0L, 1, 0, List.of()).get();
+        var response = adapter.requestRefinementAsync(1, 0L, 1, 0, List.of());
 
-        assertNotNull(domain, "Domain refinement response contract is non-null");
-        assertTrue(domain.ghostElements().isEmpty());
-        assertFalse(domain.needsFurtherRefinement());
+        var thrown = assertThrows(ExecutionException.class, response::get);
+        assertInstanceOf(IllegalStateException.class, thrown.getCause());
     }
 
     @Test
@@ -221,6 +241,18 @@ class GrpcBalanceExchangeTest {
         assertEquals(new MortonKey(40L, (byte) 3), recvViolation.ghostKey());
         assertEquals(3, recvViolation.levelDifference());
         assertEquals(8, recvViolation.sourceRank());
+    }
+
+    @Test
+    void exchangeViolationsCarriesTheMissingRanksBothWays() throws Exception {
+        client.violationResponse = com.hellblazer.luciferase.lucien.balancing.proto.ViolationBatch.newBuilder()
+            .setRequesterRank(1).setResponderRank(0).addMissingRanks(3).addMissingRanks(5)
+            .build();
+
+        var received = adapter.exchangeViolations(new ViolationBatch<>(0, 1, 0, List.of(), 0L, List.of(2)));
+
+        assertEquals(List.of(2), client.lastSentViolationBatch.getMissingRanksList());
+        assertEquals(List.of(3, 5), received.missingRanks());
     }
 
     @Test

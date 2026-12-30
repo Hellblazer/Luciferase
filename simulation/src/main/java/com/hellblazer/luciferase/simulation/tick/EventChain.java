@@ -8,7 +8,8 @@ import java.util.Objects;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.LockSupport;
 import java.util.concurrent.locks.ReentrantLock;
-import java.util.function.IntSupplier;
+import java.util.function.BooleanSupplier;
+import java.util.function.LongSupplier;
 
 /**
  * The events of one run of a tick that reschedules itself on a Prime-Mover controller. Each event calls
@@ -17,34 +18,40 @@ import java.util.function.IntSupplier;
  * the controller runs on. An owner that must know the event in flight is done holds a lock over the event's work and
  * calls {@link #awaitRelease}: that answers for every run on the controller, not the latest alone.
  * <p>
- * Stopping the controller is a separate step with hazards in Prime-Mover 1.0.6. A controller stopped while it
- * evaluates an event drops the event's future, and the evaluating thread then throws a
- * {@code NullPointerException} ({@code Devi.java:678}) on a thread of Prime-Mover's own, where no caller can catch it.
- * And a controller must not be started again after a stop: {@code stop()} interrupts the animator without joining it;
- * the loop checks only {@code running}, so a quick {@code start()} keeps the old thread; its next {@code evaluate()}
- * fails {@code acquire()} on the interrupt flag, drops the event, counts it, and releases a permit it never took.
- * {@code Devi.evaluate()} releases its {@code serializer} in a {@code finally} that runs whether or not the acquire
- * succeeded, so the controller then holds two permits where it had one, and two events can run at once.
- * So an owner stops a controller only where the stop cannot catch an event: once {@link #awaitEnd} or
- * {@link #hasEnded()} has returned true, with nothing of the run queued or being evaluated, or while no event is being
- * evaluated and the queued one is not due for a while, as {@code SimulationBubble} does with a long tick interval. It
- * does not start that controller again.
+ * A chain's events must not make blocking calls ({@code Kronos.blockingSleep}, or an entity's event method that is
+ * {@code @Blocking} or returns a value). Prime-Mover counts an event that blocks when it first blocks, and not again
+ * when it is resumed, so the count that {@link #end()} records after such a call already includes the event, and
+ * {@link #hasEnded()} stays false unless the controller counts a further one.
+ * <p>
+ * Stopping the controller is a separate step. {@code RealTimeController.stop()} does not wait for the event being
+ * evaluated, which runs to its end, and it drops the queued events: a chain whose queued event is dropped never reads
+ * ended. So an owner stops a controller once {@link #awaitEnd} or {@link #hasEnded()} has returned true, with nothing
+ * of the run queued or being evaluated, or while no event is being evaluated and the queued one is not due for a while,
+ * as {@code SimulationBubble} does at shutdown with a long tick interval, after which it asks nothing of the run.
+ * A controller can be started again, and what was posted to it after its stop is still queued then: stop the chain
+ * first, so that such an event finds {@link #isStopped()} and does nothing.
  */
 public final class EventChain {
 
-    private final IntSupplier evaluated;
-    private final Clock       clock;
-    private volatile boolean  stopped;
-    private volatile boolean  failed;
-    private volatile Thread   evaluating;
-    private volatile int      endedAt   = -1;   // the events evaluated when the last one ran; -1 before that
+    private final LongSupplier    evaluated;
+    private final BooleanSupplier onControllerThread;
+    private final Clock           clock;
+    private volatile boolean      stopped;
+    private volatile boolean      failed;
+    private volatile long         endedAt = -1;   // the events counted when the last one ran; -1 before that
 
     /**
-     * @param evaluated the number of events the controller has finished evaluating
-     * @param clock     what the waits for the chain are timed by: its {@code nanoTime()} must advance with real time
+     * @param evaluated          the controller's {@code getTotalEvents()}: an event is counted once, when its evaluation
+     *                           first returns or throws, which for one that blocks is when it blocks
+     * @param onControllerThread whether the caller is on a thread the controller's events run on, as
+     *                           {@link ControllerThreads#isCurrent()} answers. A wait asks once, so the answer must be
+     *                           one that nothing changes while the calling thread waits
+     * @param clock              what the waits for the chain are timed by: its {@code nanoTime()} must advance with real
+     *                           time
      */
-    public EventChain(IntSupplier evaluated, Clock clock) {
+    public EventChain(LongSupplier evaluated, BooleanSupplier onControllerThread, Clock clock) {
         this.evaluated = Objects.requireNonNull(evaluated, "evaluated");
+        this.onControllerThread = Objects.requireNonNull(onControllerThread, "onControllerThread");
         this.clock = Objects.requireNonNull(clock, "clock");
     }
 
@@ -58,18 +65,18 @@ public final class EventChain {
             end();
             return false;
         }
-        evaluating = Thread.currentThread();
         return true;
     }
 
-    /** The running event posts no successor. */
+    /** The running event posts no successor, whether it goes on to return or to throw. */
     public void end() {
-        endedAt = evaluated.getAsInt();
+        endedAt = evaluated.getAsLong();
     }
 
-    /** The running event threw: it posts no successor, and the controller will not count it. */
+    /** As {@link #end()}, for an event that is about to throw: {@link #hasFailed()} says so from here on. */
     public void fail() {
         failed = true;
+        end();
     }
 
     /** No further event of this chain does any work. */
@@ -87,16 +94,12 @@ public final class EventChain {
     }
 
     /**
-     * Whether none is queued or running: the last event of the chain has run and the controller has counted it, or an
-     * event threw, which the controller does not count, and its thread has ended.
+     * Whether none is queued or running: the last event of the chain has run, to its return or its throw, and the
+     * controller has counted it.
      */
     public boolean hasEnded() {
-        if (failed) {
-            var thrower = evaluating;
-            return thrower != null && !thrower.isAlive();
-        }
         var at = endedAt;
-        return at >= 0 && evaluated.getAsInt() > at;
+        return at >= 0 && evaluated.getAsLong() > at;
     }
 
     /**
@@ -104,15 +107,19 @@ public final class EventChain {
      * short; the caller finds itself interrupted afterwards.
      *
      * @param bound how long to wait at most
-     * @return {@link #hasEnded()}: false if the chain has not ended after {@code bound}, or if the caller is one of its
-     * own events
+     * @return {@link #hasEnded()}: false if the chain has not ended after {@code bound}, or, at once, if the caller is
+     * on a thread the controller's events run on: the chain cannot go on while such a caller waits
      */
     public boolean awaitEnd(Duration bound) {
         var deadline = clock.nanoTime() + bound.toNanos();
+        // Asked once: finding out may walk the stack, and only the calling thread, which waits here, changes the answer
+        if (!hasEnded() && onControllerThread.getAsBoolean()) {
+            return false;
+        }
         var interrupted = false;
         try {
             while (!hasEnded()) {
-                if (evaluating == Thread.currentThread() || clock.nanoTime() - deadline >= 0) {
+                if (clock.nanoTime() - deadline >= 0) {
                     return false;
                 }
                 LockSupport.parkNanos(100_000);

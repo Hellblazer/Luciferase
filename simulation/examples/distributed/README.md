@@ -10,7 +10,7 @@
 
 | Example | Nodes | Network | Status | Source |
 |---------|-------|---------|--------|--------|
-| **TwoNodeExample** | 2 | gRPC | Working example. Its test runs in CI (ci-batch-2) | `simulation/src/main/java/com/hellblazer/luciferase/simulation/examples/TwoNodeExample.java` |
+| **TwoNodeExample** | 2 | gRPC | Working example. Its test runs in CI (ci-batch-4) | `simulation/src/main/java/com/hellblazer/luciferase/simulation/examples/TwoNodeExample.java` |
 | **MultiNodeExample** | 3-5 | gRPC | Not implemented. No `MultiNodeExample.java` exists in the tree (checked 2026-12-16) | none |
 
 ---

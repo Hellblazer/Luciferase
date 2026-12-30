@@ -54,6 +54,7 @@ class SimulationConfigTtlMultipleTest {
     @Test
     void defaultsAreExactMultiple() {
         // Regression guard: the shipped defaults must satisfy the new invariant.
-        assertDoesNotThrow(SimulationConfig::defaults);
+        var config = assertDoesNotThrow(SimulationConfig::defaults);
+        assertEquals(config.ghostTtlMs(), config.ghostTtlBuckets() * config.bucketIntervalMs());
     }
 }

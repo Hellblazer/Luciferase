@@ -67,6 +67,8 @@ class EnhancedBubbleAdapterTest {
     void testStopTransition() throws ExecutionException, InterruptedException, TimeoutException {
         // Start then stop
         adapter.start().get(2, TimeUnit.SECONDS);
+        controller.start();   // the adapter leaves starting the controller to RealTimeControllerAdapter
+        assertTrue(controller.isRunning(), "running before the stop");
         var stopFuture = adapter.stop();
         stopFuture.get(2, TimeUnit.SECONDS);
 
@@ -131,7 +133,6 @@ class EnhancedBubbleAdapterTest {
 
         // Manually start controller to simulate coordinator startup
         controller.start();
-        Thread.sleep(50); // Give controller time to start
         assertTrue(controller.isRunning(), "Controller should be running after manual start");
 
         // Start adapter (controller already running from RealTimeControllerAdapter in real usage)

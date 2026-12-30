@@ -32,6 +32,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -143,6 +144,8 @@ class ForestClockRefusalTest {
         release.countDown();
         add.join(10_000);
         replace.join(10_000);
+        assertFalse(add.isAlive(), "the add did not finish");
+        assertFalse(replace.isAlive(), "setClock did not finish");
 
         assertSame(after, fieldOf(forest, "clock"));
         assertSame(after, fieldOf(tree, "clock"));

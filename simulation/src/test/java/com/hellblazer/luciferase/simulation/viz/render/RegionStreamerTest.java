@@ -8,6 +8,8 @@
  */
 package com.hellblazer.luciferase.simulation.viz.render;
 
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.CountDownLatch;
 import com.hellblazer.luciferase.common.time.TestClock;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -334,94 +336,153 @@ class RegionStreamerTest {
     void testStreamingStartStop() throws InterruptedException {
         assertFalse(streamer.isStreaming(), "Should not be streaming initially");
 
+        var cycled = countCycles();
         streamer.start();
         assertTrue(streamer.isStreaming(), "Should be streaming after start()");
-
-        // Give thread time to start
-        Thread.sleep(100);
+        assertTrue(cycled.await(10, TimeUnit.SECONDS), "the streaming loop runs");
 
         streamer.stop();
         assertFalse(streamer.isStreaming(), "Should stop streaming after stop()");
-
-        // Give thread time to terminate
-        Thread.sleep(100);
     }
 
     /**
      * Test 11: streamingCycle() runs periodically when streaming is active.
      */
     @Test
-    void testStreamingCycle() throws InterruptedException {
-        // Need a way to observe that streamingCycle() was called
-        // For now, verify start/stop works and thread runs
-        streamer.start();
-        assertTrue(streamer.isStreaming(), "Should be streaming");
+    void testStreamingCycle() throws Exception {
+        var loop = new SteppedLoop();
+        var sink = new SlowSinkContext("viewer");
+        loop.fixture.addRegions(2);
+        loop.fixture.connectSeeingEverything(sink);
 
-        // Let it run for 2 intervals (2 * 50ms = 100ms in testing config)
-        Thread.sleep(150);
+        loop.start();
+        loop.awaitPause();
+        assertEquals(2, sink.received.size(), "the first cycle sends what is in view");
 
-        streamer.stop();
-        assertFalse(streamer.isStreaming(), "Should have stopped");
+        loop.fixture.addRegion(2);
+        loop.step();
+        assertEquals(3, sink.received.size(), "a later cycle sends what has come into view since");
+        assertEquals(loop.fixture.mortonCodes(), new java.util.HashSet<>(sink.receivedMortonCodes));
+
+        loop.stop();
     }
 
     /**
      * Test 12: Streaming interval is respected (config.streamingIntervalMs()).
      */
     @Test
-    void testStreamingInterval() throws InterruptedException {
-        // Testing config has 50ms interval
-        // Verify we can start/stop without errors
-        streamer.start();
-        assertTrue(streamer.isStreaming());
+    void testStreamingInterval() throws Exception {
+        var loop = new SteppedLoop();
+        var sink = new SlowSinkContext("viewer");
+        loop.fixture.connectSeeingEverything(sink);
 
-        // Run for a few intervals
-        Thread.sleep(200);
+        loop.start();
+        loop.awaitPause();
+        loop.fixture.addRegion(0);
+        assertEquals(0, sink.received.size(), "nothing is sent while the loop waits out the interval");
+        loop.step();
+        assertEquals(1, sink.received.size(), "one cycle follows the wait");
+        loop.step();
 
-        streamer.stop();
-        assertFalse(streamer.isStreaming());
+        var interval = StreamingConfig.testing().streamingIntervalMs();
+        assertEquals(List.of(interval, interval, interval), loop.waits, "each wait is the configured interval");
+        loop.stop();
     }
 
     /**
-     * Test 13: Viewport diff sends added regions.
-     * <p>
-     * NOTE: Full implementation deferred to Day 7 integration.
-     * Current implementation handles streamingCycle() with:
-     * - ViewportTracker.diffViewport() to compute added/removed/LOD-changed
-     * - Backpressure check (pendingSends < maxPendingSendsPerClient)
-     * - RegionCache lookup for cached regions
-     * - BinaryFrameCodec.encode() + sendBinary() for delivery
-     * - Pin/unpin via viewportTracker.allVisibleRegions() (Fix 1)
-     * <p>
-     * Day 7 will add:
-     * - RegionBuilder integration for on-demand building
-     * - AdaptiveRegionManager.setRegionStreamer() for build notifications
+     * A streamer whose loop stops at every wait until the test lets it go on. What the loop wrote before a wait is
+     * visible to the test once {@link #awaitPause()} returns.
      */
+    private static class SteppedLoop {
+        final StreamingFixture fixture = new StreamingFixture(20);
+        final List<Long> waits = new ArrayList<>();
+        private final java.util.concurrent.Semaphore waiting = new java.util.concurrent.Semaphore(0);
+        private final java.util.concurrent.Semaphore resume = new java.util.concurrent.Semaphore(0);
+
+        void start() {
+            fixture.streamer.pause = millis -> {
+                waits.add(millis);
+                waiting.release();
+                resume.acquire();
+            };
+            fixture.clock.advance(60L);   // past the 50 ms after which a client's buffer is flushed
+            fixture.streamer.start();
+        }
+
+        void awaitPause() throws InterruptedException {
+            assertTrue(waiting.tryAcquire(10, java.util.concurrent.TimeUnit.SECONDS), "no cycle ran");
+        }
+
+        /** Let one more cycle run. */
+        void step() throws InterruptedException {
+            fixture.clock.advance(60L);
+            resume.release();
+            awaitPause();
+        }
+
+        void stop() throws Exception {
+            var stopped = java.util.concurrent.CompletableFuture.runAsync(fixture.streamer::stop);
+            org.awaitility.Awaitility.await()
+                                     .atMost(10, java.util.concurrent.TimeUnit.SECONDS)
+                                     .until(() -> !fixture.streamer.isStreaming());
+            resume.release();
+            stopped.get(60, java.util.concurrent.TimeUnit.SECONDS);
+        }
+    }
+
+    /** Test 13: regions that enter the viewport are sent, each once. */
     @Test
     void testViewportDiff_SendsAddedRegions() {
-        // Day 7: Test with RegionBuilder/RegionCache in full integration
-        // For now, streamingCycle() is implemented and compiles
+        var fixture = new StreamingFixture(20);
+        fixture.addRegions(2);
+        var sink = new SlowSinkContext("viewer");
+        fixture.connectSeeingEverything(sink);
+
+        fixture.cycle();
+        fixture.cycle();   // an unchanged view sends nothing more
+
+        assertEquals(2, sink.received.size());
+        assertEquals(fixture.mortonCodes(), new java.util.HashSet<>(sink.receivedMortonCodes));
     }
 
-    /**
-     * Test 14: Viewport diff skips removed regions.
-     * <p>
-     * Validated in streamingCycle() - removed regions trigger unpin check,
-     * not binary frame sends.
-     */
+    /** Test 14: a region that leaves the viewport is unpinned, and no frame is sent for it. */
     @Test
     void testViewportDiff_SkipsRemovedRegions() {
-        // Day 7: Full validation with RegionCache
+        var fixture = new StreamingFixture(20);
+        fixture.addRegions(2);
+        var sink = new SlowSinkContext("viewer");
+        fixture.connectSeeingEverything(sink);
+        fixture.cycle();
+        assertEquals(2, sink.received.size());
+
+        fixture.lookAway(sink);
+        fixture.cycle();
+        fixture.cycle();
+
+        assertEquals(2, sink.received.size(), "nothing is sent for a removed region");
+        assertEquals(0, fixture.cache.getStats().pinnedCount());
     }
 
-    /**
-     * Test 15: Viewport diff handles LOD-changed regions.
-     * <p>
-     * Implementation in streamToClient() - LOD-changed regions are sent
-     * like added regions (same region ID, different LOD level).
-     */
+    /** Test 15: a region that stays in view at a different level of detail is sent again. */
     @Test
     void testViewportDiff_HandleLODChanged() {
-        // Day 7: Full validation
+        var fixture = new StreamingFixture(20);
+        fixture.addRegions(1);   // centred on (128, 128, 128)
+        var sink = new SlowSinkContext("viewer");
+        fixture.streamer.onConnectInternal(sink);
+        fixture.lookFromZ(sink, "REGISTER_CLIENT", -1500f);   // 1628 away: the coarsest level
+        fixture.cycle();
+        assertEquals(1, sink.received.size());
+
+        fixture.lookFromZ(sink, "UPDATE_VIEWPORT", -1400f);   // nearer, still the coarsest level
+        fixture.cycle();
+        assertEquals(1, sink.received.size(), "the level did not change");
+
+        fixture.lookFromZ(sink, "UPDATE_VIEWPORT", -20f);     // 148 away: a finer level
+        fixture.cycle();
+
+        assertEquals(2, sink.received.size(), "the region is sent again");
+        assertEquals(sink.receivedMortonCodes.get(0), sink.receivedMortonCodes.get(1));
     }
 
     /**
@@ -731,18 +792,19 @@ class RegionStreamerTest {
         assertEquals(1, fixture.streamer.bufferPool.getStats().returnCount(), "Returned exactly once after close");
     }
 
-    /**
-     * Test 18: Binary frame encoding uses BinaryFrameCodec.
-     * <p>
-     * Implementation in sendBinaryFrameAsync():
-     * <pre>
-     * var frame = BinaryFrameCodec.encode(builtRegion);
-     * session.wsContext.sendBinary(frame);
-     * </pre>
-     */
+    /** Test 18: the frame sent is BinaryFrameCodec's encoding of the cached region. */
     @Test
     void testBinaryFrameEncoding() {
-        // Day 7: Validate frame format and delivery
+        var fixture = new StreamingFixture(20);
+        fixture.addRegions(1);
+        var sink = new SlowSinkContext("viewer");
+        fixture.connectSeeingEverything(sink);
+
+        fixture.cycle();
+
+        assertEquals(1, sink.received.size());
+        assertEquals(com.hellblazer.luciferase.simulation.viz.render.protocol.BinaryFrameCodec.encode(fixture.builtFor(0)),
+                     sink.received.get(0));
     }
 
     /**
@@ -1208,11 +1270,11 @@ class RegionStreamerTest {
         streamer.onMessageInternal(ctx, registerJson);
 
         // Start streaming
+        var cycled = countCycles();
         streamer.start();
         assertTrue(streamer.isStreaming(), "Streaming should be active");
 
-        // Let streaming run for a bit
-        Thread.sleep(100);
+        assertTrue(cycled.await(10, TimeUnit.SECONDS), "a streaming cycle ran with the session connected");
 
         // Close session while streaming is active
         streamer.onCloseInternal(ctx, 1000, "Normal close during streaming");
@@ -1226,6 +1288,17 @@ class RegionStreamerTest {
         // Stop streaming
         streamer.stop();
         assertFalse(streamer.isStreaming(), "Streaming should stop cleanly");
+    }
+
+    /** A latch released when the streaming loop has finished a cycle. */
+    private CountDownLatch countCycles() {
+        var cycled = new CountDownLatch(1);
+        var pause = streamer.pause;
+        streamer.pause = millis -> {
+            cycled.countDown();
+            pause.pause(millis);
+        };
+        return cycled;
     }
 
     // Fake WsContextWrapper for testing
@@ -1295,16 +1368,20 @@ class RegionStreamerTest {
         /** Regions are 256 wide (level 2): spread entities across x then y so each lands in its own region. */
         void addRegions(int n) {
             for (int i = 0; i < n; i++) {
-                float x = 32f + 256f * (i % 4);
-                float y = 32f + 256f * (i / 4);
-                regions.updateEntity("entity-" + i, x, y, 32f, "PREY");
-                var id = regions.regionForPosition(x, y, 32f);
-                var built = new RegionBuilder.BuiltRegion(id, 0, RegionBuilder.BuildType.ESVO,
-                                                          new byte[100], false, 1L, 1000L, 1L);
-                var key = new RegionCache.CacheKey(id, 0);
-                cache.put(key, RegionCache.CachedRegion.from(built, 1000L));
-                regionKeys.add(key);
+                addRegion(i);
             }
+        }
+
+        void addRegion(int i) {
+            float x = 32f + 256f * (i % 4);
+            float y = 32f + 256f * (i / 4);
+            regions.updateEntity("entity-" + i, x, y, 32f, "PREY");
+            var id = regions.regionForPosition(x, y, 32f);
+            var built = new RegionBuilder.BuiltRegion(id, 0, RegionBuilder.BuildType.ESVO,
+                                                      new byte[100], false, 1L, 1000L, 1L);
+            var key = new RegionCache.CacheKey(id, 0);
+            cache.put(key, RegionCache.CachedRegion.from(built, 1000L));
+            regionKeys.add(key);
         }
 
         void connectSeeingEverything(RegionStreamer.WsContextWrapper ctx) {
@@ -1323,6 +1400,23 @@ class RegionStreamerTest {
 
         void lookAway(RegionStreamer.WsContextWrapper ctx) {
             streamer.onMessageInternal(ctx, viewportJson("UPDATE_VIEWPORT", -1500f, -3000f));
+        }
+
+        java.util.Set<Long> mortonCodes() {
+            return regionKeys.stream()
+                             .map(k -> k.regionId().mortonCode())
+                             .collect(java.util.stream.Collectors.toSet());
+        }
+
+        /** Look straight along z at the centre of the first region from the given depth. */
+        void lookFromZ(RegionStreamer.WsContextWrapper ctx, String type, float eyeZ) {
+            streamer.onMessageInternal(ctx, """
+                {"type": "%s", "clientId": "c",
+                 "viewport": {"eye": {"x": 128, "y": 128, "z": %f},
+                              "lookAt": {"x": 128, "y": 128, "z": 128},
+                              "up": {"x": 0, "y": 1, "z": 0},
+                              "fovY": 1.5, "aspectRatio": 1.0, "nearPlane": 1.0, "farPlane": 4000.0}}
+                """.formatted(type, eyeZ));
         }
 
         /** One streaming cycle, 60ms after the previous one so the 50ms buffer-flush window has elapsed. */

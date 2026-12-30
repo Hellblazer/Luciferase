@@ -12,7 +12,7 @@ import java.util.concurrent.CompletableFuture;
  * The ordered log of batches as one node sees it (RDR-025, "Existing Infrastructure Audit"): submit a batch, take the
  * decided batches in order, and ask who CHOAM's members are and how high the node's own copy of the log reaches.
  * <p>
- * The CHOAM implementation is phase 3's. A scripted one is in the test tree.
+ * The one over CHOAM is {@code consensus.choam.ChoamOwnershipLog}. A scripted one is in the test tree.
  */
 public interface OwnershipLog {
 
@@ -35,7 +35,10 @@ public interface OwnershipLog {
     /** The node's end of the log. */
     interface Subscriber {
 
-        /** A batch of the block at {@code height}. Throwing means the node cannot apply it. */
+        /**
+         * A batch of the block at {@code height}. A block holds any number of batches, none included; they come one at
+         * a time, in the block's order. Throwing means the node cannot apply it.
+         */
         void decided(Batch batch, long height);
 
         /**

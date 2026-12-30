@@ -298,6 +298,7 @@ public class ViewIdRaceConditionTest {
         MockViewMonitor(Digest initialViewId) {
             super(new MockMembershipView());
             this.currentViewId = initialViewId;
+            this.installed = new com.hellblazer.luciferase.simulation.delos.MembershipView.InstalledView<>(initialViewId, java.util.Set.of());
         }
 
         @Override
@@ -307,6 +308,15 @@ public class ViewIdRaceConditionTest {
 
         void setCurrentViewId(Digest viewId) {
             this.currentViewId = viewId;
+            this.installed = new com.hellblazer.luciferase.simulation.delos.MembershipView.InstalledView<>(viewId, java.util.Set.of());
+        }
+
+        // a new object each time the view is set, as an announcement makes one
+        private volatile com.hellblazer.luciferase.simulation.delos.MembershipView.InstalledView<Object> installed;
+
+        @Override
+        public com.hellblazer.luciferase.simulation.delos.MembershipView.InstalledView<?> installedView() {
+            return installed;
         }
     }
 
@@ -341,6 +351,16 @@ public class ViewIdRaceConditionTest {
 
     // Mock MembershipView
     private static class MockMembershipView implements MembershipView<Member> {
+        @Override
+        public InstalledView<Member> installedView() {
+            return null;  // this double announces no view
+        }
+
+        @Override
+        public boolean identifiesViews() {
+            return false;
+        }
+
         @Override
         public void addListener(java.util.function.Consumer<ViewChange<Member>> listener) {}
 

@@ -20,7 +20,7 @@ import static org.junit.jupiter.api.Assertions.*;
  * <p>Test organisation:
  * <ol>
  *   <li>Callsites 1-6 – {@code containedBy(aabt)} for each concrete {@link Spatial} implementor</li>
- *   <li>Callsite 7  – {@code RangeHandle.BoundingBox.containedBy} (tested indirectly)</li>
+ *   <li>Callsite 7  – a {@code RangeHandle} query of contained tetrahedra</li>
  *   <li>Callsite 8  – {@code VolumeBounds.from(aabt)} switch branch</li>
  *   <li>Callsite 9  – {@code Spatial.default intersects(aabt)}</li>
  *   <li>Simplex stubs – {@code containedBy} and {@code intersects} currently return false unconditionally</li>
@@ -216,8 +216,7 @@ public class SealedInterfaceMigrationTest {
     }
 
     // -----------------------------------------------------------------------
-    // Callsite 7 – RangeHandle.BoundingBox.containedBy(aabt)
-    // Tested indirectly: a range query with includeIntersecting=false uses BoundingBox.containedBy
+    // Callsite 7 – a RangeHandle query with includeIntersecting=false; RangeHandleTest checks what it returns
     // -----------------------------------------------------------------------
 
     @Test
@@ -226,12 +225,11 @@ public class SealedInterfaceMigrationTest {
         var rootTet = new Tet(0, 0, 0, (byte) 0, (byte) 0);
         var bounds = new VolumeBounds(100f, 100f, 100f, 200f, 200f, 200f);
         var handle = new RangeHandle(rootTet, bounds, false, (byte) 10);
-        // The stream call exercises BoundingBox.containedBy(aabt) via Tet.boundedBy
-        assertNotNull(handle.stream(), "RangeHandle stream should not be null");
-        // We cannot assert count because boundedBy depends on actual tet distribution,
-        // but we verify no exception is thrown
-        assertDoesNotThrow(() -> handle.stream().count(),
-                           "Streaming a contained RangeHandle should not throw");
+        // A level-10 cell is 2048 wide, so none lies inside a box of 100; the six tets of the cell at the origin all
+        // hold its main diagonal, which runs through the box
+        assertEquals(0, handle.stream().count(), "no level-10 tet is contained by the box");
+        assertEquals(6, new RangeHandle(rootTet, bounds, true, (byte) 10).stream().count(),
+                     "the six tets of the origin cell meet the box");
     }
 
     @Test
@@ -241,8 +239,7 @@ public class SealedInterfaceMigrationTest {
         // Negative coordinates are outside the tetrahedral SFC space
         var bounds = new VolumeBounds(5_000_000f, 5_000_000f, 5_000_000f, 6_000_000f, 6_000_000f, 6_000_000f);
         var handle = new RangeHandle(rootTet, bounds, false, (byte) 10);
-        assertDoesNotThrow(() -> handle.stream().count(),
-                           "Streaming an out-of-range RangeHandle should not throw");
+        assertEquals(0, handle.stream().count(), "no tet lies in a box beyond the domain");
     }
 
     // -----------------------------------------------------------------------

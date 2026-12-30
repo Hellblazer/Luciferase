@@ -188,7 +188,6 @@ public class TetreeBalancer<ID extends EntityID> implements TreeBalancer<TetreeK
                 entityManager.removeEntityLocation(entityId, tetIndex);
             }
         }
-
         tetree.pruneNode(parentIndex);
 
         // Record merge operation if strategy supports it
@@ -281,13 +280,10 @@ public class TetreeBalancer<ID extends EntityID> implements TreeBalancer<TetreeK
             return Collections.emptyList();
         }
 
-        Tet tet = Tet.tetrahedron(nodeIndex);
         List<TetreeKey<? extends TetreeKey<?>>> children = new ArrayList<>();
-        // Loop index 0-7 is always valid (no IllegalArgumentException from child()).
         // The level < maxDepth guard above prevents IllegalStateException from max-depth refinement.
-        // Any other exception here is a genuine bug and must propagate, not be silently swallowed.
-        for (int i = 0; i < 8; i++) {
-            var childTet = tet.child(i);
+        // Any exception here is a genuine bug and must propagate, not be silently swallowed.
+        for (var childTet : Tetree.childCells(Tet.tetrahedron(nodeIndex))) {
             var childIndex = childTet.tmIndex();
             if (tetree.getSpatialIndex().containsKey(childIndex)) {
                 children.add(childIndex);
@@ -323,8 +319,8 @@ public class TetreeBalancer<ID extends EntityID> implements TreeBalancer<TetreeK
             return Collections.emptyList();
         }
 
-        // Get parent tetrahedron
-        Tet parentTet = Tet.tetrahedron(tetIndex);
+        // A level 0 node has the cells of all six root trees below it
+        var childCells = Tetree.childCells(Tet.tetrahedron(tetIndex));
 
         // Splitting won't help when every entity goes to one child, or none would move
         if (node.getEntityIds().stream().allMatch(node::isSpanning)) {
@@ -336,8 +332,8 @@ public class TetreeBalancer<ID extends EntityID> implements TreeBalancer<TetreeK
             if (pos == null) {
                 continue;
             }
-            for (int i = 0; i < 8; i++) {
-                if (parentTet.child(i).contains(pos)) {
+            for (int i = 0; i < childCells.size(); i++) {
+                if (childCells.get(i).contains(pos)) {
                     targets.add(i);
                     break;
                 }
@@ -362,10 +358,11 @@ public class TetreeBalancer<ID extends EntityID> implements TreeBalancer<TetreeK
         Tet[] siblings = TetreeFamily.getSiblings(tet);
         Set<TetreeKey<? extends TetreeKey<?>>> result = new HashSet<>();
 
+        var own = tet.tmIndex();
         for (Tet sibling : siblings) {
             TetreeKey<? extends TetreeKey<?>> siblingIndex = sibling.tmIndex();
             // Add if it's not the current node and exists in the spatial index
-            if (!siblingIndex.equals(tetIndex) && tetree.getSpatialIndex().containsKey(siblingIndex)) {
+            if (!siblingIndex.equals(own) && tetree.getSpatialIndex().containsKey(siblingIndex)) {
                 result.add(siblingIndex);
             }
         }

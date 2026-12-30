@@ -65,6 +65,7 @@ class OctreeSpatialIndexFacadeTest {
     @Test
     void removeDecrementsCount() {
         facade.put(5L, new Point3f(200, 200, 200));
+        assertEquals(1, facade.entityCount());
         facade.remove(5L);
         assertEquals(0, facade.entityCount());
     }

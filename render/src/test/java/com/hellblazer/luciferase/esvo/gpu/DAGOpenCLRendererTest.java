@@ -16,7 +16,6 @@
  */
 package com.hellblazer.luciferase.esvo.gpu;
 
-import com.hellblazer.luciferase.esvo.core.ESVONodeUnified;
 import com.hellblazer.luciferase.esvo.dag.DAGBuilder;
 import com.hellblazer.luciferase.esvo.dag.DAGOctreeData;
 import com.hellblazer.luciferase.esvo.core.ESVOOctreeData;
@@ -64,6 +63,15 @@ class DAGOpenCLRendererTest {
     // ==================== Kernel Compilation Tests ====================
 
     @Test
+    @DisplayName("Upload before initialize is refused")
+    void testUploadBeforeInitializeThrows() {
+        // refused before any device call, so no GPU is needed
+        var refused = assertThrows(IllegalStateException.class, () -> renderer.uploadData(testDAG));
+        assertEquals("Renderer not initialized", refused.getMessage());
+        assertFalse(renderer.isInitialized());
+    }
+
+    @Test
     @DisplayName("DAG kernel compiles without GPU (syntax check only)")
     void testDAGKernelCompilesSyntax() {
         // TDD: Test kernel source can be loaded and parsed
@@ -98,16 +106,14 @@ class DAGOpenCLRendererTest {
 
     @EnabledIfEnvironmentVariable(named = "RUN_GPU_TESTS", matches = "true")
     @Test
-    @DisplayName("Upload DAG data to GPU buffers")
-    void testUploadDAGDataToGPU() {
+    @DisplayName("Uploaded DAG buffers are drawn by the kernel")
+    void testUploadDAGDataToGPU() throws Exception {
         // Luciferase-7f77k: uploadDataBuffers allocates CL buffers, so the renderer must be
         // initialized first (the prior version called it on an uninitialized renderer and failed
         // with "OpenCL context not initialized"). GPU-gated: needs a real OpenCL context.
         renderer.initialize();
-        assertDoesNotThrow(() -> {
-            renderer.uploadDataBuffers(testDAG);
-            // Verify upload succeeded (no exception means success)
-        });
+        renderer.uploadData(testDAG);
+        EightVoxels.assertDrawn(renderer);
     }
 
     // Luciferase-7f77k: removed the former testRejectNonDAGData. It was misconceived (it wrapped a
@@ -288,12 +294,9 @@ class DAGOpenCLRendererTest {
         detect.setAccessible(true);
         var caps = (com.hellblazer.luciferase.sparse.gpu.GPUCapabilities) detect.invoke(r);
 
-        if (!detector.getCapabilities().isValid()) {
-            // Headless: the log message vendor must be UNKNOWN, not the fake NVIDIA stub.
-            assertEquals(GPUVendor.UNKNOWN, caps.vendor(),
-                ".163: headless fallback must use UNKNOWN vendor, not fake NVIDIA");
-        }
-        // If a real GPU is present, any valid vendor value is acceptable.
+        // with a device any vendor it reports is right, so there is nothing to check: skip, do not pass
+        org.junit.jupiter.api.Assumptions.assumeFalse(detector.getCapabilities().isValid(), "a GPU is present");
+        assertEquals(GPUVendor.UNKNOWN, caps.vendor(), ".163: headless fallback must use UNKNOWN vendor, not fake NVIDIA");
     }
 
     // ==================== ie6v8: actual-device capability query ====================
@@ -352,21 +355,6 @@ class DAGOpenCLRendererTest {
     // ==================== Helper Methods ====================
 
     private ESVOOctreeData createTestOctree() {
-        var octree = new ESVOOctreeData(1024);
-
-        var root = new ESVONodeUnified();
-        root.setValid(true);
-        root.setChildMask(0xFF);
-        root.setChildPtr(1);
-        octree.setNode(0, root);
-
-        for (int i = 0; i < 8; i++) {
-            var leaf = new ESVONodeUnified();
-            leaf.setValid(true);
-            leaf.setChildMask(0);
-            octree.setNode(1 + i, leaf);
-        }
-
-        return octree;
+        return EightVoxels.tree();
     }
 }

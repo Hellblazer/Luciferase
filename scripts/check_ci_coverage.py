@@ -91,6 +91,19 @@ Exit 1 when
      property excludes a class that .github/ci-gated-tests.json does not list, a listed
      exception has an enabled test method the entry does not name, or an excluded tag runs in
      no profile (Luciferase-8znoq.70).
+ 17. a batch of ONE_JVM_BATCHES does not pin <forkCount>1</forkCount> in its surefire configuration in
+     simulation/pom.xml (or the profile is gone), or a simulation test class under its glob is selected
+     by another batch or by none, or the glob matches no test file (Luciferase-ut59r). The pin, not
+     -Dtest.forks or simulation.forkCount, is what holds the count.
+ 18. a GPU-gated test class of render or portal is named neither in "classes" (the weekly
+     GPU job runs it) nor in "not_run" (with the reason it does not) of
+     .github/gpu-test-floors.json, or a class that file names has no source file
+     (Luciferase-8znoq.71). GPU-gated means, in the class's own source: a gate on
+     RUN_GPU_TESTS, GPU_VENDOR or RUN_GPU_VENDOR; @GPUTest or @ExtendWith of its
+     GPUTestExtension; a base class of gpu-test-framework that needs a device
+     (OpenCLHeadlessTest, GPUComputeHeadlessTest, CICompatibleGPUTest,
+     GLComputeHeadlessTest); a condition or assumption that names a GPU or OpenCL; or a query
+     of the OpenCL devices. A gate hidden in a helper of another file is not seen.
 Exit 2 when an input cannot be read or parsed (a truncated pom, a missing file) or a
 non-vacuity floor is not met (a check that examined too little must not pass).
 
@@ -166,14 +179,23 @@ UNNAMED_TEST_ALLOWLIST = [
      "a manual launcher that serves the demo until the JVM is stopped; run by -Dtest", ("runWebDemo",)),
 ]
 
+# (batch profile, path glob, reason, bead id): the simulation test classes under the glob run in this
+# batch and no other, and the profile pins one surefire JVM. Check 17.
+ONE_JVM_BATCHES = [
+    ("ci-batch-5", "**/consensus/choam/**/*Test.java",
+     "CHOAM clusters are CPU-bound, and other test JVMs compete with them for the runner's CPUs",
+     "Luciferase-ut59r"),
+]
+
 # --- Non-vacuity floors (today's counts, 2026-12-17) ----------------------------
 # These bound what THIS script examines (modules, batches, test files), so that a check
 # that looked at too little cannot pass. They are not executed-test counts: those are in
 # .github/test-floors.json, checked by scripts/check_test_floors.py against the surefire
 # reports. The two measure different things and stay separate; a PR that merges or
 # removes a module, or deletes many tests, may have to change both.
-# modules in the root pom: 8; of those with test sources: 7; ci-batch profiles: 4 (ci-batch-5 was folded into
-# ci-batch-4 on 2026-12-20, Luciferase-8znoq.85);
+# modules in the root pom: 8; of those with test sources: 7; ci-batch profiles: 5 (a former ci-batch-5 was
+# folded into ci-batch-4 on 2026-12-20, Luciferase-8znoq.85; today's ci-batch-5, consensus/choam, is a different
+# profile, 2026-12-26, Luciferase-ut59r);
 # simulation *Test.java: 484 (floor 400 leaves room for deletions); test source files
 # whose package is compared with their directory: 1370, 2026-12-20 (floor 1200); test source files with a
 # test that does not execute in CI (CI gate, CI read, @Disabled, @EnabledIfEnvironmentVariable,
@@ -189,11 +211,17 @@ UNNAMED_TEST_ALLOWLIST = [
 # 10 to 9, with tests 9 to 8; SU-4.4 moved dyada-java to its own repository:
 # modules 9 to 8, with tests 8 to 7) lowers the floor in the same PR; raise a
 # floor when the count grows.
-FLOORS = {"modules": 8, "modules_with_tests": 7, "batches": 4, "sim_tests": 400, "pkg_files": 1200,
+FLOORS = {"modules": 8, "modules_with_tests": 7, "batches": 5, "sim_tests": 400, "pkg_files": 1200,
           # 56 -> 53: three portal mesh test classes lost a gate they did not need and now run in default CI (26 tests).
           # 53 -> 52: VoxelRendererTest needs no started toolkit and runs in default CI (the owner, 2026-12-23:
           # "ungate VoxelRendererTest, merge and dispatch the same day").
-          "ci_gate_files": 52, "selection_classes": 1200}
+          "ci_gate_files": 52, "selection_classes": 1200,
+          # GPU-gated test classes of render and portal (check 18), 34 on 2026-12-30
+          "gpu_classes": 34}
+
+# The modules .github/workflows/weekly-gpu.yml runs, and what makes a test class of theirs need a GPU (check 18).
+GPU_MODULES = ("render", "portal")
+GPU_FLOOR_FILE = ".github/gpu-test-floors.json"
 
 # (path relative to the repository root, reason). Test classes of modules other than
 # simulation that neither the module's default surefire run nor -Pperformance can
@@ -226,6 +254,16 @@ def sim_pom_rules(path):
     for cfg in surefire_config(root):
         global_excl += [text(e) for e in descend(cfg, "excludes", "exclude")]
     return batches, global_excl, batch_excl
+
+
+def batch_forks(path):
+    """-> {batch profile id: [the text of each <forkCount> in its surefire configuration]}"""
+    forks = {}
+    for prof in descend(parse_xml(path), "profiles", "profile"):
+        pid = "".join(text(i) for i in children(prof, "id"))
+        if pid.startswith("ci-batch-"):
+            forks[pid] = [text(f) for cfg in surefire_config(prof) for f in children(cfg, "forkCount")]
+    return forks
 
 
 def joined_lines(body):
@@ -1257,12 +1295,77 @@ def failsafe_plugins(pom_root):
             if any(text(a) == "maven-failsafe-plugin" for a in children(pl, "artifactId"))]
 
 
+# The gates a GPU test can carry that are not written in its source as a variable, a condition or a device query: the
+# repo's @GPUTest annotation and the extension behind it (esvo/gpu/test), and the base classes of gpu-test-framework
+# that skip or need a device. The framework defines no annotation (checked in 1.0.8). The repo's GLComputeTestSupport
+# is none: its RUN_GPU_TESTS annotation is not inherited, so its subclasses run in CI under Mesa.
+GPU_ANNOTATION = re.compile(r"@(?:[\w.]+\.)?GPUTest\b|\bGPUTestExtension\.class\b")
+GPU_BASE_CLASS = re.compile(r"\bextends\s+(?:[\w.]+\.)?"
+                            r"(OpenCLHeadlessTest|GPUComputeHeadlessTest|CICompatibleGPUTest|GLComputeHeadlessTest)\b")
+
+
+def gpu_gate(src, blank):
+    """What in a test source needs a GPU, or None: a gate on RUN_GPU_TESTS, GPU_VENDOR or RUN_GPU_VENDOR, @GPUTest or
+    its extension, a base class of the framework that needs a device, a condition or an assumption that names a GPU or
+    OpenCL, or a query of the OpenCL devices."""
+    annotated = GPU_ANNOTATION.search(blank)
+    if annotated:
+        return f"{annotated.group(0)}"
+    base = GPU_BASE_CLASS.search(blank)
+    if base:
+        return f"the base class {base.group(1)}"
+    named = re.search(r'(?:named\s*=\s*|getenv\s*\(\s*)"(RUN_GPU_TESTS|GPU_VENDOR|RUN_GPU_VENDOR)"', src)
+    if named:
+        return f"a gate on {named.group(1)}"
+    device = re.compile(r"(?i)opencl|gpu")
+    for m in re.finditer(r"@(?:[\w.]+\.)?(?:Enabled|Disabled)If\s*\(", blank):
+        if device.search(src[m.end():balanced_args(blank, m.end() - 1)[1]]):
+            return "an @EnabledIf or @DisabledIf on a GPU probe"
+    for m in ASSUME_CALL.finditer(blank):
+        if device.search(src[m.end():balanced_args(blank, m.end() - 1)[1]]):
+            return "an assumption on an OpenCL device"
+    probe = re.search(r"\b(clGetPlatformIDs|clGetDeviceIDs|isOpenCLAvailable|isGPUAvailable)\b", blank)
+    return f"a device query ({probe.group(1)})" if probe else None
+
+
+def gpu_census(root, classes, fail):
+    """Check 17: every GPU-gated test class of the GPU modules is in the floor file, under "classes" (the weekly GPU
+    job runs it) or "not_run" (with the reason it does not), and every class the file names has a source file.
+    -> the number of GPU-gated classes."""
+    listed = {}
+    floor_file = root / GPU_FLOOR_FILE
+    if floor_file.is_file():
+        try:
+            doc = json.loads(floor_file.read_text())
+            listed = {**doc.get("classes", {}), **doc.get("not_run", {})}
+        except (ValueError, AttributeError, TypeError) as e:
+            fail(f"{GPU_FLOOR_FILE} cannot be read: {e}")
+    gated = 0
+    for m, sub, rel, _ in classes:
+        if m not in GPU_MODULES or sub != "src/test/java":
+            continue
+        src = strip_java_comments((root / m / sub / rel).read_text(errors="replace"))
+        why = gpu_gate(src, blank_string_literals(src))
+        if not why:
+            continue
+        gated += 1
+        name = rel[:-len(".java")].replace("/", ".")
+        if name not in listed:
+            fail(f"test class '{name}' is gated on a GPU ({why}) and {GPU_FLOOR_FILE} names it neither in "
+                 '"classes" (the weekly GPU job runs it) nor in "not_run" (with the reason it does not)')
+    for name in sorted(listed):
+        if not any((root / m / "src/test/java" / (name.replace(".", "/") + ".java")).is_file() for m in GPU_MODULES):
+            fail(f"'{name}' is in {GPU_FLOOR_FILE} and has no source file under "
+                 f"{' or '.join(f'{m}/src/test/java' for m in GPU_MODULES)}")
+    return gated
+
+
 def main(argv):
     ap = argparse.ArgumentParser(description=(__doc__ or "").split("\n")[0])
     ap.add_argument("--root", default=".")
     ap.add_argument("--exclusions-json", help="test hook: JSON {exclusions:[[glob,reason,bead]], "
                     "unnamed:[[path,reason]], skipped_in_ci:[[glob,reason,bead]], "
-                    "unselected:[[path,reason]]} replacing the built-in lists")
+                    "unselected:[[path,reason]], one_jvm:[[batch,glob,reason,bead]]} replacing the built-in lists")
     ap.add_argument("--write-ci-gates", action="store_true",
                     help="write .github/ci-gated-tests.json from the test sources and exit")
     for k, v in FLOORS.items():
@@ -1278,9 +1381,10 @@ def main(argv):
         unnamed = [tuple(e) for e in j.get("unnamed", [])]
         skipped_in_ci = [tuple(e) for e in j.get("skipped_in_ci", [])]
         unselected = [tuple(e) for e in j.get("unselected", [])]
-    unrun_groups = UNRUN_GROUPS
+    unrun_groups, one_jvm = UNRUN_GROUPS, ONE_JVM_BATCHES
     if a.exclusions_json:
         unrun_groups = [tuple(e) for e in j.get("unrun_groups", [])]
+        one_jvm = [tuple(e) for e in j.get("one_jvm", [])]
 
     root = Path(a.root)
     for rel in ("pom.xml", ".github/workflows/maven.yml", "simulation/pom.xml"):
@@ -1357,6 +1461,24 @@ def main(argv):
             duplicated += 1
             fail(f"simulation test 'simulation/.../{t}' matches {len(bs)} batches ({', '.join(bs)}) and "
                  "would run once per batch; narrow the includes so that each class is in exactly one")
+
+    # 17. a one-JVM batch pins one surefire JVM and is the only batch of its classes
+    forks, one_jvm_files = batch_forks(root / "simulation/pom.xml"), 0
+    for batch, glob, why, _bead in one_jvm:
+        if batch not in forks:
+            fail(f"ONE_JVM_BATCHES names '{batch}', which simulation/pom.xml has no profile for ({why})")
+        elif forks[batch] != ["1"]:
+            fail(f"profile '{batch}' in simulation/pom.xml must pin <forkCount>1</forkCount> in its surefire "
+                 f"configuration, found {', '.join(forks[batch]) or 'none'}: {why}. -Dtest.forks and "
+                 "simulation.forkCount do not hold it")
+        matched = [t for t in test_files if glob_to_regex(glob).match(t)]
+        if not matched:
+            fail(f"ONE_JVM_BATCHES glob '{glob}' matches no simulation test file (stale)")
+        for t in matched:
+            one_jvm_files += 1
+            if batches_of(t) != [batch]:
+                fail(f"simulation test 'simulation/.../{t}' must run in '{batch}' ({why}), but is selected by "
+                     f"{', '.join(batches_of(t)) or 'no batch'}")
 
     skipped_checked = 0
     for e in skipped_in_ci:
@@ -1745,11 +1867,13 @@ def main(argv):
     for m, tag in sorted(set(listed_groups) - excluded_tags):
         fail(f"UNRUN_GROUPS entry ({m}, {tag}) is stale (the module does not exclude the tag)")
 
+    gpu_examined = gpu_census(root, classes, fail)
+
     # non-vacuity floors
     for key, have in (("modules", len(modules)), ("modules_with_tests", len(with_tests)),
                       ("batches", len(batches)), ("sim_tests", len(test_files)),
                       ("pkg_files", pkg_examined), ("ci_gate_files", len(inv)),
-                      ("selection_classes", selection_examined)):
+                      ("selection_classes", selection_examined), ("gpu_classes", gpu_examined)):
         if have < floors[key]:
             errors.append(f"examined {have} {key.replace('_', ' ')}, floor is {floors[key]} "
                           f"(check parsing, or lower the floor in {Path(__file__).name} in a PR that says why)")
@@ -1757,7 +1881,8 @@ def main(argv):
     print(f"check-ci-coverage: modules={len(modules)} with-tests={len(with_tests)} "
           f"test-commands={sum(1 for c in cmds if c[2])} batches={len(batches)}; simulation *Test.java "
           f"examined={len(test_files)} uncovered={len(uncovered)} on-exclusion-list={excluded}; "
-          f"in-two-batches={duplicated}; test files package-checked={pkg_examined} "
+          f"in-two-batches={duplicated}; one-jvm batches={len(one_jvm)} one-jvm test files={one_jvm_files}; "
+          f"test files package-checked={pkg_examined} "
           f"package-mismatches={pkg_bad}; test classes name-checked={name_examined} name-mismatches={name_bad}; "
           f"surefire configurations checked={excl_checked} failsafe plugins checked={failsafe_checked} "
           f"test jobs={len(test_jobs)} targeted runs checked={warm_checked}; MAVEN_ARGS outside run:={hidden_args}; CI gates: files={len(inv)} "
@@ -1766,6 +1891,7 @@ def main(argv):
           f"@EnabledIf={sum(v['enabled_if_env'] for v in inv.values())} @RequiresJavaFX={sum(v['requires_javafx'] for v in inv.values())} "
           f"hardware assumptions={sum(v['assumes'] for v in inv.values())} "
           f"conditions={sum(v['conditions'] for v in inv.values())} CI policy reads={policy['count']}; "
+          f"GPU-gated classes={gpu_examined} "
           f"unnamed @Test files found={unnamed_found}; skipped-in-CI entries checked={skipped_checked}; "
           f"test classes selection-checked={selection_examined} outside-default-run: "
           f"performance-tagged={outside_tagged} listed={outside_listed} ci-gated-by-property={outside_gated} unrun-tagged={unrun_tagged}; {' '.join(f'{tag} tests={n}' for tag, n in tagged_counts)}; member classes with tests={selection_counts['members']} abstract test types={selection_counts['abstract']}")

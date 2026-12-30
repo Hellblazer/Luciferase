@@ -9,8 +9,9 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * The clamp that keeps a direction component from being zero, in each kernel and shader, is the clamp of the CPU reader it
- * is checked against (Luciferase-r8jrw). Two things differed: the DAG and ESVT kernels and {@code raycast_esvt.comp}
+ * The clamp that keeps a direction component from being zero, in the ESVO and DAG kernels, is the clamp of the CPU reader
+ * each is checked against (Luciferase-r8jrw). The ESVT kernel and {@code raycast_esvt.comp} have no clamp, as
+ * {@code ESVTTraversal} has none: their cube test takes a zero component exactly. Two things differed: the DAG and ESVT kernels and {@code raycast_esvt.comp}
  * replaced a component under their epsilon by the epsilon with the sign dropped (so a tiny negative component became
  * positive), and the epsilons were not the readers' (1e-9, 1e-7 against 2^-23 and 2^-21). And a ray along the middle plane
  * of the cube, one component 0 with its origin on a face of a child cell, missed in the ESVO kernel: {@code 0 * infinity}
@@ -18,11 +19,11 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  *
  * <p>This is a text pin, and it shows three things only: each reader's rule (by running the reader), that each source holds
  * that epsilon and that sign rule in code (comments are stripped before matching), and that the clamp comes before the first
- * reciprocal of the direction (in the same function for the ESVO and DAG kernels; before the call into the cube test that
- * takes the reciprocal, for the ESVT kernel and shader). It does not show that the compiled kernel computes it: a driver may
+ * reciprocal of the direction (in the same function for the ESVO and DAG kernels). For the ESVT kernel and shader it shows
+ * that there is no clamp and that the parallel case is taken before the one reciprocal. It does not show that the compiled kernel computes it: a driver may
  * compile the statement differently, and the statement may be right and still be passed the wrong ray. What shows that is a
  * device: {@code ESVOAlgorithmValidationTest.theKernelHitsWhatTheReaderHitsFromTheEdgeCaseEyes} (the ESVO kernel, axis eyes
- * with zero components), {@code DAGOpenCLRendererBuilderTreeTest} and {@code ESVTGPUCPUParityTest} (OpenCL, {@code RUN_GPU_TESTS=true}),
+ * with zero components), {@code DAGOpenCLRendererBuilderTreeTest} and {@code InspectionParityDeviceTest} (OpenCL, {@code RUN_GPU_TESTS=true}),
  * and {@code ESVTGPUIntegrationTest} on the GL shader (Mesa job). CI has no OpenCL device, which is why this pin exists.
  */
 class KernelDirectionClampPinTest {
@@ -104,17 +105,17 @@ class KernelDirectionClampPinTest {
     }
 
     @Test
-    void theEsvtKernelAndShaderClampAsEsvtRayDoes() {
-        float eps = esvtRule()[0];
-        assertEquals(eps, literal(esvt, "DIR_EPSILON"), "the epsilon of esvt_ray_traversal.cl is ESVTRay's (it was 1e-7)");
-        assertEquals(eps, literal(esvtComp, "DIR_EPSILON"), "the epsilon of raycast_esvt.comp is ESVTRay's (it was 1e-7)");
-        for (var axis : new String[] { "x", "y", "z" }) {
-            assertTrue(esvt.contains("if (abs" + axis.toUpperCase() + " < DIR_EPSILON) rayDir." + axis + " = (as_int(rayDir." + axis
-                                     + ") < 0) ? -DIR_EPSILON : DIR_EPSILON;"), "esvt_ray_traversal.cl, " + axis + ": the sign bit decides, as copySign");
-            assertTrue(esvtComp.contains("if (abs(ray.direction." + axis + ") < DIR_EPSILON) ray.direction." + axis + " = (floatBitsToInt(ray.direction." + axis
-                                         + ") < 0) ? -DIR_EPSILON : DIR_EPSILON;"), "raycast_esvt.comp, " + axis + ": the sign bit decides, as copySign");
+    void theEsvtKernelAndShaderDoNotClamp() {
+        for (var source : new String[] { esvt, esvtComp }) {
+            assertTrue(!source.contains("DIR_EPSILON"), "a clamp of the direction");
+            assertTrue(!java.util.regex.Pattern.compile("(rayDir|ray\\.direction)\\.[xyz]\\s*=[^=]").matcher(source).find(),
+                       "a direction component is rewritten");
+            var squashed = source.replaceAll("\\s+", " ");
+            for (var axis : new String[] { "x", "y", "z" }) {
+                assertTrue(squashed.contains("slab(rayOrigin." + axis + ", rayDir." + axis + ","),
+                           "the cube test of axis " + axis);
+            }
         }
-        assertTrue(!esvt.contains("rayDir.x = EPSILON;") && !esvtComp.contains("ray.direction.x = EPSILON;"), "the clamp that dropped the sign is gone");
     }
 
     private static int indexOf(String source, String what) {
@@ -133,15 +134,16 @@ class KernelDirectionClampPinTest {
         int dagReciprocal = indexOf(dag, "1.0f / dir;");
         assertTrue(dagClamp < dagReciprocal && dagReciprocal - dagClamp < 600, "dag: clamp " + dagClamp + ", reciprocal " + dagReciprocal);
 
-        // ESVT: the reciprocal is in the cube test, which the entry point calls after the clamp, and nowhere before it
-        indexOf(esvt, "1.0f / rayDir.x");
-        int kernelClamp = indexOf(esvt, "rayDir.x = (as_int(rayDir.x) < 0)");
-        int kernelCall = indexOf(esvt, "intersectUnitCubeInplace(rayOrigin, rayDir,");
-        assertTrue(kernelClamp < kernelCall && kernelCall - kernelClamp < 2000, "esvt kernel: clamp " + kernelClamp + ", call " + kernelCall);
-        indexOf(esvtComp, "1.0 / rayDir;");
-        int shaderClamp = indexOf(esvtComp, "ray.direction.x = (floatBitsToInt(ray.direction.x) < 0)");
-        int shaderCall = indexOf(esvtComp, "intersectUnitCube(rayOrigin, ray.direction)");
-        assertTrue(shaderClamp < shaderCall && shaderCall - shaderClamp < 2000, "esvt shader: clamp " + shaderClamp + ", call " + shaderCall);
+        // ESVT: no clamp; the one reciprocal of a direction component is in slab, after the parallel case has returned
+        assertParallelBeforeReciprocal(esvt, "1.0f / dir;", "1.0f / rayDir");
+        assertParallelBeforeReciprocal(esvtComp, "1.0 / dir;", "1.0 / rayDir");
+    }
+
+    private static void assertParallelBeforeReciprocal(String source, String reciprocal, String another) {
+        int parallel = indexOf(source, "if (dir < SMALLEST_NORMAL && dir > -SMALLEST_NORMAL) {");
+        int divided = indexOf(source, reciprocal);
+        assertTrue(parallel < divided && divided - parallel < 600, "parallel " + parallel + ", reciprocal " + divided);
+        assertTrue(!source.contains(another), "a reciprocal outside slab: " + another);
     }
 
     @Test

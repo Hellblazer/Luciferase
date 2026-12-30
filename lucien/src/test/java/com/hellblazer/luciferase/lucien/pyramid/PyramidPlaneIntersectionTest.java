@@ -52,17 +52,14 @@ class PyramidPlaneIntersectionTest {
         return index.calculateSpatialIndex(p.centroid(), p.level());
     }
 
-    // --- plane exactly through apex (boundary / epsilon dead-zone) ---
+    // --- plane on a face of the cell's cube ---
 
     /**
-     * A horizontal plane positioned EXACTLY at the apex z. The apex lands on the plane (signed
-     * distance within ±epsilon → contributes neither a positive nor a negative sign); all 4 base
-     * corners are strictly below. With no mixed signs the pyramid is touched at a single vertex but
-     * not sliced, so the verdict is {@code false}. This exercises the sign==0 dead-zone path that the
-     * former duplicate mid-height test did not.
+     * The node test is on the cell's cube, which positions are filed by, so a plane on a face of the cube meets the
+     * node, the apex's face as well as the base's.
      */
     @Test
-    void planeExactlyThroughApex_doesNotIntersect() {
+    void planeOnTheApexFace_meetsTheCell() {
         var child = firstType6Child();
         var key   = keyFor(child);
         Point3i[] c = child.coordinates();
@@ -70,8 +67,7 @@ class PyramidPlaneIntersectionTest {
         float apexZ = c[4].z;
         var plane = new Plane3D(0f, 0f, 1f, -apexZ);
 
-        assertFalse(index.doesPlaneIntersectNode(key, plane),
-                    "Plane touching only the apex (all base corners below) must NOT count as intersecting");
+        assertTrue(index.doesPlaneIntersectNode(key, plane), "Plane on the cube's top face meets the cell");
     }
 
     // --- plane parallel to base (z = constant) ---
@@ -124,56 +120,28 @@ class PyramidPlaneIntersectionTest {
                     "Plane well below base must not intersect pyramid");
     }
 
-    // --- planes through 1, 3, 4 base corners ---
+    // --- plane on the base ---
 
-    /**
-     * Plane through exactly one base corner of a type-6 pyramid (c[0]) with a normal that puts
-     * the other 4 vertices on the positive side: "touches" one vertex.
-     * Mixed-sign classification with c[0] on the plane (sign==0): other vertices strictly positive.
-     * Since there are no strictly negative vertices, intersects == false (no mixed sides).
-     * But if the plane tilts so c[0] is on the plane AND some vertex is negative → intersects.
-     *
-     * <p>This test verifies that a plane touching a single corner vertex (all others on one side)
-     * does NOT falsely report intersection if no vertex is on the negative side.
-     */
+    /** Positions on the base face are filed in this cell, so a plane on the base must reach it. */
     @Test
-    void planeTouchingOneCorner_allOthersPositive_noIntersection() {
+    void planeOnTheBaseFace_meetsTheCell() {
         var child = firstType6Child();
         var key   = keyFor(child);
         Point3i[] c = child.coordinates();
-        // c[0] is (x,y,z). Plane: z = c[0].z, normal +Z, d = -c[0].z
-        // All other vertices have z >= c[0].z (type-6, apex is at z+h).
-        float zMin = (float) c[0].z;
-        var plane = new Plane3D(0f, 0f, 1f, -zMin);
+        var plane = new Plane3D(0f, 0f, 1f, -(float) c[0].z);
 
-        // All 5 vertices have signed distance >= 0 (c[0] == 0, others > 0).
-        // 5-vertex classify: no mixed sign, so no intersection (all on one side or on plane).
-        // Plane "grazes" the base — caller can define this as no-intersection since no vertex is negative.
-        // This also validates the epsilon handling: coplanar is NOT a miss when others are negative.
-        assertFalse(index.doesPlaneIntersectNode(key, plane),
-                    "Plane touching only base (all other vertices on positive side) must not intersect");
+        assertTrue(index.doesPlaneIntersectNode(key, plane), "Plane on the cube's base face meets the cell");
     }
 
-    /**
-     * Plane through 3 base corners of the type-6 pyramid, with apex above the plane.
-     * Mixed signs (base corners on plane, apex strictly above) → the signed-distance classification
-     * gives 3 zeros and 1 positive; no negatives → does not intersect in strict sense.
-     * This verifies the 5-vertex model handles coplanar correctly.
-     */
+    /** A plane that touches the cube at one corner meets the cell: that corner is a position the cell files. */
     @Test
-    void planeThroughBaseCorners_apexAbove_classificationCorrect() {
+    void planeTouchingOneCorner_meetsTheCell() {
         var child = firstType6Child();
         var key   = keyFor(child);
         Point3i[] c = child.coordinates();
-        // c[0..3] are base at z = c[0].z; c[4] is apex above.
-        float baseZ = c[0].z;
+        var plane = new Plane3D(1f, 1f, 1f, -(float) (c[0].x + c[0].y + c[0].z));
 
-        // Plane: z = baseZ (normal +Z). All base corners on plane, apex strictly positive.
-        var plane = new Plane3D(0f, 0f, 1f, -baseZ);
-
-        // All base corners: dist == 0; apex: dist > 0. No negatives → does not intersect.
-        assertFalse(index.doesPlaneIntersectNode(key, plane),
-                    "Plane through entire base with apex above must not intersect");
+        assertTrue(index.doesPlaneIntersectNode(key, plane), "Plane touching the cube's low corner meets the cell");
     }
 
     /**

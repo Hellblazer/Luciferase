@@ -50,7 +50,7 @@ import java.util.*;
  * scene   nodes    builder                      this layout                   far lines/ray (builder, this)
  * sphere    6,871  4.033 / 6.726                3.395 / 7.002                 0 , 0
  * block    12,503  3.707 / 6.806                3.575 / 7.053                 0 , 0
- * large   134,059  7.210 / 10.474               6.704 / 10.455                0.672 , 0.190
+ * large   134,059  7.210 / 10.474               6.704 / 10.456                0.672 , 0.190
  * </pre>
  * On the rays that hit it touches more lines than the builder's layout in the two small scenes (4.1% and 3.6%) and
  * fewer in the large one (0.2%), where the far table is read in 0.28 times as many lines. The depth-first layout of

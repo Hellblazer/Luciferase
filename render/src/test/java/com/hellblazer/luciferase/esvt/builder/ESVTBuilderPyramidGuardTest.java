@@ -21,6 +21,7 @@ import com.hellblazer.luciferase.lucien.tetree.Tet;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -53,6 +54,7 @@ class ESVTBuilderPyramidGuardTest {
         var builder = new ESVTBuilder();
         int cellSize = Constants.lengthAtLevel((byte) 5);
         Tet pure = new Tet(2 * cellSize, 2 * cellSize, 2 * cellSize, (byte) 5, (byte) 0);
-        assertDoesNotThrow(() -> builder.computeMortonChildIndex(pure));
+        // the child at its parent's anchor with the parent's type is the first in Morton order
+        assertEquals((byte) 0, assertDoesNotThrow(() -> builder.computeMortonChildIndex(pure)));
     }
 }

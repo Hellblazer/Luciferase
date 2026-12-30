@@ -464,4 +464,42 @@ class BubbleGhostManagerTest {
             0L            // version
         );
     }
+
+    /**
+     * A received ghost that is due to expire is refreshed by the batch even when an expiry runs while the batch is
+     * being applied (Luciferase-8znoq.71). Reading the state and then writing it would lose the ghost.
+     */
+    @Test
+    void anExpiryWhileABatchIsAppliedKeepsTheRefreshedGhost() {
+        var expired = new AtomicInteger();
+        // An expiry runs as each write starts: before the one-step write, and between the read and the write of a
+        // two-step one
+        var lifecycle = new GhostLifecycleStateMachine() {
+            @Override
+            public void onUpdate(String entityId, long timestamp) {
+                expired.addAndGet(expireStaleGhosts(timestamp));
+                super.onUpdate(entityId, timestamp);
+            }
+
+            @Override
+            void onCreateOrUpdate(String entityId, UUID sourceBubbleId, long timestamp) {
+                expired.addAndGet(expireStaleGhosts(timestamp));
+                super.onCreateOrUpdate(entityId, sourceBubbleId, timestamp);
+            }
+        };
+        var receiver = new BubbleGhostManager<>(bubble, serverRegistry, ghostChannel, optimizer,
+                                                externalBubbleTracker, ghostLayerHealth,
+                                                new GhostBoundarySync<TestEntityID, String>(
+                                                    externalBubbleTracker, ghostLayerHealth, (to, ghosts) -> { }),
+                                                lifecycle);
+        var entityId = new TestEntityID("recv-expiring");
+        receiver.handleGhostBatch(neighborId, List.of(createGhostWithIdAndTimestamp(entityId, 1000L)));
+
+        receiver.handleGhostBatch(neighborId, List.of(createGhostWithIdAndTimestamp(entityId, 2000L)));
+
+        var refreshed = receiver.getLifecycleStateForTesting(entityId.toDebugString());
+        assertNotNull(refreshed, "the refresh was lost to an expiry");
+        assertEquals(2000L, refreshed.lastUpdateAt());
+        assertEquals(1, expired.get(), "no expiry ran while the batch was applied");
+    }
 }

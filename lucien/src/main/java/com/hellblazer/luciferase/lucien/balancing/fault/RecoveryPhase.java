@@ -65,8 +65,9 @@ public enum RecoveryPhase {
     /**
      * Validating consistency after recovery.
      * <p>
-     * Checks entity counts, ghost layer consistency, and spatial index integrity
-     * to ensure recovery completed successfully.
+     * Where a ghost manager is set, its ghost layer is checked by {@link GhostLayerValidator}: no entity held twice in
+     * one cell, no ghost of a rank that is not in the topology, and none in a cell registered to another rank. Without
+     * a manager nothing is checked. Entity counts and spatial index integrity are not checked.
      */
     VALIDATING,
 

@@ -17,6 +17,7 @@
 package com.hellblazer.luciferase.lucien.tetree;
 
 import com.hellblazer.luciferase.geometry.MortonCurve;
+import com.hellblazer.luciferase.lucien.cull.CullGeometry;
 import com.hellblazer.luciferase.lucien.*;
 import com.hellblazer.luciferase.lucien.balancing.TreeBalancer;
 import com.hellblazer.luciferase.lucien.entity.*;
@@ -32,6 +33,7 @@ import javax.vecmath.Point3i;
 import javax.vecmath.Tuple3f;
 import javax.vecmath.Tuple3i;
 import java.util.*;
+import java.util.concurrent.locks.Lock;
 import java.util.stream.Stream;
 
 /**
@@ -54,9 +56,12 @@ extends AbstractSpatialIndex<TetreeKey<? extends TetreeKey<?>>, ID, Content> {
     // Neighbor finder instance (lazily initialized)
     private TetreeNeighborFinder neighborFinder;
 
-    // Ray traversal instance (lazily initialized)
-    private TetreeSFCRayTraversal<ID, Content> rayTraversal;
-    
+    // A ray query scans once the bounded entities pass one for each this many nodes; see boxedScanLimit
+    private static final int NODES_PER_BOXED_ENTITY = 32;
+
+    // The descent behind the ray queries
+    private final TetreeSFCRayTraversal<ID, Content> rayTraversal = new TetreeSFCRayTraversal<>(this);
+
     // Performance optimization flags
     private boolean useLazyEvaluation = false;
     private boolean autoLazyForBulk = false;
@@ -98,20 +103,12 @@ extends AbstractSpatialIndex<TetreeKey<? extends TetreeKey<?>>, ID, Content> {
             return null;
         }
 
-        // Find the minimum level that can contain the volume
-        byte level = findMinimumContainingLevel(bounds);
+        return finestOccupiedHolding(bounds, Tetree::cellHolds);
+    }
 
-        // Find a tetrahedron at that level that contains the volume
-        var centerPoint = new Point3f((bounds.minX() + bounds.maxX()) / 2, (bounds.minY() + bounds.maxY()) / 2,
-                                      (bounds.minZ() + bounds.maxZ()) / 2);
-
-        var tet = locate(centerPoint, level);
-        var key = tet.tmIndex();
-        SpatialNodeImpl<ID> node = spatialIndex.get(key);
-        if (node != null && !node.isEmpty()) {
-            return new SpatialIndex.SpatialNode<>(key, new HashSet<>(node.getEntityIds()));
-        }
-        return null;
+    /** Whether the node's cell holds the whole of the box. The level 0 node is the root cube. */
+    private static boolean cellHolds(TetreeKey<?> key, VolumeBounds box) {
+        return isRootCube(key) || Tet.tetrahedron(key).holds(box);
     }
 
     @Override
@@ -183,21 +180,10 @@ extends AbstractSpatialIndex<TetreeKey<? extends TetreeKey<?>>, ID, Content> {
             return tetIndices[0];
         }
 
-        // Convert indices to Tets for TetreeBits processing
-        Tet[] tets = new Tet[tetIndices.length];
-        for (int i = 0; i < tetIndices.length; i++) {
-            tets[i] = Tet.tetrahedron(tetIndices[i]);
-        }
-
-        // Find common ancestor using pairwise comparisons
-        Tet ancestor = tets[0];
-        for (int i = 1; i < tets.length; i++) {
-            byte lcaLevel = TetreeBits.lowestCommonAncestorLevel(ancestor, tets[i]);
-            // Get the ancestor at that level from the first tet
-            ancestor = ancestor;
-            while (ancestor.l() > lcaLevel) {
-                ancestor = ancestor.parent();
-            }
+        // pairwise on the tetrahedra: cells of different level 1 cells meet only in the level 0 node
+        Tet ancestor = Tet.tetrahedron(tetIndices[0]);
+        for (int i = 1; i < tetIndices.length; i++) {
+            ancestor = TetreeFamily.findCommonAncestor(ancestor, Tet.tetrahedron(tetIndices[i]));
         }
 
         return ancestor.tmIndex();
@@ -533,19 +519,24 @@ extends AbstractSpatialIndex<TetreeKey<? extends TetreeKey<?>>, ID, Content> {
 
     /**
      * Batch insertion that computes the TM keys on the common pool first, which leaves them in the key cache for the
-     * insertion that follows. The entities are then stored as {@link #insertBatchWithPrecomputation} stores them.
+     * insertion that follows. Every position is checked first: one outside the domain is refused with an
+     * {@link IllegalArgumentException} and nothing of the batch is stored. The entities are then stored as
+     * {@link #insertBatchWithPrecomputation} stores them, all or nothing.
      *
      * @param entities List of EntityData to insert
      * @return List of inserted entity IDs, in the order given
      */
     public List<ID> insertBatchParallel(List<EntityData<ID, Content>> entities) {
+        // Every position first: a refused one stores nothing of the batch
+        entities.forEach(data -> validateEntityPosition(data.position()));
         entities.parallelStream().forEach(data -> locate(data.position(), data.level()).tmIndex());
         return insertBatchWithPrecomputation(entities);
     }
 
     /**
      * Advanced parallel batch insertion with configurable parallelism threshold. Only uses parallel processing for
-     * batches larger than the threshold to avoid overhead.
+     * batches larger than the threshold to avoid overhead. All or nothing, as
+     * {@link #insertBatchWithPrecomputation} is.
      *
      * @param entities          List of EntityData to insert
      * @param parallelThreshold Minimum batch size to enable parallel processing
@@ -561,31 +552,29 @@ extends AbstractSpatialIndex<TetreeKey<? extends TetreeKey<?>>, ID, Content> {
 
     /**
      * Insert the entities under one hold of the write lock, one by one in the order given, so that the index built is
-     * the one that {@link #insert} builds.
+     * the one that {@link #insert} builds. All or nothing: when it throws, an entity the index did not hold is not in
+     * it, and one it held is as it was. The hold covers the whole load. A ghost update follows it, and one that fails
+     * takes the load out again, unless the tree of this index left its forest or was split in between: the load then
+     * stands, as a batch does (see {@link com.hellblazer.luciferase.lucien.SpatialIndex#insertBatch}).
      *
      * @param entities List of EntityData containing ID, position, level, and content
      * @return List of inserted entity IDs, in the order given
      */
     public List<ID> insertBatchWithPrecomputation(List<EntityData<ID, Content>> entities) {
-        List<ID> insertedIds = new ArrayList<>(entities.size());
+        return insertAllOrNothing(entities.stream()); // in the order given
+    }
 
-        lock.writeLock().lock();
-        try {
-            for (var data : entities) {
-                insert(data.id(), data.position(), data.level(), data.content());
-                insertedIds.add(data.id());
-            }
-        } finally {
-            lock.writeLock().unlock();
-        }
-
-        return insertedIds;
+    /** The all-or-nothing insert of the bulk loaders, which carry no bounds. */
+    private List<ID> insertAllOrNothing(Stream<EntityData<ID, Content>> entities) {
+        return insertAllOrNothing(entities.map(
+        d -> new com.hellblazer.luciferase.lucien.entity.EntityData<>(d.id(), d.position(), d.level(), d.content()))
+                                          .toList());
     }
 
     /**
      * Locality-aware batch insertion that groups nearby entities for better cache performance. This implementation
      * groups entities by spatial proximity and processes each group to maximize cache hits for parent chain
-     * computations.
+     * computations. All or nothing, as {@link #insertBatchWithPrecomputation} is.
      *
      * @param entities List of EntityData to insert
      * @return List of inserted entity IDs
@@ -597,27 +586,10 @@ extends AbstractSpatialIndex<TetreeKey<? extends TetreeKey<?>>, ID, Content> {
 
         // Group entities by spatial proximity
         Map<SpatialBucket, List<EntityData<ID, Content>>> buckets = groupBySpatialProximity(entities);
-        List<ID> insertedIds = new ArrayList<>(entities.size());
-
-        // Process each bucket - entities in same bucket likely share parent chains
-        for (var bucket : buckets.entrySet()) {
-            if (bucket.getValue().isEmpty()) {
-                continue;
-            }
-
-            // Warm up caches with first entity in bucket
-            var first = bucket.getValue().get(0);
-            Tet tet = locate(first.position(), first.level());
-            tet.tmIndex(); // Populate caches
-
-            // Process rest of bucket - cache hits likely
-            for (var entity : bucket.getValue()) {
-                var entityIds = insertBatchWithPrecomputation(List.of(entity));
-                insertedIds.addAll(entityIds);
-            }
-        }
-
-        return insertedIds;
+        // The entities of a bucket likely share parent chains, so they are inserted together
+        var ordered = new ArrayList<EntityData<ID, Content>>(entities.size());
+        buckets.values().forEach(ordered::addAll);
+        return insertAllOrNothing(ordered.stream());
     }
 
     /**
@@ -669,10 +641,16 @@ extends AbstractSpatialIndex<TetreeKey<? extends TetreeKey<?>>, ID, Content> {
         var aabb = queryBound.toVolumeBounds();
         lock.readLock().lock();
         try {
-            var results = spatialRangeQuery(aabb, true).filter(entry -> {
-                var tet = Tet.tetrahedron(entry.getKey());
-                return tet.intersectsBound(queryBound);
-            }).map(entry -> new SpatialIndex.SpatialNode<TetreeKey<? extends TetreeKey<?>>, ID>(entry.getKey(),
+            // the scan over the AABB has already tested the root node as the root cube
+            var meeting = spatialRangeQuery(aabb, true).filter(
+            entry -> isRootCube(entry.getKey()) || Tet.tetrahedron(entry.getKey()).intersectsBound(queryBound));
+            if (entityManager.mayHaveBoundedEntities()) {
+                var nodes = new TreeMap<TetreeKey<? extends TetreeKey<?>>, SpatialNodeImpl<ID>>();
+                meeting.forEach(entry -> nodes.put(entry.getKey(), entry.getValue()));
+                forEachNodeReaching(box -> Spatial.meetsBox(queryBound, box), nodes::putIfAbsent);
+                meeting = nodes.entrySet().stream();
+            }
+            var results = meeting.map(entry -> new SpatialIndex.SpatialNode<TetreeKey<? extends TetreeKey<?>>, ID>(entry.getKey(),
                                                                                                 new HashSet<>(
                                                                                                 entry.getValue()
                                                                                                      .getEntityIds()))).toList();
@@ -971,16 +949,11 @@ extends AbstractSpatialIndex<TetreeKey<? extends TetreeKey<?>>, ID, Content> {
                 if (hasChildren(nodeIndex)) {
                     Tet parent = Tet.tetrahedron(nodeIndex);
                     if (parent.l() < maxDepth) {
-                        for (int i = 0; i < 8; i++) {
-                            try {
-                                Tet child = parent.child(i);
-                                TetreeKey<? extends TetreeKey<?>> childIndex = child.tmIndex();
-                                if (spatialIndex.containsKey(childIndex)) {
-                                    path.add(childIndex);
-                                    addDescendants(childIndex);
-                                }
-                            } catch (Exception e) {
-                                // Skip invalid children
+                        for (var child : childCells(parent)) {
+                            TetreeKey<? extends TetreeKey<?>> childIndex = child.tmIndex();
+                            if (spatialIndex.containsKey(childIndex)) {
+                                path.add(childIndex);
+                                addDescendants(childIndex);
                             }
                         }
                     }
@@ -1044,13 +1017,12 @@ extends AbstractSpatialIndex<TetreeKey<? extends TetreeKey<?>>, ID, Content> {
         Tet[] siblings = TetreeFamily.getSiblings(tet);
         List<SpatialNodeImpl<ID>> siblingNodes = new ArrayList<>();
 
+        var own = tet.tmIndex();
         for (Tet sibling : siblings) {
-            if (sibling != null) {
-                TetreeKey<? extends TetreeKey<?>> siblingIndex = sibling.tmIndex();
-                SpatialNodeImpl<ID> node = spatialIndex.get(siblingIndex);
-                if (node != null) {
-                    siblingNodes.add(node);
-                }
+            TetreeKey<? extends TetreeKey<?>> siblingIndex = sibling.tmIndex();
+            SpatialNodeImpl<ID> node = siblingIndex.equals(own) ? null : spatialIndex.get(siblingIndex);
+            if (node != null) {
+                siblingNodes.add(node);
             }
         }
 
@@ -1103,15 +1075,10 @@ extends AbstractSpatialIndex<TetreeKey<? extends TetreeKey<?>>, ID, Content> {
             // Add children to visit
             Tet currentTet = Tet.tetrahedron(current);
             if (currentTet.l() < maxDepth) {
-                for (int i = 0; i < 8; i++) {
-                    try {
-                        Tet child = currentTet.child(i);
-                        TetreeKey<? extends TetreeKey<?>> childIndex = child.tmIndex();
-                        if (spatialIndex.containsKey(childIndex)) {
-                            toVisit.add(childIndex);
-                        }
-                    } catch (Exception e) {
-                        // Skip invalid children
+                for (var child : childCells(currentTet)) {
+                    TetreeKey<? extends TetreeKey<?>> childIndex = child.tmIndex();
+                    if (spatialIndex.containsKey(childIndex)) {
+                        toVisit.add(childIndex);
                     }
                 }
             }
@@ -1211,16 +1178,11 @@ extends AbstractSpatialIndex<TetreeKey<? extends TetreeKey<?>>, ID, Content> {
         
         // Check children (finer level) - useful when entities are at different levels
         if (level < maxDepth) {
-            try {
-                for (int i = 0; i < 8; i++) {
-                    Tet child = currentTet.child(i);
-                    TetreeKey<? extends TetreeKey<?>> childKey = child.tmIndex();
-                    if (!visitedNodes.contains(childKey) && spatialIndex.containsKey(childKey)) {
-                        toVisit.add(childKey);
-                    }
+            for (var child : childCells(currentTet)) {
+                TetreeKey<? extends TetreeKey<?>> childKey = child.tmIndex();
+                if (!visitedNodes.contains(childKey) && spatialIndex.containsKey(childKey)) {
+                    toVisit.add(childKey);
                 }
-            } catch (Exception e) {
-                // Some children might be invalid - that's ok
             }
         }
     }
@@ -1287,25 +1249,21 @@ extends AbstractSpatialIndex<TetreeKey<? extends TetreeKey<?>>, ID, Content> {
         if (bounds == null) {
             return false;
         }
-        var tet = Tet.tetrahedron(tetIndex);
-        return tet.intersects12DOP(bounds.minX(), bounds.minY(), bounds.minZ(), bounds.maxX(), bounds.maxY(),
-                                   bounds.maxZ());
+        return nodeIntersectsBox(tetIndex, bounds.minX(), bounds.minY(), bounds.minZ(), bounds.maxX(), bounds.maxY(),
+                                 bounds.maxZ());
     }
 
     // ===== Frustum Intersection Implementation =====
 
     @Override
     protected boolean doesPlaneIntersectNode(TetreeKey<? extends TetreeKey<?>> nodeIndex, Plane3D plane) {
-        // Check if plane intersects with the tetrahedron
-        Tet tet = Tet.tetrahedron(nodeIndex);
-        return planeIntersectsTetrahedron(plane, tet);
+        return planeSeparatesCorners(plane, isRootCube(nodeIndex) ? rootCubeCorners() : Tet.tetrahedron(nodeIndex)
+                                                                                           .coordinates());
     }
 
     @Override
     protected boolean doesRayIntersectNode(TetreeKey<? extends TetreeKey<?>> nodeIndex, Ray3D ray) {
-        // Use TetrahedralGeometry for ray-tetrahedron intersection
-        var intersection = TetrahedralGeometry.rayIntersectsTetrahedron(ray, nodeIndex);
-        return intersection.intersects;
+        return getRayNodeIntersectionDistance(nodeIndex, ray) < Float.MAX_VALUE;
     }
 
     @Override
@@ -1507,17 +1465,114 @@ extends AbstractSpatialIndex<TetreeKey<? extends TetreeKey<?>>, ID, Content> {
         });
     }
 
+    /**
+     * The order of the offsets from the anchor that makes each tetrahedron type of its cube, the order
+     * {@link Tet#contains12DOP} tests: {a, b, c} is offset a &ge; offset b &ge; offset c, with x, y, z numbered 0 to 2.
+     */
+    static final int[][] TYPE_ORDER = { { 0, 2, 1 }, { 0, 1, 2 }, { 1, 0, 2 }, { 1, 2, 0 }, { 2, 1, 0 },
+                                                { 2, 0, 1 } };
+
+    /**
+     * The distance at which the ray enters the node's tetrahedron grown by the point-hit radius. The level 0 node is the
+     * root cube.
+     *
+     * <p>A ray query leaves out, untested, every node below a cell the ray does not come near, judged at that radius. A
+     * subclass that overrides this to reach farther is not asked about those nodes.
+     */
     @Override
     protected float getRayNodeIntersectionDistance(TetreeKey<? extends TetreeKey<?>> nodeIndex, Ray3D ray) {
-        // Get ray-tetrahedron intersection distance
-        var intersection = TetrahedralGeometry.rayIntersectsTetrahedron(ray, nodeIndex);
-        return intersection.intersects ? intersection.distance : Float.MAX_VALUE;
+        var tet = Tet.tetrahedron(nodeIndex);
+        var edge = tet.length();
+        return CullGeometry.rayEntry(ray, tet.x(), tet.y(), tet.z(), tet.x() + edge, tet.y() + edge, tet.z() + edge,
+                                     isRootCube(nodeIndex) ? null : TYPE_ORDER[tet.type()]);
     }
 
+    /**
+     * A distance at which the ray has not yet come near any cell in {@code cell}, at any depth, or Float.MAX_VALUE when
+     * it comes near none of them: the bound {@link TetreeSFCRayTraversal} prunes by.
+     */
+    float getRaySubtreeEntryDistance(Tet cell, Ray3D ray) {
+        var edge = cell.length();
+        // three slacks: see CullGeometry.rayEntry
+        return CullGeometry.rayEntry(ray, cell.x(), cell.y(), cell.z(), cell.x() + edge, cell.y() + edge,
+                                     cell.z() + edge, TYPE_ORDER[cell.type()], 3);
+    }
+
+    /**
+     * {@inheritDoc}
+     *
+     * <p>The nodes whose cells the ray meets are found by descent ({@link TetreeSFCRayTraversal}). A node holding a
+     * bounded entity is also tested on the union of its entities' bounds, which may reach anywhere, so those nodes are
+     * found from the bounded entities, at a cost linear in the bounded entities and the cells they are filed in. Past
+     * {@link #boxedScanLimit} of those, every node is tested instead
+     * ({@link AbstractSpatialIndex#getRayTraversalOrder}). Both give the same nodes in the same order.
+     */
     @Override
     public Stream<TetreeKey<? extends TetreeKey<?>>> getRayTraversalOrder(Ray3D ray) {
-        // Use the optimized TetreeSFCRayTraversal implementation
-        return getRayTraversal().traverseRay(ray);
+        lock.readLock().lock();
+        try {
+            var boxed = nodesHoldingBoxes();
+            if (boxed == null) {
+                return super.getRayTraversalOrder(ray);
+            }
+            var near = new ArrayList<RayReach<TetreeKey<? extends TetreeKey<?>>>>();
+            // a node with a box is tested on its cell and its union; any other on its cell, as the descent finds it
+            for (var key : boxed) {
+                addIfNear(near, key, getRayReachDistance(key, ray), ray);
+            }
+            rayTraversal.forEachNodeNear(ray, ray.maxDistance(), boxed::contains,
+                                         (key, cellEntry) -> addIfNear(near, key, cellEntry, ray));
+            // key order first: the sort by distance is stable, so ties are in key order
+            near.sort((a, b) -> a.key().compareTo(b.key()));
+            return nearestFirst(near);
+        } finally {
+            lock.readLock().unlock();
+        }
+    }
+
+    /**
+     * The most bounded entities, counted once for each cell they are filed in, for which a ray query finds their nodes
+     * one by one. Each costs about twenty times what the scan of one node costs, and the two ways broke even between one
+     * bounded entity for 12 nodes and one for 24 (3,000 to 100,000 nodes, bounded entities spread one to a node), so
+     * the limit sits below that. Entities that share a node cost less, and would break even later.
+     */
+    int boxedScanLimit() {
+        return spatialIndex.size() / NODES_PER_BOXED_ENTITY;
+    }
+
+    /**
+     * The nodes holding a bounded entity, or {@code null} when there are more than {@link #boxedScanLimit} of them: a
+     * scan of every node is then the cheaper way.
+     */
+    private Set<TetreeKey<? extends TetreeKey<?>>> nodesHoldingBoxes() {
+        var ids = entityManager.entitiesGivenBounds();
+        var limit = boxedScanLimit();
+        if (ids.size() > limit) {
+            return null;
+        }
+        var keys = new HashSet<TetreeKey<? extends TetreeKey<?>>>();
+        long pairs = 0;
+        for (var id : ids) {
+            pairs += entityManager.getEntitySpanCount(id);
+            if (pairs > limit) {
+                return null;
+            }
+            for (var key : entityManager.getEntityLocations(id)) {
+                if (spatialIndex.containsKey(key)) {
+                    keys.add(key);
+                }
+            }
+        }
+        return keys;
+    }
+
+    /** The index's keys, a live view; {@link #getSortedSpatialIndices} copies them all. Read under {@link #readLock}. */
+    NavigableSet<TetreeKey<? extends TetreeKey<?>>> liveKeys() {
+        return spatialIndex.navigableKeySet();
+    }
+
+    Lock readLock() {
+        return lock.readLock();
     }
 
     /**
@@ -1641,11 +1696,8 @@ extends AbstractSpatialIndex<TetreeKey<? extends TetreeKey<?>>, ID, Content> {
         // This is the actual tetrahedron being subdivided
         Tet parentTet = Tet.tetrahedron(parentTetIndex);
 
-        // Generate all 8 children using Bey refinement
-        Tet[] children = new Tet[8];
-        for (int i = 0; i < 8; i++) {
-            children[i] = parentTet.child(i);
-        }
+        // The cells below: 8 Bey children, or those of all six root trees below the level 0 node
+        var children = childCells(parentTet).toArray(Tet[]::new);
 
         // Note: We don't validate that children form a proper family here because:
         // 1. The validation can fail in concurrent scenarios due to caching effects
@@ -1697,10 +1749,13 @@ extends AbstractSpatialIndex<TetreeKey<? extends TetreeKey<?>>, ID, Content> {
             }
         }
 
+        spanIntoChildren(parentTetIndex, parentLevel, parentNode);
+
         // Also set the specific child bits for the children that were created
         for (int i = 0; i < children.length; i++) {
             if (spatialIndex.containsKey(children[i].tmIndex())) {
-                parentNode.setChildBit(i);
+                // the node's child mask has eight bits; under the level 0 node the six root trees share them
+                parentNode.setChildBit(i % TetreeConnectivity.CHILDREN_PER_TET);
             }
         }
 
@@ -1727,9 +1782,7 @@ extends AbstractSpatialIndex<TetreeKey<? extends TetreeKey<?>>, ID, Content> {
     @Override
     protected TetreeKey<? extends TetreeKey<?>> subdivisionChildOf(TetreeKey<? extends TetreeKey<?>> tetIndex,
                                                                     byte level, Point3f position) {
-        var parentTet = Tet.tetrahedron(tetIndex);
-        for (int i = 0; i < 8; i++) {
-            var child = parentTet.child(i);
+        for (var child : childCells(Tet.tetrahedron(tetIndex))) {
             if (child.contains(position)) {
                 return child.tmIndex();
             }
@@ -1745,6 +1798,28 @@ extends AbstractSpatialIndex<TetreeKey<? extends TetreeKey<?>>, ID, Content> {
         removeIfDead(key);
     }
 
+    /**
+     * The cells one level below the node of {@code tet}. The level 0 node stands for the whole root cube, so its
+     * children are those of all six root trees; any other node's are its eight Bey children.
+     */
+    static List<Tet> childCells(Tet tet) {
+        var cells = new ArrayList<Tet>();
+        var parents = new ArrayList<Tet>();
+        if (tet.l() == 0) {
+            for (byte type = 0; type < TetreeConnectivity.TET_TYPES; type++) {
+                parents.add(Tet.rootTetrahedron(type));
+            }
+        } else {
+            parents.add(tet);
+        }
+        for (var parent : parents) {
+            for (int i = 0; i < TetreeConnectivity.CHILDREN_PER_TET; i++) {
+                cells.add(parent.child(i));
+            }
+        }
+        return cells;
+    }
+
     @Override
     public boolean hasChildren(TetreeKey<? extends TetreeKey<?>> tetIndex) {
         SpatialNodeImpl<ID> node = spatialIndex.get(tetIndex);
@@ -1754,14 +1829,35 @@ extends AbstractSpatialIndex<TetreeKey<? extends TetreeKey<?>>, ID, Content> {
     // insertAtPosition is now handled by AbstractSpatialIndex with proper subdivided node handling
     // The following was moved to AbstractSpatialIndex to reduce code duplication
 
+    @Override
+    protected Point3f nearestPositionWithCell(Point3f position) {
+        return Constants.nearestPositionWithCell(position);
+    }
+
+    @Override
+    protected int cellsPerCube() {
+        return 6;
+    }
+
     /**
      * Optimized tetrahedral spanning insertion using SFC ranges
      * Finds all tetrahedra that intersect with the entity bounds
      */
     @Override
     protected void insertWithSpanning(ID entityId, EntityBounds bounds, byte level) {
-        // Find all tetrahedra at the given level that intersect with the bounds
-        Set<TetreeKey<? extends TetreeKey<?>>> intersectingTets = findIntersectingTetrahedra(bounds, level);
+        if (exceedsSpanningCap(bounds, level, cellsPerCube())) {
+            insertUnspanned(entityId, bounds, level);
+            return;
+        }
+
+        // Find all tetrahedra that intersect with the bounds, at a coarser level if the box would span too many
+        Set<TetreeKey<? extends TetreeKey<?>>> intersectingTets =
+        findIntersectingTetrahedra(bounds, spanningLevel(bounds, level, cellsPerCube()));
+        if (intersectingTets.isEmpty()) {
+            // A box with no cell at all, one wholly below zero: the entity is filed where its position is
+            super.insertWithSpanning(entityId, bounds, level);
+            return;
+        }
 
         // Add entity to all intersecting tetrahedra
         for (TetreeKey<? extends TetreeKey<?>> tetIndex : intersectingTets) {
@@ -1777,22 +1873,50 @@ extends AbstractSpatialIndex<TetreeKey<? extends TetreeKey<?>>, ID, Content> {
             // to avoid cascading subdivisions across multiple tetrahedra
         }
     }
-    
+
+    @Override
+    protected java.util.Collection<TetreeKey<? extends TetreeKey<?>>> childrenMeeting(
+    TetreeKey<? extends TetreeKey<?>> key, byte level, EntityBounds bounds) {
+        var min = new Point3f(Float.MAX_VALUE, Float.MAX_VALUE, Float.MAX_VALUE);
+        var max = new Point3f(-Float.MAX_VALUE, -Float.MAX_VALUE, -Float.MAX_VALUE);
+        for (var vertex : Tet.tetrahedron(key).coordinates()) {
+            min.set(Math.min(min.x, vertex.x), Math.min(min.y, vertex.y), Math.min(min.z, vertex.z));
+            max.set(Math.max(max.x, vertex.x), Math.max(max.y, vertex.y), Math.max(max.z, vertex.z));
+        }
+        var inCell = within(bounds, min, max);
+        if (inCell == null) {
+            return List.of();
+        }
+        return findIntersectingTetrahedra(inCell, (byte) (level + 1)).stream()
+                                                                    .filter(cell -> key.equals(cell.parent()))
+                                                                    .toList();
+    }
+
     /**
      * Find all tetrahedra at the given level that intersect with the bounds
      */
     private Set<TetreeKey<? extends TetreeKey<?>>> findIntersectingTetrahedra(EntityBounds bounds, byte level) {
         var result = new HashSet<TetreeKey<? extends TetreeKey<?>>>();
         var cellSize = Constants.lengthAtLevel(level);
+        if (level == 0) {
+            // The level 0 node is the whole root cube
+            if (nodeIntersectsBox(TetreeKey.getRoot(), bounds.getMinX(), bounds.getMinY(), bounds.getMinZ(),
+                                  bounds.getMaxX(), bounds.getMaxY(), bounds.getMaxZ())) {
+                result.add(TetreeKey.getRoot());
+            }
+            return result;
+        }
         
-        // Calculate the range of cube cells that might contain intersecting tetrahedra
-        var minX = (int) Math.floor(bounds.getMinX() / cellSize) * cellSize;
-        var minY = (int) Math.floor(bounds.getMinY() / cellSize) * cellSize;
-        var minZ = (int) Math.floor(bounds.getMinZ() / cellSize) * cellSize;
-        
-        var maxX = (int) Math.floor(bounds.getMaxX() / cellSize) * cellSize;
-        var maxY = (int) Math.floor(bounds.getMaxY() / cellSize) * cellSize;
-        var maxZ = (int) Math.floor(bounds.getMaxZ() / cellSize) * cellSize;
+        // Calculate the range of cube cells that might contain intersecting tetrahedra. Only cells of the domain exist:
+        // a box that reaches past it is filed in the cells of it that do
+        var minX = Constants.firstCell(bounds.getMinX(), cellSize);
+        var minY = Constants.firstCell(bounds.getMinY(), cellSize);
+        var minZ = Constants.firstCell(bounds.getMinZ(), cellSize);
+
+        var maxX = Constants.lastCell(bounds.getMaxX(), cellSize);
+        var maxY = Constants.lastCell(bounds.getMaxY(), cellSize);
+        var maxZ = Constants.lastCell(bounds.getMaxZ(), cellSize);
+
         
         // Debug output
         boolean debug = true;
@@ -1804,12 +1928,18 @@ extends AbstractSpatialIndex<TetreeKey<? extends TetreeKey<?>>, ID, Content> {
             log.debug("  z range: {} to {}", minZ, maxZ);
         }
         
+        if (maxX < minX || maxY < minY || maxZ < minZ) {
+            return result;
+        }
+
         // Check each cube that might contain intersecting tetrahedra
-        for (int x = minX; x <= maxX; x += cellSize) {
-            for (int y = minY; y <= maxY; y += cellSize) {
-                for (int z = minZ; z <= maxZ; z += cellSize) {
-                    // Each cube at this level contains 6 tetrahedra (S0-S5)
-                    // Check each tetrahedron for intersection with bounds
+        for (int i = minX; i <= maxX; i++) {
+            for (int j = minY; j <= maxY; j++) {
+                for (int k = minZ; k <= maxZ; k++) {
+                    var x = i * cellSize;
+                    var y = j * cellSize;
+                    var z = k * cellSize;
+                    // Check each tetrahedron of the cube for intersection with bounds
                     for (byte type = 0; type < 6; type++) {
                         var tet = new Tet(x, y, z, level, type);
                         
@@ -1838,8 +1968,10 @@ extends AbstractSpatialIndex<TetreeKey<? extends TetreeKey<?>>, ID, Content> {
 
     @Override
     protected boolean isNodeContainedInVolume(TetreeKey<? extends TetreeKey<?>> tetIndex, Spatial volume) {
-        Tet tet = Tet.tetrahedron(tetIndex);
-        return Tet.tetrahedronContainedInVolume(tet, volume);
+        if (isRootCube(tetIndex)) {
+            return isCubeContainedIn(new Spatial.Cube(0, 0, 0, Constants.lengthAtLevel((byte) 0)), volume);
+        }
+        return Tet.tetrahedronContainedInVolume(Tet.tetrahedron(tetIndex), volume);
     }
 
     @Override
@@ -2110,14 +2242,12 @@ extends AbstractSpatialIndex<TetreeKey<? extends TetreeKey<?>>, ID, Content> {
         // For each existing tetrahedron in our index
         int checked = 0;
         for (var tetKey : spatialIndex.keySet()) {
-            // Get the tetrahedron
-            var tet = Tet.tetrahedron(tetKey);
-            
-            // Check if this tetrahedron intersects the query bounds
-            if (tetrahedronIntersectsBounds(tet, entityBounds)) {
+            // Check if this node intersects the query bounds
+            if (nodeIntersectsBox(tetKey, bounds.minX(), bounds.minY(), bounds.minZ(), bounds.maxX(), bounds.maxY(),
+                                  bounds.maxZ())) {
                 candidates.add(tetKey);
                 if (debug && checked < 3) {
-                    log.debug("  Found intersecting tet: {}", tet);
+                    log.debug("  Found intersecting node: {}", tetKey);
                 }
             }
             checked++;
@@ -2212,18 +2342,6 @@ extends AbstractSpatialIndex<TetreeKey<? extends TetreeKey<?>>, ID, Content> {
     }
 
     // ===== Tree Balancing Implementation =====
-
-    // ===== Ray Intersection Implementation =====
-
-    /**
-     * Get the ray traversal instance, creating it if necessary
-     */
-    private TetreeSFCRayTraversal<ID, Content> getRayTraversal() {
-        if (rayTraversal == null) {
-            rayTraversal = new TetreeSFCRayTraversal<>(this);
-        }
-        return rayTraversal;
-    }
 
     // ===== LITMAX/BIGMIN Grid-Based Range Query Optimization =====
 
@@ -2614,36 +2732,46 @@ extends AbstractSpatialIndex<TetreeKey<? extends TetreeKey<?>>, ID, Content> {
     }
 
     /**
-     * Check if plane intersects with a tetrahedron
+     * Whether the node is the level 0 node. It holds entities anywhere in the root cube, those of all six root trees, so
+     * every node test takes it as that cube and not as the type 0 tetrahedron its key decodes to.
      */
-    private boolean planeIntersectsTetrahedron(Plane3D plane, Tet tet) {
-        var vertices = tet.coordinates();
+    static boolean isRootCube(TetreeKey<?> nodeIndex) {
+        return nodeIndex.getLevel() == 0;
+    }
 
-        // Calculate signed distances from each vertex to the plane
-        float[] distances = new float[4];
-        for (int i = 0; i < 4; i++) {
-            distances[i] = plane.distanceToPoint(new Point3f(vertices[i].x, vertices[i].y, vertices[i].z));
+    /** Whether the node's cell, the root cube or a tetrahedron, meets the box. */
+    static boolean nodeIntersectsBox(TetreeKey<? extends TetreeKey<?>> nodeIndex, float minX, float minY, float minZ,
+                                     float maxX, float maxY, float maxZ) {
+        if (isRootCube(nodeIndex)) {
+            var edge = Constants.lengthAtLevel((byte) 0);
+            return maxX >= 0 && maxY >= 0 && maxZ >= 0 && minX <= edge && minY <= edge && minZ <= edge;
         }
+        return Tet.tetrahedron(nodeIndex).intersects12DOP(minX, minY, minZ, maxX, maxY, maxZ);
+    }
 
-        // Check if vertices span both sides of the plane
+    private static Point3i[] rootCubeCorners() {
+        var edge = Constants.lengthAtLevel((byte) 0);
+        var corners = new Point3i[8];
+        for (int i = 0; i < corners.length; i++) {
+            corners[i] = new Point3i((i & 1) * edge, (i >> 1 & 1) * edge, (i >> 2 & 1) * edge);
+        }
+        return corners;
+    }
+
+    /** Whether the plane has corners of the cell strictly on both of its sides. */
+    private static boolean planeSeparatesCorners(Plane3D plane, Point3i[] corners) {
         boolean hasPositive = false;
         boolean hasNegative = false;
-
-        for (float distance : distances) {
+        for (var corner : corners) {
+            var distance = plane.distanceToPoint(new Point3f(corner.x, corner.y, corner.z));
             if (distance > 1e-6f) {
                 hasPositive = true;
             } else if (distance < -1e-6f) {
                 hasNegative = true;
             }
         }
-
-        // If vertices are on both sides, the tetrahedron intersects the plane
         return hasPositive && hasNegative;
     }
-
-
-
-
 
     /**
      * Check if a tetrahedron intersects with entity bounds using proper tetrahedral geometry.

@@ -17,6 +17,8 @@
 
 package com.hellblazer.luciferase.lucien.balancing.fault;
 
+import com.hellblazer.luciferase.common.concurrent.FailureLog;
+import com.hellblazer.luciferase.common.concurrent.PeriodicTask;
 import com.hellblazer.luciferase.lucien.SpatialKey;
 import com.hellblazer.luciferase.lucien.entity.EntityID;
 import com.hellblazer.luciferase.lucien.forest.Forest;
@@ -86,6 +88,7 @@ public class ForestMonitor {
     private final ForestHealthSnapshot.AlertThresholds alertThresholds;
     private final int historySize;
     private final LongSupplier timeSource;
+    private final FailureLog pollFailures;
 
     // Alert callbacks
     private final List<Consumer<ForestHealthSnapshot>> alertCallbacks;
@@ -115,6 +118,7 @@ public class ForestMonitor {
         this.alertThresholds = alertThresholds;
         this.historySize = historySize;
         this.timeSource = timeSource;
+        this.pollFailures = FailureLog.oncePerInterval("Health poll", log, timeSource);
         this.alertCallbacks = new CopyOnWriteArrayList<>(alertCallbacks);
         this.history = Collections.synchronizedList(new ArrayList<>());
     }
@@ -133,7 +137,7 @@ public class ForestMonitor {
         }
 
         pollTask = executor.scheduleAtFixedRate(
-            this::poll,
+            new PeriodicTask("Health poll", log, timeSource, this::poll),
             0,
             interval,
             unit
@@ -178,9 +182,10 @@ public class ForestMonitor {
             }
 
             log.trace("Health poll: {}", snapshot.toSummary());
+            pollFailures.succeeded();
 
         } catch (Exception e) {
-            log.error("Error during health poll: {}", e.getMessage(), e);
+            pollFailures.failed(e);
         }
     }
 
@@ -317,8 +322,9 @@ public class ForestMonitor {
 
         for (var rank : topology.activeRanks()) {
             topology.partitionFor(rank).ifPresent(partitionId -> {
+                // A partition the handler has heard nothing about has no status, and nothing is wrong with it
                 var status = faultHandler.checkHealth(partitionId);
-                partitionStatuses.put(partitionId, status);
+                partitionStatuses.put(partitionId, status == null ? PartitionStatus.HEALTHY : status);
             });
         }
 
@@ -411,8 +417,12 @@ public class ForestMonitor {
         private FaultTolerantDistributedForest<?, ?, ?> faultTolerantForest;
         private ForestHealthSnapshot.AlertThresholds alertThresholds;
         private int historySize = 100;
-        private LongSupplier timeSource = Clock.system()::currentTimeMillis;
+        private LongSupplier timeSource = millisOf(Clock.system());
         private final List<Consumer<ForestHealthSnapshot>> alertCallbacks = new ArrayList<>();
+
+        private static LongSupplier millisOf(Clock clock) {
+            return clock::currentTimeMillis;
+        }
 
         /**
          * Set the fault handler (required).
@@ -487,7 +497,7 @@ public class ForestMonitor {
          * (monitor + fault handler + failure detector) in deterministic tests (Luciferase-d2nxe).
          */
         public Builder withClock(Clock clock) {
-            this.timeSource = clock::currentTimeMillis;
+            this.timeSource = millisOf(clock);
             return this;
         }
 

@@ -45,6 +45,10 @@ The owner decided the following on 2026-12-23.
   removals he approved.
 - **D2.** Consensus, membership, failure detection and view changes come from
   the Fireflies/Delos layer. Nothing that reinvents them is built above it.
+  Amended on 2026-12-27 (owner: "Yes to all three"; see "Decisions by the owner,
+  2026-12-27"): A node may send an entity's state to the node that the log has
+  made its owner. The message decides nothing. Who owns the entity, and whether
+  its state is still awaited, is read from the log only.
 - **D3.** The path meets these requirements: at most one owner at any time; no
   entity lost by a transfer (so read by D6); a late or duplicated message cannot
   act on a newer attempt; an entity left in doubt by a crash is resolved by
@@ -58,13 +62,16 @@ The owner decided the following on 2026-12-23.
   default), with one consensus submission per batch. (The owner's words: "go
   with CHOAM, batch transfers per tick".) The limit of "durable" is stated in
   D5: with CHOAM 0.5.1 the log lasts as long as enough members stay up.
+  Amended on 2026-12-28 for Delos 0.5.5: 0.5.5 can also start a stopped group
+  from its stores (see "What happens at a restart").
 
 Later the same day he answered the questions that the previous version of this
 document left open. Those answers are D5 to D14, under "Decisions by the owner,
 2026-12-23". D15 to D18 followed the first gate round. In those four only the
 quoted words are his; what stands under "Proposed realisation" is this
-document's, and so is everything outside D1 to D18. The Finalization Gate lists
-the choices among it that he has not ruled on.
+document's, and so is everything outside D1 to D18, apart from what it gives,
+with a date, as a decision of his. The Finalization Gate lists the choices
+among it that he has not ruled on.
 
 Luciferase line numbers are for
 `simulation/src/main/java/com/hellblazer/luciferase/simulation` at commit
@@ -172,6 +179,8 @@ with D4. The rejected design is Alternative 1.
   ran before.
 - The demo and most tests run on one node.
 
+Amended on 2026-12-28: main has used Delos 0.5.5 since PR 516.
+
 ## Research Findings
 
 ### Investigation
@@ -242,6 +251,17 @@ What CHOAM leaves to the application:
   (`CHOAM.java:754-757`), so an executor that throws leaves its node with a
   different state from the others.
 
+Amended on 2026-12-28 for Delos 0.5.5: the points above were read and run on
+0.5.1. From 0.5.4 a transaction names its view and is put into the blocks of
+that view once, and the session submits what a view ended without in the next
+view (Delos ADR-0022). A member that takes up a view from a checkpoint cancels
+what was waiting instead (ADR-0022, item 5). A batch that the application
+submits again is a new transaction and can still be applied twice
+(`E4RepeatsAndLossesTest`). A submission that no member may have taken ends
+with `TransactionFailed` and is not applied while the members are correct. A
+committee member also checks now that a transaction's source is the member that
+submits it and that the source signed it (`CHOAM.submit` at v0.5.5).
+
 #### What a decision costs
 
 Milliseconds from `submit` until the last live node applied the transaction. In
@@ -267,7 +287,14 @@ every run, with a median between 5 and 30 ms.
 
 So a decision takes 40 to 140 ticks at 100 Hz at the median and up to about 300
 at the tail. A submission per tick from every node is sustained. A member that
-stops costs about ten seconds per decision until the membership changes.
+stops costs about ten seconds per decision. Phase 1 traced this to Ethereal's
+gossip retry and found that a membership change in Fireflies does not end it
+(E2 under "Established in phase 1").
+
+Amended on 2026-12-28 for Delos 0.5.5: the ten seconds, here and in the table
+above, is a finding on 0.5.1, and so is that a membership change does not end
+it. The retry it was traced to is removed by Delos PR 125, merged and in v0.5.2
+and later. Four members with one stopped were not re-measured on 0.5.5.
 
 Delos publishes figures too, and they do not settle the matter.
 `docs/PERFORMANCE_TUNING.md:40-51` states 80 to 120 ms for a write,
@@ -291,8 +318,23 @@ copy of their store file, because `CHOAM.stop()` leaves the file open. Delos's
 documents say nodes rejoin by themselves (`docs/DISASTER_RECOVERY.md:392-440`).
 The owner, who wrote CHOAM, confirmed that this is a gap in it (D5). The log
 lives as long as enough members stay up, and the stored blocks do not bring it
-back. How many are enough was not measured: no run brought back two stopped
-members of four (E3).
+back. How many are enough was not measured then: no run brought back two
+stopped members of four. Phase 1 found that two of four do not come back (E3).
+D5 names two defects: a stopped cluster does not resume its log, and a node
+cannot restart from its stored blocks. The *restart fix* under "Prerequisites"
+is for the first. On Delos 0.5.3 the second is repaired up to a limit: a node
+restarts from its stored blocks unless the others have accepted two or more
+checkpoints since it stopped, when it is stuck. A node that restarts while
+others run keeps its block store (owner, 2026-12-27; see "Restart" and
+"Decisions by the owner, 2026-12-27"). The table above is what 0.5.1 did.
+
+Amended on 2026-12-28 for Delos 0.5.5: the limit above on a node that restarts
+is 0.5.3's and was not run on 0.5.5 (see "A restart with the store kept"). Its
+recovery guide starts a stopped group on its own files, each block store with
+the `.consensus` directory beside it (`DISASTER_RECOVERY.md`, S-02, at v0.5.5).
+The group goes on with its chain if a quorum of the newest committee comes back
+with its files; a group stopped within seconds of its first block may not. Not
+run here.
 
 What was not established about CHOAM: what it does when the view of a running
 cluster falls to three members, or when two of four stop and come back; what
@@ -300,7 +342,9 @@ brings the latency down; how it behaves over a real network; whether checkpoints
 restore correctly here (no run reached the restore path); how it behaves in this
 repository with real Fireflies views. Phase 1 establishes the behaviour that the
 design depends on: six questions, E1 to E6, and the assumption A4, all under
-"Established in phase 1". A real network comes with `Luciferase-ut59r`.
+"Established in phase 1". A real network comes with `Luciferase-ut59r`. Phase 1
+has since reported on E1 to E6 and A4 (where repeats arise, E4, was not
+traced); see "Established in phase 1".
 
 #### What Fireflies provides
 
@@ -317,6 +361,12 @@ first view; and whether two quick view changes can reach a listener out of
 order, which the code permits because each notification runs on its own virtual
 thread (`View.java:522-548`). `View.deregister` (`:173-175`) removes a listener
 by value from a map keyed by name, so it removes nothing.
+
+Amended on 2026-12-28 for Delos 0.5.5: `View.register` states that each
+registration is given the views one at a time and in the order they were
+installed, and that one made before the start is given the first view.
+`deregister` removes the listener, and `getCurrentViewId()` is public
+(`View.java` at v0.5.5).
 
 #### The committee vote in this repository
 
@@ -457,7 +507,13 @@ with no answer from the receiver.
   can be lost, so the application must repeat and must recognize a repeat.
 - **Verified** (run, source): fewer than four members form no committee.
 - **Verified** (run, source, confirmed by the owner): the log does not survive a
-  stop of all nodes, and a node cannot restart from its stored blocks.
+  stop of all nodes, and a node cannot restart from its stored blocks. Both are
+  findings on Delos 0.5.1; on 0.5.3 a node restarts from its stored blocks
+  unless it is two or more checkpoints behind, when it is stuck (measured
+  2026-12-27, see "Decisions by the owner, 2026-12-27").
+  Amended on 2026-12-28 for Delos 0.5.5: that limit was not run on 0.5.5, and
+  0.5.5 can also start a stopped group from its stores (see "What happens at a
+  restart").
 - **Verified** (source): the view identifier in use is constant.
 - **Verified** (grep over `src/main`): no path is constructed by production
   code. Of their parts, `NodeBootstrap` constructs the event log and three
@@ -465,19 +521,35 @@ with no answer from the receiver.
 
 ### Critical Assumptions
 
-- [ ] **A1**: A Fireflies listener gives every view change to the repository,
-  with its changing identifier. Status: Unverified. Method: Spike, two real
-  views with `TestClusterBuilder` (phase 0).
-- [ ] **A2**: Standing still for the length of a decision looks acceptable.
-  Status: Unverified; accepted for now (D7). Method: Measure in ticks over
-  loopback gRPC (E1), then look at it once phase 3 works.
+- [x] **A1**: A Fireflies listener gives every view change to the repository,
+  with its changing identifier. Status: Verified on Delos 0.5.6 (2026-12-29).
+  Method: Spike with real views from `TestClusterBuilder` (phase 0),
+  `FirefliesRealViewIdentifierTest`: six nodes join in three waves and one is
+  stopped. Each listener registered before its node joined received every view
+  from that node's first one on, in order, each with its own identifier. A
+  listener registered later hears only of later views. A member that has been
+  voted out is told of no more; that is from Delos's documentation of
+  `View.votedOut()`, and the spike does not vote a running member out.
+- [ ] **A2**: Pausing at the distance limit and for the length of the handover
+  looks acceptable. Status: Unverified (D7). Method: look at it once phase 3
+  works. Phase 1 measured the time of a decision (E1 under "Established in
+  phase 1"). Until 2026-12-27 this assumption was about standing still for a
+  whole decision.
 - [ ] **A3**: After Fireflies removes a dead member, decisions return to their
-  normal time while four members remain. Status: Unverified. Method: Spike with
-  five or more members (E2).
+  normal time while four members remain. Status: Does not hold on Delos 0.5.1,
+  with its in-line gossip retry. Method: Spike with five or more members (E2).
+  Removal by Fireflies does not bring the times back; in no run did they return
+  before CHOAM had reconfigured to a committee without the dead member (E2
+  under "Established in phase 1"). Phase 3 waits for the Delos release under
+  "Prerequisites", A3 is measured again on it, and all 12 removal runs
+  described there have to pass (owner, 2026-12-24).
+  Amended on 2026-12-28 for Delos 0.5.5: the removal runs passed on 0.5.3 and
+  again on 0.5.5 on 2026-12-28 (see "The removal gate, run on Delos 0.5.3").
 - [ ] **A4**: A restarted node can rejoin and gets the whole decided state.
-  Status: Observed with an empty block store, without a checkpoint and with an
-  identity kept in memory. Method: Spike with a checkpoint and an identity read
-  from disk (phase 1). Phase 3 does not start before it holds.
+  Status: Fails on Delos 0.5.1 (A4 under "Established in phase 1"). Method:
+  Spike with a checkpoint and an identity read from disk (phase 1). Phase 3
+  does not start before it holds.
+  Amended on 2026-12-28 for Delos 0.5.5: `A4RejoinTest`'s three cases pass.
 - [ ] **A5**: Nodes fail by stopping. A node that lies can keep a copy of an
   entity it gave away, and no log prevents that. Status: Assumed.
 
@@ -492,14 +564,19 @@ Which node hosts which bubble is recorded in the same log, in the *placement
 map*.
 
 At the end of a tick a node puts all entities that crossed into another node's
-region into one *batch* and submits it as one transaction. From that moment it
-stops running those entities. When the batch comes out of the log, every node
-updates its map; the source deletes the entities and the target adds them, with
-the state the batch carried.
+region into one *batch* and submits it as one transaction. It goes on running
+them until it applies the decision. When the batch comes out of the log, every
+node updates its map. The source then stops the entities and sends the state of
+each to its new owner. The target starts each once it has the source's state.
 
-There is no prepare, no commit message, no acknowledgement and no question from
-one node to another. Whoever wants to know who owns an entity looks in its own
+There is no prepare and no question from one node to another. One message
+carries an entity's state from the source to the new owner, after the decision.
+It decides nothing. Whoever wants to know who owns an entity looks in its own
 map.
+
+This is the order "decide first, hand over last" (owner, 2026-12-27). Until then
+this RDR had the source stop an entity before it proposed the move, and the
+entity stood still for the whole decision (Alternative 6).
 
 ### Technical Design
 
@@ -516,7 +593,8 @@ map.
 #### The transaction
 
 One batch is one CHOAM transaction. A new `ownership.proto` in the `grpc`
-module defines it.
+module defines it. Since `format` 4 moves name regions and epochs, and other
+things below have changed too: see "What the rules by region replace".
 
 | Field | Meaning |
 |---|---|
@@ -527,6 +605,10 @@ module defines it.
 | `view_id`, `tick` | The Fireflies view and the source's tick. For logs and reports; no rule reads them |
 | `moves` | A list of moves |
 | `removals` | A list of removals |
+| `arrivals` | A list of entries that say *arrived*: the sender owns the entity and has its state |
+| `releases` | A list of entries that say *release*: nobody will send the state of the entity any more |
+| `loads` | In a batch 0 with a seed only: the save that the regions of the seed are filled from, named by its digest (since `format` 6). None if the world begins empty. See "Loading a world" |
+| `mark` | What the batch says about the whole world (since `format` 6; `format` 5 had a yes or no, `save`): nothing, *save*, *stop* (a last save, after which no entity runs) or *go on*. None in a batch 0. See "Saving a world" |
 | `seen` | The height of the last applied block in the copy of the maps from which the node filled the batch. Rule 5 reads it |
 
 A *move* holds the entity identifier, the *ownership version* the source
@@ -546,51 +628,117 @@ run of the lost node, as the submitter's map shows it when the command starts.
 For a node that never opened a run the field is present and empty, and matches
 only as long as the map has no run for that node.
 
-**The state travels in the transaction.** The other choice is to put a digest
-in the log and send the state beside it. That needs a second way to deliver the
-state, a rule for a digest whose state never arrives, and a node that still has
-the state after the source stopped. Those are the acknowledgement, the timeout
-and the probe that D4 removes. The price is log size. A snapshot has about 20
-small fields; its encoded size has not been measured, and at 300 bytes 1,000
-moves are 300 KB. CHOAM takes 2 MB from one member per round by default
-(`Parameters.java:562`), and 64 KiB transactions at 400 a second passed. A
-batch is cut at a size limit well below 2 MB, and the rest goes into the next
-batch.
+An *arrived* entry and a *release* entry each hold the entity identifier and the
+*handover version*, the version that the move produced whose state is awaited.
+A release that an operator's command submits also holds the `source_run` of the
+lost node. The two lists are new since 2026-12-27, so `format` goes up by one.
+
+**A snapshot travels in the transaction, and the final state beside it.** The
+snapshot in the batch is as old as the proposal. It is the fallback, used when
+the source crashed before it sent the final state, or is lost. The final state
+is not in the log, since it exists only after the decision. A state that never
+arrives is settled by a release in the log, never by a timer. The price is log
+size. A snapshot has about 20 small fields; its encoded size has not been
+measured, and at 300 bytes 1,000 moves are 300 KB. CHOAM takes 2 MB from one
+member per round by default (`Parameters.java:562`), and 64 KiB transactions at
+400 a second passed. A batch is cut at a size limit well below 2 MB, and the
+rest goes into the next batch.
+
+#### The state message
+
+When the source applies the move, it stops the entity and sends its current
+state to the owner that its map names. The message holds the entity identifier,
+the handover version, and the fields of a snapshot or the mark "removed" (see
+"The entity between proposal and decision").
+
+- The source keeps the state and sends it again until its map no longer waits
+  for it. If the entity is reassigned meanwhile, the state goes to the new
+  owner. If the entity is reassigned to the source itself, the state that it
+  holds is the one it starts from.
+- The message can come before the receiver has applied the decision. The
+  receiver keeps it and uses it once its map names the receiver as the owner and
+  waits for that handover version. A message for an older version than the map
+  waits for is dropped.
+- It is used only if the sender's TLS identity is that of the node that owes the
+  state by the receiver's map.
+- When the receiver has taken up a state other than "removed", it puts an
+  arrived entry into its next batch, whether or not it runs the entity yet. For
+  a state "removed" it submits the removal and no arrived entry. When the
+  arrival, or the removal, is applied, the wait ends and the source drops the
+  state.
+
+Losing, repeating or delaying the message cannot change who owns the entity. It
+can only make the entity wait. Whether messages are batched per target and tick
+or sent at once is not decided.
+
+Amended on 2026-12-28: the node takes waiting messages in together and
+keeps the newest of each entity from each sender; it does not queue one per
+message (`OwnershipNode`).
 
 #### The ownership map
 
 For each entity that was ever moved, the map holds the owning node, the bubble,
-the version, the node that created it, and the last snapshot from the log. For
-an entity that was removed it holds a *tombstone*: the identifier, the version,
-the creator and the height of the block with the removal. For each node it holds
-the current run, the padding mark from the batch 0 of that run, which batches of
-the run have been applied and their `seen`, and the runs that are closed.
-Applying a batch follows fixed rules:
+the version, the node that created it, the last snapshot from the log and the
+*wait*. The wait names the node that owes the entity's state and the handover
+version; it is empty when nothing is owed. It is part of the map's bytes, and so
+of the checkpoint. For an entity that was removed it holds a *tombstone*: the
+identifier, the version, the creator and the height of the block with the
+removal. For each node it holds the current run, the padding mark from the batch
+0 of that run, which batches of the run have been applied and their `seen`, and
+the runs that are closed. Applying a batch follows fixed rules:
 
 1. If the batch was applied before, or its run is closed, ignore it. If it opens
    a run, close the node's current run, make this one current and record its
    padding mark. Any other batch counts only if its run is the current one. Then
-   apply its placement entries, by the rules under "The placement map".
+   apply its placement entries, by the rules under "The placement map", then its
+   arrivals and its releases, by the table below. An opening changes no wait.
 2. For each move, compare the version with the map. An entity that is not in the
    map has version 0 and belongs to the node that created it. That is the source
    of its first move, and the new entry records it as the creator. If the
    version matches, the source is the owner, the target node hosts the target
    bubble in the placement map and has no padding mark, and a `source_run` in
    the move is still the source's current run, set the new owner and bubble,
-   store the snapshot and add one to the version. If not, skip the move.
+   store the snapshot and add one to the version. If not, skip the move. A move
+   without `source_run`, which is the owner's own, is skipped as well while the
+   entity's wait is not empty. The table says what an applied move does to the
+   wait.
 3. For each removal, check that the version matches and that the batch comes
    from the owner, then replace the entry by a tombstone with the version one
-   higher. A tombstone has no owner, so rule 2 skips every later move of the
-   entity.
+   higher. The wait goes with the entry. A tombstone has no owner, so rule 2
+   skips every later move of the entity.
 4. Record the batch as applied.
 5. Drop a tombstone when the current run of its creator has applied all its
    batches up to one whose `seen` is at or above the height of the removal.
 
+| Event applied | Effect on the wait |
+|---|---|
+| A move by the owner to another node, nothing awaited | Set to the source and the new version |
+| A move by the owner to itself, a withdrawal included, nothing awaited | Stays empty |
+| **Any move by the owner while the state is awaited, to itself included** | The move is skipped. An arrival in the same batch counts first |
+| **A move of a lost node's entity by an operator** | Kept as it is, with its handover version; if it was empty it stays empty |
+| Arrived, from the current owner in its current run, naming the handover version | Cleared |
+| Release, from the node that owes the state in its current run, naming the handover version | Cleared. The owner starts from the snapshot in the map |
+| Release by the operator's command, naming the handover version, if `source_run` is still the current run of the node that owes the state | The same |
+| A removal by the owner | Cleared with the entry |
+| **A batch that opens a run** | None |
+
+The three rows in bold are there for safety. In a TLA+ model of this design two
+nodes run one entity when any of them is changed ("Decide first, hand over
+last"):
+
+- An owner can propose a move of an entity that it does not have yet, one that
+  is frozen for placement. A move to itself would end the wait while the source
+  still runs the entity. This needs no crash.
+- The lost owner may have been waiting for a source that lags and still runs the
+  entity, so a reassignment must not end the wait.
+- A late opening of an older run can close the run of a source that is alive and
+  still has the entity, so an opening must not end it either.
+
 The rules read only the two maps, the batch and the height of its block: no
-clock, no Fireflies view, no entity store. That keeps the maps equal, and it
-also keeps checkpoints equal. The committee signs the block that names a
-checkpoint, so every member has to write the same bytes; entries are written in
-sorted order.
+clock, no Fireflies view, no entity store, and not whether a state message
+arrived. That keeps the maps equal, and it also keeps checkpoints equal. The
+committee signs the block that names a checkpoint, so every member has to write
+the same bytes; entries are written in sorted order.
 
 The map holds the snapshot because of a node that joins through a checkpoint. It
 finds that it owns an entity whose batch is no longer in the log, and without a
@@ -620,8 +768,8 @@ because a node repeats a batch until it is applied: the current run is one
 number with the `seen` of that batch and a few exceptions above it with theirs,
 and a closed run is one value.
 
-Closing runs covers a crash. A batch that a node submitted before it crashed can
-still be waiting in a committee member's queue when the node is back. The
+Closing runs covers a crash. A batch that a node submitted before it crashed
+can still be waiting in a committee member's queue when the node is back. The
 restarted node does not know of it and would run an entity that this batch then
 gives to the target. Once the new run is open, the old batch has no effect. A
 reassignment is submitted by another node, whose run stays open, so rule 1 does
@@ -631,9 +779,16 @@ node, that node sees it in the log, stops running every entity, as it would
 have after a crash, and opens a new run. It runs entities again once the batch
 that opens the new run has been applied, by the run rule and from its own
 memory, which it has kept. The moves and removals of its unapplied batches are
-proposed again in a batch of the new run. A move that cannot be proposed then
-is given up and the entity runs again, a withdrawal is dropped, and a
-reassignment's contents are computed again.
+proposed again in a batch of the new run, except those that the node has given
+up (see "What the node gives up"). A move that cannot be proposed then is
+dropped and the entity runs again. A withdrawal is dropped too, and a
+reassignment's contents are computed again. A node whose run is not open,
+because its batch 0 is not applied yet or a late opening has closed it, refuses
+every removal asked of it and counts the refusal; it holds none. The caller
+keeps the entity and asks again once the run rule allows it. A removal that the
+node had taken up while its run was open, in a batch not yet applied or held at
+the limit or cut for size, is not refused: unless it is given up, it goes into
+a batch of the new run.
 
 #### Entity identifiers
 
@@ -641,9 +796,9 @@ Creating an entity needs no transaction. Until its first move the entity belongs
 to the node that created it, no other node knows of it, and it is in no map. The
 map learns of it, and of its creator, from that move.
 
-The maps are keyed by the entity identifier, so it has to be unique across nodes
-and across restarts of one node (D18). The identifiers made in `src/main` today
-are not:
+The maps are keyed by the entity identifier, so it has to be unique across
+nodes and across restarts of one node (D18). The older identifiers made in
+`src/main` are not:
 
 | Made by | Form | Why it repeats |
 |---|---|---|
@@ -652,20 +807,71 @@ are not:
 | `viz/PredatorPreyGridSimulation.java:1625`, `behavior/Offspring.java:44` | A UUID drawn from a seed, or mixed from the seed, the parent and the tick | Two nodes with one seed draw the same values |
 | `entity/DistributedIDGenerator.java:39-62`, no user in `src/main` | A 16-bit node prefix and a counter | The counter starts again at a restart, and somebody has to hand out the prefixes |
 
-A node of a cluster with a log therefore names each entity that it creates, a
-newborn included, with a random UUID from lucien's `UUIDGenerator`
-(`lucien/entity/UUIDGenerator.java`, `UUID.randomUUID()`). Phase 3 introduces it
-there. The store takes the identifier as a string and `EntityAccountant` as a
-UUID already. A simulation in a single process keeps the identifiers it has.
+A node of a cluster with a log therefore *mints* (makes itself) the identifier
+of every entity that it creates, a newborn included. No caller, saved world or
+seed supplies the identifier of an entity that such a node creates; seeded
+identifiers are for runs in a single process (owner, 2026-12-24). The
+identifier is a random UUID of version 7 of RFC 9562 (the standard that defines
+UUIDs), made by java-uuid-generator's time-based epoch generator (see "Who
+mints an entity identifier" for what he said and what is read from it); its
+first 48 bits are the minting time, so identifiers sort by it, as far as the
+nodes' clocks agree, and those one node mints within a millisecond follow one
+another. The generator draws from a secure random source when its clock reads
+another millisecond than at the identifier before, and until then adds one for
+each identifier. Two nodes are very unlikely to make the same identifier,
+because each draws 73 random bits of its own in every millisecond in which it
+mints. A clock reading below 0, or of 2^48 milliseconds or more, does not fit
+version 7's time field and is refused. A simulation in a single process keeps
+the identifiers it has.
 
-If an identifier repeats all the same, the second entity is rejected. A node
-refuses to create an entity whose identifier is in its map or has a tombstone
-there. A first move of an entity that the map already holds has version 0 and is
-skipped by rule 2; if its source is not the recorded creator, the identifier
-repeats. A node that finds an entity of its own, never moved, in the map under
-another creator, or a tombstone in its place, stops running it for good, also
-after the tombstone is dropped: it keeps the set of identifiers it has rejected.
-The refusals are reported to the operator with the identifier and both nodes.
+One exception (owner, 2026-12-29, with the design of saves): a world that begins
+from a save keeps the identifiers of its entities. An identifier used again is a
+danger as long as some node still holds a state, a removal or a late message of
+its earlier life. So a save is loaded only into a new cluster: its log is empty,
+all its nodes start without stores, and it happens once, before any entity runs.
+The versions begin at 0 again. The log records which save it was, and a node that
+is given another one, or a world that runs already, refuses ("Loading a world").
+
+A plain counter under the node's member identity is not used, because the maps
+keep no highest identifier for a restarted node to go on from: an entity that
+never moved is in no map, and of a removed one nothing is left once its
+tombstone is dropped. The maps do keep each node's closed runs, which could
+qualify a counter; it was not chosen (owner, 2026-12-24).
+
+PR 468 (merged `7d46b23d3`) built the creation path, `CreatedEntities` in
+`consensus/ownership`. No node calls it yet; phase 3 wires it in. It takes no
+identifier for a new entity, and of what decides an identifier, code outside
+its package can choose only the clock. Phase 3 is to take from it the
+identifier of every new entity of a node with a log, also where code makes one
+today: `behavior/Offspring`, `viz/EntityVisualizationServer` and the examples
+in the table above. Two runs of such a cluster with one seed therefore name
+their entities differently. Tests of a phase 3 node outside that package need a
+factory in that package's test sources to seed the names.
+
+If an identifier repeats all the same, the second entity is rejected. The
+creation path refuses an identifier that the node's ownership map holds, a
+tombstone included. It also refuses one that the node still holds for another
+entity it created. The node holds one, in memory, from creation. Phase 3 is to
+let it go when the node deletes that entity, never moved, or learns that it has
+been removed; a restarted node holds none. A first move of an entity that the
+map already holds has version 0 and is skipped by rule 2; if its source is not
+the recorded creator, the identifier repeats. A node that finds an entity of
+its own, never moved, in the map under another creator, or a tombstone in its
+place, stops running it for good, also after the tombstone is dropped: it keeps
+the set of identifiers it has rejected. The refusals are reported to the
+operator with the identifier and both nodes.
+
+The log does not check who made an identifier, and an entity store accepts any
+string. Suppose a node uses an identifier it did not mint, and so one is used
+twice. A batch from the first use may still be undecided when the second entity
+arrives at the node that sent it. If it names that entity's version, it can
+remove the second entity, or move it with the first one's state. And if both
+uses leave the same map entry across a checkpoint restore, the node cannot tell
+them apart.
+
+An identifier is not a secret: it shows when it was minted, and one tells the
+others that its node minted in the same millisecond, so nothing may rely on an
+identifier being unguessable (owner accepted, 2026-12-24).
 
 #### The placement map
 
@@ -695,6 +901,9 @@ it counts padding members like any other.
   padding member or has no open run. These rules read no view; the command does,
   when it starts and again immediately before its first batch. Every other
   change belongs to the RDR on bubble placement (D12).
+- *Accepted on 2026-12-29, not built.* A seed that gives each node a stretch of
+  the space-filling curve instead of hashed cells, and moves of whole regions:
+  see "Many bubbles on one machine".
 - *Lookup.* The node for a position is the one in the entry whose cell
   contains the position. A split refines a cell (RDR-018), so its bubbles stay
   on the node of the entry. Nothing here merges bubbles of two nodes.
@@ -708,6 +917,10 @@ key at each call (`support/BlockBuilders.java:231-240`). Two members could hold
 different seeds. The header of an ordinary block hashes its transactions
 (`support/BlockProducerImpl.java:116-127`). This was read and not run.
 
+Amended on 2026-12-28 for Delos 0.5.5: a group's founding holds a digest of the
+settings and genesis data, and a founder whose own differ takes no part (Delos
+ADR-0020), so the reason given here is 0.5.1's. The seed stays a transaction.
+
 #### What "at most one owner" means
 
 The log's order is the decision. Two nodes apply the same block at different
@@ -716,31 +929,40 @@ local, and it gives the guarantee that matters:
 
 - **A node runs an entity only if its own map names it as owner, or the entity
   is not in the map and this node created it and has not rejected it; only if
-  no move or removal of the entity at its current version waits, in one of its
-  own undecided batches or held for its next one; and only if the placement map gives the entity's bubble
-  to this node, which has no padding mark there.**
+  its map does not wait for the entity's state, or this node has the state for
+  that handover version, received or still held as its source; only if no
+  removal of the entity at its current version waits, in one of its own
+  undecided batches or held, and the entity does not stand at the distance limit
+  with an undecided move; and only if the placement map gives the entity's
+  bubble to this node, which has no padding mark there; and, in a world with a
+  log, only while its map records its own run as current and, once the takeover
+  is built, while its lease lasts.**
 
-The second and third conditions apply in a world with a log. In one without,
-nothing is transferred, and a node runs the entities of the bubbles that its
-configuration gives it (see "Fewer than four nodes").
+The second to fifth conditions apply in a world with a log. In one
+without, nothing is transferred, and a node runs the entities of the bubbles
+that its configuration gives it (see "Fewer than four nodes").
 
-The *entity's bubble* in the third condition is the placement entry whose cell
+The *entity's bubble* in the fourth condition is the placement entry whose cell
 covers the cell of the bubble that holds the entity. The entity's own position
 does not count. The ownership map can name another bubble for an entity the node
 holds, since a node moves entities between its own bubbles without the log; the
-run rule goes by the holding bubble. An entity that has left its cell and is not proposed, because of
-back-pressure, too few members or an absent target, goes on running. The bubbles
-that a split makes lie inside the cell of the entry and resolve to it. A node of
-phase 3 neither splits nor collapses a bubble; the RDR on splits and merges
-(D14) has to keep this rule.
+run rule goes by the holding bubble. An entity that has left its cell and is not
+proposed, because of back-pressure, too few members or an absent target, goes on
+running. The bubbles that a split makes lie inside the cell of the entry and
+resolve to it. A node of phase 3 neither splits nor collapses a bubble; the RDR
+on splits and merges (D14) has to keep this rule, and so does a split inside a
+region. For a bubble that covers several regions, "Splits and merges inside one
+machine" says which region counts.
 
 *Run* means that the node computes behaviour, moves the entity, or lets anything
-act on it. The source stops running the entity before it submits. The target
-starts after the block that decides. No node runs it in between, so no two nodes
-run it at once, whichever of them applies the block first. The rule fails in two
-cases. An operator reassigns the entities of a node that is cut off and still
-running (see "Reassigning a lost node's entities"), or two processes run on
-copies of one identity directory (see "Failures").
+act on it. The source stops running the entity before it sends the state, and
+the target starts only with that state or after a release. A release comes from
+a source that no longer has the entity, or from an operator who says that the
+source has stopped. So no two nodes run the entity at once, whichever of them
+applies the block first. The rule fails in two cases. An operator reassigns the
+entities of a node that is cut off and still running, or releases the states it
+owes (see "Reassigning a lost node's entities"), or two processes run on copies
+of one identity directory (see "Failures").
 
 A node that owns an entity which it holds in a bubble placed on another node
 keeps it frozen and proposes it to the target bubble named below. The entity is *frozen for placement*. This
@@ -756,84 +978,68 @@ entity again in that bubble and needs no four members.
 
 #### The entity between proposal and decision
 
-The entity stands still at the source. It stays in the source's store, marked
-as *frozen*: its behaviour is not computed, its position does not change, and
-an effect on it (a predator catching it, a removal) is refused. The snapshot in
-the batch is then exactly the state that the target starts from.
+The source goes on running the entity. Its behaviour is computed, it moves, and
+other entities can act on it. The snapshot in the batch ages meanwhile, and the
+state message after the decision carries what has changed. If the log skips the
+move, the source has never stopped, and nothing has to be undone.
 
-An undecided removal freezes the entity at its owner in the same way: the owner
-does not run it, and deletes it from its store when it applies the removal. If
-the removal is skipped, because an operator's reassignment came first, the
-entity belongs to its new owner. An entity that never moved is in no map and no
-batch, and leaves the world without the log.
+*Distance limit.* An entity with an undecided move may run at most a distance L
+beyond its leaf. If its next step would pass L, it stands still until the
+decision. RDR-024 needs the largest sensing radius plus the slack of both
+bubbles to stay below the clearance of the smaller leaf (see "Per tick: batching
+and back-pressure" for slack and clearance). With equal slack on both sides, L
+has to be below half of the clearance less the largest sensing radius. For
+leaves with an edge of 512 and a radius of 147 that is about 74 units. An entity
+at the cruising speed of the demo, 31.5 units a second, covers that in 2.3
+seconds; a hunter's sprint, 120.75, in 0.6. Whether L is computed from the
+smallest leaf in the world or from the two leaves concerned is not decided.
+Entities that have crossed and cannot be proposed (back-pressure, too few
+members, an absent target) run without this limit, as before.
 
-The alternative is to let the source run it until the source sees the decision.
-The target would start from a state about a second old, the entity would jump
-back by that much, whatever happened to it in the meantime would be undone, and
-for up to 155 ms in the measured runs both nodes would run it. The last point
-breaks D3, and closing it needs a hand-over message of our own, which breaks
-D2.
+*One move at a time.* An entity has at most one undecided move, apart from the
+withdrawal of it. An owner does not propose a move of an entity whose state it
+still waits for. The map skips such a move in any case.
 
-Standing still has a visible price. Every entity that crosses between nodes
-pauses for the time of a decision, about a second as measured, and about ten if
-a member has just died. The owner accepted that for now (D7).
+*Removals.* An undecided removal freezes the entity at its owner. A *frozen*
+entity stays in the store, but its behaviour is not computed, its position does
+not change, and any effect on it is refused. The owner deletes it from its store
+when it applies the removal. If the removal is skipped, because an operator's
+reassignment came first, the entity belongs to its new owner. An entity that
+never moved is in no map and no batch, and leaves the world without the log.
 
-#### Drift, if the pause looks bad
+If an entity is removed, by a predator for instance, while its move is
+undecided, the source stops it and holds the removal. If the move is skipped,
+the source submits the removal. If the move is applied, the state that the
+source sends says "removed", and the target submits the removal. The target
+records no arrival of its own for that entity, because the removal ends the
+wait. With a separate arrival, a crash of the target between the two would bring
+the entity back from the snapshot. If the source crashes before the removal
+or the state "removed" has got out, the entity comes back from the snapshot; a
+removal that was not yet in the log was lost with a crash before this amendment
+too.
 
-*Dead reckoning* estimates where something is from its last known position and
-velocity. With *drift*, the source would keep moving the frozen entity along its
-last velocity while still computing no behaviour for it. No phase below contains
-drift. The repository has dead reckoning in its older ghost code, and this is
-what that code offers.
+*After the decision.* The entity stands still from the block that the source
+applies until the target has the state. The source's crash in that time is the
+weak spot of this order: the entity then waits for the source's release or for
+an operator (see "Failures"). Nothing is lost but what happened since the
+proposal.
 
-It can be reused in one class. `DeadReckoningEstimator`
-(`spatial/DeadReckoningEstimator.java`) stands alone. `estimate` (`:147`)
-returns the last position plus velocity times elapsed time (`:192-195`).
-`onAuthoritativeUpdate` and `advanceFrame` spread the difference between an
-estimate and a newer true position over at most 30 frames (`:72`). It needs an
-identifier, a position, a velocity and a time (`ghost/GhostEntity.java:29-59`).
-A batch carries the first three and the source's tick.
+The pause was simulated, not measured, with 8 nodes, leaves of 512 and L at 74.
+"Before" is the design that froze the entity at the proposal.
 
-The classes around it keep ghosts, and an entity in transit is not one:
+| Speed | Decision | Mean pause before | Mean pause now |
+|---|---|---|---|
+| Cruising | 1.1 s | 1.22 s | 0.08 s |
+| Cruising | 3 s | 3.13 s | 0.55 s |
+| Prey, always sprinting | 1.1 s | 1.21 s | 0.36 s |
+| Hunter, always sprinting | 1.1 s | 1.21 s | 0.48 s |
+| Hunter, always sprinting | 3 s | 3.12 s | 2.09 s |
 
-- `GhostStateManager`, and the `BubbleGhostCoordinator` that every
-  `EnhancedBubble` builds around it (`bubble/EnhancedBubble.java:185`), clamp a
-  position to the bubble's own bounds (`GhostStateManager.java:525`), which an
-  entity that is leaving has just crossed. They drop an entry 500 time units
-  after its last update (`GhostLifecycleStateMachine.java:88`) and refuse more
-  than 1,000 (`BubbleGhostCoordinator.java:47`). RDR-024 declined them for the
-  same reasons.
-- `GhostStateListener` and `GhostConsistencyValidator` compare a ghost with the
-  entity that arrives when its state becomes MIGRATING_IN. This path does not
-  use that state.
-- `GhostBoundarySync`, the grid adapters, `P2PGhostChannel` and
-  `EntityUpdateEvent` carry a velocity from bubble to bubble. The batch does
-  that here.
+While a dead member is still on the committee a decision takes about ten seconds
+(E2), so most crossing entities then reach the limit and stand still.
 
-A new caller has to mind the unit of time. The estimator takes milliseconds and
-divides by 1000 (`:193`), while `EnhancedVolumeAnimator` (`:137-141`) hands it
-the tick count. With 100 ticks a second, elapsed ticks read as milliseconds move
-an entity at a tenth of its velocity.
-
-RDR-024 would not change. It leaves out dead reckoning of *ghosts* between
-updates (`:288`, `:455`, `:507`). With drift the owner moves its own entity in
-the *apply phase*, the part of a tick that writes new positions, and stores the
-position, the exchange sends that position every tick, and no receiver estimates
-anything. Drift would have to stop at the edge of the world and after a set
-time. Otherwise a ten-second decision carries the entity ten seconds beyond its
-cell.
-
-What is missing is a tick count that both nodes share. Ownership does not need
-one, since no rule reads a position or a tick. The target's first position does:
-it should be the place that the source's drift has reached, which is the
-snapshot's position plus velocity times the ticks since the freeze. The batch
-names the source's tick at the freeze. The target knows its own count, every
-count starts at 0 when its node starts (`bubble/RealTimeController.java:116`),
-and nothing aligns two nodes. (`BucketSynchronizedController` ties a bubble's
-count to that bubble's own start, and no `src/main` code constructs it.) Without
-a shared count the target starts at the snapshot's position. The estimator can
-hide the difference in what is drawn, as a slide backwards over 30 frames. It
-cannot remove it from the simulation.
+Amended on 2026-12-28 for Delos 0.5.5: the ten seconds is 0.5.1's and was not
+re-measured with four members (see "What a decision costs").
 
 #### The node's tick
 
@@ -849,23 +1055,26 @@ world.
 The node has one tick for all its bubbles. A `RealTimeController` of its own
 drives it, since the node may host no bubble to borrow one from. At its start
 the tick takes one copy of the two maps, with the height of the last applied
-block, and reads no other. Each step ends for every bubble before the next
-begins:
+block, and the reports of the batches applied since the last tick (see "Where
+transfers meet RDR-024"), carries out their effects on the entity stores and on
+the set of bubbles, and reads no other maps. It also stops the entities whose
+move has been applied and keeps their states for sending, takes the states that
+have been received, and starts the entities that the run rule now allows. Each
+step ends for every bubble before the next begins:
 
 1. Snapshot, advertise and send, as in RDR-024, among the bubbles of this node.
 2. Sense: behaviour is computed for the entities that the node runs.
-3. Apply: positions and velocities are written. An entity that left its cell for
-   another bubble of this node moves there. One that left for a bubble of
-   another node is frozen and enters the batch, but only in a world with a log
-   and four members. Births and removals happen in this step too; the behaviours
-   ask for them (`Perception.intend`, `behavior/Perception.java:244`). A removal
-   of an entity that is in the map freezes it and enters the batch, and step 5
-   deletes it when the removal has been applied. Only an entity that never moved
-   is deleted at once.
-4. The node submits the batch, if it filled one.
-5. The effects of the blocks decided since the last tick are carried out on the
-   entity stores, and the bubbles that a seed or a reassignment gives to the
-   node or takes from it are built or dropped.
+3. Apply (the *apply phase*): positions and velocities are written. An entity
+   that left its cell for another bubble of this node moves there. One that left
+   for a bubble of another node goes on running and enters the batch, but only
+   in a world with a log and four members. One with an undecided move whose next
+   step would pass the distance limit stays where it is. Births and removals
+   happen in this step too; the behaviours ask for them (`Perception.intend`,
+   `behavior/Perception.java:244`). A removal of an entity that is in the map
+   freezes it and enters the batch, and the node deletes it when the removal has
+   been applied. Only an entity that never moved is deleted at once.
+4. The node submits the batch, if it filled one, with the arrived and release
+   entries that are due, and sends the states that it owes.
 
 RDR-024's code supplies steps 1 and 2: `BubbleSnapshot`, `Perception`,
 `EntityBehavior`, `GhostRule`, and `BubbleExchange` with its in-process
@@ -879,8 +1088,10 @@ splits and merges in a cluster to their own RDR.
 
 - A node fills at most one new batch per tick, at the end of the apply phase. It
   holds the crossings and removals of the tick, entities that are frozen for
-  placement and in no undecided batch, and the entries and moves of a
-  reassignment that the node was told to make. An undecided batch that is
+  placement and in no undecided batch, arrived and release entries, and the
+  entries, moves and releases of a reassignment that the node was told to make.
+  At the limit below, arrived and release entries wait like the rest, and the
+  sources hold their states longer. An undecided batch that is
   submitted again, a withdrawal and the batch that opens a run are not counted.
   A tick with nothing to put into a batch fills none, except when a tombstone
   waits for the node and no undecided batch will release it (rule 5). An entity
@@ -907,13 +1118,17 @@ splits and merges in a cluster to their own RDR.
 #### Submitting until it is decided
 
 A future that ends in a timeout, a cancellation or an error says nothing about
-the outcome. The source submits the same batch again, with the same identifier,
+the outcome (amended on 2026-12-28 for Delos 0.5.5: `TransactionFailed` is the
+exception while the members are correct, ADR-0022; the rule that follows does
+not change).
+The source submits the same batch again, with the same identifier,
 until its map records the batch as applied or its run as closed. The batches of
 a closed run leave the set of undecided batches when the new run opens. It does
 not wait to execute the batch itself, because a node never executes a batch that
 lies inside a checkpoint it restores. Rule 1 makes repeats harmless. The
-entities stay frozen: a timer never gives an entity back, because the first
-submission may still be decided.
+entities stay with the source, which runs them up to the distance limit. A
+timer never gives an entity away or back, because the first submission may still
+be decided.
 
 The source can change its mind through the log. If the target leaves the view
 while the batch is undecided, the source submits a *withdrawal*: a second batch
@@ -921,7 +1136,45 @@ that moves the same entities, at the same version, to itself. Its target bubble
 is the placement entry that covers the bubble holding the entity, which the
 source hosts. If that entry has been placed on another node in the meantime, the
 entity is proposed to that node instead. Whichever batch comes first takes the
-version, and the moves of the other are skipped.
+version, and the moves of the other are skipped. The source runs the entity
+throughout. No withdrawal is made for a move that the node has given up.
+
+#### What the node gives up
+
+A node keeps a record of what it has submitted or still has to submit, its
+*outbox*. A move or removal in it was taken up for one entity as the map then
+had it. Identifier, version and owner name that entity only while identifiers
+are used once, so the outbox does not rest on them alone: once the map's entry
+for the identifier has changed, the node gives the item up (PR 466, merged
+`e4de77e2c`). It learns of a change from the effects of each applied batch and,
+at a checkpoint restore, which delivers no effects, by comparing the entries
+before and after.
+
+A held move or removal is given up at once. One in an undecided batch is marked:
+the batch is still submitted until it is decided, but the item is not taken out
+of it to be proposed again if its run closes, and no withdrawal is made for it.
+An arrived or release entry is given up once the map no longer has the wait that
+it names. This does not reach a batch already submitted, which the log applies
+by identifier, version and owner ("Entity identifiers" says what that allows).
+While identifiers are used once, the node submits what it would have submitted
+without this rule.
+
+The node counts what it gives up in this way, and held items for an entity that
+is no longer its to move. A held one is counted at the next decision, and one
+in a closed run's batch at the decision that drops the batch. A marked item
+whose batch is decided is not counted. Nor is a move dropped because it cannot
+be proposed: that one is counted, if at all, under the refusal that stopped it
+(too few members, or a target that is absent or a padding member). The count is
+for the operator. It names no entity, and it includes items whose own batch had
+taken effect unseen, so it is not a failure count. The caller has nothing to
+undo: a behaviour that still wants an entity gone asks again while its node
+runs it.
+
+The removals that a tick asks for are identifiers only, so the node cannot tell
+a request about an earlier entity of an identifier from one about the present
+one. Phase 3 is therefore to pass a tick only removals of entities that the
+node still holds after the blocks' effects have been carried out, and never to
+carry a request over to a later tick.
 
 #### View changes
 
@@ -929,11 +1182,12 @@ A batch names a view and does not depend on it. A batch submitted in one view
 and decided in the next is valid. The source reads the target node from the
 placement map and checks before it submits that this node is in the current
 view. If the bubble was placed on another node before the move is applied, rule
-2 skips the move; the source still owns the entity, runs it again and proposes
-it to the new node.
+2 skips the move; the source still owns the entity, goes on running it and
+proposes it to the new node.
 
 A view change leaves every bubble where it is placed. The bubbles of a node that
-left stay placed on it until it comes back or an operator reassigns them (D10).
+left stay placed on it until it comes back, an operator reassigns them or, with
+the takeover of 2026-12-28, the other members do (D10).
 Until then no node runs that region, and entities that cross into it stay with
 their sources, which count and report them.
 
@@ -946,15 +1200,23 @@ does.
 | Event | What happens |
 |---|---|
 | Source stops before its batch is queued | Its entities are gone with its memory, like every other entity it ran. The map still names it as the owner of those it once received |
-| Source stops after its batch is queued | The batch is decided and the target takes the entities, unless the source is back and has opened a new run first. Then the source keeps those that the map gives it; those it had created are lost with its memory |
+| Source stops after its batch is queued, and no state has left it | The batch is decided and the target owns the entities, unless the source is back and has opened a new run first. Then the source keeps those that the map gives it; those it had created are lost with its memory. If the batch was decided, the entities wait at the target. When the source is back and its new run is open, it submits a release for each, and the target starts them from the snapshots in the map. They lose what happened since the proposal, about one decision |
+| The same, and the source never comes back | The entities are reported, and wait for a takeover or the operator's command (D10). Before 2026-12-27 the target would have started them |
+| Source stops after its state arrived | Nothing. The target runs the entity already |
 | Target stops before the decision | The source moves the entities to itself through the log, if that batch comes first |
-| Target stops after the decision, or stops with entities it already owned | The map names a node that is not there. The snapshots are in every node's map. The entities are reported, and wait for the node or for an operator (D10) |
-| One member of four is silent | Decisions take about ten seconds until the membership changes (E2). Then three are left, and the path stops proposing (D9). What CHOAM does with batches already submitted is not known (E3); their entities stay frozen and are reported |
-| Fewer than three of a committee of four, or a network split that leaves no side with three | No decisions. Nothing new is proposed. Entities stay with their sources and run, except those already in an undecided batch or frozen for placement, which stay frozen. They are counted and reported. Whether the same log goes on once the members are back or the split is healed is not known (E3) |
-| The smaller side of a split | The same, for as long as it is cut off |
-| A node cannot apply a batch: applying it fails, or its `format` is unknown to the node | The node logs the reason, stops running every entity and exits. Fireflies removes it from the view, it is reported absent, and an operator can reassign its entities (D10). If every node fails on the same batch, all of them exit and the world ends. One node on a build with a new `format` that joins makes every older node exit, when they meet its opening batch. A restart does not bring back a node that exited: it replays the same batch, unless a checkpoint covers it (inferred, not run). Recovery is a repaired build or, for a change of `format`, a new world |
-| Two processes are started on one identity directory | They would be one member twice: each opening batch closes the other's run, and both would run the same entities. The process holds a lock on a lock file in the directory while it runs (`FileChannel.tryLock`), and a second one on it does not start. A copy of the directory on another machine is not caught. Its sign is a node whose run is closed again and again, which is reported |
-| The log is lost while some nodes still run, because too few members stayed up; how many are too few is not known (E3) | Transfers end for this cluster. Each node goes on running what its last map gives it. A new log with an empty map would contradict those maps, so it may start only when every node restarts, as a new world. A restarted node never forms a genesis by itself |
+| Target stops after the decision and before the arrival is recorded | The source goes on holding the state while the map waits, and sends it again when the target is back |
+| Target stops after the arrival is recorded, and comes back | It goes on from the snapshot in the map, which is about one decision older than the state it had received, because the final state is not in the log |
+| The state message is lost, late or repeated | It is sent again until the map stops waiting. The handover version tells an old one from a new one |
+| A state message comes from a node that does not owe the state | It is refused |
+| Source and target cannot reach each other, and both reach the log | The entities wait and are reported. Without the message a transfer needed no link between the two |
+| A source with states to send falls two or more checkpoints behind and gets no more blocks | It does not see the decision, runs the entities up to the distance limit, and they wait at the target until it has removed its store and restarted (see "A restart with the store kept"; the detector is design only), or until an operator acts |
+| Target stops after the decision, or stops with entities it already owned | The map names a node that is not there. The snapshots are in every node's map. The entities are reported, and wait for the node, a takeover or an operator (D10) |
+| One member of four is silent | Decisions take about ten seconds (E2 has the cause), and Fireflies removing the member does not end this (inferred from E2's silent member; not timed after the removal). Three are then left in the view, the path stops proposing (D9), and no fourth member is admitted. For the 60 seconds measured the committee of four stayed seated and went on deciding, losing some submissions. In one short-epoch run CHOAM then failed on all three (E3), which is the lost-log case below. Batches already submitted are submitted again until they are decided; their entities stay with the source until then, which runs them up to the distance limit, and are reported. Amended on 2026-12-28 for Delos 0.5.5: a view of three does admit a fourth member again (`E3MembershipLossTest`). The ten seconds, and that removal does not end it, are 0.5.1's: Delos PR 125 (v0.5.2 and later) removed the cause, and four members were not re-measured. |
+| Fewer than three of a committee of four, or a network split that leaves no side with three | No decisions. Nothing new is proposed. Entities stay with their sources and run, those in an undecided batch up to the distance limit, except those frozen by an undecided removal or for placement, which stay frozen, those whose state is still awaited, and those of a node whose run is closed and whose new run is not decided, which it has stopped. They are counted and reported. With the takeover of 2026-12-28 all of them stop when the leases end, and go on when the log does. A healed split goes on with the same log; two of four that stopped and came back with empty block stores do not (E3). Amended on 2026-12-28 for Delos 0.5.5: two of four that stopped are not taken back once the other two have voted on a view without them, with stores kept or empty (`E3MembershipLossTest.twoOfFourStoppedAreNotTakenBackWhileTheOtherTwoRun`, Delos ADR-0023). A split into two and two does not heal once both sides have voted (ADR-0023, recovery guide S-03a; not run here). |
+| The smaller side of a split | The same, for as long as it is cut off. With the takeover, the larger side takes its entities over |
+| A node cannot apply a batch: applying it fails, or its `format` is unknown to the node | The node logs the reason, stops running every entity and exits. The node's executor does this itself: `CHOAM.execute` logs what the processor throws and goes on (`CHOAM.java:742-759`), so a failure left to CHOAM leaves the node running on different maps. Fireflies removes it from the view, it is reported absent, and an operator can reassign its entities (D10). If every node fails on the same batch, all of them exit and the world ends. One node on a build with a new `format` that joins makes every older node exit, when they meet its opening batch. A restart does not bring back a node that exited: it replays the same batch, unless a checkpoint covers it (inferred, not run). Recovery is a repaired build or, for a change of `format`, a new world |
+| Two processes are started on one identity directory | They would be one member twice: each opening batch closes the other's run, so each stops when it applies the other's, opens again and closes the other in turn; between the two applications both can run the same entities. The process holds a lock on a lock file in the directory while it runs (`FileChannel.tryLock`), and a second one on it does not start. A copy of the directory on another machine is not caught. Its sign is a node whose run is closed again and again, which is reported |
+| The log is lost while some nodes still run, because too few members stayed up; two of four stopped is too few when they come back with empty block stores (E3). With their stores kept, two of four that stopped together came back and the log went on, 6 of 6 (measured on Delos 0.5.3, 2026-12-27) | Transfers end for this cluster. Each node goes on running what its last map gives it, with the takeover only until its lease ends; a node whose last map has its run closed runs nothing. A new log with an empty map would contradict those maps, so it may start only when every node restarts, as a new world. A node told to form a new world refuses to start with a block store, so the stores are removed first. With the release phase 3 takes, the deployment may instead stop every node and start each one to resume; that kept stores recover a log lost this way, with members halted too far behind, is not shown (Delos 0.5.3 has tests that stop a whole committee and start it again on its stores, `RestartFromStoreTest` and `RestartStallTest`; none covers this case), and which of the two it does is not decided. A restarted node never forms a genesis by itself. Amended on 2026-12-28 for Delos 0.5.5: the 6 of 6 is 0.5.3 only. Two of four are not taken back once the other two have voted on a view without them, stores kept or not (E3). With the stores kept the way out is to stop all four and start them as one group (recovery guide S-03a); with the stores of those two lost the chain cannot go on and a new world is needed. Neither is run here. |
 
 #### Restart
 
@@ -973,47 +1235,251 @@ the identity from both. No Delos code or test does this from disk: its key file
 test deletes the file first, and each H2 URL in its Java sources is an in-memory
 one. The A4 test is the first use.
 
+Amended on 2026-12-28 for Delos 0.5.5: a node also keeps what it has voted on
+in a file (`view.votes` in the test nodes' directories; Delos ADR-0023), and is
+never started from an older copy of that file or of its keys (recovery guide
+S-01). The statement above about H2 URLs was read on 0.5.1; 0.5.5's sources
+also have file URLs (`DemesneImpl`).
+
 A node that comes back with a new identity is a new member. It owns nothing and
 hosts nothing. The bubbles and entities of its old identity stay with the old
 digest and wait for an operator (D10), who can name the new member as the
 receiving node.
 
-A restarted node starts with an empty block store and an empty map, joins the
-view and lets CHOAM bring it the log or a checkpoint. It must not act on a
-half-replayed log. So its first act is to submit the batch that opens its new
-run. When its map records that batch as applied, the map contains everything
-decided before it restarted, and neither a batch from before the crash nor a
-reassignment that names its old run can take effect any more. It then builds the
-bubbles that the placement map gives it and the entities that the ownership map
-gives it, from their snapshots, and starts to run those that the run rule
-allows. Both maps come back the same way, from the log or from the checkpoint.
+A node that restarts while others run starts with an empty map, joins the view
+and lets CHOAM bring it the blocks it lacks. It keeps its block store (owner,
+2026-12-27: "go with keep the store"). CHOAM gives a checkpoint only to a node
+without state (Delos 0.5.3 `CHOAM.requireRecoverable`), so a node with a store
+gets blocks and no checkpoint. The map is still empty at the start: the store
+holds blocks, and the maps are to be rebuilt by applying them (design only;
+that replay is not measured). CHOAM 0.5.1 required an empty store; 0.5.3 does
+not. (Amended on 2026-12-28: `requireRecoverable` is the same at v0.5.5.) A
+node that finds itself stuck behind the others removes its store and joins with
+an empty one, by the rule under "A restart with the store kept" below. A
+restarting node must not act on a half-replayed log. So its first act is to
+submit the batch that opens its new run. When its map records that batch as
+applied, the map contains everything decided before it restarted, and neither a
+batch from before the crash nor a reassignment that names its old run can take
+effect any more. It then builds the bubbles that the placement map gives it and
+the entities that the ownership map gives it, from their snapshots, and starts
+to run those that the run rule allows. An entity whose state its map waits for
+is not run before the state or a release comes. For every state that the map
+says the node itself owes, it submits a release, because its memory is gone. It
+does that only once its new run is open. Both maps come back the same way, from
+the log or from the checkpoint.
+
+A running member can be given a checkpoint too: CHOAM's stall recovery
+synchronizes again and restores one into it (`RecoveryCoordinator`). That was
+read on 0.5.1. On 0.5.3 a node with state asks for the blocks it missed and is
+refused a checkpoint (`CHOAM.recover`, `requireRecoverable`; the same at
+v0.5.5), so what follows applies to a node that is restored from a checkpoint,
+at a start. A checkpoint delivers no effects. After a restore, at a start or
+while running, the node tells its outbox, which needs the maps from before the
+restore and the restored ones (see "What the node gives up"), and before it
+decides again brings its stores to what the maps hold. It keeps an entity that
+they give it, and one that it created and that they have no record of. It also
+keeps one that it created and that they record another creator for, and rejects
+it. If they wait for this node to send an entity's state, and it still has the
+entity, it stops it and keeps the state for sending; if it does not have it, it
+submits a release. It drops the rest, and builds from its snapshot each entity
+that they give it, unless it already holds the entity and their entry for it
+(creator, version, bubble, wait and snapshot) is the one that the maps held
+before the restore. The version alone does not tell, because it starts again
+when an identifier is used again.
 
 The node does not ask `CHOAM.active()` whether it has caught up. After a rejoin
 through a checkpoint that call turns true at the first reconfiguration block,
 possibly with later blocks still queued (Delos PR 117 investigation, 2026-12-23,
 on Delos main `14642eae`; reported, not reproduced here). `currentHeight()` is
 the height of the node's own head (`CHOAM.java:431-434`, read at v0.5.1). Phase
-1 tests the rule above by comparing the node's height with the heights that
-other members report (A4).
+1 tests whether a rejoined node has caught up by comparing the node's height
+with the heights that other members report (A4).
+
+Amended on 2026-12-28 for Delos 0.5.5: PR 117 is merged and in v0.5.2 and
+later. Whether `active()` still turns true early was not checked; the node's
+rule does not change.
 
 The log recovers less than a whole world. It gives back who owns each entity
-that ever changed nodes, and its state when it last changed. It does not give
-back what the entity did since, nor any entity that never moved. By D6 that
-does not violate D3, which speaks of transfers. Storing entities durably is
-future work in an RDR of its own, and nothing here prepares for it.
+that an applied move has put in the map, and its state at the last such move.
+It does not give back what the entity did since, nor any entity that no applied
+move has put in the map. By D6 that does not violate D3, which speaks of
+transfers. Storing entities durably is future work in an RDR of its own, and
+nothing here prepares for it.
 
-If all nodes stop, the log is lost too (D5). The whole world is then gone from
-memory as well, and a new log for a new world is consistent. Restarting from
-stored blocks waits for the fix in Delos. Until then a node deletes its block
-store when it starts.
+If all nodes stop, CHOAM 0.5.1 loses the log (D5). The whole world is then gone
+from memory as well, and a new log for a new world is consistent. Phase 3 waits
+for a Delos release with the *restart fix*, the change that lets a cluster that
+stopped completely resume its log (see "Prerequisites"). With it a phase 3 node
+keeps its block store after a full stop, and the entities that it held in
+memory are lost (owner, 2026-12-24: "yes"). Once the batch that opens its new
+run is applied, the node rebuilds the entities that the maps assign to it from
+the snapshots they hold, by the rule that a checkpoint restore uses. What is
+lost for good is every entity that no applied move has put in the map, newborns
+and entities whose first move is still undecided included (D6). An entity that
+has moved comes back with its state at the last applied move and nothing later,
+and a removed one stays removed. A node that restarts while others run keeps
+its store too, and loses the same entities.
 
-Whether a start forms a new world or joins one is an input of the deployment,
-and so are whether the world has a log and whether this node is a padding
-member. A node does not work any of it out from what it finds. For a new world,
-every genesis member is started with that input and the list of genesis members
-with the padding members marked, and CHOAM's `generateGenesis` is set from it.
-Every other start is a join, a restart included. After a full stop the
-deployment starts the nodes as a new world.
+Amended on 2026-12-28 for Delos 0.5.5: the release main uses has a way to
+resume after a full stop (recovery guide S-02; see "What happens at a
+restart"). No test here does it.
+
+##### A restart with the store kept
+
+Each statement is marked *measured* (PR 500's measurement tests on hellmini,
+Delos 0.5.3, 2026-12-27; figures under "Decisions by the owner, 2026-12-27"),
+*existing test*, or *design only* (decided here, nothing built or run).
+
+- *Existing test, measured*: a member keeps its seat on the committee when it is
+  fewer than `epochsHeld` epochs behind as its CHOAM starts. The Delos default
+  is 5: four behind keeps the seat and five halts (`E5RejoinSignatureTest`).
+  The window is counted in epochs. In seconds it depends on the deployment's
+  epoch length and on its Fireflies gossip interval, which sets how fast the
+  member is removed and admitted again. In the test cluster at epoch length 33
+  a member down for up to 5 seconds kept its seat at 10 ms gossip, and a member
+  restarted at once lost it at 30 ms. At epoch length 11, which is Delos's
+  default (`ethereal/Config.java:152`), a member away 2.1 seconds at 10 ms
+  gossip had halted in 3 of 3 runs. What costs the seat is the number of
+  epochs that pass while the member is away and catching up (Delos ADR-0014,
+  "Halted members"), so at the default a restart may lose it. `epochsHeld` can
+  be set from 2 to 100 and must be the same on every member, which nothing
+  checks; each epoch held costs memory. A deployment that wants a planned
+  restart to keep its seat sets it above the epochs that pass in its longest
+  downtime plus catch-up, measured under its own load. No value above 5 was
+  run on 0.5.3.
+  Amended on 2026-12-28 for Delos 0.5.5: the figures in this point are 0.5.3's,
+  with 5 epochs held, and so is what it says about losing the seat and about
+  setting `epochsHeld`. CHOAM holds 50 epochs by default (0.5.4: 30; 0.5.3: 5),
+  and a member that has lost epochs takes them from more than f of the
+  others and goes on in the same view (Delos ADR-0014), so passing epochs no
+  longer cost the seat. Shown by `E5RejoinSignatureTest`: a member five behind
+  with 5 held counts again
+  (`aMemberRestartedFiveEpochsBehindTakesTheLostEpochsAndCountsTowardsTheQuorum`);
+  20 behind at the default loses none; 50 behind at the default takes the lost
+  epochs and counts again (added 2026-12-29); with fewer than f+1 others to
+  give them, the member stays halted and answers UNAVAILABLE. By Delos's rule
+  a member holds an epoch until it opens the one `epochsHeld` later, so 50 is
+  the first distance that loses one; 49 behind and more than 50 behind are not
+  run here.
+- *Measured*: a member that halts and is left running holds a seat again in a
+  later view, with no operator and no wipe: 34 of 36 did, and the other 2 still
+  read `halted()` when they were checked.
+- *Measured*: a kept store catches up when the others have accepted at most one
+  checkpoint since it stopped. Members keep the blocks since their last
+  checkpoint but one (Delos ADR-0016, "Limits an operator needs"), which is
+  one to two times `checkpointBlockDelta` blocks, 10 to 20 at the default of
+  10. The runs here set it to 1, the smallest, so their seconds away do not
+  carry over to another setting. It is a founding setting, chosen before
+  genesis; a larger one gives a stopped node more time. At two or more it is stuck: its height does not
+  move, and no CHOAM call reports it. `halted()` is empty, no failure is
+  reported, `active()` is true and the member reads as a committee member, in a
+  view that is not the others'. Its submissions get no answer. Its log fills
+  with "Rejected pending block" warnings, 526 to 714 in each stuck run and none
+  in a run that caught up. With an empty store the same member catches up.
+  Amended on 2026-12-28 for Delos 0.5.5: `checkpointBlockDelta` counts views,
+  not blocks, and defaults to 170, so members keep the blocks of 171 to 342
+  views (Delos ADR-0016). The runs here set it to 1 on 0.5.3 and were not
+  rerun. "No CHOAM call reports it" is 0.5.3 only: 0.5.5 reports a node that
+  cannot go on from its store, and logs `Cannot go on from the store` (recovery
+  guide S-01; not run here). The rule for removing a store is unchanged.
+- *Measured*: a member that has caught up can have its submissions refused for
+  up to 14 seconds, and can wait up to 45 seconds for its seat. A node therefore does not read
+  "my opening batch is not applied yet" as being stuck.
+- *Design only*: a node that started with a store removes it and joins with an
+  empty one when all four hold. Removing the store means setting aside the
+  block store, the `.consensus` directory beside it and the node's SQL state
+  together, never one alone (Delos ADR-0019). The node then starts with all
+  three empty: it never puts back an older copy of any of them. It keeps its
+  identity only while it has the identity's key; a node that has lost the key
+  takes a new identifier, and is then a new member that owns nothing (D17).
+  These two conditions are the Delos maintainers' reading of the 0.5.3 code,
+  given on 2026-12-27; neither was measured here. The directory holds the member's
+  key for the view, so the node gives up its seat in the present view and
+  waits for a later one. At least f+1 members (two of four) report a
+  height above its own. Those members' heights are still moving. Its own height
+  has not moved for a wait well above a healthy catch-up. Its CHOAM view is not
+  the view those members report. Otherwise it keeps its store and waits: that
+  covers a quiet log, a stopped log and a partition. A flat height alone is not
+  the sign, because when the log is stopped no member's height moves. The rule
+  does not apply to a node that joined with an empty store, so a node does not
+  remove its store twice in a row. A node reports that it removed its store.
+  This is the one start input that a node works out for itself. CHOAM gives a
+  member no other member's height or view, so the nodes exchange them; how is
+  not designed. The wait is not chosen. A kept store that caught up did so 0.67
+  to 1.57 seconds after its CHOAM started. A node that had removed its store
+  followed 1.3 to 2.6 seconds after its restart in the stale runs and about 7.3
+  seconds after it in the from-disk runs. Log lengths differed: a few blocks
+  in the from-disk runs, about 30 to 500 in the kept-store catch-ups, 800 to
+  1,000 in the stale runs. Catch-up of a long log was not measured.
+- *Amended on 2026-12-28 for Delos 0.5.5, files lost* (recovery guide S-01; not
+  run here): a node that has lost its key or its `.votes` file, or has only an
+  older copy, is not started again, and a new member joins in its place. One
+  that has lost its block store, `.consensus` directory or SQL state sets all
+  three aside and starts with its key and `.votes` file.
+- *Amended on 2026-12-28 for Delos 0.5.5, voted out*: a running node that the
+  others vote out of the Fireflies view is told so if it asks them before their
+  view has changed once more (`View.votedOut()`). Its `View` is then final: the
+  node stops it and joins with a new one, and keeps CHOAM and its store. This
+  is not the stuck rule: no store is removed. A node that has itself shunned
+  all the others does not ask them (Delos ADR-0023), so it is never told, even
+  in time; a network partition is where that happens. A node that is not told
+  stays out until it is restarted. Shown for one node of five suspended
+  (`OwnershipNodesTest`). A partition, and an absence of more than 50 epochs,
+  are not run here.
+- *Measured*: while one committee member is halted or without its seat, stopping
+  a second stops the log for as long as the second is away. If the second is
+  back within 0 to 2 epochs the log goes on. If it is back seven epochs later
+  it halts too, and the log did not go on in the 60 seconds watched; that case
+  was run only beside a first member that had halted. Two of four or five
+  missing is more than CHOAM tolerates, a halted member makes no more units in
+  that view, and nothing built or tested gets the cluster out (read in Delos
+  0.5.3, not run further here). It is an outage. Three to six epochs were
+  not run, and every run was at epoch length 33.
+  Amended on 2026-12-28 for Delos 0.5.5: this point is 0.5.3's. "A halted
+  member makes no more units in that view" is false on 0.5.5: it takes the lost
+  epochs and goes on in the view, unless fewer than f+1 others can give them
+  (Delos ADR-0014). With 5 epochs held, a second member five behind beside one
+  that took its lost epochs takes them too, and both count
+  (`E5RejoinSignatureTest.besideAMemberThatTookLostEpochsASecondFiveEpochsBehindDoesTooAndBothCount`).
+  A second stop while the first is still halted: not run here.
+- *Design only*: so the deployment stops or restarts no member of the current
+  view's committee while another member of that committee is away, halted or
+  without its seat. A member whose view is not the others' counts as without
+  its seat, whatever role it reads for itself. Removing the store of a stuck
+  node is exempt, one node at a time: the others exclude a stuck node as a
+  validator (read in their logs, not measured as a seat). How a
+  deployment learns the state of the other members, and how it serializes
+  restarts, is not designed. The rule cannot bind a crash. A second member that
+  crashes is the case the kept store is for: it comes back with its blocks.
+  Amended on 2026-12-28 for Delos 0.5.5: in a view of four this holds while
+  three of the four run. Once two are down and the other two have voted on a
+  view without them, they are not taken back, with stores kept or empty (E3;
+  Delos ADR-0023). The case with a first member halted: not run here.
+- *Design only, not measured*: a process that crashes (every stop measured was a
+  clean close in one JVM), a crash between removing the store and joining
+  again, a damaged or lost store, a partition, and the replay of the kept chain
+  into the node's maps.
+
+The deployment tells each node at start which of three *start modes* applies:
+it forms a new world, it joins a running one with an empty block store, or it
+resumes a stopped one with its block store kept (owner, 2026-12-24: "yes"). A
+node that restarts while others run also starts with its store kept (owner,
+2026-12-27). Whether that is the resume mode or a fourth mode is not decided. A
+stopped node cannot tell whether the others still run, so it does not choose
+between joining and resuming itself. It refuses to start when the mode
+contradicts what it finds: told to resume, with no block store, or told to form
+a new world, with one. The form the mode takes, and which other contradictions
+are refused, are not decided. What a node told to join does with a block store
+that it finds is among them.
+
+Whether the world has a log and whether this node is a padding member are
+inputs of the deployment too. A node does not work any of these inputs out from
+what it finds. For a new world, every genesis member is told to form it and is
+given the list of genesis members with the padding members marked, and CHOAM's
+`generateGenesis` is set from that. Every start that neither forms a world nor
+resumes one is a join. A restart is not a join since 2026-12-27: the node has
+its store. CHOAM 0.5.1 cannot resume a stopped log, and phase 3 does not run on
+it.
 
 A world of fewer than four genesis members has no log. In such a world CHOAM is
 not started and `generateGenesis` is set on no node, and a node that joins it is
@@ -1021,25 +1487,44 @@ given the same input. Otherwise a log could begin when a fourth member joins:
 with the flag set, a started CHOAM forms a genesis once its context has as many
 members as rings (Delos `support/CombinerFSM.java:147-167`; read, not run).
 
+Amended on 2026-12-28 for Delos 0.5.5: there is no `generateGenesis`. A group
+names its founders in a `Founding` before it starts, a member forms the genesis
+if it is named, and one that is not needs only the founding's digest (Delos
+ADR-0020). A member that is not named forms no genesis, whenever it joins.
+
 #### Reassigning a lost node's entities
 
-Only an operator does this (D10). He names the lost node and the node that gets
-its entities. The member that takes the command (see "The operator's entry
-point") submits ordinary batches, one per tick. Placement entries in the first
-put the lost node's bubbles on the receiving node, so that the entities have
-somewhere to run, and the moves have the lost node as their source, with the
-versions and snapshots from the submitter's map. Both carry the lost node's
-current run as `source_run`. The receiving node creates the bubbles empty and
-fills them from the snapshots. Rule 2 compares the source of a move with the map
-and does not ask who submitted the batch. Entities that never moved are not in
-the map and cannot be reassigned.
+Replaced on 2026-12-29: the command now evicts the node and takes its regions
+over in one entry (see "What the rules by region replace"). The warnings and the
+checks of the view below still hold.
+
+This section is the operator's command (D10). Since 2026-12-28 members also do
+it by themselves (see "Taking over a dead node's entities"). He names the lost
+node and the node that gets its entities. The member that takes the command (see
+"The operator's entry point") submits ordinary batches, one per tick. Placement
+entries in the first put the lost node's bubbles on the receiving node, so that
+the entities have somewhere to run, and the moves have the lost node as their
+source, with the versions and snapshots from the submitter's map. Both carry the
+lost node's current run as `source_run`. The receiving node creates the bubbles
+empty and fills them from the snapshots. Rule 2 compares the source of a move
+with the map and does not ask who submitted the batch. Entities that never moved
+are not in the map and cannot be reassigned.
+
+The same command releases the entities whose state the lost node still owed to
+others (D10, amended 2026-12-27). For each entity whose wait names the lost node
+it submits a release with the handover version and the `source_run`, and the
+owner starts the entity from the snapshot in the map. The command goes on until
+nothing waits for the lost node, because a late move by that node can start a
+new wait. The moves keep the wait of the entities they reassign: the receiving
+node waits for a third node's state as the lost node did.
 
 The lost node can come back while the reassignment is undecided. The log then
 settles which of the two counts. If the reassignment comes first, the lost node
 applies it before its own first batch, finds that the entities belong to another
 node and does not run them. If its first batch comes first, its run has changed
-and the entries and moves are skipped: it keeps its bubbles and entities, and
-the command reports that they were not reassigned.
+and the entries, moves and releases are skipped: it submits its own releases,
+keeps its bubbles and entities, and the command reports that they were not
+reassigned.
 
 A reassignment of any size goes on until no move is left to make: every entity
 the submitter's map still gives the lost node is left out. The first batch holds all placement
@@ -1058,22 +1543,755 @@ after a reassignment hosts no bubbles until another reassignment or the RDR on
 bubble placement gives it some.
 
 The operator has to make sure that the lost node has stopped. A node that is cut
-off and still running goes on running its entities, and does not learn of the
-reassignment before it sees the log again. Until then two nodes run them. This
-is a way around "at most one owner", and the command says so before it does
-anything. It also reads the current Fireflies view when it starts, and again
-immediately before it submits its first batch. At either check it refuses a lost
-node that is in the view, unless the request carries an explicit override apart
-from `confirm`, and it refuses a receiving node that is not in the view.
+off and still running goes on running its entities, also those that it has given
+away in the log without seeing it, and does not learn of the reassignment before
+it sees the log again. Until then two nodes run them. This is a way around "at
+most one owner", and the command says so before it does anything. It also reads
+the current Fireflies view when it starts, and again immediately before it
+submits its first batch. At either check it refuses a lost node that is in the
+view, unless the request carries an explicit override apart from `confirm`, and
+it refuses a receiving node that is not in the view.
 
 A cluster of four that has lost one node has three members, and D9 applies to
 the reassignment too: it has to wait until a fourth member has joined. If that
 member is the lost node itself, nothing has to be reassigned, and the second
 check refuses the command unless it carries the override. A node that exited on
 a batch that it cannot apply is not that member, because it exits again on the
-same batch (inferred, not run); its entities wait for another one. Whether the
-log then goes on is E3. A deployment that must not wait runs five or more
-members.
+same batch (inferred, not run); its entities wait for another one. On Delos
+0.5.1 no member is admitted to a view that has fallen to three (E3), so in a
+cluster of four this wait does not end. A cluster therefore runs with five or
+more members. A test that only needs a transfer may start four, the least a log
+allows; a runnable example starts five. Five members tolerates the loss of one.
+Losing two leaves three, which admits nobody (E3); this follows from E3 and was
+not run.
+
+Amended on 2026-12-28 for Delos 0.5.5: a view of three does admit a fourth
+again, with the old identity or a new one (from 0.5.2; `E3MembershipLossTest`,
+`E3ViewBelowItsRingCountTest`). That five members tolerate the loss of one
+stands. How many of five or more may stop together on 0.5.5 is not established
+here.
+
+Added on 2026-12-29: five members also tolerate one loss after another only once
+the committee has been chosen anew in between. The four seats of the committee
+that orders the log are given for one of its terms. A member that cannot be
+reached while the committee is chosen gets a seat without a key
+(`ViewAssembly.complete` in Delos) and has no say for that whole term, also when
+it is back a second later. If another member dies in that term, two of the four
+seats are silent, nothing is decided, and so no next committee is chosen either:
+the log stands still until the dead one comes back, though four of five nodes
+run. A takeover does not help, since it needs the log. `NetworkNode.seats` tells
+which seats have no key, and a node writes them down with each committee. The next
+committee is chosen while the present one is in office. So the group stands a
+second loss only once a committee has begun after the member was back, with a key
+in every seat; a present committee with all its keys is not enough.
+
+#### Taking over a dead node's entities
+
+Added on 2026-12-28 (owner; see "Decisions by the owner, 2026-12-28"). The rules
+of the lease and the eviction are built and tested as pure logic (`Lease`,
+`SilenceWatch`, the silent entry in `OwnershipMaps`), and so is the takeover
+(`Takeovers`). The backups are built too (`Backups`), and the nodes of the tests on
+CHOAM use all of it since 2026-12-29. The members of a world do by themselves what the section before leaves to an operator. The operator's command
+stays.
+
+A member cannot tell a dead node from one that is cut off. So a node holds a
+*lease*, renewed through the log, and stops its entities by itself when it
+cannot renew it.
+
+*Renewal.* Every batch of a node's current run that is applied renews its lease,
+batch 0 included. A node that has nothing to submit submits an empty batch, so
+that it submits one at least every 2 seconds. The map counts the applied batches
+of each node's current run, its *beats*.
+
+*The node's side.* The lease lasts 20 seconds from the moment the node *first
+submitted* the batch, and it counts only once the node has applied that batch.
+The time is not that of a repeated submission nor of the application: another
+member can have applied an earlier copy long before. A node whose lease is over
+runs no entity and sends nothing about any. It keeps them in memory, goes on
+applying the log, and runs them again when a later batch renews the lease, if
+the maps still give them to it. The check stands at the start of the tick and
+again before anything is sent. This is one more condition of the run rule.
+
+*The members' side.* Each member notes, on its own clock, when it applied the
+last batch of every other node. After 22 seconds without one it puts a *silent*
+entry into its next batch, with the node, its run and its beats. The entry
+counts only if run and beats are still those of the map at its place in the log;
+a new beat clears the entries against the node. The second entry that counts,
+from a second member, *evicts* the node: its run is closed. A member submits no
+silent entry before three batches of its own, each submitted after the silent
+node's last beat was applied, have been applied. Without that, members would
+evict each other when a log that stood still goes on.
+
+*Why no entity runs twice.* A member applies a batch after its source submitted
+it, so it counts from a later moment than the source, and 22 seconds of its
+count end after the 20 of the source. If a newer beat precedes the silent entry
+in the log, the entry has no effect. If the entry comes first, the beat belongs
+to a closed run and renews nothing. No synchronized clocks are needed, only
+clocks that run at about the same rate; the 2 seconds are for that. The second
+member is there against one bad clock, and is not needed for the argument.
+
+*What can still break it.* A machine that is suspended as a whole can wake up
+with a monotonic clock that stood still. The node compares its monotonic clock
+with its wall clock and stops running when they disagree. Members and viewers
+drop what comes from a closed run. Such a node may compute for a moment, and
+nobody takes it up. Fireflies dropping a node from the view is no evidence that
+it has stopped, and no rule here reads it.
+
+*The takeover.* The member whose silent entry evicted the node *leads*. The map
+records it. It asks the other members for the newest backup of the evicted run
+(see below), waits a second at most, or up to five if the map says that a backup
+was confirmed and no answer has it or a newer one, and submits ordinary reassignment batches
+with the evicted run as `source_run`:
+
+- each bubble of the evicted node goes whole to one member, the one that hosts
+  the fewest bubbles, and among equals one that hosts a neighbouring bubble.
+  Choice 22 replaces this rule: see "Many bubbles on one machine".
+  Unlike an operator's command, a takeover can have several receiving nodes.
+- each entity goes to the member that gets the bubble which held it, by the
+  backup, or by the map where the backup does not have the entity.
+- each state that the evicted node owed is released.
+
+The rules for a wait are those of an operator's command: a takeover keeps it. If
+the leader is evicted, whoever leads that takeover finishes the first as well.
+The refusal below four members (D9) does not apply to a takeover: the log
+decides it or does not.
+
+*Backups.* Once a second a node sends the state of all its entities, taken at
+one tick, to two other members, which keep the newest complete one in memory and
+confirm it. The two are chosen by rendezvous hashing over the view. A backup
+holds the node, its run, its tick, the height of its maps, and for each entity
+the identifier, version (0 for one that never moved), bubble, state, and whether
+its removal is undecided. It also holds the states that the node holds for
+sending, with their handover versions. The leader uses it by these rules:
+
+| Entity | It goes on from |
+|---|---|
+| In the backup with the version that the map has | The backup |
+| In the map as the evicted node's, with another version or not in the backup | The snapshot in the map |
+| In the backup with version 0, and not in the map | The backup. The move names version 0 |
+| In the backup with version 1 or more, and not in the map or with a tombstone | It has left the world, and is left out |
+| Awaited from the evicted node | The state in the backup, if it has that handover version, carried by the release; otherwise the snapshot in the map |
+| Awaited from a third node | The state that this node still holds, which it sends to the new owner |
+| In the backup with its removal undecided | It is left out if it never moved. Otherwise its new owner removes it |
+
+An entity that never moved, moved then, was removed and lost its tombstone could
+come back from an old backup. So the `seen` of a batch is no higher than the
+height in the last backup that both members have confirmed. Which batches rule 5
+then has to wait for is under "When a machine dies": with regions that move, the
+creator alone is not enough.
+
+A node that is cut off would run on until its lease ends, and all of that is
+undone by a takeover. It therefore also stops running when for 5 seconds no
+member has confirmed a backup and none of its batches was applied. This only
+limits what is lost, and the argument above does not use it.
+
+Added on 2026-12-29: a member keeps only the newest backup of a run that is open,
+and takes none of a run that is closed. A leader and a new host keep what they
+were sent in answer, so that others can ask them too. A member drops the backups
+of a closed run when its maps no longer name that run. A backup is one message, so it has
+to fit into one call: gRPC takes 4 MB unless it is told otherwise. How many
+entities that is was not measured.
+
+*A node that comes back.* If its opening batch is applied before the eviction,
+nothing is taken over. If it is applied during a takeover, what is left of the
+takeover is skipped, as with an operator's command. In both cases the node asks
+the members for the newest backup of its last run and goes on from it, by the
+table, for what the maps still give it and for entities that never moved and are
+not in the map. After a takeover it hosts no bubble, and is the first choice for
+the next one. A node that was only cut off finds its run closed, opens a new one
+and drops what others own. An entity that it still has and that no map knows
+stands in a bubble placed elsewhere, so it is frozen for placement and proposed
+to that bubble's node.
+
+Amended on 2026-12-28 for Delos 0.5.5: a node that the others voted out is in
+the view again only if it is told and joins anew, and one that is cut off and
+has shunned all the others is never told and stays out until it is restarted
+(see "A restart with the store kept").
+
+*A lost quorum.* No beat is applied, so every lease ends and the whole world
+stands still with its entities in memory. It goes on when the log does. If the
+lost members do not come back, an operator has to save the world from the
+members that are left and their backups, and start a new one from it. That is a
+design of its own.
+
+Amended on 2026-12-28 for Delos 0.5.5: in a group of four, once the others have
+voted on a view without the lost members, those are not taken back, and the log
+goes on only after all are stopped and started as one group (Delos ADR-0023,
+recovery guide S-03a; not run here). That start needs a quorum of the committee
+with their stores, three of four, so the store of at least one lost member too.
+In a takeover the lost machines may be dead: if neither store can be had, the
+chain cannot go on, and a new founding begins another.
+
+*The times.* 2, 20, 22 and 5 seconds and one backup a second are settings to
+start with. The lease has to be longer than the longest time in which the log
+decides nothing after a member stops, or the other members stop too. Measured on
+five machines with two cores each, in single short runs: at most 2.0 seconds on
+Delos 0.5.5 and 1.2 on its main branch (a336571) after one of five was killed.
+Without a failure it was up to 4.0 and 7.6 seconds, and on nodes that had just
+come back 10.9 and 12.8 on the main branch. On 0.5.5 a killed node left the view
+after 8 to 9 seconds, against 2 to 3 on 0.5.3. With 20 seconds the entities are
+expected to run again 23 to 28 seconds after the death (estimated from decision
+times of 1 to 2.5 seconds).
+
+Measured on 2026-12-29 with these times, in three runs with five nodes and 200
+entities in one process, on a machine with four cores and with a stand-in for the
+signatures: all entities ran again 22.7 to 23.0 seconds after the death, and those
+of the dead node went back by 0.6 to 0.7 seconds.
+
+So 20 seconds are enough after a death. They are not enough for a stall in the
+block store: H2 compacts its file while it holds the lock that storing a block
+needs. The Delos project reproduced this and saw one block wait 30.3 seconds, and
+at most 39 ms without the compaction. It can happen on any node at any time. The
+rules stay safe then. The node stops its entities, and they run again by
+themselves once it applies a recent batch of its own. If its batches don't reach
+the others either, it is evicted and its entities are taken over. But a part of
+the world stands still without need. So no node uses the lease before Delos has
+fixed this, or the lease is made longer than the stall.
+
+Delos main has a fix (ea75595a). On the same five machines with 800 entities, in two
+runs of about nine minutes with one restart and one crash each, a node that
+stayed up went at most 1.9 seconds without progress in the log, and one that had
+just returned 2.9 seconds. Not measured are a network cut, a longer run and a
+much larger block store. A returning node needs 13 to 27 seconds until its log is
+active. That is no lost log: it has no lease before its first batch is applied.
+
+#### Many bubbles on one machine
+
+Proposed on 2026-12-29 at the owner's request (see "Decisions by the owner,
+2026-12-28"). He accepted choices 18 to 24, which sum it up, on 2026-12-29.
+Nothing of this section is built.
+
+A world has far more bubbles than machines. This section says which machine
+hosts which, how one machine divides its share, and how a share moves. Four
+words:
+
+- A *region* is one cell of the placement map with the bubble or bubbles in it. A
+  bubble can also cover several regions of one machine (see "Splits and merges
+  inside one machine").
+- A *machine* is one member of the cluster. Where the text above says node, a
+  machine is meant here.
+- A *worker* is one operating system process on a machine that runs regions.
+- A *stretch* is a set of regions that follow one another along the tetrahedral
+  space-filling curve, the order in which `TetreeKey` numbers the cells of one
+  level. It is made of whole regions. In a replay of the demo by the addressing
+  study (below), cuts at the borders of split bubbles instead left 4 to 6% of
+  the bubbles across two stretches once bubbles had joined again, and cuts at
+  the borders of unsplit cells none.
+
+*Two separate sizes.* Two things are chosen independently for the most part:
+
+| | How many machines | How a machine is divided |
+|---|---|---|
+| Chosen for | Surviving a crash | Processors, bandwidth, batching, isolation |
+| A crash loses for a while | The machine's whole share, 1/M of the world with M machines | One worker's regions |
+| Seen by the log | Yes: one member, one vote, one lease, one batch per tick | No |
+| Fixed cost | The member's traffic, about 1.1 MB a second whatever the number of entities (measured on Delos 0.5.5, five rented machines, 50 to 800 entities) | A process |
+
+They meet in three places. A bigger machine is a bigger loss. The other machines
+need room for a dead one's share, so none may be filled beyond (M−1)/M of what
+it can carry, 80% with five. And a region has to fit into the room that a
+receiver has left, so regions must stay small against a machine's share.
+
+*The processes of one machine are not members.* They die together, and CHOAM
+picks its committee by a hash that knows nothing of machines
+(`Context.bftSubset` in Delos). If each of two processes on each of five machines
+were a member, one machine would hold two of the four votes in about 62% of the
+committees, and its death would stop the log (computed for a uniform choice).
+More members do not help before there are 20: the committee stays at four.
+
+##### Inside a machine
+
+One small *host process* is the member. It has the identity, the log, the maps,
+the lease and the backups. The workers run the bubbles and compute the ticks.
+They have no identity and no vote, and the log does not know them.
+
+- *Isolation.* Host and workers talk over Unix domain sockets, or over VM
+  sockets where a worker runs in a virtual machine of its own. The messages are
+  the same. The kernel separates the memory of the processes; Delos adds nothing
+  to that.
+- *An entity that crosses between two workers* passes through the host process,
+  which decides at once. It needs no batch. Its borders are handled like those
+  between machines, with ghosts.
+- *The lease.* A worker asks the host how much of the lease is left and counts
+  from the moment it asked, so the answer can only be too short. It also stops
+  when its connection to the host ends.
+- *A worker that crashes or hangs.* The host ends the process, waits until the
+  operating system reports it gone, and starts its regions in another worker. The
+  host knows that it is dead, so no lease has to run out. Each worker gives the
+  host its state once a second, which is also what the host sends as the backup.
+  About a second of movement of that worker's entities is lost.
+- *The host process crashes.* That is the crash of the machine. It is kept small
+  for that reason.
+- *Which worker runs which region* is the machine's own business. It may change
+  this at any time and without the log. Dividing its stretch into shorter
+  stretches, one for each worker, keeps neighbours together at this level too.
+
+A machine with one worker is the node of phase 3 divided in two. Choice 10, one
+tick for all bubbles of a node, would then hold for each worker.
+
+*Delos.* What it has was read in its source and documentation on 2026-12-28:
+
+| Piece | State |
+|---|---|
+| Child domains (`ProcessContainerDomain`, `DelegatedDomain`) | Do not fit, and do not work yet by Delos's own list of known issues. A child runs inside its parent's process, also in a GraalVM isolate, so it is not protected from a crash of that process. It is made to be a member of a group of its own, with its own log. Children on different hosts form no group today |
+| Unix domain sockets | Work, with gRPC over them and tests. Delos does not check which process is at the other end, so the permissions of the socket file are the protection |
+| VM sockets | The transport exists, for Linux, with tests. No gRPC was found on top of it. They join a virtual machine and its host, not two virtual machines |
+
+##### What a handover costs
+
+| An entity goes | Log | Time |
+|---|---|---|
+| Between bubbles of one worker | No | None: the same tick |
+| Between workers of one machine | No | 0.1 ms for one entity, 0.36 ms for 1,000, 1.9 ms for 10,000 (median; 300 bytes each, over a Unix domain socket with the answer, a small benchmark on a shared 4-core machine), and the wait for the next tick, 10 ms at 100 ticks a second |
+| Between machines | Yes | Median pause 0.51 s and decision 1.04 s (five rented machines, Delos 0.5.5) |
+
+The benchmark has no gRPC and no simulation in it. The step that matters is the
+one to the log, so regions that exchange many entities belong on one machine.
+
+##### Each machine gets a stretch of the curve
+
+The seed as planned hashes each cell (`RendezvousOwnershipFunction`), which
+spreads neighbours over all machines. Instead, the seed sorts the regions along
+the curve and cuts the line into one stretch for each machine that is not
+padding, of about equal load, or of equal numbers of regions where the load is
+not known. The members are taken in the order of their digests, so everyone who
+computes the seed gets the same one.
+
+Whether this is worth it was measured on the demo simulation, with the cells of
+edge 512 dealt to machines in several ways. The big world has an edge of 2048,
+384 cells and about 7,800 entities, two runs of five minutes. The small one has
+an edge of 1024, 48 cells and about 2,000 entities, one run of ten minutes.
+
+| Five machines | Entities changing cells that also change machine: big, big, small | Busiest machine against the mean |
+|---|---|---|
+| Each cell hashed | 80%, 80%, 83% | 1.20, 1.20, 1.50 |
+| Groups of 4 along the curve, hashed | 44%, 44%, 40% | 1.32, 1.32, 1.86 |
+| The same, at most 1.25 times the mean load at the start | 44%, 44%, 39% | 1.27, 1.24, 1.68 |
+| Groups of 16 along the curve, hashed | 28%, 28%, too few cells | 1.57, 1.58 |
+| **One stretch for each machine** | **20%, 17%, 34%** | 1.30, 1.28, 1.57 |
+| The best grouping a search found that knew the whole run | 11%, 11%, 21% | 1.26, 1.26, 1.47 |
+
+With ten machines in the first big run it was 90% hashed, 27% for stretches and
+18% for the search. The search is not proven to be the best possible.
+
+The number matters. In the big world about 1,700 entities changed cells each
+second, so 80% are 1,360 decisions a second and 20% are 340. The most that was
+measured on the rented machines is 130 a second, and where their limit lies is
+not known. The count takes every change of cell, also of an entity that goes
+back and forth at a border.
+
+Does a stretch work with Luciferase's keys?
+
+- *One range of keys.* At one level, yes: the regions of a stretch are one range
+  of `TetreeKey`s. The key of a cell is the key of its parent with six bits
+  added, checked for all 3,072 cells of edge 256 in the big world. All cells below a region
+  are therefore one range at each level, and a split changes no border.
+- *Regions of different size.* `TetreeKey.compareTo` compares the level first.
+  It does not give the order along the curve for keys of different levels. The
+  seed uses one level, so this does not arise in it. Where levels mix, the
+  study proposes a second order next to `compareTo`, which stays as it is: shift
+  each key to level 21, compare without sign, and put the coarser key first when
+  they are equal.
+- *Compact.* Mostly. The five stretches of the big world had one or two pieces
+  each that hang together through faces, and up to three with ten machines.
+  Burstedde, Holke and Isaac give a bound for tetrahedra that grows with the
+  depth of the refinement (at most 2L + 1 pieces, "Bounds on the number of
+  discontinuities of Morton-type space-filling curves", Theorem 2). It is for
+  one root tetrahedron. The world is a cube of six, so the bound does not cover
+  it directly; the study found at most 10 pieces at level 4. Mesh codes
+  divide their work in this way, with weights for uneven load (t8code; Holke,
+  "Scalable Algorithms for Parallel Tree-based Adaptive Mesh Refinement with
+  General Element Types", arXiv 1803.04970, section 3).
+
+*Open: how a place is addressed.* The owner has asked whether a hierarchical
+address in the manner of Ted Nelson's tumblers fits the curve, with a bubble as
+a span on one global line. A study of this, done on 2026-12-29, proposes to keep
+the `TetreeKey`s as addresses, with the second order above, and he has not ruled
+on it. Until it is settled this section fixes only that the regions have an order
+along the curve and that a machine is not part of a region's address. The
+placement map goes on naming a machine for each region, so it can hold any
+layout.
+
+*Consistent hashing* is the other candidate, and the owner asked for it too. It
+needs no agreement on the seed, and when a machine dies only that machine's
+regions move. A stretch has both properties here, because the placement is in the
+log in any case. Hashing groups of cells keeps neighbours together, but groups
+large enough to come near the stretches make the load uneven, and a load bound
+mends only part of it. It stays where locality has no value: rendezvous hashing
+goes on choosing the two members that hold a machine's backup.
+
+##### Who arranges the layout
+
+The members do, without a central scheduler. Two ways were weighed:
+
+- *Compute alike.* Every member computes the same layout from the same figures
+  in the log. A small change in the figures can then move many regions at once,
+  and a machine may have to give up a region that it is not ready to give.
+- *Propose and order.* A machine proposes one move of its own regions, and the
+  log accepts it if nothing about those regions has changed since.
+
+The second is chosen (choice 21). Only the machine that runs a region can close
+its border and back it up, and the check needs no more than the region's epoch (below). So
+that the proposals are sensible, every machine puts a few figures into its
+batches: entities and time per tick for its share, and what crosses each end of
+its stretch. No rule reads them, so a wrong figure can cause a bad proposal and
+never a wrong owner.
+
+*Balance.* Two machines that are neighbours on the curve shift the border
+between them: the busier one gives regions at that end to the other, all in one
+batch. To keep it from going back and forth, a border rests after a shift, a
+machine takes part in one shift at a time, a shift has to relieve the busier one
+by a set part of the mean load, and no receiver is filled beyond the room that is
+kept for a crash.
+
+Replayed with a rest of 30 seconds and a gain of a tenth of the mean, this made
+3.6 shifts a minute in the big world, of about 200 entities each. Crossings
+stayed the same (20% and 18%), but the balance hardly improved: from 1.30 to
+1.20 in one run and from 1.28 to 1.27 in the other. It did not come to rest in
+five minutes. A search that let every machine give away any single cell was
+worse; crossings in the small world rose from 34% to over 50%. So the stretch
+itself does nearly all of the work. Automatic shifts come last, after shifts that
+an operator asks for.
+
+##### Moving a region
+
+By the rules above, moving a region means one move for each of its entities,
+because the ownership map names a node for each entity. A thousand entities are
+300 KB in the log. With the change below it is one entry for each region.
+
+- *The owner follows the region.* The ownership map names the region of an
+  entity, and no longer the node. The owner is the machine on which the
+  placement map puts that region. For an entity that never moved, it is the
+  region that holds it.
+- *Epoch.* The placement map holds for each region its machine, that machine's
+  run when it got the region, an *epoch* that goes up by one with each move, and
+  a wait like that of an entity: who owes the region's state, from which run,
+  for which epoch.
+- *Fence.* Every move and removal of an entity names its region and the epoch.
+  The log skips it if the epoch is not the current one. That stops an old host
+  from giving away what it no longer has.
+
+A machine moves regions, one or many, in these steps:
+
+1. It *closes the border* of each of them. An entity that crosses one from now on
+   goes through the log, even to another region of the same machine, and also
+   between two regions that move together. Otherwise the state sent and the last
+   backup could disagree about the region of an entity that never moved. If the
+   machine dies while its receiver is being replaced by two, one of these can
+   start from the state and the other from the backup, and both have the entity.
+2. It waits until none of its own moves is undecided, no entity in its regions
+   waits for a state, and a backup taken after step 1 is confirmed.
+3. It proposes one batch: for each region the epoch and the receiver, and a
+   short correction for each entity in them, or placed in them by the ownership
+   map, that is in another region than the map says. The log takes all of it or
+   nothing.
+4. It runs the regions until it applies the batch. Then it stops them and sends
+   the states of all of them together.
+5. The receiver starts them when it has the states. It reports the arrival once
+   a backup that holds them is confirmed.
+
+A crossing into a region that has moved meanwhile is still valid, because it
+names a region and not a machine. An operator can ask a machine to give away all
+its regions before maintenance; that is the same entry many times.
+
+The pause of a moved region is one message long, plus the start at the
+receiver. It has not been measured.
+
+As built (`RegionsToGive`, `OwnershipNode`), with what the steps leave open:
+
+- *Requests.* `give` names regions and a receiver, `empty` gives all regions of a
+  node to the others in pieces of the curve, and `fill` gets a node, one that has
+  come back for example, as many regions as the others have: the stretch that
+  leaves these the most alike. Nothing calls `fill` by itself (choice 24). They
+  are methods of the node; the operator's entry point below is not built yet.
+- *Each region by itself.* Regions asked for together go as soon as each is ready,
+  so they may go in several batches. A batch has one receiver, and one such batch
+  of a node is undecided at a time.
+- *Before it goes.* Once the backup is confirmed the node proposes no further
+  move out of the region. An entity that leaves it then goes with the region, and
+  a correction tells the log where it is.
+- *Not in one batch.* An entity may not go into a region in the batch that gives
+  the region away. The log would move the entity first, and the state sent with the
+  region would not have it. The first tests on CHOAM found this.
+- *A receiver that is lost.* If it leaves the view, or its run ends, before the
+  batch is proposed, the node keeps the region and opens the border again. If the
+  batch is undecided, it waits for the log.
+- An emptied machine can get regions again, in a takeover, for as long as it runs.
+
+##### When a machine dies
+
+The takeover above keeps its lease, its eviction and its backups. Three things
+change:
+
+- *The same entry.* A dead machine's regions change hands by the entry of a
+  region move, all in one batch, instead of one move for each entity. The entry
+  names one backup by its run and tick, and all new hosts start from that one.
+  It keeps a wait for a third machine, unless the backup shows that the state had
+  arrived.
+- *The right run.* The placement map says in which run a region was given to its
+  machine, and the takeover uses a backup of that run. A machine that restarts
+  and dies again before it has its regions back would otherwise leave an empty
+  newer backup, and its entities would be lost. The takeover as designed on
+  2026-12-28 asks for the backup of the evicted run, or for that of the last run,
+  and has this gap. The two members that hold backups therefore keep the newest
+  complete one of each run, not only of the last. They drop that of an earlier
+  run once the maps name the run no more: no region is recorded for it, and no
+  state is awaited from it. If the run left no backup, the takeover still
+  happens, and goes on from what the maps hold.
+- *The wait goes on until the state is safe again.* After a takeover each new host
+  waits for the state in the backup named, as it would for that of a machine, until
+  it reports the arrival. The maps name the dead run for as long, so the backup is
+  kept, and if the new host dies too, the next one starts from the same backup.
+- *Not from an old backup.* A batch says which backup of its run was the last that
+  both members confirmed, and the map keeps the newest of these. The log skips a
+  takeover that names an older one. A member that was cut off can hold a backup
+  from before a region was given away. An entity that never moved can stand in it
+  in a region that the dead machine still had, and run at the region's receiver as
+  well. The leader takes another member's backup, or none. A member answers the
+  leader once it has applied the end of the run, and takes no backup of that run
+  from then on, so the one that the takeover names is still there.
+- *Which place counts.* A new host takes up an entity from a state only if the maps
+  put it on that host at that version, or do not know it and the state has version
+  0. The takeover names the region of each entity where the backup and the maps
+  differ, as a region move does.
+- *When a tombstone goes.* Rule 5 asks the creator alone, because an entity that
+  never moved could be nowhere else. That is no longer so: it goes along when its
+  region moves, and it is in backups. A tombstone is therefore dropped once three
+  things hold. Every run that has a region has confirmed a backup made after the
+  removal. No region waits for a state that is older than the removal: that of a
+  region move is as old as the move, that of a takeover as old as the backup. And
+  for a region that still waits for a machine's state, the run that sent it has
+  confirmed such a backup too, because the next one starts from its backup if that
+  machine dies first.
+- *Who takes over.* "The member with the fewest bubbles" is replaced. The table
+  shows the choices, by the same replay in the big world, as the mean over the
+  machine that dies and the time.
+
+| Who gets the dead machine's stretch | Busiest survivor against the mean before | Regions that move | Crossings afterwards |
+|---|---|---|---|
+| Its two neighbours on the curve | 1.71 and 1.73, at worst 2.59 | 20% | 16% and 14% |
+| **All survivors, one piece of the stretch each** | 1.27 and 1.33, at worst 1.72 | 20% | 20% and 18% |
+| All, with new stretches for everyone | 1.27, at worst 1.30 | 39% and 41% | 16% and 14% |
+| Each region by hash | 1.46 and 1.52, at worst 1.98 | 20% | 30% and 29% |
+
+With five machines the four survivors must carry 1.25 on average. One piece for
+each survivor comes close to that and moves nothing else, so it is chosen (choice 22): the
+least busy survivor gets the longest piece. A machine then has two stretches for
+a while. Giving the stretch to the two neighbours would keep the layout tidier
+and need up to twice the room on each machine.
+
+##### What the rules by region replace
+
+Built on 2026-12-29, in `format` 4 (phase 5, step 2). The sections before "Many bubbles on one machine" describe `format`
+3. These points of theirs no longer hold:
+
+- *A move names regions, not nodes.* It holds the region that the entity leaves,
+  that region's epoch, and the region it goes to. Whoever hosts the target region
+  when the log decides gets the entity. `source_run` is gone from every entry, and
+  so are the changes of the placement map in an ordinary batch.
+- *Nothing is frozen for placement.* An entity is where its region is, so no node
+  can own one whose bubble is elsewhere.
+- *A closed run is like a stopped process.* A live node whose run is closed, by an
+  eviction or by a late opening, forgets its entities, the states that it holds
+  and its undecided batches, and opens a new run. It used to keep its memory and
+  propose its moves and removals again. The new run gets the regions of the old
+  one back by a takeover, from the last backup. So one way serves every end of a
+  run. What the old run did after its last backup is lost, as in a crash. That
+  includes a removal: an entity that never moved and was deleted after the last
+  backup is in the world again.
+- *Without a backup* a takeover goes on from the snapshots in the maps, and
+  entities that never moved are lost. That is so if no member has one, and always
+  on nodes that are set to make none.
+- *Takeovers have one form.* The member whose entry evicted the node leads; if it
+  has been evicted too, whoever leads its takeover. A node that is back leads those
+  of its own earlier runs. The log skips a second takeover of one run.
+- *An operator's command* is a silent entry that evicts at once, without a second
+  member, and a takeover with the one receiver that he names. It works on a node
+  that has opened a run. The regions that a seed gives to a node that never opened
+  one stay where they are.
+- *The last host's state counts.* An entity can come to a region that its host is
+  about to give away: the move is decided before the region's, and the host learns
+  of both later. It takes up the entity's state and runs it, and the region goes
+  before the arrival is in the log. The maps then still await the state from the
+  node before. The next host goes on from what came with the region, which is
+  newer. The random schedules found this, and the model has it (`Passing`).
+- *An entity whose state has not come* is left out of its region's state and of a
+  backup, because what the host has of it is an older snapshot.
+
+##### Splits and merges inside one machine
+
+D14 sends splits and merges to CHOAM in an RDR of their own. The owner narrowed
+that on 2026-12-29: only those between machines go through the log, and those
+inside one machine stay local. How this is done is proposed here:
+
+- *Bubbles change, regions do not.* A machine splits and merges its bubbles as
+  it likes and tells nobody. The other machines know its regions and not its
+  bubbles. The regions in the placement map stay as they are.
+- *Inside a region.* A split has to keep the clearance that RDR-024 asks for, and
+  the smallest leaf is fixed for the world, since the distance limit L is
+  computed from it.
+- *Across regions.* A bubble may cover a cell above the regions if every region
+  in that cell is on this machine. An entity in such a bubble belongs to the
+  region that its position is in, or, once it has left the bubble's cell, to the
+  last one it was in. Backups name the region of each entity, so that a takeover
+  can still hand out the regions one by one.
+- *Before a region moves.* The machine first splits every bubble that reaches
+  across the border it is about to close (step 1 above). The move itself is as
+  described.
+- *Between machines.* A merge of bubbles on two machines is a move of regions to
+  one of them, through the log, and then a local merge. A split whose parts go to
+  two machines is a local split and then a move.
+- *Finer or coarser regions.* A region is the smallest thing that can move. One
+  that is too full for any machine has to be divided in the placement map before
+  its parts can go to different machines. Dividing a region, or joining eight,
+  goes through the log and stays with the separate RDR.
+
+##### What was checked, and what was not
+
+The rules for moving regions and for the takeover were run in a small model on
+2026-12-29, with random schedules: three machines, three regions, one entity,
+restarts, up to two crashes or cut-offs, and each machine applying the log at its
+own pace.
+
+- With the rules as written: 37,245 schedules with 79,199 proposed moves and
+  18,918 takeovers. No two machines ran the entity, and it was running at the end
+  of each.
+- Earlier versions of the rules failed in 1 to 13 of 10,000 schedules: the entity
+  was in the end run by nobody. The rule on the run of a backup and the takeover
+  without a backup come from those.
+- With one rule broken, the model finds the fault: no epoch, an open border, a
+  takeover that ends every wait, an arrival reported before its backup, no
+  corrections, states sent one by one, the backup of the wrong run. Without the
+  condition in step 2 that no entity waits for a state it found none in 17,453
+  schedules, so that condition may be more than is needed.
+
+The model is no proof. It takes the argument for the lease from the section
+above, puts the content of the backup into the takeover entry instead of
+fetching it afterwards, and has no removals, tombstones, checkpoints or second
+entity. A TLA+ model of the full rules comes before any code.
+It was made the same day, see below.
+
+Bubbles that cover several regions are not in the model either.
+
+*The TLA+ model* is in `formal/ownership`, with a README that lists its limits. It
+has three nodes, two regions and one entity, and adds what the small model lacked:
+removals and tombstones, backups that each member holds by itself and that a
+takeover only names, the dropping of backups, and the age of a state. It found four
+gaps in the rules as they stood that morning: the border between two regions that
+move together, the old backup, and two in the dropping of tombstones. Without the
+first or the second of the new rules the model runs the entity on two nodes, and
+without either of the others it runs a removed entity again. With all rules it
+found no fault in any of the configurations listed there. Most of the other rules
+were left out in turn, and each time but one the model found a fault. Without the
+corrections nothing runs twice and nothing is lost, but an entity goes on from an
+old state.
+The exception is that states of regions that move together are sent together: with
+the new border rule they may also come one by one.
+
+Not measured: workers in separate processes under the real simulation, the state
+of a region on the wire, and any of this on more than one machine.
+
+#### Saving a world
+
+Built on 2026-12-29: the rules first, in `format` 5, then the nodes and the files,
+in `format` 6. The owner approved the design of saves on that day. What is missing
+is at the end of "Loading a world".
+
+The log orders everything that moves an entity between nodes, so a place in it is
+a place at which the whole world can be written down without stopping it. This is
+a snapshot of a distributed system in the known sense, with the log in place of
+the markers on each connection.
+
+- *The mark.* A node to which a save is due sets `mark` in its next batch, or
+  submits an empty batch for it. It asks for no second mark while one of its own
+  is undecided. The batch identifier names the mark. A repeated batch is ignored
+  like any other, its mark with it. Batch 0 cannot be a mark.
+- *A node's part.* When a node has carried out the effects of the mark's batch,
+  and before those of the next one, it writes down what it would put into a
+  backup: the state of each region that it hosts, the regions and the entities
+  that it has given away and whose arrival the log does not have yet. So a part
+  is a `Backup`, taken at a height that all nodes share. A node that applies
+  blocks faster than its stores follow keeps a copy of the maps at the mark. The
+  world runs on: nodes come to the mark at different times.
+- *Putting it together* (`WorldCut`). All maps are equal at the mark. A region is
+  taken from its host if the host has its state, otherwise from the node that
+  gave it away. The same holds for a single entity that is on its way; if its
+  source has lost it, the snapshot in the map counts, from which its owner would
+  go on too. What the maps have at another version is left out, and so is an
+  entity whose removal is proposed.
+- *What a save is worth.* No entity is missing or there twice, and none is older
+  than it was when the mark was decided, unless a node stopped in between. The
+  result says which nodes' parts it lacks. One that lacks any is no save.
+- *A node that stops around the mark* writes no part. If the maps at the mark
+  still name it as a host, that save cannot be completed, and the next one,
+  after the takeover, can.
+
+The random schedules take every block for a mark and put the world together at
+each one for which the parts are there. In 600 schedules that gave about 9,400
+whole worlds. Among them were 1,960 entities and 177 regions that were on their
+way at the mark. Leaving out what is on its way, or taking the parts before the
+effects of the batch, fails them. The search in which identifiers are used again
+is not checked, because the check cannot tell the two lives of one apart.
+
+As built on the nodes (`OwnershipNode`):
+
+- *Who asks* (`SaveTimer`). A world can be saved every so often, by default every
+  five minutes from the last mark. The first member of the view asks for the mark.
+  Each further one asks if there is none ten seconds after the one before it was
+  due. Two marks do no harm. `OwnershipNode.save` asks at once.
+- *A planned stop* (`OwnershipNode.standStill`). The mark *stop* is a save, and from
+  it on no node runs an entity, proposes a crossing or removes anything. So the
+  save has all that ever happened. The nodes go on applying the log and renewing
+  their leases until they are stopped. If the save fails, a batch with *go on* sets
+  the world going again. Whether the world stands is in the maps and in their
+  checkpoint. Two operators who ask two nodes for a stop and for going on at the
+  same time get them in the order of the log. The regions of a node that is dead are
+  taken over while the world stands, and a save asked for after that is a last save
+  as well.
+- *Writing it down* (`ClusterSaveFiles`). A node hands its part to its program,
+  which writes it on another thread, with a checksum, into a folder that is named
+  after the mark. When the parts of all nodes that the maps at the mark ask for are
+  in one folder, any program puts them together, writes the world in the format of
+  a world on one machine (`world.proto`) and its manifest last. Without a manifest
+  the folder is no save. Only the parts asked for count, so whoever does it
+  makes the same save.
+
+##### Loading a world
+
+A new cluster begins from a save. Its nodes may be others, more or fewer, and its
+regions need not be those of the save. All its nodes are given the same save.
+
+- *The log.* The batch that seeds the regions names the save. From there on each
+  region is *to be filled*, and as long as there is such a region no entity runs, no
+  region is moved and no mark counts.
+- *Filling.* Whoever hosts a region to be filled puts into it the entities whose
+  places it covers. If no region covers a place, the cell of the region that had the
+  entity decides. Since nothing runs, what the save has holds until the end: a node
+  that starts again, or that takes a region over from one that died, fills it from
+  the save again.
+- *The end.* A region is filled once its host has a confirmed backup of it from after
+  the seed, or, after a takeover, once the new host reports its arrival, which it
+  does only with such a backup. So once anything runs, no entity depends on the save
+  any more, and a node that starts again later takes nothing from it.
+- *What it needs.* Nodes with leases and backups. Without them there is nothing to
+  tell that a region is filled, and loading is refused.
+
+Tested on a log driven by hand: worlds stopped at random moments, with batches
+undecided and one node dead, load into clusters of four to seven nodes with every
+entity one step on from where it was saved, and so do worlds whose regions are of
+another size. Nodes that die or start again during the loading are covered too. On
+CHOAM, in one process, with 200 entities: five nodes of which one dies, then four;
+and four, then five. By hand, `AnimalNodeMain` with a process for each node: 245
+animals on five nodes, then on six. Not tested: separate machines, and a save of
+many entities.
+
+`simulation/doc/ANIMAL_NODES.md` has the commands of `AnimalNodeMain` for a stop, for
+making a save of the parts and for a start from it. `SaveRetention` says which saves are
+kept: all of 24 hours, one a day for 30 days, and each that a world was stopped with.
+Not built: a way of its own to bring the parts of different machines together. A program
+that keeps more than entities, like the counters of the predator/prey run, gives it
+as settings that are alike on all nodes; what differs between nodes has no place
+in a save yet.
 
 #### The operator's entry point
 
@@ -1086,9 +2304,9 @@ under `viz` already serve HTTP with Javalin (`viz/BubbleBoundsServer`,
 
 | Request | Answer |
 |---|---|
-| `GET /api/ownership`, `/api/placement`, `/api/batches`, each with an optional identifier | The List, Info and Verify columns of "Day 2 Operations", from the maps and the undecided batches of the node that is asked. The digest of a map comes with the node's current height |
-| `GET /api/reports` | The counters of "Failure Modes" and the latest reports |
-| `POST /api/reassign`, with the lost node and the receiving node | What it would move, whether each of the two nodes is in the view, and the warning above. With `confirm` it starts the command, whose progress and end are in the reports, or refuses it, at the start or just before the first batch, as described above. A lost node that is in the view needs the override as well |
+| `GET /api/ownership`, `/api/placement`, `/api/batches`, each with an optional identifier | The List, Info and Verify columns of "Day 2 Operations", from the maps and the undecided batches of the node that is asked. The digest of a map comes with the node's current height. For an entity whose state is awaited, `/api/ownership` shows the wait |
+| `GET /api/reports` | The counters of "Failure Modes" and the latest reports, entities that have waited too long for their state among them. How long that is, is a setting that decides nothing |
+| `POST /api/reassign`, with the lost node and the receiving node | What it would move and release, whether each of the two nodes is in the view, and the warning above. With `confirm` it starts the command, whose progress and end are in the reports, or refuses it, at the start or just before the first batch, as described above. A lost node that is in the view needs the override as well |
 
 - *Which node.* Any node answers for its reports and its undecided batches. The
   maps and a reassignment need a member that has applied its opening batch. It
@@ -1101,6 +2319,9 @@ under `viz` already serve HTTP with Javalin (`viz/BubbleBoundsServer`,
   not who asked for it. This is a stated limit. Nothing further on checks it:
   CHOAM asks only whether the submitter is a member (`CHOAM.java:973-987`), and
   rule 2 does not ask who submitted.
+  Amended on 2026-12-28 for Delos 0.5.5: CHOAM also checks that the member
+  signed the transaction (`CHOAM.submit` at v0.5.5). Neither check says who at
+  that machine asked.
 - *Reports.* Wherever this document says that something is reported (D3), the
   node that finds it logs a warning, raises a counter and adds the report to
   `GET /api/reports`. Nothing is pushed to the operator. Watching the node's log
@@ -1129,29 +2350,46 @@ The check needs four members in two places. The first is CHOAM's own membership
 second is the current Fireflies view. A running CHOAM replaces its membership
 when it processes a block that changes the committee
 (`support/ReconfigurationCoordinator.java:105-110`), and a cluster that falls
-from four to three may never get one (E3); the view shows the loss as soon as
-Fireflies has removed the member. The check applies to a larger cluster that
-shrinks below four as well. It stops new moves to another node. A node still
-submits an undecided batch again, and still submits a withdrawal or a removal,
-in case the log decides them.
+from four to three does not get a working one: in phase 1 its committee of four
+stayed seated, or in one run the change to three failed and CHOAM shut down
+(E3); the view shows the loss as soon as Fireflies has removed the member. The
+check applies to a larger cluster that shrinks below four as well. It stops new
+moves to another node. A node still submits an undecided batch again, and still
+submits a withdrawal or a removal, in case the log decides them.
 
 A world is started with a log or without one, by the deployment's input (see
 "Restart"), and stays that way. When a fourth member joins a cluster that runs
 without a log, transfers stay refused. A log begun there would need a seed that
 places every bubble on the node that already hosts it, and no node can write
 one: each knows only the bubbles of its own configuration. The entities of such
-a world also have identifiers that can repeat (see "Entity identifiers"). To get
-transfers, the cluster is stopped and started as a new world with four members
-or more.
+a world also have identifiers that can repeat (see "Entity identifiers"). To
+get transfers, the cluster is stopped and started as a new world. A log needs
+four genesis members (D9); a cluster runs with five or more (owner,
+2026-12-24), so the new world starts five or more.
 
-A deployment that needs transfers on fewer than four machines can add padding
-members, which host no bubbles, on any of the machines. That is a choice at
-deployment. A padding member says that it is one in its batch 0, and the seed
-places no bubble on a padding member that the deployment's list marks. Its
-failure mode: with two of four members on one machine, losing that machine
-leaves two, and no batch is decided while two are stopped. Whether transfers go
-on when they are back is for phase 1 to establish (E3). The entities on the
-other machines keep running.
+A cluster runs with five or more members (owner, 2026-12-24, after E3), so a
+deployment on fewer than five machines can add padding members, which host no
+bubbles, on any of the machines. That is a choice at deployment. A padding
+member says that it is one in its batch 0, and the seed places no bubble on a
+padding member that the deployment's list marks. Its failure mode: with two
+committee members on one machine, losing that machine leaves two of the four,
+and no batch is decided while two are stopped. In phase 1's cluster of four the
+log did not go on after two members came back with empty block stores (E3);
+with their stores kept it did (measured on Delos 0.5.3, 2026-12-27). The
+entities on the other machines keep running.
+
+Amended on 2026-12-28 for Delos 0.5.5: the founders named in a founding number
+3f + 1 or 3f + 2, f at least 1 (Delos ADR-0020), and `Founding` refuses a list
+of any other length. The members of a world may be more than its founders: of
+five, the test nodes name four (`GroupMember.founders`). Which members found a
+world is not decided here.
+
+Amended on 2026-12-28 for Delos 0.5.5: the kept-store result is 0.5.3 only.
+Neither an empty nor a kept store brings back two of four once the other two
+have voted on a view without them (`E3MembershipLossTest`); all four are
+stopped and started as one group, which needs the kept stores (recovery guide
+S-03a; not run here). E3's is a group of four, all on the committee; for five
+or more it is not established here.
 
 #### Where transfers meet RDR-024
 
@@ -1161,17 +2399,27 @@ other machines keep running.
   migration oracle's cube grid.
 - *Applying.* Blocks arrive on CHOAM's thread. The map changes there. The
   effects on the entity stores and on the set of bubbles are queued and carried
-  out at the end of the tick, after the batch is submitted, so the behaviour of
-  a tick sees one state, as RDR-024 requires.
-- *Ghosts.* The source keeps the frozen entity in its store and goes on
-  advertising it, so its neighbours still sense it. A bubble that takes
-  ownership drops any ghost it holds of that entity, as RDR-024 phase 5 says.
-- *Two senders.* Between the moments at which target and source apply the block,
-  both have the entity in their stores. No ghost goes from node to node in this
-  RDR, so no third node sees it twice. The exchange of ghosts between nodes,
-  which RDR-024 leaves as future work behind `BubbleExchange`, will need a rule
-  for it: accept a ghost of an entity that is in the map only from the node that
-  one's own map names as the owner. RDR-024 itself does not change.
+  out at the start of the next tick, with the copy of the maps that holds them
+  and before the node decides what to submit, so the behaviour of a tick sees
+  one state, as RDR-024 requires. CHOAM's thread holds one lock while it
+  applies a block, and queues a report of each batch it applies, with the
+  batch's effects. A restore is queued among the reports, in its place, with
+  the maps as they were before it and a copy of the restored ones. The tick
+  holds the lock to copy the maps and take the queued reports, gives them to
+  its outbox in order, and decides on the copy without the lock. The node
+  refuses to decide when the number reported differs from the number the maps
+  have applied.
+- *Ghosts.* The source runs the entity and advertises it until it applies the
+  decision. It goes on advertising the stopped entity while its map waits for
+  the state, so its neighbours still sense it. A bubble that takes ownership
+  drops any ghost it holds of that entity, as RDR-024 phase 5 says.
+- *Two senders.* Between the target's start and the block with the arrival, both
+  have the entity in their stores. No ghost goes from node to node in this RDR,
+  so no third node sees it twice. The exchange of ghosts between nodes, which
+  RDR-024 leaves as future work behind `BubbleExchange`, will need a rule for
+  it. While the map waits, accept an entity's ghosts from the node that owes its
+  state and from the owner. Once the owner has sent one, only the owner's count.
+  Otherwise accept them only from the owner. RDR-024 itself does not change.
 - *Not supplied.* An entity can be transferred before ghosts are exchanged
   between nodes, but bubbles on different nodes will not sense each other's
   entities until then.
@@ -1183,23 +2431,24 @@ code reads. It no longer decides anything.
 
 | Event | Source state | Target state |
 |---|---|---|
-| Entity put in a batch | MIGRATING_OUT (frozen) | |
-| Move applied | DEPARTED | OWNED |
+| Entity put in a batch | MIGRATING_OUT (still run by the source) | |
+| Move applied | DEPARTED | MIGRATING_IN (owner, waiting for the state) |
+| State received, or a release applied | | OWNED |
 | Moved back to the source by the log, or skipped with the source still the owner, if no other undecided batch of the source names the entity at its current version | ROLLBACK_OWNED, then OWNED | |
 
 The condition in the last row keeps an old batch that is skipped late from
-ending the freeze of a newer one. MIGRATING_IN loses its use between nodes.
-Timeouts and view changes no longer roll an entity back.
+ending MIGRATING_OUT for a newer one. Timeouts and view changes no longer roll
+an entity back.
 
 #### How the requirements are met
 
 | Requirement (D3) | Met by |
 |---|---|
-| At most one owner | One order of moves for all nodes; the source stops before it proposes and the target starts after it applied. Limits: a reassignment while the lost node still runs (D10), and two processes on copies of one identity directory |
-| No entity lost by a transfer | The state is in the log and in every map before the source deletes the entity. Limits: the log lasts as long as enough members stay up (D5), and a crash loses what was only in memory (D6) |
-| A late or repeated message cannot act on a newer attempt | Batch identifier and ownership version |
+| At most one owner | One order of moves for all nodes; the source stops before it sends, and the target starts only with what it sent or after a release. Limits: a reassignment or a release while the lost node still runs (D10), and two processes on copies of one identity directory |
+| No entity lost by a transfer | A snapshot is in the log and in every map before the source stops the entity, and the source keeps the final state until its map no longer waits for it. Limits: a source that crashes before the final state arrived loses what happened since the proposal; the log lasts as long as enough members stay up (D5); it survives a stop of all of them only with the restart fix and the kept block stores; and a crash loses what was only in memory (D6) |
+| A late or repeated message cannot act on a newer attempt | Batch identifier and ownership version; the state message names the handover version |
 | In-doubt entity resolved by who holds it | The log says who owns it. A restarted node reads the log up to its own first batch before it acts |
-| Never unavailable forever | A batch is repeated until it is decided. Batches without a decision and entities whose owner is absent are reported |
+| Never unavailable forever | A batch is repeated until it is decided. A state is sent until it has arrived, or a release ends the wait. Batches without a decision, entities that wait for a state and entities whose owner is absent are reported |
 
 #### What happens to the RDR-019 log
 
@@ -1218,20 +2467,22 @@ path adds.
 |---|---|
 | The ownership map and its rules | CHOAM orders opaque messages; the application supplies the `TransactionExecutor` |
 | The placement map | No record of it exists in either. Fireflies knows members and not bubbles, and the resolver in this repository computes an owner that hosting need not match (RDR-020, contract C3) |
-| Batch identifier | Repeats seen in the log, and nothing in `Producer.processTransactions` (`:302-332`) removes them |
+| Batch identifier | Repeats seen in the log, and nothing in `Producer.processTransactions` (`:302-332`) removes them. Amended on 2026-12-28 for Delos 0.5.5: it does remove a repeat of one transaction (ADR-0022), not a batch submitted again |
 | Submitting again after a failed future | Losses seen; `Session.java:239-249` and `Producer.java:396-401` |
 | Tombstones | The map is this repository's own; CHOAM keeps no application state |
 | Ownership version | A batch that was proposed before another one was decided can come after it in the log |
-| Freezing the entity | The layer knows nothing of the simulation |
-| Runs, and the batch that opens one | A submission can wait in a committee member's queue after its sender has stopped. And a node cannot ask CHOAM whether it has caught up: in one run `active()` answered true when the node had applied 25 blocks of a log of more than 71 |
+| The state message | CHOAM carries what was submitted before the decision, and the final state exists only after it. Fireflies agrees on membership and delivers no application messages |
+| The wait, and the arrived and release entries | The log is the only record that all nodes read alike, and CHOAM does not know that a state is owed |
+| The distance limit, and freezing the entity for a removal | The layer knows nothing of the simulation |
+| Runs, and the batch that opens one | A submission can wait in a committee member's queue after its sender has stopped. And a node cannot ask CHOAM whether it has caught up: in one run `active()` answered true when the node had applied 25 blocks of a log of more than 71 (on 0.5.1; amended on 2026-12-28: not checked on 0.5.5) |
 | Reports for an operator, and his entry point | Not a concern of the layer |
 
 What the first draft and the memo before it had, and D4 makes unnecessary:
 
 | Piece | Now |
 |---|---|
-| Attempt identifier in every message | There are no messages. The batch identifier marks repeats |
-| Decision, abort and arrival records | None. The log is the record |
+| Attempt identifier in every message | The batch identifier marks repeats of a batch. The one message, with the state, names the handover version, which is in the log |
+| Decision, abort and arrival records on a node's own disk | None. The log is the record; since 2026-12-27 it also holds arrivals |
 | Asking the target or the source who holds the entity | None. Each node reads its own map |
 | Table of rejected attempts | None. The version check rejects them |
 | Timeout for a silent target | None. The target is never asked |
@@ -1268,7 +2519,7 @@ process.
 | `EntityRollbackEvent`, call `RollbackMigration` | Retire (R6), approved 2026-12-23 | A return to the source is a move in the log |
 | Calls `SendDeferredUpdates`, `StreamMigrationEvents` | Retire (R7), approved 2026-12-23 | Declared without a server method; served R5 |
 | `MigrationOracle`, `MigrationOracleImpl`, `CubeBubbleCoordinate` | Retire (R8), approved 2026-12-23 | A second ownership rule that disagrees with RDR-018 and RDR-024 |
-| `EntityDepartureEvent`, `ViewSynchronyAck`, calls `InitiateMigration`, `AcknowledgeViewSynchrony` | Retire (R11), approved 2026-12-23 | The transaction carries the entity; nothing is acknowledged |
+| `EntityDepartureEvent`, `ViewSynchronyAck`, calls `InitiateMigration`, `AcknowledgeViewSynchrony` | Retire (R11), approved 2026-12-23 | The log decides and records the arrival; the state goes in the state message of this path |
 
 #### Path 2
 
@@ -1300,9 +2551,12 @@ process of the multi-process integration tests, send `EntityDepartureEvent`. In
 `examples/benchmarks/SimpleMigrationNodeTest`. Phase 3 moves them off it before
 R11 goes:
 
-- `TwoNodeExample` and both `SimpleMigrationNode` show or measure transfers.
-  Each is started as four members, two of them padding.
-- `MigrationTestNode` is started as four members (see phase 3).
+- `TwoNodeExample` and the `SimpleMigrationNode` in `src/main` are runnable
+  examples that show or measure transfers. Each is started as five members,
+  three of them padding. The `SimpleMigrationNode` in `src/test`, which a
+  benchmark in the test tree starts, is a test node and is started as four
+  members, two of them padding.
+- `MigrationTestNode`, a test node, is started as four members (see phase 3).
 - `NodeProcess` holds no simulation and sends one event. Its test starts the two
   processes without a log, no longer shows a transfer, and checks that they
   reach each other over gRPC.
@@ -1350,8 +2604,9 @@ operator's override cover the failures.
 
 **Pros**: no new dependency; works with two nodes; a transfer costs three
 exchanges on the network and a few disk writes, where CHOAM takes about a
-second; the decision is on disk and survives a stop of all nodes, which CHOAM's
-log does not (D5).
+second; the decision is on disk and survives a stop of all nodes, which CHOAM
+0.5.1's log does not (D5). (Amended on 2026-12-28: 0.5.5 has a way to start a
+stopped group from its stores, not run here.)
 
 **Cons**: six messages, five new record types, two compaction rules and a
 restart protocol, all ours. The outcome cannot be read while the source is
@@ -1402,18 +2657,49 @@ service.
 ### Alternative 5: Keep running the entity until the source sees the decision
 
 **Description**: No freeze. The source runs the entity while the batch is
-undecided.
+undecided, and the target starts from the snapshot in the batch.
 
 **Pros**: no pause.
 
-**Cons**: described under "The entity between proposal and decision": old state
-at the target, and both nodes run the entity for a moment.
+**Cons**: the target starts from a state about a second old, the entity jumps
+back by that much, whatever happened to it in the meantime is undone, and for up
+to 155 ms in the measured runs both nodes run it. The last point breaks D3.
 
-**Reason for rejection**: D3.
+**Outcome**: rejected on 2026-12-23, and adopted on 2026-12-27 with two repairs:
+the source sends the state after it has stopped, and the target waits for it.
+That needs the message that D2 now allows.
+
+### Alternative 6: Freeze the entity until the decision
+
+**Description**: The design of this RDR until 2026-12-27, and what phase 2
+built. The source stops the entity before it submits the batch, and the target
+starts it from the snapshot in the batch when it applies the block.
+
+**Pros**: no message between nodes, no wait in the map and no log entry after
+the move. The entity does not depend on the source once the batch is decided.
+
+**Cons**: every crossing entity stands still for a whole decision, about a
+second as measured, and about ten while a dead member is on the committee (E2).
+
+**Reason for rejection**: the pause (D7, amended 2026-12-27).
+
+### Alternative 7: Let the target start before the decision, and roll back
+
+**Description**: The target runs the entity at once, and undoes that if the log
+decides otherwise, as optimistic simulation (Time Warp) does.
+
+**Pros**: no pause at any speed.
+
+**Cons**: in a small model two nodes run one entity when the target is cut off
+and the source withdraws the move. Entities sense their neighbours in every
+tick, so an undone entity undoes others with it, on other nodes too.
+
+**Reason for rejection**: D3, and the cost of the rollback.
 
 ### Briefly Rejected
 
-- **State beside the transaction, digest in the log**: see "The transaction".
+- **State beside the transaction, only a digest in the log**: a source that is
+  lost would leave no state to start from. The snapshot stays in the log.
 - **One transaction per entity**: D4 says batches. It would also multiply
   signatures and submissions for the same decisions.
 - **`sql-state` as the replicated state**: a SQL database per node, with its
@@ -1425,29 +2711,73 @@ at the target, and both nodes run the entity for a moment.
 
 ### Consequences
 
-- One path, with no message between source and target.
+- One path, with one kind of message between source and target, which decides
+  nothing. It needs a direct link between any two nodes that exchange entities.
+- Two small log entries besides the move: an arrived entry for each move, and a
+  release after a crash of the source.
 - Every node holds the map of all entities that ever changed nodes.
-- An entity that crosses between nodes stands still for a decision, and so does
-  one that changed nodes before and leaves the world.
-- The region of a node that left stands empty until the node is back or an
+- An entity that crosses between nodes stands still while its state travels, and
+  before that if it reaches the distance limit. One that changed nodes before
+  and leaves the world stands still for a decision.
+- A source that crashes after the decision and before its state has arrived
+  holds up entities that it has already given away, until it is back or an
   operator acts.
-- Transfers need four members, and stop when a quorum is gone; whether they go
-  on when it is back is not known (E3). Everything else in the simulation goes
-  on.
+- The region of a node that left stands empty until the node is back, an operator
+  acts or, once the takeover is built, the other members have taken it over.
+- With the takeover, a node that cannot reach the log stops its entities after 20
+  seconds, and a lost quorum stops the whole world.
+- Transfers need four members, and stop when a quorum is gone; with two of four
+  stopped they do not go on when the two are back with empty block stores (E3),
+  and did go on when the two were back with their stores (2026-12-27).
+  Everything else in the simulation goes on.
+  Amended on 2026-12-28 for Delos 0.5.5: that last result is 0.5.3's. Two of
+  four are not taken back even with their stores once the other two have voted
+  on a view without them (E3; see "Failures").
 - Placement is fixed when the world starts. A member that joins later hosts no
   bubble, unless an operator reassigns those of a lost node to it, until the RDR
   on bubble placement.
-- After a restart a node gets back the entities it had received, as they were
-  when they arrived.
+- After a restart, and in phase 3 after a full stop, a node gets back the
+  entities it had received, as they were when their last move was proposed; an
+  entity that no applied move has put in the map is lost.
 - Most of Path 1 goes in phase 3. Path 2 stays until the owner decides on R10.
 
 ### Risks and Mitigations
 
 - **Risk**: the pause is too long to look at. **Mitigation**: phase 1 measures
-  it before phase 3 starts (E1), and drift is the way out (D7).
-- **Risk**: CHOAM 0.5.1 loses its log when too few members stay up. **Mitigation**:
-  accepted for now (D5). A restarted node uses an empty block store, no node
-  forms a genesis by itself, and the fix belongs in Delos.
+  it before phase 3 starts (E1), and since 2026-12-27 an entity runs on during
+  the decision (D7).
+- **Risk**: a change to a rule of the wait lets two nodes run one entity, and no
+  counter shows it. **Mitigation**: the three rows in bold under "The ownership
+  map", each with a scenario in the Test Plan.
+- **Risk**: CHOAM 0.5.1 loses its log when too few members stay up.
+  **Mitigation**: accepted for now (D5). The fix belongs in Delos, and phase 3
+  waits for a release that has it. With it, a phase 3 node keeps its block
+  store after a full stop (owner, 2026-12-24). A node that restarts while
+  others run keeps its store as well (owner, 2026-12-27).
+  No node forms a genesis by itself.
+  Amended on 2026-12-28 for Delos 0.5.5: 0.5.5 has a way to start a stopped
+  group from its stores (recovery guide S-02 and S-03a), not run here.
+- **Risk**: a kept store that is two or more checkpoints behind is stuck, and
+  no CHOAM call reports it; its log fills with "Rejected pending block"
+  warnings (measured on 0.5.3, 2026-12-27). **Mitigation**: the
+  node detects it from what other members report and removes its store
+  ("A restart with the store kept"). The detector is design only.
+  Amended on 2026-12-28 for Delos 0.5.5: 0.5.5 reports a node that cannot go on
+  from its store, so "no CHOAM call reports it" is 0.5.3 only. The detector
+  here is unchanged.
+- **Risk**: a second committee member stops while one is halted or without its
+  seat, and the log stops (measured). **Mitigation**: the restart rule for
+  planned stops, and the kept store for a crash; a second member that stays
+  away seven epochs is not recovered by either.
+  Amended on 2026-12-28 for Delos 0.5.5: seven epochs is 0.5.3's figure. With 5
+  epochs held, lost epochs are taken from the others (E5 shows five behind).
+  Seven with a halted first member: not run here.
+- **Known gap** (accepted by the owner on 2026-12-28):
+  `E5RejoinSignatureTest.aMemberRestartedInTheEpochTheOthersAreInCountsTowardsTheQuorum`
+  failed once in about 125 runs on Delos 0.5.5, with nothing decided 22.5 s
+  after the restart. The cause is not established. The test now waits about 30
+  s there, marked as a workaround, and the longer wait is not shown to be
+  enough.
 - **Risk**: two limits of CHOAM beside D5's, reported by the Delos PR 117
   investigation of 2026-12-23 on Delos main `14642eae` and not reproduced here.
   A member that accepts a new checkpoint deletes blocks that a joining node was
@@ -1455,16 +2785,28 @@ at the target, and both nodes run the entity for a moment.
   merged nor released, repairs this for one checkpoint of lag; at two or more it
   stays. And a node that failed to join was seated on the next committee without
   a consensus key, after which no block was accepted, so one such node can stop
-  transfers for the whole world. **Mitigation**: A4, which holds phase 3 back
-  while the Delos version in use does either. The owner directed both repaired
-  in Delos; the work is in progress and unreleased (the session's report,
-  2026-12-23).
+  transfers for the whole world. Phase 1 did not see this on 0.5.1 (A4).
+  **Mitigation**: A4, which holds phase 3 back while the Delos version in use
+  does either. The owner directed both repaired in Delos; the work is in
+  progress and unreleased (the session's report, 2026-12-23).
+  Amended on 2026-12-28 for Delos 0.5.5: PR 117 is merged and in v0.5.2 and
+  later, and so is the second repair, in PR 119. By PR 117's description a
+  member keeps the blocks back to the preceding checkpoint, where it had
+  deleted them; what a member two or more checkpoints behind does on 0.5.5 was
+  not run here. By PR 119's description a committee forms when at least 2f+1 of
+  its 3f+1 seats have a consensus key, and a seat without one counts as one
+  fault.
 - **Risk**: phase 1 finds behaviour that this design cannot live with.
-  **Mitigation**: phase 3 waits for E1 to E6 and A4, and nothing is removed
-  before.
+  **Mitigation**: phase 3 waits for E1 to E6 and A4, and for A3 measured again
+  (see "Prerequisites"), and nothing is removed before.
 - **Risk**: a dying member stalls all transfers for seconds at the moment when
-  the cluster is under stress. **Mitigation**: none here beyond the report; E2
-  and E3 measure it.
+  the cluster is under stress. **Mitigation**: phase 3 waits for the Delos
+  release under "Prerequisites", A3 is measured again on it, and phase 3 does
+  not start until the gate there passes, all 12 removal runs (see
+  "Prerequisites"). Phase 1 traced the seconds to Ethereal's gossip retry (E2),
+  whose fix is on Delos PR 125, not released.
+  Amended on 2026-12-28 for Delos 0.5.5: PR 125 is merged and in v0.5.2 and
+  later, and the removal runs passed on 0.5.3 and on 0.5.5.
 - **Risk**: an executor that differs between nodes splits the map silently.
   **Mitigation**: the rules read no outside state; the map writes a digest that
   tests compare; the executor catches its own exceptions, and the node then
@@ -1473,6 +2815,10 @@ at the target, and both nodes run the entity for a moment.
 - **Risk**: CHOAM refuses to reconfigure when more than 85% of the heap is in
   use (`support/ReconfigurationCoordinator.java:92-95`, `:145-157`), and a large
   simulation can reach that. **Mitigation**: an alert below that level.
+  Amended on 2026-12-28 for Delos 0.5.5: it does not refuse. Above that level
+  (85% by default) it logs a warning and reconfigures
+  (`support/ReconfigurationCoordinator.java:90-93` at v0.5.5). The mitigation
+  is not changed here.
 - **Risk**: the constant view identifier has hidden faults in the code that
   compares it. **Mitigation**: phase 0.
 - **Risk**: the old paths are half removed. **Mitigation**: phase 3 is not done
@@ -1481,32 +2827,47 @@ at the target, and both nodes run the entity for a moment.
 - **Risk**: an operator reassigns the entities of a node that still runs.
   **Mitigation**: the command shows a warning, acts only when it is confirmed,
   and refuses a lost node that is in the view unless the operator overrides
-  that; the automatic rule comes with bubble placement (D10).
+  that. The takeover does not rest on an operator's word (D10).
+- **Risk**: the log stands still for longer than a lease after a member stops,
+  and the other members stop their entities too. **Mitigation**: the time is
+  measured before the lease is set, and the entities go on when the log does.
 
 ### Failure Modes
 
 - **Visible**: age of the oldest undecided batch, number of frozen entities,
-  repeats and resubmissions, entities whose owner and bubbles whose node are not
-  in the view, transfers refused for too few members, repeated entity
-  identifiers, a run closed by another opening, a padding mark that disagrees
-  with the placement. A node that exits because it cannot apply a batch says so
-  in its log output, again after each restart that meets the same batch; the
-  others report it as absent.
-- **Silent if done wrong**: a timer that gives a frozen entity back; an
-  executor that reads the current view; a node that acts before its first batch
-  is applied. The tests target all three.
-- **Recovery**: restart the node with an empty block store. Whether that is
-  enough after two of four have stopped is E3. It does not recover a node that
-  exited on a batch that it cannot apply; that takes a repaired build or, for a
-  change of `format`, a new world.
+  entities that wait for a state and for how long, entities at the distance
+  limit, states held for sending, repeats and resubmissions, moves and removals
+  given up, entities whose owner and bubbles whose node are not in the view,
+  transfers refused for too few members, repeated entity identifiers, a run
+  closed by another opening, a padding mark that disagrees with the placement. A
+  node that exits because it cannot apply a batch says so in its log output,
+  again after each restart that meets the same batch; the others report it as
+  absent.
+- **Silent if done wrong**: a timer that gives a frozen entity back, or starts
+  one whose state has not arrived; an owner's move, a reassignment or an opening
+  that ends a wait; an executor that reads the current view; a node that acts
+  before its first batch is applied. The tests target all of them.
+- **Recovery**: a node that restarts while others run keeps its block store,
+  and removes it only when it finds itself stuck behind the others; after a
+  full stop a phase 3 node is started to resume, with its store kept. An empty
+  store is not enough after two of four have
+  stopped (E3). It does not recover a node that exited on a batch that it
+  cannot apply; that takes a repaired build or, for a change of `format`, a new
+  world.
+  Amended on 2026-12-28 for Delos 0.5.5: after two of four have stopped, once
+  the other two have voted on a view without them, a kept store is not enough
+  either; all four are stopped and started as one group (recovery guide S-03a;
+  not run here).
 
 ## Implementation Plan
 
 Every phase lands in classes that exist, apart from the new pieces named under
-"Existing Infrastructure Audit", `ownership.proto` and the cluster of phase 1 in
-the test tree. All removals happen in phase 3. Phases 0 to 3 do not need the
+"Existing Infrastructure Audit", `ownership.proto` and the cluster of phase 1
+in the test tree. All removals happen in phase 3. Phases 0 to 3 do not need the
 wiring in `NodeBootstrap`. Phases 1 and 2 do not depend on each other. Phase 3
-needs both, and the owner's reading of phase 1's results.
+needs both, the owner's reading of phase 1's results, and the Delos release
+under "Prerequisites", with the gate stated there, 12 removal runs, passed on
+it.
 
 ### Prerequisites
 
@@ -1514,6 +2875,38 @@ needs both, and the owner's reading of phase 1's results.
 - [x] The owner has approved R1 to R9 and R11 and held R10 (D11).
 - [ ] Before phase 3: A1 and A4 hold, and E1 to E6 are answered and reported to
   the owner, with R10 for his decision.
+- [ ] Before phase 3: a Delos release that contains Delos PRs 124, 125 and 119
+  and the restart fix (a cluster that stopped completely resumes its log, D5),
+  and A3 measured again on it (owner, 2026-12-24).
+- [x] Before phase 3: on that release, the gate on the removal runs passes
+  (owner, 2026-12-24: "gate", and "yes" to these criteria). The runs are those
+  of the phase 1 test, `E2SilentMemberTest.recoveryAfterAMemberIsRemoved` on
+  the branch named under "Established in phase 1" (at `5cc0ce43`). In each a
+  member of the committee is stopped. All 12 runs must pass: 5 and 7 members,
+  unit timeouts of 1 and 5 seconds, three runs each, at default epoch length. A
+  run passes when, within 60 seconds of Fireflies removing the stopped member,
+  five transactions in a row are each decided within the limit, which is three
+  times the run's 95th percentile from before the stop and never under 1
+  second. A run whose 95th percentile from before the stop is already over 2
+  seconds is void and is repeated. The 2 seconds is provisional until phase 1
+  is rerun on that release, and changing it then goes back to the owner. As the
+  test is today it computes that limit, voids no run and asserts nothing about
+  recovery; the result is the `normal=` field of its output
+  (`target/choam-measurements/e2-removal.txt`), and a run that was already slow
+  before the stop can pass (E2). The test is to assert these criteria itself
+  before the gate is run. That work is owed with phase 1's pull request.
+  Passed on Delos 0.5.3 on 2026-12-26, 12 of 12 runs, with the test asserting
+  the criteria through `RemovalGate`; ticked on the owner's word of 2026-12-27
+  (see "The removal gate, run on Delos 0.5.3").
+  Amended on 2026-12-28 for Delos 0.5.5: the box was ticked on the runs on
+  0.5.3. The gate passed again on 0.5.5, the version in use, on 2026-12-28.
+- [ ] Before phase 3: on that release, a cluster that has stopped completely is
+  shown to resume its log from the block stores its nodes kept.
+- [x] How a node learns that it resumes a log is decided: the deployment tells
+  it, as one of three start modes (owner, 2026-12-24: "yes"), and a node that
+  restarts alone keeps its block store (owner, 2026-12-27; see "Restart"). The
+  form the mode takes and the full list of refused contradictions are not
+  decided.
 - [x] PR 444 is merged. The first draft recommended that, and D4 does not
   change the reasoning: it repaired the state machine, which stays.
 
@@ -1529,9 +2922,18 @@ node was restarted is gone (D6).
 
 ### Phase 0: The real view identifier
 
-`MembershipView.ViewChange` carries the identifier from the Delos notification
-and `FirefliesMembershipView` returns the last one received, or null before the
-first (D13). A null refuses a transfer. The phase settles A1. If a listener does
+`MembershipView.ViewChange` carries the identifier from the Delos notification.
+`MembershipView.installedView()` returns the *installed view*: the identifier and
+all the members of the view last announced, both taken from one notification. It
+is null before the first, and it is set before any listener runs. Its members are
+the set that the members of the view agreed on, which `activeMembers()`, one
+node's own opinion of who is reachable, is not.
+`FirefliesMembershipView.getCurrentViewId()` returns that identifier, or null
+before the first view (D13). A null refuses a transfer. The identifier names a
+set of members, so a membership that returns to an earlier set has that view's
+identifier again. Code that must notice any change in between compares the
+installed view object, which is new for each announcement, and not the
+identifier. The phase settles A1. If a listener does
 not get every view change, the phase does not end: CHOAM would miss changes of
 its membership too. The finding goes to the owner, and the RDR is revised before
 phase 3.
@@ -1568,7 +2970,10 @@ contradicts the design, the RDR is revised first. That is the case if A4 fails:
 a node that rejoins without the whole decided state cannot be restarted safely,
 and the path is not built until Delos is repaired or the restart is designed
 again. For the two failures of a joining node that A4 names, it waits for a
-Delos release.
+Delos release. For A3 it waits for the release under "Prerequisites" and for
+the gate on it, all 12 removal runs. Phase 1's test is to assert the gate's
+criteria itself before the gate is run; that work is owed with phase 1's pull
+request.
 
 ### Phase 2: The ownership map
 
@@ -1576,23 +2981,36 @@ The batch format, the ownership and placement maps, their rules, their
 checkpoint form and the scripted log. With them, as pure logic, two functions
 that phase 3 calls and does not write again:
 
-- *May the node run this entity, and if not, why?* An undecided move or removal,
-  a bubble placed elsewhere, another owner, a rejected identifier, the node's
-  padding mark, or a first batch that is not applied yet. Inputs: whether the
-  world has a log, the node's identifier and whether its first batch is applied,
-  the two maps, the node's undecided batches, whether the node created the
-  entity since it started, the identifiers it has rejected, and the cell of the
-  bubble that holds the entity.
+- *May the node run this entity, and if not, why?* An undecided removal, a state
+  that its map waits for and the node does not have, an undecided move at the
+  distance limit, a bubble placed elsewhere, another owner, a rejected
+  identifier, the node's padding mark, a removed entity (a tombstone), or a run
+  that is not open (its batch 0 not applied yet, or closed by a late opening).
+  Inputs: whether the world has a log, the node's identifier and its run, the
+  two maps, the node's undecided batches, the states it has received and those
+  it holds for sending, whether the entity stands at the distance limit, whether
+  the node created the entity since it started, the identifiers it has rejected,
+  and the cell of the bubble that holds the entity.
 - *What does the node submit now?* A new batch; an undecided one again, each
   time its submission ends, until the map records it as applied or its run as
-  closed; a withdrawal; or an empty batch for a tombstone. Inputs: the same,
-  with the height of the last applied block, the crossings and removals of the
-  tick, the entries and moves of a reassignment, the entities frozen for
-  placement, which submissions have ended, the members of the view and of CHOAM,
-  and the limit on undecided batches.
+  closed; a withdrawal; arrived and release entries; or an empty batch for a
+  tombstone. Inputs: the same, with the height of the last applied block, the
+  crossings and removals of the tick, the entries and moves of a reassignment,
+  the entities frozen for placement, which submissions have ended, the members
+  of the view and of CHOAM, and the limit on undecided batches.
 
 No CHOAM, no threads, no `DistributedBubbleNode`. The minimum viable validation
 passes at the end. It loses submissions, so it needs the second function.
+
+Phase 2 was first built and merged for the design that freezes the entity
+(Alternative 6), and was changed on 2026-12-28 to follow the amendment of
+2026-12-27. The change is all pure logic, tested on the scripted log: the wait,
+the arrived and release entries, the run rule, what the node submits and gives
+up, the reassignment, `ownership.proto`, the codec and the checkpoint form, and
+a store of states received and held. The simulation of several nodes on one
+CHOAM log runs crossings, withdrawals, node restarts and a network split with
+it, and no removals, reassignments or changes of placement. The batch and
+checkpoint formats of before are not read.
 
 ### Phase 3: The node
 
@@ -1601,36 +3019,52 @@ The CHOAM implementation of `OwnershipLog` comes first, in main code: the
 restorer that write and read them, and the listener that passes view changes to
 `rotateViewKeys` in the order that E6 finds.
 
+That and a node are built (2026-12-29), in `simulation.consensus.choam`:
+`ChoamOwnershipLog`, `NetworkNode` for the member of the group on Delos's mutual
+TLS server, `DiskIdentity`, and `OwnershipNode`, which came from the tests of
+phase 1. `OwnershipNode` leaves its entities to a `NodeWorld`: that has their
+states and moves them, says which are born and which die, and asks before it
+moves one. A refused removal is asked for again until the log has decided it.
+What is left of this phase: the bubbles of `DistributedBubbleNode` as such a
+world, the decision on a copy of the maps, the operator's reassignment and entry
+point, padding members, the choice of the start mode and its refusals, and the
+tests that move.
+
 Then the node, in `DistributedBubbleNode`: a set of bubbles in place of the one
 it holds now, and the one tick described under "The node's tick". With it come
-the seed, bubbles built from the placement map, random entity identifiers, one
-batch per tick, the calls to the logic of phase 2 and the submission of what it
-returns, the refusal below four members, limits and counters, the operator's
-reassignment and the entry point that lists, reports and takes the command. The
-state machine follows the map. The suite runs against the scripted log, and a
-smaller one against the phase 1 cluster. In both, the crossings come from entity
-behaviour computed by that tick; no test of this phase puts a crossing into a
-batch by hand.
+the seed, bubbles built from the placement map, entity identifiers from
+`CreatedEntities`, one batch per tick, the state message over the mutual TLS
+connections that the nodes already have, the distance limit in the apply phase,
+the calls to the logic of phase 2 and the submission of what it returns, the
+refusal below four members, limits and counters, the operator's reassignment and
+the entry point that lists, reports and takes the command. The node keeps its
+block store after a full stop and rebuilds its entities from the maps (owner,
+2026-12-24). The state machine follows the map. The suite runs against the
+scripted log, and a smaller one against the phase 1 cluster. In both, the
+crossings come from entity behaviour computed by that tick; no test of this
+phase puts a crossing into a batch by hand.
 
 Then the callers move. The multi-process integration tests
 (`simulation/src/integration-test`, 11 tests in five classes) start two or three
 processes. A transfer needs four members, so on the new path they start four, of
-which some may host no bubbles; with fewer they would exercise only the refusal.
-The workflow that runs these tests once a week fails if fewer than 11 execute
-(`.github/workflows/weekly-integration.yml:56`), and that number stays.
+which some may host no bubbles; with fewer they would exercise only the
+refusal. These are tests, which may start four; the runnable examples start
+five. The workflow that runs these tests once a week fails if fewer than 11
+execute (`.github/workflows/weekly-integration.yml:56`), and that number stays.
 
 Those processes need a bootstrap, and it is a deliverable of this phase. The
 phase 1 cluster does not serve: it is one JVM. The bootstrap is a class in main
 code, next to the CHOAM implementation of `OwnershipLog`, because
 `TwoNodeExample` and `SimpleMigrationNode` are in `src/main` and cannot use one
 from the integration tests. It gives a process an identity on disk, whose lock
-file it holds while it runs and which it reuses at a restart, the choice between
-a new world and joining one and between a world with a log and without, whether
-the node is a padding member, the addresses of the other members, and the list
-of genesis members with the padding members marked, and starts its Fireflies
-view over gRPC, and CHOAM if the world has a log. The integration tests choose
-loopback ports at run time and pass them in. `NodeBootstrap` does not change
-before phase 4, which calls this class.
+file it holds while it runs and which it reuses at a restart, its start mode
+from the deployment (form, join or resume), with the refusal to start when the
+mode contradicts what it finds (see "Restart"), the choice between a world with
+a log and without, whether the node is a padding member, the addresses of the
+other members, and the list of genesis members with the padding members marked,
+and starts its Fireflies view over gRPC, and CHOAM if the world has a log. The
+integration tests choose loopback ports at run time and pass them in.
+`NodeBootstrap` does not change before phase 4, which calls this class.
 
 When all of that passes, R1 to R9 and R11 leave the tree (R1 as described under
 "Path 2"), and R10 if the owner has approved it by then. Their tests go with
@@ -1644,26 +3078,84 @@ owner's approval (`CLAUDE.md`, "CI/CD").
 The bead is rewritten first (see "Required follow-up edits by the owner"). It
 then supplies, in `NodeBootstrap` and through the bootstrap of phase 3: the
 Fireflies view and CHOAM on one router and one identity (CHOAM's genesis casts
-its member to `ControlledIdentifierMember`, `support/GenesisFormation.java:56`);
-that identity made at the first start and read from disk at every later one,
-with its keys, KERL and identifier in the node's directory; four or more
-members; the inputs that say whether a start forms a new world or joins one,
-whether the world has a log and whether the node is a padding member; view
-changes to CHOAM in the order that E6 finds; the address of each member; and the
-list of genesis members with the padding members marked, which the seed needs. A
-deployment on fewer than four machines adds padding members (D9).
-`NodeBootstrap` then starts the node of phase 3, its tick and the operator's
-entry point on a port from the deployment; none of the three is built in phase
-4.
+its member to `ControlledIdentifierMember`,
+`support/GenesisFormation.java:56`); that identity made at the first start and
+read from disk at every later one, with its keys, KERL and identifier in the
+node's directory; five or more members; the input that gives the start mode
+(form, join or resume), whether the world has a log and whether the node is a
+padding member; view changes to CHOAM in the order that E6 finds; the address
+of each member; and the list of genesis members with the padding members
+marked, which the seed needs. A deployment on fewer than five machines adds
+padding members (D9; five: owner, 2026-12-24, after E3). `NodeBootstrap` then
+starts the node of phase 3, its tick and the operator's entry point on a port
+from the deployment; none of the three is built in phase 4.
+
+### Phase 5: The takeover
+
+Added on 2026-12-28. It needs the node of phase 3, except for its first two
+steps.
+
+1. Measure the longest time without a decision after one of five members is
+   killed, on the Delos version in use, and set the lease from it. Done on
+   2026-12-28: 20 seconds are enough after a death, but not for the stall of the
+   block store (see "The times"). That has to be fixed in Delos before step 5.
+2. The rules, as pure logic on the scripted log: the count of beats, the silent
+   entry, the eviction and its leader, several receiving nodes, a release that
+   carries a state, the checkpoint form. `format` goes up by one, so this is a
+   full stop and a new world. Since 2026-12-29 the takeover is by regions, so
+   step 2 of phase 6 is done here too.
+   All of it is built, in `format` 4, with step 2 of phase 6, and checked by the
+   scenarios, by every order of small cases and by random schedules in which
+   regions change hands and nodes die.
+3. The lease in the run rule, with an injected clock, and the empty batch. Built,
+   and checked on random schedules with drifting and suspended clocks.
+4. The backups: sending, confirming, asking for the newest, a node's return from
+   its own, and the limit on `seen`. Built, and used by the nodes of the tests on
+   CHOAM.
+5. The kill test under "Test Plan", first in the simulation of several nodes.
+   Built with shorter leases: in one process (`NodeTakeoverTest`), where a node
+   dies, starts again at once or later, or is cut off; and with five processes
+   (`OwnershipNodesTest`), where one of them is killed for good at the end. The
+   latter does not check how far entities went back. Neither checks the bound of
+   30 seconds. A node that comes back after a takeover has no region until it
+   gets some by a request (step 3 of phase 6) or another takeover.
+
+### Phase 6: Regions along the curve
+
+Accepted on 2026-12-29 with choices 18 to 24. It comes after phase 5 in this
+order, except for the takeover in step 2. The seed of step 1 can go into phase 3
+on its own, since it changes no rule.
+
+1. The seed by stretches of the curve.
+2. A TLA+ model of the region rules, then the rules as pure logic on the scripted
+   log: owner by region, epoch, region wait, the takeover by regions. `format`
+   goes up by one. Phase 5 is not built yet, so it builds the takeover in this
+   form at once and needs these rules first. There is then one new world instead
+   of two. The model (`formal/ownership`) and the rules are done.
+3. The move of a region in the node, and the operator's requests to move regions
+   and to empty a machine. Built, as methods of the node, and tested on CHOAM in
+   one process (`RegionMoveTest`) and with five (`OwnershipNodesTest`). The HTTP
+   entry point for them is not built.
+4. The figures on load and border traffic in the batches.
+5. The host process and its workers over Unix domain sockets.
+6. Splits and merges of bubbles inside one machine.
+7. Shifts of a border by the machines themselves, if the figures of step 4 show
+   that they are worth it.
 
 ### After this plan
 
 Named here so that nobody looks for them in a phase: splits and merges on CHOAM,
 with how far a collapse may go and the test of a split under a placement entry
-(D14), durable storage of entities (D6), and changes of bubble placement, apart
-from an operator's reassignment, with automatic reassignment (D10, D12), each
-designed on its own; in Delos, restart from stored blocks (D5), the accessor for
-the view identifier and the repair of `deregister` (D13).
+(D14; those inside one machine are in phase 6), durable storage of entities (D6), and changes of bubble placement, apart
+from a reassignment, a takeover or the moves of phase 6 (D12), each designed on its own; in Delos, the
+accessor for the view identifier and the repair of `deregister` (D13; amended
+on 2026-12-28 for Delos 0.5.5: both are in that release,
+`View.java` at v0.5.5). Resuming
+the log after a full stop (D5) is not among these: phase 3 waits for it (see
+"Prerequisites"). One node restarts from its stored blocks, the other defect D5
+names (owner, 2026-12-27), unless the others have accepted two or more
+checkpoints since it stopped; then it is stuck and removes its store (see "A
+restart with the store kept").
 
 ### Day 2 Operations
 
@@ -1673,9 +3165,10 @@ phase 3 builds.
 | Resource | List | Info | Delete | Verify | Backup |
 |---|---|---|---|---|---|
 | Undecided batches | In scope: by age | In scope: moves and submissions | Through the log only | N/A | N/A |
-| Ownership map | In scope: entities per node, owners not in the view | In scope: one entity's owner and version | Removal batch | In scope: digest per node, with the node's height | Checkpoint |
+| Ownership map | In scope: entities per node, owners not in the view | In scope: one entity's owner, version and wait | Removal batch | In scope: digest per node, with the node's height | Checkpoint |
 | Placement map | In scope: bubbles per node, nodes not in the view | In scope: one bubble's cell and node | N/A | In scope: digest per node, with the node's height | Checkpoint |
-| Entities of an absent node | In scope | In scope | Reassignment by an operator (D10) | N/A | N/A |
+| Entities that wait for a state | In scope: by the node that owes it, with age | In scope | Release by that node, or by an operator (D10) | N/A | N/A |
+| Entities of an absent node | In scope | In scope | Reassignment by an operator, or a takeover (D10) | N/A | N/A |
 
 ### New Dependencies
 
@@ -1683,33 +3176,43 @@ phase 3 builds.
 |---|---|---|---|
 | `com.hellblazer.delos:choam` | 0.5.1 | AGPL-3.0 | D4 |
 | `com.hellblazer.delos:ethereal` | 0.5.1 | AGPL-3.0 | Its `Config` is part of CHOAM's parameters |
-| `org.liquibase:liquibase-core` | To be chosen in phase 1 | To be recorded in phase 1 | Creates the tables of `UniKERLDirect` from Delos's change log; Delos's `stereotomy` has it in test scope only |
-| `com.hellblazer.delos:tron`, `com.h2database:h2-mvstore` 2.2.224 | Through `choam` | AGPL-3.0; H2's licence to be recorded in phase 1 | State machines; block store |
+| `com.fasterxml.uuid:java-uuid-generator` | 5.2.1 | Apache-2.0 | Version 7 identifiers; in `simulation` since PR 468 |
+| `org.liquibase:liquibase-core` | 4.8.0 | Apache-2.0 | Creates the tables of `UniKERLDirect` from Delos's change log; Delos's `stereotomy` has it in test scope only. It needs `snakeyaml` 2.0 (Apache-2.0) at run time |
+| `com.hellblazer.delos:tron`, `com.h2database:h2-mvstore` 2.2.224 | Through `choam` | AGPL-3.0; H2: MPL 2.0 or EPL 1.0 | State machines; block store |
+
+The Delos versions above are those of phase 1. Phase 3 takes the release under
+"Prerequisites".
+
+Amended on 2026-12-28 for Delos 0.5.5: main uses 0.5.5 since PR 516.
 
 ## Test Plan
 
 Invariants, stated so that a test can check them after every step:
 
-- **I1**: at most one node runs an entity. The exceptions are a reassignment
-  while the lost node still runs (D10) and two processes on copies of one
-  identity directory.
+- **I1**: at most one node runs an entity. The exceptions are a reassignment or
+  a release while the lost node still runs (D10) and two processes on copies of
+  one identity directory.
 - **I2**: an entity that is in the map and was not removed is run by one node,
-  or frozen at the owner by an undecided batch, or frozen for placement at the
+  or waiting for its state at the owner, or stopped at the owner by an undecided
+  removal or at the distance limit, or frozen for placement at the
   owner without one, or owned in the map by a node that has not caught up, is
   absent or has the padding mark, with its snapshot in the map. An entity that
   is not in the map is run or frozen by its creator, or held there and not run
   if the creator has the padding mark, until that node stops, and is then lost
-  (D6) unless a queued batch still moves it. A duplicate is rejected and
-  reported.
+  (D6) unless a queued batch still moves it. Either may also be held and not
+  run by its owner or creator while that node's run is not open. A duplicate is
+  rejected and reported.
 - **I3**: once the nodes run and the log accepts submissions, and while four
   members remain and the target of each move is in the view, every batch is
-  applied or belongs to a closed run, and no entity stays frozen, by a batch or
-  for placement.
+  applied or belongs to a closed run, and no entity stays frozen, by a batch, at
+  the distance limit or for placement; and every wait ends once the two nodes
+  reach each other or the source has restarted.
 - **I4**: a batch that is repeated, or comes late, changes nothing.
 - **I5**: two nodes that applied the same blocks have maps with equal bytes, and
   a map restored from a checkpoint equals one built by replay.
-- **I6**: in a world with a log, a node that restarted runs nothing before its
-  first batch is applied.
+- **I6**: in a world with a log, a node runs nothing while its run is not open:
+  a restarted node before its first batch is applied, and a node whose run a
+  late opening closed until the batch that opens its new run is applied.
 
 What is deterministic: everything above the log. The scripted log delivers a
 chosen order under a `TestClock`, so the map and the node are tested exactly.
@@ -1745,8 +3248,9 @@ or a time.
   and those of the stopped creator are never more than the entities it created.
   While tombstones wait for a creator with nothing to send, at most one empty
   batch is undecided for each block that holds a removal, and not one per tick.
-- **Scenario**: a future is cancelled and the batch is decided later. **Verify**:
-  the entity stays frozen until then and is run by the target only.
+- **Scenario**: a future is cancelled and the batch is decided later.
+  **Verify**: the source runs the entity until it applies the decision, and the
+  target from the source's state on.
 - **Scenario**: the target leaves while the batch is undecided, and the source
   moves the entities to itself. Both orders. **Verify**: one owner, the same on
   all nodes.
@@ -1754,18 +3258,49 @@ or a time.
   the reverse. **Verify**: I1.
 - **Scenario**: a node restarts in the middle of a long log. **Verify**: it does
   not run an entity that a later block gives away.
-- **Scenario**: a source that received an entity crashes with a batch queued that
-  gives it on, and restarts. The batch comes out of the log before the new run
-  opens, and after. **Verify**: before, the target runs the entity; after, the
-  batch is ignored and the source runs it.
+- **Scenario**: a source that received an entity crashes with a batch queued
+  that gives it on, and restarts. The batch comes out of the log before the new
+  run opens, and after. **Verify**: before, the target runs the entity once the
+  source's release is applied; after, the batch is ignored and the source runs
+  it.
 - **Scenario**: a withdrawal wins, the entity is moved on and removed, and the
   first batch comes last, from the entity's creator and from a later owner.
   **Verify**: the first batch is skipped, and the entity does not return.
 - **Scenario**: the log stops deciding. **Verify**: entities that are not in a
-  batch keep running, no new batch is made, and the counters rise.
+  batch keep running, those with an undecided move run up to the distance limit,
+  no new batch is made, and the counters rise.
 - **Scenario**: two or three members, and four members of which one leaves while
   a batch is undecided. **Verify**: no new batch is made and the refusals are
-  counted; the entities of the undecided batch stay frozen and are reported.
+  counted; the entities of the undecided batch stay with the source, up to the
+  distance limit, and are reported.
+- **Scenario**: a state message is lost, late, repeated, sent by a node that
+  does not owe the state, or comes before its receiver has applied the decision.
+  **Verify**: I1 at each step, and the target starts the entity once, from the
+  final state.
+- **Scenario**: the source crashes at every step between proposal and arrival,
+  once and twice. **Verify**: I1, and the entity runs in the end, from the final
+  state or, after a release, from the snapshot.
+- **Scenario**: a late opening closes the run of a source that still has an
+  entity whose move is applied. **Verify**: the wait stays, and the target does
+  not start before the state or a release comes.
+- **Scenario**: an entity that waits is reassigned while its source lags: to a
+  third node, and back to the source. **Verify**: the wait stays, the state goes
+  to the new owner, and the source starts from the state it holds.
+- **Scenario**: an owner that still waits for an entity moves it, on and to
+  itself, with and without the arrival in the same batch. **Verify**: without
+  the arrival the move is skipped; with it the move counts.
+- **Scenario**: the operator releases what a lost source owes, and the source
+  comes back before that and after. **Verify**: the owner starts each entity
+  once, from the snapshot, and the command ends only when nothing waits for the
+  lost node.
+- **Scenario**: an entity is removed, or reaches the distance limit, while its
+  move is undecided. Both outcomes of the move. **Verify**: a removed entity
+  leaves the world once and is not run again; one at the limit does not pass it.
+- **Scenario**: the target receives the state "removed" and crashes before its
+  removal is decided. **Verify**: the entity does not come back.
+- **Scenario**: a running node restores a checkpoint that skips the decision on
+  its own move. **Verify**: it stops the entity, sends the state, and the target
+  starts it.
 - **Scenario**: an operator reassigns the entities of a stopped node, and the
   node restarts while that batch is undecided. The node's opening batch comes
   out of the log before the reassignment, and after it. **Verify**: before, the
@@ -1827,6 +3362,28 @@ or a time.
 - **Scenario**: a node restores a checkpoint that contains its own opening
   batch. **Verify**: it starts to run its entities, and does not submit that
   batch again.
+- **Scenario**: all nodes stop, and each is told to resume, with its block
+  store kept, on the scripted log and on real CHOAM of the release that phase 3
+  waits for. **Verify**: the log resumes; each entity in the maps is run once,
+  by its owner, from the snapshot, once the batch that opens the owner's new
+  run is applied; removed entities, and entities that no applied move has put
+  in the map, do not return.
+- **Scenario**: every genesis member is told to form a new world and has no
+  block store. **Verify**: one genesis is formed and the log begins.
+- **Scenario**: one node restarts while the others run, with its block store
+  kept. **Verify**: it gets the rest of the log, and runs what the maps give it
+  once its opening batch is applied.
+- **Scenario**: a node restarts with a store that is two or more checkpoints
+  behind. **Verify**: it finds that it is stuck from what the others report,
+  removes its store, joins with an empty one and catches up; while the others'
+  heights do not move, or when no member reports, it removes nothing.
+- **Scenario**: a second committee member stops while the first is halted or
+  without its seat, and is back within a few epochs with its store.
+  **Verify**: the log goes on.
+- **Scenario**: a node is told to resume and has no block store. **Verify**: it
+  does not start, and no log begins or changes.
+- **Scenario**: a node is told to form a new world and has a block store.
+  **Verify**: it does not start, and the store is left as it was.
 - **Scenario**: a node restarts with a new identity. **Verify**: it hosts and
   runs nothing, and the bubbles and entities of the old identity are reported
   until an operator reassigns them.
@@ -1836,6 +3393,38 @@ or a time.
   I1 to I6 after every tick; crossings of both kinds happened, at least one move
   between nodes was applied, and the node without a bubble ticked and applied
   every block.
+- **Scenario** (takeover, scripted log and an injected clock): a node stops; is
+  cut off and goes on running; is cut off and comes back before the eviction,
+  between it and the takeover, and after; restarts at each of these moments; and
+  the leader stops during the takeover. **Verify**: I1 after every step, and
+  every entity of the last backup that has not left the world is run by one node
+  in the end.
+- **Scenario**: the same with one rule broken at a time: no lease; a lease
+  counted from the application, or from a repeated submission; members that wait
+  for less than the lease; a silent entry without the beats; a takeover that ends
+  the wait for a third node's state. **Verify**: I1 is seen to fail each time.
+- **Scenario**: the log decides nothing for longer than a lease and then goes on.
+  **Verify**: no entity runs once the leases are over, nobody is evicted, and all
+  entities go on from where they stood.
+- **Scenario**: an entity that never moved is in a backup, moves, and is removed;
+  its creator dies. **Verify**: it does not come back.
+- **Scenario** (five processes, real CHOAM): one is killed. **Verify**: within 30
+  seconds all entities run again, none was run by two nodes, none is missing, and
+  none went back by more than 2 seconds.
+- **Scenario** (phase 6): a machine proposes to move two regions while an entity
+  crosses between one of them and a third region that stays. **Verify**: the
+  entity runs on one machine only, and is where the border says.
+- **Scenario** (phase 6): a machine that has given a region away proposes a move
+  of an entity in it, with the old epoch. **Verify**: the log skips it.
+- **Scenario** (phase 6): a machine sends a moved region and crashes before the
+  receiver reports the arrival. **Verify**: the entities run at the receiver from
+  the sent state or from the backup of the sender, and once.
+- **Scenario** (phase 6): a machine dies, starts again, and dies before it has its
+  regions back. **Verify**: the takeover uses the backup of the run that had the
+  regions, and no entity is lost.
+- **Scenario** (phase 6, separate processes): a worker is killed. **Verify**: its
+  regions run again in another worker, the log has no entry about it, and the
+  regions of the other workers did not stop.
 - **Scenario** (real CHOAM, in process): five nodes tick, and the behaviour of
   their entities moves them between nodes under load; one is removed from the
   view and one joins. **Verify**: I2 to I5.
@@ -1874,22 +3463,39 @@ the choices under "Choices for the owner at acceptance". "Established in phase
   blocks, and that a cluster that stopped completely does not resume its log,
   are defects of CHOAM 0.5.1. They are to be fixed in Delos and not worked
   around here.
+  Amended on 2026-12-28 for Delos 0.5.5: both have changes in Delos releases;
+  what was run on them is under "What happens at a restart" and "A restart with
+  the store kept".
 - **D6. What "no entity lost" means.** "no entity lost by a transfer, durable
   storage is its own RDR". D3 is read that way. What a crash loses is stated
   under "Restart". Durable storage of entities is future work in a separate RDR.
 - **D7. The pause at a crossing.** "stand still for now, add drift if it looks
-  bad. thoght that was what dead reckoning was for". The entity stands still in
-  every phase of this plan. "Drift, if the pause looks bad" says what the
-  dead-reckoning code in the repository could do and what is missing.
+  bad. thoght that was what dead reckoning was for". Replaced on 2026-12-27
+  (owner: "Yes to all three"): An entity keeps running at its source until the
+  source applies the decision. It stands still while its state travels, and when
+  it reaches the distance limit before the decision. Drift is dropped. On
+  2026-12-24, with A3 found not to hold, he said "yes" to "require Delos 124,
+  125 and 119 in the release phase 3 waits for, and re-measure the assumption
+  on it?".
 - **D8. How CHOAM behaves.** "leave those for phase 1's harness to establish".
   The six questions are the exit criteria E1 to E6 of phase 1. A4 is one more.
 - **D9. Small clusters.** "no transfers below four, padding as a deployment
   option". No entity is transferred between nodes with fewer than four CHOAM
-  members. Members that host no bubbles may fill a cluster up to four.
+  members. Members that host no bubbles may fill a cluster up to four. From
+  2026-12-24 a cluster runs with five or more: "run at five or more, Fireflies
+  change as its own work". On 2026-12-24 he also said "yes" to "tests may start
+  four members, examples start five?".
 - **D10. A lost node's entities.** "operator only for now, automatic with bubble
   placement". Only an operator reassigns them. Automatic reassignment, with a
   rule that makes a node cut off from the log stop by itself, is decided
-  together with the placement of whole bubbles (`Luciferase-ut59r`).
+  together with the placement of whole bubbles (`Luciferase-ut59r`). Amended on
+  2026-12-27 (owner: "Yes to all three"): The same command releases the entities
+  whose state the lost node still owed to others, and goes on until none waits
+  for that node.
+  Amended on 2026-12-28 (owner: "yest to all 3"): The other members take over a
+  dead node's bubbles and entities by themselves, before bubble placement is
+  designed. A node that is cut off from the log stops by itself. The operator's
+  command stays.
 - **D11. Removals.** "approve all but CrossProcessMigration, hold that for phase
   1". R1 to R9 and R11 are approved, for removal in phase 3 after the new path
   works. R10 is not approved. It comes back to the owner with phase 1's results.
@@ -1905,9 +3511,19 @@ the choices under "Choices for the owner at acceptance". "Established in phase
   received. A public accessor in Delos (the method is package-private today,
   `View.java:355`) and a repair of `View.deregister` are planned Delos work, not
   started. This repository switches when it takes that release.
+  Amended on 2026-12-28 for Delos 0.5.5: 0.5.5 has both:
+  `View.getCurrentViewId()` is public and `deregister`
+  removes a listener (`View.java` at v0.5.5).
+  Amended on 2026-12-29 (phase 0, on Delos 0.5.6): the sentence "This repository
+  switches when it takes that release" is withdrawn. Before the first view the
+  accessor returns the *bootstrap identifier* (the one a node starts with), not
+  null, so a node with no view would not be refused a transfer. It also returns
+  no members, and the installed view needs the identifier and the members of one
+  announcement. Phase 0 takes both from the delivered view change.
 - **D14. Splits and merges.** "CHOAM for splits and merges too, in their own
   RDR". They move from the committee vote of RDR-020 to CHOAM in a separate RDR
-  after phase 3.
+  after phase 3. Narrowed by the owner on 2026-12-29: only splits and merges
+  between machines go through the log, and those inside one machine stay local.
 - **D15. Bubble placement.** "record placement in the CHOAM log, fix the
   criticals".
   - *Proposed realisation.* Which node hosts a bubble is a fact in the log,
@@ -1931,6 +3547,8 @@ the choices under "Choices for the owner at acceptance". "Established in phase
     UUIDs from lucien's `UUIDGenerator`. Creating an entity is not an entry in
     the log. A second entity with an identifier that the ownership map holds is
     rejected and reported.
+  - Superseded on 2026-12-24 as to the generator: see "Decisions by the owner,
+    2026-12-24".
 
 ### Established in phase 1
 
@@ -1940,6 +3558,16 @@ retired and phase 3 does not start. "It cannot be done with 0.5.1" is an answer.
 Figures from the scratch runs are the starting point. The design does not wait
 for good answers on repeats and losses: it recognizes repeats and submits again
 as described above, whatever E4 finds.
+
+Phase 1 ran on 2026-12-23, on the branch `feature/ut59r-phase1-choam-cluster`
+(head `5cc0ce43`, not merged when this was written), whose tests are in
+`simulation`, package `consensus/choam`. They run CHOAM on real Fireflies
+views. Results are on Delos 0.5.1 unless another version is named. Some runs
+were repeated on Delos `6314bfe9`, an unreleased commit of the joiner fixes
+(Delos PR 119; amended on 2026-12-28: released in v0.5.2 and later). Every
+cluster, those of seven members included, had a committee of four, because a
+view of up to seven members has four rings. The tests submit with
+`Session.submit(Message, Duration)`. hellmini is a lab Mac.
 
 - **E1. Decision time.** Measure the time from submission to the last node's
   apply, in milliseconds and in ticks (median, 95th percentile, longest), for
@@ -1951,12 +3579,65 @@ as described above, whatever E4 finds.
   number of levels before a new graph is begun, and the *unit timeout* is how
   long a unit may wait before it counts as stale. So far: 0.4 to 0.7 seconds at
   best.
+
+  Result (`E1DecisionTimeTest.decisionTimes`, hellmini): four and seven
+  members, in process and over loopback gRPC, each node submitting ten 4 KiB
+  transactions a second, three runs of 10 seconds per case. The figures below
+  are the range, over the four combinations of size and transport, of the
+  median of the three run medians. With gossip and batch at 2 ms, the fastest
+  setting tried, it was 277 to 460 ms (28 to 46 ticks at 100 Hz); the slowest
+  single run had a median of 474 ms, the 95th percentile was 814 to 1027 ms,
+  and 3% of submissions were not decided. Gossip and batch both at 5 ms gave
+  363 to 638 ms, and at those intervals an epoch of 100 levels gave 369 to 543
+  ms, a unit timeout of 1 second 487 to 568 ms, and an epoch of 11 levels 582
+  to 661 ms with about a fifth of submissions not decided. Gossip 5 ms with
+  batch 15 ms gave 543 to 663 ms, gossip 20 ms with batch 5 ms 950 to 1069 ms,
+  and Delos `TestCHOAM`'s gossip 10 ms with batch 50 ms 906 to 1133 ms. No
+  setting tried brings the median below half a second with margin. What became
+  of the undecided submissions is under E4.
 - **E2. One silent member.** Measure the decision time while one member of four
   is silent and still in the view, and, with five or more members, how long it
   takes to return to normal after Fireflies removes the member. Show what causes
   the ten seconds, by varying Ethereal's unit timeout (5 seconds by default). So
   far: 8.5 to 12.5 seconds at the median, and no progress in the one run with a
   timeout of 1 second.
+
+  Result, silent member (`E2SilentMemberTest`, hellmini, one of four silent for
+  30 seconds, three runs per unit timeout): the medians were 8.4 to 9.4 seconds
+  at a unit timeout of 2 seconds, 8.6 to 11.2 at 5 seconds and 8.8 to 9.5 at 10
+  seconds, the 95th percentiles 13 to 22 seconds and the longest 39 seconds. At
+  1 second two of three runs decided nothing and the third had a median of 11.1
+  seconds. The unit timeout does not set the ten seconds. On `6314bfe9`, at 5
+  seconds, the medians were 8.5 to 10.2 seconds.
+
+  The cause is in Ethereal's gossip. `ChRbcGossip.gossipRound` retries a failed
+  peer on the gossip thread, sleeping 100, 200 and 400 ms, in 0.5.1 and in
+  `6314bfe9`. In one instrumented run each (`6314bfe9`, laptop, in process),
+  the median was 9126 ms with the retry and 412 ms with a test hook that turned
+  it off, with a 95th percentile of 1729 ms. The fix is on Delos PR 125, a
+  draft that depends on Delos PR 124; neither is released. Phase 3 waits for a
+  release that contains both (see "Prerequisites").
+
+  Result, removal: when a committee member of a cluster of five or seven
+  stopped, decision times did not return to normal when Fireflies removed it.
+  They returned only when CHOAM reconfigured to a committee without it. With
+  default epochs (33 levels, 12 epochs) no run had recovered at the end of its
+  window: 12 runs on hellmini after 70 to 93 seconds and 4 on the laptop after
+  120 seconds. The seven removal runs on qwent are outside this count. The test
+  marked two of them as back to normal, but decisions were already slow before
+  the stop, so its criterion was vacuous. With epochs of 20 levels and 2
+  epochs, on the laptop, both runs of five members and one of two of seven
+  members had recovered after 70 to 80 seconds. The other stopped deciding
+  after 70 seconds with "Reconfigure joins: 3 is not BFT"
+  (`Producer.java:382`), with Java assertions on; with them off, none of four
+  runs of seven recovered within 120 seconds. On hellmini, one run per case
+  with a window of 120 seconds, none of four recovered. `6314bfe9` also did not
+  recover with default epochs. None of this was measured with the gossip retry
+  turned off.
+  Amended on 2026-12-28 for Delos 0.5.5: these results are those of 0.5.1 and
+  `6314bfe9`. Delos PRs 119, 124 and 125 are merged and in v0.5.2 and later, so
+  "a draft" and "neither is released" above no longer hold. Four members with
+  one silent were not re-measured.
 - **E3. Four members falling to three or two.** Remove one member of a running
   cluster of four from the Fireflies view. Show the state of CHOAM on the other
   three, what happens to batches already submitted, and whether the same log
@@ -1965,21 +3646,111 @@ as described above, whatever E4 finds.
   two of four and start them again with empty block stores, and separately split
   four into two and two and heal the split. Show each time whether the same log
   goes on.
+
+  Result (`E3MembershipLossTest`, `E3ViewBelowItsRingCountTest`,
+  `OutcomeMeasurementTest.fourFallingToThree`): after four fell to three under
+  load, the three kept the same log and were still deciding 50 to 60 seconds
+  later, with the committee of four still seated. With default epochs they
+  decided 76 to 115 of 150 submissions per 10 seconds. With epochs of 20 levels
+  and 2 epochs single windows fell to 10 of 150, and one such run, with Java
+  assertions on, logged "Winner committee: 3 is not BFT". In another, with
+  assertions off, a reconfiguration to a committee of three failed on all three
+  survivors about 90 seconds after the stop ("Reconfiguration to associate
+  failed: 3"), CHOAM shut down on each, and the log ended. A fourth member is
+  not admitted again, with the old identity or a new one. Fireflies admits
+  nobody into a view that has fallen below its ring count:
+  `ViewManagement.java:786-794` lets only a member that bootstrapped the view
+  vote then. A view of up to seven members has four rings when the Fireflies
+  bias, the setting that raises the ring count, is 3, as in the tests; at bias
+  2 four members form a committee of three and no genesis. A view that falls
+  from five to four, or from seven to six, admits a member again. On `6314bfe9`
+  the fourth was not admitted in four trials of four.
+
+  Two of four stopped and started again with empty block stores do not go on,
+  with their identities read from disk or with new ones. A split into two and
+  two decides nothing and goes on with the same log once healed.
+
+  Because of this, a cluster runs with at least five members. Changing
+  Fireflies is separate Delos work, not started, and phase 3 does not wait for
+  it.
+
+  Amended on 2026-12-28 for Delos 0.5.5: the results above are 0.5.1's. From
+  0.5.2 a view of three admits a fourth again. Two of four that stopped are not
+  taken back once the other two have voted on a view without them, with stores
+  kept or empty, identities read from disk (`E3MembershipLossTest`). E3 heals
+  its split after about 10 seconds, goes on with the same log, and does not
+  check whether a side had voted; ADR-0023 and recovery guide S-03a say that a
+  view does not recover once both sides have voted (not run here). From 0.5.4 a
+  `View` refuses a bias below 3 (`ChoamClusterTest`). Delos has since changed
+  how a view is voted on (ADR-0023). How many of five or more may stop together
+  is not established here. Fireflies has been changed, so "not started" above
+  no longer holds.
 - **E4. Repeats and losses.** Count the transactions applied more than once and
   those never applied, under load, across a view change and across a checkpoint.
   Show that a repeat stands at the same place in every node's log, how many
   blocks apart repeats can be, and where in CHOAM they arise. So far: two blocks
   apart, 176 of 2000 at worst.
+
+  Result: all ledgers were identical, so a repeat stands at the same place in
+  every node's log, and repeats were at most three blocks apart. A submission
+  that the client gave up on can still be applied, and one submitted again
+  after a timeout can be applied twice (`E4RepeatsAndLossesTest`).
+
+  Under load on five members (`LoadMeasurementTest`, hellmini, short epochs so
+  that views change often, with checkpoints passing in every run), 25 to 29% of
+  submissions were never applied with no member removed, and 29 to 33% with one
+  removed. With default epochs and no view change (laptop) it was 2 to 4%. With
+  a member stopped, most failures were `TransactionFailed`, "Could not find
+  server": the submission went to the stopped member.
+
+  With no member stopped (`E1DecisionTimeTest.whatBecomesOfTheUndecided`,
+  laptop, four and seven members, in process and gRPC, 16 runs per setting and
+  version), at gossip and batch 2 ms: on 0.5.1, of 8,819 submissions 362 were
+  never applied, all answered "cancelled", and 487 were applied twice, all
+  answered success; on `6314bfe9`, of 8,822, the figures were 315 and 468. At 5
+  ms on 0.5.1, of 8,819, 55 were never applied and 444 applied twice. Submitted
+  again, 332 of the 362, 258 of the 315 and all 55 were applied within 20
+  seconds.
+
+  Where the repeats arise was not traced. Delos PR 118, a draft, makes Ethereal
+  order a unit once, because a unit ordered twice can execute a transaction
+  twice. Neither version measured contains it.
+  Amended on 2026-12-28 for Delos 0.5.5: PR 118 is merged and in v0.5.2 and
+  later.
 - **E5. The signature message after a restart.** Reproduce the line
   "Self-produced unit ... failed signature verification" (`ethereal`
   `Creator.java:230`) in a member that rejoins. Show why its own unit fails, and
   that its later units are accepted and batches submitted to it are decided, or
   that they are not.
+
+  Result (`E5RejoinSignatureTest`,
+  `OutcomeMeasurementTest.afterTheSignatureMessage`, laptop): the returned
+  member makes a new consensus key while the current view still lists its old
+  one, so it cannot verify its own unit (`Creator.java:228-233`). A consensus
+  key is the key with which a committee member signs its units in one view.
+  While it holds that seat the others reject its prevotes (its first votes on
+  units), about 10,000 in 20 seconds. In the first 20 seconds 15 of 20
+  submissions through it were decided, about as many as through another member.
+  30 seconds later there were no more rejections, and 20 of 20 through it were
+  decided and applied by it. On `6314bfe9` no unit failed to verify, but the
+  member stayed in committee synchronization, so that run shows nothing either
+  way. An earlier version of the test, on hellmini (5 trials), had the returned
+  member apply none of the 20 submitted through it within 30 seconds, nor any
+  of a further 20 submitted after a wait for 30 blocks that did not come; the
+  difference is not explained.
 - **E6. The order of view changes.** Show whether `rotateViewKeys` has to be
   called with the first view before `start()`, and what happens when two view
   changes arrive close together or in the wrong order, which Fireflies permits
   (`View.java:522-548`). State the order that the repository's listener has to
   enforce.
+
+  Result (`E6ViewChangeOrderTest`): CHOAM does nothing until it is given a
+  view, and `rotateViewKeys` may be called after `start()`. An older view
+  change delivered last replaces the newer one. 0.5.1 also loses the order of
+  pending views (`ImmutablePendingViews` copies them into an unordered map), so
+  it can pick an older one; `6314bfe9` keeps the order. The listener has to
+  deliver changes one at a time and drop any whose members differ from those of
+  the current view. That does not repair the lost order in 0.5.1.
 - **A4. Rejoin through a checkpoint.** Stop a member, let the others pass a
   checkpoint, and start it again with an empty block store and its identity read
   from disk. Show that it has the same member digest, that the restorer is
@@ -1996,6 +3767,29 @@ as described above, whatever E4 finds.
   or that a node that failed to join stops the others from accepting blocks, A4
   fails, and phase 3 does not start until a Delos release repairs it.
 
+  Result (`A4RejoinTest`, `OutcomeMeasurementTest.rejoinOfAStoppedMember`): A4
+  fails on 0.5.1, so phase 3 waits for a Delos release. Before any checkpoint,
+  a member restarted from disk has the same digest, catches up by the height
+  comparison and holds the same state; the restorer is not called. A member
+  whose anchor, the block it synchronizes from, is a checkpoint block with an
+  earlier checkpoint before it, which the member does not hold, restores the
+  state and stays at genesis. Where the anchor was left to chance and the
+  others had written a checkpoint (hellmini and laptop together), of 8 trials
+  one checkpoint behind 3 caught up, 4 stayed at genesis and 1 failed in CHOAM;
+  of 8 trials two behind 5 caught up and 3 failed.
+
+  The second failure did not occur. A joiner that never answers is seated
+  without a consensus key, and the others go on deciding, with medians of 7.4
+  to 8.8 seconds against 0.5 to 0.6 seconds without it (five runs with it, two
+  without). On `6314bfe9` every trial that reached the restart caught up, 4 of
+  4 one checkpoint behind and 6 of 6 two behind; in six further trials no
+  checkpoint was written in time and nothing was restarted.
+
+  Amended on 2026-12-28 for Delos 0.5.5: these results are 0.5.1's, and some
+  are of the unreleased commit `6314bfe9` where the text names it. PRs 117 and
+  119 are merged and in v0.5.2 and later, and `A4RejoinTest`'s three cases pass
+  on 0.5.5.
+
 ### Required follow-up edits by the owner
 
 This RDR does not edit these files, nor the bead.
@@ -2005,9 +3799,9 @@ This RDR does not edit these files, nor the bead.
   (300ms) is an alert, not a limit: an ABORT past it logs the overrun and still
   restores. A transfer to another node has no ABORT and no timeout that restores
   an entity: the CHOAM log decides who owns it, and until it does the entity
-  stays frozen at the source (RDR-025)." The two-phase commit code stays for now
-  (D11). If the owner approves R10 after phase 1, the note says that the section
-  describes retired code.
+  stays with the source, which goes on running it (RDR-025)." The two-phase
+  commit code stays for now (D11). If the owner approves R10 after phase 1, the
+  note says that the section describes retired code.
 - ADR_001:207: the same limit on the sentence about the 300 ms total.
 - RDR-020:232-238 (contract C3), a note: part (b), re-homing on a view change,
   is replaced by the placement map (RDR-025, D15).
@@ -2033,11 +3827,337 @@ This RDR does not edit these files, nor the bead.
   `migration_id` on `EntityDepartureEvent`, `ViewSynchronyAck` and
   `EntityRollbackEvent`, and the abort-confirm rule (R3, R6, R11).
 
+## Decisions by the owner, 2026-12-24
+
+The quotes are his words. Of his other decisions of that day, those on the size
+of a cluster, of a test and of an example are recorded under D9, and the one
+requiring the three Delos pull requests and a new measurement of A3 under D7.
+On a removal asked of a node whose run is not open he said "refuse". On a live
+node whose run is closed he said "alternative is correct, i believe" and then
+"propose them again, as the RDR said". He accepted as built that a removal
+asked for at the undecided limit is held, that a reassignment leaves out an
+entity whose bubble returns to the lost node after the first batch, and that
+the run rule goes by the holding bubble. The rules are under "The ownership
+map", "Per tick: batching and back-pressure", "Reassigning a lost node's
+entities" and "What 'at most one owner' means".
+
+### The gate on phase 3
+
+Asked whether to gate phase 3 on phase 1's back-to-normal test passing on the
+new Delos release, or to measure and record only, he said "gate". Asked then
+"may the phase 3 gate be tightened to all 12 runs passing, with a run whose
+pre-stop p95 is already over 2 s void and repeated?", he answered "yes". The
+criteria listed with the question were: all 12 runs must pass (5 and 7 members,
+unit timeouts of 1 s and 5 s, three runs each); the limit stays what the test
+computes, three times the pre-stop p95 and never under 1 s; a run whose
+pre-stop p95 is already over 2 s is void and repeated. (p95 is the 95th
+percentile of the decision times.) He said yes to the session's recommendation,
+which was to adopt them with the 2 s figure provisional until phase 1 is rerun
+on the new Delos release. The figure is a review's proposal and was not
+measured as a threshold. Changing it after the rerun changes criteria declared
+in advance and goes back to him.
+
+### Who mints an entity identifier
+
+Asked what to do about an identifier used twice (add to the log's formats a
+value that tells two uses of one identifier apart, have the cluster node mint
+every identifier, or accept the two cases in which a second use can still do
+harm), he asked "why cant we use uniqu uuid generation" (sic) and then said
+"yes" to this: the node mints the identifier, not the caller; it uses its
+member identity and a counter, taken up again from the maps at a start; and if
+the maps cannot give the counter back, cluster nodes use random UUIDs, with
+seeded identifiers only in runs in a single process.
+
+It was then found that the maps keep each node's closed runs, which could
+qualify a counter. Asked whether to keep random UUIDs all the same, he said
+"yes but lets use modern versions". Of the hand-built version 7 layout he said
+"check for open source versions, please", and the session chose
+java-uuid-generator. Asked whether by "modern versions" he meant version 7,
+which puts the minting time at the front, he answered "heh, i think i wrote the
+fasterxml one". This RDR reads that as a yes to version 7 with that library.
+The session told him so and he did not contradict it.
+
+The session had first chosen a generator that draws random bits for every
+identifier. He said "the per call is heavy, no?", and the session changed to
+the one that counts up within a millisecond and told him so; he did not object.
+Told that one identifier then tells the others its node made in that
+millisecond, and that this is the one argument for the other generator, he said
+"yes, that is the nature of an identitifier" (sic).
+
+This supersedes the generator that D18's proposed realisation and choice 6
+name, lucien's `UUIDGenerator`. No format changes. "Entity identifiers" has the
+rule.
+
+### The block store after a full stop
+
+Asked whether, after a full stop, a phase 3 node should keep its block store
+and rebuild the entities it lost from the snapshots in the ownership maps, he
+said "yes". The store is kept once Delos can restart from it, and the entities
+in memory count as lost. He did not choose to discard the store, or to keep it
+and have the node wait for an operator.
+
+The question as put to him added that an entity that never moved returns as
+created. That is not so in this design: such an entity is in no map, the log
+holds nothing of it, and it does not come back (D6). This RDR adds no record of
+a creation. He was then asked "Does your yes to keeping the block store after a
+full stop still stand, now that an entity no applied move has recorded is known
+to be lost?" and he answered yes. His message, "yes, yes, keep", answered three
+listed questions in order, and this was the first.
+
+### How a node is told to start
+
+Asked "should the deployment tell each node at start whether it forms a new
+world, joins a running one with an empty block store, or resumes a stopped one
+with its store kept?", he answered "yes". The session's recommendation, stated
+with the question, was yes, with a node refusing to start when the mode
+contradicts what it finds, so that a mistaken restart cannot silently discard a
+store or fork a world. The examples he had been given earlier were a node told
+to resume with no store, and one told to form a world with one. He was also
+told, and not asked separately, that a node restarting alone while the others
+run then joins with an empty block store, which CHOAM 0.5.1 requires anyway
+(amended on 2026-12-28: 0.5.3 and later do not require it); the session called
+that case still undecided afterwards. This RDR takes the empty store as the
+consequence of the three modes.
+
+Not decided: the form the mode takes (a flag, a configuration entry or a file),
+which contradictions beyond the two examples are refused, and whether a node
+that restarts alone could keep its store once Delos can restart from one. The
+last was decided on 2026-12-27: it keeps it (see "Decisions by the owner,
+2026-12-27").
+
+## Decisions by the owner, 2026-12-27
+
+### A node that restarts while others run keeps its block store
+
+He was shown two options, with the measurements below. Under both, the
+deployment stops or restarts no committee member while another is away, halted
+or without its seat. (a) The node restarts with an empty block store, as this
+RDR said. (b) It keeps its store, and removes it when it finds itself stuck
+behind the others. The session recommended (b), because the restart rule cannot
+bind a crash, a second member that came back with its store within about 6
+seconds let the log go on (9 of 9), and one that came back empty was expected
+to stop it (from
+`E5RejoinSignatureTest`; not measured here). He answered "go with keep the
+store, draft the amendment".
+
+What he was told with the question: the stuck detector is design only, since
+CHOAM gives a member no other member's height or view; the seat window and the
+two-at-once restart were measured before the test's seat check was tightened
+and were not run again; and every stop measured was a clean close inside one
+JVM, so a process crash, a damaged store and a partition are not measured.
+
+The measurements are those of PR 500's tests (`RestartMeasurementTest`,
+`RestartHazardMeasurementTest`, `Luciferase-ut59r`), run on hellmini on Delos
+0.5.3 on 2026-12-27. The tests record and assert nothing about the cluster.
+Both reviews of them asked for changes; the figures of the second group below
+come from the corrected tests, which were not reviewed again. Test cluster:
+CHOAM gossip 5 ms, batch 15 ms.
+
+From `RestartMeasurementTest` at `08bccfe9` (5 and 7 members, unit timeouts of
+1 and 5 seconds, epoch length 33, three runs each):
+
+| Fireflies gossip | Down for | Seat kept | Epochs the others opened by its CHOAM start |
+|---|---|---|---|
+| 10 ms | 0, 4, 5 s | 3 of 3 in each setup | 2 to 4 |
+| 10 ms | 6, 8 s | 0 of 3 in each setup | 4 to 6 |
+| 30 ms | restarted at once | 0 of 3 in each setup | 5 to 7 |
+
+The count of epochs here can differ by one from the member's distance, so the
+boundary is taken from `E5RejoinSignatureTest`: four behind keeps the seat,
+five halts. Of the 36 members that halted and were left running, 34 held a seat
+again and had it tested; the other 2 read as committee members with `halted()`
+still set. From disk, with four members: one restarted, two restarted in turn
+and two restarted at once all kept their seats (18 runs); with two of four away
+nothing was decided, and the log went on when they were back. A halted member
+whose store was then removed was seated again, 6 of 6.
+
+From `RestartHazardMeasurementTest` at `5a439aa1` (5 members, unit timeout 5
+seconds, Fireflies gossip 10 ms, three runs per row):
+
+| Checkpoints the others accepted while it was away | Away | Result |
+|---|---|---|
+| 0 | 2.1 s | caught up 3 of 3 in 0.67 s; all three halted, seat not tested |
+| 1 | 6.7 to 6.9 s | caught up 3 of 3 in 0.7 to 1.6 s; none halted |
+| 2, 3, 4 | 20 to 44 s | stuck 9 of 9 at height 3 while the others reached 677 to 884 in 60 s |
+
+The stale-store rows ran at epoch length 11 with `checkpointDelta` 1, so that
+checkpoints came every few seconds. All nine stuck members showed `halted()` empty, no failure,
+`active()` true and a view other than the others'. With the store removed all
+nine caught up, in 1.3 to 2.6 seconds.
+
+A member restarted with its store after one view had ended (17 seconds away)
+or three (47 to 51 seconds) caught up in 0.8 to 1.1 seconds, 6 of 6. Its own
+submissions were refused or unanswered for 2 to 14 seconds and then applied. It
+first held a seat after 1.8 seconds in three runs, about 30 seconds in two and
+45 seconds in one.
+
+With a first member halted or without its seat, a second member was stopped.
+Nothing was decided while it was away, 12 of 12. Back after 5 to 6 seconds, it
+let the log go on within 2.2 to 3.5 seconds, 9 of 9. Back after about 14
+seconds, seven epochs, beside a first member halted the way
+`E5RejoinSignatureTest` halts one, it halted too and nothing was decided in the next 61 seconds, 3 of 3.
+
+Not decided: whether the kept-store restart is the resume mode or a fourth
+start mode; the time a node waits before it calls itself stuck; how nodes
+exchange heights and views (a node can report its own with
+`CHOAM.currentHeight()` and `getViewId()`); how a deployment serializes
+restarts; its `epochsHeld` and `checkpointBlockDelta`; the Fireflies
+gossip interval, epoch length and checkpoint interval of a deployment, on which
+the seat window in seconds depends; which phase builds the stuck detector, the
+exchange and the serialization, none of which the implementation plan names
+yet; and whether A4, which tests a rejoin with an empty store, also has to
+cover a kept store that is two or more checkpoints behind.
+
+### The removal gate, run on Delos 0.5.3
+
+`E2SilentMemberTest.recoveryAfterAMemberIsRemoved` was run on hellmini from
+main `6ac4f5b1` on 2026-12-26. All 12 runs passed and none was void. The member
+was removed after 2.1 to 2.4 seconds, decisions were within the limit again 3.9
+to 5.4 seconds after the stop, and the 95th percentile before the stop was 895
+to 967 ms. On main the test asserts the criteria itself, through `RemovalGate`.
+Delos 0.5.3 contains Delos PRs 124, 125 and 119 (merged before v0.5.2) and
+Delos PR 141, "Resume a stopped cluster" (read in the Delos history,
+2026-12-27), which Delos ADR-0019 describes: a full stop where at least a
+quorum of the committee comes back with block store and `.consensus` directory
+together. Asked "Shall I tick the removal-gate prerequisite?", the owner
+answered "yes, tick the removal gate and merge 501" (2026-12-27), so the
+prerequisite is ticked. The prerequisite before it, the release itself with A3
+measured again on it, is not ticked here. The passages above
+that call PR 125 unreleased predate 0.5.2.
+
+Amended on 2026-12-28 for Delos 0.5.5: the gate was run again on 0.5.5 on
+2026-12-28, from main `51673f2cc` (PR 516) on hellmini, and passed: 12 of 12
+runs and none void, 5 and 7 members, unit timeouts of 1 and 5 seconds, three
+runs each. The 95th percentile before the stop was 258 to 296 ms, the member
+was removed after about 7.0 seconds in every run, and decisions were within the
+limit again 8.0 to 8.8 seconds after the stop.
+
+### Decide first, hand over last
+
+Asked whether to accept three changes to this RDR, to D2, D7 and D10, the
+owner answered "Yes to all three". The changes as accepted:
+
+- **D2**, added: "A node may send an entity's state to the node that the log has
+  made its owner. The message decides nothing. Who owns the entity, and whether
+  its state is still awaited, is read from the log only."
+- **D7**, replaced: "An entity keeps running at its source until the source
+  applies the decision. It stands still while its state travels, and when it
+  reaches the distance limit before the decision." Drift is dropped.
+- **D10**, added: "The same command releases the entities whose state the lost
+  node still owed to others, and goes on until none waits for that node."
+
+D3 keeps its wording. The question was about the design. It did not ask about
+building it, nor about merging this text. The rest of the amendment (the wait
+and its rules, the two log entries, the run rule, the distance limit) is this
+document's way to meet the three.
+
+The design was checked in a TLA+ model, which is not in this repository, on
+2026-12-27. The model takes CHOAM's log as given, one order that each node
+applies in its own time, and has one entity.
+
+- No two nodes run the entity with three nodes, two moves and two crashes (3.5
+  million states), with one crash and two operator steps, and with one crash,
+  one operator step and nodes that skip batches by restoring a checkpoint. A
+  decided move finishes, with one move and two nodes, and with three nodes and a
+  reassignment.
+- Two nodes run it when an operator names a cut-off node that still runs. The
+  design that freezes the entity has the same exception.
+- Two nodes run it when one of these rules is broken: the target waits for the
+  state; the map skips an owner's move while the entity waits; a reassignment
+  keeps the wait; an opening changes no wait. The entity waits forever when the
+  state goes only to the original target, when a state that the source still
+  holds does not count after a reassignment to it, or when a restarted source
+  does not release what it owes.
+- A second review of the model found the rule about an owner's move missing from
+  its first version. In its copy, with removals, no two nodes run the entity
+  with two moves and one crash, and a removed entity does not come back when the
+  target crashes.
+
+Batches of several entities, ghosts, lying nodes and the size of the distance
+limit are not in the model. It shows that the design holds within its bounds,
+and says nothing about the Java. That a decided move finishes also assumes that
+every running node gets the next block, which a node two checkpoints behind does
+not.
+
+## Decisions by the owner, 2026-12-28
+
+### Members take over a dead node's entities
+
+In a test on five rented machines (Delos 0.5.3) one node was killed, and 80 of
+200 entities stood still to the end. He asked for a design in which the other
+nodes take them over, and decided three things on it.
+
+- *Nodes stop when they cannot reach the log.* Asked "Should nodes stop their
+  entities when they can't reach the log?", he chose "Yes, stop after about 20
+  s", which was explained as: "Dead nodes' entities are taken over by themselves.
+  If the group loses its quorum, the whole world stands still until it's back."
+  The other option kept entities running through a lost quorum, with a dead
+  node's waiting for its return or an operator.
+- *The takeover comes before bubble placement.* This amends D10, which had tied
+  the automatic rule to it. The load stays uneven until placement is designed.
+- *About a second of lost movement is acceptable.* It follows from one backup a
+  second.
+
+His words on the design's list of decisions, these three, were "yest to all 3".
+The rest of the section "Taking over a dead node's entities" is this document's
+way to meet them.
+
+The rules were checked with a small model, which is not in this repository, on
+2026-12-28: three nodes and one entity, one log that each node applies in its
+own time, and leases counted in steps.
+
+- No two nodes run the entity in all 25 million states with one node that stops,
+  restarts or is cut off, and no ordinary moves.
+- Nor in 113 million steps of random schedules with ordinary moves, up to three
+  crashes and any node evicted. The search of every schedule with ordinary moves
+  did not finish.
+- Two nodes run it when one of these is broken: there is no lease; the lease
+  counts from the application; members wait for less than the lease; the silent
+  entry does not name the beats; a takeover ends the wait for a third node's
+  state; a takeover ignores that the node has opened a new run.
+
+Backups, bubble placement, clocks of different rates and suspended machines are
+not in the model, and it says nothing about code.
+
+### Many bubbles on one machine
+
+He asked for this amendment as a draft for review, with "yes, please". It was
+to narrow D14, keep neighbouring bubbles on one machine, and allow planned moves
+between machines. He gave these directions with it (his words, 28 and 29
+December in UTC):
+
+- *Two sizes.* "we have to scale for machine crash seperately from how we scale
+  for bandwidth/batching/concentration and we can also divide each machine
+  boundary into multiple processes."
+- *Isolation.* "the idea is that we want process isolation, but we can use domain
+  and vm sockets".
+- *Mobility.* "I think we *also* want to model these processes such that we can
+  essentially make them mobile within the cluster? obvously too mobile means
+  insanity".
+- *Who decides.* "given that each member knows the same map (members) can they
+  also not optimize their topology of "hosting"".
+- *Hashing.* "can't we leverage consistent hashing for this?"
+- *Stretches of the curve.* "this is literally what I was hoping would be at
+  least feasable".
+
+These are directions and questions, not rulings. Choices 18 to 24 list how the
+section "Many bubbles on one machine" meets them. Later on 29 December he was
+asked "Accept choices 18 to 24 in RDR-025, now that PR 519 is merged?" and
+answered "Accept all seven". The answer said that the takeover is then built in
+the new form, in which all survivors share a dead machine's stretch. How a place
+is addressed was not part of the question.
+
+The same day he narrowed D14 further than choice 23 does. He was asked whether to
+narrow it "so that only bubble splits and merges between machines go in the
+ownership log. Those inside one machine would stay local", and answered yes. The
+way this is done, under "Splits and merges inside one machine", is proposed.
+
 ## Finalization Gate
 
 ### Choices for the owner at acceptance
 
-The owner has not ruled on these. Accepting the RDR accepts them.
+The owner has not ruled on 1 to 17 one by one. Accepting the RDR accepted them. He
+accepted 18 to 24 on 2026-12-29.
 
 1. The placement map is seeded once, by the resolver, without the padding
    members, and the first seed in the log wins (D15).
@@ -2050,22 +4170,33 @@ The owner has not ruled on these. Accepting the RDR accepts them.
 5. A node keeps its keys, KERL and identifier on disk across restarts. One that
    returns with a new identity is a new member and owns nothing (D17).
 6. Entities get random UUIDs from lucien's `UUIDGenerator`, and a duplicate is
-   rejected (D18).
+   rejected (D18). Superseded on 2026-12-24 as to the generator (see "Decisions
+   by the owner, 2026-12-24").
 7. Creating an entity is not an entry in the log (D18).
 8. The operator's entry point is an HTTP server on each node, on the loopback
    address and without a credential; reports go to the node's log output and to
    that server (D3, D10).
-9. A world has a log from its start or not at all. A cluster that grows to four
-   members gets one by being started again as a new world (D9).
+9. A world has a log from its start or not at all. A cluster without a log that
+   grows gets one by being started again as a new world of five or more members
+   (D9; five is the owner's 2026-12-24 decision).
 10. The node ticks all its bubbles in one tick, built in phase 3 in
     `DistributedBubbleNode`.
 11. The deployment says at each start whether the node forms a new world or
     joins one, whether that world has a log, and whether the node is a padding
-    member (D5, D9).
+    member (D5, D9). Note of 2026-12-24: the owner agreed that the deployment
+    tells each node at start whether it forms a new world, joins a running one
+    with an empty block store, or resumes a stopped one with its store kept
+    ("yes"). Whether the world has a log and whether the node is a padding
+    member were not part of that question. Note of 2026-12-27: a node that
+    restarts while others run keeps its store (owner: "go with keep the
+    store"); whether that is the resume mode or a fourth is not decided.
 12. The four members are counted twice, in CHOAM's membership and in the
     Fireflies view, and both must hold (D9).
 13. If the log is lost while some nodes still run, transfers end until every
-    node restarts as a new world (D5).
+    node restarts as a new world (D5). Note of 2026-12-24: a phase 3 node keeps
+    its block store after a full stop, so stopping every node and starting each
+    to resume may bring back the old log instead; which the deployment does is
+    not decided.
 14. A reassignment is refused when the lost node is in the current Fireflies
     view, unless the request carries an explicit override, and when the
     receiving node is not in it. The command checks when it starts and again
@@ -2082,15 +4213,41 @@ The owner has not ruled on these. Accepting the RDR accepts them.
     to "at most one owner", after a reassignment while the lost node still runs
     (D3, D17).
 
+The next seven were added and accepted on 2026-12-29. They sum up "Many bubbles
+on one machine".
+
+18. One member for each machine. Its other processes have no vote and are not in
+    the log.
+19. The seed gives each machine one stretch of the space-filling curve instead of
+    hashed cells. This replaces the resolver in choice 1.
+20. The owner of an entity follows the region that holds it, each region has an
+    epoch, and one log entry moves a region. This replaces the node in each entry
+    of the ownership map.
+21. Machines propose moves of their own regions and the log orders them. Nothing
+    computes the layout for all.
+22. A dead machine's stretch goes in pieces to all survivors.
+23. Splits and collapses inside one region need no log. This narrows D14 and ends
+    choice 16 in phase 6. Widened the same day from one region to one machine
+    (D14).
+24. Shifts for balance start as an operator's request and become automatic only
+    if measurements show a gain.
+
 ### Contradiction Check
 
-- D4's "durable" and the restarts observed: settled by D5. The log lasts as long
-  as enough members stay up.
+- D4's "durable" and the restarts observed: settled by D5. The log lasts as
+  long as enough members stay up. A phase 3 node also resumes it after a full
+  stop, from the block store it kept, once Delos can restart from one (owner,
+  2026-12-24).
 - D3's "no entity lost" and in-memory stores: settled by D6.
-- D3's "at most one owner" and the reassignment of a lost node's entities:
-  settled by D10. The operator makes sure that the node has stopped. The refusal
-  of a lost node that is in the view is choice 14, on which the owner has not
-  ruled.
+- D3's "at most one owner" and a takeover by the other members: settled by the
+  lease (owner, 2026-12-28).
+- D3's "at most one owner" and an operator's reassignment of a lost node's
+  entities: settled by D10. The operator makes sure that the node has stopped.
+  The refusal of a lost node that is in the view is choice 14, on which the
+  owner has not ruled. The same holds for a release of the states that the node
+  owed.
+- D2 and the state message: settled by the amendment of D2. The message decides
+  nothing.
 - The owner approved the removal of `MigrationLogPersistence` (R1) and held that
   of the two-phase commit classes (R10), which use it. So it is removed together
   with them, or stays if they stay.
@@ -2099,10 +4256,18 @@ The owner has not ruled on these. Accepting the RDR accepts them.
 
 ### Assumption Verification
 
-A1 is settled in phase 0, A3 and A4 in phase 1, before the path is built. If A1
-or A4 fails, phase 3 does not start and the RDR is revised; for a node that
-cannot rejoin, A4 says what phase 3 then waits for. For A2 phase 1 supplies the
-length of the pause, and phase 3 the picture. A5 limits the claims and is not
+A1 is settled in phase 0, A3 and A4 in phase 1, before the path is built. Phase
+1 found that A3 does not hold on Delos 0.5.1, with its in-line gossip retry,
+and that A4 fails on Delos 0.5.1. If A1 or A4 fails, phase 3 does not start and
+the RDR is revised; for a node that cannot rejoin, A4 says what phase 3 then
+waits for. For A3 the owner decided on 2026-12-24 that phase 3 waits for a
+Delos release that contains Delos PRs 124, 125 and 119, and the restart fix
+that he had already put in that release, and that A3 is measured again on that
+release before phase 3 starts. He also made phase 1's back-to-normal test a
+gate on phase 3 ("gate") and said "yes" to its criteria, among them that all 12
+runs pass; "Prerequisites" states them. What follows if it does not pass,
+beyond that phase 3 does not start, is not decided. For A2 phase 1 supplies the
+length of a decision, and phase 3 the picture. A5 limits the claims and is not
 tested.
 
 #### API Verification
@@ -2111,11 +4276,18 @@ tested.
 |---|---|---|
 | `Session.submit(Message, Duration)` | Delos choam 0.5.1 | Source search; run |
 | `TransactionExecutor.execute`, `beginBlock`, `genesis` | Delos choam 0.5.1 | Source search; run |
-| `CHOAM.rotateViewKeys(ViewChange)` | Delos choam 0.5.1 | Source search; not run (E6) |
-| `RuntimeParameters` checkpointer and restorer | Delos choam 0.5.1 | Source search; the restorer was never called in a run |
-| `FileKeyStore`, `UniKERLDirect`, `Stereotomy.controlOf(Identifier)` | Delos stereotomy 0.5.1 | Source search; never run from disk (A4) |
+| `CHOAM.rotateViewKeys(ViewChange)` | Delos choam 0.5.1 | Source search; run in phase 1 (E6) |
+| `RuntimeParameters` checkpointer and restorer | Delos choam 0.5.1 | Source search; restorer called in phase 1 (A4) |
+| `FileKeyStore`, `UniKERLDirect`, `Stereotomy.controlOf(Identifier)` | Delos stereotomy 0.5.1 | Source search; run from disk in phase 1 (A4) |
 | `ViewChange.diadem()` | Delos memberships 0.5.1 | Source search |
-| `View.register(String, Consumer)` | Delos fireflies 0.5.1 | Source search; first-view behaviour open (A1) |
+| `View.register(String, Consumer)` | Delos fireflies 0.5.1 | Source search; first-view behaviour settled on 0.5.6 (A1) |
+
+The Delos rows were checked on 0.5.1. Phase 3 takes a later release (see
+"Prerequisites").
+
+Amended on 2026-12-28 for Delos 0.5.5: `View.register` now states that a
+registration made before the start is given the first view (see "What Fireflies
+provides").
 
 ### Scope Verification
 
@@ -2124,8 +4296,10 @@ holds all the logic that it needs, submitting again included. It is not deferred
 to node wiring. In scope: the placement map, its seed and its change by a
 reassignment (proposed under D15), the node's tick, and the operator's entry
 point. Out of scope: every other change of placement, moving of whole bubbles,
-`BubbleMigrator` and its defects, ghost exchange between nodes, drift, durable
-entity stores, and splits and merges.
+`BubbleMigrator` and its defects, ghost exchange between nodes, durable
+entity stores, and splits and merges. The amendment of 2026-12-29 brings
+moves of regions, and splits and merges inside one machine, into scope as
+phase 6.
 
 ### Cross-Cutting Concerns
 
@@ -2138,9 +4312,9 @@ entity stores, and splits and merges.
 - **Build tool compatibility**: the enforcer passed; `dependency:analyze` needs
   test scope in phase 1 and compile scope with the CHOAM `OwnershipLog` and the
   bootstrap in phase 3.
-- **Licensing**: Delos is AGPL-3.0, as this project is. H2's licence is recorded
-  in phase 1.
-- **Deployment model**: four or more members; one identity and one router for
+- **Licensing**: Delos is AGPL-3.0, as this project is. H2 is under MPL 2.0 or
+  EPL 1.0.
+- **Deployment model**: five or more members; one identity and one router for
   Fireflies and CHOAM.
 - **IDE compatibility**: N/A.
 - **Incremental adoption**: no path is live; nothing has to be migrated.
@@ -2159,8 +4333,7 @@ The document decides among three migration paths, takes a new consensus
 dependency and orders the removal of most of one path, so it is long. The parts
 that a reader needs to build from are the Technical Design and the
 Implementation Plan. The research on CHOAM and the disposition tables are there
-because the owner decides on them. The section on drift is the part that could
-be cut: D7 puts drift outside every phase.
+because the owner decides on them.
 
 ## Revision History
 
@@ -2178,4 +4351,85 @@ be cut: D7 puts drift outside every phase.
 - 2026-12-23: Gate round 2 — PASSED (0 Critical, 3 Significant, 0 ship-blocker(s)); blob `a089f1840267`; critique `Luciferase_rdr/025-gate-critique-2026-12-23-r2`.
 - 2026-12-23: Gate round 3 — PASSED (0 Critical, 4 Significant, 0 ship-blocker(s)); blob `58232c214285`; critique `Luciferase_rdr/025-gate-critique-2026-12-23-r3`.
 - 2026-12-23: Accepted by the owner ("accept RDR-025, phase 3 waits for the Delos release"). That sentence also rules the A4 gate: if phase 1 finds either joiner failure on the Delos version in use, phase 3 waits for a Delos release that repairs it. Round 3 residuals dispositioned by `675c921d`, `50c6e33d`, `8cb2d837` and `4704bd41`; fix checks `Luciferase_rdr/025-fix-check-29b09516ee81` and `Luciferase_rdr/025-fix-check-0b6cdffa9f9f`.
-- 2026-12-24: Amended after acceptance to match phase 2 as reviewed (PR 454, `Luciferase-ut59r`) and the owner's four decisions of 2026-12-23 ("go with your recommendations on the four phase 2 decisions"): the snapshot's content, its kind and the 4096-byte limit; the empty batch for a waiting tombstone; the accepted limit for a repeated identifier after its tombstone is dropped; a move to itself for an entity held in a bubble placed elsewhere. Also stated, with the owner's decisions of 2026-12-24: a live node whose run is closed stops running its entities until its new run is open, and proposes its unapplied moves and removals again ("alternative is correct", "propose them again, as the RDR said"; PR 454 as merged keeps the node running, and a follow-up change builds this); a removal asked for at the undecided limit is held and its entity stays frozen (accepted as built); a reassignment leaves out an entity whose bubble returns to the lost node after the first batch (accepted as built); the run rule goes by the bubble that holds the entity (accepted as built).
+- 2026-12-24: Amended after acceptance to match phase 2 as reviewed (PR 454, `Luciferase-ut59r`) and the owner's four decisions of 2026-12-23 ("go with your recommendations on the four phase 2 decisions"): the snapshot's content, its kind and the 4096-byte limit; the empty batch for a waiting tombstone; the accepted limit for a repeated identifier after its tombstone is dropped; a move to itself for an entity held in a bubble placed elsewhere. Also stated, with the owner's decisions of 2026-12-24: a live node whose run is closed stops running its entities until its new run is open, and proposes its unapplied moves and removals again ("alternative is correct", "propose them again, as the RDR said"; built by PR 463); a node whose run is not open refuses every removal (owner, 2026-12-24: "refuse"); a removal asked for at the undecided limit is held and its entity stays frozen (accepted as built); a reassignment leaves out an entity whose bubble returns to the lost node after the first batch (accepted as built); the run rule goes by the bubble that holds the entity (accepted as built).
+- 2026-12-24: Amended to match PR 463 (`Luciferase-ut59r`, merged `8d30c2dc`) and phase 1's measurements. From PR 463 and its confirmation: a node whose run is not open refuses every removal (owner, 2026-12-24: "refuse"); the run rule, I2, I6, the tick, applying, checkpoint restore and "Failures" say what was reviewed. From phase 1: results for E1 to E6 and A4; A3 does not hold; A4 fails on Delos 0.5.1; the cause of the slow decisions with a stopped member, fixed on Delos PR 125 and not released; the licences under "New Dependencies"; and clusters of at least five members (owner, 2026-12-24: "run at five or more, Fireflies change as its own work").
+- 2026-12-24: Two decisions of the owner after phase 1 (`Luciferase-ut59r`). Phase 3 waits for a Delos release with Delos PRs 124, 125 and 119 and the restart fix, and A3 is measured again on it ("yes" to "require Delos 124, 125 and 119 in the release phase 3 waits for, and re-measure the assumption on it?"). Tests may start four members and runnable examples start five ("yes" to "tests may start four members, examples start five?"). Also stated, as a limit and not a decision: five members tolerates the loss of one.
+- 2026-12-24: Amended for the gate of phase 3 on the removal runs and its
+  criteria (owner: "yes"; all 12 runs, the 2-second void rule provisional);
+  identifiers minted by the node as version 7 UUIDs (PR 468), superseding the
+  generator of D18 and choice 6; the block store kept after a full stop; what a
+  node's outbox gives up once a map entry changes (PR 466); the owner's yes to
+  that store once told that an entity no applied move has recorded is lost; and
+  the three start modes that the deployment gives each node (owner: "yes").
+- 2026-12-27: Amended for the owner's decision that a node restarting while
+  others run keeps its block store ("go with keep the store, draft the
+  amendment"), with the measurements of PR 500 on Delos 0.5.3
+  (`Luciferase-ut59r`): the seat window in epochs, the stuck kept store and the
+  rule for removing it (design only), the restart rule for committee members,
+  what Delos 0.5.3 keeps behind checkpoints and holds in epochs (ADRs 0014,
+  0016, 0019), and the removal gate's result on 0.5.3, its prerequisite ticked
+  on the owner's word ("yes, tick the removal gate and merge 501").
+- 2026-12-27: Amended for the owner's decision "Yes to all three" on D2, D7 and
+  D10 (`Luciferase-ut59r`): an entity runs at its source until the source
+  applies the decision, and its state then goes to the new owner in one message,
+  which decides nothing. Added: the state message, the wait in the ownership
+  map, the arrived and release entries, the distance limit, Alternatives 6 and
+  7, and scenarios for them. Alternative 5 is adopted with two repairs. The
+  section on drift is removed. Phase 2 as merged implements the design before
+  this amendment; no code changes with it.
+- 2026-12-28: "Phase 2" says that its code now follows the amendment of
+  2026-12-27 (`Luciferase-ut59r`). No decision changes.
+- 2026-12-28: Amended for the owner's decisions on a dead node's entities
+  (`Luciferase-ut59r`): the other members take them over from backups, and a
+  node that cannot reach the log stops its entities ("Yes, stop after about 20
+  s"; "yest to all 3"). Added: "Taking over a dead node's entities", phase 5 and
+  its scenarios. D10 is amended. No code changes with it.
+- 2026-12-29: Proposed, for the owner's review: many bubbles on one machine.
+  Added: "Many bubbles on one machine", phase 6 and its scenarios, his directions
+  of the day, and choices 18 to 24. D14 would be narrowed to changes of the set of
+  regions. How a place is addressed is left open. No code changes with it.
+- 2026-12-29: The owner accepted choices 18 to 24 ("Accept all seven"). D14 is
+  narrowed, and phase 5 builds the takeover by regions. Added from the study of
+  addressing, as proposals: an order for keys of different levels, and what the
+  bound on pieces covers. No code changes with it.
+- 2026-12-29: The owner narrowed D14: only splits and merges between machines go
+  through the log. "Splits and merges inside one machine" replaces the section on
+  splits inside a region. A bubble can now cover several regions of its machine,
+  and backups name the region of each entity. No code changes with it.
+- 2026-12-29: The rules of the lease and the eviction are built (phase 5, step 3
+  and part of step 2), and the longest time without a decision is recorded.
+- 2026-12-29: The TLA+ model of the region rules is in `formal/ownership`. It led to
+  these additions: the border is closed around each region that moves, a takeover
+  may not name a backup older than the last confirmed one, a new host waits for the
+  backup until it has reported the arrival, and rule 5 asks every run that has a
+  region, or that sent one which has not arrived yet, not only the creator. No code changes with it.
+- 2026-12-28: Amended for the move to Delos 0.5.5 (PR 516): passages that 0.5.5
+  makes false are marked "Amended on 2026-12-28" in place. Lost epochs are
+  handed over, two of four are not taken back once the other two have voted on
+  a view without them, `checkpointBlockDelta` counts views, a group names its
+  founders, 3f+1 or 3f+2 of them, and a voted-out node rejoins if told. The
+  removal gate's pass on 0.5.5 is recorded. One known gap is recorded. The
+  owner approved the factual corrections and the recovery rule: two of four
+  that the others have voted past are not taken back, and all are stopped and
+  started as one group. No decision, bound, gate or criterion changes.
+- 2026-12-29: The region rules are built as pure logic, in `format` 4 (phase 5,
+  step 2, and phase 6, step 2). Added: "What the rules by region replace". A run
+  that is closed now loses what it did after its last backup, also on a live node.
+- 2026-12-29: The backups are built (phase 5, step 4), and nodes on CHOAM take over
+  from one that dies or is cut off (step 5, with shorter leases). A leader waits up
+  to five seconds, not one, for a backup that the map knows to exist. Added: times
+  measured in one process, and what the kill tests do not check.
+- 2026-12-29: The save mark and the putting together of the nodes' parts are built
+  as pure logic, in `format` 5. Added: "Saving a world". No rule on who owns an
+  entity changes.
+- 2026-12-29: Phase 0 is built (PR 537). The text of phase 0 now names
+  `installedView()`, A1 is recorded as verified on Delos 0.5.6, and D13's
+  "switches when it takes that release" is withdrawn, with the reason. No
+  decision of the owner is reworded.
+- 2026-12-29: Regions move between running nodes (phase 6, step 3), on request. A
+  node that has come back after a takeover can get regions again, and a machine can
+  be emptied. Added: "As built" under "Moving a region". No decision changes.
+- 2026-12-29: Nodes write their parts of a save, a world is stopped with a last
+  save, and a new cluster, of another size if need be, begins from it, in `format` 6.
+  Added: "Loading a world". "Entity identifiers" has an exception for a world that
+  begins from a save (owner).

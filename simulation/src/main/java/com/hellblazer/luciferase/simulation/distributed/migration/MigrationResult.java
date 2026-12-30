@@ -25,6 +25,12 @@ import java.util.UUID;
  * Contains success/failure status, timing information, and optional failure reason.
  * Returned by CrossProcessMigration.migrate() as a CompletableFuture&lt;MigrationResult&gt;.
  * <p>
+ * A migration answers its caller even if building its result throws (an {@code Error}, as when memory runs out): the
+ * coordinator then completes with a result it made before the migration ran, which holds only what was known then.
+ * Such a success has its destination and a null {@code latencyMs}. Such a failure has the reason
+ * {@code INTERNAL_ERROR}, whatever made the migration fail; it also answers a request whose refusal as
+ * {@code ALREADY_MIGRATING} threw.
+ * <p>
  * Example usage:
  * <pre>
  * migration.migrate(entityId, source, dest).thenAccept(result -> {
@@ -40,7 +46,8 @@ import java.util.UUID;
  *                     ({@link #outcomeUnknown()})
  * @param entityId     Entity that was migrated
  * @param destProcessId Destination process UUID (null if failed before reaching dest)
- * @param latencyMs    Total migration latency in milliseconds
+ * @param latencyMs    Total migration latency in milliseconds (null for a failure, and for a success whose result
+ *                     could not be built)
  * @param reason       Failure reason (null if successful)
  * @author hal.hildebrand
  */

@@ -129,7 +129,8 @@ public class SpatialIndexProfilerTest {
         reader.start();
         reader.join(30_000);
         stop.set(true);
-        writer.join(5_000);
+        writer.join(10_000);
+        assertFalse(writer.isAlive(), "the writer did not stop");
 
         assertNull(failure.get(),
                    "generateReport() must not throw during active profiling+reset (Luciferase-eu4dc): "

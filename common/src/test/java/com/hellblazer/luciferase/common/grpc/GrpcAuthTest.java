@@ -21,24 +21,33 @@ import com.hellblazer.luciferase.common.testing.TestCredentials;
 import io.grpc.Attributes;
 import io.grpc.ChannelCredentials;
 import io.grpc.Grpc;
+import io.grpc.InsecureChannelCredentials;
+import io.grpc.InsecureServerCredentials;
 import io.grpc.Metadata;
 import io.grpc.MethodDescriptor;
 import io.grpc.ServerCall;
 import io.grpc.ServerCallHandler;
 import io.grpc.ServerCredentials;
 import io.grpc.Status;
+import io.grpc.TlsChannelCredentials;
+import io.grpc.TlsServerCredentials;
 import org.junit.jupiter.api.Test;
 
+import javax.net.ssl.KeyManager;
 import javax.net.ssl.SSLPeerUnverifiedException;
 import javax.net.ssl.SSLSession;
+import javax.net.ssl.X509KeyManager;
 import java.lang.reflect.Proxy;
 import java.security.PrivateKey;
 import java.security.cert.Certificate;
 import java.security.cert.X509Certificate;
+import java.util.List;
 import java.util.Optional;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -68,23 +77,36 @@ class GrpcAuthTest {
     void insecureCredentialsAreCreated() {
         ServerCredentials server = GrpcCredentialFactory.insecureServer();
         ChannelCredentials channel = GrpcCredentialFactory.insecureChannel();
-        assertNotNull(server, "insecure server credentials");
-        assertNotNull(channel, "insecure channel credentials");
+        assertInstanceOf(InsecureServerCredentials.class, server);
+        assertInstanceOf(InsecureChannelCredentials.class, channel);
     }
 
     @Test
     void mtlsCredentialsBuildFromKeyAndCert() throws Exception {
         var key = testKey();
         var cert = testCertificate();
-        assertNotNull(GrpcCredentialFactory.mtlsServer(key, cert), "mTLS server credentials");
-        assertNotNull(GrpcCredentialFactory.mtlsChannel(key, cert), "mTLS channel credentials");
+        var server = assertInstanceOf(TlsServerCredentials.class, GrpcCredentialFactory.mtlsServer(key, cert));
+        assertEquals(TlsServerCredentials.ClientAuth.REQUIRE, server.getClientAuth(), "the client must present a cert");
+        assertPresents(cert, server.getKeyManagers());
+        var channel = assertInstanceOf(TlsChannelCredentials.class, GrpcCredentialFactory.mtlsChannel(key, cert));
+        assertPresents(cert, channel.getKeyManagers());
     }
 
     @Test
     void serverAuthBundlesCredentialsAndInterceptor() throws Exception {
         var bundle = GrpcCredentialFactory.serverAuth(testKey(), testCertificate(), acceptingVerifier("m1"));
-        assertNotNull(bundle.credentials(), "bundle must carry server credentials");
+        var credentials = assertInstanceOf(TlsServerCredentials.class, bundle.credentials());
+        assertEquals(TlsServerCredentials.ClientAuth.REQUIRE, credentials.getClientAuth());
+        assertPresents(testCertificate(), credentials.getKeyManagers());
         assertNotNull(bundle.interceptor(), "bundle must carry the matching interceptor");
+    }
+
+    /** The one member certificate is what the key managers offer. */
+    private static void assertPresents(X509Certificate certificate, List<KeyManager> keyManagers) {
+        var keys = assertInstanceOf(X509KeyManager.class, keyManagers.getFirst());
+        var alias = keys.chooseServerAlias(certificate.getPublicKey().getAlgorithm(), null, null);
+        assertNotNull(alias, "no key for " + certificate.getPublicKey().getAlgorithm());
+        assertArrayEquals(new X509Certificate[] { certificate }, keys.getCertificateChain(alias));
     }
 
     @Test

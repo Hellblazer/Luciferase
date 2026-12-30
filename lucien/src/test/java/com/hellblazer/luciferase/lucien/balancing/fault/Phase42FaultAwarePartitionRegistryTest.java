@@ -216,8 +216,8 @@ class Phase42FaultAwarePartitionRegistryTest {
         public void registerRecovery(UUID partitionId, PartitionRecovery recovery) {}
 
         @Override
-        public java.util.concurrent.CompletableFuture<Boolean> initiateRecovery(UUID partitionId) {
-            return java.util.concurrent.CompletableFuture.completedFuture(true);
+        public java.util.concurrent.CompletableFuture<RecoveryOutcome> attemptRecovery(UUID partitionId) {
+            return java.util.concurrent.CompletableFuture.completedFuture(RecoveryOutcome.SUCCEEDED);
         }
 
         @Override

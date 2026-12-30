@@ -17,6 +17,7 @@
 
 package com.hellblazer.luciferase.simulation.von.transport;
 
+import com.hellblazer.luciferase.common.concurrent.FailureLog;
 import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.simulation.von.TransportVonMessage;
 import org.slf4j.Logger;
@@ -32,6 +33,7 @@ import java.net.SocketException;
 import java.net.SocketTimeoutException;
 import java.util.Collections;
 import java.util.Set;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.RejectedExecutionException;
@@ -89,6 +91,8 @@ public class SocketServer {
      */
     static final int DEFAULT_MAX_CONNECTIONS = 64;
 
+    static final long ACCEPT_BACKOFF_MS = 100;
+
     private final ProcessAddress bindAddress;
     private final Consumer<TransportVonMessage> messageHandler;
     private final ExecutorService executor;
@@ -96,8 +100,15 @@ public class SocketServer {
     private final Clock clock;
     private final long frameDeadlineMs;
     private final Set<Socket> clientSockets = Collections.synchronizedSet(new java.util.HashSet<>());
+    /** Connections closed because their read timeout could not be set: one WARN, then a sum once a minute. */
+    private final FailureLog readTimeoutFailures;
+    /** Connections turned away at the cap: one WARN, then a sum once a minute. */
+    private final FailureLog capRejections;
     private volatile ServerSocket serverSocket;
     private volatile boolean running = false;
+    /** An Error has ended the accept loop: the connections already open are still served. */
+    private volatile boolean acceptEnded = false;
+    private final CountDownLatch stopped = new CountDownLatch(1);
 
     /**
      * Create a SocketServer with the default connection cap ({@value #DEFAULT_MAX_CONNECTIONS}).
@@ -157,6 +168,10 @@ public class SocketServer {
                                                + "(Clock.fixed() does not)", e);
         }
         this.frameDeadlineMs = frameDeadlineMs;
+        this.readTimeoutFailures = FailureLog.oncePerIntervalAtWarn("Setting a connection's read timeout", log,
+                                                                    clock::currentTimeMillis);
+        this.capRejections = FailureLog.oncePerIntervalAtWarn("Admitting a connection under the cap", log,
+                                                              clock::currentTimeMillis);
         this.bindAddress = bindAddress;
         this.messageHandler = messageHandler;
         this.maxConnections = maxConnections;
@@ -216,17 +231,23 @@ public class SocketServer {
                     // inside a frame the frame deadline applies and the failure is a VonWireException (TOO_SLOW).
                     try {
                         clientSocket.setSoTimeout(READ_TIMEOUT_MS);
+                        readTimeoutFailures.succeeded();
                     } catch (SocketException e) {
                         // setSoTimeout can fail if the peer closed immediately after accept;
-                        // close the orphan so it is not leaked (it was not yet tracked).
+                        // close the orphan so it is not leaked (it was not yet tracked). It is this
+                        // connection's failure, not the listener's, so the next one is accepted at once.
+                        readTimeoutFailures.failedWithout("read timeout", "Closing a connection from "
+                        + clientSocket.getRemoteSocketAddress() + " whose read timeout could not be set: "
+                        + bounded(e.getMessage()));
                         clientSocket.close();
-                        throw e;
+                        continue;
                     }
                     // Luciferase-7wzml.69: enforce connection cap — reject excess immediately
                     // so neither a handler thread nor a tracked FD is consumed by the excess socket.
                     if (clientSockets.size() >= maxConnections) {
-                        log.warn("Connection cap reached ({}/{}), closing excess connection from {}",
-                                 clientSockets.size(), maxConnections, clientSocket.getRemoteSocketAddress());
+                        capRejections.failedWithout("cap", "Connection cap reached (" + clientSockets.size() + "/"
+                        + maxConnections + "), closing excess connection from "
+                        + clientSocket.getRemoteSocketAddress());
                         try {
                             clientSocket.close();
                         } catch (IOException closeEx) {
@@ -235,6 +256,7 @@ public class SocketServer {
                         continue;
                     }
                     clientSockets.add(clientSocket);
+                    capRejections.succeeded();
                     log.info("Accepted connection from {}", clientSocket.getRemoteSocketAddress());
                     try {
                         executor.execute(() -> handleClient(clientSocket));
@@ -249,19 +271,55 @@ public class SocketServer {
                         } catch (IOException closeEx) {
                             log.debug("Error closing rejected socket", closeEx);
                         }
+                    } catch (RuntimeException | Error e) {
+                        // No handler will run for this socket, so neither its slot nor its FD may stay held.
+                        clientSockets.remove(clientSocket);
+                        try {
+                            clientSocket.close();
+                        } catch (IOException closeEx) {
+                            log.debug("Error closing unhandled socket", closeEx);
+                        }
+                        throw e;
                     }
                 } catch (SocketException e) {
                     if (running) {
                         log.error("Socket error in accept loop", e);
+                        backOff();
                     }
                     // Normal during shutdown
                 } catch (IOException e) {
                     if (running) {
                         log.error("IO error accepting connection", e);
+                        backOff();
                     }
+                } catch (RuntimeException e) {
+                    log.error("Accept loop failed, accepting goes on: {}", e.getClass().getName(), LogText.loggable(e));
+                    backOff();
+                } catch (Error e) {
+                    acceptEnded = true;
+                    log.error("Accept loop ended by an Error, no more connections are accepted: {}",
+                              e.getClass().getName(), LogText.loggable(e));
+                    throw e;
                 }
             }
         });
+    }
+
+    /**
+     * Wait out {@value #ACCEPT_BACKOFF_MS} ms of the clock, or until shutdown, after a failed accept: a failure that
+     * persists must not spin the loop.
+     */
+    private void backOff() {
+        var until = clock.nanoTime() + TimeUnit.MILLISECONDS.toNanos(ACCEPT_BACKOFF_MS);
+        try {
+            while (running && clock.nanoTime() - until < 0) {
+                if (stopped.await(10, TimeUnit.MILLISECONDS)) {
+                    return;
+                }
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
     }
 
     /**
@@ -316,6 +374,13 @@ public class SocketServer {
             if (running) {
                 log.error("IO error reading from client {}", clientSocket.getRemoteSocketAddress(), e);
             }
+        } catch (RuntimeException e) {
+            log.error("Reading from client {} failed, closing connection: {}", clientSocket.getRemoteSocketAddress(),
+                      e.getClass().getName(), LogText.loggable(e));
+        } catch (Error e) {
+            log.error("Reading from client {} ended by an Error: {}", clientSocket.getRemoteSocketAddress(),
+                      e.getClass().getName(), LogText.loggable(e));
+            throw e;
         } finally {
             clientSockets.remove(clientSocket);
             try {
@@ -342,6 +407,7 @@ public class SocketServer {
     public void shutdown() throws IOException {
         log.info("Shutting down SocketServer on {}", bindAddress.toUrl());
         running = false;
+        stopped.countDown();
 
         if (serverSocket != null && !serverSocket.isClosed()) {
             serverSocket.close();
@@ -388,7 +454,7 @@ public class SocketServer {
      * @return true if accepting connections
      */
     public boolean isRunning() {
-        return running;
+        return running && !acceptEnded;
     }
 
     /**

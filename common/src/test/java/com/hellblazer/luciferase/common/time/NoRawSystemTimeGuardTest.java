@@ -81,12 +81,6 @@ class NoRawSystemTimeGuardTest {
     static {
         // The system clock itself: it is where the platform's time is read for everyone else.
         ALLOWED.put("common/com/hellblazer/luciferase/common/time/Clock.java", 3);
-        // The public constructor without a timestamp; the manager itself passes its clock's reading to the other one.
-        ALLOWED.put("lucien/com/hellblazer/luciferase/lucien/DeferredSubdivisionManager.java", 1);
-        // The public constructor without a timestamp or clock; its javadoc points at the two that take one.
-        ALLOWED.put("lucien/com/hellblazer/luciferase/lucien/forest/ghost/GhostEntityHalo.java", 1);
-        // The builder's default time source; withClock and withTimeSource replace it.
-        ALLOWED.put("lucien/com/hellblazer/luciferase/lucien/balancing/fault/ForestMonitor.java", 1);
         // Thread CPU time, a profiling measurement that no Clock supplies.
         ALLOWED.put("lucien/com/hellblazer/luciferase/lucien/profiler/SpatialIndexProfiler.java", 2);
     }

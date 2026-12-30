@@ -184,7 +184,7 @@ public class SpatialIndexTest {
         assertEquals(2, stats.nodeCount()); // Two different positions
         assertEquals(3, stats.entityCount()); // Three entities total
         assertEquals(3, stats.totalEntityReferences()); // No spanning yet
-        assertTrue(stats.maxDepth() >= 0);
+        assertEquals(15, stats.maxDepth()); // every entity was inserted at level 15
 
         System.out.println("Stats: " + stats);
         System.out.println("Average entities per node: " + stats.averageEntitiesPerNode());

@@ -221,72 +221,25 @@ class ESVTRenderPipelineTest {
 
     @Test
     void testVoxelToWorldCoordinateMapping() {
-        System.out.println("\n=== Voxel to World Coordinate Mapping Test ===\n");
+        // A 32 grid on a world of size 400 centered on the origin: a voxel is 12.5 wide and voxel v is at v * 12.5 - 200
+        assertRendersVoxelAt(new Point3i(0, 0, 0), -200.0);
+        assertRendersVoxelAt(new Point3i(16, 16, 16), 0.0);
+        assertRendersVoxelAt(new Point3i(31, 31, 31), 187.5);
+    }
 
-        // Create voxels at known positions and verify they render at expected world positions
-        // Using resolution=32, worldSize=400
+    private void assertRendersVoxelAt(Point3i voxel, double world) {
+        var bridge = new ESVTBridge();
+        bridge.buildAndChain(List.of(voxel), 5, 32);
 
-        // Single voxel at origin (0,0,0)
-        var originVoxels = List.of(new Point3i(0, 0, 0));
-        var bridge1 = new ESVTBridge();
-        bridge1.buildAndChain(originVoxels, 5, 32);
+        var renderer = new ESVTNodeMeshRenderer(bridge.getData());
+        var meshes = collectMeshViews(renderer.renderLeaves(ESVTNodeMeshRenderer.ColorScheme.TET_TYPE, 1.0));
 
-        var renderer1 = new ESVTNodeMeshRenderer(bridge1.getData());
-        var group1 = renderer1.renderLeaves(ESVTNodeMeshRenderer.ColorScheme.TET_TYPE, 1.0);
-        var meshes1 = collectMeshViews(group1);
-
-        System.out.printf("Voxel at (0,0,0):%n");
-        if (!meshes1.isEmpty()) {
-            var m = meshes1.get(0);
-            System.out.printf("  Renders at: (%.1f, %.1f, %.1f)%n",
-                m.getTranslateX(), m.getTranslateY(), m.getTranslateZ());
-            // Voxel at (0,0,0) in a 32-grid with worldSize=400 centered at origin:
-            // worldX = 0 * (400/32) - 200 = -200
-            System.out.printf("  Expected: around (-200, -200, -200) or similar%n");
-        } else {
-            System.out.println("  No meshes rendered (voxel may be outside S0)");
-        }
-
-        // Single voxel at center (16,16,16)
-        var centerVoxels = List.of(new Point3i(16, 16, 16));
-        var bridge2 = new ESVTBridge();
-        bridge2.buildAndChain(centerVoxels, 5, 32);
-
-        var renderer2 = new ESVTNodeMeshRenderer(bridge2.getData());
-        var group2 = renderer2.renderLeaves(ESVTNodeMeshRenderer.ColorScheme.TET_TYPE, 1.0);
-        var meshes2 = collectMeshViews(group2);
-
-        System.out.printf("%nVoxel at (16,16,16):%n");
-        if (!meshes2.isEmpty()) {
-            var m = meshes2.get(0);
-            System.out.printf("  Renders at: (%.1f, %.1f, %.1f)%n",
-                m.getTranslateX(), m.getTranslateY(), m.getTranslateZ());
-            // Voxel at (16,16,16) in a 32-grid:
-            // worldX = 16 * (400/32) - 200 = 200 - 200 = 0
-            System.out.printf("  Expected: around (0, 0, 0)%n");
-        } else {
-            System.out.println("  No meshes rendered");
-        }
-
-        // Single voxel at far corner (31,31,31)
-        var cornerVoxels = List.of(new Point3i(31, 31, 31));
-        var bridge3 = new ESVTBridge();
-        bridge3.buildAndChain(cornerVoxels, 5, 32);
-
-        var renderer3 = new ESVTNodeMeshRenderer(bridge3.getData());
-        var group3 = renderer3.renderLeaves(ESVTNodeMeshRenderer.ColorScheme.TET_TYPE, 1.0);
-        var meshes3 = collectMeshViews(group3);
-
-        System.out.printf("%nVoxel at (31,31,31):%n");
-        if (!meshes3.isEmpty()) {
-            var m = meshes3.get(0);
-            System.out.printf("  Renders at: (%.1f, %.1f, %.1f)%n",
-                m.getTranslateX(), m.getTranslateY(), m.getTranslateZ());
-            // Voxel at (31,31,31):
-            // worldX = 31 * (400/32) - 200 ≈ 387.5 - 200 = 187.5
-            System.out.printf("  Expected: around (187.5, 187.5, 187.5)%n");
-        } else {
-            System.out.println("  No meshes rendered");
+        assertFalse(meshes.isEmpty(), "the voxel " + voxel + " renders");
+        for (var mesh : meshes) {
+            assertEquals(world, mesh.getTranslateX(), 1e-9, "x of " + voxel);
+            assertEquals(world, mesh.getTranslateY(), 1e-9, "y of " + voxel);
+            assertEquals(world, mesh.getTranslateZ(), 1e-9, "z of " + voxel);
+            assertEquals(12.5, mesh.getScaleX(), 1e-9, "size of " + voxel);
         }
     }
 

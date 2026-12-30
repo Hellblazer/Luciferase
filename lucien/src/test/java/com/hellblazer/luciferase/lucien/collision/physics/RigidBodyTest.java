@@ -6,8 +6,10 @@ package com.hellblazer.luciferase.lucien.collision.physics;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import javax.vecmath.AxisAngle4f;
 import javax.vecmath.Matrix3f;
 import javax.vecmath.Point3f;
+import javax.vecmath.Quat4f;
 import javax.vecmath.Vector3f;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -155,6 +157,49 @@ public class RigidBodyTest {
         assertEquals(0, velocity.z, 0.001f);
     }
     
+    @Test
+    void aBodyWithNoSpinKeepsItsOrientation() {
+        var turned = new Quat4f();
+        turned.set(new AxisAngle4f(1, 2, 3, 0.7f));
+        body.setOrientation(turned);
+        body.setLinearVelocity(new Vector3f(1, 0, 0));
+
+        for (int i = 0; i < 10; i++) {
+            body.integrate(0.016f);
+        }
+
+        var orientation = body.getOrientation();
+        assertTrue(orientation.epsilonEquals(turned, 1e-6f), orientation + " from " + turned);
+    }
+
+    @Test
+    void aSpinningBodyTurnsByItsSpinTimesTheTime() {
+        var start = new Quat4f();
+        start.set(new AxisAngle4f(1, 0, 0, (float) (Math.PI / 2)));
+        var spin = new Vector3f(0.3f, -0.2f, 1.1f); // about an axis of the world, radians a second
+        body.setAngularDamping(0);
+        for (var steps : new int[] { 1, 100 }) {
+            body.setOrientation(start);
+            body.setAngularVelocity(spin);
+            var dt = 0.01f;
+
+            for (int i = 0; i < steps; i++) {
+                body.integrate(dt);
+                var q = body.getOrientation();
+                assertEquals(1, q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w, 1e-5f, "of length one: " + q);
+            }
+
+            var turn = new Matrix3f();
+            turn.set(new AxisAngle4f(spin.x, spin.y, spin.z, spin.length() * steps * dt));
+            var from = new Matrix3f();
+            from.set(start);
+            turn.mul(from); // the spin is in the world, so it comes after where the body already was
+            var now = new Matrix3f();
+            now.set(body.getOrientation());
+            assertTrue(now.epsilonEquals(turn, 1e-4f), steps + " steps: " + now + " not " + turn);
+        }
+    }
+
     @Test
     void testOrientationIntegration() {
         // Set angular velocity

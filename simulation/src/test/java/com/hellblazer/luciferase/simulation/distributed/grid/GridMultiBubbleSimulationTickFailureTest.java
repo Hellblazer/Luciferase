@@ -17,15 +17,23 @@
 
 package com.hellblazer.luciferase.simulation.distributed.grid;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import com.hellblazer.luciferase.simulation.behavior.FlockingBehavior;
 import com.hellblazer.luciferase.simulation.config.WorldBounds;
+import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
 import org.junit.jupiter.api.Test;
 
 import java.time.Duration;
+import org.slf4j.LoggerFactory;
 
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -129,6 +137,38 @@ class GridMultiBubbleSimulationTickFailureTest {
                 .during(Duration.ofMillis(200))
                 .atMost(Duration.ofSeconds(2))
                 .until(() -> sim.getTickFailureCount() == failuresAtBreak);
+        }
+    }
+
+    @Test
+    void ticksThatKeepFailingAreLoggedOnceBeforeTheCircuitBreaks() {
+        var config = GridConfiguration.DEFAULT_2X2;
+        var logger = (Logger) LoggerFactory.getLogger(GridMultiBubbleSimulation.class);
+        var appender = new ListAppender<ILoggingEvent>();
+        appender.list = new CopyOnWriteArrayList<>();
+        appender.start();
+        logger.addAppender(appender);
+        try (var sim = new GridMultiBubbleSimulation(config, 50, WorldBounds.DEFAULT, new AlwaysThrowingFlocking())) {
+            sim.start();
+            await("circuit-break to FAILED").atMost(Duration.ofSeconds(10)).until(sim::isFailed);
+            sim.stop();
+
+            var errors = appender.list.stream()
+                                      .filter(e -> e.getLevel() == Level.ERROR)
+                                      .map(ILoggingEvent::getFormattedMessage)
+                                      .toList();
+            assertEquals(2, errors.size(), errors.toString());
+            assertEquals("Simulation tick failed (lifetime failures=1, consecutive=1/"
+                         + GridMultiBubbleSimulation.MAX_CONSECUTIVE_TICK_FAILURES + ")", errors.get(0));
+            assertTrue(errors.get(1).contains("circuit-break"), errors.toString());
+            var halt = appender.list.stream()
+                                    .filter(e -> e.getFormattedMessage().contains("circuit-break"))
+                                    .findFirst()
+                                    .orElseThrow();
+            assertNotNull(halt.getThrowableProxy(), "the halt carries what it halted on");
+            assertEquals(IllegalStateException.class.getName(), halt.getThrowableProxy().getClassName());
+        } finally {
+            logger.detachAppender(appender);
         }
     }
 

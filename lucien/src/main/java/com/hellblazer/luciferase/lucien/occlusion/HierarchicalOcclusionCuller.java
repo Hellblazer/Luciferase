@@ -482,6 +482,12 @@ public class HierarchicalOcclusionCuller<Key extends SpatialKey<Key>, ID extends
         entitiesNeedingUpdate.remove(entityId);
     }
 
+    /** What puts the needs-an-update flag of {@code entityId} back as it is now. */
+    Runnable snapshotEntity(ID entityId) {
+        return entitiesNeedingUpdate.contains(entityId) ? () -> entitiesNeedingUpdate.add(entityId)
+                                                        : () -> entitiesNeedingUpdate.remove(entityId);
+    }
+
     void forgetAllEntities() {
         entitiesNeedingUpdate.clear();
     }

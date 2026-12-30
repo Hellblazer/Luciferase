@@ -37,16 +37,17 @@ extends AbstractTreeVisitor<Key, ID, Content> {
     private final List<EntityMatch<Key, ID, Content>> collectedEntities = new ArrayList<>();
     private final Predicate<Content>                  contentFilter;
     private final int                                 maxResults;
+    private final boolean                             collectsAll;
 
     /**
-     * Create a collector that collects all entities.
+     * Create a collector that collects all entities, those without content included.
      */
     public EntityCollectorVisitor() {
-        this(content -> true, Integer.MAX_VALUE);
+        this(content -> true, Integer.MAX_VALUE, true);
     }
 
     /**
-     * Create a collector with a content filter.
+     * Create a collector with a content filter. The filter is asked about content: an entity without any matches none.
      *
      * @param contentFilter predicate to filter content
      */
@@ -61,8 +62,13 @@ extends AbstractTreeVisitor<Key, ID, Content> {
      * @param maxResults    maximum number of results to collect
      */
     public EntityCollectorVisitor(Predicate<Content> contentFilter, int maxResults) {
+        this(contentFilter, maxResults, false);
+    }
+
+    private EntityCollectorVisitor(Predicate<Content> contentFilter, int maxResults, boolean collectsAll) {
         this.contentFilter = contentFilter;
         this.maxResults = maxResults;
+        this.collectsAll = collectsAll;
         this.visitEntities = true;
     }
 
@@ -115,7 +121,7 @@ extends AbstractTreeVisitor<Key, ID, Content> {
             return;
         }
 
-        if (content != null && contentFilter.test(content)) {
+        if (collectsAll || content != null && contentFilter.test(content)) {
             collectedEntities.add(new EntityMatch<>(entityId, content, nodeIndex, level));
         }
     }

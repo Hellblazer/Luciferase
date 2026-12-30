@@ -16,6 +16,7 @@
  */
 package com.hellblazer.luciferase.lucien.tetree;
 
+import com.hellblazer.luciferase.lucien.Constants;
 import com.hellblazer.luciferase.lucien.SpatialIndex;
 import com.hellblazer.luciferase.lucien.VolumeBounds;
 import com.hellblazer.luciferase.lucien.entity.EntityID;
@@ -209,15 +210,19 @@ public class RangeQueryVisitor<ID extends EntityID, Content>
      * Check if a node intersects the query bounds.
      */
     private boolean nodeIntersectsBounds(TetreeKey<? extends TetreeKey<?>> nodeKey, VolumeBounds bounds) {
-        var tet = Tet.tetrahedron(nodeKey);
-        return tet.intersects12DOP(bounds.minX(), bounds.minY(), bounds.minZ(), bounds.maxX(), bounds.maxY(),
-                                   bounds.maxZ());
+        return Tetree.nodeIntersectsBox(nodeKey, bounds.minX(), bounds.minY(), bounds.minZ(), bounds.maxX(),
+                                        bounds.maxY(), bounds.maxZ());
     }
     
     /**
      * Check if a node is completely contained within the query bounds.
      */
     private boolean nodeContainedInBounds(TetreeKey<? extends TetreeKey<?>> nodeKey, VolumeBounds bounds) {
+        if (Tetree.isRootCube(nodeKey)) {
+            var edge = Constants.lengthAtLevel((byte) 0);
+            return bounds.minX() <= 0 && bounds.minY() <= 0 && bounds.minZ() <= 0 && bounds.maxX() >= edge
+            && bounds.maxY() >= edge && bounds.maxZ() >= edge;
+        }
         var tet = Tet.tetrahedron(nodeKey);
         
         // Get the actual tetrahedron vertices

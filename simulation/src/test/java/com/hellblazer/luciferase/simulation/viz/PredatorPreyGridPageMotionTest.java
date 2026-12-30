@@ -1046,11 +1046,14 @@ class PredatorPreyGridPageMotionTest {
         var renders = play("{ frames: 80, arrival: (k) => k >= 40 && k <= 45 ? 1000 + 50 * 45 : 1000 + 50 * k, "
                            + "entities: one((k) => [2 * k, 0, 0]) }");
         double landed = 1000 + 50 * 45;
+        int checked = 0;
         for (var r : renders) {
             if (r.now() > landed + 700) {
+                checked++;
                 assertEquals((r.now() - 1000) / 25 - 4, r.head(), 2.0, "back on the delay at " + r.now());
             }
         }
+        assertTrue(checked > 0, "no render came late enough to be checked");
     }
 
     @Test

@@ -74,29 +74,129 @@ message EntityStateRecord {
 message MoveRecord {
     string entity_id = 1;
     uint64 version = 2;
-    MemberDigest source = 3;
-    MemberDigest target = 4;
-    BubbleId target_bubble = 5;
+    BubbleId region = 3;                    // the one it leaves, which the sender hosts
+    uint64 epoch = 4;                       // of that region
+    BubbleId target = 5;
     EntityStateRecord state = 6;
-    SourceRun source_run = 7;
 }
 
 message RemovalRecord {
     string entity_id = 1;
     uint64 version = 2;
+    BubbleId region = 3;                    // the one that the map has it in, which the sender hosts
+    uint64 epoch = 4;                       // of that region
 }
 
-message PlacementChange {
-    MemberDigest lost = 1;
-    SourceRun source_run = 2;
+// The sender owns the entity and has its state. `version` is the handover version, the one that the move produced
+// whose state was awaited.
+message ArrivalRecord {
+    string entity_id = 1;
+    uint64 version = 2;
 }
 
-// A seed entry of a batch 0 (no `change`), a reassignment's change, or an entry of the placement map.
+// The sender owes the state and does not have it any more.
+message ReleaseRecord {
+    string entity_id = 1;
+    uint64 version = 2;
+}
+
+// The sender has applied no batch of `node` for longer than a lease lasts. It counts only if `run` and `beats`, the
+// number of applied batches of that run, are those of the map at its place in the log.
+message SilentRecord {
+    MemberDigest node = 1;
+    fixed64 run = 2;
+    uint64 beats = 3;
+    bool by_operator = 4;                   // counts at once, whatever `beats` says
+}
+
+// A seed entry of a batch 0, or an entry of the placement map.
 message PlacementRecord {
     BubbleId bubble = 1;
     CellKey cell = 2;
     MemberDigest node = 3;
-    PlacementChange change = 4;
+    HostingRecord hosting = 4;              // in a checkpoint only
+}
+
+// One backup of a run, named by its tick. `height` is that of the maps in it.
+message BackupRecord {
+    uint64 tick = 1;
+    uint64 height = 2;
+}
+
+// The host waits for the region's state from `run` of `from`. `held`: that run is closed, and the state is in
+// `backup`; without one the host goes on from what the maps hold.
+message RegionWaitRecord {
+    MemberDigest from = 1;
+    fixed64 run = 2;
+    uint64 epoch = 3;
+    uint64 height = 4;
+    bool held = 5;
+    BackupRecord backup = 6;
+}
+
+message HostingRecord {
+    SourceRun run = 1;                      // empty: the host has not opened a run
+    uint64 epoch = 2;
+    RegionWaitRecord awaited = 3;
+}
+
+message RegionEpoch {
+    BubbleId region = 1;
+    uint64 epoch = 2;
+}
+
+// The entity is in another region than the map says.
+message CorrectionRecord {
+    string entity_id = 1;
+    uint64 version = 2;
+    BubbleId region = 3;
+}
+
+message RegionMoveRecord {
+    MemberDigest target = 1;
+    repeated RegionEpoch regions = 2;
+    repeated CorrectionRecord corrections = 3;
+}
+
+message TakenRegion {
+    BubbleId region = 1;
+    MemberDigest target = 2;
+    bool arrived = 3;                       // the backup has the region at its present epoch
+}
+
+message OwedState {
+    string entity_id = 1;
+    uint64 version = 2;
+    EntityStateRecord state = 3;
+}
+
+message TakeoverRecord {
+    MemberDigest node = 1;
+    fixed64 run = 2;
+    BackupRecord backup = 3;                // absent: none was found
+    repeated TakenRegion regions = 4;
+    repeated CorrectionRecord corrections = 5;
+    repeated OwedState states = 6;
+}
+
+message RegionItemsRecord {
+    BackupRecord confirmed = 1;
+    repeated RegionEpoch arrivals = 2;
+    RegionMoveRecord move = 3;
+    repeated TakeoverRecord takeovers = 4;
+}
+
+message ConfirmedBackup {
+    fixed64 run = 1;
+    BackupRecord backup = 2;
+}
+
+// What a batch says about the whole world.
+enum WorldMark {
+    MARK_NONE = 0;
+    MARK_SAVE = 1;                               // every node writes down its part of the world here
+    MARK_STOP = 2;                               // the same, and no node runs an entity from here on
+    MARK_GO_ON = 3;                              // they run again
 }
 
 message BatchRecord {
@@ -111,6 +211,100 @@ message BatchRecord {
     repeated MoveRecord moves = 9;
     repeated RemovalRecord removals = 10;
     uint64 seen = 11;
+    repeated ArrivalRecord arrivals = 12;
+    repeated ReleaseRecord releases = 13;
+    repeated SilentRecord silent = 14;
+    RegionItemsRecord regions = 15;
+    reserved 16;                            // format 5: whether it is a save mark
+    WorldMark mark = 17;
+    MemberDigest loads = 18;                // batch 0 with a seed only: the save that fills the regions
+}
+
+// The state message. It goes from the node that gave the entity away to its owner and is not in the log. Either
+// `state` or `removed` is set. `format` is that of the batches.
+message HandoverStateRecord {
+    uint32 format = 1;
+    string entity_id = 2;
+    uint64 version = 3;
+    EntityStateRecord state = 4;
+    bool removed = 5;
+}
+
+// An entity in a region's state. `version` is 0 for one that never moved. `removing`: its removal was undecided.
+message ResidentRecord {
+    string entity_id = 1;
+    uint64 version = 2;
+    EntityStateRecord state = 3;
+    bool removing = 4;
+}
+
+message RegionStateRecord {
+    BubbleId region = 1;
+    uint64 epoch = 2;
+    repeated ResidentRecord entities = 3;
+}
+
+// All that a run held at one tick.
+message BackupStateRecord {
+    MemberDigest node = 1;
+    fixed64 run = 2;
+    BackupRecord name = 3;
+    repeated RegionStateRecord regions = 4;
+    repeated RegionStateRecord given = 5;
+    repeated HandoverStateRecord states = 6;
+}
+
+// The sender keeps this backup of the receiver's.
+message BackupKeptRecord {
+    fixed64 run = 1;
+    BackupRecord name = 2;
+}
+
+// Who has a backup of the closed run: that of the name, or without one the newest?
+message BackupAskRecord {
+    MemberDigest node = 1;
+    fixed64 run = 2;
+    BackupRecord name = 3;
+}
+
+message BackupAnswerRecord {
+    MemberDigest node = 1;
+    fixed64 run = 2;
+    BackupRecord name = 3;                  // as asked
+    BackupStateRecord backup = 4;           // absent: the sender has none
+}
+
+// What the sender had of a region that the log has given to the receiver. `run` is the sender's.
+message RegionGivenRecord {
+    fixed64 run = 1;
+    RegionStateRecord state = 2;
+}
+
+// An operator wants the receiver to give these regions of its own to `target`.
+message RegionAskRecord {
+    MemberDigest target = 1;
+    repeated RegionEpoch regions = 2;
+}
+
+// What one node sends another beside the log. `format` is that of the batches.
+message NodeMessageRecord {
+    uint32 format = 1;
+    oneof message {
+        HandoverStateRecord state = 2;
+        BackupStateRecord backup = 3;
+        BackupKeptRecord kept = 4;
+        BackupAskRecord ask = 5;
+        BackupAnswerRecord answer = 6;
+        RegionGivenRecord given = 7;
+        RegionAskRecord give = 8;
+    }
+}
+
+// The owner waits for the state that `from` owes it. `version` is the handover version.
+message WaitRecord {
+    MemberDigest from = 1;
+    uint64 version = 2;
+    fixed64 run = 3;
 }
 
 message OwnedRecord {
@@ -120,6 +314,7 @@ message OwnedRecord {
     uint64 version = 4;
     MemberDigest creator = 5;
     EntityStateRecord state = 6;
+    WaitRecord awaited = 7;                 // absent: the owner waits for nothing
 }
 
 message TombstoneRecord {
@@ -142,6 +337,9 @@ message NodeRunRecord {
     uint64 applied_through_seen = 5;
     repeated AppliedAbove above = 6;
     repeated fixed64 closed = 7;
+    MemberDigest silent_by = 8;             // absent: no entry stands against the node since its last beat
+    MemberDigest evicted_by = 9;            // absent: not evicted. Present: `run` is closed too
+    repeated ConfirmedBackup confirmed = 10;
 }
 
 message Checkpoint {
@@ -150,4 +348,13 @@ message Checkpoint {
     repeated TombstoneRecord tombstones = 3;
     repeated NodeRunRecord nodes = 4;
     repeated PlacementRecord placement = 5;
+    bool standing = 6;                      // no node runs an entity
+    MemberDigest loaded = 7;                // the save the world began from; absent if it began empty
+    repeated LoadingRecord loading = 8;     // absent: the world is not being loaded
+}
+
+// A region that is to be filled from the save, and is not in a confirmed backup of its host yet.
+message LoadingRecord {
+    BubbleId region = 1;
+    uint64 height = 2;                      // of the block that seeded it
 }

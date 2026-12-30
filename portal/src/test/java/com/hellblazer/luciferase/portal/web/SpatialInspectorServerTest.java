@@ -505,10 +505,17 @@ class SpatialInspectorServerTest {
      * stop() must shut down the reaper executor cleanly (no exception, no thread leak).
      */
     @Test
-    void stopShutsDownReaperCleanly() {
+    void stopShutsDownReaperCleanly() throws Exception {
         var server = new SpatialInspectorServer(0);
+        var field = SpatialInspectorServer.class.getDeclaredField("reaperExecutor");
+        field.setAccessible(true);
+        var reaper = (java.util.concurrent.ExecutorService) field.get(server);
+        assertFalse(reaper.isShutdown());
+
         // stop() should not throw even with an idle executor
         assertDoesNotThrow(server::stop);
+
+        assertTrue(reaper.isTerminated(), "stop() leaves no reaper thread behind");
     }
 
     // ========== .218: Bulk-Insert and Per-Session Entity Cap Tests ==========

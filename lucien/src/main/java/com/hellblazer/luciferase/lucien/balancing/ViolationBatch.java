@@ -29,6 +29,8 @@ import java.util.List;
  * minting a parallel type.
  *
  * @param <Key> the spatial key type (MortonKey, TetreeKey, etc.)
+ * @param missingRanks the ranks the sender knows its violations may be short of: it, or a rank whose batch reached it,
+ *                     did not hear from them
  * @author hal.hildebrand
  */
 public record ViolationBatch<Key extends SpatialKey<Key>>(
@@ -36,9 +38,17 @@ public record ViolationBatch<Key extends SpatialKey<Key>>(
     int responderRank,
     int roundNumber,
     List<TwoOneBalanceChecker.BalanceViolation<Key>> violations,
-    long timestamp
+    long timestamp,
+    List<Integer> missingRanks
 ) {
     public ViolationBatch {
         violations = List.copyOf(violations);
+        missingRanks = List.copyOf(missingRanks);
+    }
+
+    /** A batch whose sender knows of no rank it is short of. */
+    public ViolationBatch(int requesterRank, int responderRank, int roundNumber,
+                          List<TwoOneBalanceChecker.BalanceViolation<Key>> violations, long timestamp) {
+        this(requesterRank, responderRank, roundNumber, violations, timestamp, List.of());
     }
 }

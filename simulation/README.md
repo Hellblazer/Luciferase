@@ -42,6 +42,14 @@ animator.close();
 
 - `spatial.Cursor` provides `getLocation()`, `moveBy`, `moveTo` and neighbor queries, and is backed by the spatial index.
 
+### Saving and Loading a World
+
+`PredatorPreyGridSimulation.save(folder)` writes the whole world between two ticks: every entity with its state, every bubble with its cell and identifier, the tick, the settings and the population counts. `PredatorPreyGridSimulation.load(folder)` goes on from there. A loaded run is the saved run bit for bit, as long as the behaviour code is the same.
+
+A save is a folder with a manifest (`world.pb`, written last) and a part (`part-0.pb`); the format is in `grpc/src/main/proto/lucien/world.proto`. Loading checks the format number, checksums and counts, and refuses a save that is damaged, unfinished or of another format. Only this one-process simulation can be saved; a world on several nodes cannot yet.
+
+The demo saves when it stops with `-Dpredatorprey.save=<folder>` and goes on from a save with `-Dpredatorprey.load=<folder>`.
+
 ### Deterministic Testing
 
 Clock injection lets tests control time. The `Clock` interface lives in the `common` module (`com.hellblazer.luciferase.common.time.Clock`). `Clock.system()` delegates to the system clock; `Clock.fixed(long)` does not support `nanoTime()`.
@@ -81,7 +89,7 @@ Main source packages (under `com.hellblazer.luciferase.simulation`): `animation`
 
 ## Dependencies
 
-- PrimeMover 1.0.6: discrete event simulation (`RealTimeController`, `Kronos`, `@Entity`).
+- PrimeMover 1.2.0: discrete event simulation (`RealTimeController`, `Kronos`, `@Entity`).
 - Lucien: `Tetree` spatial indexing, the `GhostBoundaryDetector` and `GhostCoordinator` ghost layer, and `Forest` multi-tree support.
 - common: the `Clock` interface.
 

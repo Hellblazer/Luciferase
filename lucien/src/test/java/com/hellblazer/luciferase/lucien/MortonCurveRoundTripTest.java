@@ -283,7 +283,8 @@ public class MortonCurveRoundTripTest {
         // Test some larger values
         var largeMorton = MortonCurve.encode(1000, 1000, 1000);
         var largeLevel = Constants.toLevel(largeMorton);
-        assertTrue(largeLevel >= 0 && largeLevel <= MortonCurve.MAX_REFINEMENT_LEVEL, "Level should be in valid range");
+        // 1000 needs 10 bits, and toLevel gives the level MAX - bits + 3
+        assertEquals(14, largeLevel, "Morton code of (1000, 1000, 1000) should be level 14");
     }
 
     /**

@@ -18,6 +18,8 @@ package com.hellblazer.sentry;
 
 import com.hellblazer.luciferase.geometry.HilbertCurveComparator;
 import org.junit.jupiter.api.Test;
+import java.util.HashSet;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 
 import javax.vecmath.Point3f;
 import java.util.ArrayList;
@@ -55,7 +57,7 @@ public class CachedHilbertSortingTest {
             p.add(center);
             HilbertVertex hv = new HilbertVertex(p);
             hv.setHilbertComparator(comparator);
-            grid.track(p, entropy);
+            grid.track(hv, entropy);
             sites.add(hv);
         }
         
@@ -72,6 +74,13 @@ public class CachedHilbertSortingTest {
         // Test 3: With regular Hilbert sorting (no caching)
         List<Vertex> regularVertices = new ArrayList<>(sites);
         long withRegularSorting = testWithRegularHilbertSorting(grid, regularVertices, entropy, comparator);
+        
+        // the mesh is of the moved sites themselves
+        var held = new ArrayList<Vertex>();
+        grid.forEach(held::add);
+        assertEquals(new HashSet<Vertex>(sites), new HashSet<>(held));
+        TetrahedralizationInvariants.assertWellFormed(grid, sites.size());
+        TetrahedralizationInvariants.assertDelaunay(grid);
         
         System.out.printf("Without sorting: %.3f ms/iteration%n", withoutSorting / 1_000_000.0);
         System.out.printf("With cached Hilbert sorting: %.3f ms/iteration%n", withCachedSorting / 1_000_000.0);
@@ -94,7 +103,7 @@ public class CachedHilbertSortingTest {
             }
             
             // Rebuild without sorting
-            grid.rebuild(entropy);
+            grid.rebuild(new ArrayList<>(sites), entropy);
         }
         
         return (System.nanoTime() - startTime) / iterations;
@@ -117,7 +126,7 @@ public class CachedHilbertSortingTest {
             Collections.sort(sites);
             
             // Rebuild
-            grid.rebuild(entropy);
+            grid.rebuild(new ArrayList<>(sites), entropy);
         }
         
         return (System.nanoTime() - startTime) / iterations;
@@ -140,7 +149,7 @@ public class CachedHilbertSortingTest {
             Collections.sort(sites, comparator);
             
             // Rebuild
-            grid.rebuild(entropy);
+            grid.rebuild(new ArrayList<>(sites), entropy);
         }
         
         return (System.nanoTime() - startTime) / iterations;
@@ -196,6 +205,10 @@ public class CachedHilbertSortingTest {
             }
             long regularTime = System.nanoTime() - regularStart;
             
+            // the cached index orders the points as the comparator does
+            assertEquals(regularVertices.stream().map(Point3f::new).toList(),
+                         cachedVertices.stream().map(Point3f::new).toList());
+            
             System.out.printf("Size %4d: Cached %.3f μs/sort, Regular %.3f μs/sort, Speedup %.2fx%n",
                 size,
                 cachedTime / (sortIterations * 1000.0),
@@ -222,9 +235,11 @@ public class CachedHilbertSortingTest {
         // Should be able to sort without issues
         Collections.sort(mixed);
         
-        // Verify order is consistent
-        for (int i = 1; i < mixed.size(); i++) {
-            assert mixed.get(i-1).compareTo(mixed.get(i)) <= 0;
+        // the HilbertVertex keys on its curve and the plain vertices on Morton code (0 for all of these, so they order
+        // by coordinates): the plain ones come first
+        assertEquals(List.of(new Vertex(0.1f, 0.2f, 0.3f), new Vertex(0.7f, 0.8f, 0.9f), hv), mixed);
+        for (var other : mixed) {
+            assertEquals(Integer.signum(other.compareTo(hv)), -Integer.signum(hv.compareTo(other)));
         }
     }
 }

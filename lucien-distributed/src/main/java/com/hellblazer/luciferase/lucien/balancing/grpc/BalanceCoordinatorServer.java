@@ -241,7 +241,9 @@ public class BalanceCoordinatorServer extends BalanceCoordinatorGrpc.BalanceCoor
                     .setResponderRank(balanceProvider.getCurrentRank())
                     .setResponderTreeId(request.getRequesterTreeId())
                     .setRoundNumber(request.getRoundNumber())
-                    .setTimestamp(clock.currentTimeMillis());
+                    .setTimestamp(clock.currentTimeMillis())
+                    // an answer over the cap has been refused above, so no element is cut from this one
+                    .setComplete(balanceProvider.answersEveryAskedCell(request));
 
                 // Add ghost elements
                 for (var element : ghostElements) {
@@ -423,6 +425,21 @@ public class BalanceCoordinatorServer extends BalanceCoordinatorGrpc.BalanceCoor
         if (rejectRank("responder_rank", request.getResponderRank(), responseObserver)) {
             return;
         }
+        if (request.getMissingRanksCount() > MAX_VIOLATIONS) {
+            rejectedCount.incrementAndGet();
+            log.warn("Rejecting violation exchange from rank {}: {} missing ranks exceeds cap {}",
+                     request.getRequesterRank(), request.getMissingRanksCount(), MAX_VIOLATIONS);
+            responseObserver.onError(Status.INVALID_ARGUMENT
+                                         .withDescription("too many missing ranks in batch: "
+                                                          + request.getMissingRanksCount() + " > " + MAX_VIOLATIONS)
+                                         .asRuntimeException());
+            return;
+        }
+        for (int i = 0; i < request.getMissingRanksCount(); i++) {
+            if (rejectRank("missing_ranks[" + i + "]", request.getMissingRanks(i), responseObserver)) {
+                return;
+            }
+        }
         for (int i = 0; i < request.getViolationsCount(); i++) {
             if (rejectRank("violations[" + i + "].source_rank", request.getViolations(i).getSourceRank(),
                            responseObserver)) {
@@ -578,6 +595,17 @@ public class BalanceCoordinatorServer extends BalanceCoordinatorGrpc.BalanceCoor
 
     /**
      * Interface for providing access to balance state and related operations.
+     * <p>
+     * A provider's answer to a refinement request has to hold what the requester takes it to hold: every ghost this
+     * partition now has in the cells asked about, under the rank and tree ID it publishes them with. A requester that is
+     * pushed its ghosts retires, of those of this rank it held in the cells, or below one: on any answer, one in a cell
+     * that strictly contains a cell where the answer places the same entity, unless the answer also lists it in its own
+     * cell (an entity that spans both); on a complete answer, also every other one the answer does not list in its
+     * cell. An answer is complete when {@link #answersEveryAskedCell} is true. The
+     * contract is stated at
+     * {@link com.hellblazer.luciferase.lucien.balancing.RefinementExchange#requestRefinementAsync} and in
+     * {@link com.hellblazer.luciferase.lucien.balancing.CrossPartitionBalancePhase}; {@link ForestBalanceProvider}
+     * honours it from a partition's forest.
      */
     public interface BalanceProvider {
 
@@ -610,6 +638,22 @@ public class BalanceCoordinatorServer extends BalanceCoordinatorGrpc.BalanceCoor
         default List<GhostElement> getGhostElementsForRefinement(RefinementRequest request, int maxElements) {
             var all = getGhostElementsForRefinement(request);
             return all.size() > maxElements + 1L ? all.subList(0, maxElements + 1) : all;
+        }
+
+        /**
+         * Whether the elements given for {@code request} are everything this partition holds in every cell it names. The
+         * requester then retires the ghosts of this rank it holds there that are not among them, so a provider that can
+         * leave one out, for any reason but failing the request, says false. The default is false: the requester then
+         * retires only the ghosts that a finer element of the same entity supersedes, and, where its ghosts are pushed,
+         * the ghost of an entity that has left a cell or this partition stays, with whatever violation stands against
+         * it. The requester's balance result names such a ghost only if its requests asked about the ghost's cell in
+         * enough rounds (see {@code BalanceResult#unconfirmedGhosts}), so it may name none.
+         *
+         * @param request the refinement request
+         * @return true if the answer is everything held in the asked cells
+         */
+        default boolean answersEveryAskedCell(RefinementRequest request) {
+            return false;
         }
 
         /**
@@ -652,7 +696,10 @@ public class BalanceCoordinatorServer extends BalanceCoordinatorGrpc.BalanceCoor
 
         /**
          * Processes received violation batch during butterfly pattern exchange.
-         * Implements bidirectional exchange by returning this partition's current violations.
+         * Implements bidirectional exchange by returning this partition's current violations. The batch returned has to
+         * carry the ranks this partition knows its violations are short of ({@code missing_ranks}), and an
+         * implementation that keeps the requester's violations has to keep the requester's missing ranks with them:
+         * without that, a rank two exchanges away reads a partial result as a complete one.
          *
          * @param batch the violation batch from remote partition
          * @return violation batch containing this partition's current violations

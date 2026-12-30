@@ -280,7 +280,17 @@ public class DeferredSubdivisionManager<Key extends SpatialKey<Key>, ID extends 
         public final long     timestamp;
 
         public SubdivisionCandidate(Key nodeIndex, NodeType node, int entityCount, byte level) {
-            this(nodeIndex, node, entityCount, level, Clock.system().nanoTime());
+            this(nodeIndex, node, entityCount, level, Clock.system());
+        }
+
+        /**
+         * A candidate stamped with the {@link Clock#nanoTime()} of the given clock.
+         *
+         * @param clock the time source; must not be null
+         */
+        public SubdivisionCandidate(Key nodeIndex, NodeType node, int entityCount, byte level, Clock clock) {
+            this(nodeIndex, node, entityCount, level,
+                 Objects.requireNonNull(clock, "clock cannot be null").nanoTime());
         }
 
         public SubdivisionCandidate(Key nodeIndex, NodeType node, int entityCount, byte level, long timestamp) {

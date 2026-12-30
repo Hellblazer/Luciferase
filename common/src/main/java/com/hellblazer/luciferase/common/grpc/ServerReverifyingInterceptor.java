@@ -17,6 +17,8 @@
 
 package com.hellblazer.luciferase.common.grpc;
 
+import com.hellblazer.luciferase.common.concurrent.FailureLog;
+import com.hellblazer.luciferase.common.concurrent.PeriodicTask;
 import com.hellblazer.luciferase.common.time.Clock;
 import io.grpc.Attributes;
 import io.grpc.CallOptions;
@@ -45,6 +47,8 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /**
  * Client-side re-verification of the server a channel is connected to (RDR-005, Luciferase-va5).
@@ -94,6 +98,8 @@ import java.util.concurrent.atomic.AtomicReference;
  */
 public final class ServerReverifyingInterceptor implements ClientInterceptor {
 
+    private static final Logger log = LoggerFactory.getLogger(ServerReverifyingInterceptor.class);
+
     /** How often open calls are rechecked: one second. */
     public static final long DEFAULT_STREAM_RECHECK_NANOS = 1_000_000_000L;
 
@@ -102,6 +108,13 @@ public final class ServerReverifyingInterceptor implements ClientInterceptor {
 
     private final PeerVerifier                     verifier;
     private final Clock                            clock;
+    private final PeriodicTask                     recheck       = new PeriodicTask("Server re-check", log,
+                                                                   this::nowMillis,
+                                                                   this::recheckPass);
+    private final FailureLog                       verification  = FailureLog.oncePerInterval("Server verification",
+                                                                   log, this::nowMillis);
+    private final FailureLog                       sessionResets = FailureLog.oncePerInterval("TLS session reset",
+                                                                   log, this::nowMillis);
     private final long                             streamRecheckNanos;
     private final long                             refusalHoldNanos;
     private final Runnable                         sessionReset;
@@ -213,8 +226,9 @@ public final class ServerReverifyingInterceptor implements ClientInterceptor {
             }
             try {
                 sessionReset.run();
+                sessionResets.succeeded();
             } catch (RuntimeException e) {
-                // a failed reset must not keep the channel closed for good
+                sessionResets.failed(e);    // a failed reset must not keep the channel closed for good
             } finally {
                 holding.set(false);
             }
@@ -237,8 +251,9 @@ public final class ServerReverifyingInterceptor implements ClientInterceptor {
         }
         try {
             sessionReset.run();
+            sessionResets.succeeded();
         } catch (RuntimeException e) {
-            // a failed reset must not leave open calls running on the refused server
+            sessionResets.failed(e);    // a failed reset must not leave open calls running on the refused server
         }
         var bound = channel;
         if (bound != null) {
@@ -254,35 +269,48 @@ public final class ServerReverifyingInterceptor implements ClientInterceptor {
      */
     void recheckOpenCalls() {
         try {
-            var verdicts = new HashMap<X509Certificate, Boolean>();
-            for (var call : open) {
-                var current = epoch.get();
-                if (call.epoch != current) {
-                    call.cancelRefused();
-                    continue;
-                }
-                var certificate = call.certificate;
-                if (certificate == null) {
-                    if (call.established) {
-                        refuse();
-                        return;
-                    }
-                    continue;
-                }
-                if (!verdicts.computeIfAbsent(certificate, this::verifies)) {
+            recheck.run();      // reports what a pass throws; the next tick tries again
+        } catch (Error e) {
+            // The Error ends this schedule. The calls still open get another, once this run is over.
+            scheduler.schedule(this::startTimerIfNeeded, tickNanos(), TimeUnit.NANOSECONDS);
+            throw e;
+        }
+    }
+
+    private long nowMillis() {
+        return clock.currentTimeMillis();
+    }
+
+    private void recheckPass() {
+        var verdicts = new HashMap<X509Certificate, Boolean>();
+        for (var call : open) {
+            var current = epoch.get();
+            if (call.epoch != current) {
+                call.cancelRefused();
+                continue;
+            }
+            var certificate = call.certificate;
+            if (certificate == null) {
+                if (call.established) {
                     refuse();
                     return;
                 }
+                continue;
             }
-        } catch (RuntimeException e) {
-            // a failing pass must not end the periodic task
+            if (!verdicts.computeIfAbsent(certificate, this::verifies)) {
+                refuse();
+                return;
+            }
         }
     }
 
     private boolean verifies(X509Certificate server) {
         try {
-            return verifier.verifiedIdentity(server).isPresent();
+            var vouched = verifier.verifiedIdentity(server).isPresent();
+            verification.succeeded();
+            return vouched;
         } catch (RuntimeException e) {
+            verification.failed(e);
             return false;   // fail closed
         }
     }
@@ -295,15 +323,26 @@ public final class ServerReverifyingInterceptor implements ClientInterceptor {
                 return;
             }
             open.add(call);
-            if (timer == null) {
-                var period = Math.max(1L, streamRecheckNanos);
-                timer = scheduler.scheduleWithFixedDelay(this::recheckOpenCalls, period, period, TimeUnit.NANOSECONDS);
-            }
+            startTimerIfNeeded();
             stale = call.epoch != epoch.get() || holding.get() && holdRunning();
         }
         if (stale) {
             call.cancelRefused();       // created before a refusal, or started during its hold
         }
+    }
+
+    /** Schedule the timed recheck if a call is open and no schedule is live: none yet, or one an Error has ended. */
+    private void startTimerIfNeeded() {
+        synchronized (lock) {
+            if (!open.isEmpty() && (timer == null || timer.isDone())) {
+                var period = tickNanos();
+                timer = scheduler.scheduleWithFixedDelay(this::recheckOpenCalls, period, period, TimeUnit.NANOSECONDS);
+            }
+        }
+    }
+
+    private long tickNanos() {
+        return Math.max(1L, streamRecheckNanos);
     }
 
     private void closed(ReverifyingCall<?, ?> call) {
@@ -320,7 +359,7 @@ public final class ServerReverifyingInterceptor implements ClientInterceptor {
     /** True while the timed recheck is scheduled, which is while a call is open. */
     boolean timerRunning() {
         synchronized (lock) {
-            return timer != null;
+            return timer != null && !timer.isDone();
         }
     }
 

@@ -123,6 +123,11 @@
             <artifactId>jackson-databind</artifactId>
         </dependency>
         <dependency>
+            <!-- InspectionJson sets its own printer, so report line ends are "\n" on every platform -->
+            <groupId>com.fasterxml.jackson.core</groupId>
+            <artifactId>jackson-core</artifactId>
+        </dependency>
+        <dependency>
             <groupId>com.fasterxml.jackson.core</groupId>
             <artifactId>jackson-annotations</artifactId>
         </dependency>
@@ -225,6 +230,27 @@
                 </configuration>
             </plugin>
             
+            <!-- The JMH annotation processor, on the test compile only, as lucien wires it: without it no
+                 META-INF/BenchmarkList is written and ESVOJMHBenchmark cannot run. -->
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-compiler-plugin</artifactId>
+                <executions>
+                    <execution>
+                        <id>default-testCompile</id>
+                        <configuration>
+                            <annotationProcessorPaths>
+                                <path>
+                                    <groupId>org.openjdk.jmh</groupId>
+                                    <artifactId>jmh-generator-annprocess</artifactId>
+                                    <version>${jmh.version}</version>
+                                </path>
+                            </annotationProcessorPaths>
+                        </configuration>
+                    </execution>
+                </executions>
+            </plugin>
+
             <!-- JMH Benchmark Plugin -->
             <plugin>
                 <groupId>org.codehaus.mojo</groupId>

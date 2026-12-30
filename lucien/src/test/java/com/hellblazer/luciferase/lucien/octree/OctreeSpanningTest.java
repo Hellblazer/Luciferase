@@ -233,6 +233,7 @@ public class OctreeSpanningTest {
         // Now check at finer level - the entity should still be found
         byte fineLevel = 15;
         List<LongEntityID> found = octree.lookup(center, fineLevel);
+        org.junit.jupiter.api.Assertions.assertTrue(found.contains(id), "found from a finer level: " + found);
 
         // Note: Current implementation doesn't handle cross-level queries perfectly
         // This test documents current behavior

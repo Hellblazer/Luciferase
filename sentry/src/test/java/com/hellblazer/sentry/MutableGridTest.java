@@ -78,6 +78,9 @@ public class MutableGridTest {
         final var total = System.nanoTime() - now;
         System.out.printf("sites: %s total time: %s ms iterations: %s avg time: %s ms%n", sites.size(),
                           total / 1_000_000.0, iterations, (total / iterations) / 1_000_000.0);
+
+        TetrahedralizationInvariants.assertWellFormed(sentinel, numberOfPoints);
+        TetrahedralizationInvariants.assertDelaunay(sentinel);
     }
     
     @Test
@@ -134,27 +137,8 @@ public class MutableGridTest {
         vertices.add(grid.track(new Point3f(250 + offset.x, 250 + offset.y, 250 + offset.z), entropy));
         vertices.add(grid.track(new Point3f(750 + offset.x, 250 + offset.y, 250 + offset.z), entropy));
         
-        // Validate Delaunay property
-        boolean isDelaunay = validateDelaunayProperty(grid);
-        if (!isDelaunay) {
-            System.err.println("Note: Delaunay property not perfectly maintained - this is expected with fast predicates");
-        }
-        
-        // At minimum, verify all vertices are in the tetrahedralization
-        Set<Vertex> includedVertices = new HashSet<>();
-        for (Tetrahedron tet : grid.tetrahedrons()) {
-            if (!tet.isDeleted()) {
-                for (Vertex v : tet.getVertices()) {
-                    includedVertices.add(v);
-                }
-            }
-        }
-        
-        for (Vertex v : vertices) {
-            if (v != null) {
-                assertTrue(includedVertices.contains(v), "All tracked vertices should be in tetrahedralization");
-            }
-        }
+        TetrahedralizationInvariants.assertWellFormed(grid, 6);
+        TetrahedralizationInvariants.assertDelaunay(grid);
     }
     
     @Test
@@ -188,55 +172,8 @@ public class MutableGridTest {
         // Verify the grid still has a valid structure
         assertFalse(grid.tetrahedrons().isEmpty(), "Grid should have tetrahedra after rebuild");
         
-        // Note: The rebuild() method may not perfectly restore vertex adjacency relationships
-        // This is a known limitation - vertices might lose their adjacent tetrahedron references
-        // during rebuild, even though they are still part of the tetrahedralization
-        
-        // Check that at least some vertices maintain adjacency
-        int trackedCount = 0;
-        for (Vertex v : vertices) {
-            if (v.getAdjacent() != null) {
-                trackedCount++;
-            }
-        }
-        
-        // We expect at least one vertex to maintain adjacency
-        assertTrue(trackedCount > 0, 
-            String.format("At least one vertex should have adjacent tetrahedra after rebuild. Found %d of %d", 
-                trackedCount, vertices.size()));
-        
-        // Verify the tetrahedralization contains vertices (even if adjacency is lost)
-        Set<Vertex> allVertices = new HashSet<>();
-        for (Tetrahedron tet : grid.tetrahedrons()) {
-            if (!tet.isDeleted()) {
-                for (Vertex v : tet.getVertices()) {
-                    // Skip big tetrahedron vertices
-                    if (Math.abs(v.x) < 1e6f && Math.abs(v.y) < 1e6f && Math.abs(v.z) < 1e6f) {
-                        allVertices.add(v);
-                    }
-                }
-            }
-        }
-        
-        // Even if adjacency is lost, vertices should still be in tetrahedra
-        int foundInTets = 0;
-        for (Vertex v : vertices) {
-            if (allVertices.contains(v)) {
-                foundInTets++;
-            }
-        }
-        
-        // Known issue: rebuild() may not correctly preserve all vertex relationships
-        // This is a limitation of the current implementation
-        if (foundInTets < vertices.size() / 2) {
-            System.err.printf("WARNING: Rebuild only preserved %d of %d vertices in tetrahedralization%n", 
-                foundInTets, vertices.size());
-            System.err.println("This is a known limitation of the rebuild() method");
-        }
-        
-        // At minimum, we should have some structure after rebuild
-        assertTrue(foundInTets > 0 || trackedCount > 0, 
-            "Rebuild should preserve at least some vertex relationships");
+        TetrahedralizationInvariants.assertWellFormed(grid, vertices.size());
+        TetrahedralizationInvariants.assertDelaunay(grid);
     }
     
     @Test
@@ -256,6 +193,8 @@ public class MutableGridTest {
         for (Tetrahedron tet : tetrahedra) {
             validateTetrahedron(tet);
         }
+        TetrahedralizationInvariants.assertWellFormed(grid, 20);
+        TetrahedralizationInvariants.assertDelaunay(grid);
     }
     
     @Test
@@ -274,23 +213,16 @@ public class MutableGridTest {
             }
         }
         
-        // Check that each vertex has neighbors
+        assertEquals(10, vertices.size(), "Should have tracked 10 vertices");
+        var tracked = new HashSet<>(vertices);
         for (Vertex v : vertices) {
-            if (v != null && v.getAdjacent() != null) {
-                try {
-                    var neighbors = v.getNeighbors();
-                    assertFalse(neighbors.isEmpty(), "Vertex should have neighbors");
-                    
-                    // Verify neighbor relationship is symmetric
-                    for (Vertex neighbor : neighbors) {
-                        if (neighbor != null && neighbor.getAdjacent() != null) {
-                            assertTrue(neighbor.getNeighbors().contains(v), 
-                                "Neighbor relationship should be symmetric");
-                        }
-                    }
-                } catch (IllegalArgumentException e) {
-                    // Skip vertices that have null issues
-                    System.err.println("Skipping vertex with null adjacent: " + v);
+            var neighbors = v.getNeighbors();
+            assertFalse(neighbors.isEmpty(), "Vertex should have neighbors");
+
+            // the neighbor relationship is symmetric among the tracked vertices (the corners are the others)
+            for (Vertex neighbor : neighbors) {
+                if (tracked.contains(neighbor)) {
+                    assertTrue(neighbor.getNeighbors().contains(v), "Neighbor relationship should be symmetric");
                 }
             }
         }
@@ -341,8 +273,8 @@ public class MutableGridTest {
         // Grid should handle these cases gracefully
         // Note: With degenerate configurations, the Delaunay property might not hold
         // until we have enough points to form valid tetrahedra
-        Set<Tetrahedron> tets = grid.tetrahedrons();
-        assertFalse(tets.isEmpty(), "Should have tetrahedra after adding non-coplanar point");
+        TetrahedralizationInvariants.assertWellFormed(grid, 6);
+        TetrahedralizationInvariants.assertDelaunay(grid);
     }
     
     @Test
@@ -378,11 +310,8 @@ public class MutableGridTest {
                 "All vertices should be in tetrahedralization after flips");
         }
         
-        // Check if Delaunay property holds (might not be perfect with fast predicates)
-        boolean isDelaunay = validateDelaunayProperty(grid);
-        if (!isDelaunay) {
-            System.err.println("Note: Delaunay property not perfectly maintained after flips - expected with fast predicates");
-        }
+        TetrahedralizationInvariants.assertWellFormed(grid, 5);
+        TetrahedralizationInvariants.assertDelaunay(grid);
     }
     
     @Test
@@ -403,76 +332,11 @@ public class MutableGridTest {
             
             long insertTime = System.nanoTime() - startTime;
             
-            // Validate result - for large sets, we might have some tolerance
-            boolean delaunayValid = validateDelaunayProperty(testGrid);
-            if (!delaunayValid) {
-                System.err.printf("Warning: Delaunay property violated for %d points%n", size);
-            }
-            
             System.out.printf("Inserted %d points in %.2f ms%n", 
                 size, insertTime / 1_000_000.0);
+            TetrahedralizationInvariants.assertWellFormed(testGrid, size);
+            TetrahedralizationInvariants.assertDelaunay(testGrid);
         }
-    }
-    
-    // Helper method to validate Delaunay property
-    private boolean validateDelaunayProperty(Grid grid) {
-        Set<Tetrahedron> tetrahedra = grid.tetrahedrons();
-        
-        // Skip validation if we have the big tetrahedron corners
-        boolean hasBigTet = false;
-        for (Tetrahedron tet : tetrahedra) {
-            if (!tet.isDeleted()) {
-                Vertex[] verts = tet.getVertices();
-                for (Vertex v : verts) {
-                    if (Math.abs(v.x) > 1e6f || Math.abs(v.y) > 1e6f || Math.abs(v.z) > 1e6f) {
-                        hasBigTet = true;
-                        break;
-                    }
-                }
-            }
-            if (hasBigTet) break;
-        }
-        
-        for (Tetrahedron tet : tetrahedra) {
-            if (tet.isDeleted()) continue;
-            
-            // Skip tetrahedra that include the big tetrahedron vertices
-            if (hasBigTet) {
-                Vertex[] verts = tet.getVertices();
-                boolean skipThis = false;
-                for (Vertex v : verts) {
-                    if (Math.abs(v.x) > 1e6f || Math.abs(v.y) > 1e6f || Math.abs(v.z) > 1e6f) {
-                        skipThis = true;
-                        break;
-                    }
-                }
-                if (skipThis) continue;
-            }
-            
-            // Get vertices of this tetrahedron
-            Vertex[] vertices = tet.getVertices();
-            
-            // Check that no other vertex is inside the circumsphere
-            for (Vertex v : grid) {
-                if (v == vertices[0] || v == vertices[1] || 
-                    v == vertices[2] || v == vertices[3]) {
-                    continue; // Skip vertices of the tetrahedron itself
-                }
-                
-                // Skip big tetrahedron vertices
-                if (Math.abs(v.x) > 1e6f || Math.abs(v.y) > 1e6f || Math.abs(v.z) > 1e6f) {
-                    continue;
-                }
-                
-                if (tet.inSphere(v)) {
-                    System.err.printf("Delaunay violation: vertex %s is inside circumsphere of tetrahedron %s%n",
-                        v, tet);
-                    return false;
-                }
-            }
-        }
-        
-        return true;
     }
     
     // Helper method to validate individual tetrahedron
@@ -494,7 +358,7 @@ public class MutableGridTest {
         
         // Check orientation (vertices should be positively oriented)
         double orientation = Tetrahedron.orientation(vertices[3], vertices[0], vertices[1], vertices[2]);
-        assertTrue(orientation >= 0, "Tetrahedron vertices should be positively oriented");
+        assertTrue(orientation > 0, "Tetrahedron vertices should be positively oriented");
         
         // Check neighbor consistency
         for (V face : Grid.VERTICES) {
@@ -732,11 +596,8 @@ public class MutableGridTest {
             }
         }
         
-        // Check Delaunay property (may not be perfect)
-        boolean isDelaunay = validateDelaunayProperty(grid);
-        if (!isDelaunay) {
-            System.err.println("Note: Delaunay property not perfect in manual flip test - expected with fast predicates");
-        }
+        TetrahedralizationInvariants.assertWellFormed(grid, 5);
+        TetrahedralizationInvariants.assertDelaunay(grid);
     }
 
     /**

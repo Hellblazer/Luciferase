@@ -156,8 +156,10 @@ class SocketClientTest {
             var serverAddr = ProcessAddress.localhost("server", server.getPort());
             var client = new SocketClient(serverAddr, msg -> {});
             client.connect();
+            assertTrue(client.isConnected(), "connected before the first close");
             client.close();
             assertDoesNotThrow(client::close, "second close() must not throw");
+            assertFalse(client.isConnected());
         } finally {
             server.shutdown();
         }
@@ -171,6 +173,7 @@ class SocketClientTest {
         var addr = ProcessAddress.localhost("nowhere", 9999);
         var client = new SocketClient(addr, msg -> {});
         assertDoesNotThrow(client::close, "close() before connect() must be a no-op");
+        assertFalse(client.isConnected());
     }
 
     /**

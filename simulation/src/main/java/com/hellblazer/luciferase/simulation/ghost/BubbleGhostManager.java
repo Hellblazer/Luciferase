@@ -188,6 +188,21 @@ public class BubbleGhostManager<ID extends EntityID, Content> {
         GhostLayerHealth ghostLayerHealth,
         GhostBoundarySync<ID, Content> ghostBoundarySync
     ) {
+        this(bubble, serverRegistry, ghostChannel, optimizer, externalBubbleTracker, ghostLayerHealth,
+             ghostBoundarySync, new GhostLifecycleStateMachine(500L, 300L));
+    }
+
+    /** For tests that act while the lifecycle machine is part way through a step. */
+    BubbleGhostManager(
+        EnhancedBubble bubble,
+        ServerRegistry serverRegistry,
+        GhostChannel<ID, Content> ghostChannel,
+        SameServerOptimizer optimizer,
+        ExternalBubbleTracker externalBubbleTracker,
+        GhostLayerHealth ghostLayerHealth,
+        GhostBoundarySync<ID, Content> ghostBoundarySync,
+        GhostLifecycleStateMachine lifecycle
+    ) {
         this.bubble = Objects.requireNonNull(bubble, "bubble must not be null");
         this.serverRegistry = Objects.requireNonNull(serverRegistry, "serverRegistry must not be null");
         this.ghostChannel = Objects.requireNonNull(ghostChannel, "ghostChannel must not be null");
@@ -195,7 +210,7 @@ public class BubbleGhostManager<ID extends EntityID, Content> {
         this.externalBubbleTracker = Objects.requireNonNull(externalBubbleTracker,
                                                               "externalBubbleTracker must not be null");
         this.ghostLayerHealth = Objects.requireNonNull(ghostLayerHealth, "ghostLayerHealth must not be null");
-        this.lifecycle = new GhostLifecycleStateMachine(500L, 300L);
+        this.lifecycle = Objects.requireNonNull(lifecycle, "lifecycle must not be null");
         this.ghostBoundarySync = Objects.requireNonNull(ghostBoundarySync, "ghostBoundarySync must not be null");
     }
 
@@ -290,17 +305,12 @@ public class BubbleGhostManager<ID extends EntityID, Content> {
         // Update NC metric (VON health)
         ghostLayerHealth.recordGhostSource(fromBubbleId);
 
-        // Update lifecycle for incoming ghosts. Received ghosts are never registered
-        // by the local sender path (notifyEntityNearBoundary), so the first time we see
-        // one we must onCreate() it before onUpdate() — otherwise onUpdate()'s
-        // computeIfPresent() is a guaranteed no-op and receiver-side staleness tracking
-        // never advances (Luciferase-liimr).
+        // Update lifecycle for incoming ghosts. Received ghosts are never registered by the local sender path
+        // (notifyEntityNearBoundary), so the first sighting has to register them or receiver-side staleness tracking
+        // never advances (Luciferase-liimr). One step, so that an expiry cannot take the ghost between a look at its
+        // state and the update (Luciferase-8znoq.71).
         for (var ghost : ghosts) {
-            var entityKey = ghost.entityId().toDebugString();
-            if (lifecycle.getState(entityKey) == null) {
-                lifecycle.onCreate(entityKey, fromBubbleId, ghost.timestamp());
-            }
-            lifecycle.onUpdate(entityKey, ghost.timestamp());
+            lifecycle.onCreateOrUpdate(ghost.entityId().toDebugString(), fromBubbleId, ghost.timestamp());
         }
 
         log.debug("Received ghost batch from {}: {} ghosts", fromBubbleId, ghosts.size());

@@ -524,6 +524,11 @@ public class CollisionSystem<ID extends EntityID, Content> {
             bounds.getMaxZ() - bounds.getMinZ()
         ) / 2;
         
+        // bounds that are not finite, or too wide for floats, make no sphere; an entity with no shape is passed over
+        if (!Float.isFinite(center.x) || !Float.isFinite(center.y) || !Float.isFinite(center.z)
+            || !Float.isFinite(radius)) {
+            return null;
+        }
         return new SphereShape(center, radius);
     }
 

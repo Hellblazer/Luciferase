@@ -373,21 +373,22 @@ class GhostSyncVONIntegrationTest {
         var manager = mockManager();
         var gated = new GhostSyncVONIntegration(vonNode, manager, neighborIndex, id -> true);
         var other = UUID.randomUUID();
-        var nested = new java.util.concurrent.atomic.AtomicReference<Thread>();
+        var finishedInside = new java.util.concurrent.atomic.AtomicBoolean();
         var first = new java.util.concurrent.atomic.AtomicBoolean(true);
         org.mockito.Mockito.doAnswer(invocation -> {
             if (first.compareAndSet(true, false)) {
                 // the manager, called from inside an admission, admits another id from a second thread and waits for it
                 var thread = Thread.ofVirtual().start(() -> gated.onGhostBatchReceived(other));
-                nested.set(thread);
-                thread.join(5_000);
+                thread.join(10_000);
+                // read here: once the manager returns, a lock held across it is released and the thread ends anyway
+                finishedInside.set(!thread.isAlive());
             }
             return null;
         }).when(manager).onVONNeighborAdded(org.mockito.ArgumentMatchers.any());
 
         gated.onGhostBatchReceived(UUID.randomUUID());
 
-        assertFalse(nested.get().isAlive(), "the second admission finished while the manager was running: the lock was free");
+        assertTrue(finishedInside.get(), "the second admission finished while the manager was running: the lock was free");
         assertTrue(vonNode.neighbors().contains(other));
     }
 

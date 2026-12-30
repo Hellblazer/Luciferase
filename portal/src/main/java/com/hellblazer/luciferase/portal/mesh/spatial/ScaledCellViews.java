@@ -22,7 +22,6 @@ import com.hellblazer.luciferase.portal.mesh.explorer.ScalingStrategy;
 import javafx.scene.paint.Material;
 import javafx.scene.transform.Affine;
 
-import javax.vecmath.Point3f;
 import javax.vecmath.Point3i;
 import java.util.HashMap;
 import java.util.Map;
@@ -105,13 +104,9 @@ public class ScaledCellViews extends CellViews {
             return new Affine(cached); // Return copy
         }
         
-        // Get the anchor position and normalize it
         Point3i anchor = tet.anchor();
-        Point3f normalized = scalingStrategy.normalize(anchor.x, anchor.y, anchor.z);
-        
-        // Get the level-based transform from scaling strategy
-        int level = tet.l();
-        Affine transform = scalingStrategy.createTransform(level, normalized);
+        Affine transform = scalingStrategy.createTransform(tet.l(), scalingStrategy.normalize(anchor.x, anchor.y,
+                                                                                             anchor.z));
         
         // Cache the scaled transform
         scaledTransformCache.put(cacheKey, new Affine(transform));

@@ -33,25 +33,18 @@ class PyramidFrustumIntersectionTest {
     }
 
     /**
-     * Build a simple axis-aligned frustum box defined by six planes.
-     * Each plane is an inward-facing half-space; points inside the frustum
-     * have non-negative signed distance to all six planes.
+     * Build a simple axis-aligned frustum box defined by six planes. As in {@link Frustum3D}, the inside of a plane is
+     * its negative side, so each normal points out of the box.
      *
      * The box spans [minX..maxX] × [minY..maxY] × [minZ..maxZ].
      */
     private static Frustum3D boxFrustum(float minX, float maxX, float minY, float maxY, float minZ, float maxZ) {
-        // +X face: normal (-1,0,0), pass through maxX → points inside have x <= maxX
-        var pNX = Plane3D.fromPointAndNormal(new Point3f(maxX, 0, 0), new Vector3f(-1, 0, 0));
-        // -X face: normal (+1,0,0), pass through minX → points inside have x >= minX
-        var pPX = Plane3D.fromPointAndNormal(new Point3f(minX, 0, 0), new Vector3f(1, 0, 0));
-        // +Y face
-        var pNY = Plane3D.fromPointAndNormal(new Point3f(0, maxY, 0), new Vector3f(0, -1, 0));
-        // -Y face
-        var pPY = Plane3D.fromPointAndNormal(new Point3f(0, minY, 0), new Vector3f(0, 1, 0));
-        // +Z face
-        var pNZ = Plane3D.fromPointAndNormal(new Point3f(0, 0, maxZ), new Vector3f(0, 0, -1));
-        // -Z face
-        var pPZ = Plane3D.fromPointAndNormal(new Point3f(0, 0, minZ), new Vector3f(0, 0, 1));
+        var pNX = Plane3D.fromPointAndNormal(new Point3f(maxX, 0, 0), new Vector3f(1, 0, 0));
+        var pPX = Plane3D.fromPointAndNormal(new Point3f(minX, 0, 0), new Vector3f(-1, 0, 0));
+        var pNY = Plane3D.fromPointAndNormal(new Point3f(0, maxY, 0), new Vector3f(0, 1, 0));
+        var pPY = Plane3D.fromPointAndNormal(new Point3f(0, minY, 0), new Vector3f(0, -1, 0));
+        var pNZ = Plane3D.fromPointAndNormal(new Point3f(0, 0, maxZ), new Vector3f(0, 0, 1));
+        var pPZ = Plane3D.fromPointAndNormal(new Point3f(0, 0, minZ), new Vector3f(0, 0, -1));
         return new Frustum3D(pPZ, pNZ, pPX, pNX, pNY, pPY);
     }
 

@@ -19,6 +19,7 @@ package com.hellblazer.luciferase.lucien.balancing;
 import com.hellblazer.luciferase.lucien.SpatialKey;
 import com.hellblazer.luciferase.lucien.entity.EntityID;
 
+import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 
@@ -38,7 +39,18 @@ import java.util.concurrent.CompletableFuture;
 public interface RefinementExchange<Key extends SpatialKey<Key>, ID extends EntityID, Content> {
 
     /**
-     * Request refinement from a remote partition asynchronously.
+     * Request refinement from a remote partition asynchronously. A caller that stops waiting cancels the returned
+     * future; an implementation releases the call to the remote partition when that happens.
+     * <p>
+     * The response carries the ghosts the remote partition now holds in the cells asked about, at or below them, each
+     * stamped with the rank and tree ID that partition publishes its ghosts under. A response that left one of them out,
+     * as one whose element could not be read does, or one from a partition that does not claim it left none out, says
+     * so with {@link RefinementResponse#complete()} false.
+     * <p>
+     * Where ghosts are pushed, a ghost of the target rank that was held in an asked cell, or below one, when the request
+     * was sent, and that the response does not hold in that cell, is retired if the response is complete, or if it
+     * places the same entity, of that tree, in a cell the ghost's cell strictly contains. Ghosts outside the asked
+     * cells, of other ranks, and those that arrived after the request was sent stay as they are.
      *
      * @param targetRank the rank of the target partition
      * @param treeId the tree ID to request refinement for
@@ -49,4 +61,14 @@ public interface RefinementExchange<Key extends SpatialKey<Key>, ID extends Enti
      */
     CompletableFuture<RefinementResponse<Key, ID, Content>> requestRefinementAsync(
         int targetRank, long treeId, int roundNumber, int treeLevel, List<Key> boundaryKeys);
+
+    /**
+     * How long a caller is going to wait for the response of a request made after this. An implementation whose calls
+     * carry a deadline of their own sets it from this, so that the deadline neither cuts a wait short nor outlives it
+     * by much. The default does nothing.
+     *
+     * @param timeout the wait, positive
+     */
+    default void setRequestTimeout(Duration timeout) {
+    }
 }

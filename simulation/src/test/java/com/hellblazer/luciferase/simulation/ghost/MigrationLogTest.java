@@ -597,11 +597,12 @@ class MigrationLogTest {
         var executor = Executors.newFixedThreadPool(threadCount);
         var running = new AtomicBoolean(true);
         var errors = new AtomicInteger(0);
+        var readersStarted = new CountDownLatch(threadCount - 1);
 
         // Writer thread adds migrations continuously
         var writerFuture = executor.submit(() -> {
             int count = 0;
-            while (running.get() && count < 1000) {
+            while (count < 1000) {
                 try {
                     var entityId = new TestEntityID("e" + count);
                     migrationLog.recordMigration(
@@ -612,6 +613,7 @@ class MigrationLogTest {
                     count++;
                 } catch (Exception e) {
                     errors.incrementAndGet();
+                    count++;
                 }
             }
         });
@@ -620,32 +622,31 @@ class MigrationLogTest {
         var readerFutures = new CopyOnWriteArrayList<Future<?>>();
         for (int i = 0; i < threadCount - 1; i++) {
             readerFutures.add(executor.submit(() -> {
-                while (running.get()) {
+                do {
                     try {
                         // These should not throw ConcurrentModificationException
                         var migrations = migrationLog.getMigrationsBetween(0, Long.MAX_VALUE);
                         var count = migrationLog.getMigrationCount();
                         var entities = migrationLog.getAllMigratedEntities();
-                    } catch (ConcurrentModificationException e) {
+                    } catch (Throwable e) {
                         errors.incrementAndGet();
-                    } catch (Exception e) {
-                        // Other exceptions are OK (e.g., timing issues)
                     }
-                }
+                    readersStarted.countDown();
+                } while (running.get());
             }));
         }
 
-        // Let them run for a bit
-        Thread.sleep(500);
+        // the readers go on until the writer has done all its writes (hang guards, not speed bounds)
+        writerFuture.get(60, TimeUnit.SECONDS);
+        assertTrue(readersStarted.await(60, TimeUnit.SECONDS), "every reader read at least once");
         running.set(false);
-
-        writerFuture.get(5, TimeUnit.SECONDS);
         for (var future : readerFutures) {
-            future.get(5, TimeUnit.SECONDS);
+            future.get(60, TimeUnit.SECONDS);
         }
 
         executor.shutdown();
 
         assertEquals(0, errors.get(), "No ConcurrentModificationException should occur");
+        assertEquals(1000, migrationLog.getMigrationCount());
     }
 }

@@ -240,9 +240,9 @@ public class CellViews {
         // Create transform
         Affine transform = new Affine();
 
-        // Scale from unit cube to actual size and translate to position
-        transform.appendScale(edgeLength, edgeLength, edgeLength);
+        // A unit vertex p renders at anchor + edgeLength * p: the last transform appended applies first
         transform.appendTranslation(anchor.x, anchor.y, anchor.z);
+        transform.appendScale(edgeLength, edgeLength, edgeLength);
 
         // Cache the transform
         transformCache.put(cacheKey, new Affine(transform));

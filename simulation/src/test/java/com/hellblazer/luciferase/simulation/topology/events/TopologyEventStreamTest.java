@@ -132,12 +132,21 @@ class TopologyEventStreamTest {
             Locale.setDefault(Locale.GERMANY);
 
             var splitJson = invokeToJson(stream, "splitEventToJson", SplitEvent.class, splitEvent);
-            assertDoesNotThrow(() -> MAPPER.readTree(splitJson),
-                               "splitEventToJson must be valid JSON: " + splitJson);
+            var split = assertDoesNotThrow(() -> MAPPER.readTree(splitJson),
+                                           "splitEventToJson must be valid JSON: " + splitJson);
+            assertEquals("split", split.get("eventType").asText());
+            assertEquals(1000L, split.get("timestamp").asLong());
+            assertEquals(id2.toString(), split.get("childBubbleIds").get(0).asText());
+            assertEquals(5, split.get("entitiesMoved").asInt());
+            assertTrue(split.get("success").asBoolean());
 
             var mergeJson = invokeToJson(stream, "mergeEventToJson", MergeEvent.class, mergeEvent);
-            assertDoesNotThrow(() -> MAPPER.readTree(mergeJson),
-                               "mergeEventToJson must be valid JSON: " + mergeJson);
+            var merge = assertDoesNotThrow(() -> MAPPER.readTree(mergeJson),
+                                           "mergeEventToJson must be valid JSON: " + mergeJson);
+            assertEquals("merge", merge.get("eventType").asText());
+            assertEquals(id2.toString(), merge.get("targetBubbleId").asText());
+            assertEquals(5, merge.get("entitiesMoved").asInt());
+            assertTrue(merge.get("success").asBoolean());
         } finally {
             Locale.setDefault(previousLocale);
         }

@@ -16,6 +16,8 @@
  */
 package com.hellblazer.luciferase.esvt.app;
 
+import com.hellblazer.luciferase.esvt.inspect.OpenCLParityDevice;
+import com.hellblazer.luciferase.esvt.inspect.ParityDevice;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -23,6 +25,7 @@ import java.io.PrintStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.*;
+import java.util.function.Supplier;
 
 /**
  * Command-line argument parser for ESVT operations.
@@ -111,6 +114,12 @@ public class ESVTCommandLine {
         public String cameraPathFile;
         public String reportFile;
 
+        // Scripted inspection (inspect --spec)
+        /** The inspection spec; when set, {@code inspect} runs it instead of reading a file. */
+        public String specFile;
+        public String specReport;
+        public String framePng;
+
         // Build options
         /** Depth of the leaves; {@link #AUTO_DEPTH} (the default) lets {@code esvt build} choose it from the grid. */
         public int maxDepth = AUTO_DEPTH;
@@ -152,7 +161,8 @@ public class ESVTCommandLine {
         public boolean isValid() {
             return switch (mode) {
                 case BUILD -> inputFile != null && outputFile != null;
-                case INSPECT, OPTIMIZE, BENCHMARK, INTERACTIVE -> inputFile != null;
+                case INSPECT -> specFile != null ? specReport != null : inputFile != null;
+                case OPTIMIZE, BENCHMARK, INTERACTIVE -> inputFile != null;
                 case HELP -> true;
             };
         }
@@ -169,6 +179,18 @@ public class ESVTCommandLine {
                 }
                 if (inputFile != null && !Files.exists(Path.of(inputFile))) {
                     errors.add("Input file does not exist: " + inputFile);
+                }
+            } else if (mode == Mode.INSPECT && specFile != null) {
+                if (specReport == null) {
+                    errors.add("inspect --spec requires --out file");
+                }
+                if (framePng != null && framePng.isEmpty()) {
+                    errors.add("--png requires a file");
+                }
+                if (specFile.isEmpty()) {
+                    errors.add("--spec requires a file");
+                } else if (!Files.exists(Path.of(specFile))) {
+                    errors.add("Spec file does not exist: " + specFile);
                 }
             } else if (mode != Mode.HELP) {
                 if (inputFile == null) {
@@ -242,6 +264,15 @@ public class ESVTCommandLine {
                         config.outputFile = args[++i];
                     }
                 }
+                case "--spec" -> // a missing file name stays a scripted inspection, so that it is refused as one
+                    config.specFile = i + 1 < args.length ? args[++i] : "";
+                case "--out" -> {
+                    if (i + 1 < args.length) {
+                        config.specReport = args[++i];
+                    }
+                }
+                case "--png" -> // a missing file name is refused: the run was asked for a frame
+                    config.framePng = i + 1 < args.length ? args[++i] : "";
                 case "--camera-path" -> {
                     if (i + 1 < args.length) {
                         config.cameraPathFile = args[++i];
@@ -404,6 +435,11 @@ public class ESVTCommandLine {
         out.println("  --analyze              Analyze performance characteristics (default)");
         out.println("  --no-analyze           Skip performance analysis");
         out.println();
+        out.println("Scripted Inspection (no input file; see render/doc/ESVT_INSPECTION_SCHEMA.md):");
+        out.println("  --spec <file.json>     Scene, camera and actions to run");
+        out.println("  --out <report.json>    The report; exit 1 when an action or assertion fails");
+        out.println("  --png <frame.png>      Also write the camera's frame");
+        out.println();
         out.println("Examples:");
         out.println("  esvt build -i model.obj -o model.esvt");
         out.println("  esvt build -i model.obj -o model.esvt -d 6 -g 40");
@@ -430,19 +466,57 @@ public class ESVTCommandLine {
         return true;
     }
 
-    /**
-     * Main entry point for CLI.
-     */
-    public static void main(String[] args) {
-        var config = parse(args);
+    /** Run the parsed mode and return the exit code {@link #main} ends with. */
+    static int dispatch(Config config, Supplier<ParityDevice> device) throws Exception {
+        return switch (config.mode) {
+            case BUILD -> ESVTBuildMode.run(config);
+            case INSPECT -> config.specFile != null
+                            ? new ESVTScriptedInspectMode(config, System.out, device.get()).execute()
+                            : ESVTInspectMode.run(config);
+            case OPTIMIZE -> ESVTOptimizeMode.run(config);
+            case BENCHMARK -> ESVTBenchmarkMode.run(config);
+            case INTERACTIVE -> ESVTInteractiveMode.run(config);
+            case HELP -> {
+                printUsage(System.out);
+                yield 0;
+            }
+        };
+    }
+
+    /** All of {@link #main} but the exit: parse, check, run, and return the exit code. */
+    static int launch(String[] args, Supplier<ParityDevice> device) {
+        Config config;
+        try {
+            config = parse(args);
+        } catch (RuntimeException e) {
+            var named = scriptedOptions(args);
+            if (named.mode != Mode.INSPECT || named.specFile == null) {
+                throw e;
+            }
+            // a scripted inspection that cannot be read leaves no earlier run's report either
+            System.err.println("Cannot read the command line: " + e.getMessage());
+            ESVTScriptedInspectMode.discardOutputs(named).ifPresent(System.err::println);
+            return ESVTScriptedInspectMode.UNUSABLE;
+        }
 
         if (config.mode == Mode.HELP) {
             printUsage(System.out);
-            return;
+            return 0;
+        }
+
+        // A scripted inspection's exit 1 says that it wrote a report: everything that leaves none exits 2
+        boolean scripted = config.mode == Mode.INSPECT && config.specFile != null;
+        if (scripted) {
+            // before anything can refuse the run, so that no earlier run's report is read as this one's
+            var refusal = ESVTScriptedInspectMode.discardOutputs(config);
+            if (refusal.isPresent()) {
+                System.err.println(refusal.get());
+                return ESVTScriptedInspectMode.UNUSABLE;
+            }
         }
 
         if (!validate(config, System.err)) {
-            System.exit(1);
+            return scripted ? ESVTScriptedInspectMode.UNUSABLE : 1;
         }
 
         if (!config.quiet) {
@@ -451,23 +525,33 @@ public class ESVTCommandLine {
         }
 
         try {
-            var exitCode = switch (config.mode) {
-                case BUILD -> ESVTBuildMode.run(config);
-                case INSPECT -> ESVTInspectMode.run(config);
-                case OPTIMIZE -> ESVTOptimizeMode.run(config);
-                case BENCHMARK -> ESVTBenchmarkMode.run(config);
-                case INTERACTIVE -> ESVTInteractiveMode.run(config);
-                case HELP -> {
-                    printUsage(System.out);
-                    yield 0;
-                }
-            };
-
-            System.exit(exitCode);
+            return dispatch(config, device);
 
         } catch (Exception e) {
             log.error("Error executing ESVT {}: {}", config.mode, e.getMessage(), e);
-            System.exit(1);
+            return scripted ? ESVTScriptedInspectMode.UNUSABLE : 1;
         }
+    }
+
+    /** The mode and the files of a scripted inspection alone, from a command line that does not parse as a whole. */
+    private static Config scriptedOptions(String[] args) {
+        var kept = new ArrayList<String>();
+        kept.add(args[0]);
+        for (int i = 1; i < args.length; i++) {
+            if (args[i].equals("--spec") || args[i].equals("--out") || args[i].equals("--png")) {
+                kept.add(args[i]);
+                if (i + 1 < args.length) {
+                    kept.add(args[++i]);
+                }
+            }
+        }
+        return parse(kept.toArray(String[]::new));
+    }
+
+    /**
+     * Main entry point for CLI.
+     */
+    public static void main(String[] args) {
+        System.exit(launch(args, OpenCLParityDevice::new));
     }
 }

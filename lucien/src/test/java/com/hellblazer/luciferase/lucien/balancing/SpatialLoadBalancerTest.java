@@ -194,6 +194,9 @@ public class SpatialLoadBalancerTest {
 
         var validation = balancer.validateBalancing(originalLoad, partiallyBalancedLoad);
 
+        // skew is the standard deviation of the loads: sqrt(30000) before, sqrt(7500) after, half
+        org.junit.jupiter.api.Assertions.assertEquals(0.5, validation.skewReduction(), 1e-9);
+
         // Depending on initial skew, might not meet 50% target
         log.info("Partial balance: reduction={}%, successful={}",
                 String.format("%.1f", validation.skewReduction() * 100), validation.successful());
@@ -258,6 +261,10 @@ public class SpatialLoadBalancerTest {
         partialLoad.put(3, 100);
 
         var validation = strictBalancer.validateBalancing(load, partialLoad);
+
+        // skew (the standard deviation) falls from sqrt(46875) to 100, short of the 0.8 target
+        org.junit.jupiter.api.Assertions.assertEquals(1 - 100 / Math.sqrt(46875), validation.skewReduction(), 1e-9);
+        org.junit.jupiter.api.Assertions.assertFalse(validation.successful());
 
         log.info("Strict (80%) validation: reduction={}%, successful={}",
                 String.format("%.1f", validation.skewReduction() * 100), validation.successful());

@@ -16,6 +16,7 @@
  */
 package com.hellblazer.luciferase.lucien.forest;
 
+import com.hellblazer.luciferase.lucien.Spatial;
 import com.hellblazer.luciferase.lucien.entity.EntityBounds;
 import com.hellblazer.luciferase.lucien.octree.Octree;
 import com.hellblazer.luciferase.lucien.octree.MortonKey;
@@ -27,9 +28,12 @@ import org.junit.jupiter.api.Test;
 
 import javax.vecmath.Point3f;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.concurrent.TimeUnit;
+import java.util.Random;
 
+import static com.hellblazer.luciferase.lucien.forest.ForestTestUtil.adapt;
+import static com.hellblazer.luciferase.lucien.forest.ForestTestUtil.awaitAdaptation;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
@@ -136,36 +140,29 @@ public class AdaptiveForestTest {
             var treeId = octantForest.addTree(tree);
             
             // Add many entities to trigger subdivision
+            var random = new Random(100);
             for (int i = 0; i < 100; i++) {
                 var id = (LongEntityID) idGenerator.generateID();
                 var pos = new Point3f(
-                    (float)(Math.random() * 100),
-                    (float)(Math.random() * 100),
-                    (float)(Math.random() * 100)
+                    random.nextFloat() * 100,
+                    random.nextFloat() * 100,
+                    random.nextFloat() * 100
                 );
                 tree.insert(id, pos, (byte)0, "Entity " + i);
                 octantForest.trackEntityInsertion(treeId, id, pos);
             }
             
             // Force adaptation check
-            octantForest.checkAndAdapt();
-            
-            // Wait a bit for async operations
-            Thread.sleep(500);
-            
-            // Should have subdivided or have more trees
-            var treeCount = octantForest.getTreeCount();
-            var subdivisionCount = octantForest.getSubdivisionCount();
-            assertTrue(treeCount > 1 || subdivisionCount > 0,
-                "Expected subdivision but got treeCount=" + treeCount + ", subdivisionCount=" + subdivisionCount);
-            
-        } catch (InterruptedException e) {
-            fail("Test interrupted");
+            adapt(octantForest);
+
+            assertEquals(1, octantForest.getSubdivisionCount());
+            assertEquals(9, octantForest.getTreeCount(), "the parent and its eight octants");
+            assertEquals(100, entitiesInChildren(octantForest, treeId));
         } finally {
             octantForest.shutdown();
         }
     }
-    
+
     @Test
     void testBinarySubdivision() {
         // Test binary subdivision along X axis
@@ -193,19 +190,16 @@ public class AdaptiveForestTest {
                 binaryForest.trackEntityInsertion(treeId, id, pos);
             }
             
-            // Force immediate check
-            Thread.sleep(500);
-            
-            var stats = binaryForest.getAdaptationStatistics();
-            assertNotNull(stats);
-            
-        } catch (InterruptedException e) {
-            fail("Test interrupted");
+            // The check made at the fiftieth insertion, the first past 45 entities, splits the tree
+            awaitAdaptation(binaryForest);
+
+            assertEquals(1, binaryForest.getSubdivisionCount());
+            assertEquals(List.of(26, 24), childEntityCounts(binaryForest, treeId), "split at x = 50");
         } finally {
             binaryForest.shutdown();
         }
     }
-    
+
     @Test
     void testAdaptiveSubdivisionStrategy() {
         // Test adaptive strategy selection based on variance
@@ -225,24 +219,24 @@ public class AdaptiveForestTest {
             var tree = new Octree<LongEntityID, String>(idGenerator);
             var treeId = adaptiveForest.addTree(tree);
             
-            // Add entities with high variance in Z direction
-            for (int i = 0; i < 60; i++) {
+            // Add entities with high variance in Z direction, one more than the threshold of 60
+            for (int i = 0; i < 61; i++) {
                 var id = (LongEntityID) idGenerator.generateID();
-                var pos = new Point3f(50, 50, i * 3);
+                var pos = new Point3f(50, 50, i * 1.5f);
                 tree.insert(id, pos, (byte)0, "Entity " + i);
                 adaptiveForest.trackEntityInsertion(treeId, id, pos);
             }
             
             // Should select binary Z subdivision
-            Thread.sleep(500);
-            
-        } catch (InterruptedException e) {
-            fail("Test interrupted");
+            adapt(adaptiveForest);
+
+            assertEquals(1, adaptiveForest.getSubdivisionCount());
+            assertEquals(List.of(34, 27), childEntityCounts(adaptiveForest, treeId), "split at z = 50");
         } finally {
             adaptiveForest.shutdown();
         }
     }
-    
+
     @Test
     void testTreeMerging() {
         // Test merging of low-density trees
@@ -295,23 +289,17 @@ public class AdaptiveForestTest {
                 mergeForest.trackEntityInsertion(tree2Id, id, pos);
             }
             
-            // Should trigger merging
-            Thread.sleep(11000); // Wait for scheduled analysis
-            
-            // Trees might be merged
-            var mergeCount = mergeForest.getMergeCount();
-            var treeCount = mergeForest.getTreeCount();
-            
-            // Either merge happened or trees still exist
-            assertTrue(mergeCount > 0 || treeCount >= 2);
-            
-        } catch (InterruptedException e) {
-            fail("Test interrupted");
+            // Run the analysis the forest schedules every ten seconds
+            mergeForest.performDensityAnalysis();
+
+            assertEquals(1, mergeForest.getMergeCount());
+            assertEquals(1, mergeForest.getTreeCount());
+            assertEquals(10, mergeForest.getAllTrees().get(0).getSpatialIndex().entityCount());
         } finally {
             mergeForest.shutdown();
         }
     }
-    
+
     @Test
     void testAdaptationToggle() {
         // Test enabling/disabling adaptation
@@ -328,9 +316,8 @@ public class AdaptiveForestTest {
     void testKMeansSubdivision() {
         // Test k-means clustering subdivision
         var kmeansConfig = AdaptiveForest.AdaptationConfig.builder()
-            .maxEntitiesPerTree(80)
+            .maxEntitiesPerTree(50)
             .subdivisionStrategy(AdaptiveForest.AdaptationConfig.SubdivisionStrategy.K_MEANS)
-            .densityCheckInterval(10)
             .build();
             
         var kmeansForest = new AdaptiveForest<MortonKey, LongEntityID, String>(
@@ -344,13 +331,14 @@ public class AdaptiveForestTest {
             var treeId = kmeansForest.addTree(tree);
             
             // Add entities in clusters
+            var random = new Random(90);
             // Cluster 1: around (25, 25, 25)
             for (int i = 0; i < 30; i++) {
                 var id = (LongEntityID) idGenerator.generateID();
                 var pos = new Point3f(
-                    25 + (float)(Math.random() * 10 - 5),
-                    25 + (float)(Math.random() * 10 - 5),
-                    25 + (float)(Math.random() * 10 - 5)
+                    25 + (random.nextFloat() * 10 - 5),
+                    25 + (random.nextFloat() * 10 - 5),
+                    25 + (random.nextFloat() * 10 - 5)
                 );
                 tree.insert(id, pos, (byte)0, "Entity " + i);
                 kmeansForest.trackEntityInsertion(treeId, id, pos);
@@ -360,9 +348,9 @@ public class AdaptiveForestTest {
             for (int i = 30; i < 60; i++) {
                 var id = (LongEntityID) idGenerator.generateID();
                 var pos = new Point3f(
-                    75 + (float)(Math.random() * 10 - 5),
-                    75 + (float)(Math.random() * 10 - 5),
-                    75 + (float)(Math.random() * 10 - 5)
+                    75 + (random.nextFloat() * 10 - 5),
+                    75 + (random.nextFloat() * 10 - 5),
+                    75 + (random.nextFloat() * 10 - 5)
                 );
                 tree.insert(id, pos, (byte)0, "Entity " + i);
                 kmeansForest.trackEntityInsertion(treeId, id, pos);
@@ -372,27 +360,27 @@ public class AdaptiveForestTest {
             for (int i = 60; i < 90; i++) {
                 var id = (LongEntityID) idGenerator.generateID();
                 var pos = new Point3f(
-                    25 + (float)(Math.random() * 10 - 5),
-                    75 + (float)(Math.random() * 10 - 5),
-                    25 + (float)(Math.random() * 10 - 5)
+                    25 + (random.nextFloat() * 10 - 5),
+                    75 + (random.nextFloat() * 10 - 5),
+                    25 + (random.nextFloat() * 10 - 5)
                 );
                 tree.insert(id, pos, (byte)0, "Entity " + i);
                 kmeansForest.trackEntityInsertion(treeId, id, pos);
             }
             
             // Should trigger k-means subdivision
-            Thread.sleep(1000);
-            
-            var stats = kmeansForest.getAdaptationStatistics();
-            assertNotNull(stats);
-            
-        } catch (InterruptedException e) {
-            fail("Test interrupted");
+            adapt(kmeansForest);
+
+            assertEquals(1, kmeansForest.getSubdivisionCount());
+            var root = kmeansForest.getTree(treeId);
+            assertFalse(root.getChildTreeIds().isEmpty(), "the tree was split");
+            assertEquals(90, root.getSpatialIndex().entityCount() + entitiesInChildren(kmeansForest, treeId),
+                         "no entity was lost");
         } finally {
             kmeansForest.shutdown();
         }
     }
-    
+
     @Test
     void testConfigurationBuilder() {
         // Test configuration builder
@@ -459,25 +447,43 @@ public class AdaptiveForestTest {
             "Second TreeAdded must use advanced clock time 99000");
     }
 
-    /** A tree with no tree bounds cannot be cut into tetrahedra; it is cut into octants instead. */
+    /** A tree with no tree bounds cannot be cut into tetrahedra, and is not cut into anything else. */
     @Test
     void tetrahedralSubdivisionOfATreeWithoutBoundsFallsBackToOctants() throws Exception {
-        assertSubdividedIntoOctants(null);
+        assertSubdividedInto(8, null);
     }
 
-    /** Tetrahedra have no negative coordinates, so bounds that reach below zero are cut into octants. */
+    /** The six tetrahedra of a box tile it whatever its sign. */
     @Test
-    void tetrahedralSubdivisionOfBoundsBelowZeroFallsBackToOctants() throws Exception {
-        assertSubdividedIntoOctants(new EntityBounds(new Point3f(-10, 0, 0), new Point3f(54, 64, 64)));
+    void tetrahedralSubdivisionOfBoundsBelowZeroMakesSixTetrahedra() throws Exception {
+        assertSubdividedInto(6, new EntityBounds(new Point3f(-10, 0, 0), new Point3f(54, 64, 64)));
     }
 
-    /** No tetrahedral level has a cell wider than the root's, 2^21, so bounds wider than that have no level. */
+    /** And whatever its size: a box need not fit the tetrahedral grid's domain. */
     @Test
-    void tetrahedralSubdivisionOfBoundsWiderThanTheDomainFallsBackToOctants() throws Exception {
-        assertSubdividedIntoOctants(new EntityBounds(new Point3f(0, 0, 0), new Point3f(3_000_000, 64, 64)));
+    void tetrahedralSubdivisionOfBoundsWiderThanTheDomainMakesSixTetrahedra() throws Exception {
+        assertSubdividedInto(6, new EntityBounds(new Point3f(0, 0, 0), new Point3f(3_000_000, 64, 64)));
     }
 
-    private void assertSubdividedIntoOctants(EntityBounds bounds) throws Exception {
+    /** A region of side 1 around a point inside the domain. */
+    private static Spatial.Cube at(Point3f p) {
+        return new Spatial.Cube(Math.max(0, p.x - 0.5f), Math.max(0, p.y - 0.5f), Math.max(0, p.z - 0.5f), 1);
+    }
+
+    private static List<Integer> childEntityCounts(AdaptiveForest<MortonKey, LongEntityID, String> forest,
+                                                   String treeId) {
+        return forest.getTree(treeId)
+                     .getChildTreeIds()
+                     .stream()
+                     .map(child -> forest.getTree(child).getSpatialIndex().entityCount())
+                     .toList();
+    }
+
+    private static int entitiesInChildren(AdaptiveForest<MortonKey, LongEntityID, String> forest, String treeId) {
+        return childEntityCounts(forest, treeId).stream().mapToInt(Integer::intValue).sum();
+    }
+
+    private void assertSubdividedInto(int children, EntityBounds bounds) throws Exception {
         var config = AdaptiveForest.AdaptationConfig.builder()
             .subdivisionStrategy(AdaptiveForest.AdaptationConfig.SubdivisionStrategy.TETRAHEDRAL)
             .build();
@@ -485,17 +491,37 @@ public class AdaptiveForestTest {
                                                                          idGenerator);
         try {
             var parent = forest.addTree(new Octree<LongEntityID, String>(idGenerator));
+            var tree = forest.getTree(parent);
             if (bounds != null) {
-                var tree = forest.getTree(parent);
                 tree.expandGlobalBounds(bounds);
                 tree.setTreeBounds(new CubicBounds(bounds));
+            }
+            // inside every box this is asked about, and inside the index's domain
+            var random = new Random(31);
+            var entities = new LinkedHashMap<LongEntityID, Point3f>();
+            for (int i = 0; i < 60; i++) {
+                var id = idGenerator.generateID();
+                var pos = new Point3f(random.nextFloat() * 50, random.nextFloat() * 60, random.nextFloat() * 60);
+                tree.getSpatialIndex().insert(id, pos, (byte) 0, "e");
+                forest.trackEntityInsertion(parent, id, pos);
+                entities.put(id, pos);
             }
             var step = AdaptiveForest.class.getDeclaredMethod("considerSubdivision", String.class);
             step.setAccessible(true);
 
             step.invoke(forest, parent);
 
-            assertEquals(9, forest.getTreeCount(), "the parent and its eight octants");
+            assertEquals(1 + children, forest.getTreeCount(), "the parent and its children");
+            assertEquals(0, tree.getSpatialIndex().entityCount(), "the parent hands every entity on");
+            entities.forEach((id, pos) -> {
+                var holders = tree.getChildTreeIds()
+                                  .stream()
+                                  .map(forest::getTree)
+                                  .filter(child -> child.getSpatialIndex().containsEntity(id))
+                                  .toList();
+                assertEquals(1, holders.size(), "trees that hold the entity at " + pos);
+                assertTrue(forest.findEntitiesInRegion(at(pos)).contains(id), "a region query finds " + pos);
+            });
         } finally {
             forest.shutdown();
         }

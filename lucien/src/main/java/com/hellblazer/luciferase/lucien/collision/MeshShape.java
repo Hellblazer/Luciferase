@@ -30,7 +30,7 @@ import javax.vecmath.Vector3f;
 public final class MeshShape extends CollisionShape {
     
     private final TriangleMeshData meshData;
-    private final MeshBVH bvh;
+    private MeshBVH bvh;
     private EntityBounds cachedBounds;
     
     public MeshShape(Point3f position, TriangleMeshData meshData) {
@@ -43,6 +43,17 @@ public final class MeshShape extends CollisionShape {
         // Build BVH for acceleration
         this.bvh = new MeshBVH(meshData);
         this.cachedBounds = meshData.getBounds();
+    }
+
+    /**
+     * A mesh data copy of its own, not moved: its vertices are in the world already, and the public constructor would put
+     * them out from the position a second time.
+     */
+    private MeshShape(MeshShape original) {
+        super(original.position);
+        this.meshData = original.meshData.copy();
+        this.bvh = new MeshBVH(meshData);
+        this.cachedBounds = original.cachedBounds;
     }
     
     @Override
@@ -86,14 +97,27 @@ public final class MeshShape extends CollisionShape {
     public void translate(Vector3f delta) {
         position.add(delta);
         meshData.transform(new Point3f(delta));
+        bvh = bvh.translated(delta); // a ray is tested against its boxes, which have to move with the vertices
         cachedBounds = meshData.getBounds();
     }
 
     @Override
+    public Runnable savePlacement() {
+        var placed = super.savePlacement();
+        var mesh = meshData.saveVertices();
+        var tree = bvh;
+        var box = cachedBounds;
+        return () -> {
+            placed.run();
+            mesh.run();
+            bvh = tree;
+            cachedBounds = box;
+        };
+    }
+
+    @Override
     public MeshShape copy() {
-        // Deep-copy the mesh data: translate() mutates it via transform(), so a shared instance would corrupt the
-        // original (Luciferase-v2na8).
-        return new MeshShape(new Point3f(position), meshData.copy());
+        return new MeshShape(this);
     }
     
     /**

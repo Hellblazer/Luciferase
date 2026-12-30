@@ -12,6 +12,7 @@ import java.util.Set;
 import static com.hellblazer.luciferase.simulation.consensus.ownership.RunRule.Verdict.*;
 import static com.hellblazer.luciferase.simulation.consensus.ownership.World.*;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -20,13 +21,14 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class RunRuleTest {
 
     private static RunRule.Verdict ask(World world, TestNode node, String id, boolean createdHere, int cell) {
-        return RunRule.mayRun(id, createdHere, cell(cell), node.nodeView());
+        return RunRule.mayRun(id, createdHere, cell(cell), false, node.nodeView());
     }
 
     @Test
     void aWorldWithoutALogRunsWhatItsConfigurationGivesIt() {
-        var view = new RunRule.NodeView(false, A, new OwnershipMaps(), Outbox.start(1), Set.of("e"));
-        assertEquals(RUN, RunRule.mayRun("e", false, cell(2), view));
+        var view = new RunRule.NodeView(false, A, new OwnershipMaps(), Outbox.start(1), new HandoverStates(A), new RegionStates(A),
+                                        Set.of("e"), false);
+        assertEquals(RUN, RunRule.mayRun("e", false, cell(2), true, view));
     }
 
     @Test
@@ -76,24 +78,25 @@ class RunRuleTest {
     }
 
     @Test
-    void anUndecidedMoveOrRemovalAtTheCurrentVersionFreezes() {
+    void anUndecidedRemovalStopsAnEntityAndAnUndecidedMoveOnlyAtTheDistanceLimit() {
         var world = World.open();
-        world.a().create("moves", cell(1));
+        world.a().createPastTheMinter("moves", cell(1));
         world.a().cross("moves", BUBBLE_B);
         world.a().tick();
-        assertEquals(UNDECIDED, ask(world, world.a(), "moves", true, 1));
-        assertEquals(RUN, ask(world, world.a(), "other", true, 1));
+        assertEquals(RUN, ask(world, world.a(), "moves", true, 1));
+        assertEquals(AT_LIMIT, RunRule.mayRun("moves", true, cell(1), true, world.a().nodeView()));
+        assertEquals(RUN, RunRule.mayRun("other", true, cell(1), true, world.a().nodeView()), "nothing undecided");
         world.log.decideAll();
         world.deliverAll();
         world.b().remove("moves");
         world.b().tick();
-        assertEquals(UNDECIDED, ask(world, world.b(), "moves", false, 2));
+        assertEquals(REMOVING, ask(world, world.b(), "moves", false, 2));
     }
 
     @Test
     void anAppliedBatchFreezesNothingEvenIfItsMoveWasSkipped() {
         var world = World.open();
-        world.a().create("e", cell(1));
+        world.a().createPastTheMinter("e", cell(1));
         world.a().cross("e", BUBBLE_B);
         world.a().tick();
         var batch = world.only(A).batch;
@@ -109,13 +112,55 @@ class RunRuleTest {
         assertEquals(RUN, ask(world, world.a(), "e", true, 1));
         assertEquals(1, before.undecided().size());
         assertFalse(before.freezes("e", 0, world.a().maps));
+        assertFalse(before.moves("e", 0, world.a().maps));
     }
 
     @Test
-    void anEntityInABubblePlacedElsewhereOrNowhereDoesNotRun() {
+    void theOwnerRunsAnEntityOnceItHasTheStateOrNobodyWillSendIt() {
+        for (boolean released : new boolean[] { false, true }) {
+            var world = World.open();
+            world.holdMail = true;
+            world.a().createPastTheMinter("e", cell(1));
+            world.a().cross("e", BUBBLE_B);
+            world.a().tick();
+            world.log.decideAll();
+            world.catchUp(world.b());
+            assertEquals(AWAITED, ask(world, world.b(), "e", false, 2));
+            assertEquals(RUN, ask(world, world.a(), "e", true, 1), "A has not applied the move");
+            world.catchUp(world.a());
+            assertEquals(OTHER_OWNER, ask(world, world.a(), "e", true, 1));
+            assertEquals(AWAITED, ask(world, world.b(), "e", false, 2));
+            if (released) {
+                world.log.append(OwnershipCodec.encode(
+                new Batch(Batch.FORMAT, new BatchId(A, world.a().outbox.run(), 99), false, List.of(), null, 0,
+                          List.of(), List.of(), List.of(), List.of(new Release("e", 1)), 0)));
+                world.catchUp(world.b());
+            } else {
+                assertTrue(world.hand(world.mail.getFirst()));
+                assertTrue(world.b().maps.ownership().awaited("e").isPresent(), "the arrival need not be decided");
+            }
+            assertEquals(RUN, ask(world, world.b(), "e", false, 2));
+        }
+    }
+
+    @Test
+    void anEntityInARegionOfAnotherHostOrInNoneDoesNotRun() {
         var world = World.open();
-        assertEquals(PLACED_ELSEWHERE, ask(world, world.a(), "e", true, 2));
-        assertEquals(PLACED_ELSEWHERE, ask(world, world.a(), "e", true, 5), "no entry covers the cell");
+        assertEquals(NOT_HOST, ask(world, world.a(), "e", true, 2));
+        assertEquals(NOT_HOST, ask(world, world.a(), "e", true, 5), "no entry covers the cell");
+    }
+
+    @Test
+    void anEntityInARegionWhoseStateHasNotComeDoesNotRun() {
+        var world = World.open();
+        world.give(BUBBLE_C, world.c(), A, 101);
+        world.catchUp(world.a());
+        assertEquals(AWAITED, ask(world, world.a(), "e", true, 3));
+        assertEquals(RUN, ask(world, world.a(), "e", true, 1), "its own");
+        world.catchUp(world.c());
+        assertEquals(NOT_HOST, ask(world, world.c(), "e", true, 3));
+        assertEquals(RUN, ask(world, world.a(), "e", true, 3), "the state came, though the log does not say so yet");
+        assertNotNull(world.a().maps.placement().hosting(BUBBLE_C).orElseThrow().awaited());
     }
 
     @Test

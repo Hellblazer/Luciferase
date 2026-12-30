@@ -68,7 +68,7 @@ class PredatorPreyGridStatusTest {
     @Test
     void statusHoldsEachLeafsDay2CountersAsTheSimulationReportsThem() throws Exception {
         var server = new MultiBubbleVisualizationServer(0);
-        try (var sim = new PredatorPreyGridSimulation(PredatorPreyGridSimulationTest.SMALL)) {
+        try (var sim = GhostWorld.exchanging(PredatorPreyGridSimulationTest.SMALL)) {
             PredatorPreyGridDemo.wire(sim, server);
             server.start();
             try {
@@ -210,7 +210,7 @@ class PredatorPreyGridStatusTest {
     void statusHoldsTheSlackBeyondClearanceCounter() throws Exception {
         var world128 = new PredatorPreyGridSimulation.Config(1L, 128f, 0, 0, 0.05f, 0, 0, 100_000, 10, 10, 20, 1);
         var server = new MultiBubbleVisualizationServer(0);
-        try (var sim = new PredatorPreyGridSimulation(world128)) {
+        try (var sim = GhostWorld.exchanging(world128)) {
             sim.bindBehavior(EntityType.PREY, new GhostWorld.Sensing(R));
             var keys = GhostWorld.leafKeys(sim);
             var b = sim.grid().getBubble(keys.get(0));
@@ -401,7 +401,8 @@ class PredatorPreyGridStatusTest {
             assertTrue(counts > 0 && rows > counts && rows < html.indexOf("id=\"stat-shortfall\""),
                        "TEXT CHECK: born, caught and starved come right after the two counts");
 
-            var page = get(server.port(), "/predator-prey-grid.js").body();
+            // With the module that makes the meshes, which the page of the camera shares
+            var page = get(server.port(), "/predator-prey-grid.js").body() + get(server.port(), "/predator-prey-grid-species.js").body();
             var wiring = new String[] {
                 "import { boxesById, createEntityBoxes, createStatusPoller, statusPanels } from './predator-prey-grid-boxes.js';",
                 "const { beside, below } = statusPanels(rows);",
@@ -431,6 +432,8 @@ class PredatorPreyGridStatusTest {
                 "const carried = entityMotion.attached();",
                 "const silent = entityMotion.silent(now);",
                 "import { BODIES, createBody, createSwimPatch } from './predator-prey-grid-bodies.js';",
+                "import { createSpeciesMeshes } from './predator-prey-grid-species.js';",
+                "const { species: entitySpecies, grow: buildMesh } = createSpeciesMeshes(scene);",
                 "patchSwim(shader, {",
                 "drawEntities(currentTime);",
                 "toggle: document.getElementById('toggle-reach'),",

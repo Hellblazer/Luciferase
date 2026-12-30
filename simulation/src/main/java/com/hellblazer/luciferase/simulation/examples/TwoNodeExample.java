@@ -12,6 +12,7 @@ import com.hellblazer.luciferase.simulation.distributed.network.BubbleNetworkCha
 import com.hellblazer.luciferase.simulation.distributed.network.GrpcBubbleNetworkChannel;
 import com.hellblazer.luciferase.simulation.entity.EntityType;
 import com.hellblazer.luciferase.simulation.events.EntityDepartureEvent;
+import com.hellblazer.luciferase.simulation.tick.ControllerThreads;
 import com.hellblazer.luciferase.simulation.tick.EventChain;
 import com.hellblazer.primeMover.annotations.Entity;
 import com.hellblazer.primeMover.annotations.NonEvent;
@@ -189,8 +190,9 @@ public class TwoNodeExample {
             startCommandReader(nodeName, bubble);
 
             Kairos.setController(controller);
+            var controllerThreads = ControllerThreads.of(controller);
             controller.start();
-            var ticks = new EventChain(controller::getTotalEvents, CLOCK);
+            var ticks = new EventChain(controller::getTotalEvents, controllerThreads::isCurrent, CLOCK);
             entity.simulationTick(ticks);
 
             log.info("[{}] Simulation running at 20 TPS", nodeName);
@@ -254,8 +256,9 @@ public class TwoNodeExample {
 
     /**
      * Stop the node's ticks, then the controller and the network channel. The controller is stopped only once no tick is
-     * queued on it or being evaluated, since Prime-Mover, stopped while it evaluates an event, throws on that event's
-     * thread ({@link EventChain}). A tick still running after two seconds leaves it running: the JVM is on its way out.
+     * queued on it or being evaluated: its {@code stop()} does not wait for the running tick, and drops a queued one,
+     * after which the ticks never read ended ({@link EventChain}). A tick still running after two seconds leaves it
+     * running: the JVM is on its way out.
      */
     static void shutDownNode(String nodeName, EventChain ticks, RealTimeController controller, Object networkChannel) {
         ticks.stop();

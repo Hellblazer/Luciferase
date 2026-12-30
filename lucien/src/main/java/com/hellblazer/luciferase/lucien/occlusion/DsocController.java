@@ -16,6 +16,8 @@
  */
 package com.hellblazer.luciferase.lucien.occlusion;
 
+import com.hellblazer.luciferase.lucien.internal.GateAccess;
+import com.hellblazer.luciferase.lucien.internal.GatedReadWriteLock;
 import com.hellblazer.luciferase.lucien.internal.TimingClocks;
 import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.lucien.FrameManager;
@@ -92,6 +94,8 @@ public final class DsocController<Key extends SpatialKey<Key>, ID extends Entity
     private final FrustumGeometry<Key, ID, Content>      callback;
     private final FrustumCullProvider<Key, ID, Content>  cullProvider;
     private final DSOCConfiguration                      config;
+    private final int                                    bufferWidth;
+    private final int                                    bufferHeight;
 
     private final FrameManager                              frameManager;
     private final VisibilityStateManager<ID>                visibilityManager;
@@ -133,6 +137,12 @@ public final class DsocController<Key extends SpatialKey<Key>, ID extends Entity
     private final java.util.concurrent.atomic.AtomicLong shadowDsocTotalTime     = new java.util.concurrent.atomic.AtomicLong();
     private final java.util.concurrent.atomic.AtomicLong shadowStandardTotalTime = new java.util.concurrent.atomic.AtomicLong();
     private volatile boolean autoDisabled       = false;
+
+    /**
+     * False, except in a test that measures what the order of the walk changes: the cull then tests every entity of the
+     * admitted nodes nearest box first, with no node test.
+     */
+    boolean nearestBoxFirst;
 
     private volatile Clock clock = Clock.system();
 
@@ -177,6 +187,8 @@ public final class DsocController<Key extends SpatialKey<Key>, ID extends Entity
         this.callback = callback;
         this.cullProvider = cullProvider;
         this.config = config;
+        this.bufferWidth = bufferWidth;
+        this.bufferHeight = bufferHeight;
         if (config.isEnabled()) {
             this.frameManager = new FrameManager(clock);
             this.visibilityManager = new VisibilityStateManager<>(config);
@@ -192,6 +204,21 @@ public final class DsocController<Key extends SpatialKey<Key>, ID extends Entity
             this.visibilityManager = null;
             this.occlusionCuller = null;
         }
+    }
+
+    /** The configuration this controller was built with. */
+    public DSOCConfiguration getConfig() {
+        return config;
+    }
+
+    /** The Z-buffer width this controller was asked for. */
+    public int getBufferWidth() {
+        return bufferWidth;
+    }
+
+    /** The Z-buffer height this controller was asked for. */
+    public int getBufferHeight() {
+        return bufferHeight;
     }
 
     /** Whether DSOC is enabled by configuration and has not been auto-disabled. */
@@ -255,11 +282,12 @@ public final class DsocController<Key extends SpatialKey<Key>, ID extends Entity
             stats.put("shadowSampleCount", shadowSampleCount.get());
             stats.put("shadowDsocTotalTime", shadowDsocTotalTime.get());
             stats.put("shadowStandardTotalTime", shadowStandardTotalTime.get());
-            if (visibilityManager != null) {
-                stats.putAll(visibilityManager.getStatistics());
-            }
             if (occlusionCuller != null) {
                 stats.putAll(occlusionCuller.getStatistics());
+            }
+            // after the culler's: the visibility manager holds the TBVs, and its activeTBVs is the count to report
+            if (visibilityManager != null) {
+                stats.putAll(visibilityManager.getStatistics());
             }
             stats.put("totalEntities", (long) core.entityManager().getEntityCount());
         } else {
@@ -446,6 +474,37 @@ public final class DsocController<Key extends SpatialKey<Key>, ID extends Entity
         }
     }
 
+    /**
+     * What puts back everything DSOC holds for {@code entityId} now, which a write of the entity drops: its deferred
+     * move, the hidden state and TBV that hold the deferral, and the flag that it needs an update. For a write that is
+     * undone: run it once the entity is where it is now. Both are done under the index's write lock.
+     */
+    public Runnable snapshot(ID entityId) {
+        if (visibilityManager == null) {
+            return () -> {
+            }; // configured off: nothing is held
+        }
+        var move = pendingFor(entityId);
+        var ended = endedDeferrals.contains(entityId);
+        var visibility = visibilityManager.snapshot(entityId);
+        var flag = occlusionCuller.snapshotEntity(entityId);
+        return () -> {
+            visibility.run();
+            flag.run();
+            var entity = core.entityManager().getEntity(entityId);
+            if (move == null || entity == null) {
+                return;
+            }
+            // Writing the position back counted as a write: the move is about the entity as it is now
+            deferredMoves.put(entityId, new DeferredMove(move.stored(), entity.positionVersion(), move.position(),
+                                                         move.level()));
+            if (ended) {
+                endedDeferrals.add(entityId);
+            }
+            drainedWhileDisabled = false;
+        };
+    }
+
     /** The index was cleared: nothing is pending, and DSOC holds nothing for any entity. */
     public void forgetAllDeferred() {
         deferredMoves.clear();
@@ -458,14 +517,36 @@ public final class DsocController<Key extends SpatialKey<Key>, ID extends Entity
         }
     }
 
+    private static final GateAccess GATES = GateAccess.forLibrary(java.lang.invoke.MethodHandles.lookup());
+
     private final java.util.concurrent.atomic.AtomicBoolean unknownLockLogged = new java.util.concurrent.atomic.AtomicBoolean();
 
     /**
+     * Take the write lock to apply deferred moves, after {@link #mayTakeWriteLock}. The wait for it may outlast the
+     * tree of the index, which then takes no writes.
+     *
+     * @return false, holding nothing, when the index takes none any more
+     */
+    private boolean lockForMoves() {
+        if (core.lock() instanceof GatedReadWriteLock gated) {
+            return gated.lockWriteUnlessRefused();
+        }
+        core.lock().writeLock().lock();
+        return true;
+    }
+
+    /**
      * Whether this thread can take the index's write lock: it cannot while it holds the read lock (a read lock cannot
-     * be upgraded, the thread would wait for itself), and it is not known to be able to when the lock is not a
+     * be upgraded, the thread would wait for itself) or once the index's tree has left its forest, and it is not known
+     * to be able to when the lock is not a
      * {@link java.util.concurrent.locks.ReentrantReadWriteLock}, whose hold count says so.
      */
     private boolean mayTakeWriteLock() {
+        // An index that takes no writes, its tree gone or split, is culled as it stands
+        var gate = GATES.gate(core.lock());
+        if (gate != null && gate.refusal() != null) {
+            return false;
+        }
         if (core.lock() instanceof java.util.concurrent.locks.ReentrantReadWriteLock rw) {
             return rw.getReadHoldCount() == 0;
         }
@@ -487,7 +568,9 @@ public final class DsocController<Key extends SpatialKey<Key>, ID extends Entity
             return;
         }
         var write = core.lock().writeLock();
-        write.lock();
+        if (!lockForMoves()) {
+            return;
+        }
         try {
             applyLocked(new ArrayList<>(ids));
         } finally {
@@ -541,7 +624,9 @@ public final class DsocController<Key extends SpatialKey<Key>, ID extends Entity
             return;
         }
         var write = core.lock().writeLock();
-        write.lock();
+        if (!lockForMoves()) {
+            return;
+        }
         try {
             if (!deferredMoves.isEmpty()) {
                 applyLocked(new ArrayList<>(deferredMoves.keySet()));
@@ -572,7 +657,9 @@ public final class DsocController<Key extends SpatialKey<Key>, ID extends Entity
             return;
         }
         var write = core.lock().writeLock();
-        write.lock();
+        if (!lockForMoves()) {
+            return;
+        }
         try {
             var ids = new ArrayList<ID>();
             for (var id : deferredMoves.keySet()) {
@@ -757,7 +844,7 @@ public final class DsocController<Key extends SpatialKey<Key>, ID extends Entity
                 frame = occlusionCuller.openFrame(camera.view(), camera.projection(), frustum, nanoTimeSource);
                 waited[0] = frame.waitedNanos(); // timed on nanoTimeSource, which measureDsocFrame times the cull on
 
-                var frustumNodes = callback.getFrustumTraversalOrder(frustum, cameraPosition).collect(Collectors.toList());
+                var frustumNodes = callback.getFrustumAdmittedNodes(frustum, cameraPosition).collect(Collectors.toList());
                 final boolean anyDeferred = !deferredMoves.isEmpty();
                 // Per-node scratch: the entities of the node that are tested individually, with what was read for
                 // the node's test volume.
@@ -766,15 +853,8 @@ public final class DsocController<Key extends SpatialKey<Key>, ID extends Entity
                 var positions = new ArrayList<Point3f>();
 
                 var away = core.entityManager().entitiesAwayFromNodes();
-                for (Key nodeIndex : frustumNodes) {
-                    var node = core.spatialIndex().get(nodeIndex);
-                    if (node == null || node.isEmpty()) {
-                        continue;
-                    }
-                    if (!cullProvider.frustumAdmitsNode(nodeIndex, node.getEntityIds(), frustum)) {
-                        continue;
-                    }
-
+                var toOrder = nearestBoxFirst ? new ArrayList<ID>() : null;
+                for (var node : frustumNodes) {
                     ids.clear();
                     explicitBounds.clear();
                     positions.clear();
@@ -814,6 +894,10 @@ public final class DsocController<Key extends SpatialKey<Key>, ID extends Entity
                     if (ids.isEmpty()) {
                         continue;
                     }
+                    if (toOrder != null) {
+                        toOrder.addAll(ids);
+                        continue;
+                    }
 
                     var testVolume = new EntityBounds(new Point3f(loX, loY, loZ), new Point3f(hiX, hiY, hiZ));
                     if (frame.isNodeOccluded(testVolume)) {
@@ -835,13 +919,17 @@ public final class DsocController<Key extends SpatialKey<Key>, ID extends Entity
                         if (!visitedEntities.add(entityId)) {
                             continue;
                         }
-                        var content = core.entityManager().getEntityContent(entityId);
-                        if (content == null) {
-                            continue;
+                        var entity = core.entityManager().getEntity(entityId);
+                        if (entity == null) {
+                            continue; // removed since the node was read
                         }
-                        testEntity(frame, entityId, content, positions.get(i), explicitBounds.get(i), frustum,
-                                   cameraPosition, intersections);
+                        testEntity(frame, entityId, entity.getContent(), positions.get(i), explicitBounds.get(i),
+                                   frustum, cameraPosition, intersections);
                     }
+                }
+
+                if (toOrder != null) {
+                    testNearestBoxFirst(frame, toOrder, frustum, cameraPosition, intersections, visitedEntities);
                 }
 
                 // Entities a direct write moved are not in the nodes around their positions
@@ -850,10 +938,11 @@ public final class DsocController<Key extends SpatialKey<Key>, ID extends Entity
                         continue;
                     }
                     var entityPos = callback.getCachedEntityPosition(entityId);
-                    var content = core.entityManager().getEntityContent(entityId);
-                    if (entityPos != null && content != null && visitedEntities.add(entityId)) {
-                        testEntity(frame, entityId, content, entityPos, core.entityManager().getEntityBounds(entityId),
-                                   frustum, cameraPosition, intersections);
+                    var entity = core.entityManager().getEntity(entityId); // null once removed
+                    if (entityPos != null && entity != null && visitedEntities.add(entityId)) {
+                        testEntity(frame, entityId, entity.getContent(), entityPos,
+                                   core.entityManager().getEntityBounds(entityId), frustum, cameraPosition,
+                                   intersections);
                     }
                 }
 
@@ -876,6 +965,33 @@ public final class DsocController<Key extends SpatialKey<Key>, ID extends Entity
             }
         } finally {
             core.lock().readLock().unlock();
+        }
+    }
+
+    /** See {@link #nearestBoxFirst}. */
+    private void testNearestBoxFirst(HierarchicalOcclusionCuller<Key, ID, Content>.Frame frame, List<ID> ids,
+                                     Frustum3D frustum, Point3f cameraPosition,
+                                     List<FrustumIntersection<ID, Content>> out, Set<ID> visited) {
+        ids.sort(Comparator.comparingDouble(id -> {
+            var box = core.entityManager().getEntityBounds(id);
+            if (box == null) {
+                var position = callback.getCachedEntityPosition(id);
+                if (position == null) {
+                    return Double.MAX_VALUE; // removed since its node was read
+                }
+                box = EntityBounds.point(position);
+            }
+            var dx = cameraPosition.x - Math.max(box.getMinX(), Math.min(cameraPosition.x, box.getMaxX()));
+            var dy = cameraPosition.y - Math.max(box.getMinY(), Math.min(cameraPosition.y, box.getMaxY()));
+            var dz = cameraPosition.z - Math.max(box.getMinZ(), Math.min(cameraPosition.z, box.getMaxZ()));
+            return dx * dx + dy * dy + dz * dz;
+        }));
+        for (var id : ids) {
+            var entity = core.entityManager().getEntity(id);
+            if (entity != null && visited.add(id)) {
+                testEntity(frame, id, entity.getContent(), callback.getCachedEntityPosition(id),
+                           core.entityManager().getEntityBounds(id), frustum, cameraPosition, out);
+            }
         }
     }
 
@@ -921,11 +1037,8 @@ public final class DsocController<Key extends SpatialKey<Key>, ID extends Entity
             if (move == null) {
                 continue;
             }
+            // pendingFor has established that the entity is held; its content may be null
             var content = core.entityManager().getEntityContent(id);
-            if (content == null) {
-                deferredMoves.remove(id);
-                continue;
-            }
             if (!visited.add(id)) {
                 continue;
             }

@@ -62,17 +62,34 @@ public interface EntityLifecycleGeometry<Key extends SpatialKey<Key>, ID extends
     float getCellSizeAtLevel(byte level);
 
     /**
-     * Hook for subclasses to handle entity spanning. Overridden by all five concrete spatial indices
-     * (Octree, Tetree, Prism, PyramidIndex, SFCArrayIndex). The default implementation falls back to a single-node insertion
-     * via the entity manager's current position.
+     * Hook for subclasses to handle entity spanning. Overridden by Octree, Tetree, PyramidIndex and SFCArrayIndex.
+     * The default implementation, which Prism uses, falls back to a single-node insertion via the entity manager's
+     * current position.
      */
     void insertWithSpanning(ID entityId, EntityBounds bounds, byte level);
 
     /**
-     * Validate spatial constraints for a position (e.g., positive coordinates for Tetree). Overridden by Tetree;
-     * default implementation does nothing.
+     * Validate spatial constraints for a position a query asks about (e.g., positive coordinates for Tetree).
+     * Overridden by Tetree; default implementation does nothing.
      */
     void validateSpatialConstraints(Point3f position);
+
+    /**
+     * Refuse a position an entity cannot be stored at. Asked before an insert or update writes anything.
+     */
+    void validateEntityPosition(Point3f position);
+
+    /** The point with a cell nearest to the one given, and the very object given when that has a cell itself. */
+    Point3f nearestPositionWithCell(Point3f position);
+
+    /** The cell an insert from the root leads to at {@code position}, no deeper than {@code deepest}. */
+    Key keyFromRoot(Point3f position, byte deepest);
+
+    /** The entities at exactly {@code position} in the nodes on the way from the root to it. */
+    java.util.List<ID> atPositionFromRoot(Point3f position);
+
+    /** Move the entities a split node holds spanned at a deeper level into the children that hold them. */
+    void spanIntoChildren(Key key);
 
     // ===== Subclass-overrideable subdivision / node-tracking hooks =====
 
@@ -84,6 +101,13 @@ public interface EntityLifecycleGeometry<Key extends SpatialKey<Key>, ID extends
 
     /** Whether the index subdivides nodes into children; false when {@link #handleNodeSubdivision} does nothing. */
     boolean hasNodeHierarchy();
+
+    /**
+     * Whether {@link #calculateSpatialIndex} gave, for {@code position} and {@code level}, the key of a cell above the
+     * level that a spanned box is not filed under, so that a box holding the point may be in none of the cells a lookup
+     * reads.
+     */
+    boolean stoppedShort(Key spatialIndex, Point3f position, byte level);
 
     /**
      * The child cell of the node at {@code level} that {@link #handleNodeSubdivision} would put an entity at

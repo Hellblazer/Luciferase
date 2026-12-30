@@ -1,5 +1,7 @@
 # PrimeMover 1.0.6 Upgrade Guide
 
+The project is on Prime-Mover 1.2.0 now. This page is the record of the move to 1.0.6; current notes are in the Prime-Mover section of `CLAUDE.md`.
+
 **Last Updated**: 2026-12-16
 **Status**: Active
 **Owner**: Project Maintainers
@@ -170,5 +172,5 @@ For the CI batch layout, see `docs/MAVEN_PARALLEL_CI_OPTIMIZATION.md`.
 
 | Version | Date | Notes |
 |---------|------|-------|
-| 1.0.6 | January 2026 | Current version in root `pom.xml` |
+| 1.0.6 | January 2026 | Version in root `pom.xml` until the move to 1.1.0 |
 | 1.0.5 | December 2025 | Previous version |

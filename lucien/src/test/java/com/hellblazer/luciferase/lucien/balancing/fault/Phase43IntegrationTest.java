@@ -100,7 +100,6 @@ class Phase43IntegrationTest {
 
         // And: Partition should be back to healthy (in real system)
         // Note: TestDistributedForest doesn't automatically restore - this tests the coordinator
-        assertNotNull(result.durationMs());
         assertTrue(result.durationMs() >= 0, "Duration should be non-negative");
     }
 
@@ -323,7 +322,6 @@ class Phase43IntegrationTest {
         assertEquals("default-recovery", result.strategy(), "Strategy should be default");
 
         // And: Metadata should be valid
-        assertNotNull(result.durationMs(), "Duration should be present");
         assertTrue(result.durationMs() >= 0, "Duration should be non-negative");
         assertTrue(result.durationMs() <= (endTime - startTime),
             "Duration should not exceed wall-clock time");
@@ -422,9 +420,7 @@ class Phase43IntegrationTest {
         // Track metrics for multiple recoveries
         var successCount = new AtomicInteger(0);
         var failureCount = new AtomicInteger(0);
-        var totalDuration = new AtomicInteger(0);
         var totalAttempts = new AtomicInteger(0);
-        var individualDurations = new ArrayList<Long>();
 
         // When: Execute multiple recoveries
         for (int i = 0; i < 3; i++) {
@@ -434,9 +430,7 @@ class Phase43IntegrationTest {
             fixture.injectPartitionFailure(partition, 0);
             Thread.sleep(50);
 
-            var startTime = System.currentTimeMillis();
             var result = recovery.recover(partition, handler).get(5, TimeUnit.SECONDS);
-            var elapsed = System.currentTimeMillis() - startTime;
 
             // Collect metrics
             if (result.success()) {
@@ -445,10 +439,6 @@ class Phase43IntegrationTest {
                 failureCount.incrementAndGet();
             }
 
-            // Use reported duration or elapsed time (whichever is greater)
-            var effectiveDuration = Math.max(result.durationMs(), elapsed);
-            totalDuration.addAndGet((int) effectiveDuration);
-            individualDurations.add(effectiveDuration);
             totalAttempts.addAndGet(result.attemptsNeeded());
         }
 
@@ -460,17 +450,9 @@ class Phase43IntegrationTest {
         assertTrue(successCount.get() >= 2,
             "Expected at least 2/3 recoveries to succeed, got " + successCount.get());
 
-        // And: Metrics should be valid (allow for very fast recoveries)
-        assertTrue(totalDuration.get() >= 0,
-            "Total duration should be non-negative, got: " + totalDuration.get());
+        // And: Attempts should be counted
         assertTrue(totalAttempts.get() >= 3,
             "Should have at least 3 total attempts, got: " + totalAttempts.get());
-
-        // And: Each individual recovery should have valid metrics
-        for (int i = 0; i < individualDurations.size(); i++) {
-            assertTrue(individualDurations.get(i) >= 0,
-                "Recovery " + i + " duration should be non-negative");
-        }
 
         // And: Success rate should be acceptable (>= 66%)
         double successRate = (double) successCount.get() / 3.0;

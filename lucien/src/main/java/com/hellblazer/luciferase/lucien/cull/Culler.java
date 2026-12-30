@@ -16,12 +16,13 @@
  */
 package com.hellblazer.luciferase.lucien.cull;
 
+import com.hellblazer.luciferase.lucien.Spatial;
+import com.hellblazer.luciferase.lucien.SpatialNodeImpl;
 import com.hellblazer.luciferase.lucien.Frustum3D;
 import com.hellblazer.luciferase.lucien.FrustumIntersection;
 import com.hellblazer.luciferase.lucien.Plane3D;
 import com.hellblazer.luciferase.lucien.PlaneIntersection;
 import com.hellblazer.luciferase.lucien.Ray3D;
-import com.hellblazer.luciferase.lucien.SpatialDistanceCalculator;
 import com.hellblazer.luciferase.lucien.SpatialIndex.RayIntersection;
 import com.hellblazer.luciferase.lucien.SpatialIndexCore;
 import com.hellblazer.luciferase.lucien.SpatialKey;
@@ -81,9 +82,9 @@ implements FrustumCullProvider<Key, ID, Content> {
     // decision. The Culler never re-implements them here — doing so would offer a path that silently bypasses DSOC.
 
     /**
-     * Simple ID-only frustum-visibility query (no DSOC integration, no distance sorting, point-containment only).
-     * Verbatim preservation of the pre-extraction single-arg variant. Distinct from the camera-position-aware
-     * {@link #frustumCullVisibleStandard}: this variant has no DSOC equivalent on the façade because the pre-
+     * Simple ID-only frustum-visibility query (no DSOC integration, no distance sorting): an entity with bounds is
+     * visible when its box meets the frustum, one without when its position is in it, as for the camera-position-aware
+     * {@link #frustumCullVisibleStandard}. This variant has no DSOC equivalent on the façade because the pre-
      * extraction {@code frustumCullVisible(Frustum3D)} was always non-DSOC.
      */
     public List<ID> frustumCullVisibleIds(Frustum3D frustum) {
@@ -96,8 +97,10 @@ implements FrustumCullProvider<Key, ID, Content> {
             var visitedEntities = new HashSet<ID>();
             java.util.function.Consumer<ID> test = entityId -> {
                 if (visitedEntities.add(entityId)) {
-                    var entityPos = callback.getCachedEntityPosition(entityId);
-                    if (entityPos != null && frustum.containsPoint(entityPos)) {
+                    var bounds = core.entityManager().getEntityBounds(entityId);
+                    var entityPos = bounds == null ? callback.getCachedEntityPosition(entityId) : null;
+                    if (bounds != null ? frustum.intersects(bounds)
+                                       : entityPos != null && frustum.containsPoint(entityPos)) {
                         visibleEntities.add(entityId);
                     }
                 }
@@ -106,7 +109,7 @@ implements FrustumCullProvider<Key, ID, Content> {
                 if (node == null || node.isEmpty()) {
                     return;
                 }
-                if (!callback.doesFrustumIntersectNode(nodeIndex, frustum)) {
+                if (!frustumAdmitsNode(nodeIndex, node, frustum)) {
                     return;
                 }
                 node.getEntityIds().forEach(test);
@@ -134,10 +137,11 @@ implements FrustumCullProvider<Key, ID, Content> {
                     if (!visitedEntities.add(entityId)) {
                         return;
                     }
-                    var content = core.entityManager().getEntityContent(entityId);
-                    if (content == null) {
+                    var entity = core.entityManager().getEntity(entityId);
+                    if (entity == null) {
                         return;
                     }
+                    var content = entity.getContent(); // may be null
                     var entityPos = callback.getCachedEntityPosition(entityId);
                     var bounds = callback.getCachedEntityBounds(entityId);
                     var intersection = calculateFrustumEntityIntersection(frustum, cameraPosition, entityId, content,
@@ -146,16 +150,8 @@ implements FrustumCullProvider<Key, ID, Content> {
                         intersections.add(intersection);
                     }
                 };
-                callback.getFrustumTraversalOrder(frustum, cameraPosition).forEach(nodeIndex -> {
-                    var node = core.spatialIndex().get(nodeIndex);
-                    if (node == null || node.isEmpty()) {
-                        return;
-                    }
-                    if (!frustumAdmitsNode(nodeIndex, node.getEntityIds(), frustum)) {
-                        return;
-                    }
-                    node.getEntityIds().forEach(test);
-                });
+                callback.getFrustumAdmittedNodes(frustum, cameraPosition)
+                        .forEach(node -> node.getEntityIds().forEach(test));
                 // Entities a direct write moved are not in the nodes around their positions
                 core.entityManager().entitiesAwayFromNodes().forEach(test);
                 Collections.sort(intersections);
@@ -169,37 +165,26 @@ implements FrustumCullProvider<Key, ID, Content> {
         }
     }
 
-    @Override
-    public boolean frustumAdmitsNode(Key nodeIndex, java.util.Collection<ID> entityIds, Frustum3D frustum) {
+    /**
+     * Whether the frustum can reach an entity listed in the node at {@code nodeIndex}: the index's cell test, or, when
+     * the cell is outside the frustum, a test of the union of the listed entities' boxes. A box is not limited to the
+     * cells its entity is filed in, so the cell test alone would reject a node whose entities are in view. The occlusion
+     * cull walks the nodes this admits ({@code FrustumGeometry#getFrustumAdmittedNodes}).
+     */
+    public boolean frustumAdmitsNode(Key nodeIndex, SpatialNodeImpl<ID> node, Frustum3D frustum) {
         if (callback.doesFrustumIntersectNode(nodeIndex, frustum)) {
             return true;
         }
-        // The cell is outside the frustum. An entity with a box may still reach in: it is filed under the cell of its
-        // position, and its box is not limited to that cell. Test the union of the boxes (one conservative test; each
-        // entity gets its exact test afterwards). An entity without a box is a point in the cell, which the cell test
-        // has rejected, so an index that has never held a box has nothing to look at.
+        // The cell is outside the frustum. An entity with a box may still reach in. Test the union of the boxes (one
+        // conservative test; each entity gets its exact test afterwards), which the node keeps until its list or one of
+        // the boxes changes. An entity without a box is a point in the cell, which the cell test has rejected, so an
+        // index that has never held a box has nothing to look at.
         if (!core.entityManager().mayHaveBoundedEntities()) {
             return false;
         }
-        float loX = Float.MAX_VALUE, loY = Float.MAX_VALUE, loZ = Float.MAX_VALUE;
-        float hiX = -Float.MAX_VALUE, hiY = -Float.MAX_VALUE, hiZ = -Float.MAX_VALUE;
-        boolean any = false;
-        for (var entityId : entityIds) {
-            // The entity manager's own bounds, not the entity cache: a node that is rejected has entities the cull
-            // never otherwise reads, and filling a bounded cache with them evicts the entities it does read.
-            var bounds = core.entityManager().getEntityBounds(entityId);
-            if (bounds == null) {
-                continue;
-            }
-            any = true;
-            loX = Math.min(loX, bounds.getMinX());
-            loY = Math.min(loY, bounds.getMinY());
-            loZ = Math.min(loZ, bounds.getMinZ());
-            hiX = Math.max(hiX, bounds.getMaxX());
-            hiY = Math.max(hiY, bounds.getMaxY());
-            hiZ = Math.max(hiZ, bounds.getMaxZ());
-        }
-        return any && frustum.intersectsBounds(loX, loY, loZ, hiX, hiY, hiZ);
+        var union = node.boundsUnion(core.entityManager()::getEntityBounds);
+        return union != null && frustum.intersectsBounds(union.getMinX(), union.getMinY(), union.getMinZ(),
+                                                         union.getMaxX(), union.getMaxY(), union.getMaxZ());
     }
 
     @Override
@@ -216,37 +201,7 @@ implements FrustumCullProvider<Key, ID, Content> {
         core.lock().readLock().lock();
         try {
             var intersections = new ArrayList<PlaneIntersection<ID, Content>>();
-            // Entities a direct write moved are not in the nodes around their positions: the walk leaves them to be
-            // tested one by one
-            var away = core.entityManager().entitiesAwayFromNodes();
-            java.util.function.Consumer<ID> test = entityId -> {
-                var content = core.entityManager().getEntityContent(entityId);
-                if (content == null) {
-                    return;
-                }
-                var entityPos = callback.getCachedEntityPosition(entityId);
-                var bounds = core.entityManager().getEntityBounds(entityId);
-                var intersection = calculatePlaneEntityIntersection(plane, entityId, content, entityPos, bounds,
-                                                                    tolerance);
-                if (intersection != null) {
-                    intersections.add(intersection);
-                }
-            };
-            callback.getPlaneTraversalOrder(plane).forEach(nodeIndex -> {
-                var node = core.spatialIndex().get(nodeIndex);
-                if (node == null || node.isEmpty()) {
-                    return;
-                }
-                if (!callback.doesPlaneIntersectNode(nodeIndex, plane)) {
-                    return;
-                }
-                for (ID entityId : node.getEntityIds()) {
-                    if (!away.contains(entityId)) {
-                        test.accept(entityId);
-                    }
-                }
-            });
-            away.forEach(test);
+            forEachPlaneCandidate(plane, tolerance, intersections::add);
             Collections.sort(intersections);
             return intersections;
         } finally {
@@ -254,7 +209,10 @@ implements FrustumCullProvider<Key, ID, Content> {
         }
     }
 
-    /** Find all entities exactly intersecting the plane (tolerance 0). */
+    /**
+     * Find all entities exactly intersecting the plane (tolerance 0): the points on it and the boxes it crosses or
+     * touches.
+     */
     public List<PlaneIntersection<ID, Content>> planeIntersectAll(Plane3D plane) {
         return planeIntersectAll(plane, 0.0f);
     }
@@ -276,7 +234,8 @@ implements FrustumCullProvider<Key, ID, Content> {
     /** Find all entities within {@code maxDistance} of the plane (on either side). */
     public List<PlaneIntersection<ID, Content>> planeIntersectWithinDistance(Plane3D plane, float maxDistance) {
         return planeIntersectAll(plane, maxDistance).stream()
-                                                    .filter(i -> Math.abs(i.distanceFromPlane()) <= maxDistance)
+                                                    .filter(i -> Math.abs(i.distanceFromPlane()) <= maxDistance
+                                                    || maxDistance >= 0 && i.actuallyIntersects())
                                                     .collect(Collectors.toList());
     }
 
@@ -301,54 +260,12 @@ implements FrustumCullProvider<Key, ID, Content> {
                     var content = core.entityManager().getEntityContent(entityId);
                     var bounds = callback.getCachedEntityBounds(entityId);
                     var intersectionPoint = ray.pointAt(distance);
-                    var normal = new Vector3f();
-                    normal.sub(ray.origin(), intersectionPoint);
-                    normal.normalize();
+                    var normal = normalAt(ray, intersectionPoint);
                     intersections.add(
                     new RayIntersection<>(entityId, content, distance, intersectionPoint, normal, bounds));
                 }
             };
-            callback.getRayTraversalOrder(ray).forEach(nodeIndex -> {
-                var node = core.spatialIndex().get(nodeIndex);
-                if (node == null || node.isEmpty()) {
-                    return;
-                }
-                if (!callback.doesRayIntersectNode(nodeIndex, ray)) {
-                    return;
-                }
-                node.getEntityIds().forEach(test);
-            });
-            // Entities a direct write moved are not in the nodes around their positions
-            core.entityManager().entitiesAwayFromNodes().forEach(test);
-            // Spanning sweep — spanning entities can live in nodes outside the ray's path but still have bounds the
-            // ray hits. Verbatim preservation from the pre-extraction façade.
-            if (callback.isSpanningEnabled()) {
-                for (var entry : core.spatialIndex().entrySet()) {
-                    for (var entityId : entry.getValue().getEntityIds()) {
-                        if (!visitedEntities.contains(entityId)) {
-                            var entityBounds = core.entityManager().getEntityBounds(entityId);
-                            if (entityBounds != null) {
-                                var distance = SpatialDistanceCalculator.rayIntersectsAABB(ray, entityBounds.getMinX(),
-                                                                                           entityBounds.getMinY(),
-                                                                                           entityBounds.getMinZ(),
-                                                                                           entityBounds.getMaxX(),
-                                                                                           entityBounds.getMaxY(),
-                                                                                           entityBounds.getMaxZ());
-                                if (distance >= 0 && ray.isWithinDistance(distance)) {
-                                    visitedEntities.add(entityId);
-                                    var content = core.entityManager().getEntityContent(entityId);
-                                    var intersectionPoint = ray.pointAt(distance);
-                                    var normal = new Vector3f();
-                                    normal.sub(ray.origin(), intersectionPoint);
-                                    normal.normalize();
-                                    intersections.add(new RayIntersection<>(entityId, content, distance,
-                                                                            intersectionPoint, normal, entityBounds));
-                                }
-                            }
-                        }
-                    }
-                }
-            }
+            forEachRayCandidate(ray, test);
             Collections.sort(intersections);
             return intersections;
         } finally {
@@ -363,58 +280,18 @@ implements FrustumCullProvider<Key, ID, Content> {
             var visitedEntities = new HashSet<ID>();
             RayIntersection<ID, Content> closest = null;
             var closestDistance = Float.MAX_VALUE;
-            var nodeIterator = callback.getRayTraversalOrder(ray).iterator();
-            while (nodeIterator.hasNext()) {
-                var nodeIndex = nodeIterator.next();
-                var nodeDistance = callback.getRayNodeIntersectionDistance(nodeIndex, ray);
-                if (nodeDistance > closestDistance) {
+            for (var reached : nodesNear(ray)) {
+                if (closest != null && callback.getRayReachDistance(reached.key(), ray) > closestDistance) {
                     break;
                 }
-                var node = core.spatialIndex().get(nodeIndex);
-                if (node == null || node.isEmpty()) {
-                    continue;
-                }
-                if (!callback.doesRayIntersectNode(nodeIndex, ray)) {
-                    continue;
-                }
-                for (ID entityId : node.getEntityIds()) {
+                for (ID entityId : reached.node().getEntityIds()) {
                     closest = nearer(ray, entityId, visitedEntities, closest);
                     closestDistance = closest == null ? Float.MAX_VALUE : closest.distance();
                 }
             }
-            // Entities a direct write moved are not in the nodes around their positions
+            // Entities the nodes near the ray do not tell of
             for (ID entityId : core.entityManager().entitiesAwayFromNodes()) {
                 closest = nearer(ray, entityId, visitedEntities, closest);
-                closestDistance = closest == null ? Float.MAX_VALUE : closest.distance();
-            }
-            // Spanning sweep (mirrors rayIntersectAll). Verbatim preservation.
-            if (callback.isSpanningEnabled()) {
-                for (var entry : core.spatialIndex().entrySet()) {
-                    for (var entityId : entry.getValue().getEntityIds()) {
-                        if (!visitedEntities.contains(entityId)) {
-                            var entityBounds = core.entityManager().getEntityBounds(entityId);
-                            if (entityBounds != null) {
-                                var distance = SpatialDistanceCalculator.rayIntersectsAABB(ray, entityBounds.getMinX(),
-                                                                                           entityBounds.getMinY(),
-                                                                                           entityBounds.getMinZ(),
-                                                                                           entityBounds.getMaxX(),
-                                                                                           entityBounds.getMaxY(),
-                                                                                           entityBounds.getMaxZ());
-                                if (distance >= 0 && distance < closestDistance && ray.isWithinDistance(distance)) {
-                                    visitedEntities.add(entityId);
-                                    var content = core.entityManager().getEntityContent(entityId);
-                                    var intersectionPoint = ray.pointAt(distance);
-                                    var normal = new Vector3f();
-                                    normal.sub(ray.origin(), intersectionPoint);
-                                    normal.normalize();
-                                    closest = new RayIntersection<>(entityId, content, distance, intersectionPoint,
-                                                                    normal, entityBounds);
-                                    closestDistance = distance;
-                                }
-                            }
-                        }
-                    }
-                }
             }
             return Optional.ofNullable(closest);
         } finally {
@@ -440,9 +317,7 @@ implements FrustumCullProvider<Key, ID, Content> {
         var content = core.entityManager().getEntityContent(entityId);
         var bounds = callback.getCachedEntityBounds(entityId);
         var intersectionPoint = ray.pointAt(distance);
-        var normal = new Vector3f();
-        normal.sub(ray.origin(), intersectionPoint);
-        normal.normalize();
+        var normal = normalAt(ray, intersectionPoint);
         return new RayIntersection<>(entityId, content, distance, intersectionPoint, normal, bounds);
     }
 
@@ -469,58 +344,12 @@ implements FrustumCullProvider<Key, ID, Content> {
                     var content = core.entityManager().getEntityContent(entityId);
                     var bounds = callback.getCachedEntityBounds(entityId);
                     var intersectionPoint = boundedRay.pointAt(distance);
-                    var normal = new Vector3f();
-                    normal.sub(boundedRay.origin(), intersectionPoint);
-                    normal.normalize();
+                    var normal = normalAt(boundedRay, intersectionPoint);
                     intersections.add(
                     new RayIntersection<>(entityId, content, distance, intersectionPoint, normal, bounds));
                 }
             };
-            callback.getRayTraversalOrder(boundedRay).forEach(nodeIndex -> {
-                float nodeDistance = callback.getRayNodeIntersectionDistance(nodeIndex, boundedRay);
-                if (nodeDistance > maxDistance) {
-                    return;
-                }
-                var node = core.spatialIndex().get(nodeIndex);
-                if (node == null || node.isEmpty()) {
-                    return;
-                }
-                if (!callback.doesRayIntersectNode(nodeIndex, boundedRay)) {
-                    return;
-                }
-                node.getEntityIds().forEach(test);
-            });
-            // Entities a direct write moved are not in the nodes around their positions
-            core.entityManager().entitiesAwayFromNodes().forEach(test);
-            // Spanning sweep within the bounded distance (mirrors rayIntersectAll). Verbatim preservation.
-            if (callback.isSpanningEnabled()) {
-                for (var entry : core.spatialIndex().entrySet()) {
-                    for (var entityId : entry.getValue().getEntityIds()) {
-                        if (!visitedEntities.contains(entityId)) {
-                            var entityBounds = core.entityManager().getEntityBounds(entityId);
-                            if (entityBounds != null) {
-                                var distance = SpatialDistanceCalculator.rayIntersectsAABB(boundedRay,
-                                                                                           entityBounds.getMinX(),
-                                                                                           entityBounds.getMinY(),
-                                                                                           entityBounds.getMinZ(),
-                                                                                           entityBounds.getMaxX(),
-                                                                                           entityBounds.getMaxY(),
-                                                                                           entityBounds.getMaxZ());
-                                if (distance >= 0 && distance <= maxDistance) {
-                                    visitedEntities.add(entityId);
-                                    var content = core.entityManager().getEntityContent(entityId);
-                                    var intersectionPoint = boundedRay.pointAt(distance);
-                                    var normal = new Vector3f();
-                                    normal.sub(boundedRay.origin(), intersectionPoint);
-                                    normal.normalize();
-                                    intersections.add(new RayIntersection<>(entityId, content, distance,
-                                                                            intersectionPoint, normal, entityBounds));
-                                }
-                            }
-                        }
-                    }
-                }
-            }
+            forEachRayCandidate(boundedRay, test);
             Collections.sort(intersections);
             return intersections;
         } finally {
@@ -625,7 +454,10 @@ implements FrustumCullProvider<Key, ID, Content> {
             intersectionType = PlaneIntersection.IntersectionType.NEGATIVE_SIDE;
             resultDistance = maxDistance;
         }
-        if (tolerance > 0 && Math.abs(resultDistance) > tolerance) {
+        // A box the plane crosses is kept however large resultDistance is: that is the distance of the nearer of its two
+        // extreme corners, not the box's distance from the plane, which is 0
+        if (intersectionType != PlaneIntersection.IntersectionType.INTERSECTING
+        && Math.abs(resultDistance) > tolerance) {
             return null;
         }
         if (intersectionType == PlaneIntersection.IntersectionType.INTERSECTING) {
@@ -637,11 +469,11 @@ implements FrustumCullProvider<Key, ID, Content> {
     private PlaneIntersection<ID, Content> planePointIntersection(Plane3D plane, ID entityId, Content content,
                                                                   Point3f point, float tolerance) {
         var distance = plane.distanceToPoint(point);
-        if (tolerance > 0 && Math.abs(distance) > tolerance) {
+        if (Math.abs(distance) > Math.max(tolerance, ON_PLANE)) {
             return null;
         }
         PlaneIntersection.IntersectionType intersectionType;
-        if (Math.abs(distance) <= 1e-6f) {
+        if (Math.abs(distance) <= ON_PLANE) {
             intersectionType = PlaneIntersection.IntersectionType.ON_PLANE;
         } else if (distance > 0) {
             intersectionType = PlaneIntersection.IntersectionType.POSITIVE_SIDE;
@@ -661,12 +493,133 @@ implements FrustumCullProvider<Key, ID, Content> {
 
     // ===== Ray geometry helpers =====
 
+    /** The distance a point may be from a plane it is on. */
+    private static final float ON_PLANE = 1e-6f;
+
+    private record RayNode<K, N>(K key, N node) {
+    }
+
+    /**
+     * Offer every entity the ray may hit, some of them more than once: those of the nodes near the ray, and those a
+     * direct write moved, which no node tells of.
+     */
+    private void forEachRayCandidate(Ray3D ray, java.util.function.Consumer<ID> test) {
+        for (var reached : nodesNear(ray)) {
+            reached.node().getEntityIds().forEach(test);
+        }
+        core.entityManager().entitiesAwayFromNodes().forEach(test);
+    }
+
+    /** The index's ray traversal: the occupied nodes that may hold an entity the ray hits, nearest first. */
+    private List<RayNode<Key, SpatialNodeImpl<ID>>> nodesNear(Ray3D ray) {
+        var near = new ArrayList<RayNode<Key, SpatialNodeImpl<ID>>>();
+        callback.getRayTraversalOrder(ray).forEach(key -> {
+            var node = core.spatialIndex().get(key);
+            if (node != null && !node.isEmpty()) {
+                near.add(new RayNode<>(key, node));
+            }
+        });
+        return near;
+    }
+
+    /**
+     * Report each entity a plane query answers with, once. The candidates are the entities of the nodes of the index's
+     * plane traversal that the plane comes near ({@link #comesNear}), and those a direct write moved, which no node
+     * tells of.
+     */
+    private void forEachPlaneCandidate(Plane3D plane, float tolerance,
+                                       java.util.function.Consumer<PlaneIntersection<ID, Content>> report) {
+        var entities = core.entityManager();
+        // Entities a direct write moved are not in the nodes around their positions: they are tested one by one
+        var away = entities.entitiesAwayFromNodes();
+        var visited = new HashSet<ID>();
+        java.util.function.Consumer<ID> test = entityId -> {
+            var entity = entities.getEntity(entityId);
+            if (entity == null || !visited.add(entityId)) {
+                return;
+            }
+            var content = entity.getContent(); // may be null
+            var intersection = calculatePlaneEntityIntersection(plane, entityId, content,
+                                                                callback.getCachedEntityPosition(entityId),
+                                                                entities.getEntityBounds(entityId), tolerance);
+            if (intersection != null) {
+                report.accept(intersection);
+            }
+        };
+        var bounded = entities.mayHaveBoundedEntities();
+        var reach = Math.max(tolerance, ON_PLANE);
+        callback.getPlaneTraversalOrder(plane).forEach(key -> {
+            var node = core.spatialIndex().get(key);
+            if (node != null && !node.isEmpty() && comesNear(plane, key, node, reach, bounded)) {
+                for (ID entityId : node.getEntityIds()) {
+                    if (!away.contains(entityId)) {
+                        test.accept(entityId);
+                    }
+                }
+            }
+        });
+        away.forEach(test);
+    }
+
+    /**
+     * Whether the node may hold an entity within {@code reach} of the plane: the index's cell test, or the cell's box
+     * grown by {@code reach}, or the union of the bounds of the node's entities, since a box is not limited to the cell
+     * it is filed in. An index that has never held a box skips the union.
+     */
+    private boolean comesNear(Plane3D plane, Key key, SpatialNodeImpl<ID> node, float reach, boolean bounded) {
+        if (callback.doesPlaneIntersectNode(key, plane)
+        || comesWithin(plane, node.cellBox(key, callback::getCellBox), reach)) {
+            return true;
+        }
+        if (!bounded) {
+            return false;
+        }
+        var union = node.boundsUnion(core.entityManager()::getEntityBounds);
+        return union != null && comesWithin(plane, union.getMinX(), union.getMinY(), union.getMinZ(), union.getMaxX(),
+                                            union.getMaxY(), union.getMaxZ(), reach);
+    }
+
+    /** Whether some point of the cell's box is within {@code tolerance} of the plane. A node with no box is. */
+    private static boolean comesWithin(Plane3D plane, Spatial cell, float tolerance) {
+        return switch (cell) {
+            case Spatial.Cube cube -> comesWithin(plane, cube.originX(), cube.originY(), cube.originZ(),
+                                                  cube.originX() + cube.extent(), cube.originY() + cube.extent(),
+                                                  cube.originZ() + cube.extent(), tolerance);
+            case Spatial.aabb box -> comesWithin(plane, box.originX(), box.originY(), box.originZ(), box.extentX(),
+                                                 box.extentY(), box.extentZ(), tolerance);
+            case null, default -> true;
+        };
+    }
+
+    private static boolean comesWithin(Plane3D plane, double minX, double minY, double minZ, double maxX, double maxY,
+                                       double maxZ, float tolerance) {
+        var centre = plane.a() * (minX + maxX) / 2 + plane.b() * (minY + maxY) / 2 + plane.c() * (minZ + maxZ) / 2
+        + plane.d();
+        var radius = (Math.abs(plane.a()) * (maxX - minX) + Math.abs(plane.b()) * (maxY - minY)
+        + Math.abs(plane.c()) * (maxZ - minZ)) / 2;
+        // the distance of a position is computed in float
+        var slack = 8 * Math.ulp((float) (Math.abs(plane.a() * maxX) + Math.abs(plane.b() * maxY)
+        + Math.abs(plane.c() * maxZ) + Math.abs(plane.d())));
+        return Math.abs(centre) <= radius + tolerance + slack;
+    }
+
+    /** Back towards the ray's origin, or against its direction for a hit at the origin. */
+    private static Vector3f normalAt(Ray3D ray, Point3f hit) {
+        var normal = new Vector3f();
+        normal.sub(ray.origin(), hit);
+        if (normal.lengthSquared() == 0) {
+            normal.negate(ray.direction());
+        }
+        normal.normalize();
+        return normal;
+    }
+
     private float getRayEntityDistance(Ray3D ray, ID entityId, Point3f entityPos) {
         EntityBounds bounds = core.entityManager().getEntityBounds(entityId);
         if (bounds != null) {
             return rayAABBIntersection(ray, bounds);
         }
-        return raySphereIntersection(ray, entityPos, 0.1f);
+        return raySphereIntersection(ray, entityPos, CullGeometry.POINT_HIT_RADIUS);
     }
 
     private float rayAABBIntersection(Ray3D ray, EntityBounds bounds) {

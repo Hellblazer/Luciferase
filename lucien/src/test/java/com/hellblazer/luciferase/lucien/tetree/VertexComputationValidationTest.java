@@ -20,48 +20,69 @@ public class VertexComputationValidationTest {
 
     @Test
     void testEdgeIdentification() {
-        TestOutputSuppressor.println("\nEdge Identification Test");
-        TestOutputSuppressor.println("========================");
+        // Bey refinement splits each of the six edges at its midpoint: the eight children's corners are the parent's
+        // four corners and those six midpoints
+        int cellSize = 1 << (MortonCurve.MAX_REFINEMENT_LEVEL - 10);
+        for (byte type = 0; type < 6; type++) {
+            var tet = new Tet(2 * cellSize, 3 * cellSize, 4 * cellSize, (byte) 10, type);
+            var vertices = tet.coordinates();
+            var expected = new java.util.HashSet<Point3i>(java.util.Arrays.asList(vertices));
+            for (int a = 0; a < 4; a++) {
+                for (int b = a + 1; b < 4; b++) {
+                    expected.add(new Point3i((vertices[a].x + vertices[b].x) / 2, (vertices[a].y + vertices[b].y) / 2,
+                                             (vertices[a].z + vertices[b].z) / 2));
+                }
+            }
+            assertEquals(10, expected.size(), "four corners and six distinct midpoints");
 
-        // Use grid-aligned coordinates
-        byte level = 10;
-        int cellSize = 1 << (MortonCurve.MAX_REFINEMENT_LEVEL - level);
-        Tet tet = new Tet(2 * cellSize, 3 * cellSize, 4 * cellSize, level, (byte) 0);
-        Point3i[] vertices = tet.coordinates();
-
-        // List all 6 edges
-        TestOutputSuppressor.println("Edges:");
-        TestOutputSuppressor.println("  Edge 0-1: " + pointToString(vertices[0]) + " to " + pointToString(vertices[1]));
-        TestOutputSuppressor.println("  Edge 0-2: " + pointToString(vertices[0]) + " to " + pointToString(vertices[2]));
-        TestOutputSuppressor.println("  Edge 0-3: " + pointToString(vertices[0]) + " to " + pointToString(vertices[3]));
-        TestOutputSuppressor.println("  Edge 1-2: " + pointToString(vertices[1]) + " to " + pointToString(vertices[2]));
-        TestOutputSuppressor.println("  Edge 1-3: " + pointToString(vertices[1]) + " to " + pointToString(vertices[3]));
-        TestOutputSuppressor.println("  Edge 2-3: " + pointToString(vertices[2]) + " to " + pointToString(vertices[3]));
-
-        // Calculate edge midpoints
-        TestOutputSuppressor.println("\nEdge Midpoints:");
-        Point3f[] midpoints = computeEdgeMidpoints(vertices);
-        TestOutputSuppressor.println("  M01: " + pointToString(midpoints[0]));
-        TestOutputSuppressor.println("  M02: " + pointToString(midpoints[1]));
-        TestOutputSuppressor.println("  M03: " + pointToString(midpoints[2]));
-        TestOutputSuppressor.println("  M12: " + pointToString(midpoints[3]));
-        TestOutputSuppressor.println("  M13: " + pointToString(midpoints[4]));
-        TestOutputSuppressor.println("  M23: " + pointToString(midpoints[5]));
+            var corners = new java.util.HashSet<Point3i>();
+            for (int child = 0; child < 8; child++) {
+                corners.addAll(java.util.Arrays.asList(tet.child(child).coordinates()));
+            }
+            assertEquals(expected, corners, "type " + type);
+        }
     }
 
     @Test
     void testFaceIdentification() {
-        TestOutputSuppressor.println("\nFace Identification Test");
-        TestOutputSuppressor.println("========================");
+        // face f is the one opposite corner f; the four children the connectivity table lists for it are the four with
+        // a triangle in its plane
+        int cellSize = 1 << (MortonCurve.MAX_REFINEMENT_LEVEL - 10);
+        for (byte type = 0; type < 6; type++) {
+            var tet = new Tet(2 * cellSize, 3 * cellSize, 4 * cellSize, (byte) 10, type);
+            var vertices = tet.coordinates();
+            for (int face = 0; face < 4; face++) {
+                var a = vertices[(face + 1) % 4];
+                var b = vertices[(face + 2) % 4];
+                var c = vertices[(face + 3) % 4];
+                var onFace = new java.util.HashSet<Integer>();
+                for (int child = 0; child < 8; child++) {
+                    int inPlane = 0;
+                    for (var p : tet.child(child).coordinates()) {
+                        if (volume(a, b, c, p) == 0) {
+                            inPlane++;
+                        }
+                    }
+                    if (inPlane == 3) {
+                        onFace.add(child);
+                    }
+                }
+                var listed = new java.util.HashSet<Integer>();
+                for (var child : TetreeConnectivity.getChildrenAtFace(type, face)) {
+                    listed.add((int) child);
+                }
+                assertEquals(4, onFace.size(), "type " + type + " face " + face);
+                assertEquals(onFace, listed, "type " + type + " face " + face);
+            }
+        }
+    }
 
-        Tet tet = new Tet(0, 0, 0, (byte) 10, (byte) 0);
-        Point3i[] vertices = tet.coordinates();
-
-        TestOutputSuppressor.println("Faces (each opposite to a vertex):");
-        TestOutputSuppressor.println("  Face 0 (opposite V0): V1-V2-V3");
-        TestOutputSuppressor.println("  Face 1 (opposite V1): V0-V2-V3");
-        TestOutputSuppressor.println("  Face 2 (opposite V2): V0-V1-V3");
-        TestOutputSuppressor.println("  Face 3 (opposite V3): V0-V1-V2");
+    /** Six times the signed volume of the tetrahedron a, b, c, d: zero exactly when d is in the plane of a, b, c. */
+    private static long volume(Point3i a, Point3i b, Point3i c, Point3i d) {
+        long ux = b.x - a.x, uy = b.y - a.y, uz = b.z - a.z;
+        long vx = c.x - a.x, vy = c.y - a.y, vz = c.z - a.z;
+        long wx = d.x - a.x, wy = d.y - a.y, wz = d.z - a.z;
+        return ux * (vy * wz - vz * wy) - uy * (vx * wz - vz * wx) + uz * (vx * wy - vy * wx);
     }
 
     @Test
@@ -72,6 +93,17 @@ public class VertexComputationValidationTest {
         for (byte type = 0; type < 6; type++) {
             int ei = type / 2;
             int ej = (ei + ((type % 2 == 0) ? 2 : 1)) % 3;
+
+            // v0 is the anchor, v1 one step along ei, v2 a further step along ej, v3 the opposite cube corner
+            int h = 1 << (MortonCurve.MAX_REFINEMENT_LEVEL - 10);
+            var v1 = new int[3];
+            v1[ei] = h;
+            var v2 = v1.clone();
+            v2[ej] = h;
+            org.junit.jupiter.api.Assertions.assertArrayEquals(
+            new Point3i[] { new Point3i(0, 0, 0), new Point3i(v1[0], v1[1], v1[2]),
+                            new Point3i(v2[0], v2[1], v2[2]), new Point3i(h, h, h) },
+            new Tet(0, 0, 0, (byte) 10, type).coordinates(), "type " + type);
 
             TestOutputSuppressor.println(
             "Type " + type + ": ei=" + ei + " (" + dimensionName(ei) + "), ej=" + ej + " (" + dimensionName(ej) + ")");

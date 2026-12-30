@@ -5,6 +5,12 @@ package com.hellblazer.luciferase.lucien.performance;
 
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -30,6 +36,20 @@ class PerformanceMetricsTest {
         assertEquals(5_000_000.0, metrics.getNanosPerOperation(), 0.01);
         assertEquals(10485.76, metrics.getMemoryPerEntity(), 0.01);
         assertEquals(10.0, metrics.getMemoryUsedMB(), 0.01);
+    }
+
+    /** The memory benchmarks pass no extra metrics, and exportToCSV reads the map (Luciferase-zxgkf). */
+    @Test
+    @DisplayName("Metrics without an additional map export to CSV")
+    void testExportWithoutAdditionalMetrics(@TempDir Path dir) throws IOException {
+        var csv = dir.resolve("metrics.csv");
+
+        PerformanceMetrics.exportToCSV(List.of(new PerformanceMetrics("memory_dense", 10, 0, 1024, null)), csv);
+
+        var lines = Files.readAllLines(csv);
+        assertEquals(2, lines.size());
+        assertTrue(lines.get(1).startsWith("memory_dense,10,"), lines.get(1));
+        assertTrue(lines.get(1).endsWith(",Unknown"), lines.get(1));
     }
 
     @Test

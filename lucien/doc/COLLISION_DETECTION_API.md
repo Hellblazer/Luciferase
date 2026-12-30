@@ -93,6 +93,28 @@ meshData.addTriangle(v1, v2, v3);
 index.setCollisionShape(entityId, new MeshShape(position, meshData));
 ```
 
+A sphere, a capsule or a convex hull against a mesh is answered by the triangle it is deepest in, and the order of a
+triangle's corners does not matter. The depth of a sphere or a capsule is what its radius reaches past the nearest
+point of the triangle; when the centre or the segment meets the triangle, the move is along the triangle's normal, the
+shorter way off its plane. For a hull the move is the shortest that takes that one triangle out of the whole hull. Two
+meshes answer with the first pair of triangles met, measured against the plane of the second mesh's triangle, so the two
+orders can give different depths and directions. A mesh can need more than one move, one for each triangle the shape is
+in.
+
+A capsule against a box or an oriented box is answered by the shortest move that takes the two apart. Where the
+capsule's segment stays outside the box, that move is away from the box's nearest point, by what the radius reaches past
+it, and the point is the contact. Where the segment meets the box, the move takes the segment out and goes the radius
+more; the contact is a point of both shapes, out along the move from the deepest part of the segment inside. A capsule
+whose segment has no length collides as a sphere does, as deep and the same way, except where two faces of a box are
+exactly as near: the two may then go out by different faces, each as deep. At the centre of a cube of half 1, a sphere of
+radius 0.5 goes toward -x and such a capsule toward +x, both by 1.5. A sphere with its centre in a box is out by the
+nearest face and its radius more; its contact is then its centre, where the capsule's is a point out toward that face.
+
+A capsule whose segment goes into a convex hull leaves it by the shortest move. A shape against a heightmap has the
+depth of its deepest corner (a mesh, a hull) or sample point (a box on its bottom, an oriented box on all its faces, a
+capsule along its segment), and is met at the middle of the points that deep; a sphere is measured under its centre. A
+shape wholly under the ground is in it.
+
 ## Phases
 
 - Broad phase: `findAllCollisions()` is one sweep along the x axis over every entity a node holds, whatever nodes and
@@ -111,7 +133,8 @@ index.setCollisionShape(entityId, new MeshShape(position, meshData));
 holds it in a local variable, `threshold`; no named constant holds 0.1. `REACH`, in the same file, is the slightly
 larger figure that the sweep and the search use.
 
-A pair lists the smaller ID as `entityId1`. When no shape test applies, `contactNormal` runs from `entityId1` to
+A pair lists the smaller ID as `entityId1`. From a shape test `contactNormal` runs from `entityId1` to `entityId2`.
+When no shape test applies, `contactNormal` runs from `entityId1` to
 `entityId2`, except in some pairs of one entity with bounds and one without. `findCollisions(ID)` and
 `checkCollision` follow the order you ask in: when the first ID you give is the entity without bounds, the normal runs
 from `entityId2` to `entityId1`. `findCollisionsInRegion` takes the two in the order it meets them in the nodes, so its

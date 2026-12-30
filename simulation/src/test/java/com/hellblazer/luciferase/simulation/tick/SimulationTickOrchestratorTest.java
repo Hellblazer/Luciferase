@@ -116,19 +116,24 @@ class SimulationTickOrchestratorTest {
             }
         };
 
+        var updated = new java.util.ArrayList<EnhancedBubble>();
         var orchestrator = SimulationTickOrchestrator.create(
             testClock,
             gridConfig,
             bubbleGrid,
             simpleBehavior,
             metrics,
-            (bubble, deltaTime) -> {}
+            (bubble, deltaTime) -> updated.add(bubble)
         );
 
         // When: Execute tick
         orchestrator.executeTick();
 
-        // Then: No exception thrown (behavior doesn't support buffer swapping)
+        // Then: the tick completes without a buffer swap. executeTick logs and swallows what fails inside it, so the
+        // tick count is what shows it completed
+        assertEquals(1, orchestrator.getTickCount(), "the tick completed");
+        assertEquals(4, updated.size(), "one update per bubble");
+        assertEquals(4, new java.util.HashSet<>(updated).size(), "of four different bubbles");
     }
 
     @Test
@@ -240,25 +245,57 @@ class SimulationTickOrchestratorTest {
     }
 
     @Test
-    void testExceptionHandling() {
-        // Given: Entity update function that throws exception
-        var orchestrator = SimulationTickOrchestrator.create(
-            testClock,
-            gridConfig,
-            bubbleGrid,
-            behavior,
-            metrics,
-            (bubble, deltaTime) -> {
-                throw new RuntimeException("Simulated entity update failure");
-            }
-        );
+    void aBubbleThatThrowsDoesNotStopTheOthersAndTheTickIsRecordedAsFailed() {
+        var attempted = new java.util.ArrayList<EnhancedBubble>();
+        var orchestrator = SimulationTickOrchestrator.create(testClock, gridConfig, bubbleGrid, behavior, metrics,
+                                                             (bubble, deltaTime) -> {
+                                                                 attempted.add(bubble);
+                                                                 if (attempted.size() == 1) {
+                                                                     throw new IllegalStateException("update failed");
+                                                                 }
+                                                             });
+        var logger = (ch.qos.logback.classic.Logger) org.slf4j.LoggerFactory.getLogger(SimulationTickOrchestrator.class);
+        var errors = new ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent>();
+        errors.start();
+        logger.addAppender(errors);
+        try {
+            assertDoesNotThrow(orchestrator::executeTick, "the orchestrator does not propagate the failure");
+        } finally {
+            logger.detachAppender(errors);
+        }
 
-        // When: Execute tick with exception
+        assertEquals(4, attempted.size(), "every bubble is updated");
+        assertEquals(1, orchestrator.getTickCount());
+        assertEquals(1, metrics.getFailedTicks());
+        assertEquals(0, metrics.getTotalTicks());
+        var failed = errors.list.stream().filter(e -> e.getLevel() == ch.qos.logback.classic.Level.ERROR).toList();
+        assertEquals(1, failed.size());
+        assertTrue(failed.get(0).getFormattedMessage().contains(attempted.get(0).id().toString()),
+                   () -> failed.get(0).getFormattedMessage());
+
         orchestrator.executeTick();
 
-        // Then: Exception was caught and logged, tick completed
-        // Metrics may not be fully recorded if exception occurs before metrics
-        // But orchestrator should not propagate exception
+        assertEquals(8, attempted.size());
+        assertEquals(2, orchestrator.getTickCount());
+        assertEquals(1, metrics.getFailedTicks());
+        assertEquals(1, metrics.getTotalTicks());
+    }
+
+    @Test
+    void aTickInWhichSeveralBubblesThrowIsOneFailedTick() {
+        var attempts = new java.util.concurrent.atomic.AtomicInteger();
+        var orchestrator = SimulationTickOrchestrator.create(testClock, gridConfig, bubbleGrid, behavior, metrics,
+                                                             (bubble, deltaTime) -> {
+                                                                 attempts.incrementAndGet();
+                                                                 throw new IllegalStateException("update failed");
+                                                             });
+
+        orchestrator.executeTick();
+
+        assertEquals(4, attempts.get());
+        assertEquals(1, orchestrator.getTickCount());
+        assertEquals(1, metrics.getFailedTicks());
+        assertEquals(0, metrics.getTotalTicks());
     }
 
     @Test

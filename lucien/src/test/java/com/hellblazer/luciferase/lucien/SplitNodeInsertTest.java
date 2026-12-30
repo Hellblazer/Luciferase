@@ -229,9 +229,10 @@ class SplitNodeInsertTest {
                    "and so does the finer cell at its position");
     }
 
+    /** Merged into the parent it is held coarser than it was inserted; the parent's next split spans it again. */
     @ParameterizedTest
     @EnumSource(Kind.class)
-    void aMergedSpanningEntityStaysWhenTheNodeSplitsAgain(Kind kind) {
+    void aMergedSpanningEntityIsSpannedAgainWhenTheNodeSplitsAgain(Kind kind) {
         var index = kind.create(EntitySpanningPolicy.withSpanning());
         for (int i = 0; i < CAPACITY; i++) {
             index.insert(NEAR[i], LEVEL, "near");
@@ -246,6 +247,7 @@ class SplitNodeInsertTest {
         var children = new HashSet<Object>(index.getSpatialIndex().keySet().stream()
                                                 .filter(k -> parent.equals(k.parent()))
                                                 .map(k -> (Object) k).toList());
+        var spanned = index.getEntityLocations(spanning);
 
         assertTrue(balancer(kind, index).mergeNodes(cast(children), cast(parent)));
         assertFalse(index.hasChildren(cast(parent)), "a node whose children were all merged into it is a leaf");
@@ -254,7 +256,24 @@ class SplitNodeInsertTest {
         }
 
         assertTrue(index.hasChildren(cast(parent)), "precondition: the merged node split again");
-        assertTrue(index.getEntityLocations(spanning).contains(cast(parent)), "it still holds the spanning entity");
+        assertEquals(spanned, index.getEntityLocations(spanning),
+                     "spanned again at the level it was inserted at, over the cells it had before the merge");
+    }
+
+    /** The level recorded for a spanned entity is the one it was last filed at by a caller that chose one. */
+    @ParameterizedTest
+    @EnumSource(Kind.class)
+    void anUpdateAtAChosenLevelRecordsThatLevel(Kind kind) {
+        var index = kind.create(EntitySpanningPolicy.withSpanning());
+        var spanning = new LongEntityID(1000);
+        index.insert(spanning, p(80, 40, 60), (byte) (LEVEL + 1), "wide",
+                     new EntityBounds(p(2, 2, 2), p(126, 126, 126)));
+        assertEquals(LEVEL + 1, index.getEntityManager().getSpanLevel(spanning), "as inserted");
+
+        index.updateEntity(spanning, p(80, 40, 60), LEVEL);
+
+        assertEquals(LEVEL, index.getEntityManager().getSpanLevel(spanning), "as updated");
+        assertTrue(index.getEntityLocations(spanning).stream().allMatch(key -> key.getLevel() == LEVEL));
     }
 
     /** A merge into a parent that already holds a merged entity lists it once, so removing it removes it. */

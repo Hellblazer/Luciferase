@@ -15,10 +15,10 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 /**
  * Luciferase-0frcy.74: VolumeAnimator's per-frame sleep duration must clamp to
  * non-negative. When frame work plus event overhead exceeds the frame budget,
- * the raw {@code frameRateNs - duration - eventOverhead} is negative; passing a
- * negative duration to {@code Kronos.sleep} has unspecified (potentially
- * stalling) behavior. The fix mirrors RealTimeController.tickLoop()'s
- * {@code if (sleepNs > 0)} guard.
+ * the raw {@code frameRateNs - duration - eventOverhead} is negative, and
+ * {@code Kronos.sleep} refuses a negative duration with an
+ * {@code IllegalArgumentException}. The fix mirrors
+ * RealTimeController.tickLoop()'s {@code if (sleepNs > 0)} guard.
  *
  * @author hal.hildebrand
  */

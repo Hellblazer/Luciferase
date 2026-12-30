@@ -67,7 +67,8 @@ such a point is decided by the SFC locate path, not by this method.
 `Tet.intersects12DOP(exMin, eyMin, ezMin, exMax, eyMax, ezMax)` tests an axis-aligned box against the tet. It runs the
 AABB overlap check first, then projects the box onto the three difference axes and compares each projection with the
 slab for the tet's type. This test is exact (argument in `12DOP_SLAB_RANGES.md`). Each type's difference-axis slab is
-`[0, h]` or `[-h, 0]`, shifted by the anchor differences; `Tet.slabBounds12DOP` computes it.
+`[0, h]` or `[-h, 0]`, shifted by the anchor differences; `Tet.slabBounds12DOP` computes it. The box's differences are
+taken in `double`: in `float` a large coordinate less a fraction rounds, and a box short of a face reads as touching it.
 
 `Tet.mayIntersectTet12DOP(Tet)` applies the same six axes to two tetrahedra. It is conservative, not exact.
 

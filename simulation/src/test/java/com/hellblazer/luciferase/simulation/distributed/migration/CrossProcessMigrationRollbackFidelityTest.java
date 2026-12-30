@@ -17,6 +17,7 @@
 
 package com.hellblazer.luciferase.simulation.distributed.migration;
 
+import com.hellblazer.luciferase.common.time.TestClock;
 import org.junit.jupiter.api.Test;
 
 import javax.vecmath.Point3d;
@@ -114,6 +115,16 @@ class CrossProcessMigrationRollbackFidelityTest {
         }
     }
 
+    /**
+     * A coordinator on a clock that stands still. On the system clock a stall in PREPARE times the phase out,
+     * which restores by another path and never reaches the COMMIT refusal and ABORT these tests are about.
+     */
+    private static CrossProcessMigration coordinator() {
+        var migration = new CrossProcessMigration(new IdempotencyStore(), new MigrationMetrics());
+        migration.setClock(new TestClock(1_000L));
+        return migration;
+    }
+
     @Test
     void abortRestoresRealEntityStateNotGarbage() throws Exception {
         var entityId = UUID.randomUUID().toString();
@@ -128,12 +139,13 @@ class CrossProcessMigrationRollbackFidelityTest {
         var source = new StatefulSource(sourceId, original);
         var dest = new FailingCommitDest(destId);
 
-        var migration = new CrossProcessMigration(new IdempotencyStore(), new MigrationMetrics());
+        var migration = coordinator();
 
         var result = migration.migrate(entityId, source, dest).get(60, TimeUnit.SECONDS);
 
         // Migration must have failed (COMMIT could not complete).
         assertFalse(result.success(), "Migration must fail when COMMIT is rejected");
+        assertEquals("COMMIT_FAILED", result.reason(), "the COMMIT refusal, not a timeout, must end it");
 
         // The source must have had the entity restored with its REAL state.
         var restored = source.restored.get();
@@ -167,10 +179,11 @@ class CrossProcessMigrationRollbackFidelityTest {
             new EntitySnapshot(entityId, new Point3d(1, 1, 1), "x", sourceId, 1L, 1L, 0L),
             false);
 
-        var migration = new CrossProcessMigration(new IdempotencyStore(), new MigrationMetrics());
+        var migration = coordinator();
         var result = migration.migrate(entityId, recordingSource, dest).get(60, TimeUnit.SECONDS);
 
         assertFalse(result.success());
+        assertEquals("COMMIT_FAILED", result.reason(), "the COMMIT refusal, not a timeout, must end it");
         var restored = recordingSource.restored.get();
         assertNotNull(restored);
         assertEquals(entityId, restored.entityId());
@@ -197,12 +210,12 @@ class CrossProcessMigrationRollbackFidelityTest {
             new EntitySnapshot(entityId, new Point3d(2, 2, 2), "y", sourceId, 1L, 1L, 0L),
             false);
 
-        var migration = new CrossProcessMigration(new IdempotencyStore(), new MigrationMetrics());
+        var migration = coordinator();
 
-        assertDoesNotThrow(() -> {
-            var result = migration.migrate(entityId, recordingSource, dest).get(60, TimeUnit.SECONDS);
-            assertFalse(result.success(), "Migration aborts when COMMIT is rejected");
-        }, "Rollback of an identity-only (null position/content) snapshot must not NPE");
+        var result = assertDoesNotThrow(() -> migration.migrate(entityId, recordingSource, dest).get(60, TimeUnit.SECONDS),
+                                        "Rollback of an identity-only (null position/content) snapshot must not NPE");
+        assertFalse(result.success(), "Migration aborts when COMMIT is rejected");
+        assertEquals("COMMIT_FAILED", result.reason(), "the COMMIT refusal, not a timeout, must end it");
 
         var restored = recordingSource.restored.get();
         assertNotNull(restored, "Rollback must still restore the identity-only snapshot");

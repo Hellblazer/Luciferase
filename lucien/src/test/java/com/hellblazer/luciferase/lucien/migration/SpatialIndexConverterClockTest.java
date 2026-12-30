@@ -96,19 +96,36 @@ class SpatialIndexConverterClockTest {
 
     @Test
     @SuppressWarnings("unchecked")
-    void anIndexBuiltFromAListTakesTheConverterClock() {
-        SpatialIndexConverter.setClock(clock);
-        var entities = List.of(new EntityData<>(new LongEntityID(1), new Point3f(10, 10, 10), (byte) 5, "a"));
-
-        var octree = (Octree<LongEntityID, String>) SpatialIndexConverter.batchConvert(entities, null,
+    void anIndexBuiltFromAListTakesTheClockItIsGiven() {
+        var octree = (Octree<LongEntityID, String>) SpatialIndexConverter.batchConvert(oneEntity(), null,
                                                                                        SpatialIndexType.OCTREE, ids,
-                                                                                       (byte) 5, 10);
-        var tetree = (Tetree<LongEntityID, String>) SpatialIndexConverter.batchConvert(entities, null,
+                                                                                       (byte) 5, 10, clock);
+        var tetree = (Tetree<LongEntityID, String>) SpatialIndexConverter.batchConvert(oneEntity(), null,
                                                                                        SpatialIndexType.TETREE, ids,
-                                                                                       (byte) 5, 10);
+                                                                                       (byte) 5, 10, clock);
 
         assertSame(clock, octree.getClock());
         assertSame(clock, tetree.getClock());
+        assertThrows(IllegalArgumentException.class,
+                     () -> SpatialIndexConverter.batchConvert(oneEntity(), null, SpatialIndexType.OCTREE, ids,
+                                                              (byte) 5, 10, Clock.fixed(5)));
+    }
+
+    /** The form that takes no clock still follows the static setter. */
+    @Test
+    @SuppressWarnings("unchecked")
+    void anIndexBuiltWithoutAClockTakesTheConverterClock() {
+        SpatialIndexConverter.setClock(clock);
+
+        var octree = (Octree<LongEntityID, String>) SpatialIndexConverter.batchConvert(oneEntity(), null,
+                                                                                       SpatialIndexType.OCTREE, ids,
+                                                                                       (byte) 5, 10);
+
+        assertSame(clock, octree.getClock());
         assertThrows(IllegalArgumentException.class, () -> SpatialIndexConverter.setClock(Clock.fixed(5)));
+    }
+
+    private static List<EntityData<LongEntityID, String>> oneEntity() {
+        return List.of(new EntityData<>(new LongEntityID(1), new Point3f(10, 10, 10), (byte) 5, "a"));
     }
 }

@@ -346,6 +346,15 @@ public class ViewportTracker {
     }
 
     /**
+     * When the client was registered or last given a viewport, by the tracker's clock (test seam).
+     * Computing visibility does not change it.
+     */
+    OptionalLong lastUpdateMs(String clientId) {
+        var state = clients.get(clientId);
+        return state == null ? OptionalLong.empty() : OptionalLong.of(state.lastUpdateMs);
+    }
+
+    /**
      * Set the clock for deterministic testing.
      *
      * @param clock Clock instance

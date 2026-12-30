@@ -16,6 +16,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -109,7 +110,8 @@ class ObjectPoolsKnnPoolingTest {
             }
         });
         other.start();
-        other.join(2000);
+        other.join(10_000);
+        assertFalse(other.isAlive(), "the foreign thread did not finish");
 
         boolean assertionsEnabled = ObjectPools.class.desiredAssertionStatus();
         if (assertionsEnabled) {

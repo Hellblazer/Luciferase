@@ -142,8 +142,8 @@ public class MockFaultHandler implements FaultHandler {
     }
 
     @Override
-    public CompletableFuture<Boolean> initiateRecovery(UUID partitionId) {
-        incrementCallCount("initiateRecovery");
+    public CompletableFuture<RecoveryOutcome> attemptRecovery(UUID partitionId) {
+        incrementCallCount("attemptRecovery");
         // TODO Phase 4.2: Implement proper recovery coordination
         // transitionStatus(partitionId, PartitionStatus.RECOVERING, "recovery initiated");
 
@@ -159,10 +159,10 @@ public class MockFaultHandler implements FaultHandler {
             try {
                 var result = recovery.recover(partitionId, this).join();
                 notifyRecoveryComplete(partitionId, result.success());
-                return result.success();
+                return result.success() ? RecoveryOutcome.SUCCEEDED : RecoveryOutcome.FAILED;
             } catch (Exception e) {
                 notifyRecoveryComplete(partitionId, false);
-                return false;
+                return RecoveryOutcome.FAILED;
             }
         });
     }

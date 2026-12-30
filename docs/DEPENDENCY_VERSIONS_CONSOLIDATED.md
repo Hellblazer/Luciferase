@@ -1,6 +1,6 @@
 # Dependency Versions - Consolidated Guide
 
-**Last Updated**: 2026-12-20
+**Last Updated**: 2026-12-30
 **Status**: Active
 **Owner**: Project Maintainers
 
@@ -33,11 +33,11 @@ Root `pom.xml` `<properties>`:
 | `grpc.version` | 1.77.0 |
 | `protobuf.version` | 4.28.3 |
 | `javafx.version` | `${java.target.version}` (25) |
-| `prime-mover.version` | 1.0.6 |
-| `delos.version` | 0.5.1 |
+| `prime-mover.version` | 1.2.0 |
+| `delos.version` | 0.5.6 |
 | `jmh.version` | 1.37 |
 | `lwjgl.version` | 3.3.6 |
-| `gpu-support.version` | 1.0.8 |
+| `gpu-support.version` | 1.0.11 |
 | `javalin.version` | 6.3.0 |
 
 ---
@@ -89,17 +89,17 @@ See `docs/PRIMEMOVER_1_0_6_UPGRADE.md`.
 
 | Artifact | Version property |
 |----------|------------------|
-| `resource` | `gpu-support.version` (1.0.8) |
-| `gpu-test-framework` | `gpu-support.version` (1.0.8) |
-| `resource-lifecycle-testing` | `gpu-support.version` (1.0.8) |
+| `resource` | `gpu-support.version` (1.0.11) |
+| `gpu-test-framework` | `gpu-support.version` (1.0.11) |
+| `resource-lifecycle-testing` | `gpu-support.version` (1.0.11) |
 
 ### Delos
 
 | Artifact | Version property |
 |----------|------------------|
-| `fireflies` | `delos.version` (0.5.1) |
-| `memberships` | `delos.version` (0.5.1) |
-| `grpc`, `cryptography`, `stereotomy` (`com.hellblazer.delos`) | `delos.version` (0.5.1) |
+| `fireflies` | `delos.version` (0.5.6) |
+| `memberships` | `delos.version` (0.5.6) |
+| `grpc`, `cryptography`, `stereotomy` (`com.hellblazer.delos`) | `delos.version` (0.5.6) |
 
 ### gRPC and Protobuf
 
@@ -151,7 +151,7 @@ The root pom does not pin a `protoc` artifact version. The `protobuf-maven-plugi
 | `versions-maven-plugin` | 2.8.1 | `pluginManagement` |
 | `maven-dependency-plugin` | 3.9.0 | `pluginManagement`; 3.7.0 cannot read Java 25 class files |
 | `os-maven-plugin` (extension) | 1.7.1 | root `<build><extensions>` |
-| `primemover-maven-plugin` | `prime-mover.version` (1.0.6) | `pluginManagement`; executed in `simulation/pom.xml` |
+| `primemover-maven-plugin` | `prime-mover.version` (1.2.0) | `pluginManagement`; executed in `simulation/pom.xml` |
 
 The enforcer runs `requireMavenVersion`, `requireJavaVersion` and `dependencyConvergence`. The convergence rule runs during the build, so a conflict fails it.
 
@@ -201,4 +201,10 @@ To add a dependency, put its version in the root `<dependencyManagement>` (using
 
 - 2026-12-16: every version above was compared against the root `pom.xml` and `grpc/pom.xml`. Versions not listed here (for example transitive dependencies and the Maven wrapper) were not checked.
 - 2026-12-20: the rows added with Luciferase-8znoq.66 (jackson-core and jackson-annotations, the Jetty artifacts, joou, micrometer-core, okhttp, the Delos grpc, cryptography and stereotomy artifacts, logback-core, opentest4j) were compared against the root `pom.xml`. The `commons-lang3` entry was checked with `dependency:tree -Dverbose`.
+- 2026-12-24: `gpu-support.version` raised to 1.0.10. No other row was compared again.
+- 2026-12-25: `gpu-support.version` raised to 1.0.11 (`setFloat3Arg` passes 16 bytes). No other row was compared again.
+- 2026-12-30: `prime-mover.version` raised to 1.2.0. No other row was compared again.
 - The enforcer result and build status were not re-run for this revision.
+- 2026-12-26: `delos.version` raised to 0.5.3; the Delos rows said 0.5.1, one release behind the pom before this change. No other row was compared again.
+- 2026-12-28: `delos.version` raised to 0.5.5, in the property table and the Delos rows. No other row was compared again.
+- 2026-12-29: `delos.version` raised to 0.5.6, in the property table and the Delos rows. No other row was compared again.

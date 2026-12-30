@@ -454,8 +454,30 @@ class MortonKeyNeighborTest {
         // The new neighbor() method should produce results consistent with
         // the existing MortonNeighborDetector (which uses decode/encode)
 
-        // This test will be implemented after neighbor() is working
-        // to verify consistency with the old O(log n) approach
+        var detector = new com.hellblazer.luciferase.lucien.neighbor.MortonNeighborDetector(
+        new Octree<>(new com.hellblazer.luciferase.lucien.entity.SequentialLongIDGenerator()));
+        var faces = new MortonKey.Direction[] { MortonKey.Direction.POSITIVE_X, MortonKey.Direction.NEGATIVE_X,
+                                                MortonKey.Direction.POSITIVE_Y, MortonKey.Direction.NEGATIVE_Y,
+                                                MortonKey.Direction.POSITIVE_Z, MortonKey.Direction.NEGATIVE_Z };
+        var random = new java.util.Random(42);
+        for (byte level = 1; level <= 10; level++) {
+            for (int i = 0; i < 20; i++) {
+                int cellSize = Constants.lengthAtLevel(level);
+                var key = new MortonKey(MortonCurve.encode(random.nextInt(1 << level) * cellSize,
+                                                           random.nextInt(1 << level) * cellSize,
+                                                           random.nextInt(1 << level) * cellSize), level);
+                var expected = new java.util.HashSet<MortonKey>();
+                for (var face : faces) {
+                    var neighbor = key.neighbor(face);
+                    if (neighbor != null) {
+                        expected.add(neighbor);
+                    }
+                }
+                org.junit.jupiter.api.Assertions.assertEquals(expected,
+                                                              new java.util.HashSet<>(detector.findFaceNeighbors(key)),
+                                                              "face neighbors of " + key);
+            }
+        }
     }
 
     // ================================

@@ -453,8 +453,9 @@ public class ESVTBuilder {
         }
         log.debug("{} voxels meet {} leaf tetrahedra", voxels.size() - unlocated, leafTets.size());
 
-        return assemble(new ArrayList<>(leafTets.values()), leafVoxels, contourProducer, frame.gridResolution(),
-                        voxels);
+        var leaves = new ArrayList<>(leafTets.values());
+        leafTets.clear(); // this frame stays on the stack through the assembly, and would keep the entries with it
+        return assemble(leaves, leafVoxels, contourProducer, frame.gridResolution(), voxels);
     }
 
     /**
@@ -720,7 +721,9 @@ public class ESVTBuilder {
     private Map<NodeId, NodeEntry> buildTree(Collection<Tet> leafTets) {
         var leafOf = new LinkedHashMap<NodeId, Tet>();
         var ids = new LinkedHashSet<NodeId>();
-        var hasChildren = new HashSet<NodeId>();
+        // One instance of each parent id, which its children's entries share: a NodeId apiece for two million nodes is
+        // tens of megabytes of a large build's peak
+        var parents = new HashMap<NodeId, NodeId>();
         for (var leaf : leafTets) {
             computeMortonChildIndex(leaf); // fails loud on a pyramid-rooted tetrahedron
             var id = NodeId.of(leaf);
@@ -728,11 +731,11 @@ public class ESVTBuilder {
             while (true) {
                 boolean seen = !ids.add(id);
                 if (id.level() == 0) {
-                    hasChildren.add(NodeId.CUBE);
+                    parents.put(NodeId.CUBE, NodeId.CUBE);
                     break;
                 }
                 var parent = parentOf(id);
-                hasChildren.add(parent);
+                parents.putIfAbsent(parent, parent);
                 if (seen) {
                     break; // its ancestors are already in
                 }
@@ -745,8 +748,8 @@ public class ESVTBuilder {
         }
         nodes.put(NodeId.CUBE, new NodeEntry(NodeId.CUBE, null, ESVTNodeUnified.CUBE_ROOT_TYPE, false, null, 0));
         for (var id : ids) {
-            var parentId = id.level() == 0 ? NodeId.CUBE : parentOf(id);
-            nodes.put(id, new NodeEntry(id, leafOf.get(id), (byte) id.type(), !hasChildren.contains(id), parentId,
+            var parentId = id.level() == 0 ? NodeId.CUBE : parents.get(parentOf(id));
+            nodes.put(id, new NodeEntry(id, leafOf.get(id), (byte) id.type(), !parents.containsKey(id), parentId,
                                         mortonIndexOf(id)));
         }
         return nodes;
@@ -834,12 +837,16 @@ public class ESVTBuilder {
         // Phase 3: types come from the tetrahedra; each is checked against what its parent derives
         for (var entry : nodeList) {
             if (entry.parentId != null) {
-                checkDerivedType(allNodes.get(entry.parentId).tetType, entry.mortonIdx, entry.tetType);
+                checkDerivedType(nodeList.get(indexMap.get(entry.parentId)).tetType, entry.mortonIdx, entry.tetType);
             }
         }
+        // nodeList holds every entry: the map they were built in is done with. A large build reaches its peak between
+        // here and the contours (Luciferase-8znoq.73)
+        allNodes.clear();
 
         // Phase 4: create ESVT nodes with pointers
         var buildResult = createNodes(nodeList, indexMap, children);
+        children.clear();
 
         // Phase 5: statistics
         int leafCount = 0;
@@ -880,25 +887,16 @@ public class ESVTBuilder {
         }
 
         // Phase 7: the geometry the readers draw for each leaf, and the contours
-        var rendered = renderedGeometry(nodeList, indexMap);
-        var hook = renderedGeometryHook;
-        if (hook != null) {
-            var voxelLeaf = new boolean[nodeList.size()];
-            for (int i = 0; i < voxelLeaf.length; i++) {
-                voxelLeaf[i] = nodeList.get(i).isLeaf && voxelIndicesOfLeaf.containsKey(nodeList.get(i).id);
-            }
-            hook.apply(rendered, voxelLeaf);
-        }
+        var drawnElsewhere = drawnAsAnotherTetrahedron(nodeList, indexMap, voxelIndicesOfLeaf);
+        indexMap.clear();
         int voxelLeaves = 0;
         int elsewhere = 0;
-        var drawnElsewhere = new boolean[nodeList.size()];
         for (int i = 0; i < nodeList.size(); i++) {
             var entry = nodeList.get(i);
             if (entry.isLeaf && voxelIndicesOfLeaf.containsKey(entry.id)) {
                 voxelLeaves++;
-                if (!drawnAsOwnTetrahedron(rendered[i], entry.leafTet)) {
+                if (drawnElsewhere[i]) {
                     elsewhere++;
-                    drawnElsewhere[i] = true;
                 }
             }
         }
@@ -938,6 +936,31 @@ public class ESVTBuilder {
             rendered[i] = verts;
         }
         return rendered;
+    }
+
+    /**
+     * For each node, whether it is a leaf with voxels that the readers draw as another tetrahedron than its own. The
+     * drawn geometry, twelve floats a node, is this method's alone, so that a large build no longer holds it while it
+     * attaches the contours.
+     */
+    private boolean[] drawnAsAnotherTetrahedron(List<NodeEntry> nodeList, Map<NodeId, Integer> indexMap,
+                                                Map<NodeId, int[]> voxelIndicesOfLeaf) {
+        var rendered = renderedGeometry(nodeList, indexMap);
+        var hook = renderedGeometryHook;
+        if (hook != null) {
+            var voxelLeaf = new boolean[nodeList.size()];
+            for (int i = 0; i < voxelLeaf.length; i++) {
+                voxelLeaf[i] = nodeList.get(i).isLeaf && voxelIndicesOfLeaf.containsKey(nodeList.get(i).id);
+            }
+            hook.apply(rendered, voxelLeaf);
+        }
+        var elsewhere = new boolean[nodeList.size()];
+        for (int i = 0; i < nodeList.size(); i++) {
+            var entry = nodeList.get(i);
+            elsewhere[i] = entry.isLeaf && voxelIndicesOfLeaf.containsKey(entry.id)
+                           && !drawnAsOwnTetrahedron(rendered[i], entry.leafTet);
+        }
+        return elsewhere;
     }
 
     /** True when the four drawn vertices are the four vertices of the leaf's own tetrahedron (any order). */

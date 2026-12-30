@@ -288,6 +288,11 @@ class TwoNodeDistributedMigrationTest {
     @DisplayName("Migration rollback on network failure")
     void testMigrationRollback() {
         var entityId = UUID.randomUUID();
+        var departures = new ArrayList<UUID>();
+        var rollbacks = new ArrayList<String>();
+        node2.getNetworkChannel().setEntityDepartureListener((sourceId, evt) -> departures.add(evt.getEntityId()));
+        node1.getNetworkChannel().setEntityRollbackListener(
+            (sourceId, evt) -> rollbacks.add(sourceId + " " + evt.getEntityId() + " " + evt.getReason()));
 
         // Initiate migration
         migrator1.initiateOptimisticMigration(entityId, bubbleId2);
@@ -298,12 +303,16 @@ class TwoNodeDistributedMigrationTest {
         var event = new EntityDepartureEvent(
             entityId, bubbleId1, bubbleId2,
             EntityMigrationState.MIGRATING_OUT, 0L);
-        node1.sendEntityDeparture(bubbleId2, event);
+        assertTrue(node1.sendEntityDeparture(bubbleId2, event));
 
         // Simulate rollback due to view change
         var rollback = new EntityRollbackEvent(
             entityId, bubbleId1, bubbleId2, "view_change", 0L);
-        node2.sendEntityRollback(bubbleId1, rollback);
+        assertTrue(node2.sendEntityRollback(bubbleId1, rollback));
+
+        assertEquals(List.of(entityId), departures, "the target saw the departure");
+        assertEquals(List.of(bubbleId2 + " " + entityId + " view_change"), rollbacks,
+                     "the source is told to take the entity back");
 
         log.info("✓ Migration rollback handled: {} returned to {}", entityId, bubbleId1);
     }

@@ -66,4 +66,21 @@ class ManifoldPropagationTest {
                        "manifold point x=" + p.x + " is outside the contact interface — points not propagated intact");
         }
     }
+
+    /** A pair's normal points from its first entity to its second, for spheres as for boxes. */
+    @Test
+    void aPairOfSpheresHasItsNormalFromTheFirstToTheSecond() {
+        var octree = new Octree<LongEntityID, String>(new SequentialLongIDGenerator(), 10, (byte) 10);
+        var p1 = new Point3f(100, 100, 100);
+        var p2 = new Point3f(101.5f, 100, 100);
+        var id1 = octree.insert(p1, (byte) 10, "a");
+        var id2 = octree.insert(p2, (byte) 10, "b");
+        octree.setCollisionShape(id1, new SphereShape(p1, 1));
+        octree.setCollisionShape(id2, new SphereShape(p2, 1));
+
+        var pair = octree.checkCollision(id1, id2).orElseThrow();
+
+        var toSecond = pair.entityId1().equals(id1) ? 1 : -1;
+        assertEquals(toSecond, pair.contactNormal().x, 1e-4f, "from the first of the pair to the second");
+    }
 }

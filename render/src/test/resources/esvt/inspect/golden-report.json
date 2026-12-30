@@ -1,0 +1,713 @@
+{
+  "schema" : 1,
+  "verdict" : "fail",
+  "actions" : [
+    {
+      "index" : 0,
+      "input" : {
+        "action" : "scene",
+        "id" : "s",
+        "type" : "spheres",
+        "seed" : 11,
+        "grid" : 32,
+        "depth" : 5,
+        "count" : 4,
+        "contours" : true
+      },
+      "status" : "pass",
+      "result" : {
+        "type" : "scene",
+        "voxels" : 2549,
+        "nodes" : 13156,
+        "leaves" : 11078,
+        "contours" : 484,
+        "farPointers" : 0,
+        "maxDepth" : 5
+      }
+    },
+    {
+      "index" : 1,
+      "input" : {
+        "action" : "camera",
+        "id" : "c",
+        "position" : [
+          1.7,
+          1.5,
+          1.9
+        ],
+        "lookAt" : [
+          0.5,
+          0.5,
+          0.5
+        ],
+        "fovDegrees" : 45.0,
+        "width" : 8,
+        "height" : 8
+      },
+      "status" : "pass",
+      "result" : {
+        "type" : "camera",
+        "width" : 8,
+        "height" : 8
+      }
+    },
+    {
+      "index" : 2,
+      "input" : {
+        "action" : "raycast",
+        "id" : "r",
+        "origin" : [
+          1.7,
+          1.5,
+          1.9
+        ],
+        "direction" : [
+          -1.2,
+          -1.0,
+          -1.4
+        ]
+      },
+      "status" : "pass",
+      "result" : {
+        "type" : "raycast",
+        "ray" : {
+          "origin" : [
+            1.7,
+            1.5,
+            1.9
+          ],
+          "direction" : [
+            -0.5720776,
+            -0.4767313,
+            -0.6674238
+          ]
+        },
+        "hit" : {
+          "hit" : true,
+          "distance" : 1.9337413,
+          "point" : [
+            0.59375,
+            0.578125,
+            0.609375
+          ],
+          "normal" : [
+            0.81114864,
+            0.54693496,
+            0.2071233
+          ],
+          "node" : 13028,
+          "parentNode" : 12966,
+          "childSlot" : 5,
+          "tetType" : 4,
+          "level" : 6,
+          "iterations" : 15
+        }
+      }
+    },
+    {
+      "index" : 3,
+      "input" : {
+        "action" : "explain",
+        "id" : "e",
+        "pixel" : [
+          4,
+          4
+        ]
+      },
+      "status" : "pass",
+      "result" : {
+        "type" : "explain",
+        "ray" : {
+          "origin" : [
+            1.7,
+            1.5,
+            1.9
+          ],
+          "direction" : [
+            -0.5720776,
+            -0.4767313,
+            -0.6674238
+          ]
+        },
+        "hit" : {
+          "hit" : true,
+          "distance" : 1.9337413,
+          "point" : [
+            0.59375,
+            0.578125,
+            0.609375
+          ],
+          "normal" : [
+            0.81114864,
+            0.54693496,
+            0.2071233
+          ],
+          "node" : 13028,
+          "parentNode" : 12966,
+          "childSlot" : 5,
+          "tetType" : 4,
+          "level" : 6,
+          "iterations" : 15
+        },
+        "steps" : [
+          {
+            "event" : "TREE_EMPTY",
+            "nodeIndex" : 0,
+            "level" : 0,
+            "childMask" : 63,
+            "leafMask" : 0,
+            "childSlot" : -1,
+            "childNodeIndex" : -1,
+            "tetType" : 6,
+            "tEntry" : null,
+            "tExit" : null,
+            "cellMin" : [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "cellSize" : 1.0
+          },
+          {
+            "event" : "ROOT_INVALID",
+            "nodeIndex" : 0,
+            "level" : 0,
+            "childMask" : 63,
+            "leafMask" : 0,
+            "childSlot" : -1,
+            "childNodeIndex" : -1,
+            "tetType" : 6,
+            "tEntry" : null,
+            "tExit" : null,
+            "cellMin" : [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "cellSize" : 1.0
+          },
+          {
+            "event" : "RAY_MISSED_CUBE",
+            "nodeIndex" : 0,
+            "level" : 0,
+            "childMask" : 63,
+            "leafMask" : 0,
+            "childSlot" : -1,
+            "childNodeIndex" : -1,
+            "tetType" : 6,
+            "tEntry" : null,
+            "tExit" : null,
+            "cellMin" : [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "cellSize" : 1.0
+          },
+          {
+            "event" : "RAY_REORIGINED",
+            "nodeIndex" : 0,
+            "level" : 0,
+            "childMask" : 63,
+            "leafMask" : 0,
+            "childSlot" : -1,
+            "childNodeIndex" : -1,
+            "tetType" : 6,
+            "tEntry" : null,
+            "tExit" : null,
+            "cellMin" : [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "cellSize" : 1.0
+          },
+          {
+            "event" : "NODE_ENTERED",
+            "nodeIndex" : 0,
+            "level" : 0,
+            "childMask" : 63,
+            "leafMask" : 0,
+            "childSlot" : -1,
+            "childNodeIndex" : -1,
+            "tetType" : 6,
+            "tEntry" : null,
+            "tExit" : null,
+            "cellMin" : [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "cellSize" : 1.0
+          },
+          {
+            "event" : "NODE_RESUMED",
+            "nodeIndex" : 0,
+            "level" : 0,
+            "childMask" : 63,
+            "leafMask" : 0,
+            "childSlot" : -1,
+            "childNodeIndex" : -1,
+            "tetType" : 6,
+            "tEntry" : null,
+            "tExit" : null,
+            "cellMin" : [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "cellSize" : 1.0
+          },
+          {
+            "event" : "NODE_SKIPPED_NO_CHILDREN",
+            "nodeIndex" : 0,
+            "level" : 0,
+            "childMask" : 63,
+            "leafMask" : 0,
+            "childSlot" : -1,
+            "childNodeIndex" : -1,
+            "tetType" : 6,
+            "tEntry" : null,
+            "tExit" : null,
+            "cellMin" : [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "cellSize" : 1.0
+          },
+          {
+            "event" : "CHILD_ENTERED",
+            "nodeIndex" : 0,
+            "level" : 0,
+            "childMask" : 63,
+            "leafMask" : 0,
+            "childSlot" : -1,
+            "childNodeIndex" : -1,
+            "tetType" : 6,
+            "tEntry" : null,
+            "tExit" : null,
+            "cellMin" : [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "cellSize" : 1.0
+          },
+          {
+            "event" : "CHILD_HIT",
+            "nodeIndex" : 0,
+            "level" : 0,
+            "childMask" : 63,
+            "leafMask" : 0,
+            "childSlot" : -1,
+            "childNodeIndex" : -1,
+            "tetType" : 6,
+            "tEntry" : null,
+            "tExit" : null,
+            "cellMin" : [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "cellSize" : 1.0
+          },
+          {
+            "event" : "CHILD_SKIPPED_EMPTY",
+            "nodeIndex" : 0,
+            "level" : 0,
+            "childMask" : 63,
+            "leafMask" : 0,
+            "childSlot" : -1,
+            "childNodeIndex" : -1,
+            "tetType" : 6,
+            "tEntry" : null,
+            "tExit" : null,
+            "cellMin" : [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "cellSize" : 1.0
+          },
+          {
+            "event" : "CHILD_SKIPPED_TETRAHEDRON_MISS",
+            "nodeIndex" : 0,
+            "level" : 0,
+            "childMask" : 63,
+            "leafMask" : 0,
+            "childSlot" : -1,
+            "childNodeIndex" : -1,
+            "tetType" : 6,
+            "tEntry" : null,
+            "tExit" : null,
+            "cellMin" : [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "cellSize" : 1.0
+          },
+          {
+            "event" : "CHILD_SKIPPED_CONTOUR_MISS",
+            "nodeIndex" : 0,
+            "level" : 0,
+            "childMask" : 63,
+            "leafMask" : 0,
+            "childSlot" : -1,
+            "childNodeIndex" : -1,
+            "tetType" : 6,
+            "tEntry" : null,
+            "tExit" : null,
+            "cellMin" : [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "cellSize" : 1.0
+          },
+          {
+            "event" : "CHILD_SKIPPED_PRUNED",
+            "nodeIndex" : 0,
+            "level" : 0,
+            "childMask" : 63,
+            "leafMask" : 0,
+            "childSlot" : -1,
+            "childNodeIndex" : -1,
+            "tetType" : 6,
+            "tEntry" : null,
+            "tExit" : null,
+            "cellMin" : [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "cellSize" : 1.0
+          },
+          {
+            "event" : "CHILD_SKIPPED_NOT_CLOSER",
+            "nodeIndex" : 0,
+            "level" : 0,
+            "childMask" : 63,
+            "leafMask" : 0,
+            "childSlot" : -1,
+            "childNodeIndex" : -1,
+            "tetType" : 6,
+            "tEntry" : null,
+            "tExit" : null,
+            "cellMin" : [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "cellSize" : 1.0
+          },
+          {
+            "event" : "ITERATION_LIMIT",
+            "nodeIndex" : 0,
+            "level" : 0,
+            "childMask" : 63,
+            "leafMask" : 0,
+            "childSlot" : -1,
+            "childNodeIndex" : -1,
+            "tetType" : 6,
+            "tEntry" : null,
+            "tExit" : null,
+            "cellMin" : [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "cellSize" : 1.0
+          }
+        ]
+      }
+    },
+    {
+      "index" : 4,
+      "input" : {
+        "action" : "render",
+        "id" : "f"
+      },
+      "status" : "pass",
+      "result" : {
+        "type" : "render",
+        "width" : 8,
+        "height" : 8,
+        "hitPixels" : 3
+      }
+    },
+    {
+      "index" : 5,
+      "input" : {
+        "action" : "parity",
+        "id" : "p",
+        "source" : "rays",
+        "pairs" : [
+          {
+            "origin" : [
+              1.7,
+              1.5,
+              1.9
+            ],
+            "direction" : [
+              -1.2,
+              -1.0,
+              -1.4
+            ]
+          }
+        ],
+        "maxMismatches" : 1,
+        "toleratedMismatches" : 0,
+        "minHits" : 1
+      },
+      "status" : "fail",
+      "result" : {
+        "type" : "parity",
+        "device" : "fake",
+        "source" : "rays",
+        "rays" : 1,
+        "tolerance" : 1e-05,
+        "cpuHits" : 1,
+        "deviceHits" : 1,
+        "bothHit" : 1,
+        "hitMissMismatches" : 0,
+        "distanceMismatches" : 1,
+        "pointMismatches" : 0,
+        "normalMismatches" : 0,
+        "mismatches" : 1,
+        "normalsCompared" : 1,
+        "worstDistanceDifference" : 1.0,
+        "worstDistanceRay" : 0,
+        "worstPointDifference" : 0.0,
+        "worstPointRay" : -1,
+        "worstNormalDifference" : 0.0,
+        "worstNormalRay" : -1,
+        "toleratedMismatches" : 0,
+        "minHits" : 1,
+        "hitNodeCompared" : false,
+        "firstMismatches" : [
+          {
+            "ray" : 0,
+            "kind" : "distance",
+            "input" : {
+              "origin" : [
+                1.7,
+                1.5,
+                1.9
+              ],
+              "direction" : [
+                -0.5720776,
+                -0.4767313,
+                -0.6674238
+              ]
+            },
+            "cpu" : {
+              "hit" : true,
+              "distance" : 1.9337413,
+              "point" : [
+                0.59375,
+                0.578125,
+                0.609375
+              ],
+              "normal" : [
+                0.81114864,
+                0.54693496,
+                0.2071233
+              ],
+              "node" : 13028,
+              "parentNode" : 12966,
+              "childSlot" : 5,
+              "tetType" : 4,
+              "level" : 6,
+              "iterations" : 15
+            },
+            "device" : {
+              "hit" : true,
+              "distance" : 2.9337413,
+              "point" : [
+                0.59375,
+                0.578125,
+                0.609375
+              ],
+              "normal" : [
+                0.81114864,
+                0.54693496,
+                0.2071233
+              ],
+              "node" : null,
+              "parentNode" : null,
+              "childSlot" : null,
+              "tetType" : null,
+              "level" : null,
+              "iterations" : null
+            },
+            "cpuSteps" : [
+              {
+                "event" : "NODE_ENTERED",
+                "nodeIndex" : 0,
+                "level" : 0,
+                "childMask" : 63,
+                "leafMask" : 0,
+                "childSlot" : -1,
+                "childNodeIndex" : -1,
+                "tetType" : 6,
+                "tEntry" : null,
+                "tExit" : null,
+                "cellMin" : [
+                  0.0,
+                  0.0,
+                  0.0
+                ],
+                "cellSize" : 1.0
+              },
+              {
+                "event" : "CHILD_SKIPPED_TETRAHEDRON_MISS",
+                "nodeIndex" : 0,
+                "level" : 0,
+                "childMask" : 63,
+                "leafMask" : 0,
+                "childSlot" : 0,
+                "childNodeIndex" : 1,
+                "tetType" : 0,
+                "tEntry" : null,
+                "tExit" : null,
+                "cellMin" : [
+                  0.0,
+                  0.0,
+                  0.0
+                ],
+                "cellSize" : 1.0
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "index" : 6,
+      "input" : {
+        "action" : "parity",
+        "id" : "q",
+        "rays" : 16,
+        "seed" : 3,
+        "minHits" : 1
+      },
+      "status" : "pass",
+      "result" : {
+        "type" : "parity",
+        "device" : "fake",
+        "source" : "seeded",
+        "rays" : 16,
+        "tolerance" : 1e-05,
+        "cpuHits" : 10,
+        "deviceHits" : 10,
+        "bothHit" : 10,
+        "hitMissMismatches" : 0,
+        "distanceMismatches" : 0,
+        "pointMismatches" : 0,
+        "normalMismatches" : 0,
+        "mismatches" : 0,
+        "normalsCompared" : 0,
+        "worstDistanceDifference" : 0.0,
+        "worstDistanceRay" : -1,
+        "worstPointDifference" : 0.0,
+        "worstPointRay" : -1,
+        "worstNormalDifference" : 0.0,
+        "worstNormalRay" : -1,
+        "toleratedMismatches" : 0,
+        "minHits" : 1,
+        "hitNodeCompared" : false,
+        "firstMismatches" : []
+      }
+    },
+    {
+      "index" : 7,
+      "input" : {
+        "action" : "assert",
+        "id" : "a",
+        "check" : "distance",
+        "of" : "r",
+        "value" : 1.0,
+        "tolerance" : 10.0
+      },
+      "status" : "pass",
+      "result" : {
+        "type" : "assert",
+        "check" : "distance",
+        "of" : "r",
+        "expected" : "1.0 +- 10.0",
+        "actual" : "1.9337413"
+      }
+    },
+    {
+      "index" : 8,
+      "input" : {
+        "action" : "assert",
+        "check" : "hit",
+        "of" : "r",
+        "expected" : true
+      },
+      "status" : "pass",
+      "result" : {
+        "type" : "assert",
+        "check" : "hit",
+        "of" : "r",
+        "expected" : "true",
+        "actual" : "true"
+      }
+    },
+    {
+      "index" : 9,
+      "input" : {
+        "action" : "assert",
+        "check" : "parityMismatches",
+        "of" : "q",
+        "max" : 0
+      },
+      "status" : "pass",
+      "result" : {
+        "type" : "assert",
+        "check" : "parityMismatches",
+        "of" : "q",
+        "expected" : "<= 0",
+        "actual" : "0"
+      }
+    },
+    {
+      "index" : 10,
+      "input" : {
+        "action" : "assert",
+        "check" : "frameNonEmpty",
+        "of" : "f",
+        "min" : 1
+      },
+      "status" : "pass",
+      "result" : {
+        "type" : "assert",
+        "check" : "frameNonEmpty",
+        "of" : "f",
+        "expected" : ">= 1",
+        "actual" : "3"
+      }
+    },
+    {
+      "index" : 11,
+      "input" : {
+        "action" : "raycast",
+        "origin" : [
+          2.0,
+          2.0,
+          2.0
+        ],
+        "direction" : [
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "status" : "fail",
+      "error" : "a ray needs a direction"
+    }
+  ]
+}

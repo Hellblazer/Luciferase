@@ -16,11 +16,14 @@
  */
 package com.hellblazer.luciferase.lucien.balancing;
 
-import com.hellblazer.luciferase.lucien.octree.MortonKey;
+import com.hellblazer.luciferase.geometry.MortonCurve;
+import com.hellblazer.luciferase.lucien.Constants;
 import com.hellblazer.luciferase.lucien.entity.LongEntityID;
+import com.hellblazer.luciferase.lucien.octree.MortonKey;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import javax.vecmath.Point3f;
 import java.util.*;
 
 /**
@@ -29,13 +32,13 @@ import java.util.*;
  * <p>The 2:1 balance invariant requires that the height difference between
  * any two adjacent nodes in the tree is at most 1.
  *
- * <p>Validates:
+ * <p>Validates, from the trees themselves and without the ghost layer or the balance checker:
  * <ul>
- *   <li>2:1 invariant across each tree in each partition</li>
- *   <li>Consistency of boundary nodes between adjacent partitions</li>
- *   <li>No orphaned entities (every entity has a node)</li>
- *   <li>No overlapping node ranges between partitions</li>
+ *   <li>Every entity a partition's cells hold is held by one of them, and that cell contains its position</li>
+ *   <li>No entity is held by two partitions</li>
+ *   <li>Occupied cells of different partitions that touch differ by at most one level</li>
  * </ul>
+ * <p>It does not check 2:1 between two cells of one partition: the cross-partition balance does not make it so.
  *
  * @author hal.hildebrand
  */
@@ -60,11 +63,13 @@ public class BalanceInvariantValidator {
     public ValidationResult validate(InMemoryPartitionRegistry registry) {
         violations.clear();
 
+        var byRank = new TreeMap<Integer, List<Cell>>();
+        var everywhere = new HashSet<LongEntityID>();
         for (var partition : registry.getAllPartitions()) {
-            validatePartitionInvariant(partition);
+            byRank.put(partition.rank(), validatePartitionInvariant(partition, everywhere));
         }
 
-        validateCrossPartitionConsistency(registry);
+        validateCrossPartitionConsistency(byRank);
 
         var valid = violations.isEmpty();
         var details = String.format("Validated %d partitions: %s",
@@ -76,27 +81,82 @@ public class BalanceInvariantValidator {
     }
 
     /**
-     * Validate 2:1 invariant within a single partition.
+     * Every entity of a partition is in one cell, which contains its position. Returns the partition's occupied cells.
      */
-    private void validatePartitionInvariant(InMemoryPartitionRegistry.Partition partition) {
-        // TODO: Implement 2:1 invariant validation across all trees in forest
-        // Use partition.balancer().getMetrics() to get balance metrics
-        // Check for underpopulated and overpopulated nodes
-
-        log.debug("Validating partition {} invariant", partition.rank());
+    private List<Cell> validatePartitionInvariant(InMemoryPartitionRegistry.Partition partition,
+                                                  Set<LongEntityID> everywhere) {
+        var cells = new ArrayList<Cell>();
+        for (var tree : partition.forest().getAllTrees()) {
+            var index = tree.getSpatialIndex();
+            index.nodes().forEach(node -> {
+                if (node.entityIds().isEmpty()) {
+                    return;
+                }
+                var key = node.sfcIndex();
+                var origin = MortonCurve.decode(key.getMortonCode());
+                var width = Constants.lengthAtLevel(key.getLevel());
+                var cell = new Cell(key, origin, width);
+                cells.add(cell);
+                for (var id : node.entityIds()) {
+                    var position = index.getEntityPosition(id);
+                    if (!cell.contains(position)) {
+                        violate(partition.rank(), "entity outside its cell", id + " at " + position + " in " + key);
+                    }
+                    if (!everywhere.add(id)) {
+                        violate(partition.rank(), "entity held twice", id + " again in " + key);
+                    }
+                }
+            });
+        }
+        return cells;
     }
 
-    /**
-     * Validate consistency across partition boundaries.
-     */
-    private void validateCrossPartitionConsistency(InMemoryPartitionRegistry registry) {
-        // TODO: Implement cross-partition boundary consistency validation
-        // Should verify:
-        // 1. Ghost boundaries are consistent between adjacent partitions
-        // 2. Entity ownership doesn't overlap
-        // 3. All entities remain within their assigned spatial regions
+    /** Touching cells of different partitions differ by at most one level. */
+    private void validateCrossPartitionConsistency(Map<Integer, List<Cell>> byRank) {
+        for (var lower : byRank.entrySet()) {
+            for (var higher : byRank.entrySet()) {
+                if (higher.getKey() <= lower.getKey()) {
+                    continue;
+                }
+                for (var a : lower.getValue()) {
+                    for (var b : higher.getValue()) {
+                        if (Math.abs(a.key().getLevel() - b.key().getLevel()) > 1 && a.touches(b)) {
+                            violate(lower.getKey(), "2:1", a.key() + " touches " + b.key() + " of partition "
+                                                           + higher.getKey());
+                        }
+                    }
+                }
+            }
+        }
 
         log.debug("Validated cross-partition consistency for {} partitions", partitionCount);
+    }
+
+    private void violate(int rank, String type, String details) {
+        violations.add(new ValidationViolation(rank, type, details));
+    }
+
+    /** An occupied cell: a cube of side {@code width} at {@code origin}. */
+    private record Cell(MortonKey key, int[] origin, int width) {
+        private boolean contains(Point3f point) {
+            var at = new float[] { point.x, point.y, point.z };
+            for (var axis = 0; axis < 3; axis++) {
+                if (at[axis] < origin[axis] || at[axis] >= origin[axis] + width) {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        /** Whether the two closed cubes meet, at a face, an edge or a corner. */
+        private boolean touches(Cell other) {
+            for (var axis = 0; axis < 3; axis++) {
+                if (origin[axis] > other.origin[axis] + other.width || other.origin[axis] > origin[axis] + width) {
+                    return false;
+                }
+            }
+            return true;
+        }
     }
 
     /**

@@ -23,25 +23,16 @@ class GpuServiceTest {
 
     @Test
     void defaultClockIsSystemClock() {
-        var service = new GpuService();
-        // Default Clock.system() returns finite nanosecond values from System.nanoTime()
-        // Two successive calls should produce a non-negative delta.
-        // We cannot inject here, so just verify the default doesn't throw.
-        assertDoesNotThrow(() -> {
-            // Access clock via Clock.system() reference contract
-            var clock = Clock.system();
-            long t1 = clock.nanoTime();
-            long t2 = clock.nanoTime();
-            assertTrue(t2 >= t1, "nanoTime must be monotonically non-decreasing");
-        });
+        // Clock.system() builds a new instance per call, so compare the implementation
+        assertEquals(Clock.system().getClass(), new GpuService().getClock().getClass());
     }
 
     @Test
     void setClockAcceptsInjectedClock() {
         var service = new GpuService();
         var testClock = new TestClock(0L);
-        // Must not throw
-        assertDoesNotThrow(() -> service.setClock(testClock));
+        service.setClock(testClock);
+        assertSame(testClock, service.getClock());
     }
 
     // ===== enableGpu session-claim TOCTOU (Luciferase-5nwqd) =====

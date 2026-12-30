@@ -28,31 +28,66 @@ import org.junit.jupiter.params.provider.MethodSource;
 import javax.vecmath.Point3f;
 import javax.vecmath.Vector3f;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Map;
 import java.util.Random;
+import java.util.Set;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.*;
-import org.junit.jupiter.api.Tag;
 
 /**
- * Tests for concurrent access to spatial indices
+ * Tests for concurrent access to spatial indices. They assert results, not times, so they run in the default build; the
+ * timeouts guard against a hang.
  *
  * @author hal.hildebrand
  */
-@Tag("performance")
 public class SpatialIndexConcurrencyTest {
 
     private static final int THREAD_COUNT          = 8;
     private static final int OPERATIONS_PER_THREAD = 1000;
-    private static final int TEST_TIMEOUT_SECONDS  = 30;
+    private static final int TEST_TIMEOUT_SECONDS  = 60;
 
     static Stream<SpatialIndex<?, LongEntityID, String>> spatialIndexProvider() {
         var spanningPolicy = EntitySpanningPolicy.withSpanning();
         return Stream.of(new Octree<>(new SequentialLongIDGenerator(), 10, (byte) 20, spanningPolicy),
                          new Tetree<>(new SequentialLongIDGenerator(), 10, (byte) 20, spanningPolicy));
+    }
+
+    /** For each entity some node holds, the keys of the nodes that hold it, each checked against the index's record. */
+    private static Map<LongEntityID, Set<Object>> filing(SpatialIndex<?, LongEntityID, String> index) {
+        return filingOf((AbstractSpatialIndex<?, LongEntityID, String>) index);
+    }
+
+    private static <K extends SpatialKey<K>> Map<LongEntityID, Set<Object>> filingOf(
+    AbstractSpatialIndex<K, LongEntityID, String> index) {
+        var held = new HashMap<LongEntityID, Set<Object>>();
+        index.spatialIndex.forEach((key, node) -> {
+            for (var id : node.getEntityIds()) {
+                held.computeIfAbsent(id, k -> new HashSet<>()).add(key);
+                var position = index.getEntityPosition(id);
+                assertNotNull(position, () -> "node " + key + " holds " + id + ", which the index does not");
+                assertTrue(index.entityManager.getEntityLocations(id).contains(key),
+                           () -> "node " + key + " holds " + id + " and the record of " + id + " does not say so");
+                if (!node.isSpanning(id)) {
+                    assertEquals(index.calculateSpatialIndex(position, key.getLevel()), key,
+                                 () -> "cell of " + id + " at " + position);
+                }
+            }
+        });
+        held.forEach((id, keys) -> assertEquals(index.entityManager.getEntityLocations(id), keys,
+                                                () -> "recorded locations of " + id));
+        return held;
+    }
+
+    /** Exactly the {@code live} entities are held, each by one node. */
+    private static void assertPointEntitiesFiled(Map<LongEntityID, Set<Object>> held, Set<LongEntityID> live) {
+        assertEquals(live, held.keySet());
+        held.forEach((id, keys) -> assertEquals(1, keys.size(), () -> id + " is held by " + keys));
     }
 
     @ParameterizedTest
@@ -115,6 +150,10 @@ public class SpatialIndexConcurrencyTest {
         operationCounts.put("update", new AtomicInteger(0));
         operationCounts.put("remove", new AtomicInteger(0));
         operationCounts.put("query", new AtomicInteger(0));
+        // updates of an entity another thread had removed in the meantime
+        operationCounts.put("lostRace", new AtomicInteger(0));
+        var removedIds = ConcurrentHashMap.<LongEntityID>newKeySet();
+        var failures = new ConcurrentLinkedQueue<AssertionError>();
 
         try {
             var futures = IntStream.range(0, THREAD_COUNT).mapToObj(threadId -> executor.submit(() -> {
@@ -142,8 +181,16 @@ public class SpatialIndexConcurrencyTest {
                                         var newPosition = new Point3f(random.nextFloat() * 1000,
                                                                       random.nextFloat() * 1000,
                                                                       random.nextFloat() * 1000);
-                                        index.updateEntity(id, newPosition, (byte) 10);
-                                        operationCounts.get("update").incrementAndGet();
+                                        try {
+                                            index.updateEntity(id, newPosition, (byte) 10);
+                                            operationCounts.get("update").incrementAndGet();
+                                        } catch (IllegalArgumentException e) {
+                                            // the index refuses an unknown id; any other refusal is a failure
+                                            if (!removedIds.contains(id)) {
+                                                throw e;
+                                            }
+                                            operationCounts.get("lostRace").incrementAndGet();
+                                        }
                                     }
                                 }
                             }
@@ -152,7 +199,8 @@ public class SpatialIndexConcurrencyTest {
                                 if (!sharedIds.isEmpty() && random.nextFloat() < 0.1) { // Only remove 10% of the time
                                     var id = sharedIds.poll();
                                     if (id != null) {
-                                        index.removeEntity(id);
+                                        removedIds.add(id);
+                                        assertTrue(index.removeEntity(id), () -> "not removed: " + id);
                                         operationCounts.get("remove").incrementAndGet();
                                     }
                                 } else {
@@ -171,11 +219,9 @@ public class SpatialIndexConcurrencyTest {
                                 operationCounts.get("query").incrementAndGet();
                             }
                         }
-                    } catch (Exception e) {
-                        // Log but continue - some operations may fail due to concurrent modifications
-                        System.err.println("Operation " + operation + " failed: " + e.getClass().getSimpleName() + " - " + e.getMessage());
-                        // Count failed operations as attempted
-                        operationCounts.get("query").incrementAndGet(); // Default to query for accounting
+                    } catch (Throwable t) {
+                        failures.add(new AssertionError(
+                        "operation " + operation + " of thread " + threadId + " (seed " + threadId + "), step " + i, t));
                     }
                 }
             })).toList();
@@ -185,16 +231,25 @@ public class SpatialIndexConcurrencyTest {
                 future.get(TEST_TIMEOUT_SECONDS, TimeUnit.SECONDS);
             }
 
+            if (!failures.isEmpty()) {
+                var first = failures.peek();
+                fail(failures.size() + " operations threw; the first: " + first.getMessage(), first.getCause());
+            }
+
             // Verify operations were performed
             assertTrue(operationCounts.get("insert").get() > 0);
             assertTrue(operationCounts.get("update").get() > 0);
-            // Remove operations might not happen if conditions aren't met
-            assertTrue(operationCounts.get("remove").get() >= 0);
             assertTrue(operationCounts.get("query").get() > 0);
+            assertEquals(THREAD_COUNT * OPERATIONS_PER_THREAD,
+                         operationCounts.values().stream().mapToInt(AtomicInteger::get).sum());
 
-            // Total operations should be close to expected (some may fail due to concurrency)
-            var totalOps = operationCounts.values().stream().mapToInt(AtomicInteger::get).sum();
-            assertTrue(totalOps >= THREAD_COUNT * OPERATIONS_PER_THREAD * 0.9); // Allow 10% failure rate
+            // The index holds what was inserted and not removed
+            assertEquals(1000 + operationCounts.get("insert").get() - removedIds.size(), index.entityCount());
+            for (var id : removedIds) {
+                assertFalse(index.containsEntity(id), () -> "removed and still held: " + id);
+            }
+            // and so do its nodes: none holds a removed id, and each survivor is in the one cell of its position
+            assertPointEntitiesFiled(filing(index), Set.copyOf(sharedIds));
 
         } finally {
             executor.shutdownNow();
@@ -206,10 +261,10 @@ public class SpatialIndexConcurrencyTest {
     void testConcurrentQueries(SpatialIndex<?, LongEntityID, String> index)
     throws InterruptedException, ExecutionException, TimeoutException {
         // Pre-populate index with entities
+        var placement = new Random(20_261_228L);
         for (int i = 0; i < 10000; i++) {
-            index.insert(
-            new Point3f((float) Math.random() * 1000, (float) Math.random() * 1000, (float) Math.random() * 1000),
-            (byte) 10, "entity" + i);
+            index.insert(new Point3f(placement.nextFloat() * 1000, placement.nextFloat() * 1000,
+                                     placement.nextFloat() * 1000), (byte) 10, "entity" + i);
         }
 
         var executor = Executors.newFixedThreadPool(THREAD_COUNT);
@@ -313,6 +368,12 @@ public class SpatialIndexConcurrencyTest {
                 assertTrue(index.containsEntity(id));
                 assertTrue(index.getEntitySpanCount(id) >= 1);
             }
+            // The cells that hold an entity are the cells the index says it is in
+            var held = filing(index);
+            assertEquals(Set.copyOf(insertedIds), held.keySet());
+            for (var id : insertedIds) {
+                assertEquals(index.getEntitySpanCount(id), held.get(id).size(), () -> "cells of " + id);
+            }
 
         } finally {
             executor.shutdownNow();
@@ -353,6 +414,8 @@ public class SpatialIndexConcurrencyTest {
             // Verify entity count unchanged
             assertEquals(entityIds.size(), index.entityCount());
             assertEquals(THREAD_COUNT * OPERATIONS_PER_THREAD, updateCount.get());
+            // No cell an entity moved out of still holds it
+            assertPointEntitiesFiled(filing(index), Set.copyOf(entityIds));
 
         } finally {
             executor.shutdownNow();

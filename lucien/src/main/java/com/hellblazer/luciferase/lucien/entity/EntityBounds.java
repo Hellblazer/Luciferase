@@ -21,6 +21,11 @@ import javax.vecmath.Point3f;
 /**
  * Represents the bounding box of an entity for spanning calculations. Entities with bounds can span multiple octree
  * nodes.
+ * <p>
+ * A subclass must not change what the getters of its corners answer after it is constructed, and its
+ * {@link #intersectsCube} must not hold a point outside those corners, nor write to the {@link EntityManager} the box
+ * is given to: the manager files some boxes by their corners, and may call {@code intersectsCube} holding a lock of its
+ * own.
  *
  * @author hal.hildebrand
  */
@@ -130,6 +135,22 @@ public class EntityBounds {
         float height = max.y - min.y;
         float depth = max.z - min.z;
         return width * height * depth;
+    }
+
+    /**
+     * The box an entity moved from {@code from} to {@code to} takes with it: each corner as far from {@code to} as it was
+     * from {@code from}. A box that held {@code from} holds {@code to}, and a face through {@code from} passes through
+     * {@code to}. Adding the difference of the two positions to the corners instead can leave such a face off the
+     * position by a rounding, and a box of no thickness then does not hold its own entity.
+     */
+    public EntityBounds movedWith(Point3f from, Point3f to) {
+        var min = getMin();
+        min.sub(from);
+        min.add(to);
+        var max = getMax();
+        max.sub(from);
+        max.add(to);
+        return new EntityBounds(min, max);
     }
 
     /**

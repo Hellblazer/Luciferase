@@ -30,18 +30,10 @@ import java.util.Objects;
 /**
  * Executes Phase 2 (Ghost Exchange) of the parallel balancing algorithm.
  *
- * <p>This phase:
- * <ol>
- *   <li>Sends boundary ghost elements to neighboring partitions</li>
- *   <li>Receives ghost elements from neighbors</li>
- *   <li>Uses level information from {@link SpatialKey#getLevel()} for efficient
- *       boundary detection and cross-partition imbalance identification</li>
- * </ol>
- *
- * <p>The ghost exchange phase coordinates with {@link DistributedGhostManager}
- * to perform inter-partition communication.
- *
- * <p><b>TDD RED PHASE</b>: This is a skeleton implementation that compiles but does NOT work yet.
+ * <p>This phase asks {@link DistributedGhostManager} to synchronize with every known rank, waiting no longer than
+ * {@link BalanceConfiguration#timeoutPerRound()}; the result says which ranks the exchange did not reach. The manager
+ * sends the ghosts of its own boundary detector. The phase collects none: {@link GhostExchangeResult#receivedGhosts()}
+ * is always empty and {@link #applyReceivedGhosts} only logs what it is given.
  *
  * @param <Key> the spatial key type
  * @param <ID> the entity ID type
@@ -66,10 +58,9 @@ public class GhostExchangePhase<Key extends SpatialKey<Key>, ID extends EntityID
     /**
      * Exchange ghost elements with neighboring partitions.
      *
-     * <p>Sends local boundary ghosts to neighbors and receives their ghosts.
-     * Uses level information for efficient boundary detection.
+     * <p>Synchronizes through {@code ghostManager}, which sends the boundary ghosts it finds itself.
      *
-     * @param localGhosts the local boundary ghost elements to send
+     * @param localGhosts counted and logged; they are not what the manager sends
      * @param ghostManager the distributed ghost manager for communication
      * @return the result of the exchange operation
      */
@@ -81,12 +72,10 @@ public class GhostExchangePhase<Key extends SpatialKey<Key>, ID extends EntityID
         log.debug("Exchanging {} boundary ghosts with neighbors", localGhosts.size());
 
         try {
-            // Perform synchronization with all processes
-            // This triggers the distributed ghost exchange protocol
-            ghostManager.synchronizeWithAllProcesses();
+            // Perform synchronization with all processes, no longer than a round may take
+            var sync = ghostManager.synchronizeWithAllProcesses(configuration.timeoutPerRound());
 
-            // Retrieve received ghosts from the ghost manager
-            // In the mock, this is handled by the synchronizeWithAllProcesses override
+            // The manager hands none back
             List<GhostElement<Key, ID, Content>> receivedGhosts = new ArrayList<>();
 
             // Verify level information is present
@@ -98,19 +87,20 @@ public class GhostExchangePhase<Key extends SpatialKey<Key>, ID extends EntityID
             log.debug("Ghost exchange completed: sent {}, received {}",
                      localGhosts.size(), receivedGhosts.size());
 
-            return new GhostExchangeResult<>(localGhosts.size(), receivedGhosts);
+            return new GhostExchangeResult<>(localGhosts.size(), receivedGhosts, sync);
 
         } catch (Exception e) {
             log.error("Ghost exchange failed", e);
-            return new GhostExchangeResult<>(0, new ArrayList<>());
+            return new GhostExchangeResult<>(0, new ArrayList<>(),
+                                             new DistributedGhostManager.SyncOutcome(List.of(), List.of(), false,
+                                                                                     String.valueOf(e.getMessage())));
         }
     }
 
     /**
      * Apply received ghost elements to the local ghost layer.
      *
-     * <p>Integrates ghosts from neighboring partitions into the local view
-     * for subsequent cross-partition balancing.
+     * <p>Logs them. It adds nothing to a ghost layer.
      *
      * @param receivedGhosts the ghost elements received from neighbors
      */
@@ -119,12 +109,6 @@ public class GhostExchangePhase<Key extends SpatialKey<Key>, ID extends EntityID
 
         log.debug("Applying {} received ghosts", receivedGhosts.size());
 
-        // TODO: Implement ghost application logic
-        // 1. Add received ghosts to local ghost layer
-        // 2. Update neighbor tracking
-        // 3. Verify level information is preserved
-
-        // Placeholder: log the operation
         for (var ghost : receivedGhosts) {
             var level = ghost.getSpatialKey().getLevel();
             log.trace("Applying ghost at level {}: {}", level, ghost);
@@ -136,13 +120,15 @@ public class GhostExchangePhase<Key extends SpatialKey<Key>, ID extends EntityID
      *
      * @param ghostsSent the number of ghosts sent to neighbors
      * @param receivedGhosts the ghost elements received from neighbors
+     * @param sync what became of the synchronization with them
      * @param <K> the spatial key type
      * @param <I> the entity ID type
      * @param <C> the content type
      */
     public record GhostExchangeResult<K extends SpatialKey<K>, I extends EntityID, C>(
         int ghostsSent,
-        List<GhostElement<K, I, C>> receivedGhosts
+        List<GhostElement<K, I, C>> receivedGhosts,
+        DistributedGhostManager.SyncOutcome sync
     ) {
         /**
          * Check if any ghosts were exchanged.

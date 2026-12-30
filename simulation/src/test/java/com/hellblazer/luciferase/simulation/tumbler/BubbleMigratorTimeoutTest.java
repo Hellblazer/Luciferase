@@ -8,9 +8,14 @@
  */
 package com.hellblazer.luciferase.simulation.tumbler;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import com.hellblazer.luciferase.simulation.persistence.PersistenceManager;
 import com.hellblazer.luciferase.simulation.von.Bubble;
 import com.hellblazer.luciferase.simulation.von.Transport;
+import java.util.concurrent.CopyOnWriteArrayList;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -27,9 +32,11 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
+import org.slf4j.LoggerFactory;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
@@ -106,6 +113,46 @@ class BubbleMigratorTimeoutTest {
             assertEquals(IDS.size(), source.entityCount(), "the source keeps every entity");
             assertEquals(0, target.entityCount());
             assertEquals(List.of("ENTITY_DEPARTURE", "ENTITY_DEPARTURE", "MIGRATION_ABORT"), types(pm));
+        }
+    }
+
+    @Test
+    void aDeadlineThatThrowsIsLogged() throws Exception {
+        var waiting = new CountDownLatch(1);
+        var ack = new CompletableFuture<Void>();
+        doAnswer(invocation -> {
+            waiting.countDown();
+            return ack;
+        }).when(target).broadcastMoveAsync();
+        var logger = (Logger) LoggerFactory.getLogger(BubbleMigrator.class);
+        var appender = new ListAppender<ILoggingEvent>() {
+            @Override
+            protected void append(ILoggingEvent event) {
+                super.append(event);
+                if (event.getFormattedMessage().contains("it will not commit")) {
+                    throw new InternalError("injected");      // logback lets an Error out of the logging call
+                }
+            }
+        };
+        appender.list = new CopyOnWriteArrayList<>();
+        appender.start();
+        logger.addAppender(appender);
+        try {
+            var result = migrator.migrate(source, UUID.randomUUID(), UUID.randomUUID());
+            assertTrue(waiting.await(30, TimeUnit.SECONDS));
+
+            assertThrows(InternalError.class, deadlines.take()::run);
+            assertTrue(result.isDone(), "it will not commit, so the caller is told now");
+            assertFalse(result.join().success(), result.join().toString());
+
+            var errors = appender.list.stream().filter(e -> e.getLevel() == Level.ERROR).toList();
+            assertEquals(1, errors.size(), appender.list.toString());
+            assertTrue(errors.get(0).getFormattedMessage().startsWith("Deadline of the migration of bubble "),
+                       errors.get(0).getFormattedMessage());
+        } finally {
+            logger.detachAppender(appender);
+            ack.complete(null);
+            assertTrue(migrator.shutdownGracefully(Duration.ofSeconds(30)));
         }
     }
 

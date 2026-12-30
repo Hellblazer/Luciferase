@@ -99,7 +99,10 @@ class SingleBubbleWithEntitiesTest {
         }
 
         // Let animation run
-        Thread.sleep(500); // ~500 ticks at 1000 Hz
+        var deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(60);
+        while (controller.getSimulationTime() < 100 && System.nanoTime() < deadline) {
+            Thread.sleep(5);
+        }
 
         // Stop first, then read. While the tick thread runs, a tick increments the simulation time and
         // then ticks the Lamport clock, so two separate reads can straddle a tick and differ by one
@@ -297,13 +300,13 @@ class SingleBubbleWithEntitiesTest {
 
         controller.start();
 
-        try {
-            Thread.sleep(50);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
+        var deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(60);
+        while (controller.getLamportClock() == 0 && System.nanoTime() < deadline) {
+            Thread.onSpinWait();
         }
 
         var localClock = controller.getLamportClock();
+        assertTrue(localClock > 0, "the controller ticks");
 
         // Simulate receiving remote event with higher clock
         var remoteClock = localClock + 100;

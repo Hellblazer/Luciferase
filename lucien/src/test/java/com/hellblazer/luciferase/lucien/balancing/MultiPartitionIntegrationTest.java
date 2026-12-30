@@ -18,27 +18,27 @@ package com.hellblazer.luciferase.lucien.balancing;
 
 import com.hellblazer.luciferase.lucien.entity.LongEntityID;
 import com.hellblazer.luciferase.lucien.entity.SequentialLongIDGenerator;
-import com.hellblazer.luciferase.lucien.octree.MortonKey;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.util.*;
+import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
  * F4.1.5: Multi-Partition Integration Tests for Distributed Tree Balancing
  *
- * <p>Tests the parallel balancing algorithm across multiple partitions (P = 2, 4, 8, 16, 32)
- * with O(log P) iteration complexity.
+ * <p>Tests the parallel balancing algorithm across multiple partitions (P = 2, 4, 8, 16, 32). The number of rounds
+ * follows the level difference to be balanced, not P.
  *
  * <p>Test matrix:
  * <ul>
  *   <li>Partitions: 2, 4, 8, 16, 32</li>
  *   <li>Entity distributions: Uniform, Skewed (80/20), Boundary-heavy</li>
- *   <li>Validates: O(log P) rounds, 2:1 balance invariant, ghost exchange</li>
+ *   <li>Validates: rounds bounded by the level difference, 2:1 balance invariant, ghost exchange</li>
  * </ul>
  *
  * @author hal.hildebrand
@@ -46,6 +46,12 @@ import static org.junit.jupiter.api.Assertions.*;
 public class MultiPartitionIntegrationTest {
 
     private static final Logger log = LoggerFactory.getLogger(MultiPartitionIntegrationTest.class);
+
+    /**
+     * Levels between the two cells of each seam violation. Balancing takes one split fewer of the coarse cell, one a
+     * round, then a round that finds nothing: as many rounds as levels.
+     */
+    private static final int LEVEL_DIFFERENCE = 3;
 
     private SequentialLongIDGenerator idGenerator;
     private MultiPartitionTestOrchestrator orchestrator;
@@ -56,14 +62,7 @@ public class MultiPartitionIntegrationTest {
         log.info("Testing uniform distribution with {} partitions", partitionCount);
         orchestrator = new MultiPartitionTestOrchestrator(partitionCount);
 
-        orchestrator.setupPartitions(1000, MultiPartitionTestOrchestrator.EntityDistributionPattern.UNIFORM);
-        var balancingResult = orchestrator.executeBalancing();
-        var validationResult = orchestrator.validateFinalState();
-
-        assertTrue(balancingResult.successful(), "Balancing should succeed");
-        assertTrue(validationResult.valid(), "Final state should be valid: " + validationResult.violations());
-        assertTrue(balancingResult.refinementRounds() <= Math.ceil(Math.log(partitionCount) / Math.log(2)),
-                  "Refinement rounds should be O(log P)");
+        assertBalances(1000, MultiPartitionTestOrchestrator.EntityDistributionPattern.UNIFORM);
     }
 
     @ParameterizedTest(name = "Skewed 80/20 distribution, {0} partitions")
@@ -72,12 +71,7 @@ public class MultiPartitionIntegrationTest {
         log.info("Testing skewed 80/20 distribution with {} partitions", partitionCount);
         orchestrator = new MultiPartitionTestOrchestrator(partitionCount);
 
-        orchestrator.setupPartitions(800, MultiPartitionTestOrchestrator.EntityDistributionPattern.SKEWED_80_20);
-        var balancingResult = orchestrator.executeBalancing();
-        var validationResult = orchestrator.validateFinalState();
-
-        assertTrue(balancingResult.successful(), "Balancing should succeed");
-        assertTrue(validationResult.valid(), "Final state should be valid: " + validationResult.violations());
+        assertBalances(800, MultiPartitionTestOrchestrator.EntityDistributionPattern.SKEWED_80_20);
     }
 
     @ParameterizedTest(name = "Boundary-heavy distribution, {0} partitions")
@@ -86,40 +80,32 @@ public class MultiPartitionIntegrationTest {
         log.info("Testing boundary-heavy distribution with {} partitions", partitionCount);
         orchestrator = new MultiPartitionTestOrchestrator(partitionCount);
 
-        orchestrator.setupPartitions(900, MultiPartitionTestOrchestrator.EntityDistributionPattern.BOUNDARY_HEAVY);
-        var balancingResult = orchestrator.executeBalancing();
-        var validationResult = orchestrator.validateFinalState();
-
-        assertTrue(balancingResult.successful(), "Balancing should succeed");
-        assertTrue(validationResult.valid(), "Final state should be valid: " + validationResult.violations());
+        assertBalances(900, MultiPartitionTestOrchestrator.EntityDistributionPattern.BOUNDARY_HEAVY);
     }
 
-    @ParameterizedTest(name = "O(log P) refinement rounds validation, {0} partitions")
+    @ParameterizedTest(name = "Refinement rounds bounded by the level difference, {0} partitions")
     @ValueSource(ints = {2, 4, 8, 16, 32})
-    public void testOLogPRounds(int partitionCount) {
-        log.info("Testing O(log P) refinement rounds with {} partitions", partitionCount);
-        int expectedRounds = (int) Math.ceil(Math.log(partitionCount) / Math.log(2));
-        log.info("Expected rounds for P={}: {}", partitionCount, expectedRounds);
+    public void testRoundsBoundedByLevelDifference(int partitionCount) {
+        setup(partitionCount, 1000, MultiPartitionTestOrchestrator.EntityDistributionPattern.UNIFORM);
 
-        orchestrator = new MultiPartitionTestOrchestrator(partitionCount);
-        orchestrator.setupPartitions(1000, MultiPartitionTestOrchestrator.EntityDistributionPattern.UNIFORM);
         var balancingResult = orchestrator.executeBalancing();
 
-        assertTrue(balancingResult.refinementRounds() <= expectedRounds,
-                  String.format("Expected at most %d rounds, got %d", expectedRounds, balancingResult.refinementRounds()));
+        assertTrue(balancingResult.successful(), balancingResult.failures().toString());
+        assertEquals(LEVEL_DIFFERENCE, balancingResult.refinementRounds(), "whatever the number of partitions");
     }
 
     @ParameterizedTest(name = "2:1 balance invariant, {0} partitions")
     @ValueSource(ints = {2, 4, 8, 16, 32})
     public void testTwoToOneInvariant(int partitionCount) {
         log.info("Testing 2:1 balance invariant with {} partitions", partitionCount);
-        orchestrator = new MultiPartitionTestOrchestrator(partitionCount);
+        setup(partitionCount, 1000, MultiPartitionTestOrchestrator.EntityDistributionPattern.UNIFORM);
+        var before = orchestrator.validateFinalState();
+        assertEquals(partitionCount - 1, before.violations().size(), "one a seam: " + before.violations());
 
-        orchestrator.setupPartitions(1000, MultiPartitionTestOrchestrator.EntityDistributionPattern.UNIFORM);
         orchestrator.executeBalancing();
         var validationResult = orchestrator.validateFinalState();
 
-        assertTrue(validationResult.valid(), "2:1 invariant should be maintained: " + validationResult.violations());
+        assertEquals(List.of(), validationResult.violations());
     }
 
     @ParameterizedTest(name = "Ghost exchange tracking, {0} partitions")
@@ -130,10 +116,38 @@ public class MultiPartitionIntegrationTest {
 
         orchestrator.setupPartitions(1000, MultiPartitionTestOrchestrator.EntityDistributionPattern.BOUNDARY_HEAVY);
         orchestrator.executeBalancing();
-
         var tracker = orchestrator.getGhostTracker();
-        assertTrue(tracker.getTotalGhostsExtracted() >= 0, "Should track extracted ghosts");
-        assertTrue(tracker.getTotalGhostsExchanged() >= 0, "Should track exchanged ghosts");
+
+        // Counted from the positions alone. A partition owns a slab of the 256 columns of level-8 cells along x and
+        // publishes its entities in the columns that face another slab; it fetches what each neighbour published.
+        var positions = new TestEntityDistributor(partitionCount, 12345L).generateBoundaryHeavyDistribution(1000);
+        var published = new int[partitionCount];
+        for (var rankPositions : positions.values()) {
+            for (var position : rankPositions) {
+                var column = (int) (position.x / 8192);
+                var slab = column * partitionCount / 256;
+                var faces = column > 0 && (column - 1) * partitionCount / 256 != slab
+                || column < 255 && (column + 1) * partitionCount / 256 != slab;
+                if (faces) {
+                    published[slab]++;
+                }
+            }
+        }
+        var extracted = 0;
+        var exchanged = 0;
+        for (int rank = 0; rank < partitionCount; rank++) {
+            extracted += published[rank];
+            exchanged += published[rank] * (rank == 0 || rank == partitionCount - 1 ? 1 : 2);
+        }
+
+        assertTrue(extracted > 0, "the distribution puts entities on the seams");
+        assertEquals(extracted, tracker.getTotalGhostsExtracted());
+        assertEquals(exchanged, tracker.getTotalGhostsExchanged());
+        assertEquals(2 * (partitionCount - 1), tracker.getAllExchanges().size(), "one per neighbour, each way");
+        for (var exchange : tracker.getAllExchanges()) {
+            assertEquals(1, Math.abs(exchange.sourceRank() - exchange.targetRank()));
+            assertEquals(published[exchange.sourceRank()], exchange.ghostCount(), exchange.toString());
+        }
     }
 
     @ParameterizedTest(name = "Entity relocation correctness, {0} partitions")
@@ -142,11 +156,32 @@ public class MultiPartitionIntegrationTest {
         log.info("Testing entity relocation with {} partitions", partitionCount);
         orchestrator = new MultiPartitionTestOrchestrator(partitionCount);
 
-        orchestrator.setupPartitions(800, MultiPartitionTestOrchestrator.EntityDistributionPattern.UNIFORM);
-        orchestrator.executeBalancing();
-        var validationResult = orchestrator.validateFinalState();
+        setup(partitionCount, 800, MultiPartitionTestOrchestrator.EntityDistributionPattern.UNIFORM);
+        var before = orchestrator.entityLevels();
 
-        assertTrue(validationResult.valid(), "Entities should be properly relocated");
+        orchestrator.executeBalancing();
+
+        var after = orchestrator.entityLevels();
+        var relocated = new ArrayList<LongEntityID>();
+        for (int rank = 0; rank < partitionCount; rank++) {
+            assertEquals(before.get(rank).keySet(), after.get(rank).keySet(), "partition " + rank + " keeps its own");
+            for (var held : after.get(rank).entrySet()) {
+                if (!held.getValue().equals(before.get(rank).get(held.getKey()))) {
+                    relocated.add(held.getKey());
+                }
+            }
+        }
+        // Only the entity of each coarse seam cell moves, down one level for each split of its cell
+        var coarse = orchestrator.getSeamViolations();
+        assertEquals(coarse.stream().map(MultiPartitionTestOrchestrator.SeamViolation::coarse).collect(Collectors.toSet()),
+                     Set.copyOf(relocated));
+        assertEquals(coarse.size(), relocated.size());
+        for (var seam : coarse) {
+            assertEquals(orchestrator.getLevel() + LEVEL_DIFFERENCE - 1,
+                         after.get(seam.coarseRank()).get(seam.coarse()).intValue());
+        }
+        // and each cell holds its position
+        assertEquals(List.of(), orchestrator.validateFinalState().violations());
     }
 
     @ParameterizedTest(name = "Barrier synchronization, {0} partitions")
@@ -177,10 +212,19 @@ public class MultiPartitionIntegrationTest {
         log.info("Testing balance convergence with {} partitions", partitionCount);
         orchestrator = new MultiPartitionTestOrchestrator(partitionCount);
 
-        orchestrator.setupPartitions(1000, MultiPartitionTestOrchestrator.EntityDistributionPattern.UNIFORM);
+        setup(partitionCount, 1000, MultiPartitionTestOrchestrator.EntityDistributionPattern.UNIFORM);
+
         var balancingResult = orchestrator.executeBalancing();
 
-        assertTrue(balancingResult.successful(), "Balancing should converge successfully");
+        assertTrue(balancingResult.successful(), balancingResult.failures().toString());
+        assertEquals((LEVEL_DIFFERENCE - 1) * (partitionCount - 1), balancingResult.totalModifications());
+        assertEquals(List.of(), orchestrator.validateFinalState().violations());
+
+        // It converged: balancing again changes nothing, and takes only the two rounds a balanced forest takes
+        var again = orchestrator.executeBalancing();
+        assertTrue(again.successful(), again.failures().toString());
+        assertEquals(0, again.totalModifications());
+        assertEquals(2, again.refinementRounds());
     }
 
     @ParameterizedTest(name = "Load distribution validation, {0} partitions")
@@ -228,10 +272,37 @@ public class MultiPartitionIntegrationTest {
         log.info("Testing scalability with {} partitions", partitionCount);
         orchestrator = new MultiPartitionTestOrchestrator(partitionCount);
 
-        orchestrator.setupPartitions(1000, MultiPartitionTestOrchestrator.EntityDistributionPattern.UNIFORM);
+        setup(partitionCount, 1000, MultiPartitionTestOrchestrator.EntityDistributionPattern.UNIFORM);
+
         var balancingResult = orchestrator.executeBalancing();
 
-        assertTrue(balancingResult.successful(), "Algorithm should scale to P=" + partitionCount + " partitions");
-        log.info("P={}: {} rounds", partitionCount, balancingResult.refinementRounds());
+        assertTrue(balancingResult.successful(), balancingResult.failures().toString());
+        // The rounds do not grow with P; the splits grow with the seams
+        assertEquals(LEVEL_DIFFERENCE, balancingResult.refinementRounds());
+        assertEquals((LEVEL_DIFFERENCE - 1) * (partitionCount - 1), balancingResult.totalModifications());
+        assertEquals(1000 + 2 * (partitionCount - 1),
+                     orchestrator.entityLevels().stream().mapToInt(Map::size).sum(), "no entity gained or lost");
+        assertEquals(List.of(), orchestrator.validateFinalState().violations());
+    }
+
+    private void setup(int partitionCount, int entities,
+                       MultiPartitionTestOrchestrator.EntityDistributionPattern distribution) {
+        orchestrator = new MultiPartitionTestOrchestrator(partitionCount);
+        orchestrator.setupPartitions(entities, distribution);
+        orchestrator.addSeamViolations(LEVEL_DIFFERENCE);
+    }
+
+    /** Balance {@code orchestrator}'s partitions, filled and given their seam violations here. */
+    private void assertBalances(int entities, MultiPartitionTestOrchestrator.EntityDistributionPattern distribution) {
+        orchestrator.setupPartitions(entities, distribution);
+        orchestrator.addSeamViolations(LEVEL_DIFFERENCE);
+        var partitionCount = orchestrator.getPartitionRegistry().getPartitionCount();
+
+        var balancingResult = orchestrator.executeBalancing();
+
+        assertTrue(balancingResult.successful(), balancingResult.failures().toString());
+        assertEquals(LEVEL_DIFFERENCE, balancingResult.refinementRounds());
+        assertEquals((LEVEL_DIFFERENCE - 1) * (partitionCount - 1), balancingResult.totalModifications());
+        assertEquals(List.of(), orchestrator.validateFinalState().violations());
     }
 }

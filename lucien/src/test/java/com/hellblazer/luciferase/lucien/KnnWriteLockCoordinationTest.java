@@ -91,8 +91,10 @@ class KnnWriteLockCoordinationTest {
         assertFalse(queryReturned.get(), "kNN must not have completed while the write lock is held");
 
         release.countDown();
-        query.join(5_000);
-        writer.join(5_000);
+        query.join(10_000);
+        writer.join(10_000);
+        assertFalse(query.isAlive(), "the query thread did not finish");
+        assertFalse(writer.isAlive(), "the writer thread did not finish");
         assertTrue(queryReturned.get(), "kNN must complete once the write lock is released");
         assertNotNull(resultRef.get());
     }

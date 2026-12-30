@@ -30,12 +30,12 @@ lucien/                      38  Root: abstractions, spatial types, geometry hel
 ├── cache/                    5  KNNCache, KNNQueryKey, KnnProvider, KnnSearcher, KnnGeometry
 ├── collision/               19  CollisionSystem, CollisionEngine, shape classes
 │   ├── ccd/                  4  ContinuousCollisionDetector, SweptSphere, MovingShape
-│   ├── physics/              4  RigidBody, ImpulseResolver, PhysicsMaterial, InertiaTensor
+│   ├── physics/              6  RigidBody, ImpulseResolver, CoulombContact, ContactNewton, PhysicsMaterial, InertiaTensor
 │   └── physics/constraints/  3  Constraint, ContactConstraint, DistanceConstraint
 ├── cull/                     3  Culler, CullGeometry, FrustumCullProvider
 ├── debug/                    4  SpatialIndexDebugger, OctreeDebugger, TetreeDebugger, PrismDebugger
 ├── entity/                  16  Entity, EntityID, EntityManager, EntityLifecycleManager, ID types
-├── forest/                  20  Forest, GridForest, AdaptiveForest, HierarchicalForest, DynamicForestManager
+├── forest/                  22  Forest, GridForest, AdaptiveForest, HierarchicalForest, DynamicForestManager
 │   └── ghost/               12  GhostLayer, GhostBoundaryDetector, GhostCoordinator, GhostChannel, GhostExchange
 ├── geometry/                 1  AABBIntersector
 ├── internal/                 4  EntityCache, ObjectPools, UnorderedPair, VectorAPISupport
@@ -81,7 +81,7 @@ Node storage is a single navigable map. `AbstractSpatialIndex` holds it in the f
 `AbstractSpatialIndex` holds the shared behaviour: insert, remove, update, lookup, bounded queries,
 k-nearest-neighbour search, ray, plane and frustum queries, subdivision handling, and the DSOC and ghost hooks.
 
-Each concrete index supplies 17 `protected abstract` hooks. The hooks are:
+Each concrete index supplies 16 `protected abstract` hooks. The hooks are:
 
 - `addNeighboringNodes(Key, Queue<Key>, Set<Key>)`
 - `calculateSpatialIndex(Point3f, byte)`
@@ -90,11 +90,14 @@ Each concrete index supplies 17 `protected abstract` hooks. The hooks are:
 - `estimateNodeDistance(Key, Point3f)`
 - `findNodesIntersectingBounds(VolumeBounds)`
 - `getCellSizeAtLevel(byte)`
-- `getFrustumTraversalOrder(Frustum3D, Point3f)`, `getPlaneTraversalOrder(Plane3D)`, `getRayTraversalOrder(Ray3D)`
+- `getFrustumTraversalOrder(Frustum3D, Point3f)`, `getPlaneTraversalOrder(Plane3D)`
 - `getNodeBounds(Key)` (returns `Spatial`)
 - `getRayNodeIntersectionDistance(Key, Ray3D)`
 - `isNodeContainedInVolume(Key, Spatial)`
 - `shouldContinueKNNSearch(Key, Point3f, ...)`
+
+`getRayTraversalOrder(Ray3D)` is shared: one pass over the occupied nodes, by cell and by the bounds of their entities.
+`Octree` overrides it to search from the root cell down while it holds no bounded entity.
 
 Public insert signatures, checked in `AbstractSpatialIndex.java`:
 
@@ -221,6 +224,11 @@ the world cube. Prism accepts points in the full cube `[0, worldSize)` on each a
 handle encoding and containment. Only the shallow pyramid-tet boundary is used by live locate and insert.
 Deep tet cross-shape topology is infrastructure only (RDR-012 D2). The design is in RDR-010 and RDR-012.
 
+`enclosing(Spatial)` answers by cube: the node is the finest occupied one, of those a point at the centre of the
+volume's bounding box is filed in, whose cube holds the box, so an empty cell sends the search coarser. The pyramid or
+tetrahedron that key names need not hold the box, because the two root pyramids cover two thirds of the domain and the
+rest is filed by cube.
+
 ## Entity Management
 
 `EntityManager` (in `entity/`) owns entity lifecycle: storage by ID, positions and bounds, multi-location
@@ -261,7 +269,7 @@ expired ones.
 
 ## Forest
 
-The `forest/` package (20 files) coordinates several spatial indexes. The main types are `Forest` (addTree,
+The `forest/` package (22 files) coordinates several spatial indexes. The main types are `Forest` (addTree,
 findKNearestNeighbors), `TreeMetadata`, `TreeNode`, `ForestConfig`, `GridForest` (with
 `createOctreeGrid(EntityIDGenerator, Point3f origin, Vector3f totalSize, int gridX, int gridY, int gridZ)`),
 `AdaptiveForest`, `HierarchicalForest`, `DynamicForestManager` (with `enableAutoManagement(long intervalMs)`),

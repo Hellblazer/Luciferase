@@ -25,6 +25,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import javax.vecmath.Point3f;
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -171,6 +172,15 @@ public class OctreeTest {
     }
 
     @Test
+    void getEntitiesLeavesOutAnIdNotHeldAndKeepsAnEntityWithoutContent() {
+        var held = longIdOctree.insert(new Point3f(100, 100, 100), (byte) 10, "held");
+        var bare = longIdOctree.insert(new Point3f(200, 200, 200), (byte) 10, null);
+
+        assertEquals(java.util.Arrays.asList(null, "held"),
+                     longIdOctree.getEntities(List.of(bare, new LongEntityID(999_999L), held)));
+    }
+
+    @Test
     void testRegionQuery() {
         // Insert entities at various positions
         longIdOctree.insert(new Point3f(100, 100, 100), (byte) 10, "E1");
@@ -205,7 +215,7 @@ public class OctreeTest {
         assertEquals(2, stats.nodeCount()); // Two different positions
         assertEquals(3, stats.entityCount()); // Three entities total
         assertEquals(3, stats.totalEntityReferences()); // No spanning yet
-        assertTrue(stats.maxDepth() >= 0);
+        assertEquals(15, stats.maxDepth()); // every entity was inserted at level 15
 
         System.out.println("Stats: " + stats);
     }

@@ -23,10 +23,10 @@ class MinimumViableValidationTest {
         var a = world.a();
         var b = world.b();
         var c = world.c();
-        a.create("from-a", cell(1));
-        b.create("from-b", cell(2));
-        a.create("stays-a", cell(1));
-        b.create("lost-with-b", cell(2));
+        a.createPastTheMinter("from-a", cell(1));
+        b.createPastTheMinter("from-b", cell(2));
+        a.createPastTheMinter("stays-a", cell(1));
+        b.createPastTheMinter("lost-with-b", cell(2));
 
         a.cross("from-a", BUBBLE_C);
         b.cross("from-b", BUBBLE_C);
@@ -71,7 +71,7 @@ class MinimumViableValidationTest {
         assertEquals(java.util.List.of(a), world.runners("stays-a"));
         assertTrue(world.runners("lost-with-b").isEmpty());
         var moves = c.applied.stream().flatMap(r -> r.moved().stream())
-                             .filter(m -> !m.move().source().equals(m.move().target()))
+                             .filter(m -> !m.from().equals(m.now().owner()))
                              .count();
         assertEquals(3, moves, "moves between nodes applied");
     }

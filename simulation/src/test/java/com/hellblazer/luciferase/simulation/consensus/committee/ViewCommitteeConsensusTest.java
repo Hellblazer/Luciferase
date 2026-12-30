@@ -24,6 +24,8 @@ import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.delos.membership.Member;
 import com.hellblazer.luciferase.simulation.causality.FirefliesViewMonitor;
+import com.hellblazer.luciferase.simulation.delos.fireflies.FirefliesMembershipView;
+import com.hellblazer.luciferase.simulation.delos.mock.DelosViewDouble;
 import com.hellblazer.luciferase.simulation.delos.MembershipView;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -231,6 +233,80 @@ public class ViewCommitteeConsensusTest {
         // Should immediately return false (view mismatch)
         var result = future.get(100, TimeUnit.MILLISECONDS);
         assertFalse(result, "Proposal with old viewId should be rejected immediately");
+    }
+
+    // ===== A view left and returned to has the same identifier (Luciferase-ut59r) =====
+
+    /** A consensus over the real view monitor and membership adapter, in a Delos view that has delivered view1. */
+    private DelosViewDouble overADelosViewInView1() {
+        var delos = new DelosViewDouble();
+        consensus.setViewMonitor(new FirefliesViewMonitor(new FirefliesMembershipView(delos.view())));
+        delos.deliver(view1);
+        return delos;
+    }
+
+    private MigrationProposal proposalInView1() {
+        return new MigrationProposal(UUID.randomUUID(), UUID.randomUUID(), members.get(0).getId(),
+                                     members.get(1).getId(), view1, ZE0EQ_CLOCK.currentTimeMillis());
+    }
+
+    private void approveByQuorum(MigrationProposal proposal) {
+        for (int i = 0; i < 2; i++) {
+            votingProtocol.recordVote(new Vote(proposal.proposalId(), members.get(i).getId(), true, view1));
+        }
+    }
+
+    @Test
+    public void testViewThatLeavesAndReturnsDuringTheVoteAbortsExecution() throws Exception {
+        var delos = overADelosViewInView1();
+
+        var undisturbed = proposalInView1();
+        var approved = consensus.requestConsensus(undisturbed);
+        approveByQuorum(undisturbed);
+        assertTrue(approved.get(10, TimeUnit.SECONDS), "with no view change the quorum approves");
+
+        var proposal = proposalInView1();
+        var result = consensus.requestConsensus(proposal);
+        delos.deliver(view2);
+        delos.deliver(view1);
+        approveByQuorum(proposal);
+
+        assertFalse(result.get(10, TimeUnit.SECONDS), "a view was left during the vote");
+        assertFalse(consensus.hasPendingProposals());
+    }
+
+    @Test
+    public void testViewThatLeavesAndReturnsBeforeTheVoteIsOpenedIsRefused() throws Exception {
+        var delos = overADelosViewInView1();
+        // The committee is selected after the first view check and before the vote is opened
+        var committee = new java.util.LinkedHashSet<>(members);
+        when(context.bftSubset(Mockito.any(Digest.class))).thenAnswer(invocation -> {
+            delos.deliver(view2);
+            delos.deliver(view1);
+            return committee;
+        });
+
+        var result = consensus.requestConsensus(proposalInView1());
+
+        assertTrue(result.isDone(), "refused without opening a vote");
+        assertFalse(result.get());
+        assertFalse(consensus.hasPendingProposals());
+    }
+
+    @Test
+    public void testNoInstalledViewRefusesTheProposal() throws Exception {
+        // A monitor that names a view and has none installed
+        consensus.setViewMonitor(new MockViewMonitor(view1) {
+            @Override
+            public MembershipView.InstalledView<?> installedView() {
+                return null;
+            }
+        });
+
+        var result = consensus.requestConsensus(proposalInView1());
+
+        assertTrue(result.isDone(), "refused without opening a vote");
+        assertFalse(result.get());
     }
 
     // ===== RDR-020 S3: TOPOLOGY-kind self-source proposals skip the self-migration reject =====
@@ -689,6 +765,7 @@ public class ViewCommitteeConsensusTest {
         MockViewMonitor(Digest initialViewId) {
             super(new MockMembershipView());
             this.currentViewId = initialViewId;
+            this.installed = new com.hellblazer.luciferase.simulation.delos.MembershipView.InstalledView<>(initialViewId, java.util.Set.of());
         }
 
         @Override
@@ -698,11 +775,30 @@ public class ViewCommitteeConsensusTest {
 
         void setCurrentViewId(Digest viewId) {
             this.currentViewId = viewId;
+            this.installed = new com.hellblazer.luciferase.simulation.delos.MembershipView.InstalledView<>(viewId, java.util.Set.of());
+        }
+
+        // a new object each time the view is set, as an announcement makes one
+        private volatile com.hellblazer.luciferase.simulation.delos.MembershipView.InstalledView<Object> installed;
+
+        @Override
+        public com.hellblazer.luciferase.simulation.delos.MembershipView.InstalledView<?> installedView() {
+            return installed;
         }
     }
 
     // Mock MembershipView
     private static class MockMembershipView implements MembershipView<Member> {
+        @Override
+        public InstalledView<Member> installedView() {
+            return null;  // this double announces no view
+        }
+
+        @Override
+        public boolean identifiesViews() {
+            return false;
+        }
+
         @Override
         public void addListener(java.util.function.Consumer<ViewChange<Member>> listener) {}
 

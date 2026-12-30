@@ -66,7 +66,8 @@ Parallel loading suits large batches. Measure the crossover for your entity coun
 
 ## Queries
 
-- `entitiesInRegion(Spatial.Cube region)` returns the IDs of entities inside a cube.
+- `entitiesInRegion(Spatial.Cube region)` returns the IDs of entities in a cube: an entity with bounds whose box meets
+  it, one without whose position is in it.
 - `kNearestNeighbors(Point3f, int k, float maxDistance)` returns the k nearest entities within a distance bound.
 - `boundedBy(Spatial)` returns a stream of `SpatialNode` values for the nodes wholly inside a volume.
 - `bounding(Spatial)` returns a stream of `SpatialNode` values for the nodes that meet a volume.

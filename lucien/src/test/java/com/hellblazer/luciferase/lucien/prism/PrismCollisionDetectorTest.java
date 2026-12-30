@@ -65,11 +65,9 @@ public class PrismCollisionDetectorTest {
         
         var result = PrismCollisionDetector.testPrismPrismCollision(prism1, prism2);
         
-        // They might collide or not depending on exact geometry
-        assertNotNull(result);
-        if (result.collides) {
-            assertTrue(result.penetrationDepth >= 0);
-        }
+        // prism2 is a level-1 cell at the root's origin corner, so it lies inside prism1
+        assertTrue(result.collides);
+        assertTrue(result.penetrationDepth > 0);
     }
     
     @Test
@@ -157,6 +155,7 @@ public class PrismCollisionDetectorTest {
         
         // Should detect collision if they overlap
         assertNotNull(result);
+        assertTrue(result.collides, "the level-1 prism lies inside the root prism");
     }
     
     @Test
@@ -169,6 +168,7 @@ public class PrismCollisionDetectorTest {
         
         // Edge-on collision might or might not be detected as collision
         assertNotNull(result);
+        assertTrue(result.collides, "the level-1 prism lies inside the root prism");
     }
     
     @Test
@@ -181,6 +181,7 @@ public class PrismCollisionDetectorTest {
         
         // Vertex collision might or might not be detected
         assertNotNull(result);
+        assertTrue(result.collides, "the level-1 prism lies inside the root prism");
     }
     
     @Test

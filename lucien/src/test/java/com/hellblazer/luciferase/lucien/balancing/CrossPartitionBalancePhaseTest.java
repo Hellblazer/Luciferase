@@ -247,12 +247,18 @@ public class CrossPartitionBalancePhaseTest {
     // TEST 12: Level-Based Efficiency
     @Test
     public void testLevelBasedRefinement() {
+        var ghostLayer = new com.hellblazer.luciferase.lucien.forest.ghost.GhostLayer<MortonKey, LongEntityID, String>(
+            com.hellblazer.luciferase.lucien.forest.ghost.GhostType.FACES);
+        // Ghost at level 2 beside a local element at level 5: the request carries the finer of the two levels
+        createProperViolation(ghostLayer, forest, (byte) 2, (byte) 5, 2);
+        phase.setForestContext(forest, ghostLayer);
+
         phase.execute(forest, 0, 4);
 
         var sentRequests = exchange.getSentRequests();
+        assertFalse(sentRequests.isEmpty(), "A violation should send a refinement request");
         for (var request : sentRequests) {
-            assertTrue(request.treeLevel() >= 0 && request.treeLevel() <= 21,
-                      "Request should have valid tree level (0-21)");
+            assertEquals(5, request.treeLevel(), "Request should carry the finest level of the violation");
         }
     }
 
@@ -293,10 +299,14 @@ public class CrossPartitionBalancePhaseTest {
         // owner (rank 2) is the side that must refine, so a remote request is warranted (D3).
         createProperViolation(ghostLayer, forest, (byte) 1, (byte) 3, 2);
         phase.setForestContext(forest, ghostLayer);
+        // The owner does not refine: what it answers it still holds is the coarse ghost
+        exchange.addMockResponse(2, new RefinementResponse<>(0, 2, 0L, 1, ghostLayer.getAllGhostElements(), false, 1L));
 
         var result = phase.execute(forest, 0, 4);
 
-        assertTrue(result.successful(), "Should handle refinement requests");
+        // The exchange's answers never change the coarse ghost, so the violation stands to the last round
+        assertFalse(result.successful(), "A violation that stands is not a balanced forest");
+        assertTrue(result.message().contains("2:1 violations remain"), result.message());
         assertTrue(exchange.getRequestCount() > 0, "Should send a refinement request for the ghost-coarser violation");
 
         var sent = exchange.getSentRequests();
@@ -521,8 +531,9 @@ public class CrossPartitionBalancePhaseTest {
     @Timeout(value = 60, unit = TimeUnit.SECONDS)
     public void testIdentifyRefinementNeeds_IntegrationWithRealChecker() throws Exception {
         var fixture = new com.hellblazer.luciferase.lucien.balancing.fault.Phase44ForestIntegrationFixture();
-        fixture.createForest();
+        fixture.createForest(0, 2);
         fixture.syncGhostLayer();
+        var violation = fixture.addViolation(1, 0, (byte) 13, (byte) 16);
 
         var realForest = fixture.getForest();
         var realGhostLayer = fixture.getGhostLayer();
@@ -562,8 +573,12 @@ public class CrossPartitionBalancePhaseTest {
         log.info("Integration test: {} violations found, {} requests sent",
                 result.refinementsApplied(), capturedRequests.size());
 
-        assertEquals(0, result.refinementsApplied(), "the checker reports no 2:1 violation in the fixture's forest");
-        assertEquals(List.of(), capturedRequests, "so nothing is requested");
+        assertEquals(1, result.refinementsApplied(), "the one 2:1 violation the fixture holds");
+        assertTrue(result.needsMoreRefinement(), "round 1 of 2");
+        assertEquals(1, capturedRequests.size(), "one request, for the one rank with a violation");
+        var request = capturedRequests.get(0);
+        assertEquals(16, request.treeLevel());
+        assertEquals(List.of(violation.localKey(), violation.ghostKey()), request.boundaryKeys());
     }
 
     /**
@@ -782,25 +797,28 @@ public class CrossPartitionBalancePhaseTest {
     // Clock injection tests (Luciferase-mt7hi / bead .105)
     // -------------------------------------------------------------------------
 
-    /**
-     * Verify that execute() uses the injected clock for timing rather than the wall clock.
-     * With a fixed TestClock the reported elapsed time must be exactly 0 ms (no real time passes
-     * in the injected clock between startTime capture and the elapsed calculation).
-     */
+    /** A round is timed by the injected clock: what that advances while the round runs is what the round took. */
     @Test
     @Timeout(value = 60, unit = TimeUnit.SECONDS)
     public void testClockInjectionDeterminesExecuteTiming() {
-        var testClock = new TestClock(1_000_000L); // arbitrary fixed millis
+        var testClock = new TestClock(1_000_000L);
         phase.setClock(testClock);
+        // The round reads the ghosts once, to look for violations
+        var ghostLayer = new com.hellblazer.luciferase.lucien.forest.ghost.GhostLayer<MortonKey, LongEntityID, String>(
+            com.hellblazer.luciferase.lucien.forest.ghost.GhostType.FACES) {
+            @Override
+            public List<com.hellblazer.luciferase.lucien.forest.ghost.GhostElement<MortonKey, LongEntityID, String>>
+            getAllGhostElements() {
+                testClock.advance(250L);
+                return super.getAllGhostElements();
+            }
+        };
+        phase.setForestContext(forest, ghostLayer);
 
-        // Execute without forest context so the phase trivially converges in one round
         var result = phase.execute(forest, 0, 1);
 
-        assertNotNull(result, "execute() must return a non-null BalanceResult");
-        // The testClock never advances, so any elapsed stored in the result comes from it
-        // (not wall time).  The important assertion is that no NPE / UnsupportedOperationException
-        // is thrown — which would happen if System.nanoTime() were called on Clock.fixed(), or if
-        // the clock field were absent.  A successful return proves the injected clock was used.
+        assertTrue(result.successful(), result.message());
+        assertEquals(Duration.ofMillis(250), result.finalMetrics().totalTime());
     }
 
     /**

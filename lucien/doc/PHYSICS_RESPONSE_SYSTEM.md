@@ -55,17 +55,25 @@ Methods that change the state:
 ### ImpulseResolver
 
 `ImpulseResolver.resolveCollision(RigidBody bodyA, RigidBody bodyB, CollisionShape.CollisionResult collision)` resolves one
-contact. It does the following:
+collision, at every point of its contact manifold together. It does the following:
 
 1. Returns at once if `collision.collides` is false.
 2. Returns at once if both bodies are kinematic or have zero inverse mass.
 3. Combines the two materials with `PhysicsMaterial.combine`.
-4. Skips a contact whose bodies are already separating along the normal. A separating contact gets no impulse.
-5. Applies the normal impulse for the combined restitution. The impulse is applied in sequence over the contact manifold,
-   and the velocity is read again for each point.
-6. Applies Coulomb friction. The tangential impulse is clamped to the friction limit of the normal impulse.
+4. Stops the points. It passes over them, giving each what it needs while the others stay as they are, until a pass
+   changes next to nothing or 256 times in all. The total impulse at a point is never below zero, so a point the bodies
+   are separating at gets none unless the others set it closing. A result built by hand must name its normal from A
+   toward B. With friction, each point's normal and tangential impulse come from `CoulombContact`, which holds the
+   friction within the coefficient times the normal impulse.
+5. Where the passes run out unsettled, solves all the points at once (`ContactNewton`). The answer is taken only if every
+   point's conditions hold and the bodies are left with no more energy than they were struck with; otherwise the passes'
+   result stands. A manifold of more than 16 points is left to the passes.
+6. Applies the restitution by Poisson's rule: each point gives back the restitution's share of the impulse that stopped
+   it, and the points are gone over again with that sum the least each may have (steps 4 and 5).
 7. Corrects positions when the penetration depth exceeds the slop of 0.01. The correction is 0.8 of the excess depth,
-   split by inverse mass. Body A moves backward along the contact normal and body B moves forward.
+   split by inverse mass. Body A moves backward along `collision.normalFromFirst()` and body B moves forward along it.
+   That is the normal from A to B, which the impulse uses too: some pairs of shapes give `contactNormal` from the second
+   shape to the first.
 
 ### InertiaTensor
 

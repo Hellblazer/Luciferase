@@ -29,7 +29,7 @@ class PredatorPreyGridGhostMvvTest {
 
     @Test
     void twoPreyFiveApartAcrossAFaceEachPerceiveTheOther() {
-        try (var sim = new PredatorPreyGridSimulation(GhostWorld.EMPTY)) {
+        try (var sim = GhostWorld.exchanging(GhostWorld.EMPTY)) {
             var sensing = new GhostWorld.Sensing(GhostWorld.PREY_RADIUS);
             sim.bindBehavior(EntityType.PREY, sensing);
             var face = GhostWorld.firstFace(sim);

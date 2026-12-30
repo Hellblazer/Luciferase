@@ -8,6 +8,7 @@
  */
 package com.hellblazer.luciferase.simulation.von;
 
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import com.hellblazer.luciferase.simulation.bubble.BubbleBounds;
 import com.hellblazer.luciferase.simulation.bubble.EnhancedBubble;
 import org.junit.jupiter.api.Test;
@@ -77,9 +78,10 @@ class SpatialNeighborIndexNullBoundsTest {
         var empty = nullBoundsNode();
         var populated = populatedNode();
 
-        assertDoesNotThrow(() -> index.isEnclosingNeighbor(empty, populated));
-        assertDoesNotThrow(() -> index.isEnclosingNeighbor(populated, empty));
-        assertDoesNotThrow(() -> index.isEnclosingNeighbor(empty, empty));
+        // a node with no bounds overlaps nothing, itself included
+        assertFalse(index.isEnclosingNeighbor(empty, populated));
+        assertFalse(index.isEnclosingNeighbor(populated, empty));
+        assertFalse(index.isEnclosingNeighbor(empty, empty));
     }
 
     @Test

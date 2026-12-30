@@ -16,6 +16,10 @@
  */
 package com.hellblazer.luciferase.esvo.dag.cache;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import com.hellblazer.luciferase.common.time.TestClock;
 import com.hellblazer.luciferase.esvo.core.ESVONodeUnified;
 import com.hellblazer.luciferase.esvo.core.ESVOOctreeData;
@@ -34,6 +38,7 @@ import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.*;
+import org.slf4j.LoggerFactory;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -298,6 +303,30 @@ class LazyDAGCompressorTest {
         });
 
         assertTrue(latch.await(60, TimeUnit.SECONDS), "Compression should complete despite callback exception");
+    }
+
+    @Test
+    void anErrorInAScheduledCompressionIsLogged() {
+        var scheduling = new RecordingExecutor();
+        var logger = (Logger) LoggerFactory.getLogger(LazyDAGCompressor.class);
+        var appender = new ListAppender<ILoggingEvent>();
+        appender.start();
+        logger.addAppender(appender);
+        try {
+            new LazyDAGCompressor(scheduling, adapter).scheduleCompression(createESVOData(), 0, result -> {
+                throw new InternalError("injected");
+            });
+
+            var failure = assertThrows(ExecutionException.class,
+                                       () -> scheduling.scheduled.get(0).get(60, TimeUnit.SECONDS));
+            assertEquals(InternalError.class, failure.getCause().getClass());
+            var errors = appender.list.stream().filter(e -> e.getLevel() == Level.ERROR).toList();
+            assertEquals(1, errors.size(), appender.list.toString());
+            assertEquals("Scheduled compression failed", errors.get(0).getFormattedMessage());
+        } finally {
+            logger.detachAppender(appender);
+            scheduling.shutdownNow();
+        }
     }
 
     /**

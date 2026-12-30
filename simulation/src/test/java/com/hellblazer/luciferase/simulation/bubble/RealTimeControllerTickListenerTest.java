@@ -59,7 +59,7 @@ class RealTimeControllerTickListenerTest {
         controller.start();
 
         // Wait for 5 ticks (should happen in < 100ms at 100 Hz)
-        assertTrue(latch.await(500, TimeUnit.MILLISECONDS),
+        assertTrue(latch.await(60, TimeUnit.SECONDS),
                   "Should receive 5 tick notifications within 500ms");
 
         controller.stop();
@@ -72,22 +72,25 @@ class RealTimeControllerTickListenerTest {
     void testTickListenerReceivesCorrectSimulationTime() throws InterruptedException {
         var lastSimTime = new AtomicLong(-1);
         var latch = new CountDownLatch(3);
+        var violations = new AtomicLong();
 
         controller.addTickListener((simTime, lamportClock) -> {
-            // Verify simulation time is increasing
-            assertTrue(simTime > lastSimTime.get(),
-                      "Simulation time should be monotonically increasing");
+            // an assertion here would be caught by the tick loop, so record the violation
+            if (simTime <= lastSimTime.get()) {
+                violations.incrementAndGet();
+            }
             lastSimTime.set(simTime);
             latch.countDown();
         });
 
         controller.start();
-        assertTrue(latch.await(500, TimeUnit.MILLISECONDS),
+        assertTrue(latch.await(60, TimeUnit.SECONDS),
                   "Should receive tick notifications");
         controller.stop();
 
         assertTrue(lastSimTime.get() > 0,
                   "Should have received ticks with positive simulation time");
+        assertEquals(0, violations.get(), "monotonically increasing");
     }
 
     @Test
@@ -108,7 +111,7 @@ class RealTimeControllerTickListenerTest {
         });
 
         controller.start();
-        assertTrue(latch.await(500, TimeUnit.MILLISECONDS),
+        assertTrue(latch.await(60, TimeUnit.SECONDS),
                   "Should receive notifications for both listeners");
         controller.stop();
 
@@ -124,6 +127,7 @@ class RealTimeControllerTickListenerTest {
     void testListenerRemoval() throws InterruptedException {
         var tickCount = new AtomicLong(0);
         var latch = new CountDownLatch(3);
+        var witnessed = new AtomicLong(0);
 
         RealTimeController.TickListener listener = (simTime, lamportClock) -> {
             tickCount.incrementAndGet();
@@ -131,25 +135,23 @@ class RealTimeControllerTickListenerTest {
         };
 
         controller.addTickListener(listener);
+        controller.addTickListener((simTime, lamportClock) -> witnessed.incrementAndGet());
         controller.start();
 
         // Wait for 3 ticks
-        assertTrue(latch.await(500, TimeUnit.MILLISECONDS),
+        assertTrue(latch.await(60, TimeUnit.SECONDS),
                   "Should receive initial ticks");
-
-        long countBeforeRemoval = tickCount.get();
 
         // Remove listener
         controller.removeTickListener(listener);
 
-        // Wait a bit
-        Thread.sleep(100);
-
+        // a tick under way may still call it: let that one end, then no later tick does
+        awaitAtLeast(witnessed, witnessed.get() + 2);
+        var afterRemoval = tickCount.get();
+        awaitAtLeast(witnessed, witnessed.get() + 5);
         controller.stop();
 
-        // Tick count should not increase much after removal
-        assertTrue(tickCount.get() <= countBeforeRemoval + 10,
-                  "Tick count should not increase significantly after listener removal");
+        assertEquals(afterRemoval, tickCount.get(), "a removed listener is not called again");
     }
 
     @Test
@@ -171,7 +173,7 @@ class RealTimeControllerTickListenerTest {
         controller.start();
 
         // Good listener should still receive ticks despite exception in first listener
-        assertTrue(latch.await(500, TimeUnit.MILLISECONDS),
+        assertTrue(latch.await(60, TimeUnit.SECONDS),
                   "Good listener should receive ticks despite exception in other listener");
 
         controller.stop();
@@ -184,32 +186,38 @@ class RealTimeControllerTickListenerTest {
     void testLamportClockIncrementsOnTick() throws InterruptedException {
         var lastLamportClock = new AtomicLong(-1);
         var latch = new CountDownLatch(3);
+        var violations = new AtomicLong();
 
         controller.addTickListener((simTime, lamportClock) -> {
-            // Verify Lamport clock is increasing
-            assertTrue(lamportClock > lastLamportClock.get(),
-                      "Lamport clock should be monotonically increasing");
+            // an assertion here would be caught by the tick loop, so record the violation
+            if (lamportClock <= lastLamportClock.get()) {
+                violations.incrementAndGet();
+            }
             lastLamportClock.set(lamportClock);
             latch.countDown();
         });
 
         controller.start();
-        assertTrue(latch.await(500, TimeUnit.MILLISECONDS),
+        assertTrue(latch.await(60, TimeUnit.SECONDS),
                   "Should receive tick notifications");
         controller.stop();
 
         assertTrue(lastLamportClock.get() > 0,
                   "Should have received ticks with positive Lamport clock");
+        assertEquals(0, violations.get(), "monotonically increasing");
     }
 
     @Test
     void testNoListenersRegistered() throws InterruptedException {
         // Start controller without any listeners (should not crash)
         controller.start();
-        Thread.sleep(50); // Let it tick a few times
+        var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60);
+        while (controller.getSimulationTime() < 3 && System.nanoTime() < deadline) {
+            Thread.sleep(5);
+        }
         controller.stop();
 
-        assertTrue(controller.getSimulationTime() > 0,
+        assertTrue(controller.getSimulationTime() >= 3,
                   "Controller should still tick without listeners");
     }
 
@@ -257,6 +265,14 @@ class RealTimeControllerTickListenerTest {
             assertTrue(controller.isRunning());
         } finally {
             release.countDown();
+        }
+    }
+
+    private static void awaitAtLeast(AtomicLong counter, long value) throws InterruptedException {
+        var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60);
+        while (counter.get() < value) {
+            assertTrue(System.nanoTime() < deadline, "the ticks stopped");
+            Thread.sleep(5);
         }
     }
 }

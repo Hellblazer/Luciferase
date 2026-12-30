@@ -2,6 +2,7 @@ package com.hellblazer.luciferase.simulation.scheduling;
 
 import com.hellblazer.luciferase.lucien.entity.EntityID;
 import com.hellblazer.luciferase.common.time.Clock;
+import com.hellblazer.luciferase.simulation.tick.ControllerThreads;
 import com.hellblazer.luciferase.simulation.tick.ControllerTime;
 import com.hellblazer.luciferase.simulation.tick.EventChain;
 import com.hellblazer.primeMover.annotations.Entity;
@@ -104,6 +105,7 @@ public class BucketScheduler<ID extends EntityID, Content> {
     private final LongConsumer checkpointCallback;
     private final LongConsumer physicsCallback;
     private final com.hellblazer.primeMover.controllers.RealTimeController controller;
+    private final ControllerThreads controllerThreads; // listens until shutdown(); null on the legacy scheduler
     private final BucketSchedulerEntity entity;
     private volatile boolean    running  = false;
     private boolean             shutDown;    // shutdown() was called: the controller is not started again
@@ -176,10 +178,11 @@ public class BucketScheduler<ID extends EntityID, Content> {
         this.checkpointCallback = checkpointCallback;
         this.physicsCallback = physicsCallback;
         this.controller = controller;
+        this.controllerThreads = ControllerThreads.of(controller);
         this.wallClock = Objects.requireNonNull(wallClock, "wallClock");
         this.entity = new BucketSchedulerEntity(barrier, checkpointCallback, physicsCallback, controller,
                                                 new ControllerTime(wallClock), pollLock);
-        Kairos.setController(controller);
+        controllerThreads.bind();
 
         log.debug("Created BucketScheduler with event-driven advancement");
     }
@@ -204,7 +207,7 @@ public class BucketScheduler<ID extends EntityID, Content> {
             return;
         }
         running = true;
-        var run = new EventChain(controller::getTotalEvents, wallClock);
+        var run = new EventChain(controller::getTotalEvents, controllerThreads::isCurrent, wallClock);
         chain = run;
 
         // The event goes to the controller of the posting thread, which another scheduler may have replaced
@@ -252,7 +255,15 @@ public class BucketScheduler<ID extends EntityID, Content> {
      * Stop the scheduler for good: {@link #start()} throws from here on. The controller was given to the scheduler and
      * is left running, for its maker to stop. On return none of this scheduler's polls is queued or being evaluated, so
      * the controller may be stopped as far as this scheduler goes ({@link EventChain}); a sharer's polls are not waited
-     * for. A poll that takes over two seconds, or a call made from within a poll, is not waited for either.
+     * for. A poll that takes over two seconds is not waited for, nor is any poll by a call made on a thread the
+     * controller's events run on, from one of its events or a listener callback made there.
+     * <p>
+     * The constructor leaves the controller bound to the calling thread, which does not make an event of another
+     * controller that builds the scheduler one of this controller's: a call made in it waits. Events that were running
+     * or blocked when the scheduler was built can be told wrongly ({@link ControllerThreads}): one of this controller
+     * that does not, or did not when it built a scheduler, have this controller bound may hold the controller for the
+     * two seconds the call waits and return with the poll queued, and one of another controller that has bound this one
+     * itself may be taken for this controller's, so that the call does not wait.
      */
     public void shutdown() {
         synchronized (this) {
@@ -262,6 +273,9 @@ public class BucketScheduler<ID extends EntityID, Content> {
         var ending = chain;
         if (ending != null) {
             ending.awaitEnd(stopWait);
+        }
+        if (controllerThreads != null) {
+            controller.removeEventListener(controllerThreads); // the controller is not this scheduler's, and runs on
         }
     }
 
@@ -312,6 +326,7 @@ public class BucketScheduler<ID extends EntityID, Content> {
         this.checkpointCallback = checkpointCallback;
         this.physicsCallback = physicsCallback;
         this.controller = null;
+        this.controllerThreads = null;
         this.wallClock = null;
         this.entity = null;
         log.debug("Created BucketScheduler with legacy blocking advancement");

@@ -188,6 +188,9 @@ class ClientResponseRankTest {
         violations.set(ViolationBatch.newBuilder().setRequesterRank(-1).setResponderRank(1).build());
         assertThrows(StatusRuntimeException.class, () -> balanceClient.exchangeViolations(request), "requester_rank");
         violations.set(ViolationBatch.newBuilder().setRequesterRank(2).setResponderRank(1)
+                                     .addMissingRanks(MAX_RANK + 1).build());
+        assertThrows(StatusRuntimeException.class, () -> balanceClient.exchangeViolations(request), "missing_ranks");
+        violations.set(ViolationBatch.newBuilder().setRequesterRank(2).setResponderRank(1)
                                      .addViolations(BalanceViolation.newBuilder().setSourceRank(MAX_RANK)).build());
         assertEquals(1, balanceClient.exchangeViolations(request).getViolationsCount());
     }

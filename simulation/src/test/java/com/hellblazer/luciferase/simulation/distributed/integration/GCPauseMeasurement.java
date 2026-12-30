@@ -50,6 +50,7 @@ public class GCPauseMeasurement {
     private volatile Thread pollingThread;
     private volatile boolean running;
     private long measurementStartTime;
+    private volatile long measurementStopTime;
     private volatile Clock clock = Clock.system();
 
     /**
@@ -104,10 +105,15 @@ public class GCPauseMeasurement {
             return;
         }
 
+        measurementStopTime = clock.currentTimeMillis();   // before the flag: a reader that sees it clear sees this
         running = false;
         if (pollingThread != null) {
             try {
-                pollingThread.join(5000);
+                pollingThread.join(10_000);
+                if (pollingThread.isAlive()) {
+                    // it still writes pauseDurations, so no figure read after this call would be final
+                    throw new AssertionError("the GC pause polling thread did not stop");
+                }
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
             }
@@ -120,7 +126,10 @@ public class GCPauseMeasurement {
      * @return duration in ms
      */
     public long getDurationMs() {
-        return clock.currentTimeMillis() - measurementStartTime;
+        if (pollingThread == null) {
+            return 0;   // never started
+        }
+        return (running ? clock.currentTimeMillis() : measurementStopTime) - measurementStartTime;
     }
 
     /**

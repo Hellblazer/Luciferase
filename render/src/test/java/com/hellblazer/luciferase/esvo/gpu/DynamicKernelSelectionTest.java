@@ -16,7 +16,6 @@
  */
 package com.hellblazer.luciferase.esvo.gpu;
 
-import com.hellblazer.luciferase.esvo.core.ESVONodeUnified;
 import com.hellblazer.luciferase.esvo.core.ESVOOctreeData;
 import com.hellblazer.luciferase.esvo.dag.DAGBuilder;
 import com.hellblazer.luciferase.esvo.dag.DAGOctreeData;
@@ -24,6 +23,9 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
+
+import java.util.ArrayList;
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -144,7 +146,7 @@ class DynamicKernelSelectionTest {
      */
     @Test
     @DisplayName("Kernel arguments correctly set for both single-ray and batch kernels")
-    void testKernelArgumentSetup() {
+    void testKernelArgumentSetup() throws Exception {
         // Initialize renderer
         renderer.initialize();
 
@@ -163,8 +165,19 @@ class DynamicKernelSelectionTest {
         assertTrue(renderer.isBatchKernelAvailable(),
                   "Batch kernel should be available");
 
-        assertNotNull(testDAG, "Test DAG should be created");
-        assertTrue(testDAG.nodeCount() > 0, "Test DAG should have nodes");
+        EightVoxels.assertDrawn(renderer);
+
+        // the kernel choice is made from the coherence of the rays every few frames: pin the batch kernel for a frame
+        set("useBatchKernel", true);
+        set("currentRaysPerItem", 8);
+        set("coherenceSampleInterval", Integer.MAX_VALUE);
+        EightVoxels.assertDrawn(renderer);
+    }
+
+    private void set(String name, Object value) throws ReflectiveOperationException {
+        var field = DAGOpenCLRenderer.class.getDeclaredField(name);
+        field.setAccessible(true);
+        field.set(renderer, value);
     }
 
     /**
@@ -210,31 +223,55 @@ class DynamicKernelSelectionTest {
     }
 
     /**
-     * Re-upload then dispose must not double-free the node/childPointers buffers (Luciferase-qe8p0).
-     * uploadDataBuffers releases the previous tracked buffers on a re-upload; it must also untrack them, or
-     * dispose()'s defensive release loop frees the stale handle again — a native OpenCL abort (exit 133).
+     * Each buffer an upload makes is freed exactly once: by the re-upload after it, or by dispose(). A buffer never
+     * freed is a leak, and one freed twice aborts the native driver (exit 133, Luciferase-qe8p0).
      */
     @Test
-    @DisplayName("Re-upload then dispose does not double-free (qe8p0)")
+    @DisplayName("Re-upload then dispose frees every buffer exactly once (qe8p0)")
     void testReuploadThenDisposeDoesNotDoubleFree() {
-        renderer.initialize();
-        renderer.uploadData(testDAG);
-        // node + dummy-childPointers buffers tracked.
-        assertEquals(2, renderer.trackedRawHandleCountForTest(),
-                     "upload tracks the node + dummy-childPointers buffers");
+        try (var recording = new ReleaseRecordingRenderer()) {
+            recording.initialize();
+            recording.uploadData(testDAG);
+            var first = sorted(recording.held());
+            // Three tables go to the device: nodes, child pointers and page bases.
+            assertEquals(3, first.size(), "upload tracks the node, child-pointer and page-base buffers");
 
-        assertDoesNotThrow(() -> renderer.uploadData(testDAG), "re-upload must release+untrack the old buffers");
-        // Structural invariant: re-upload must untrack the OLD pair (count stays 2, not 4) — otherwise the
-        // stale freed handles remain tracked for dispose() to double-free.
-        assertEquals(2, renderer.trackedRawHandleCountForTest(),
-                     "re-upload must untrack old buffers (count stays 2, not 4) — else dispose double-frees");
+            recording.uploadData(testDAG);
+            var second = sorted(recording.held());
+            assertEquals(3, second.size(), "the re-upload holds its own three buffers only");
+            assertEquals(first, sorted(recording.released),
+                         "the re-upload frees each buffer of the upload before it, once");
 
-        assertDoesNotThrow(() -> renderer.dispose(),
-                          "dispose after re-upload must not double-free tracked buffers");
-        // dispose must leave NO tracked handles (each released exactly once).
-        assertEquals(0, renderer.trackedRawHandleCountForTest(),
-                     "dispose must untrack every released buffer (no handle left for a second free)");
-        assertFalse(renderer.isInitialized(), "renderer must be disposed");
+            recording.dispose();
+            var made = new ArrayList<>(first);
+            made.addAll(second);
+            assertEquals(sorted(made), sorted(recording.released),
+                         "after dispose every buffer made has been freed exactly once");
+            assertFalse(recording.isInitialized(), "renderer must be disposed");
+        }
+    }
+
+    private static List<Long> sorted(List<Long> handles) {
+        return handles.stream().sorted().toList();
+    }
+
+    /** A DAG renderer that notes each buffer it frees. */
+    private static final class ReleaseRecordingRenderer extends DAGOpenCLRenderer {
+        final List<Long> released = new ArrayList<>();
+
+        ReleaseRecordingRenderer() {
+            super(512, 512, "test_cache_dir");
+        }
+
+        List<Long> held() {
+            return rawHandles();
+        }
+
+        @Override
+        protected void releaseMemObject(long clMem) {
+            released.add(clMem);
+            super.releaseMemObject(clMem);
+        }
     }
 
     /**
@@ -283,23 +320,7 @@ class DynamicKernelSelectionTest {
     // ==================== Helper Methods ====================
 
     private ESVOOctreeData buildTestOctree() {
-        var octree = new ESVOOctreeData(16);
-
-        var root = new ESVONodeUnified();
-        root.setValid(true);
-        root.setChildMask(0xFF);  // All 8 children present
-        root.setChildPtr(1);
-        octree.setNode(0, root);
-
-        // Add 8 leaf nodes
-        for (int i = 0; i < 8; i++) {
-            var leaf = new ESVONodeUnified();
-            leaf.setValid(true);
-            leaf.setChildMask(0);   // No children (leaf node)
-            octree.setNode(1 + i, leaf);
-        }
-
-        return octree;
+        return EightVoxels.tree();
     }
 
     private DAGOctreeData buildTestDAG(ESVOOctreeData octree) {

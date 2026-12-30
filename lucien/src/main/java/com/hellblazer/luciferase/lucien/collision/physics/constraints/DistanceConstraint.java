@@ -92,9 +92,9 @@ public class DistanceConstraint implements Constraint {
         rBCrossAxis.cross(rB, axis);
         
         var temp1 = new Vector3f();
-        bodyA.getInverseInertiaTensor().transform(rACrossAxis, temp1);
+        bodyA.getWorldInverseInertiaTensor().transform(rACrossAxis, temp1);
         var temp2 = new Vector3f();
-        bodyB.getInverseInertiaTensor().transform(rBCrossAxis, temp2);
+        bodyB.getWorldInverseInertiaTensor().transform(rBCrossAxis, temp2);
         
         effectiveMass = bodyA.getInverseMass() + bodyB.getInverseMass();
         effectiveMass += temp1.dot(rACrossAxis) + temp2.dot(rBCrossAxis);

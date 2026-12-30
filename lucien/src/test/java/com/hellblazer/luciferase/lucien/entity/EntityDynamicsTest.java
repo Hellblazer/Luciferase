@@ -238,6 +238,19 @@ public class EntityDynamicsTest {
     }
 
     @Test
+    void samplesAreTakenAfterAReset() {
+        dynamics.updatePosition(new Point3f(0, 0, 0), baseTime);
+        dynamics.updatePosition(new Point3f(10, 0, 0), baseTime + 1000);
+        dynamics.reset();
+
+        dynamics.updatePosition(new Point3f(5, 0, 0), baseTime + 2000);
+        dynamics.updatePosition(new Point3f(7, 0, 0), baseTime + 3000);
+
+        assertEquals(2, dynamics.getHistoryCount());
+        assertEquals(new Vector3f(2, 0, 0), dynamics.getVelocity());
+    }
+
+    @Test
     void test3DMotion() {
         // Test motion in all three dimensions
         dynamics.updatePosition(new Point3f(0, 0, 0), baseTime);

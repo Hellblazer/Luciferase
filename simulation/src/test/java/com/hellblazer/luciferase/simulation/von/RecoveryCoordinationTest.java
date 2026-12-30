@@ -428,7 +428,7 @@ class RecoveryCoordinationTest {
         @Override public void reportHeartbeatFailure(UUID partitionId) { }
         @Override public void reportPartitionFailed(UUID partitionId) { }
         @Override public void registerRecovery(UUID partitionId, PartitionRecovery recovery) { }
-        @Override public java.util.concurrent.CompletableFuture<Boolean> initiateRecovery(UUID partitionId) { return null; }
+        @Override public java.util.concurrent.CompletableFuture<com.hellblazer.luciferase.lucien.balancing.fault.RecoveryOutcome> attemptRecovery(UUID partitionId) { return null; }
         @Override public void notifyRecoveryComplete(UUID partitionId, boolean success) { }
         @Override public FaultConfiguration getConfiguration() { return null; }
         @Override public FaultMetrics getMetrics(UUID partitionId) { return null; }

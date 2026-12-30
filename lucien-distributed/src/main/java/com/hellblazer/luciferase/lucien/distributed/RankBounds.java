@@ -38,8 +38,8 @@ import io.grpc.StatusRuntimeException;
  * server's {@code rejectedCount}, not in its request counters. Every rank a request carries is checked:
  * <ul>
  *   <li>the {@code requester_rank} or {@code initiator_rank} of each unary request;</li>
- *   <li>{@code ViolationBatch.responder_rank} and each {@code BalanceViolation.source_rank} of an
- *       {@code ExchangeViolations} request;</li>
+ *   <li>{@code ViolationBatch.responder_rank}, each {@code BalanceViolation.source_rank} and each of
+ *       {@code missing_ranks} of an {@code ExchangeViolations} request;</li>
  *   <li>{@code GhostElement.owner_rank} of each insert and update on {@code StreamGhostUpdates};</li>
  *   <li>the {@code refinements_per_rank} keys of each message on {@code StreamBalanceUpdates}.</li>
  * </ul>
@@ -49,10 +49,10 @@ import io.grpc.StatusRuntimeException;
  * caller or stores it, when a rank in it is out of range ({@link #badRank} names the first). The fields checked:
  * {@code GhostElement.owner_rank} and {@code GhostBatch.source_rank} (a ghost batch and each batch of a sync
  * response, and the elements of a refinement response), {@code RefinementResponse.requester_rank} and
- * {@code responder_rank}, {@code ViolationBatch.requester_rank}, {@code responder_rank} and each
- * {@code source_rank}, and the keys of {@code ghosts_per_rank}, {@code remotes_per_rank} and
- * {@code refinements_per_rank}. The clients take the bound from their constructor or the manager that builds them;
- * a client built without one uses {@link #DEFAULT_MAX_RANK}.
+ * {@code responder_rank}, {@code ViolationBatch.requester_rank}, {@code responder_rank}, each
+ * {@code source_rank} and each of {@code missing_ranks}, and the keys of {@code ghosts_per_rank},
+ * {@code remotes_per_rank} and {@code refinements_per_rank}. The clients take the bound from their constructor or
+ * the manager that builds them; a client built without one uses {@link #DEFAULT_MAX_RANK}.
  *
  * <p>What this does and does not establish: a sender that is not an active member cannot inject a rank (the peer
  * verifier of the mTLS layer refuses it before any handler runs); a claimed rank must be in range; a rank is not bound
@@ -158,6 +158,11 @@ public final class RankBounds {
         for (var violation : batch.getViolationsList()) {
             if (!inRange(violation.getSourceRank(), maxRank)) {
                 return "source_rank=" + violation.getSourceRank();
+            }
+        }
+        for (var rank : batch.getMissingRanksList()) {
+            if (!inRange(rank, maxRank)) {
+                return "missing_ranks=" + rank;
             }
         }
         return null;

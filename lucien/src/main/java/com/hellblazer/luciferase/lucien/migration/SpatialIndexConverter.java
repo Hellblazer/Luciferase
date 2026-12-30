@@ -18,6 +18,7 @@ package com.hellblazer.luciferase.lucien.migration;
 
 import com.hellblazer.luciferase.lucien.internal.TimingClocks;
 import com.hellblazer.luciferase.common.time.Clock;
+import com.hellblazer.luciferase.lucien.AbstractSpatialIndex;
 import com.hellblazer.luciferase.lucien.SpatialKey;
 import com.hellblazer.luciferase.lucien.entity.EntityID;
 import com.hellblazer.luciferase.lucien.entity.EntityIDGenerator;
@@ -41,15 +42,17 @@ public class SpatialIndexConverter {
     private static final Logger log = LoggerFactory.getLogger(SpatialIndexConverter.class);
 
     /**
-     * Pluggable clock for deterministic testing of conversion duration.
-     * Defaults to the system clock; replace via {@link #setClock(Clock)} in tests.
+     * The clock of the forms that take none. Defaults to the system clock; {@link #setClock(Clock)} replaces it for
+     * every caller in the JVM, so pass a clock to the conversion instead.
      * Bead Luciferase-7wzml.128.
      */
     private static volatile Clock clock = Clock.system();
 
     /**
-     * Inject a clock for deterministic conversion-duration reporting. An index converted from another takes that
-     * index's clock; one that {@link #batchConvert} builds from a list has no source and takes this one.
+     * Replace the clock of the forms that take none: it times their conversions, and an index that
+     * {@link #batchConvert(List, SpatialIndexType, SpatialIndexType, EntityIDGenerator, byte, int) batchConvert}
+     * builds from a list takes it. An index converted from another takes that index's clock. The setting is shared by
+     * every caller in the JVM; the forms that take a {@link Clock} leave it alone.
      *
      * @param c the clock to use
      * @throws IllegalArgumentException if the clock has no {@code nanoTime()}; nothing changes
@@ -69,9 +72,22 @@ public class SpatialIndexConverter {
      */
     public static <ID extends EntityID, Content> Tetree<ID, Content> octreeToTetree(
             Octree<ID, Content> source, EntityIDGenerator<ID> idGenerator) {
+        return octreeToTetree(source, idGenerator, clock);
+    }
+
+    /**
+     * {@link #octreeToTetree(Octree, EntityIDGenerator)} timed by the given clock. The Tetree takes the source's
+     * clock.
+     *
+     * @param timing times the conversion
+     * @throws IllegalArgumentException if the clock has no {@code nanoTime()}
+     */
+    public static <ID extends EntityID, Content> Tetree<ID, Content> octreeToTetree(
+            Octree<ID, Content> source, EntityIDGenerator<ID> idGenerator, Clock timing) {
+        TimingClocks.requireTiming(timing);
         log.info("Starting Octree to Tetree conversion");
 
-        var startTime = clock.currentTimeMillis();
+        var startTime = timing.currentTimeMillis();
         var stats = new ConversionStats();
 
         // Create target Tetree with similar configuration
@@ -95,7 +111,7 @@ public class SpatialIndexConverter {
             tetree.finalizeBulkLoading();
 
             // Log statistics
-            var duration = clock.currentTimeMillis() - startTime;
+            var duration = timing.currentTimeMillis() - startTime;
             logConversionStats("Octree to Tetree", stats, duration);
 
             // Bead Luciferase-7wzml.130: surface per-entity failures — callers must be able to
@@ -126,9 +142,22 @@ public class SpatialIndexConverter {
      */
     public static <ID extends EntityID, Content> Octree<ID, Content> tetreeToOctree(
             Tetree<ID, Content> source, EntityIDGenerator<ID> idGenerator) {
+        return tetreeToOctree(source, idGenerator, clock);
+    }
+
+    /**
+     * {@link #tetreeToOctree(Tetree, EntityIDGenerator)} timed by the given clock. The Octree takes the source's
+     * clock.
+     *
+     * @param timing times the conversion
+     * @throws IllegalArgumentException if the clock has no {@code nanoTime()}
+     */
+    public static <ID extends EntityID, Content> Octree<ID, Content> tetreeToOctree(
+            Tetree<ID, Content> source, EntityIDGenerator<ID> idGenerator, Clock timing) {
+        TimingClocks.requireTiming(timing);
         log.info("Starting Tetree to Octree conversion");
 
-        var startTime = clock.currentTimeMillis();
+        var startTime = timing.currentTimeMillis();
         var stats = new ConversionStats();
 
         // Create target Octree with similar configuration
@@ -152,7 +181,7 @@ public class SpatialIndexConverter {
             octree.finalizeBulkLoading();
 
             // Log statistics
-            var duration = clock.currentTimeMillis() - startTime;
+            var duration = timing.currentTimeMillis() - startTime;
             logConversionStats("Tetree to Octree", stats, duration);
 
             // Bead Luciferase-7wzml.130: surface per-entity failures.
@@ -217,12 +246,32 @@ public class SpatialIndexConverter {
             byte maxDepth,
             int maxEntitiesPerNode) {
 
+        return batchConvert(entities, sourceType, targetType, idGenerator, maxDepth, maxEntitiesPerNode, clock);
+    }
+
+    /**
+     * {@link #batchConvert(List, SpatialIndexType, SpatialIndexType, EntityIDGenerator, byte, int)} with the clock of
+     * the index that is built.
+     *
+     * @param timing the clock the new index takes
+     * @throws IllegalArgumentException if the clock has no {@code nanoTime()}
+     */
+    public static <ID extends EntityID, Content> Object batchConvert(
+            List<EntityData<ID, Content>> entities,
+            SpatialIndexType sourceType,
+            SpatialIndexType targetType,
+            EntityIDGenerator<ID> idGenerator,
+            byte maxDepth,
+            int maxEntitiesPerNode,
+            Clock timing) {
+
+        TimingClocks.requireTiming(timing);
         log.info("Batch converting {} entities from {} to {}",
                  entities.size(), sourceType, targetType);
 
         if (targetType == SpatialIndexType.OCTREE) {
             var octree = new Octree<ID, Content>(idGenerator, maxEntitiesPerNode, maxDepth);
-            octree.setClock(clock);
+            octree.setClock(timing);
             octree.enableBulkLoading();
 
             for (var entity : entities) {
@@ -233,7 +282,7 @@ public class SpatialIndexConverter {
             return octree;
         } else if (targetType == SpatialIndexType.TETREE) {
             var tetree = new Tetree<ID, Content>(idGenerator, maxEntitiesPerNode, maxDepth);
-            tetree.setClock(clock);
+            tetree.setClock(timing);
             tetree.enableBulkLoading();
 
             for (var entity : entities) {
@@ -252,9 +301,10 @@ public class SpatialIndexConverter {
     /**
      * Migrate entities from source to target, preserving all spanning locations.
      *
-     * <p>Bead Luciferase-7wzml.16: null-content entities are SKIPPED — they are not
-     * inserted into the target and do not increment {@code successfulEntities}.  A separate
-     * {@code skippedEntities} tally is recorded and logged so callers have an honest count.
+     * <p>Content is what an entity carries and may be null: such an entity is migrated as it is, and is not one of the
+     * skipped. Whether the source holds an entity is its record, not its content. An entity the source no longer holds
+     * when it is reached is not inserted and does not increment {@code successfulEntities} (bead
+     * Luciferase-7wzml.16); it is counted in {@code skippedEntities} and logged.
      *
      * <p>Bead Luciferase-7wzml.17: spanning entities (present at multiple levels in the
      * source) are preserved by calling {@code getEntityLocations} on the source and inserting
@@ -280,37 +330,19 @@ public class SpatialIndexConverter {
 
         entitiesWithPositions.forEach((entityId, position) -> {
             try {
-                // Get entity content from source
-                Content content = null;
-
-                if (source instanceof Octree<?, ?>) {
-                    var octree = (Octree<ID, Content>) source;
-                    content = octree.getEntity(entityId);
-                } else if (source instanceof Tetree<?, ?>) {
-                    var tetree = (Tetree<ID, Content>) source;
-                    content = tetree.getEntity(entityId);
-                }
-
-                // Luciferase-7wzml.16: skip null-content entities — do NOT count as success.
-                if (content == null) {
+                var from = (AbstractSpatialIndex<?, ID, Content>) source;
+                // Presence and content in one lookup: an entity removed since the snapshot has no record
+                var entity = from.getEntityManager().getEntity(entityId);
+                // Luciferase-7wzml.17: preserve spanning — every key the source files the entity under, not only the
+                // deepest. Read after the record, so that a removal between the two leaves none
+                var locations = from.getEntityLocations(entityId);
+                // Luciferase-7wzml.16: an entity that is gone is not inserted and not counted as a success
+                if (entity == null || locations.isEmpty() && !from.containsEntity(entityId)) {
                     skippedCount.incrementAndGet();
-                    log.warn("Skipping entity {} at {} — content is null (not migrated)", entityId, position);
+                    log.warn("Skipping entity {} at {}: the source no longer holds it", entityId, position);
                     return;
                 }
-
-                // Luciferase-7wzml.17: preserve spanning — insert at EVERY location key, not just deepest.
-                // getEntityLocations returns all keys (levels) at which the source stores this entity.
-                // For a point entity this is a single key; for a spanning entity it is multiple.
-                final Content finalContent = content;
-                if (source instanceof Octree<?, ?>) {
-                    var octree = (Octree<ID, Content>) source;
-                    insertAtAllLocations(entityId, position, finalContent, octree.getEntityLocations(entityId),
-                                        octree.getMaxDepth(), target);
-                } else if (source instanceof Tetree<?, ?>) {
-                    var tetree = (Tetree<ID, Content>) source;
-                    insertAtAllLocations(entityId, position, finalContent, tetree.getEntityLocations(entityId),
-                                        tetree.getMaxDepth(), target);
-                }
+                insertAtAllLocations(entityId, position, entity.getContent(), locations, from.getMaxDepth(), target);
 
                 processedCount.incrementAndGet();
             } catch (Exception e) {
@@ -325,7 +357,7 @@ public class SpatialIndexConverter {
         stats.skippedEntities = skippedCount.get();
 
         if (skippedCount.get() > 0) {
-            log.warn("Migration skipped {} entities with null content", skippedCount.get());
+            log.warn("Migration skipped {} entities the source no longer held", skippedCount.get());
         }
         if (!errors.isEmpty()) {
             log.warn("Migration completed with {} errors", errors.size());
@@ -397,12 +429,14 @@ public class SpatialIndexConverter {
 
         entities.forEach((entityId, position) -> {
             try {
-                var content = source.getEntity(entityId);
-                if (content == null) {
-                    log.warn("Skipping entity {} in progress-conversion — content is null", entityId);
+                // Presence and content in one lookup; the locations, read after it, are none once the entity is removed
+                var entity = source.getEntityManager().getEntity(entityId);
+                var locations = source.getEntityLocations(entityId);
+                if (entity == null || locations.isEmpty() && !source.containsEntity(entityId)) {
+                    log.warn("Skipping entity {} in progress-conversion: the source no longer holds it", entityId);
                     return;
                 }
-                var locations = source.getEntityLocations(entityId);
+                var content = entity.getContent();
                 if (locations.isEmpty()) {
                     tetree.insert(entityId, position, (byte) Math.min(3, source.getMaxDepth()), content);
                 } else {
@@ -457,12 +491,14 @@ public class SpatialIndexConverter {
 
         entities.forEach((entityId, position) -> {
             try {
-                var content = source.getEntity(entityId);
-                if (content == null) {
-                    log.warn("Skipping entity {} in progress-conversion — content is null", entityId);
+                // Presence and content in one lookup; the locations, read after it, are none once the entity is removed
+                var entity = source.getEntityManager().getEntity(entityId);
+                var locations = source.getEntityLocations(entityId);
+                if (entity == null || locations.isEmpty() && !source.containsEntity(entityId)) {
+                    log.warn("Skipping entity {} in progress-conversion: the source no longer holds it", entityId);
                     return;
                 }
-                var locations = source.getEntityLocations(entityId);
+                var content = entity.getContent();
                 if (locations.isEmpty()) {
                     octree.insert(entityId, position, (byte) Math.min(3, source.getMaxDepth()), content);
                 } else {
@@ -501,11 +537,11 @@ public class SpatialIndexConverter {
 
     private static void logConversionStats(String conversionType, ConversionStats stats, long duration) {
         log.info("{} conversion completed in {}ms", conversionType, duration);
-        log.info("Total entities: {}, Successful: {}, Skipped (null content): {}, Failed: {}",
+        log.info("Total entities: {}, Successful: {}, Skipped (gone from the source): {}, Failed: {}",
                  stats.totalEntities, stats.successfulEntities, stats.skippedEntities, stats.failedEntities);
 
         if (stats.skippedEntities > 0) {
-            log.warn("Conversion skipped {} entities with null content", stats.skippedEntities);
+            log.warn("Conversion skipped {} entities the source no longer held", stats.skippedEntities);
         }
         if (stats.failedEntities > 0) {
             log.warn("Conversion completed with {} failures", stats.failedEntities);
@@ -554,7 +590,7 @@ public class SpatialIndexConverter {
         int totalEntities = 0;
         int successfulEntities = 0;
         int failedEntities = 0;
-        /** Entities skipped because their content was null (Luciferase-7wzml.16). */
+        /** Entities skipped because the source no longer held them (Luciferase-7wzml.16). */
         int skippedEntities = 0;
     }
 

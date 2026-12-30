@@ -9,6 +9,7 @@ import com.hellblazer.luciferase.lucien.octree.Octree;
 import com.hellblazer.luciferase.lucien.sfc.SFCArrayIndex;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import javax.vecmath.Point3f;
@@ -117,5 +118,33 @@ class BoundedByQueryTest {
         var volume = new Spatial.Tetrahedron(new Point3f(0, 0, 0), new Point3f(90_000, 0, 0),
                                              new Point3f(0, 90_000, 0), new Point3f(0, 0, 90_000));
         check(sfc, volume, p -> p.x >= 0 && p.y >= 0 && p.z >= 0 && p.x + p.y + p.z <= 90_000);
+    }
+
+    /**
+     * A tetrahedron whose four faces all cut through the entities, its vertices given in either order of turning.
+     */
+    @ParameterizedTest(name = "sfcArray={0}, turned={1}")
+    @CsvSource({ "false, false", "false, true", "true, false", "true, true" })
+    void aTetrahedronSlantedOnEveryFace(boolean sfc, boolean turned) {
+        var a = new Point3f(EXTENT, EXTENT, EXTENT);
+        var b = new Point3f(EXTENT, 0, 0);
+        var c = new Point3f(0, EXTENT, 0);
+        var d = new Point3f(0, 0, EXTENT);
+        var volume = turned ? new Spatial.Tetrahedron(a, c, b, d) : new Spatial.Tetrahedron(a, b, c, d);
+        check(sfc, volume, p -> p.x + p.y + p.z >= EXTENT && p.x - p.y - p.z >= -EXTENT
+        && p.y - p.x - p.z >= -EXTENT && p.z - p.x - p.y >= -EXTENT);
+    }
+
+    /** Four points of one slanted plane: a flat tetrahedron, though its bounding box holds cells. */
+    @ParameterizedTest(name = "sfcArray={0}")
+    @ValueSource(booleans = { false, true })
+    void aFlatTetrahedronContainsNothing(boolean sfc) {
+        var flat = new Spatial.Tetrahedron(new Point3f(0, 0, 0), new Point3f(EXTENT, EXTENT, 0),
+                                           new Point3f(0, 0, EXTENT), new Point3f(EXTENT, EXTENT, EXTENT));
+        var index = index(sfc);
+        var box = new Spatial.aabb(0, 0, 0, EXTENT, EXTENT, EXTENT);
+        assertFalse(index.boundedBy(box).findAny().isEmpty(), "its bounding box contains nodes");
+
+        assertEquals(Set.of(), index.boundedBy(flat).collect(Collectors.toSet()));
     }
 }

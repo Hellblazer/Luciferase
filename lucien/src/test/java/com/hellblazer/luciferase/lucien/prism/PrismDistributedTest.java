@@ -247,42 +247,40 @@ class PrismDistributedTest {
         // The Frustum3D.createOrthographic/createPerspective methods generate internal
         // points with negative coordinates which violate spatial index constraints
         
-        // Create a simple frustum with 6 planes forming a box
+        // A box of six planes, normals outward: the inside of a frustum is the negative side of every plane
         var frustum = new Frustum3D(
             // Near plane at z=10
             com.hellblazer.luciferase.lucien.Plane3D.fromPointAndNormal(
-                new Point3f(50.0f, 25.0f, 10.0f), new Vector3f(0, 0, 1)),
-            // Far plane at z=90  
+                new Point3f(50.0f, 25.0f, 10.0f), new Vector3f(0, 0, -1)),
+            // Far plane at z=50
             com.hellblazer.luciferase.lucien.Plane3D.fromPointAndNormal(
-                new Point3f(50.0f, 25.0f, 90.0f), new Vector3f(0, 0, -1)),
+                new Point3f(50.0f, 25.0f, 50.0f), new Vector3f(0, 0, 1)),
             // Left plane at x=10
             com.hellblazer.luciferase.lucien.Plane3D.fromPointAndNormal(
-                new Point3f(10.0f, 25.0f, 50.0f), new Vector3f(1, 0, 0)),
-            // Right plane at x=90
+                new Point3f(10.0f, 25.0f, 50.0f), new Vector3f(-1, 0, 0)),
+            // Right plane at x=50
             com.hellblazer.luciferase.lucien.Plane3D.fromPointAndNormal(
-                new Point3f(90.0f, 25.0f, 50.0f), new Vector3f(-1, 0, 0)),
+                new Point3f(50.0f, 25.0f, 50.0f), new Vector3f(1, 0, 0)),
             // Bottom plane at y=10
             com.hellblazer.luciferase.lucien.Plane3D.fromPointAndNormal(
-                new Point3f(50.0f, 10.0f, 50.0f), new Vector3f(0, 1, 0)),
-            // Top plane at y=60
+                new Point3f(50.0f, 10.0f, 50.0f), new Vector3f(0, -1, 0)),
+            // Top plane at y=50
             com.hellblazer.luciferase.lucien.Plane3D.fromPointAndNormal(
-                new Point3f(50.0f, 60.0f, 50.0f), new Vector3f(0, -1, 0))
+                new Point3f(50.0f, 50.0f, 50.0f), new Vector3f(0, 1, 0))
         );
         
         var visible = prism.frustumCullVisible(frustum);
         
-        // The implementation might not find entities if frustum culling is not fully implemented
-        // Just verify the method returns a valid result
-        assertNotNull(visible, "Frustum culling should return a non-null result");
-        assertTrue(visible.size() >= 0, "Frustum culling should return a valid list");
-        
-        // If we found any entities, verify they're from our placed entities
-        if (!visible.isEmpty()) {
-            for (var visibleId : visible) {
-                assertTrue(ids.contains(visibleId), 
-                    "Visible entity should be from placed entities");
+        // The expected set is every placed point the frustum contains, whatever cell holds it
+        var expected = new HashSet<LongEntityID>();
+        for (int i = 0; i < ids.size(); i++) {
+            if (frustum.containsPoint(positions.get(i))) {
+                expected.add(ids.get(i));
             }
         }
+        assertFalse(expected.isEmpty(), "The box must hold some of the grid");
+        assertTrue(expected.size() < ids.size(), "The box must leave some of the grid out");
+        assertEquals(expected, new HashSet<>(visible));
     }
     
     @Test

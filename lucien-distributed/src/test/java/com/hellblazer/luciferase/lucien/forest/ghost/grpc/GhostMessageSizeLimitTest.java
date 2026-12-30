@@ -31,7 +31,6 @@ import org.junit.jupiter.api.Test;
 import java.nio.charset.StandardCharsets;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /**
@@ -112,7 +111,10 @@ class GhostMessageSizeLimitTest {
     void underLimitRequestSucceeds() throws Exception {
         var stub = startServer(GrpcServerHardening.DEFAULT_MAX_INBOUND_MESSAGE_BYTES);
         var batch = stub.requestGhosts(request());
-        assertNotNull(batch, "a request within the inbound bound must be served normally");
+        // served: the reply of rank 1 (FixedProvider) for the requested tree, from its empty layer
+        assertEquals(1, batch.getSourceRank(), "a request within the inbound bound must be served normally");
+        assertEquals(9L, batch.getSourceTreeId());
+        assertEquals(0, batch.getElementsCount());
     }
 
     @Test

@@ -8,6 +8,7 @@
  */
 package com.hellblazer.luciferase.simulation.tumbler;
 
+import com.hellblazer.luciferase.common.concurrent.LoggedTask;
 import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.simulation.persistence.PersistenceManager;
 import com.hellblazer.luciferase.simulation.persistence.WriteAheadLog;
@@ -325,21 +326,25 @@ public class BubbleMigrator {
                 new MigrationResult(bubbleId, targetServerId, false, "Migrator is shut down", 0));
         }
         // The deadline reports failure only if it gets there before the commit: see MigrationState.
-        deadline.apply(migrationTimeout).execute(() -> {
+        deadline.apply(migrationTimeout).execute(new LoggedTask("Deadline of the migration of bubble " + bubbleId, log, () -> {
             if (result.isDone()) {
                 return;
             }
             if (state.timeOut()) {
-                log.warn("Migration of bubble {} to server {} timed out after {}ms; it will not commit",
-                         bubbleId, targetServerId, migrationTimeout.toMillis());
-                result.complete(new MigrationResult(
-                    bubbleId, targetServerId, false,
-                    "Timeout or error: migration timed out after " + migrationTimeout.toMillis() + "ms", 0));
+                try {
+                    log.warn("Migration of bubble {} to server {} timed out after {}ms; it will not commit",
+                             bubbleId, targetServerId, migrationTimeout.toMillis());
+                } finally {
+                    // Nothing else reports a migration that will not commit while its worker is held
+                    result.complete(new MigrationResult(
+                        bubbleId, targetServerId, false,
+                        "Timeout or error: migration timed out after " + migrationTimeout.toMillis() + "ms", 0));
+                }
             } else {
                 log.warn("Migration of bubble {} to server {} is committing after {}ms; its outcome will follow",
                          bubbleId, targetServerId, migrationTimeout.toMillis());
             }
-        });
+        }));
         return result;
     }
 

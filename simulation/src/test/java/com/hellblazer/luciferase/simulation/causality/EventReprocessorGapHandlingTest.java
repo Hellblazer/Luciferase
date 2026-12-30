@@ -271,6 +271,9 @@ class EventReprocessorGapHandlingTest {
         var callbackCount = new AtomicInteger(0);
         reprocessor.setViewChangeCallback(callbackCount::incrementAndGet);
 
+        var clock = new com.hellblazer.luciferase.common.time.TestClock(1_000L);
+        reprocessor.setClock(clock);
+
         // First gap cycle
         fillQueueAndOverflow();
         assertEquals(1L, reprocessor.getTotalGaps());
@@ -286,12 +289,7 @@ class EventReprocessorGapHandlingTest {
         reprocessor.resetGap();
         assertEquals(EventReprocessor.GapState.NONE, reprocessor.getGapState());
 
-        // Wait a bit to ensure different timestamp
-        try {
-            Thread.sleep(10);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        }
+        clock.advance(10);
 
         // Second gap cycle
         fillQueueAndOverflow();
@@ -299,7 +297,7 @@ class EventReprocessorGapHandlingTest {
         assertEquals(EventReprocessor.GapState.DETECTED, reprocessor.getGapState());
 
         var secondGapStart = reprocessor.getGapStartTimeMs();
-        assertTrue(secondGapStart > firstGapStart, "Second gap should have later start time");
+        assertEquals(1_010L, secondGapStart, "Second gap should have later start time");
 
         reprocessor.checkGapTimeout(secondGapStart + GAP_TIMEOUT_MS);
         assertEquals(EventReprocessor.GapState.TIMEOUT, reprocessor.getGapState());

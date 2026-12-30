@@ -218,8 +218,8 @@ class EnhancedOpenCLKernelTest {
     @DisplayName("Invalid build options cause compilation failure")
     void testInvalidBuildOptions() {
         try (var kernel = EnhancedOpenCLKernel.create("invalidOptions")) {
-            // Invalid syntax: missing value for -D
-            var invalidOptions = "-D INVALID_FLAG";
+            // an option no OpenCL compiler defines; "-D NAME" without a value is valid and defines NAME as 1
+            var invalidOptions = "-cl-no-such-option";
 
             var exception = assertThrows(
                 ComputeKernel.KernelCompilationException.class,
@@ -227,6 +227,32 @@ class EnhancedOpenCLKernelTest {
             );
 
             assertFalse(kernel.isCompiled(), "Kernel should not be compiled after failure");
+        }
+    }
+
+    @EnabledIfEnvironmentVariable(named = "RUN_GPU_TESTS", matches = "true")
+    @Test
+    @DisplayName("An empty source is refused before it reaches the driver")
+    void testEmptySourceIsRefused() {
+        try (var kernel = EnhancedOpenCLKernel.create("emptySource")) {
+            var exception = assertThrows(ComputeKernel.KernelCompilationException.class,
+                                         () -> kernel.compile("", "multiplyArray"));
+
+            assertTrue(exception.getMessage().contains("source is empty"), exception.getMessage());
+            assertFalse(kernel.isCompiled());
+        }
+    }
+
+    @EnabledIfEnvironmentVariable(named = "RUN_GPU_TESTS", matches = "true")
+    @Test
+    @DisplayName("A source with a NUL is refused, not built up to the NUL")
+    void testSourceWithNulIsRefused() {
+        try (var kernel = EnhancedOpenCLKernel.create("nulSource")) {
+            var exception = assertThrows(ComputeKernel.KernelCompilationException.class,
+                                         () -> kernel.compile(TEST_KERNEL_SOURCE + "\0 not OpenCL", "multiplyArray"));
+
+            assertInstanceOf(IllegalArgumentException.class, exception.getCause());
+            assertFalse(kernel.isCompiled());
         }
     }
 
@@ -304,7 +330,7 @@ class EnhancedOpenCLKernelTest {
     @DisplayName("Optimization flags compile successfully")
     void testOptimizationFlags() throws Exception {
         try (var kernel = EnhancedOpenCLKernel.create("optimizationTest")) {
-            var buildOptions = "-O2 -cl-fast-relaxed-math -cl-mad-enable";
+            var buildOptions = "-cl-fast-relaxed-math -cl-mad-enable";
             assertDoesNotThrow(() -> kernel.compile(TEST_KERNEL_SOURCE, "multiplyArray", buildOptions));
             assertTrue(kernel.isCompiled(), "Kernel should compile with optimization flags");
         }
@@ -315,7 +341,7 @@ class EnhancedOpenCLKernelTest {
     @DisplayName("Combined defines and optimization flags work")
     void testCombinedOptions() throws Exception {
         try (var kernel = EnhancedOpenCLKernel.create("combinedOptions")) {
-            var buildOptions = "-D MAX_TRAVERSAL_DEPTH=16 -D WORKGROUP_SIZE=64 -O2 -cl-fast-relaxed-math";
+            var buildOptions = "-D MAX_TRAVERSAL_DEPTH=16 -D WORKGROUP_SIZE=64 -cl-fast-relaxed-math";
             assertDoesNotThrow(() -> kernel.compile(TRAVERSAL_KERNEL_SOURCE, "rayTraverse", buildOptions));
             assertTrue(kernel.isCompiled(), "Kernel should compile with combined options");
         }

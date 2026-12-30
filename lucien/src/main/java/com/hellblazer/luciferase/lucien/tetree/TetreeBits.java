@@ -21,6 +21,10 @@ public final class TetreeBits {
      * Find the level of the lowest common ancestor of two tetrahedra. Based on t8code's t8_dtri_nearest_common_ancestor
      * algorithm.
      *
+     * <p>Two types on one anchor are two tetrahedra, so their common ancestor is where their types come to agree.
+     * Level 0 is one node, the whole root cube, above the cells of all six root trees: tetrahedra of different root
+     * trees meet there.
+     *
      * <p>Pyramid-rooted tetrahedra ({@code minTetLevel != }{@link Tet#NO_TET_ANCESTOR}) are not
      * supported: the type comparison below relies on {@link Tet#computeType(byte)}, whose ancestor
      * walk is undefined above the tet/pyramid boundary (deferred to Luciferase-q3p). This method
@@ -44,12 +48,8 @@ public final class TetreeBits {
         // Combine all differences
         int maxclor = exclorx | exclory | exclorz;
 
-        if (maxclor == 0) {
-            // Same coordinates - they share an ancestor at their minimum level
-            return (byte) Math.min(tet1.l(), tet2.l());
-        }
-
-        // Find the highest set bit position (SC_LOG2_32 in t8code)
+        // Find the highest set bit position (SC_LOG2_32 in t8code); none, for one anchor, leaves the levels alone to
+        // bound the search
         int maxlevel = 31 - Integer.numberOfLeadingZeros(maxclor) + 1;
 
         // The level of the NCA cube surrounding tet1 and tet2
