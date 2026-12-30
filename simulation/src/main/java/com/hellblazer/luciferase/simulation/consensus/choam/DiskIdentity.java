@@ -20,6 +20,8 @@ import liquibase.Liquibase;
 import liquibase.database.core.H2Database;
 import liquibase.database.jvm.JdbcConnection;
 import liquibase.resource.ClassLoaderResourceAccessor;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -52,6 +54,8 @@ import java.util.function.UnaryOperator;
  * @author hal.hildebrand
  */
 public final class DiskIdentity implements AutoCloseable {
+
+    private static final Logger logger = LoggerFactory.getLogger(DiskIdentity.class);
 
     private static final String KEYSTORE   = "keys.jceks";
     private static final String KERL_DB    = "kerl";
@@ -134,6 +138,7 @@ public final class DiskIdentity implements AutoCloseable {
     static DiskIdentity create(Path dir, SecureRandom entropy, Supplier<char[]> password,
                                UnaryOperator<KERL.AppendKERL> around) {
         Held held = null;
+        Connection connection = null;
         var made = false;
         try {
             Files.createDirectories(dir);
@@ -146,7 +151,7 @@ public final class DiskIdentity implements AutoCloseable {
             keys.load(null, password.get());
             var keyStore = new FileKeyStore(keys, password, file.toFile());
 
-            var connection = open(dir);
+            connection = open(dir);
             var database = new H2Database();
             database.setConnection(new JdbcConnection(connection));
             // closing Liquibase closes its connection, so the KERL opens its own
@@ -168,8 +173,8 @@ public final class DiskIdentity implements AutoCloseable {
         } catch (Exception e) {
             throw new IllegalStateException("Cannot create an identity in " + dir, e);
         } finally {
-            if (!made && held != null) {
-                held.release();
+            if (!made) {
+                abandon(connection, held);
             }
         }
     }
@@ -183,6 +188,7 @@ public final class DiskIdentity implements AutoCloseable {
     static DiskIdentity load(Path dir, SecureRandom entropy, Supplier<char[]> password,
                                UnaryOperator<KERL.AppendKERL> around) {
         Held held = null;
+        Connection connection = null;
         var made = false;
         try {
             held = Held.of(dir);
@@ -191,7 +197,7 @@ public final class DiskIdentity implements AutoCloseable {
                 keys.load(in, password.get());
             }
             var keyStore = new FileKeyStore(keys, password, dir.resolve(KEYSTORE).toFile());
-            var connection = open(dir);
+            connection = open(dir);
             var kerl = around.apply(new UniKERLDirect(connection, DigestAlgorithm.DEFAULT));
             var identifier = (SelfAddressingIdentifier) Identifier.from(
             Ident.parseFrom(Files.readAllBytes(dir.resolve(IDENTIFIER))));
@@ -206,8 +212,8 @@ public final class DiskIdentity implements AutoCloseable {
         } catch (Exception e) {
             throw new IllegalStateException("Cannot load the identity in " + dir, e);
         } finally {
-            if (!made && held != null) {
-                held.release();
+            if (!made) {
+                abandon(connection, held);
             }
         }
     }
@@ -220,16 +226,35 @@ public final class DiskIdentity implements AutoCloseable {
         return kerl;
     }
 
+    /** A second call does nothing: the directory may have another holder by then. */
     @Override
-    public void close() {
+    public synchronized void close() {
+        if (!held.channel().isOpen()) {
+            return;
+        }
         try {
-            shutdown();
+            shutdown(connection);
         } finally {
             held.release();
         }
     }
 
-    private void shutdown() {
+    /** What was opened for an identity that was not made. The failure that led here is the one to report. */
+    private static void abandon(Connection connection, Held held) {
+        try {
+            if (connection != null && !connection.isClosed()) {
+                shutdown(connection);
+            }
+        } catch (SQLException | IllegalStateException e) {
+            logger.warn("Cannot close the KERL database of an identity that was not made", e);
+        } finally {
+            if (held != null) {
+                held.release();
+            }
+        }
+    }
+
+    private static void shutdown(Connection connection) {
         try (Statement statement = connection.createStatement()) {
             // Close the file database, so that a later load opens the files and not a live instance of them
             statement.execute("SHUTDOWN");

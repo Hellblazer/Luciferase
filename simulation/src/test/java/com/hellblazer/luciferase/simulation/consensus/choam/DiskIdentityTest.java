@@ -65,6 +65,8 @@ class DiskIdentityTest {
             assertTrue(again.getMessage().contains("in use"), again.getMessage());
             var after = open(keys);
             assertEquals(REFUSED, after.status(), after.said());
+            // the key event log has a lock of its own, which would refuse it too: the identity's has to
+            assertTrue(after.said().contains("in use"), after.said());
         }
         var free = open(keys);
         assertEquals(0, free.status(), free.said());
@@ -87,6 +89,38 @@ class DiskIdentityTest {
         // a wrong password fails in the keystore, after the directory has been taken
         assertThrows(RuntimeException.class, () -> load(keys, () -> "not the password".toCharArray()));
         assertDoesNotThrow(() -> load(keys, WatchedIdentity.PASSWORD).close());
+    }
+
+    @Test
+    void aSecondCloseDoesNotLetGoOfALaterHoldersLock() throws Exception {
+        var keys = directory.resolve("identity");
+        create(keys).close();
+        var first = load(keys, WatchedIdentity.PASSWORD);
+        first.close();
+
+        try (var held = load(keys, WatchedIdentity.PASSWORD)) {
+            assertDoesNotThrow(first::close);
+            var again = assertThrows(IllegalStateException.class, () -> load(keys, WatchedIdentity.PASSWORD));
+            assertTrue(again.getMessage().contains("in use"), again.getMessage());
+            var other = open(keys);
+            assertEquals(REFUSED, other.status(), other.said());
+            assertTrue(other.said().contains("in use"), other.said());
+        }
+    }
+
+    @Test
+    void aLoadThatFailsAfterTheDatabaseIsOpenClosesIt() throws Exception {
+        var keys = directory.resolve("identity");
+        create(keys).close();
+        var identifier = keys.resolve("identifier.bin");
+        var kept = Files.readAllBytes(identifier);
+        Files.delete(identifier);
+        assertThrows(RuntimeException.class, () -> load(keys, WatchedIdentity.PASSWORD));
+        Files.write(identifier, kept);
+
+        var other = open(keys); // an open database would refuse another process
+
+        assertEquals(0, other.status(), other.said());
     }
 
     private static DiskIdentity create(Path keys) {
