@@ -23,14 +23,19 @@ import liquibase.resource.ClassLoaderResourceAccessor;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.nio.channels.FileChannel;
+import java.nio.channels.OverlappingFileLockException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.security.KeyStore;
 import java.security.SecureRandom;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Supplier;
 import java.util.function.UnaryOperator;
 
@@ -40,6 +45,9 @@ import java.util.function.UnaryOperator;
  * the member from those files alone, so a restarted member keeps its digest (RDR-025 phase 1, D17).
  * <p>
  * The password is that of the keystore. The key event log is not secret.
+ * <p>
+ * Whoever has the identity open holds a lock on the file {@code lock} in the directory, so that a second process, or a
+ * second use in this one, is refused: two members with one identity would contradict each other (RDR-025, "Failures").
  *
  * @author hal.hildebrand
  */
@@ -48,15 +56,73 @@ public final class DiskIdentity implements AutoCloseable {
     private static final String KEYSTORE   = "keys.jceks";
     private static final String KERL_DB    = "kerl";
     private static final String IDENTIFIER = "identifier.bin";
+    private static final String LOCK       = "lock";
+
+    /**
+     * The directories this process has open. A second channel to a lock file that this process holds must not be opened:
+     * on some systems closing it would let go of the lock of the first one.
+     */
+    private static final Set<Path> OPEN = ConcurrentHashMap.newKeySet();
 
     private final Connection                 connection;
     private final KERL.AppendKERL            kerl;
     private final ControlledIdentifierMember member;
+    private final Held                       held;
 
-    private DiskIdentity(Connection connection, KERL.AppendKERL kerl, ControlledIdentifierMember member) {
+    private DiskIdentity(Connection connection, KERL.AppendKERL kerl, ControlledIdentifierMember member, Held held) {
         this.connection = connection;
         this.kerl = kerl;
         this.member = member;
+        this.held = held;
+    }
+
+    /** The lock on a directory. */
+    private record Held(Path directory, FileChannel channel) {
+
+        /** @throws IllegalStateException the directory is in use, by this process or another */
+        static Held of(Path dir) throws IOException {
+            var directory = dir.toRealPath();
+            if (!OPEN.add(directory)) {
+                throw inUse(dir);
+            }
+            var taken = false;
+            FileChannel channel = null;
+            try {
+                channel = FileChannel.open(directory.resolve(LOCK), StandardOpenOption.CREATE, StandardOpenOption.WRITE);
+                if (channel.tryLock() == null) {
+                    throw inUse(dir);
+                }
+                taken = true;
+                return new Held(directory, channel);
+            } catch (OverlappingFileLockException e) {
+                throw inUse(dir);
+            } finally {
+                if (!taken) {
+                    try {
+                        if (channel != null) {
+                            channel.close();
+                        }
+                    } finally {
+                        OPEN.remove(directory);
+                    }
+                }
+            }
+        }
+
+        private static IllegalStateException inUse(Path dir) {
+            return new IllegalStateException("The identity in " + dir + " is in use: another node has it open");
+        }
+
+        /** Closing the channel releases its lock. */
+        void release() {
+            try {
+                channel.close();
+            } catch (IOException e) {
+                throw new UncheckedIOException(e);
+            } finally {
+                OPEN.remove(directory);
+            }
+        }
     }
 
     /** Make a new identity and write it into the empty directory. */
@@ -67,8 +133,11 @@ public final class DiskIdentity implements AutoCloseable {
     /** @param around what the member uses in place of the key event log */
     static DiskIdentity create(Path dir, SecureRandom entropy, Supplier<char[]> password,
                                UnaryOperator<KERL.AppendKERL> around) {
+        Held held = null;
+        var made = false;
         try {
             Files.createDirectories(dir);
+            held = Held.of(dir);
             var file = dir.resolve(KEYSTORE);
             if (Files.exists(file)) {
                 throw new IllegalStateException("An identity already exists in " + dir);
@@ -89,11 +158,19 @@ public final class DiskIdentity implements AutoCloseable {
             var kerl = around.apply(new UniKERLDirect(connection, DigestAlgorithm.DEFAULT));
             var identifier = new StereotomyImpl(keyStore, kerl, entropy).newIdentifier();
             Files.write(dir.resolve(IDENTIFIER), identifier.getIdentifier().toIdent().toByteArray());
-            return new DiskIdentity(connection, kerl, new ControlledIdentifierMember(identifier));
+            var identity = new DiskIdentity(connection, kerl, new ControlledIdentifierMember(identifier), held);
+            made = true;
+            return identity;
         } catch (IOException e) {
             throw new UncheckedIOException(e);
+        } catch (IllegalStateException e) {
+            throw e;
         } catch (Exception e) {
             throw new IllegalStateException("Cannot create an identity in " + dir, e);
+        } finally {
+            if (!made && held != null) {
+                held.release();
+            }
         }
     }
 
@@ -105,7 +182,10 @@ public final class DiskIdentity implements AutoCloseable {
     /** @param around what the member uses in place of the key event log */
     static DiskIdentity load(Path dir, SecureRandom entropy, Supplier<char[]> password,
                                UnaryOperator<KERL.AppendKERL> around) {
+        Held held = null;
+        var made = false;
         try {
+            held = Held.of(dir);
             var keys = KeyStore.getInstance("JCEKS");
             try (var in = Files.newInputStream(dir.resolve(KEYSTORE))) {
                 keys.load(in, password.get());
@@ -116,11 +196,19 @@ public final class DiskIdentity implements AutoCloseable {
             var identifier = (SelfAddressingIdentifier) Identifier.from(
             Ident.parseFrom(Files.readAllBytes(dir.resolve(IDENTIFIER))));
             var controlled = new StereotomyImpl(keyStore, kerl, entropy).controlOf(identifier);
-            return new DiskIdentity(connection, kerl, new ControlledIdentifierMember(controlled));
+            var identity = new DiskIdentity(connection, kerl, new ControlledIdentifierMember(controlled), held);
+            made = true;
+            return identity;
         } catch (IOException e) {
             throw new UncheckedIOException(e);
+        } catch (IllegalStateException e) {
+            throw e;
         } catch (Exception e) {
             throw new IllegalStateException("Cannot load the identity in " + dir, e);
+        } finally {
+            if (!made && held != null) {
+                held.release();
+            }
         }
     }
 
@@ -134,6 +222,14 @@ public final class DiskIdentity implements AutoCloseable {
 
     @Override
     public void close() {
+        try {
+            shutdown();
+        } finally {
+            held.release();
+        }
+    }
+
+    private void shutdown() {
         try (Statement statement = connection.createStatement()) {
             // Close the file database, so that a later load opens the files and not a live instance of them
             statement.execute("SHUTDOWN");
