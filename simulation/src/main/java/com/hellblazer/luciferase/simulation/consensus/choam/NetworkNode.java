@@ -38,23 +38,32 @@ import com.hellblazer.delos.stereotomy.StereotomyValidator;
 import com.hellblazer.delos.stereotomy.Verifiers;
 import com.hellblazer.delos.stereotomy.identifier.SelfAddressingIdentifier;
 import com.hellblazer.luciferase.common.time.Clock;
+import com.hellblazer.luciferase.simulation.delos.MembershipView;
+import com.hellblazer.luciferase.simulation.delos.fireflies.FirefliesMembershipView;
+import org.joou.ULong;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import io.netty.handler.ssl.ClientAuth;
 import io.netty.handler.ssl.SslContext;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.Provider;
 import java.security.cert.X509Certificate;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Optional;
+import java.util.Objects;
+import java.util.OptionalInt;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /**
  * One member of a group whose others are in other processes, on this machine or another: a Fireflies view and a CHOAM on
@@ -63,16 +72,51 @@ import java.util.stream.Collectors;
  * <p>
  * Everything it keeps is in one directory, so a process that is started again there is the same member with its blocks,
  * its consensus keys and what it has voted on. It may start again only after the others have left it out of their views.
+ * The deployment tells it at each start which {@link StartMode} applies, and it refuses one that its directory
+ * contradicts. CHOAM's {@code Session} keeps what it knows of its transactions under {@code user.home}, so the launcher
+ * of a process sets that for the node it runs.
  * <p>
  * The others may also vote it out while it runs, when it has not answered them for a while. Its view takes no more part
- * then, and if they tell it ({@link View#votedOut()}), it stops that one and joins them with a new one. Its CHOAM keeps
- * running.
+ * then, and if they tell it ({@link View#votedOut()}), it stops that one and joins them with a new one, as often as its
+ * {@link Rejoin} says. Its CHOAM keeps running. The {@link #installedView()} is that of the current view, and there is
+ * none until the new one has installed one.
  *
  * @author hal.hildebrand
  */
 public final class NetworkNode implements GroupMember, AutoCloseable {
 
     private static final Logger logger = LoggerFactory.getLogger(NetworkNode.class);
+
+    /**
+     * What the deployment tells a node at its start (RDR-025, "Start modes"). A node does not work it out from what it
+     * finds, and refuses to start when it contradicts that.
+     */
+    public enum StartMode {
+        /** The group does not exist. The node has no store. */
+        FORM,
+        /** The group runs, and the node has no store: it gets the log from the others. */
+        JOIN,
+        /** The node kept its store. */
+        RESUME
+    }
+
+    /** How often a node that was voted out tries to join again before it gives up, and how long each try may take. */
+    public record Rejoin(int attempts, Duration within) {
+        public static final Rejoin STANDARD = new Rejoin(3, Duration.ofSeconds(60));
+
+        public Rejoin {
+            Objects.requireNonNull(within, "within");
+            if (attempts < 1 || within.isNegative() || within.isZero()) {
+                throw new IllegalArgumentException("At least one attempt, with time for it: " + attempts + ", " + within);
+            }
+        }
+    }
+
+    /** The file of the block store, in the node's directory. The consensus keys are in a directory beside it. */
+    public static final String BLOCKS = "blocks";
+
+    /** How long {@link #close()} waits for CHOAM's threads before it leaves the block store open. */
+    private static final Duration CHOAM_ENDS = Duration.ofSeconds(20);
 
     /** A certificate is made at each start. It begins earlier, for a peer whose clock is behind. */
     private static final Duration CLOCKS_DIFFER = Duration.ofHours(1);
@@ -88,46 +132,54 @@ public final class NetworkNode implements GroupMember, AutoCloseable {
     private final Clock                      clock;
     private final CHOAM                      choam;
     private final CompletableFuture<Void>    failure = new CompletableFuture<>();
+    private final StartMode                  mode;
+    private final Rejoin                     rejoin;
+    private final AtomicInteger              votedOuts = new AtomicInteger();
     private final Consumer<Set<Digest>>      viewed;
     private final StateMail                  mail;
     private volatile Set<Digest>             applied = Set.of();
     private volatile View                    view;
+    /** Of {@link #view}: replaced with it. */
+    private volatile FirefliesMembershipView membership;
     private boolean                          closed; // guarded by this
 
     /**
      * @param index     the member's in the plan
-     * @param directory the node's own: it keeps its blocks and its votes there. The process's {@code user.home} is set to
-     *                  it, so a process can have one such node only
+     * @param directory the node's own: it keeps its blocks and its votes there
      * @param bind      the address to listen on, or null for the one the others call
+     * @param mode      what the deployment says of this start
+     * @param rejoin    how the node tries to join again after it was voted out
      * @param executor  what the log is applied to
      * @param viewed    told of the members of each view that is handed to CHOAM
      * @param states    told of each state message that comes, with the node it is from
      * @param votedOut  told each time the others have voted this node out, before it joins them again
      * @param clock     dates the certificate that the node shows the others
+     * @throws IllegalStateException the start mode contradicts what the directory holds; nothing is written then
      */
     public NetworkNode(GroupPlan plan, int index, ControlledIdentifierMember member, Path directory, String bind,
-                       ClusterExecutor executor, Consumer<Set<Digest>> viewed, BiConsumer<Digest, byte[]> states, Runnable votedOut, Clock clock) {
+                       StartMode mode, Rejoin rejoin, ClusterExecutor executor, Consumer<Set<Digest>> viewed, BiConsumer<Digest, byte[]> states, Runnable votedOut, Clock clock) {
         this.plan = plan;
         this.index = index;
         this.viewed = viewed;
-        // CHOAM's Session keeps what it knows of its transactions in the user's home
-        System.setProperty("user.home", directory.toAbsolutePath().toString());
+        this.mode = Objects.requireNonNull(mode, "mode");
+        this.rejoin = Objects.requireNonNull(rejoin, "rejoin");
         this.member = member;
         var site = plan.sites().get(index);
         if (!member.getId().equals(site.id())) {
             throw new IllegalArgumentException("Member " + member.getId() + " is not node " + index + " of the plan");
         }
+        refuseContradiction(mode, directory);
         this.votes = directory.resolve("view.votes");
         this.votedOut = votedOut;
         this.verifiers = Verifiers.from(plan.kerl());
         this.clock = clock;
         this.router = router(bind == null ? site.endpoint() : bind, new StereotomyValidator(verifiers));
-        this.view = newView();
+        adopt(newView());
         var founding = GroupMember.founding(GroupMember.founders(plan.members(), BIAS), plan.choam(),
                                             plan.nonce());
         var params = GroupMember.parameters(founding, plan.choam())
                                 .setMvBuilder(new MvStoreBuilder().setFileName(
-                                directory.resolve("blocks").toFile()));
+                                directory.resolve(BLOCKS).toFile()));
         params.getProducer().ethereal().setSigner(member);
         this.choam = new CHOAM(params.build(GroupMember.runtime(executor)
                                                        .setMember(member)
@@ -138,6 +190,32 @@ public final class NetworkNode implements GroupMember, AutoCloseable {
                                                                                        plan.sites().size()))
                                                        .build()));
         this.mail = new StateMail(StateMail.STATES, router, member, view.getContext().getId(), states);
+        executor.failed().whenComplete((done, e) -> {
+            if (e != null) {
+                failure.completeExceptionally(e);
+            }
+        });
+    }
+
+    private static void refuseContradiction(StartMode mode, Path directory) {
+        var store = directory.resolve(BLOCKS);
+        if (mode == StartMode.RESUME) {
+            if (!Files.exists(store)) {
+                throw new IllegalStateException("Told to RESUME, and there is no block store in " + directory);
+            }
+            return;
+        }
+        // a store is never one alone: the keys beside it are of the same member of the same group
+        var kept = Stream.of(store, directory.resolve(BLOCKS + ".consensus")).filter(Files::exists).toList();
+        if (!kept.isEmpty()) {
+            throw new IllegalStateException(
+            "Told to " + mode + ", and there is a store: " + kept + ". Resume it, or remove it first");
+        }
+    }
+
+    private void adopt(View made) {
+        view = made;
+        membership = new FirefliesMembershipView(made);
     }
 
     private View newView() {
@@ -203,47 +281,107 @@ public final class NetworkNode implements GroupMember, AutoCloseable {
         }
     }
 
+    /** {@link #startView(boolean)} with others that may be running. */
+    public void startView() {
+        startView(false);
+    }
+
     /**
      * Start the view.
      *
-     * @param again whether the group exists already. If not, the first node of the plan starts it and the others ask that
-     *              one until it answers; if so, this node asks all others
+     * @param othersStopped for a node that resumes: whether all others of the group are stopped too, so that the group
+     *                      has to start again. The first node of the plan then starts the view, as in a new world, and
+     *                      the others join it. A stopped node cannot tell, so the deployment says it
+     * @throws IllegalStateException the node was not told to resume and the others are said to be stopped
      */
-    public void startView(boolean again) {
+    public void startView(boolean othersStopped) {
+        if (othersStopped && mode != StartMode.RESUME) {
+            throw new IllegalStateException("Only a node that resumes is told that the others are stopped, not " + mode);
+        }
         router.start();
-        join(again);
+        var starts = mode == StartMode.FORM || othersStopped;
+        join(starts ? (index == 0 ? 0 : 1) : Long.MAX_VALUE);
     }
 
-    private void join(boolean again) {
+    /**
+     * Start the current view, asking the first {@code asked} of the others. With none it starts the group's view.
+     *
+     * @return completes when the view has joined
+     */
+    private CompletableFuture<Void> join(long asked) {
         var seeds = plan.sites()
                         .stream()
                         .filter(site -> !site.id().equals(member.getId()))
-                        .limit(again ? Long.MAX_VALUE : index == 0 ? 0 : 1)
+                        .limit(asked)
                         .map(site -> new Seed(site.identifier(), site.endpoint()))
                         .toList();
-        view.votedOut().thenRun(this::comeBack);
-        view.start(() -> {
-        }, plan.viewGossip(), seeds);
+        var joined = new CompletableFuture<Void>();
+        var joining = view;
+        joining.votedOut().thenRun(() -> {
+            if (view == joining) {
+                comeBack();
+            }
+        });
+        joining.start(() -> joined.complete(null), plan.viewGossip(), seeds);
+        return joined;
     }
 
     /**
      * A view that was voted out takes no more part. A new one joins as a node does that starts again. The view calls this;
-     * a test calls it to make it fail.
+     * a test calls it in its stead.
      */
     synchronized void comeBack() {
         if (closed) {
             return;
         }
+        votedOuts.incrementAndGet();
+        attemptToJoinAgain(1);
+    }
+
+    /** One of the attempts that {@link #rejoin} allows, with a new view. */
+    private synchronized void attemptToJoinAgain(int attempt) {
+        if (closed) {
+            return;
+        }
+        try {
+            membership.close();
+            view.stop();
+            adopt(newView());
+            if (attempt == 1) {
+                report();
+            }
+            var attempted = view;
+            join(Long.MAX_VALUE).orTimeout(rejoin.within().toNanos(), TimeUnit.NANOSECONDS).whenComplete((done, e) -> {
+                if (e != null) {
+                    Thread.ofVirtual().start(() -> failedToJoin(attempted, attempt, e));
+                }
+            });
+        } catch (Throwable e) {
+            failedToJoin(view, attempt, e);
+        }
+    }
+
+    private void report() {
         try {
             votedOut.run();
-            view.stop();
-            view = newView();
-            join(true);
-        } catch (Throwable e) {
-            // nothing else would hear of it, and the node would stay out
-            logger.error("Could not join again after being voted out, on: {}", member.getId(), e);
-            failure.completeExceptionally(e);
+        } catch (RuntimeException e) {
+            logger.error("The report that the node was voted out failed, on: {}", member.getId(), e);
         }
+    }
+
+    private synchronized void failedToJoin(View attempted, int attempt, Throwable cause) {
+        if (closed || view != attempted) {
+            return;
+        }
+        if (attempt < rejoin.attempts()) {
+            logger.warn("Attempt {} to join again after being voted out failed, on: {}", attempt, member.getId(), cause);
+            attemptToJoinAgain(attempt + 1);
+            return;
+        }
+        // nothing else would hear of it, and the node would stay out
+        logger.error("Could not join again after being voted out, on: {}", member.getId(), cause);
+        failure.completeExceptionally(new IllegalStateException(
+        "Could not join again after being voted out, in " + attempt + " attempts: " + cause, cause));
     }
 
     /**
@@ -263,6 +401,33 @@ public final class NetworkNode implements GroupMember, AutoCloseable {
         if (to != null) {
             mail.send(to, message);
         }
+    }
+
+    /**
+     * The view that the current Fireflies view has installed: its identifier and all its members, those that this node
+     * cannot reach at the moment included. Null until the first, and after the node was voted out until the new view has
+     * one. A new object for each.
+     */
+    public MembershipView.InstalledView<Member> installedView() {
+        return membership.installedView();
+    }
+
+    /** How often the others have voted this node out. */
+    public int votedOutCount() {
+        return votedOuts.get();
+    }
+
+    /**
+     * The height of the block that this node needs and that more members than can be faulty have dropped, if CHOAM has
+     * found so. Only reported: what to do is the operator's (Delos, DISASTER_RECOVERY.md S-01).
+     */
+    public Optional<ULong> behindTheStores() {
+        return choam.behindTheStores();
+    }
+
+    /** The exit status that CHOAM asked for when it halted this member, if it has. Only reported. */
+    public OptionalInt halted() {
+        return choam.halted();
     }
 
     public Digest id() {
@@ -302,7 +467,10 @@ public final class NetworkNode implements GroupMember, AutoCloseable {
         return Optional.of(new Seats(began.height().longValue(), keyed.get(true), keyed.get(false)));
     }
 
-    /** Completes if CHOAM reports that it has failed, or if the node could not join again after being voted out. */
+    /**
+     * Completes if CHOAM reports that it has failed, if the log could not be applied or restored, or if the node could
+     * not join again after being voted out. The process is then to exit.
+     */
     public CompletableFuture<Void> failure() {
         return failure;
     }
@@ -317,12 +485,26 @@ public final class NetworkNode implements GroupMember, AutoCloseable {
         return choam;
     }
 
-    /** Leaves the block store to the end of the process, since CHOAM does not say when it has written its last block. */
+    /**
+     * Stops CHOAM and the view and closes the block store. The store is left open if CHOAM's threads are still at work
+     * after 20 seconds, since they may still write to it.
+     */
     @Override
     public void close() {
-        choam.stop();
         synchronized (this) {
             closed = true;
+        }
+        try {
+            if (!choam.close(CHOAM_ENDS)) {
+                logger.warn("CHOAM's threads are still at work after {}: the block store is left open, on: {}",
+                            CHOAM_ENDS, member.getId());
+            }
+        } catch (InterruptedException e) {
+            logger.warn("Interrupted while CHOAM ends: the block store is left open, on: {}", member.getId());
+            Thread.currentThread().interrupt();
+        }
+        synchronized (this) {
+            membership.close();
             view.stop();
         }
         router.close(Duration.ZERO);

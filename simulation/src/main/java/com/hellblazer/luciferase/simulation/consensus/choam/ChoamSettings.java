@@ -33,6 +33,9 @@ public record ChoamSettings(Duration gossip, Duration broadcast, Duration batch,
      */
     static final int EPOCHS_HELD = 50;
 
+    /** The time between two gossip rounds of Fireflies of a group whose {@link GroupPlan} has no other. */
+    public static final Duration DEFAULT_VIEWS = Duration.ofMillis(10);
+
     /** With {@code gossip} for both kinds of rounds. */
     public ChoamSettings(Duration gossip, Duration batch, int epochLength, int numberOfEpochs, Duration unitTimeout,
                   int checkpointDelta) {

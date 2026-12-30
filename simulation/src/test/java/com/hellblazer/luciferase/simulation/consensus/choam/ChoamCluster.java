@@ -103,7 +103,7 @@ final class ChoamCluster implements AutoCloseable {
 
     private static final Logger   log          = LoggerFactory.getLogger(ChoamCluster.class);
     /** The Fireflies gossip interval the measurements were made with. */
-    static final         Duration DEFAULT_VIEWS = Duration.ofMillis(10);
+    static final         Duration DEFAULT_VIEWS = ChoamSettings.DEFAULT_VIEWS;
     /**
      * A shorter Fireflies gossip interval, for a test that waits for a member to be removed or admitted and measures
      * nothing. Fireflies counts those waits in its own gossip rounds (200 after a member is shunned, 100 after a join,

@@ -275,6 +275,8 @@ public final class AnimalNodeMain {
 
     private void live() throws InterruptedException {
         var home = AnimalPlan.node(directory, index);
+        // CHOAM's Session keeps what it knows of its transactions in the user's home
+        System.setProperty("user.home", home.toAbsolutePath().toString());
         Path blocks;
         try {
             blocks = Files.createDirectories(home.resolve("executor-" + records.start()));
@@ -309,7 +311,9 @@ public final class AnimalNodeMain {
                     throw new UncheckedIOException("No camera feed at " + camera, e);
                 }
             }
-            member = new NetworkNode(plan.group(), index, AnimalPlan.identity(directory, index).member(), home, bind, log,
+            member = new NetworkNode(plan.group(), index, AnimalPlan.identity(directory, index).member(), home, bind,
+                                     again ? NetworkNode.StartMode.RESUME : NetworkNode.StartMode.FORM,
+                                     NetworkNode.Rejoin.STANDARD, log,
                                      this::viewed, (from, message) -> sound(() -> node.receive(from, message)),
                                      () -> records.note("votedOut", ""), clock);
             network = member;

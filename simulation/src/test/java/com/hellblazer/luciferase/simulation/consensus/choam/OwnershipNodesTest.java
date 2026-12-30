@@ -30,7 +30,9 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
 import java.util.function.Predicate;
 import java.util.regex.Pattern;
@@ -94,27 +96,38 @@ class OwnershipNodesTest {
     }
 
     /**
-     * The node is told that it was voted out, and what it does first to come back throws. The check that a running node
-     * makes then ends it, and says why.
+     * The node is voted out and cannot join again, since nobody answers it. It tries as often as its settings say, and
+     * then the check that a running node makes ends it, and says why. A report of the vote that throws is not an attempt.
      */
     @Test
     @Timeout(60)
-    void aNodeThatCannotJoinAgainFailsAndSaysWhy() throws IOException {
-        var home = System.getProperty("user.home"); // a NetworkNode makes its directory the home
+    void aNodeThatCannotJoinAgainFailsAfterItsAttemptsAndSaysWhy() throws Exception {
+        var home = System.getProperty("user.home");
+        System.setProperty("user.home", world.resolve("home").toString());
         var endpoints = IntStream.range(0, 4).mapToObj(i -> EndpointProvider.allocatePort())
                                  .collect(Collectors.joining(","));
         OwnershipNodeMain.prepare(world, new HashMap<>(Map.of("nodes", endpoints)));
+        var reported = new AtomicInteger();
         Runnable votedOut = () -> {
+            reported.incrementAndGet();
             throw new IllegalStateException("it cannot be written down");
         };
-        try (var node = new NetworkNode(WorldPlan.read(world).group(), 0,
-                                        DiskIdentity.load(WorldPlan.keys(directory(0)), new SecureRandom(),
-                                                          WatchedIdentity.PASSWORD).member(), directory(0), null, new LedgerExecutor(directory(0)),
-                                        members -> { }, (from, message) -> { }, votedOut, Clock.system())) {
+        try (var disk = DiskIdentity.load(WorldPlan.keys(directory(0)), new SecureRandom(), WatchedIdentity.PASSWORD);
+             var node = new NetworkNode(WorldPlan.read(world).group(), 0, disk.member(), directory(0), null,
+                                        NetworkNode.StartMode.JOIN,
+                                        new NetworkNode.Rejoin(2, Duration.ofSeconds(2)),
+                                        new LedgerExecutor(directory(0)), members -> {
+             }, (from, message) -> {
+             }, votedOut, Clock.system())) {
+            node.startView();
             assertDoesNotThrow(() -> OwnershipNodeMain.requireUp(node));
-            node.comeBack();
+            node.comeBack(); // as its view does when the others have told it
+            assertThrows(ExecutionException.class, () -> node.failure().get(30, TimeUnit.SECONDS));
+
             var ended = assertThrows(IllegalStateException.class, () -> OwnershipNodeMain.requireUp(node));
-            assertTrue(ended.getMessage().contains("it cannot be written down"), ended.getMessage());
+            assertTrue(ended.getMessage().contains("in 2 attempts"), ended.getMessage());
+            assertEquals(1, node.votedOutCount(), "voted out once");
+            assertEquals(1, reported.get(), "and reported once");
         } finally {
             System.setProperty("user.home", home);
         }

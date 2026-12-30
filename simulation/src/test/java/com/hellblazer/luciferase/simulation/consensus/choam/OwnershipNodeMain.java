@@ -254,6 +254,8 @@ final class OwnershipNodeMain {
         }
 
         private int live() throws InterruptedException {
+            // CHOAM's Session keeps what it knows of its transactions in the user's home
+            System.setProperty("user.home", directory.toAbsolutePath().toString());
             var files = directory.resolve("executor-" + start);
             try {
                 Files.createDirectories(files);
@@ -269,7 +271,9 @@ final class OwnershipNodeMain {
                 var receiver = node;
                 member = new NetworkNode(plan.group(), index,
                                          DiskIdentity.load(WorldPlan.keys(directory), new SecureRandom(),
-                                                           WatchedIdentity.PASSWORD).member(), directory, bind, log, this::viewed,
+                                                           WatchedIdentity.PASSWORD).member(), directory, bind,
+                                         start > 0 ? NetworkNode.StartMode.RESUME : NetworkNode.StartMode.FORM,
+                                         NetworkNode.Rejoin.STANDARD, log, this::viewed,
                                          (from, message) -> sound(() -> receiver.receive(from, message)),
                                          () -> records.write("votedOut"), Clock.system());
                 network = member;
