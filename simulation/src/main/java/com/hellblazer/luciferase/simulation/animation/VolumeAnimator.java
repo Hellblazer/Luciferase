@@ -116,7 +116,7 @@ public class VolumeAnimator implements AutoCloseable {
         this.controller = new RealTimeController(name);
         this.controllerThreads = ControllerThreads.of(controller);
         this.index = new Tetree<>(new SequentialLongIDGenerator(), 16, (byte) 21);
-        Kairos.setController(controller);
+        controllerThreads.bind();
     }
 
     /**
@@ -166,7 +166,9 @@ public class VolumeAnimator implements AutoCloseable {
      * the event being evaluated, and drops a queued frame, whose run would then never end ({@link EventChain}). This
      * waits up to two seconds per pending run for that, and not at all on a thread the controller's events run on, from
      * one of its events or a listener callback made there; after that, a thread of its own stops the controller when
-     * the frames have ended. Events of the caller's own on this controller are not waited for.
+     * the frames have ended. Events of the caller's own on this controller are not waited for. The binding the
+     * constructor leaves does not make an event of another controller one of this controller's: close() made in an
+     * event that built the animator waits for the frames and takes that binding off.
      * <p>
      * The Kairos controller binding is thread-local: call this on the thread that called
      * {@link #start()}. From another thread the controller is still stopped, but that thread's

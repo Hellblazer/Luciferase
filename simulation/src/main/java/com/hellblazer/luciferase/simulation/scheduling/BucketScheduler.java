@@ -182,7 +182,7 @@ public class BucketScheduler<ID extends EntityID, Content> {
         this.wallClock = Objects.requireNonNull(wallClock, "wallClock");
         this.entity = new BucketSchedulerEntity(barrier, checkpointCallback, physicsCallback, controller,
                                                 new ControllerTime(wallClock), pollLock);
-        Kairos.setController(controller);
+        controllerThreads.bind();
 
         log.debug("Created BucketScheduler with event-driven advancement");
     }
@@ -256,9 +256,14 @@ public class BucketScheduler<ID extends EntityID, Content> {
      * is left running, for its maker to stop. On return none of this scheduler's polls is queued or being evaluated, so
      * the controller may be stopped as far as this scheduler goes ({@link EventChain}); a sharer's polls are not waited
      * for. A poll that takes over two seconds is not waited for, nor is any poll by a call made on a thread the
-     * controller's events run on, from one of its events or a listener callback made there. An event that was running
-     * or blocked when this scheduler was built is known as one of them only while it has the controller bound, and an
-     * event of another controller that has this one bound may be taken for one ({@link ControllerThreads}).
+     * controller's events run on, from one of its events or a listener callback made there.
+     * <p>
+     * The constructor leaves the controller bound to the calling thread, which does not make an event of another
+     * controller that builds the scheduler one of this controller's: a call made in it waits. Two cases are told
+     * wrongly ({@link ControllerThreads}). An event of this controller that was running or blocked when the scheduler
+     * was built, and has another controller bound, now or when it built the scheduler, is not known: the call holds the
+     * controller for the two seconds it waits and returns with the poll queued. An event of another controller that has
+     * bound this one itself is taken for one of this one's: the call does not wait.
      */
     public void shutdown() {
         synchronized (this) {

@@ -366,6 +366,38 @@ class VolumeAnimatorCloseTest {
         }
     }
 
+    /**
+     * The constructor binds the animator's controller to the thread that calls it. An event of another controller that
+     * builds an animator is not thereby taken for an event of the animator's controller: close() made in it waits for
+     * the frames, stops the controller before it returns, and takes the binding off.
+     */
+    @Test
+    void closeInTheEventOfAnotherControllerThatBuiltTheAnimatorWaitsForItsFrames() throws Exception {
+        var other = new RealTimeController("va-others-event");
+        var stoppedAt = new AtomicReference<Long>();
+        var bound = new AtomicReference<Controller>();
+        var closed = new CountDownLatch(1);
+        other.start();
+        try {
+            other.submit(() -> {
+                var animator = new VolumeAnimator("va-built-in-others-event-" + System.nanoTime());
+                var controller = (RealTimeController) Kairos.queryController(); // the constructor bound it
+                animator.setStopWaitForTesting(Duration.ofSeconds(120));
+                animator.start();
+                animator.close();
+                stoppedAt.set(controller.getSimulationEnd());
+                bound.set(Kairos.queryController());
+                closed.countDown();
+            });
+
+            assertTrue(closed.await(60, TimeUnit.SECONDS));
+            assertNull(bound.get(), "close() left the binding the constructor made");
+            assertTrue(stoppedAt.get() > 0, "close() returned before the controller was stopped");
+        } finally {
+            other.close();
+        }
+    }
+
     /** close() takes off the binding to its own controller only. */
     @Test
     void closeLeavesAnotherControllersBindingAlone() throws Exception {

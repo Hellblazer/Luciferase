@@ -23,6 +23,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Supplier;
 
 import static org.assertj.core.api.Assertions.*;
 import static org.awaitility.Awaitility.await;
@@ -974,8 +975,9 @@ class BucketSchedulerEventDrivenTest {
     }
 
     /**
-     * Today's limit: while an event of another controller has this one bound, and no event of this one has started on
-     * its thread, shutdown() there is taken for one on this controller's thread and does not wait for the queued poll.
+     * Today's limit: while an event of another controller has bound this one itself, and no event of this one has
+     * started on its thread, shutdown() there is taken for one on this controller's thread and does not wait for the
+     * queued poll.
      */
     @Test
     void shutdownInAnotherControllersEventThatHasThisOneBoundDoesNotWaitForTheQueuedPoll() throws Exception {
@@ -1005,6 +1007,155 @@ class BucketSchedulerEventDrivenTest {
             assertThat(returned.await(HANG_GUARD.toSeconds(), TimeUnit.SECONDS)).as("shutdown() waited for the poll")
                                                                                .isTrue();
             assertThat(checkpointed).as("the poll was still queued").isEmpty();
+        } finally {
+            release.countDown();
+            other.close();
+        }
+    }
+
+    /**
+     * The constructor leaves the controller bound to the thread that calls it. An event of another controller that
+     * builds a scheduler is not thereby taken for an event of this one: shutdown() made in it waits for the queued
+     * poll.
+     */
+    @Test
+    void shutdownInTheEventOfAnotherControllerThatBuiltTheSchedulerWaitsForTheQueuedPoll() throws Exception {
+        var bound = Duration.ofMillis(500);
+
+        var waited = shutdownTimeInAnotherControllersEvent(bound, () -> newScheduler(processed::add));
+
+        // A lower bound: a shutdown that waited for the poll took at least the wait it was given
+        assertThat(waited).as("shutdown() did not wait for the queued poll").isGreaterThanOrEqualTo(bound.toNanos());
+    }
+
+    /**
+     * A second scheduler built by the same event finds this controller bound already, by the first one's constructor.
+     * The event is another controller's all the same.
+     */
+    @Test
+    void shutdownOfASecondSchedulerBuiltInAnotherControllersEventWaitsForTheQueuedPoll() throws Exception {
+        var bound = Duration.ofMillis(500);
+
+        var waited = shutdownTimeInAnotherControllersEvent(bound, () -> {
+            newScheduler(processed::add); // leaves this controller bound to the event
+            return newScheduler(processed::add);
+        });
+
+        assertThat(waited).as("shutdown() did not wait for the queued poll").isGreaterThanOrEqualTo(bound.toNanos());
+    }
+
+    /**
+     * How long shutdown() takes in an event of another controller, for the scheduler {@code build} makes there, while
+     * this controller is held so that the poll queued on it cannot run.
+     */
+    private long shutdownTimeInAnotherControllersEvent(
+    Duration stopWait, Supplier<BucketScheduler<TestEntityID, TestEntityState>> build) throws Exception {
+        scheduler.shutdown();
+        scheduler = null;
+        var other = new RealTimeController("EventDrivenTestOther");
+        var waited = new AtomicLong();
+        var held = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var returned = new CountDownLatch(1);
+        controller.start();
+        other.start();
+        try {
+            controller.submit(() -> {
+                held.countDown();
+                hold(release); // the poll queued behind this one cannot run
+            });
+            assertThat(held.await(HANG_GUARD.toSeconds(), TimeUnit.SECONDS)).isTrue();
+            other.submit(() -> {
+                var built = build.get();
+                built.setStopWaitForTesting(stopWait);
+                built.start();
+                var from = System.nanoTime();
+                built.shutdown();
+                waited.set(System.nanoTime() - from);
+                returned.countDown();
+            });
+
+            assertThat(returned.await(HANG_GUARD.toSeconds(), TimeUnit.SECONDS)).isTrue();
+            return waited.get();
+        } finally {
+            release.countDown();
+            other.close();
+        }
+    }
+
+    /**
+     * The other side of that: an event of this controller which has another one bound when it builds a scheduler cannot
+     * be told from an event of that other one. shutdown() made in it holds the controller for the wait it is given, and
+     * returns with the poll queued.
+     */
+    @Test
+    void shutdownInAnEventThatHadAnotherControllerBoundWhenItBuiltTheSchedulerWaitsOutItsBound() throws Exception {
+        scheduler.shutdown();
+        scheduler = null;
+        var other = new RealTimeController("EventDrivenTestOther"); // bound only, never started
+        var waited = new AtomicLong();
+        var returned = new CountDownLatch(1);
+        var bound = Duration.ofMillis(500);
+        controller.start();
+        try {
+            controller.submit(() -> {
+                Kairos.setController(other);
+                var built = newScheduler(processed::add);
+                built.setStopWaitForTesting(bound);
+                built.start();
+                var from = System.nanoTime();
+                built.shutdown();
+                waited.set(System.nanoTime() - from);
+                returned.countDown();
+            });
+
+            assertThat(returned.await(HANG_GUARD.toSeconds(), TimeUnit.SECONDS)).isTrue();
+            assertThat(waited.get()).as("shutdown() knew the event for this controller's")
+                                    .isGreaterThanOrEqualTo(bound.toNanos());
+        } finally {
+            other.close();
+        }
+    }
+
+    /**
+     * An event that was taken for another controller's does not mark its thread for good: once an event of this
+     * controller has been seen to start there, a scheduler built while a later one runs knows that one for this
+     * controller's.
+     */
+    @Test
+    void shutdownInALaterEventOfTheThreadKnowsItAgain() throws Exception {
+        scheduler.shutdown();
+        scheduler = null;
+        var other = new RealTimeController("EventDrivenTestOther"); // bound only, never started
+        var later = new AtomicReference<BucketScheduler<TestEntityID, TestEntityState>>();
+        var builtOn = new AtomicReference<Thread>();
+        var shutOn = new AtomicReference<Thread>();
+        var held = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var returned = new CountDownLatch(1);
+        controller.start();
+        try {
+            controller.submit(() -> {
+                builtOn.set(Thread.currentThread());
+                Kairos.setController(other);
+                newScheduler(processed::add); // takes this thread for another controller's, and listens from here on
+            });
+            controller.submit(() -> {
+                shutOn.set(Thread.currentThread());
+                held.countDown();
+                hold(release);
+                later.get().start(); // queues the first poll, which runs only once this event has returned
+                later.get().shutdown();
+                returned.countDown();
+            });
+            assertThat(held.await(HANG_GUARD.toSeconds(), TimeUnit.SECONDS)).isTrue();
+            later.set(newScheduler(processed::add)); // has not seen the running event start
+            later.get().setStopWaitForTesting(HANG_GUARD.multipliedBy(2));
+            release.countDown();
+
+            assertThat(returned.await(HANG_GUARD.toSeconds(), TimeUnit.SECONDS)).as("shutdown() held the controller")
+                                                                               .isTrue();
+            assertThat(shutOn.get()).as("the premise: both events ran on one thread").isSameAs(builtOn.get());
         } finally {
             release.countDown();
             other.close();
