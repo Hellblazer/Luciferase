@@ -26,6 +26,7 @@ import com.hellblazer.luciferase.lucien.entity.SequentialLongIDGenerator;
 import com.hellblazer.luciferase.lucien.tetree.Tetree;
 import com.hellblazer.luciferase.lucien.tetree.TetreeKey;
 import com.hellblazer.luciferase.common.time.Clock;
+import com.hellblazer.luciferase.simulation.tick.ControllerThreads;
 import com.hellblazer.luciferase.simulation.tick.EventChain;
 import com.hellblazer.primeMover.annotations.Entity;
 import com.hellblazer.primeMover.annotations.NonEvent;
@@ -82,9 +83,11 @@ public class VolumeAnimator implements AutoCloseable {
     private final List<EventChain> unended = new ArrayList<>(); // runs with a frame maybe queued; guarded by this
     private final Clock wallClock = Clock.system(); // for waits on other threads, which setClock() must not stop
     private static final Duration STOP_WAIT = Duration.ofSeconds(2);
+    private volatile Duration stopWait = STOP_WAIT;
 
     private final Tetree<LongEntityID, Void> index;
     private final RealTimeController         controller;
+    private final ControllerThreads          controllerThreads;
     private final AnimationFrame             frame = new AnimationFrame(100);
 
     /**
@@ -99,6 +102,11 @@ public class VolumeAnimator implements AutoCloseable {
         frame.lastActive = clock.nanoTime();
     }
 
+    /** Package-private seam: how long {@link #close()} waits for the frames of each run. */
+    void setStopWaitForTesting(Duration wait) {
+        stopWait = wait;
+    }
+
     /**
      * Create VolumeAnimator.
      *
@@ -106,6 +114,7 @@ public class VolumeAnimator implements AutoCloseable {
      */
     public VolumeAnimator(String name) {
         this.controller = new RealTimeController(name);
+        this.controllerThreads = ControllerThreads.of(controller);
         this.index = new Tetree<>(new SequentialLongIDGenerator(), 16, (byte) 21);
         Kairos.setController(controller);
     }
@@ -140,7 +149,7 @@ public class VolumeAnimator implements AutoCloseable {
             return;
         }
         bindingThread = Thread.currentThread();
-        var run = new EventChain(controller::getTotalEvents, wallClock);
+        var run = new EventChain(controller::getTotalEvents, controllerThreads::isCurrent, wallClock);
         unended.removeIf(EventChain::hasEnded);
         unended.add(run);
         chain = run;
@@ -155,8 +164,8 @@ public class VolumeAnimator implements AutoCloseable {
      * <p>
      * The controller is stopped once no frame is queued on it or being evaluated: its {@code stop()} does not wait for
      * the event being evaluated, and drops a queued frame, whose run would then never end ({@link EventChain}). This
-     * waits up to two seconds per pending run for that; after that, a thread of its own stops the controller when the
-     * frames have ended. Events of the caller's own on this controller are not waited for.
+     * waits up to two seconds per pending run for that, and not at all on the controller's own thread, from an event or
+     * a listener of it; after that, a thread of its own stops the controller when the frames have ended. Events of the caller's own on this controller are not waited for.
      * <p>
      * <b>Precondition:</b> must be called on the same thread that called {@link #start()}.
      * The Kairos controller binding is thread-local; only the thread that set it can clear it.
@@ -190,7 +199,7 @@ public class VolumeAnimator implements AutoCloseable {
     private void stopController(List<EventChain> runs) {
         var ended = true;
         for (var run : runs) {
-            ended &= run.awaitEnd(STOP_WAIT);
+            ended &= run.awaitEnd(stopWait);
         }
         if (ended) {
             controller.stop();

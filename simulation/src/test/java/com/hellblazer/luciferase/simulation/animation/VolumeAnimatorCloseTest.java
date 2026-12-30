@@ -259,6 +259,34 @@ class VolumeAnimatorCloseTest {
         }
     }
 
+    /** A close on the controller's thread before the first frame cannot wait there for that frame. */
+    @Test
+    void closeOnTheControllersThreadBeforeTheFirstFrameDoesNotWaitForIt() throws Exception {
+        var animator = new VolumeAnimator("va-early-close-" + System.nanoTime());
+        var controller = VolumeAnimatorTestAccessor.getController(animator);
+        animator.setStopWaitForTesting(Duration.ofSeconds(120));
+        var returned = new CountDownLatch(1);
+        try {
+            controller.start();
+
+            controller.submit(() -> {
+                animator.start(); // queues the first frame, which runs only once this event has returned
+                animator.close();
+                returned.countDown();
+            });
+
+            assertTrue(returned.await(60, TimeUnit.SECONDS), "close() held the controller's thread");
+            var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60);
+            while (controller.getSimulationEnd() == 0) {
+                assertTrue(System.nanoTime() < deadline, "the controller was left running");
+                Thread.sleep(2);
+            }
+            assertEquals(0, animator.getFrame().getFrameCount());
+        } finally {
+            Kairos.setController(null); // the constructor bound it here
+        }
+    }
+
     @Test
     void kairosBindingClearedAfterClose() {
         // Kairos.setController is ThreadLocal. After close(), calling thread's binding == null.

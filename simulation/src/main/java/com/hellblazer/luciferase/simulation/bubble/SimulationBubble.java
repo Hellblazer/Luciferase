@@ -14,6 +14,7 @@ import com.hellblazer.luciferase.simulation.behavior.FlockingBehavior;
 import com.hellblazer.luciferase.simulation.config.SimulationMetrics;
 import com.hellblazer.luciferase.simulation.config.WorldBounds;
 import com.hellblazer.luciferase.common.time.Clock;
+import com.hellblazer.luciferase.simulation.tick.ControllerThreads;
 import com.hellblazer.luciferase.simulation.tick.ControllerTime;
 import com.hellblazer.luciferase.simulation.tick.EventChain;
 import com.hellblazer.primeMover.annotations.Entity;
@@ -120,6 +121,7 @@ public class SimulationBubble {
     private       volatile boolean         running = false;
     private       volatile EventChain      chain;       // the ticks of the last start()
     private final AtomicReference<Event>   evaluating = new AtomicReference<>(); // the event being evaluated
+    private final ControllerThreads        controllerThreads;
     private       volatile Duration        stopWait = Duration.ofSeconds(2);
     private       volatile Consumer<com.hellblazer.primeMover.controllers.RealTimeController> controllerStop =
     com.hellblazer.primeMover.controllers.RealTimeController::stop;
@@ -194,6 +196,7 @@ public class SimulationBubble {
         this.controllerTime = new ControllerTime(wallClock);
         this.controller = new com.hellblazer.primeMover.controllers.RealTimeController("SimBubble-" + bubble.id());
         this.entity = new SimulationBubbleEntity(tickIntervalMs);
+        this.controllerThreads = ControllerThreads.of(controller);
         watchEvents();
 
         log.debug("Created SimulationBubble: bubble={}, tickIntervalMs={}, worldBounds={}",
@@ -260,7 +263,7 @@ public class SimulationBubble {
             return;
         }
         running = true;
-        var run = new EventChain(controller::getTotalEvents, wallClock);
+        var run = new EventChain(controller::getTotalEvents, controllerThreads::isCurrent, wallClock);
         chain = run;
 
         // The event goes to the controller bound to the posting thread, which belongs to the caller
@@ -317,7 +320,9 @@ public class SimulationBubble {
      * a second off, which the stop then drops. This waits up to two seconds for that,
      * after {@link #stop()} has waited up to two seconds for a tick in flight. Where neither holds by then, as with a
      * tick interval of a few seconds or a tick still running, a thread of its own stops the controller when one does.
-     * Called from within a tick, this leaves all of that to another thread.
+     * Called from within a tick, this leaves all of that to another thread; called from another event or a listener of
+     * the controller, it does not wait there and leaves the controller to such a thread too, unless the queued tick is
+     * far off.
      * <p>
      * Releases the EnhancedBubble's ghost coordinator and owned controller via bubble.close().
      * EnhancedBubble.close() is idempotent; safe to call even if caller also closes the bubble.

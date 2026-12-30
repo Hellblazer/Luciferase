@@ -12,6 +12,7 @@ import com.hellblazer.luciferase.simulation.distributed.network.BubbleNetworkCha
 import com.hellblazer.luciferase.simulation.distributed.network.GrpcBubbleNetworkChannel;
 import com.hellblazer.luciferase.simulation.entity.EntityType;
 import com.hellblazer.luciferase.simulation.events.EntityDepartureEvent;
+import com.hellblazer.luciferase.simulation.tick.ControllerThreads;
 import com.hellblazer.luciferase.simulation.tick.EventChain;
 import com.hellblazer.primeMover.annotations.Entity;
 import com.hellblazer.primeMover.annotations.NonEvent;
@@ -189,8 +190,9 @@ public class TwoNodeExample {
             startCommandReader(nodeName, bubble);
 
             Kairos.setController(controller);
+            var controllerThreads = ControllerThreads.of(controller);
             controller.start();
-            var ticks = new EventChain(controller::getTotalEvents, CLOCK);
+            var ticks = new EventChain(controller::getTotalEvents, controllerThreads::isCurrent, CLOCK);
             entity.simulationTick(ticks);
 
             log.info("[{}] Simulation running at 20 TPS", nodeName);

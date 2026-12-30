@@ -29,7 +29,8 @@ class EventChainTest {
     @BeforeEach
     void setUp() {
         controller = new RealTimeController("EventChainTest");
-        chain = new EventChain(controller::getTotalEvents, Clock.system());
+        chain = new EventChain(controller::getTotalEvents, ControllerThreads.of(controller)::isCurrent,
+                               Clock.system());
     }
 
     @AfterEach

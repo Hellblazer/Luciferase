@@ -769,4 +769,23 @@ class BucketSchedulerEventDrivenTest {
         assertThat(processed).containsExactly(1L, 2L);
         assertThat(uncaught).isEmpty();
     }
+
+    /** A shutdown on the controller's thread before the first poll cannot wait there for that poll. */
+    @Test
+    void shutdownOnTheControllersThreadBeforeTheFirstPollDoesNotWaitForIt() throws Exception {
+        scheduler.setStopWaitForTesting(HANG_GUARD.multipliedBy(2));
+        var returned = new CountDownLatch(1);
+        controller.start();
+
+        controller.submit(() -> {
+            scheduler.start(); // queues the first poll, which runs only once this event has returned
+            scheduler.shutdown();
+            returned.countDown();
+        });
+
+        assertThat(returned.await(HANG_GUARD.toSeconds(), TimeUnit.SECONDS))
+            .as("shutdown() held the controller's thread").isTrue();
+        assertThat(processed).isEmpty();
+        assertThat(uncaught).isEmpty();
+    }
 }

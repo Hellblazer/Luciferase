@@ -1006,6 +1006,28 @@ class SimulationBubbleTest {
         assertEquals(0, simulation.getMetrics().getTotalTicks());
     }
 
+    /** A shutdown on the controller's thread before the first tick cannot wait there for that tick. */
+    @Test
+    void shutdownOnTheControllersThreadBeforeTheFirstTickDoesNotWaitForIt() throws Exception {
+        simulation = new SimulationBubble(bubble, new RandomWalkBehavior(new Random(42), 5.0f, 10.0f, 0.1f,
+                                                                         WorldBounds.DEFAULT), 16L);
+        var stops = countControllerStops(simulation);
+        simulation.setStopWaitForTesting(Duration.ofSeconds(120));
+        var controller = simulation.getController();
+        var returned = new CountDownLatch(1);
+        controller.start();
+
+        controller.submit(() -> {
+            simulation.start(); // queues the first tick, which runs only once this event has returned
+            simulation.shutdown();
+            returned.countDown();
+        });
+
+        assertTrue(returned.await(60, TimeUnit.SECONDS), "shutdown() held the controller's thread");
+        await().atMost(Duration.ofSeconds(60)).until(() -> stops.get() == 1);
+        assertEquals(0, simulation.getMetrics().getTotalTicks());
+    }
+
     private static AtomicInteger countControllerStops(SimulationBubble bubble) {
         var stops = new AtomicInteger();
         bubble.setControllerStopForTesting(controller -> {

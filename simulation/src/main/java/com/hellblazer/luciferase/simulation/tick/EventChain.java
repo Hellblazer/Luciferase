@@ -8,6 +8,7 @@ import java.util.Objects;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.LockSupport;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.BooleanSupplier;
 import java.util.function.LongSupplier;
 
 /**
@@ -32,19 +33,23 @@ import java.util.function.LongSupplier;
  */
 public final class EventChain {
 
-    private final LongSupplier evaluated;
-    private final Clock       clock;
-    private volatile boolean  stopped;
-    private volatile Thread   evaluating;       // the thread the last event of the chain to run was evaluated on
-    private volatile long     endedAt   = -1;   // the events counted when the last one ran; -1 before that
+    private final LongSupplier    evaluated;
+    private final BooleanSupplier onControllerThread;
+    private final Clock           clock;
+    private volatile boolean      stopped;
+    private volatile long         endedAt = -1;   // the events counted when the last one ran; -1 before that
 
     /**
-     * @param evaluated the controller's {@code getTotalEvents()}: an event is counted once, when its evaluation first
-     *                  returns or throws, which for one that blocks is when it blocks
-     * @param clock     what the waits for the chain are timed by: its {@code nanoTime()} must advance with real time
+     * @param evaluated          the controller's {@code getTotalEvents()}: an event is counted once, when its evaluation
+     *                           first returns or throws, which for one that blocks is when it blocks
+     * @param onControllerThread whether the caller is on a thread the controller's events run on, as
+     *                           {@link ControllerThreads#isCurrent()} answers
+     * @param clock              what the waits for the chain are timed by: its {@code nanoTime()} must advance with real
+     *                           time
      */
-    public EventChain(LongSupplier evaluated, Clock clock) {
+    public EventChain(LongSupplier evaluated, BooleanSupplier onControllerThread, Clock clock) {
         this.evaluated = Objects.requireNonNull(evaluated, "evaluated");
+        this.onControllerThread = Objects.requireNonNull(onControllerThread, "onControllerThread");
         this.clock = Objects.requireNonNull(clock, "clock");
     }
 
@@ -58,7 +63,6 @@ public final class EventChain {
             end();
             return false;
         }
-        evaluating = Thread.currentThread();
         return true;
     }
 
@@ -90,16 +94,15 @@ public final class EventChain {
      * short; the caller finds itself interrupted afterwards.
      *
      * @param bound how long to wait at most
-     * @return {@link #hasEnded()}: false if the chain has not ended after {@code bound}, or if the caller is on the
-     * thread that evaluated the chain's last event, as every event of its controller is until one blocks: the chain
-     * cannot go on while such a caller waits
+     * @return {@link #hasEnded()}: false if the chain has not ended after {@code bound}, or, at once, if the caller is
+     * on a thread the controller's events run on: the chain cannot go on while such a caller waits
      */
     public boolean awaitEnd(Duration bound) {
         var deadline = clock.nanoTime() + bound.toNanos();
         var interrupted = false;
         try {
             while (!hasEnded()) {
-                if (evaluating == Thread.currentThread() || clock.nanoTime() - deadline >= 0) {
+                if (onControllerThread.getAsBoolean() || clock.nanoTime() - deadline >= 0) {
                     return false;
                 }
                 LockSupport.parkNanos(100_000);

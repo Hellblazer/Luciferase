@@ -4,6 +4,7 @@ package com.hellblazer.luciferase.simulation.examples;
 import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.simulation.behavior.PreyBehavior;
 import com.hellblazer.luciferase.simulation.bubble.EnhancedBubble;
+import com.hellblazer.luciferase.simulation.tick.ControllerThreads;
 import com.hellblazer.luciferase.simulation.tick.EventChain;
 import com.hellblazer.luciferase.simulation.tick.EventEnds;
 import com.hellblazer.primeMover.controllers.RealTimeController;
@@ -51,7 +52,8 @@ class TwoNodeExampleShutdownTest {
             var bubble = new EnhancedBubble(UUID.randomUUID(), (byte) 10, 50);
             var entity = new TwoNodeExample.SimulationEntity("Node1", bubble, new ConcurrentHashMap<>(), behavior,
                                                              null, UUID.randomUUID());
-            var ticks = new EventChain(controller::getTotalEvents, Clock.system());
+            var ticks = new EventChain(controller::getTotalEvents, ControllerThreads.of(controller)::isCurrent,
+                                       Clock.system());
             Kairos.setController(controller);
             var ends = EventEnds.of(controller); // of the one tick posted here
             controller.start();
