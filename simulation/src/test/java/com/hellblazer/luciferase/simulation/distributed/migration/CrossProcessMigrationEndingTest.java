@@ -37,9 +37,14 @@ import org.junit.jupiter.api.io.TempDir;
 import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
+import java.lang.reflect.Field;
 import java.nio.file.Path;
 
+import java.util.Collection;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -53,6 +58,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
+import java.util.stream.Stream;
 
 import static com.hellblazer.luciferase.simulation.distributed.migration.MigrationAwait.await;
 import static org.junit.jupiter.api.Assertions.*;
@@ -97,6 +103,7 @@ class CrossProcessMigrationEndingTest {
 
     @AfterEach
     void tearDown() throws Exception {
+        migration.setStopWaitForTesting(1_000L); // a test that failed may have left it long, with a caller never told
         migration.stop();
         for (var closeable : closeAfter) {
             closeable.close();
@@ -196,7 +203,7 @@ class CrossProcessMigrationEndingTest {
         var stopper = new Thread(migration::stop, "stopper");
         stopper.start();
         try {
-            poll(() -> stopper.getState() == Thread.State.TERMINATED || waitsOnAFuture(stopper));
+            poll(() -> stopper.getState() == Thread.State.TERMINATED || waitsForCallers(stopper));
             assertTrue(stopper.isAlive(), "stop waits for the migration that is running");
         } finally {
             release.countDown();
@@ -227,11 +234,17 @@ class CrossProcessMigrationEndingTest {
         var stopper = new Thread(migration::stop, "stopper");
         stopper.start();
         try {
-            poll(() -> waitsOnAFuture(stopper));
+            poll(() -> waitsForCallers(stopper) || !stopper.isAlive());
+            var told = toldOf(ENTITY);
+            assertTrue(told.getNumberOfDependents() > 0, "stop() waits for the callers to have been told");
+
             release.countDown();
             assertTrue(telling.await(60, TimeUnit.SECONDS));
-            stopper.join(TimeUnit.SECONDS.toMillis(2)); // a stop() that does not wait is over long before this
-            assertTrue(stopper.isAlive() || future.isDone(), "stop returned before the first caller was told");
+
+            // neither can change until carryOn: a stop() registered on an incomplete future is waiting
+            assertFalse(told.isDone(), "not every caller has been told");
+            assertFalse(future.isDone(), "the premise: the first caller is still to be told");
+            assertTrue(stopper.isAlive(), "stop returned before the first caller was told");
         } finally {
             release.countDown();
             carryOn.countDown();
@@ -263,7 +276,7 @@ class CrossProcessMigrationEndingTest {
         try {
             release.countDown();
             // either stop() returns, or it is seen waiting on a future
-            poll(() -> returned.getCount() == 0 || telling.get() != null && blockedInGet(telling.get()));
+            poll(() -> returned.getCount() == 0 || telling.get() != null && waitsForCallers(telling.get()));
             assertEquals(0, returned.getCount(), "stop() waited for the attempt whose callback called it");
             poll(future::isDone); // told when the callback returns
             assertTrue(future.get().success());
@@ -363,15 +376,18 @@ class CrossProcessMigrationEndingTest {
         new Thread(migration::triggerOrphanCleanupForTesting, "orphan-pass").start();
         var outside = new Thread(migration::stop, "stopper");
         try {
-            poll(() -> telling.get() != null && blockedInGet(telling.get()));
+            poll(() -> telling.get() != null && waitsForCallers(telling.get()));
+            var told = toldOf(OTHER_ENTITY);
+            assertEquals(0, told.getNumberOfDependents(), "the premise: the call from the callback passes it over");
             outside.start();
-            poll(() -> blockedInGet(outside));
+            poll(() -> waitsForCallers(outside) || !outside.isAlive());
+            assertTrue(told.getNumberOfDependents() > 0, "stop() from outside waits for that migration too");
 
             letRunningGo.countDown();
             assertTrue(stopReturned.await(60, TimeUnit.SECONDS));
-            outside.join(TimeUnit.SECONDS.toMillis(2)); // a stop() that does not wait is over long before this
 
-            assertTrue(outside.isAlive() || queued.isDone(), "stop returned with a caller still to be told");
+            assertFalse(told.isDone(), "the premise: a caller is still to be told");
+            assertTrue(outside.isAlive(), "stop returned with a caller still to be told");
         } finally {
             letRunningGo.countDown();
             letQueuedGo.countDown();
@@ -510,9 +526,9 @@ class CrossProcessMigrationEndingTest {
     }
 
     /**
-     * migrate() leaves the coordinator's controller bound to its caller. An event of another controller that calls it
-     * and then stop() is not thereby taken for one of the coordinator's: stop() waits for the controller there as on
-     * any other thread, and has stopped it when it returns.
+     * An event of another controller that has the coordinator's controller bound, and calls stop(), is not thereby
+     * taken for one of the coordinator's: stop() waits for the controller there as on any other thread, and has stopped
+     * it when it returns.
      */
     @Test
     void stopFromAnotherControllersEventWaitsForTheController() throws Exception {
@@ -521,6 +537,7 @@ class CrossProcessMigrationEndingTest {
         var release = new CountDownLatch(1);
         controller().submit(() -> block(held, release));
         assertTrue(held.await(60, TimeUnit.SECONDS));
+        var coordinators = controller();
         var other = new RealTimeController("stop-from-another");
         closeAfter.add(other);
         other.start();
@@ -530,6 +547,7 @@ class CrossProcessMigrationEndingTest {
         try {
             other.submit(() -> {
                 migration.migrate(ENTITY, a, b);
+                Kairos.setController(coordinators);
                 stopping.set(Thread.currentThread());
                 migration.stop();
                 runningOnReturn.set(migration.isControllerRunningForTesting());
@@ -544,6 +562,275 @@ class CrossProcessMigrationEndingTest {
 
         assertTrue(returned.await(60, TimeUnit.SECONDS));
         assertFalse(runningOnReturn.get(), "stop() returned with the controller running");
+    }
+
+    // ---- what stop() does not wait for, it does not answer wrongly ----
+
+    /**
+     * An ended migration has left the count before its callers are told. A stop() made then waits for them all the
+     * same.
+     */
+    @Test
+    void stopMadeWhileAnEndedMigrationsCallersAreBeingToldWaitsForThem() throws Exception {
+        migration.setStopWaitForTesting(60_000L);
+        var inAdd = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        b.onAdd = () -> block(inAdd, release);
+        var id = UUID.randomUUID();
+        var future = migration.migrate(id, ENTITY, a, b);
+        assertTrue(inAdd.await(60, TimeUnit.SECONDS));
+        var telling = new CountDownLatch(1);
+        var carryOn = new CountDownLatch(1);
+        migration.migrate(id, ENTITY, a, b).whenComplete((result, exception) -> block(telling, carryOn));
+        var stopper = new Thread(migration::stop, "stopper");
+        try {
+            release.countDown();
+            assertTrue(telling.await(60, TimeUnit.SECONDS));
+            assertEquals(0, migration.getActiveEntityCount(), "the premise: it has ended");
+            assertFalse(future.isDone(), "the premise: the first caller is still to be told");
+
+            stopper.start();
+            poll(() -> waitsForCallers(stopper) || !stopper.isAlive());
+
+            assertTrue(stopper.isAlive(), "stop returned with a caller still to be told");
+            assertTrue(toldOf(ENTITY).getNumberOfDependents() > 0, "it waits for the callers to have been told");
+        } finally {
+            release.countDown();
+            carryOn.countDown();
+        }
+        stopper.join(TimeUnit.SECONDS.toMillis(60));
+        assertTrue(future.isDone());
+    }
+
+    /** A repeat of a migration whose own event stopped the coordinator gets the result the first caller gets. */
+    @Test
+    void aRepeatOfAMigrationWhoseEventCalledStopGetsItsRealResult() throws Exception {
+        migration.setStopWaitForTesting(90_000L);
+        migration.setControllerStopWaitForTesting(90_000L);
+        var inAdd = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var returned = new CountDownLatch(1);
+        b.onAdd = () -> {
+            block(inAdd, release);
+            migration.stop();
+            returned.countDown();
+        };
+        var id = UUID.randomUUID();
+        var future = migration.migrate(id, ENTITY, a, b);
+        assertTrue(inAdd.await(60, TimeUnit.SECONDS));
+        var repeat = migration.migrate(id, ENTITY, a, b);
+        release.countDown();
+
+        assertTrue(returned.await(40, TimeUnit.SECONDS), "stop() waited for the migration that called it");
+        assertTrue(future.get(30, TimeUnit.SECONDS).success(), "the first caller: " + future.join().reason());
+        assertTrue(repeat.get(30, TimeUnit.SECONDS).success(), "the repeat: " + repeat.join().reason());
+    }
+
+    /**
+     * An event that calls stop() and then does not return tells nobody. The thread that is to stop the controller gives
+     * up on it after stop()'s wait: its callers get an unknown outcome and the controller is stopped.
+     */
+    @Test
+    void anEventThatCallsStopAndDoesNotReturnHasItsCallersAnsweredAfterTheBound() throws Exception {
+        var bound = 500L;
+        migration.setStopWaitForTesting(bound);
+        var inAdd = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var returned = new CountDownLatch(1);
+        var eventMayEnd = new CountDownLatch(1);
+        var stopCalledAt = new AtomicLong();
+        b.onAdd = () -> {
+            block(inAdd, release);
+            stopCalledAt.set(System.nanoTime());
+            migration.stop();
+            block(returned, eventMayEnd);
+        };
+        var id = UUID.randomUUID();
+        var future = migration.migrate(id, ENTITY, a, b);
+        assertTrue(inAdd.await(60, TimeUnit.SECONDS));
+        var repeat = migration.migrate(id, ENTITY, a, b);
+        var answeredAt = new AtomicLong();
+        var answered = future.whenComplete((result, exception) -> answeredAt.set(System.nanoTime()));
+        release.countDown();
+        try {
+            assertTrue(returned.await(30, TimeUnit.SECONDS), "stop() waited for the migration that called it");
+
+            answered.get(30, TimeUnit.SECONDS);
+            repeat.get(30, TimeUnit.SECONDS);
+            assertUnknown(future, MigrationResult.OUTCOME_UNKNOWN_STOPPED);
+            assertUnknown(repeat, MigrationResult.OUTCOME_UNKNOWN_STOPPED);
+            // a lower bound, which a slow host cannot fail
+            assertTrue(answeredAt.get() - stopCalledAt.get() >= TimeUnit.MILLISECONDS.toNanos(bound),
+                       "answered before the wait had passed");
+            poll(() -> !migration.isControllerRunningForTesting());
+        } finally {
+            eventMayEnd.countDown();
+        }
+        poll(() -> migration.getActiveEntityCount() == 0);
+
+        var later = migration.migrate(id, ENTITY, a, b);
+        assertTrue(later.isDone() && later.join().success(), "its real outcome was recorded: " + later);
+    }
+
+    /**
+     * A stop() made from one caller's callback passes its attempt over. A repeat still to be told is told the recorded
+     * result, not that the outcome is unknown.
+     */
+    @Test
+    void stopFromOneCallersCallbackLeavesTheOtherCallersTheRealResult() throws Exception {
+        migration.setStopWaitForTesting(90_000L);
+        var inAdd = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        b.onAdd = () -> block(inAdd, release);
+        var id = UUID.randomUUID();
+        var future = migration.migrate(id, ENTITY, a, b);
+        assertTrue(inAdd.await(60, TimeUnit.SECONDS));
+        var pending = migration.migrate(id, ENTITY, a, b);  // told after the next caller of this id
+        var pendingWhenStopWasCalled = new AtomicBoolean();
+        var returned = new CountDownLatch(1);
+        migration.migrate(id, ENTITY, a, b).whenComplete((result, exception) -> {
+            pendingWhenStopWasCalled.set(!pending.isDone());
+            migration.stop();
+            returned.countDown();
+        });
+        release.countDown();
+
+        assertTrue(returned.await(40, TimeUnit.SECONDS), "stop() waited for the attempt whose callback called it");
+        assertTrue(pendingWhenStopWasCalled.get(), "the premise: a repeat was still to be told");
+        assertTrue(pending.get(30, TimeUnit.SECONDS).success(), "the repeat: " + pending.join().reason());
+        assertTrue(future.get(30, TimeUnit.SECONDS).success());
+    }
+
+    /**
+     * An interrupted caller waits for nothing. A repeat of a migration that has ended and is recorded still gets that
+     * result: there is nothing unknown about it.
+     */
+    @Test
+    void aStopThatDoesNotWaitStillGivesARepeatOfAnEndedMigrationItsResult() throws Exception {
+        migration.setControllerStopWaitForTesting(0);
+        var inAdd = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        b.onAdd = () -> block(inAdd, release);
+        var id = UUID.randomUUID();
+        migration.migrate(id, ENTITY, a, b);
+        assertTrue(inAdd.await(60, TimeUnit.SECONDS));
+        var pending = migration.migrate(id, ENTITY, a, b);  // told after the next caller of this id
+        var telling = new CountDownLatch(1);
+        var carryOn = new CountDownLatch(1);
+        migration.migrate(id, ENTITY, a, b).whenComplete((result, exception) -> block(telling, carryOn));
+        release.countDown();
+        assertTrue(telling.await(60, TimeUnit.SECONDS));
+        try {
+            assertFalse(pending.isDone(), "the premise: a repeat is still to be told");
+            Thread.currentThread().interrupt();
+            try {
+                migration.stop();
+            } finally {
+                Thread.interrupted();
+            }
+
+            assertTrue(pending.isDone(), "stop() ends the repeats that are pending");
+            assertTrue(pending.join().success(), "with the recorded result: " + pending.join().reason());
+        } finally {
+            carryOn.countDown();
+        }
+    }
+
+    /**
+     * A callback that the orphan pass runs calls stop() while the migration's event waits for that callback. stop()
+     * does not wait for the event.
+     */
+    @Test
+    void stopFromACallbackOfTheOrphanPassDoesNotWaitForTheRunningEvent() throws Exception {
+        migration.setControllerStopWaitForTesting(90_000L); // longer than the wait for the callback below
+        var inAdd = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        b.onAdd = () -> block(inAdd, release);
+        var future = migration.migrate(ENTITY, a, b);
+        assertTrue(inAdd.await(60, TimeUnit.SECONDS));
+        var returned = new CountDownLatch(1);
+        future.whenComplete((result, exception) -> {
+            migration.stop();
+            returned.countDown();
+        });
+        clock.advance(ORPHAN_AGE + 1);
+        new Thread(migration::triggerOrphanCleanupForTesting, "orphan-pass").start();
+        try {
+            assertTrue(returned.await(30, TimeUnit.SECONDS), "stop() waited for the running event");
+        } finally {
+            release.countDown();
+        }
+
+        assertUnknown(future, MigrationResult.OUTCOME_UNKNOWN_ORPHANED);
+        poll(() -> !migration.isControllerRunningForTesting());
+    }
+
+    /** Noting which thread is telling allocates: the callers are answered whether or not it could. */
+    @Test
+    void theCallersAreAnsweredWhenTheTellingThreadCannotBeNoted() throws Exception {
+        var held = holdStarts();
+        var future = migration.migrate(ENTITY, a, b);
+        var attempt = attemptOf(ENTITY);
+        declared(attempt.getClass(), "tellers").set(attempt, new HashSet<Thread>() {
+            @Override
+            public boolean add(Thread thread) {
+                throw new AssertionError("injected: no memory to note the thread");
+            }
+        });
+
+        runAndWait(held.get(0));
+
+        assertTrue(future.isDone(), "the caller is left waiting");
+        assertTrue(future.join().success());
+    }
+
+    /**
+     * Another thread can take a caller's future to complete, while the thread that completed the answer goes on. So the
+     * callers count as told only once every future handed out is done, a repeat's among them.
+     */
+    @Test
+    @SuppressWarnings("unchecked")
+    void theCallersAreNotCountedAsToldWhileOneOfTheirFuturesIsPending() throws Exception {
+        var held = holdStarts();
+        var id = UUID.randomUUID();
+        var future = migration.migrate(id, ENTITY, a, b);
+        var repeat = migration.migrate(id, ENTITY, a, b);
+        var attempt = attemptOf(ENTITY);
+        var handedOut = (Collection<CompletableFuture<MigrationResult>>) fieldOf(attempt, attempt.getClass(), "views");
+        assertTrue(handedOut.contains(future), "the first caller's");
+        assertTrue(handedOut.contains(repeat), "and the repeat's");
+        var inHand = new CompletableFuture<MigrationResult>(); // stands for one another thread has yet to complete
+        handedOut.add(inHand);
+        var told = toldOf(ENTITY);
+
+        runAndWait(held.get(0));
+
+        assertTrue(future.isDone() && repeat.isDone(), "the premise: the answer has been passed on");
+        assertFalse(told.isDone(), "told with a caller's future pending");
+        inHand.complete(future.join());
+        assertTrue(told.isDone());
+    }
+
+    /** migrate() posts to the coordinator's controller and leaves the calling thread's binding as it found it. */
+    @Test
+    void migrateLeavesTheCallingThreadsControllerAsItWas() throws Exception {
+        var mine = new RealTimeController("callers-own");
+        closeAfter.add(mine);
+        var previous = Kairos.queryController();
+        try {
+            Kairos.setController(mine);
+            var moved = migration.migrate(ENTITY, a, b);
+            assertSame(mine, Kairos.queryController());
+            assertTrue(await(moved).success(), "and the migration ran");
+
+            migration.setEntityStarterForTesting(entity -> {
+                throw new IllegalStateException("injected");
+            });
+            migration.migrate(ENTITY, b, a);
+            assertSame(mine, Kairos.queryController(), "also when the start threw");
+        } finally {
+            Kairos.setController(previous);
+        }
     }
 
     @Test
@@ -586,7 +873,7 @@ class CrossProcessMigrationEndingTest {
         try {
             var future = migration.migrate(UUID.randomUUID(), ENTITY, a, b);
             assertTrue(inAdd.await(60, TimeUnit.SECONDS));
-            var ends = EventEnds.of(Kairos.getController());
+            var ends = EventEnds.of(controller());
             try {
                 migration.stop();
                 assertUnknown(future, MigrationResult.OUTCOME_UNKNOWN_STOPPED);
@@ -685,7 +972,7 @@ class CrossProcessMigrationEndingTest {
         };
         var future = migration.migrate(UUID.randomUUID(), ENTITY, a, b);
         future.handle((result, failure) -> null).get(60, TimeUnit.SECONDS);
-        var controller = Kairos.getController();
+        var controller = controller();
         awaitIdle(controller);
 
         migration.stop();
@@ -695,12 +982,19 @@ class CrossProcessMigrationEndingTest {
 
     /** A cancelled event is never evaluated, and is nothing the controller still has to do. */
     @Test
-    void theControllerIsIdleOnceItsQueuedEventIsCancelled() {
+    void theControllerIsIdleOnceItsQueuedEventIsCancelled() throws ReflectiveOperationException {
         holdStarts();
         migration.migrate(UUID.randomUUID(), ENTITY, a, b);
-        var controller = (RealTimeController) Kairos.getController();
-        var queued = controller.eventOf(TimeUnit.HOURS.toNanos(1), () -> new Asker().ask(() -> {
-        }));
+        var controller = controller();
+        var previous = Kairos.queryController();
+        Kairos.setController(controller);  // eventOf makes the call, which posts to the thread's controller
+        final Event queued;
+        try {
+            queued = controller.eventOf(TimeUnit.HOURS.toNanos(1), () -> new Asker().ask(() -> {
+            }));
+        } finally {
+            Kairos.setController(previous);
+        }
         assertFalse(isIdle(controller), "an event is queued");
 
         queued.cancel();
@@ -718,7 +1012,7 @@ class CrossProcessMigrationEndingTest {
             resumed.countDown();
         }));
         migration.migrate(UUID.randomUUID(), ENTITY, a, b);
-        var controller = Kairos.getController();
+        var controller = controller();
         assertTrue(resumed.await(60, TimeUnit.SECONDS), "what follows the call ran");
         assertTrue(resumption.get(), "the call blocked: what follows it ran in a resumption");
         awaitIdle(controller);
@@ -739,7 +1033,7 @@ class CrossProcessMigrationEndingTest {
             block(resumed, release);
         }));
         migration.migrate(UUID.randomUUID(), ENTITY, a, b);
-        var controller = Kairos.getController();
+        var controller = controller();
         try {
             assertTrue(resumed.await(60, TimeUnit.SECONDS), "what follows the call ran");
             assertTrue(resumption.get(), "the call blocked: what follows it ran in a resumption");
@@ -774,7 +1068,7 @@ class CrossProcessMigrationEndingTest {
             block(inCaller, releaseCaller);
         }));
         migration.migrate(UUID.randomUUID(), ENTITY, a, b);
-        var controller = (RealTimeController) Kairos.getController();
+        var controller = controller();
         try {
             assertTrue(inCallee.await(60, TimeUnit.SECONDS), "the callee ran");
             assertFalse(isIdle(controller), "the caller is waiting for its answer");
@@ -1384,15 +1678,24 @@ class CrossProcessMigrationEndingTest {
         return held;
     }
 
-    /**
-     * Start a held migration and wait until the controller has run it to its end, completion callbacks included.
-     * {@code migrate} left the coordinator's controller set on this thread, so the start is an event of it.
-     */
-    private static void runAndWait(CrossProcessMigration.CrossProcessMigrationEntity entity) {
-        var controller = (RealTimeController) Kairos.getController();
+    /** Start a held migration and wait until the controller has run it to its end, completion callbacks included. */
+    private void runAndWait(CrossProcessMigration.CrossProcessMigrationEntity entity)
+    throws ReflectiveOperationException {
+        var controller = controller();
         var before = controller.getTotalEvents();
-        entity.startMigration();
+        start(entity);
         poll(() -> controller.getTotalEvents() > before);
+    }
+
+    /** Post a held migration's event, as {@code migrate} does: to the coordinator's controller. */
+    private void start(CrossProcessMigration.CrossProcessMigrationEntity entity) throws ReflectiveOperationException {
+        var previous = Kairos.queryController();
+        Kairos.setController(controller());
+        try {
+            entity.startMigration();
+        } finally {
+            Kairos.setController(previous);
+        }
     }
 
     private MigrationLogPersistence useWal() throws IOException {
@@ -1460,7 +1763,7 @@ class CrossProcessMigrationEndingTest {
         }
 
         boolean parked() {
-            return thread != null && blockedInGet(thread);
+            return thread != null && waitsForCallers(thread);
         }
 
         /** End a wait that would otherwise stall the class after a failure. */
@@ -1472,36 +1775,52 @@ class CrossProcessMigrationEndingTest {
         }
     }
 
-    private static boolean waitsOnAFuture(Thread thread) {
+    /**
+     * Whether the thread is parked in {@code stop()}'s wait for callers to be told: the first frame of its stack that
+     * is not the JDK's is that method. A callback that {@code stop()} runs there has frames of its own above it.
+     */
+    private static boolean waitsForCallers(Thread thread) {
         var state = thread.getState();
         if (state != Thread.State.WAITING && state != Thread.State.TIMED_WAITING) {
             return false;
         }
         for (var frame : thread.getStackTrace()) {
-            if (frame.getClassName().equals(CompletableFuture.class.getName())) {
-                return true;
+            var name = frame.getClassName();
+            if (!name.startsWith("java.") && !name.startsWith("jdk.")) {
+                return name.equals(CrossProcessMigration.class.getName()) && frame.getMethodName().equals("awaitTold");
             }
         }
         return false;
     }
 
-    /**
-     * Whether the thread is parked in a future's {@code get}. A callback's stack holds {@link CompletableFuture} frames
-     * whatever it is waiting for, so {@link #waitsOnAFuture} cannot tell there.
-     */
-    private static boolean blockedInGet(Thread thread) {
-        var state = thread.getState();
-        if (state != Thread.State.WAITING && state != Thread.State.TIMED_WAITING) {
-            return false;
-        }
-        for (var frame : thread.getStackTrace()) {
-            if (frame.getClassName().equals(CompletableFuture.class.getName())
-                && (frame.getMethodName().equals("timedGet") || frame.getMethodName().equals("waitingGet"))) {
-                return true;
+    private static Object fieldOf(Object target, Class<?> type, String name) throws ReflectiveOperationException {
+        return declared(type, name).get(target);
+    }
+
+    private static Field declared(Class<?> type, String name) throws ReflectiveOperationException {
+        var field = type.getDeclaredField(name);
+        field.setAccessible(true);
+        return field;
+    }
+
+    /** The coordinator's attempt for the entity: tracked, or ended with its callers still being told. */
+    private Object attemptOf(String entityId) throws ReflectiveOperationException {
+        var attempts = (Map<?, ?>) fieldOf(migration, CrossProcessMigration.class, "attempts");
+        var concluding = (Set<?>) fieldOf(migration, CrossProcessMigration.class, "concluding");
+        for (var attempt : Stream.concat(attempts.values().stream(), concluding.stream()).toList()) {
+            if (entityId.equals(fieldOf(attempt, attempt.getClass(), "entityId"))) {
+                return attempt;
             }
         }
-        return false;
+        throw new AssertionError("no attempt of " + entityId);
     }
+
+    /** What {@code stop()} waits on for the entity's attempt: done once its callers' futures are. */
+    private CompletableFuture<?> toldOf(String entityId) throws ReflectiveOperationException {
+        var attempt = attemptOf(entityId);
+        return (CompletableFuture<?>) fieldOf(attempt, attempt.getClass(), "told");
+    }
+
 
     /** The coordinator's controller, for a test that must reach it before anything is posted to it. */
     private RealTimeController controller() throws ReflectiveOperationException {

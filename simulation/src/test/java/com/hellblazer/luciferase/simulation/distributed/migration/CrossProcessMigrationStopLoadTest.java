@@ -20,6 +20,7 @@ import java.util.List;
 import java.util.Random;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -63,7 +64,8 @@ class CrossProcessMigrationStopLoadTest {
         final CrossProcessMigration migration = new CrossProcessMigration(new IdempotencyStore(60_000L),
                                                                           new MigrationMetrics(),
                                                                           MigrationConfig.defaults());
-        final List<CompletableFuture<MigrationResult>> futures = new ArrayList<>();
+        // Read by a listener on the controller's thread while the test's thread is still adding to it
+        final List<CompletableFuture<MigrationResult>> futures = new CopyOnWriteArrayList<>();
         final LoadTally             tally     = new LoadTally();
 
         Cycle(int throwEvery) {
