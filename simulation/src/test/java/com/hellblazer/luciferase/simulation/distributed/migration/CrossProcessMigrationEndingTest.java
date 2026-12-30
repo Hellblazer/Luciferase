@@ -227,8 +227,8 @@ class CrossProcessMigrationEndingTest {
     }
 
     /**
-     * Prime-Mover's controller, stopped while it evaluates an event, throws a {@code NullPointerException} on the
-     * event's own thread once the event returns, where no caller can catch it.
+     * A migration that outlasts stop()'s wait runs to its end afterwards, and nothing is thrown on its event's thread,
+     * where no caller could catch it.
      */
     @Test
     void stopUnderARunningMigrationThrowsNothingOnTheEventsThread() throws Exception {
