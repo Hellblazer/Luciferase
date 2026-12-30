@@ -1,6 +1,6 @@
 # CI performance metrics
 
-Last Updated: 2026-12-29
+Last Updated: 2026-12-30
 
 This file describes the workflow in `.github/workflows/maven.yml` (name "Java CI"), how long its jobs take, what its guards check and how to measure it again.
 
@@ -16,11 +16,11 @@ The workflow runs on pushes to `main` and on pull requests to `main`. A new push
 | test-batch-2 | simulation, `-Pci-batch-2` | 15 min |
 | test-batch-3 | simulation, `-Pci-batch-3` | 15 min |
 | test-batch-4 | simulation, `-Pci-batch-4` | 15 min |
-| test-batch-5 | simulation, `-Pci-batch-5`: the CHOAM cluster scenes in one test JVM | 20 min |
-| test-other-modules | grpc, common, lucien, lucien-distributed, sentry, render, portal | 20 min |
+| test-batch-5 | simulation, `-Pci-batch-5`: the CHOAM cluster scenes in one test JVM | 30 min |
+| test-other-modules | grpc, common, lucien, lucien-distributed, sentry, render, portal | 30 min |
 | build-status | the verdict and the per-module test floors | none set |
 
-`test-batch-5` has the longer limit because its scenes take about 12 minutes on one JVM and carry 60-second hang guards: 15 minutes left room for under three of them. The limit guards against a hang and is not a performance bound.
+`test-batch-5` and `test-other-modules` have longer limits than the other batches. The scenes of `test-batch-5` take about 12 minutes on one JVM and carry 60-second hang guards, and the job took 16.4 minutes on PR 550, too close to its earlier limit of 20. `test-other-modules` took 14 to 17 minutes on its runs of 2026-12-29, and a slow runner on 2026-12-30 reached 20 minutes while render's tests were still passing. The limits guard against a hang and are not performance bounds.
 
 The six test jobs run in parallel after compile. The package list of each simulation batch is in [TEST_FRAMEWORK_GUIDE.md](../TEST_FRAMEWORK_GUIDE.md#cicd-test-distribution).
 

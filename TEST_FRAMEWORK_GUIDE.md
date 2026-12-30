@@ -462,7 +462,7 @@ The workflow is `.github/workflows/maven.yml`. Its jobs are `changes`, `compile`
 
 The portal tests tagged `javafx` run in `.github/workflows/weekly-javafx.yml`, not in `maven.yml`: Saturdays 10:23 UTC and on manual dispatch, on the macOS pool runner (`lab-mac-m`, hellmini), with `CI=false` and `-Dgroups=javafx`. The job fails on any failure or skip and when the executed count is not the `EXACT_EXECUTED_TESTS` it states, so a PR that adds or removes a `javafx` test changes that figure; `scripts/check-ci-coverage.sh` fails when the figure is not the number of `javafx`-tagged test methods in portal, without the `@Disabled` and `performance`-tagged ones, when `MIN_REPORT_FILES` is not the number of classes that hold one, or when one of those counted is not a plain `@Test`. `ViewportControllerTest` and `MetricsIntegrationTest` carry the tag and also `@DisabledIfEnvironmentVariable(named = "CI")`, which the `CI=false` of that job satisfies. The `performance` bounds on the same path are in `MetricsPerformanceTest`, which needs no toolkit, has no gate and runs in the weekly performance run. A test that only builds scene-graph nodes (`CellViewsTest`, `ScaledCellViewsTest`, `VoxelRendererTest`) needs no started toolkit and no display, and runs in the default build and in CI.
 
-Job times in pull request run 52423710348 (2026-12-29, commit `34cd74095`): test-batch-5 723 s, test-other-modules 684 s, test-batch-1 257 s, test-batch-3 182 s, test-batch-4 104 s, test-batch-2 46 s (compile 204 s). `test-batch-5` and `test-other-modules` have a 20 minute limit and the other simulation batches 15. The longest path is compile, then the longer of `test-other-modules` and `test-batch-5`, so rebalancing batches 1 to 4 does not shorten a run. Job times vary by minutes between runs; see `.github/CI_PERFORMANCE_METRICS.md`.
+Job times in pull request run 52423710348 (2026-12-29, commit `34cd74095`): test-batch-5 723 s, test-other-modules 684 s, test-batch-1 257 s, test-batch-3 182 s, test-batch-4 104 s, test-batch-2 46 s (compile 204 s). `test-batch-5` and `test-other-modules` have a 30 minute limit and the other simulation batches 15. The longest path is compile, then the longer of `test-other-modules` and `test-batch-5`, so rebalancing batches 1 to 4 does not shorten a run. Job times vary by minutes between runs; see `.github/CI_PERFORMANCE_METRICS.md`.
 
 ### Executed-Test Floors
 
@@ -517,7 +517,7 @@ Limits: reflection, `Class.forName`, ServiceLoader file names, string-built clas
 
 ### Summary of Recent Changes
 
-Changes made when the project took PrimeMover 1.0.6, and during the test framework consolidation. The thresholds were not re-measured on PrimeMover 1.1.0. Commit hashes were checked against git history on 2026-12-16. Each entry describes the commit at the time it was made.
+Changes made when the project took PrimeMover 1.0.6, and during the test framework consolidation. The thresholds were not re-measured on PrimeMover 1.1.0 or 1.2.0. Commit hashes were checked against git history on 2026-12-16. Each entry describes the commit at the time it was made.
 
 **Commit: d61f26e2** "Adjust performance test thresholds for full test suite execution"
 - Updated MultiBubbleLoadTest thresholds
