@@ -2,6 +2,7 @@ package com.hellblazer.luciferase.simulation.animation;
 
 import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.simulation.tick.EventEnds;
+import com.hellblazer.primeMover.api.Controller;
 import com.hellblazer.primeMover.runtime.Kairos;
 import org.junit.jupiter.api.Test;
 
@@ -12,6 +13,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -324,6 +326,40 @@ class VolumeAnimatorCloseTest {
 
             assertTrue(closed.await(60, TimeUnit.SECONDS), "close() waited for the frame that threw");
             assertTrue(controller.getSimulationEnd() > 0, "the controller was stopped");
+        } finally {
+            Kairos.setController(null); // the constructor bound it here
+        }
+    }
+
+    /**
+     * The events of a controller share a thread. close() made in a later one than start() leaves that event the binding
+     * it posts through.
+     */
+    @Test
+    void closeInALaterEventThanStartLeavesThatEventItsBinding() throws Exception {
+        var animator = new VolumeAnimator("va-later-close-" + System.nanoTime());
+        try {
+            var controller = VolumeAnimatorTestAccessor.getController(animator);
+            var startedOn = new AtomicReference<Thread>();
+            var closedOn = new AtomicReference<Thread>();
+            var bound = new AtomicReference<Controller>();
+            var closed = new CountDownLatch(1);
+            controller.start();
+
+            controller.submit(() -> {
+                startedOn.set(Thread.currentThread());
+                animator.start();
+            });
+            controller.submit(() -> {
+                closedOn.set(Thread.currentThread());
+                animator.close();
+                bound.set(Kairos.queryController());
+                closed.countDown();
+            });
+
+            assertTrue(closed.await(60, TimeUnit.SECONDS));
+            assertSame(startedOn.get(), closedOn.get(), "the premise: both events ran on one thread");
+            assertSame(controller, bound.get(), "close() took the binding from the event that called it");
         } finally {
             Kairos.setController(null); // the constructor bound it here
         }

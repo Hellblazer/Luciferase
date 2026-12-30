@@ -55,14 +55,14 @@ import java.util.concurrent.locks.LockSupport;
  * when no longer needed to stop the controller's scheduling thread. Use try-with-resources
  * or call {@link #close()} explicitly.
  * <p>
- * <b>Kairos thread-local scope:</b> {@code Kairos.setController} is thread-local (backed by
- * {@link ThreadLocal}). The constructor binds the controller to the constructing thread.
- * {@link #start()} runs on the same thread as the constructor. {@link #close()} <em>must be
- * called on the same thread that called {@link #start()}</em>; only that thread holds the
- * active Kairos binding, and only that thread can clear it via
- * {@code Kairos.setController(null)}. Calling {@code close()} from a different thread stops
- * the RealTimeController but cannot clear the Kairos binding on the original thread — the
- * binding will leak until that thread terminates. A WARN log is emitted in this case.
+ * <b>Kairos thread-local scope:</b> {@code Kairos.setController} binds a controller to the
+ * calling thread. The constructor binds this animator's controller to the constructing thread,
+ * and {@link #start()} posts the first frame through the binding of the thread that calls it, so
+ * both are made on one thread. {@link #close()} clears the calling thread's binding if it is to
+ * this animator's controller. It leaves a binding to another controller alone, and the binding
+ * of a thread the controller's events run on, which the event loop sets and the running event
+ * posts through. A {@code close()} on another thread than {@code start()} was called on cannot
+ * clear that thread's binding, which stays until the thread ends; a WARN log says so.
  * A single thread should own at most one active VolumeAnimator at a time;
  * creating a second one on the same thread silently rebinds the thread-local to the new
  * controller.
@@ -167,11 +167,10 @@ public class VolumeAnimator implements AutoCloseable {
      * waits up to two seconds per pending run for that, and not at all on the controller's own thread, from an event or
      * a listener of it; after that, a thread of its own stops the controller when the frames have ended. Events of the caller's own on this controller are not waited for.
      * <p>
-     * <b>Precondition:</b> must be called on the same thread that called {@link #start()}.
-     * The Kairos controller binding is thread-local; only the thread that set it can clear it.
-     * If called from a different thread, the controller is still stopped, but the Kairos
-     * binding on the original thread cannot be cleared and will leak until that thread
-     * terminates. A WARN log is emitted in this case.
+     * The Kairos controller binding is thread-local: call this on the thread that called
+     * {@link #start()}. From another thread the controller is still stopped, but that thread's
+     * binding stays until it ends, and a WARN log says so. An event of the controller may call
+     * this: the binding it runs under is left to it.
      * <p>
      * Safe to call multiple times; {@code controller.stop()} is idempotent.
      * Does not affect other threads' Kairos bindings.
@@ -191,7 +190,9 @@ public class VolumeAnimator implements AutoCloseable {
             log.warn("VolumeAnimator.close() called from thread '{}' but Kairos was bound on thread '{}'; "
                      + "the Kairos binding on the original thread cannot be cleared from here.",
                      Thread.currentThread().getName(), bt.getName());
-        } else {
+        }
+        // Events share the controller's threads, so the binding is told apart by the controller, not by the thread
+        if (!controllerThreads.isCurrent() && Kairos.queryController() == controller) {
             Kairos.setController(null);
         }
     }
