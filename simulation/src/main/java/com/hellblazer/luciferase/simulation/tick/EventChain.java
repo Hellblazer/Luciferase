@@ -35,13 +35,12 @@ public final class EventChain {
     private final LongSupplier evaluated;
     private final Clock       clock;
     private volatile boolean  stopped;
-    private volatile boolean  failed;
-    private volatile Thread   evaluating;
+    private volatile Thread   evaluating;       // the thread the last event of the chain to run was evaluated on
     private volatile long     endedAt   = -1;   // the events counted when the last one ran; -1 before that
 
     /**
      * @param evaluated the controller's {@code getTotalEvents()}: an event is counted once, when its evaluation first
-     *                  returns, which for one that blocks is when it blocks. One that throws is not counted
+     *                  returns or throws, which for one that blocks is when it blocks
      * @param clock     what the waits for the chain are timed by: its {@code nanoTime()} must advance with real time
      */
     public EventChain(LongSupplier evaluated, Clock clock) {
@@ -63,14 +62,9 @@ public final class EventChain {
         return true;
     }
 
-    /** The running event posts no successor. */
+    /** The running event posts no successor, whether it goes on to return or to throw. */
     public void end() {
         endedAt = evaluated.getAsLong();
-    }
-
-    /** The running event threw: it posts no successor, and the controller will not count it. */
-    public void fail() {
-        failed = true;
     }
 
     /** No further event of this chain does any work. */
@@ -83,14 +77,10 @@ public final class EventChain {
     }
 
     /**
-     * Whether none is queued or running: the last event of the chain has run and the controller has counted it, or an
-     * event threw, which the controller does not count, and its thread has ended.
+     * Whether none is queued or running: the last event of the chain has run, to its return or its throw, and the
+     * controller has counted it.
      */
     public boolean hasEnded() {
-        if (failed) {
-            var thrower = evaluating;
-            return thrower != null && !thrower.isAlive();
-        }
         var at = endedAt;
         return at >= 0 && evaluated.getAsLong() > at;
     }
@@ -100,8 +90,9 @@ public final class EventChain {
      * short; the caller finds itself interrupted afterwards.
      *
      * @param bound how long to wait at most
-     * @return {@link #hasEnded()}: false if the chain has not ended after {@code bound}, or if the caller is one of its
-     * own events
+     * @return {@link #hasEnded()}: false if the chain has not ended after {@code bound}, or if the caller is on the
+     * thread that evaluated the chain's last event, as every event of its controller is until one blocks: the chain
+     * cannot go on while such a caller waits
      */
     public boolean awaitEnd(Duration bound) {
         var deadline = clock.nanoTime() + bound.toNanos();

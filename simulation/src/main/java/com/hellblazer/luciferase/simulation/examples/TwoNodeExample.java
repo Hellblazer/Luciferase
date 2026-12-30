@@ -491,7 +491,7 @@ public class TwoNodeExample {
             try {
                 tick();
             } catch (RuntimeException | Error e) {
-                ticks.fail();
+                ticks.end();
                 throw e;
             }
             if (ticks.isStopped()) {

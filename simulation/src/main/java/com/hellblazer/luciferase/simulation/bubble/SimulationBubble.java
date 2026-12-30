@@ -642,7 +642,7 @@ public class SimulationBubble {
                 }
                 tick(run);
             } catch (RuntimeException | Error e) {
-                run.fail();
+                run.end();
                 throw e;
             } finally {
                 tickLock.unlock();

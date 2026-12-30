@@ -520,7 +520,7 @@ public class BucketScheduler<ID extends EntityID, Content> {
                 }
                 poll(run);
             } catch (RuntimeException | Error e) {
-                run.fail();
+                run.end();
                 throw e;
             } finally {
                 pollLock.unlock();

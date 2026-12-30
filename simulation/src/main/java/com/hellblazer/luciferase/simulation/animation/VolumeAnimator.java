@@ -334,7 +334,7 @@ public class VolumeAnimator implements AutoCloseable {
                 Kronos.sleep(VolumeAnimator.frameSleepNs(frameRateNs, duration, eventOverhead));
             } catch (RuntimeException | Error e) {
                 if (run != null) {
-                    run.fail();
+                    run.end();
                 }
                 throw e;
             }

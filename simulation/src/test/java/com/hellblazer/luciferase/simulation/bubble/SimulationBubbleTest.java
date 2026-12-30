@@ -16,6 +16,7 @@ import com.hellblazer.luciferase.simulation.behavior.FlockingBehavior;
 import com.hellblazer.luciferase.simulation.behavior.RandomWalkBehavior;
 import com.hellblazer.luciferase.simulation.config.WorldBounds;
 import com.hellblazer.luciferase.simulation.entity.EntityType;
+import com.hellblazer.luciferase.simulation.tick.EventEnds;
 import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.common.time.TestClock;
 import org.junit.jupiter.api.AfterEach;
@@ -40,7 +41,6 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
-import java.util.concurrent.atomic.AtomicReference;
 
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.*;
@@ -948,20 +948,20 @@ class SimulationBubbleTest {
         }
     }
 
-    /** The controller does not count a tick that threw; shutdown() stops it all the same. */
+    /** A tick that threw posts no successor; shutdown() stops the controller all the same, at once. */
     @Test
     void shutdownStopsTheControllerAfterATickThrew() throws Exception {
-        var ticking = new AtomicReference<Thread>();
         var throwing = new ParkingBehavior(new RandomWalkBehavior(new Random(42), 5.0f, 10.0f, 0.1f,
                                                                   WorldBounds.DEFAULT), 0);
         throwing.beforeParking = () -> {
-            ticking.set(Thread.currentThread());
             throw new IllegalStateException("the tick fails");
         };
         simulation = new SimulationBubble(bubble, throwing, 16L);
         var stops = countControllerStops(simulation);
+        var ends = EventEnds.of(simulation.getController());
         simulation.start();
-        await().atMost(Duration.ofSeconds(60)).until(() -> ticking.get() != null && !ticking.get().isAlive());
+        ends.await();
+        assertEquals(List.of("the tick fails"), ends.failures().stream().map(Throwable::getMessage).toList());
 
         simulation.shutdown();
 
