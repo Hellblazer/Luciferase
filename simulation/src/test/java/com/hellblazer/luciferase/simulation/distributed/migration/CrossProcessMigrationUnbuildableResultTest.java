@@ -14,6 +14,7 @@ import org.slf4j.LoggerFactory;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -177,6 +178,24 @@ class CrossProcessMigrationUnbuildableResultTest {
         var result = future.get(30, TimeUnit.SECONDS);
         assertFalse(result.success());
         assertEquals("COORDINATOR_STOPPED", result.reason());
+        assertEntityAt(source, destination);
+    }
+
+    @Test
+    void anErrorWhileCountingAFailedStartStillAnswersARepeatThatJoinedIt() throws Exception {
+        migration.stop();
+        coordinator(new IdempotencyStore(60_000L), uncountableFailures(), MigrationConfig.defaults());
+        var id = UUID.randomUUID();
+        var joined = new AtomicReference<CompletableFuture<MigrationResult>>();
+        migration.setEntityStarterForTesting(entity -> {
+            joined.set(migration.migrate(id, ENTITY, source, destination));
+            throw new AssertionError("injected: the start fails");
+        });
+
+        assertThrows(AssertionError.class, () -> migration.migrate(id, ENTITY, source, destination));
+
+        var failed = assertThrows(ExecutionException.class, () -> joined.get().get(30, TimeUnit.SECONDS));
+        assertEquals("injected: the start fails", failed.getCause().getMessage());
         assertEntityAt(source, destination);
     }
 

@@ -714,8 +714,12 @@ public class CrossProcessMigration implements AutoCloseable, MigrationRecovery.C
             // running it may still move the entity, and it ends the attempt itself
             log.error("Starting the migration of entity {} threw: {}", entityId, e.getMessage(), e);
             if (attempt.gate.compareAndSet(GATE_WAITING, GATE_ABANDONED)) {
-                countFailure("START_FAILED", entityId);
-                attempt.outcome.completeExceptionally(e);
+                // The gate is claimed: nothing else can end this attempt, so it ends in a finally
+                try {
+                    countFailure("START_FAILED", entityId);
+                } finally {
+                    attempt.outcome.completeExceptionally(e);
+                }
             }
             if (e instanceof Error error) {
                 throw error;
