@@ -103,7 +103,9 @@ came back says nothing about the committee that follows.
 
 To take a node out, send it TERM, or KILL for a crash. It may be started again with the same command, and is then the
 same member with the blocks and the view votes it had (`blocks` and `view.votes` in its directory). Never start a node
-from an older copy of its directory. Wait until the others have left it out: the last `view` line of their records no
+from an older copy of its directory. A second process on the same directory does not start, since the first holds a
+lock on `identity/lock`, and a node whose records and block store disagree on whether it has run before refuses to
+start. Wait until the others have left it out: the last `view` line of their records no
 longer names it. A node that is left out again soon after it came back joins again by itself if they tell it, as
 below, and otherwise has to be started once more. Without a `lease`, entities that had never changed nodes are lost
 when the node that created them stops, since the log does not know of them. An entity whose state a stopped node still
@@ -112,9 +114,9 @@ ran with Delos 0.5.3 or earlier cannot be run again, since its block stores are 
 all nodes change version together.
 
 The others may also vote out a node that runs but has not answered them for a while. If it asks them, they tell it, and
-it joins them with a new view while its log goes on; its records get a `votedOut` line. A node that is told and whose
-attempt to join again throws ends as failed, with the cause in its records; one whose new view the others never admit
-stays out and says nothing. It is not told in two cases. They tell it only until their
+it joins them with a new view while its log goes on; its records get a `votedOut` line. It has three attempts of 60
+seconds each, and if none of them succeeds it ends as failed, with the cause in its records. It is not told in two
+cases. They tell it only until their
 view has changed once more. And a node that has itself shunned all the others (given up on them) does not ask them
 (Delos ADR-0023), so it is never told, even in time; a network partition is where that happens. A node that is not told
 stays out and has to be stopped and started again. The process test covers one node of five that is suspended until the
