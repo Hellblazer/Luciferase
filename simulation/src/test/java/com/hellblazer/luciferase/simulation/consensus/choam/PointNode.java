@@ -32,6 +32,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.DoubleSupplier;
+import java.util.function.Supplier;
 
 /**
  * An {@link OwnershipNode} of an {@link OwnershipSimulation} or of an {@link OwnershipNodeMain}, with entities that are
@@ -95,12 +96,12 @@ final class PointNode {
     private volatile OwnershipSpace   space;
     private final Queue<SavePart>     parts    = new ConcurrentLinkedQueue<>();
 
-    PointNode(EntitySteps history, Incarnation incarnation, ChoamOwnershipLog log, long seed, Fault fault,
+    PointNode(EntitySteps history, Incarnation incarnation, NodeLog log, long seed, Fault fault,
               OwnershipNode.Mail mail) {
         this(history, incarnation, log, seed, fault, mail, Steering.NONE, null);
     }
 
-    PointNode(EntitySteps history, Incarnation incarnation, ChoamOwnershipLog log, long seed, Fault fault,
+    PointNode(EntitySteps history, Incarnation incarnation, NodeLog log, long seed, Fault fault,
               OwnershipNode.Mail mail, Steering steering, OwnershipNode.Recovery recovery) {
         this.history = history;
         this.fault = fault;
@@ -118,9 +119,14 @@ final class PointNode {
 
     /** The same in a world that begins from a save, or empty if that is null. */
     void attach(GroupMember member, OwnershipSpace space, SavedWorld load) {
+        ((ChoamOwnershipLog) log.log).attach(member);
+        attach(() -> GroupMember.members(member.view().getContext()), space, load);
+    }
+
+    /** The same for a node that is no member of the group: it says itself who the others are. */
+    void attach(Supplier<Set<Digest>> view, OwnershipSpace space, SavedWorld load) {
         this.space = space;
-        log.log.attach(member);
-        node.attach(() -> GroupMember.members(member.view().getContext()), space.placement(), load);
+        node.attach(view, space.placement(), load);
     }
 
     /** One start of the node, or one of its runs: what it had is gone with a run that the log has ended. */
@@ -279,13 +285,13 @@ final class PointNode {
 
     /** The log, but for one batch of moves that a test has it keep. */
     private final class KeepingLog implements NodeLog {
-        private final ChoamOwnershipLog log;
+        private final NodeLog           log;
         /** The node whose moves are kept, if any. Guarded by the lock, as what follows. */
         private       Digest            keeping;
         private       Batch             kept;
         private       CompletableFuture<Void> submission;
 
-        private KeepingLog(ChoamOwnershipLog log) {
+        private KeepingLog(NodeLog log) {
             this.log = log;
         }
 
