@@ -129,6 +129,9 @@ public final class NetworkNode implements GroupMember, AutoCloseable {
     /** How long {@link #close()} waits for the threads of the views before it goes on. */
     private static final Duration VIEW_ENDS = Duration.ofSeconds(20);
 
+    /** What {@link #close()} waits for at most, for the threads of CHOAM and then for those of the views. */
+    public static final Duration CLOSE_WAITS = CHOAM_ENDS.plus(VIEW_ENDS);
+
     /** A certificate is made at each start. It begins earlier, for a peer whose clock is behind. */
     private static final Duration CLOCKS_DIFFER = Duration.ofHours(1);
     private static final Duration VALID         = Duration.ofDays(365);
@@ -150,6 +153,8 @@ public final class NetworkNode implements GroupMember, AutoCloseable {
     private final StateMail                  mail;
     /** What makes the views after the first. A test puts one that cannot in its place. */
     volatile Supplier<View>                  views   = this::newView;
+    /** How long {@link #close()} waits for the threads of the views. A test puts a shorter time in its place. */
+    volatile Duration                        viewEnds = VIEW_ENDS;
     private volatile Set<Digest>             applied = Set.of();
     private volatile View                    view;
     /** Of {@link #view}: replaced with it, and null from a vote against the node until the new view is there. */
@@ -547,8 +552,10 @@ public final class NetworkNode implements GroupMember, AutoCloseable {
 
     /**
      * Stops CHOAM and the view and closes the block store. The store is left open if CHOAM's threads are still at work
-     * after 20 seconds, since they may still write to it. It returns when the threads of the view are done too, or after
-     * another 20 seconds: they read the member's key event log, which the caller may shut down after this.
+     * after 20 seconds, since they may still write to it. It returns when the threads of the views are done too, or after
+     * another 20 seconds. A thread of a view reads the member's key event log. If one is still at work then, this says so
+     * at ERROR, and the caller is not to shut that log down: it ends the process, which ends the thread with it. The
+     * launchers never shut the log down, and end their processes after this.
      */
     @Override
     public void close() {
@@ -574,13 +581,19 @@ public final class NetworkNode implements GroupMember, AutoCloseable {
         }
         router.close(Duration.ZERO);
         try {
+            var deadline = clock.nanoTime() + viewEnds.toNanos(); // one for all of them
+            var atWork = false;
             for (var each : views) {
-                if (!each.awaitTermination(VIEW_ENDS)) {
-                    logger.warn("Threads of a view are still at work after {}, on: {}", VIEW_ENDS, member.getId());
-                }
+                atWork |= !each.awaitTermination(Duration.ofNanos(Math.max(0, deadline - clock.nanoTime())));
+            }
+            if (atWork) {
+                logger.error("Threads of a view are still at work after {}: they read the member's key event log, which is "
+                             + "not to be shut down under them; end the process instead, on: {}", viewEnds,
+                             member.getId());
             }
         } catch (InterruptedException e) {
-            logger.warn("Interrupted while the view's threads end, on: {}", member.getId());
+            logger.error("Interrupted while the threads of the views end: they may still read the member's key event log, "
+                         + "which is not to be shut down under them, on: {}", member.getId());
             Thread.currentThread().interrupt();
         }
     }

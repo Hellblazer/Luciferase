@@ -54,6 +54,7 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BooleanSupplier;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
 /**
@@ -96,6 +97,9 @@ public final class AnimalNodeMain {
     /** As in RDR-025, "Distance limit", for cells of 512. */
     private static final float    DISTANCE_LIMIT = 74;
     private static final Duration TICK      = Duration.ofMillis(PredatorPreyGridSimulation.TICK_MS);
+
+    /** What a TERM waits for the node to end: for {@link NetworkNode#close}, for its ticks and its saves, with room. */
+    private static final Duration ENDS      = NetworkNode.CLOSE_WAITS.plusSeconds(20);
 
     /** A tick that is so late is left out. */
     private static final Duration MISSED    = TICK.multipliedBy(2);
@@ -154,18 +158,20 @@ public final class AnimalNodeMain {
         this.index = index;
         this.directory = world;
         this.self = plan.members().get(index);
-        this.told = NodeStart.from(options);
+        this.told = NodeStart.from(options, plan.members().size());
         this.bind = options.remove("bind");
         this.starts = Duration.ofSeconds(Long.parseLong(options.getOrDefault("starts", "120")));
         options.remove("starts");
         var file = options.remove("camera");
         this.camera = file == null ? null : Path.of(file);
         refuse(options);
-        this.records = new AnimalRecords(AnimalPlan.node(world, index), clock);
-        this.again = records.again();
+        var home = AnimalPlan.node(world, index);
+        // read before anything there is made, deleted or opened, so that a start that is refused leaves it as it was
+        this.again = AnimalRecords.again(home);
         if (again && told.mode() == NetworkNode.StartMode.FORM) {
             throw new IllegalStateException("Told to form a new world, and node " + index + " has been in this one");
         }
+        this.records = new AnimalRecords(home, clock);
         this.save = plan.save(world).orElse(null);
         this.config = plan.config(Optional.ofNullable(save), world);
         this.saves = new AnimalSaves(AnimalPlan.node(world, index),
@@ -282,7 +288,7 @@ public final class AnimalNodeMain {
     private void stopNow() {
         stop.countDown();
         try {
-            ended.await(10, TimeUnit.SECONDS);
+            ended.await(ENDS.toSeconds(), TimeUnit.SECONDS);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         }
@@ -386,7 +392,9 @@ public final class AnimalNodeMain {
     private boolean begin(ChoamOwnershipLog log, OwnershipNode node, AnimalNode animals, NetworkNode member) {
         var all = Set.copyOf(plan.members());
         told.startView(member);
-        if (!reach("view", () -> again ? member.members().contains(self) : member.members().equals(all))) {
+        BooleanSupplier there = () -> (again ? member.members().contains(self) : member.members().equals(all))
+                                      && told.goesOnFrom(member.members().size(), all.size());
+        if (!reach("view", there, () -> told.noViewBecause(member.members().size(), all.size()))) {
             return false;
         }
         if (save != null) {
@@ -425,13 +433,18 @@ public final class AnimalNodeMain {
     }
 
     private boolean reach(String phase, BooleanSupplier condition) {
+        return reach(phase, condition, () -> "");
+    }
+
+    /** @param why what to add to the failure if the node never gets there */
+    private boolean reach(String phase, BooleanSupplier condition, Supplier<String> why) {
         var deadline = clock.nanoTime() + starts.toNanos();
         // a node that is behind the others' stores, or has halted, may never get there, and says so meanwhile
         var reached = reports.watching(condition);
         try {
             while (!reached.getAsBoolean()) {
                 if (clock.nanoTime() > deadline) {
-                    throw new IllegalStateException("Not " + phase + " after " + starts);
+                    throw new IllegalStateException("Not " + phase + " after " + starts + why.get());
                 }
                 if (stop.await(20, TimeUnit.MILLISECONDS)) {
                     return false;

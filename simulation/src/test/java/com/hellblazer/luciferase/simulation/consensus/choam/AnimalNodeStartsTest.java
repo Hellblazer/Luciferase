@@ -28,6 +28,9 @@ import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -135,6 +138,64 @@ class AnimalNodeStartsTest {
         await("every node to move again", () -> all().allMatch(i -> reached(i, "moving")));
     }
 
+    /**
+     * Told different nodes to start the view again, each of the two starts a view of its own, which holds it and no more
+     * than it. Neither is the group's, and neither node may go on from it.
+     */
+    @Test
+    @Timeout(value = 600, unit = TimeUnit.SECONDS)
+    void nodesToldDifferentStartersOfTheViewAfterAFullStopGoNoFurther() throws Exception {
+        begin();
+        for (int i = 0; i < NODES; i++) {
+            stop(i);
+        }
+
+        start(0, "mode=resume", "others-stopped=0", "starts=10");
+        start(1, "mode=resume", "others-stopped=1", "starts=10");
+
+        for (int i = 0; i < 2; i++) {
+            assertTrue(processes.get(i).waitFor(WITHIN.toSeconds(), TimeUnit.SECONDS), "node " + i + " gives up");
+            var written = String.join("\n", newest(i));
+            assertFalse(reached(i, "view"), "node " + i + " went on from a view of itself alone: " + written);
+            assertTrue(written.contains("node " + i + " starts the view again"), written);
+            assertTrue(written.contains("1 of the 5 nodes"), written);
+        }
+    }
+
+    /** A start that cannot be is refused before anything in the node's directory is made, deleted or opened. */
+    @Test
+    @Timeout(120)
+    void aStartThatCannotBeIsRefusedBeforeAnythingIsTouched() throws Exception {
+        prepare();
+        // as a node that has been in this world left it, with what it held when it stood still
+        for (var left : List.of("joined", "peopled", "held.txt")) {
+            Files.writeString(node(1).resolve(left), "");
+        }
+
+        refused(1, "Told to form a new world, and node 1 has been in this one", "mode=form");
+        refused(1, "others-stopped=5 names no node of the 5 in the plan", "mode=join", "others-stopped=5");
+    }
+
+    private void refused(int index, String why, String... options) throws Exception {
+        var before = filesOf(index);
+
+        start(index, options);
+
+        assertTrue(processes.get(index).waitFor(WITHIN.toSeconds(), TimeUnit.SECONDS), "it gives up: " + why);
+        assertNotEquals(0, processes.get(index).exitValue(), why);
+        var printed = Files.readString(node(index).resolve("output.log"));
+        assertTrue(printed.contains(why), printed);
+        assertEquals(before, filesOf(index), "nothing was made or deleted: " + why);
+    }
+
+    /** What is in the node's directory, but for what the process printed. */
+    private Set<String> filesOf(int index) throws IOException {
+        try (var files = Files.list(node(index))) {
+            return files.map(f -> f.getFileName().toString()).filter(n -> !n.equals("output.log"))
+                        .collect(Collectors.toSet());
+        }
+    }
+
     private void prepare() throws Exception {
         var endpoints = IntStream.range(0, NODES).mapToObj(i -> EndpointProvider.allocatePort())
                                  .collect(Collectors.joining(","));
@@ -150,6 +211,9 @@ class AnimalNodeStartsTest {
             start(i, "mode=form");
         }
         await("the nodes to begin", () -> all().allMatch(i -> reached(i, "moving")));
+        // a mark that stayed would have the next start that is told to join or to form remove the store
+        all().forEach(i -> assertFalse(Files.exists(node(i).resolve("blocks.unstarted")),
+                                       "node " + i + " has started CHOAM on a store still marked as unstarted"));
     }
 
     private void start(int index, String... options) throws IOException {

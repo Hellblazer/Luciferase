@@ -35,17 +35,43 @@ class NodeStartTest {
                                        Map.of("others-stopped", "1") }) {
             @SuppressWarnings("unchecked")
             var given = new HashMap<String, String>(options);
-            assertThrows(IllegalArgumentException.class, () -> NodeStart.from(given), options.toString());
+            assertThrows(IllegalArgumentException.class, () -> NodeStart.from(given, 5), options.toString());
         }
     }
 
     @Test
     void theInputsAreTakenFromTheOptions() {
         var options = new HashMap<>(Map.of("mode", "join", "others-stopped", "2", "starts", "5"));
-        assertEquals(new NodeStart(NetworkNode.StartMode.JOIN, OptionalInt.of(2)), NodeStart.from(options));
+        assertEquals(new NodeStart(NetworkNode.StartMode.JOIN, OptionalInt.of(2)), NodeStart.from(options, 5));
         assertEquals(Map.of("starts", "5"), options, "what is not of the start is left");
         assertEquals(new NodeStart(NetworkNode.StartMode.RESUME, OptionalInt.empty()),
-                     NodeStart.from(new HashMap<>(Map.of("mode", "resume"))));
+                     NodeStart.from(new HashMap<>(Map.of("mode", "resume")), 5));
+    }
+
+    @Test
+    void theNodeThatStartsTheViewAgainIsOneOfThePlan() {
+        for (var named : new String[] { "-1", "5", "first" }) {
+            var options = new HashMap<>(Map.of("mode", "resume", "others-stopped", named));
+            assertThrows(IllegalArgumentException.class, () -> NodeStart.from(options, 5), named);
+        }
+        for (var named : new String[] { "0", "4" }) {
+            NodeStart.from(new HashMap<>(Map.of("mode", "resume", "others-stopped", named)), 5);
+        }
+    }
+
+    @Test
+    void afterAStopOfAllNodesOnlyMoreThanHalfOfThePlanIsAViewToGoOnFrom() {
+        var stopped = new NodeStart(NetworkNode.StartMode.RESUME, OptionalInt.of(1));
+        assertFalse(stopped.goesOnFrom(2, 4));
+        assertTrue(stopped.goesOnFrom(3, 4));
+        assertFalse(stopped.goesOnFrom(2, 5));
+        assertTrue(stopped.goesOnFrom(3, 5));
+        assertTrue(stopped.noViewBecause(1, 5).contains("node 1 starts the view again"), stopped.noViewBecause(1, 5));
+        assertEquals("", stopped.noViewBecause(3, 5), "the view was not what was lacking");
+
+        var running = new NodeStart(NetworkNode.StartMode.RESUME, OptionalInt.empty());
+        assertTrue(running.goesOnFrom(1, 5), "a node of a group that runs joins the view there is");
+        assertEquals("", running.noViewBecause(1, 5));
     }
 
     @Test

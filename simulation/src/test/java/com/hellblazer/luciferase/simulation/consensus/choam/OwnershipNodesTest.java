@@ -42,6 +42,8 @@ import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -168,6 +170,8 @@ class OwnershipNodesTest {
             start(i, "form");
         }
         await("the nodes to begin", () -> all(i -> records(i).stream().anyMatch(l -> l.contains("\"moving\""))));
+        // a mark that stayed would have the next start that is told to join or to form remove the store
+        assertTrue(all(i -> !Files.exists(directory(i).resolve("blocks.unstarted"))), "a started store is marked unstarted");
         await("entities to cross to every node", () -> all(i -> handedOver(records(i)) > 2));
 
         var killed = NODES - 2;
@@ -235,6 +239,20 @@ class OwnershipNodesTest {
         assertEquals(Set.of(0, 1, 2, 3), outcome.finals(), outcome.report());
         assertEquals(100, outcome.running(), outcome.report());
         assertTrue(outcome.handovers() > 10, outcome.report());
+
+        // a node that has been in the world is not started to form one: with its store set aside it would make its
+        // entities a second time
+        var aside = Files.createDirectory(directory(0).resolve("set-aside"));
+        for (var name : List.of("blocks", "blocks.consensus")) {
+            Files.move(directory(0).resolve(name), aside.resolve(name));
+        }
+        start(0, "form", "starts=10");
+        assertTrue(processes.get(0).waitFor(WITHIN.toSeconds(), TimeUnit.SECONDS), () -> output(0));
+        assertNotEquals(0, processes.get(0).exitValue(), () -> output(0));
+        assertFalse(Files.exists(directory(0).resolve("records-1.jsonl")), () -> output(0));
+        assertFalse(Files.exists(directory(0).resolve("blocks")), () -> output(0));
+        assertTrue(Files.readString(directory(0).resolve("output.log")).contains("has been in this world"),
+                   () -> output(0));
     }
 
     /**
@@ -309,16 +327,16 @@ class OwnershipNodesTest {
         assertEquals(0, kill.waitFor(), "kill -" + name);
     }
 
-    private void start(int index, String mode) throws IOException {
+    private void start(int index, String mode, String... more) throws IOException {
         var log = directory(index).resolve("output.log").toFile();
-        processes.put(index, new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin", "java").toString(),
-                                                "-Xmx384m", "-cp", System.getProperty("java.class.path"),
-                                                OwnershipNodeMain.class.getName(), "run", world.toString(),
-                                                Integer.toString(index), "mode=" + mode,
-                                                "settle=45").redirectErrorStream(true)
-                                                                                    .redirectOutput(
-                                                                                    ProcessBuilder.Redirect.appendTo(log))
-                                                                                    .start());
+        var command = new ArrayList<>(List.of(Path.of(System.getProperty("java.home"), "bin", "java").toString(),
+                                              "-Xmx384m", "-cp", System.getProperty("java.class.path"),
+                                              OwnershipNodeMain.class.getName(), "run", world.toString(),
+                                              Integer.toString(index), "mode=" + mode, "settle=45"));
+        command.addAll(List.of(more));
+        processes.put(index, new ProcessBuilder(command).redirectErrorStream(true)
+                                                        .redirectOutput(ProcessBuilder.Redirect.appendTo(log))
+                                                        .start());
     }
 
     private Path directory(int index) {

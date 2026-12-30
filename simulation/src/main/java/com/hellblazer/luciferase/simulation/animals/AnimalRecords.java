@@ -89,10 +89,11 @@ final class AnimalRecords implements AutoCloseable {
      * next is told the same mode as that one was, and {@link com.hellblazer.luciferase.simulation.consensus.choam.NodeStart#prepare}
      * removes the block store that it made.
      *
+     * @param directory the node's; nothing in it is changed
      * @throws IllegalStateException it was stopped before it had made its animals. The others would go on without them, so
      *                               this world cannot be used
      */
-    boolean again() {
+    static boolean again(Path directory) {
         if (!Files.exists(directory.resolve(JOINED))) {
             return false;
         }

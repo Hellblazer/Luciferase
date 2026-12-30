@@ -21,12 +21,16 @@ import com.hellblazer.luciferase.simulation.consensus.ownership.ApplyFailure;
 import com.hellblazer.luciferase.simulation.consensus.ownership.Batch;
 import com.hellblazer.luciferase.simulation.consensus.ownership.BatchId;
 import com.hellblazer.luciferase.simulation.consensus.ownership.OwnershipLog;
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.CleanupMode;
 import org.junit.jupiter.api.io.TempDir;
+import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;
@@ -259,9 +263,54 @@ class NetworkNodeTest {
     @Test
     @Timeout(60)
     void closeWaitsForAThreadOfTheViewThatReadsTheKeyEventLog() throws Exception {
+        var letGo = new CountDownLatch(1);
+        var first = memberWithAViewThreadHeld(letGo);
+
+        var closing = Thread.ofVirtual().start(first.node::close);
+        try {
+            // a slow host can only make this pass
+            assertFalse(closing.join(Duration.ofSeconds(5)), "close returned with that thread at work");
+        } finally {
+            letGo.countDown();
+        }
+        assertTrue(closing.join(Duration.ofSeconds(30)), "close returns once the thread is done");
+    }
+
+    /**
+     * The wait has an end. A thread that is still at work then reads the key event log still, and whoever has that log is
+     * not to shut it down, so close says so where it is seen.
+     */
+    @Test
+    @Timeout(60)
+    void closeSaysAtErrorThatAThreadOfTheViewIsStillAtWork() throws Exception {
+        var letGo = new CountDownLatch(1);
+        var first = memberWithAViewThreadHeld(letGo);
+        first.node.viewEnds = Duration.ofSeconds(1);
+        var logger = (ch.qos.logback.classic.Logger) LoggerFactory.getLogger(NetworkNode.class);
+        var events = new ListAppender<ILoggingEvent>();
+        events.list = new CopyOnWriteArrayList<>();
+        events.start();
+        logger.addAppender(events);
+        try {
+            var closing = Thread.ofVirtual().start(first.node::close);
+            assertTrue(closing.join(Duration.ofSeconds(40)), "close gives up on the thread");
+
+            assertTrue(events.list.stream().anyMatch(e -> e.getLevel() == Level.ERROR && e.getFormattedMessage()
+                                                                                          .contains("key event log")),
+                       () -> "nothing at ERROR names the log: " + events.list);
+        } finally {
+            logger.detachAppender(events);
+            letGo.countDown();
+        }
+    }
+
+    /**
+     * The first member of a group in which a thread of its view is in a read of its key event log, and stays there until
+     * it is let go.
+     */
+    private Member memberWithAViewThreadHeld(CountDownLatch letGo) throws Exception {
         var armed = new AtomicBoolean();
         var held = new CountDownLatch(1);
-        var letGo = new CountDownLatch(1);
         around = kerl -> holdingAViewThread(kerl, armed, held, letGo);
         var first = member(0, NetworkNode.StartMode.FORM);
         around = UnaryOperator.identity();
@@ -274,15 +323,7 @@ class NetworkNodeTest {
         armed.set(true);
         members.getLast().close(); // the others change their view, and read the log for it
         assertTrue(held.await(30, TimeUnit.SECONDS), "a thread of the view has read the log");
-
-        var closing = Thread.ofVirtual().start(first.node::close);
-        try {
-            // a slow host can only make this pass
-            assertFalse(closing.join(Duration.ofSeconds(5)), "close returned with that thread at work");
-        } finally {
-            letGo.countDown();
-        }
-        assertTrue(closing.join(Duration.ofSeconds(30)), "close returns once the thread is done");
+        return first;
     }
 
     /** The first call on the log that a thread of a view makes, once armed, stays until it is let go. */

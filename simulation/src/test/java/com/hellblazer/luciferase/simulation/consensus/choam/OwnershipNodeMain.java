@@ -40,6 +40,7 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BooleanSupplier;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
 /**
@@ -66,6 +67,9 @@ final class OwnershipNodeMain {
     static final String UNTIL = "until";
     static final String FILL  = "fill";
     static final String EMPTY = "empty";
+
+    /** The file in a node's directory that says that it has been in the world. */
+    private static final String JOINED = "joined";
 
     /** The share of ticks that are later than this is reported. */
     private static final long LATE_NANOS = 50_000_000L;
@@ -220,11 +224,16 @@ final class OwnershipNodeMain {
             this.index = index;
             this.directory = world.resolve("node-" + index);
             this.self = plan.sites().get(index).id();
-            this.told = NodeStart.from(options);
+            this.told = NodeStart.from(options, plan.sites().size());
             this.bind = options.remove("bind");
             this.settle = Duration.ofSeconds(number(options, "settle", 30));
             this.starts = Duration.ofSeconds(number(options, "starts", 120));
             nothingLeft(options);
+            // before anything here is made or opened: with its store set aside, such a node would make its entities again
+            if (told.mode() == NetworkNode.StartMode.FORM && Files.exists(directory.resolve(JOINED))) {
+                throw new IllegalStateException(
+                "Told to form a new world, and node " + index + " has been in this world");
+            }
             int past = 0;
             while (Files.exists(directory.resolve("records-" + past + ".jsonl"))) {
                 past++;
@@ -253,7 +262,7 @@ final class OwnershipNodeMain {
         private void stopNow() {
             stop.countDown();
             try {
-                stopped.await(10, TimeUnit.SECONDS);
+                stopped.await(NetworkNode.CLOSE_WAITS.plusSeconds(20).toSeconds(), TimeUnit.SECONDS);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
             }
@@ -335,8 +344,15 @@ final class OwnershipNodeMain {
             var all = Set.copyOf(plan.members());
             var forms = told.mode() == NetworkNode.StartMode.FORM; // then it makes its entities
             told.startView(member);
-            if (!reach("view", () -> forms ? member.members().equals(all) : member.members().contains(self))) {
+            BooleanSupplier there = () -> (forms ? member.members().equals(all) : member.members().contains(self))
+                                          && told.goesOnFrom(member.members().size(), all.size());
+            if (!reach("view", there, () -> told.noViewBecause(member.members().size(), all.size()))) {
                 return false;
+            }
+            try {
+                Files.writeString(directory.resolve(JOINED), "");
+            } catch (IOException e) {
+                throw new UncheckedIOException(e);
             }
             told.choamStarts(directory);
             member.choam().start();
@@ -383,12 +399,17 @@ final class OwnershipNodeMain {
 
         /** @return false if the process has been told to stop */
         private boolean reach(String phase, BooleanSupplier condition) {
+            return reach(phase, condition, () -> "");
+        }
+
+        /** @param why what to add to the failure if the node never gets there */
+        private boolean reach(String phase, BooleanSupplier condition, Supplier<String> why) {
             // a node that is behind the others' stores, or has halted, may never get there, and says so meanwhile
             var reached = reports.watching(condition);
             var there = Utils.waitForCondition((int) starts.toMillis(), 20,
                                                () -> stop.getCount() == 0 || reached.getAsBoolean());
             if (!there) {
-                throw new IllegalStateException("Not " + phase + " after " + starts);
+                throw new IllegalStateException("Not " + phase + " after " + starts + why.get());
             }
             if (stop.getCount() == 0) {
                 return false;
