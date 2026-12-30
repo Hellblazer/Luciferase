@@ -42,6 +42,7 @@ Settings are given to `prepare` as `name=value`; times are in ms:
 | `gossip` | 250 | between two gossip rounds of a CHOAM producer |
 | `broadcast` | 100 | between two rounds in which blocks are passed on |
 | `batch` | 60 | between two batches of a producer; lower costs processor time |
+| `slowestPace` | 0 | how long a producer with nothing to order rests before its next unit; 0 for one that does not rest |
 | `timeout` | 5000 | after which a submission to the log is made again |
 | `saves` | 300000 | between two saves of the running world |
 
