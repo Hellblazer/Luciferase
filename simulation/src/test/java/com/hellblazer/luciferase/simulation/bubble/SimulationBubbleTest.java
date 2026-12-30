@@ -1238,13 +1238,53 @@ class SimulationBubbleTest {
     void shutdownStopsTheControllerOfAFarOffTickAfterACallersEvent() throws Exception {
         var stops = startWithAFarOffTick();
         var controller = simulation.getController();
+        var onTheFarOffTick = controller.getCurrentTime();
         var ran = EventEnds.of(controller);
         controller.submit(() -> { });
         ran.await();
+        assertTrue(onTheFarOffTick - controller.getCurrentTime() > TimeUnit.MINUTES.toNanos(30),
+                   "the premise: the caller's event moved the controller's time back");
 
         simulation.shutdown();
 
         assertEquals(1, stops.get(), "the controller was not stopped by the time shutdown() returned");
+    }
+
+    /**
+     * A restart's first tick is queued for the controller's time at the start, not for the far-off time of the stopped
+     * run's. shutdown() before it has run does not take it for a far-off one, and does not stop the controller under
+     * it.
+     */
+    @Test
+    void shutdownBeforeARestartsFirstTickDoesNotTakeItForAFarOffOne() throws Exception {
+        var stops = startWithAFarOffTick();
+        var controller = simulation.getController();
+        var onTheFarOffTick = controller.getCurrentTime();
+        var callers = new AtomicBoolean();
+        var movedBack = new AtomicBoolean();
+        var stopsAtReturn = new AtomicInteger(-1);
+        var returned = new CountDownLatch(1);
+        controller.addEventListener(new EventListener() {
+            @Override
+            public void ended(Event event, long time) {
+                if (!callers.compareAndSet(true, false)) {
+                    return;
+                }
+                movedBack.set(onTheFarOffTick - controller.getCurrentTime() > TimeUnit.MINUTES.toNanos(30));
+                simulation.stop();
+                simulation.start(); // the new run's first tick cannot run until this callback has returned
+                simulation.shutdown();
+                stopsAtReturn.set(stops.get());
+                returned.countDown();
+            }
+        });
+
+        controller.submit(() -> callers.set(true)); // moves the controller's time back, where start() then posts
+
+        assertTrue(returned.await(60, TimeUnit.SECONDS), "shutdown() did not return");
+        assertTrue(movedBack.get(), "the premise: the caller's event moved the controller's time back");
+        assertEquals(0, stopsAtReturn.get(), "the queued tick of the new run was taken for a far-off one");
+        await().atMost(Duration.ofSeconds(60)).until(() -> stops.get() == 1);
     }
 
     /** An event that has blocked is no longer being evaluated: nothing holds the stop back. */
@@ -1274,7 +1314,7 @@ class SimulationBubbleTest {
 
     /**
      * An event that has been resumed is being evaluated again: the controller is not stopped under it, although the
-     * controller's time is an hour on, as after a tick that has queued a far-off successor.
+     * queued tick is an hour off.
      */
     @Test
     void shutdownDoesNotStopTheControllerUnderAResumedEvent() throws Exception {
