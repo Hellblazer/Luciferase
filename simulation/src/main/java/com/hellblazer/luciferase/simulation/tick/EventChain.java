@@ -17,18 +17,18 @@ import java.util.function.LongSupplier;
  * the controller runs on. An owner that must know the event in flight is done holds a lock over the event's work and
  * calls {@link #awaitRelease}: that answers for every run on the controller, not the latest alone.
  * <p>
- * Stopping the controller is a separate step with hazards in Prime-Mover 1.0.6. A controller stopped while it
- * evaluates an event drops the event's future, and the evaluating thread then throws a
- * {@code NullPointerException} ({@code Devi.java:678}) on a thread of Prime-Mover's own, where no caller can catch it.
- * And a controller must not be started again after a stop: {@code stop()} interrupts the animator without joining it;
- * the loop checks only {@code running}, so a quick {@code start()} keeps the old thread; its next {@code evaluate()}
- * fails {@code acquire()} on the interrupt flag, drops the event, counts it, and releases a permit it never took.
- * {@code Devi.evaluate()} releases its {@code serializer} in a {@code finally} that runs whether or not the acquire
- * succeeded, so the controller then holds two permits where it had one, and two events can run at once.
- * So an owner stops a controller only where the stop cannot catch an event: once {@link #awaitEnd} or
- * {@link #hasEnded()} has returned true, with nothing of the run queued or being evaluated, or while no event is being
- * evaluated and the queued one is not due for a while, as {@code SimulationBubble} does with a long tick interval. It
- * does not start that controller again.
+ * A chain's events must not make blocking calls ({@code Kronos.blockingSleep}, or an entity's event method that is
+ * {@code @Blocking} or returns a value). Prime-Mover counts an event that blocks when it first blocks, and not again
+ * when it is resumed, so the count that {@link #end()} records after such a call already includes the event, and
+ * {@link #hasEnded()} stays false unless the controller counts a further one.
+ * <p>
+ * Stopping the controller is a separate step. {@code RealTimeController.stop()} does not wait for the event being
+ * evaluated, which runs to its end, and it drops the queued events: a chain whose queued event is dropped never reads
+ * ended. So an owner stops a controller once {@link #awaitEnd} or {@link #hasEnded()} has returned true, with nothing
+ * of the run queued or being evaluated, or while no event is being evaluated and the queued one is not due for a while,
+ * as {@code SimulationBubble} does at shutdown with a long tick interval, after which it asks nothing of the run.
+ * A controller can be started again, and what was posted to it after its stop is still queued then: stop the chain
+ * first, so that such an event finds {@link #isStopped()} and does nothing.
  */
 public final class EventChain {
 
@@ -37,10 +37,11 @@ public final class EventChain {
     private volatile boolean  stopped;
     private volatile boolean  failed;
     private volatile Thread   evaluating;
-    private volatile long     endedAt   = -1;   // the events evaluated when the last one ran; -1 before that
+    private volatile long     endedAt   = -1;   // the events counted when the last one ran; -1 before that
 
     /**
-     * @param evaluated the number of events the controller has finished evaluating
+     * @param evaluated the controller's {@code getTotalEvents()}: an event is counted once, when its evaluation first
+     *                  returns, which for one that blocks is when it blocks. One that throws is not counted
      * @param clock     what the waits for the chain are timed by: its {@code nanoTime()} must advance with real time
      */
     public EventChain(LongSupplier evaluated, Clock clock) {

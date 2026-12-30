@@ -128,8 +128,9 @@ public class VolumeAnimator implements AutoCloseable {
      * Start the frame loop and the controller. Does nothing if it is running. Each start begins a chain of frames of
      * its own: a frame left queued by an earlier {@link AnimationFrame#stop()} does nothing when it falls due.
      *
-     * @throws IllegalStateException after {@link #close()}: a Prime-Mover controller started again after a stop can lose
-     *                               events and run two at once
+     * @throws IllegalStateException after {@link #close()}, which is final: it clears this thread's Kairos binding,
+     *                               which the first frame is posted through, and may leave a thread that stops the
+     *                               controller later
      */
     public synchronized void start() {
         if (closed) {
@@ -152,10 +153,10 @@ public class VolumeAnimator implements AutoCloseable {
      * Stop the RealTimeController scheduling thread and clear the thread-local
      * Kairos controller binding for the calling thread.
      * <p>
-     * The controller is stopped once no frame is queued on it or being evaluated, since Prime-Mover, stopped while it
-     * evaluates an event, throws on that event's thread ({@link EventChain}). This waits up to two seconds per
-     * pending run for that; after that, a thread of its own stops the controller when the frames have ended. Events of the caller's own on
-     * this controller are not waited for.
+     * The controller is stopped once no frame is queued on it or being evaluated: its {@code stop()} does not wait for
+     * the event being evaluated, and drops a queued frame, whose run would then never end ({@link EventChain}). This
+     * waits up to two seconds per pending run for that; after that, a thread of its own stops the controller when the
+     * frames have ended. Events of the caller's own on this controller are not waited for.
      * <p>
      * <b>Precondition:</b> must be called on the same thread that called {@link #start()}.
      * The Kairos controller binding is thread-local; only the thread that set it can clear it.
@@ -237,8 +238,8 @@ public class VolumeAnimator implements AutoCloseable {
      * Compute the per-frame sleep duration, clamped to be non-negative
      * (Luciferase-0frcy.74). When the frame's work plus event overhead exceeds
      * the frame budget, {@code frameRateNs - duration - eventOverhead} is
-     * negative; passing a negative duration to {@code Kronos.sleep} has
-     * unspecified behavior (potential stall). Mirrors the
+     * negative; {@code Kronos.sleep} refuses a negative duration with an
+     * {@link IllegalArgumentException}. Mirrors the
      * {@code if (sleepNs > 0)} guard in RealTimeController.tickLoop().
      * Visible-for-testing (public because the @Entity PrimeMover transformation
      * prevents package-private access from cross-package tests).

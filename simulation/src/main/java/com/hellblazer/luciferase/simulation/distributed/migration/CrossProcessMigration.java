@@ -269,9 +269,9 @@ public class CrossProcessMigration implements AutoCloseable, MigrationRecovery.C
     }
 
     /**
-     * Stop the controller where that cannot break an event. Prime-Mover 1.0.6, stopped while it evaluates one, throws
-     * a {@code NullPointerException} on the event's own thread once the event returns ({@code tick.EventChain}). An
-     * event that outlasts the wait leaves the controller running with nothing to do.
+     * Stop the controller once it has nothing to evaluate. Prime-Mover's {@code stop()} does not wait for the event
+     * being evaluated, which runs to its end, and drops the queued ones; a controller stopped here has neither. An
+     * event that outlasts the wait leaves the controller running, though stopping it would not break the event.
      */
     private void stopController() {
         var deadline = wallClock.nanoTime() + CONTROLLER_STOP_WAIT_NS;
