@@ -1,0 +1,616 @@
+/*
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ */
+package com.hellblazer.luciferase.simulation.consensus.ownership;
+
+import com.google.protobuf.InvalidProtocolBufferException;
+import com.hellblazer.delos.cryptography.Digest;
+import com.hellblazer.delos.cryptography.DigestAlgorithm;
+import com.hellblazer.luciferase.lucien.ownership.proto.*;
+import com.hellblazer.luciferase.lucien.tetree.TetreeKey;
+import com.hellblazer.luciferase.simulation.behavior.BehaviourMemory;
+import com.hellblazer.luciferase.simulation.entity.EntityType;
+
+import javax.vecmath.Point3d;
+import javax.vecmath.Vector3f;
+import java.util.OptionalLong;
+import java.util.UUID;
+
+/**
+ * The wire form of {@code ownership.proto}. The same values give the same bytes: no message holds a protobuf map, and
+ * a caller writes repeated fields in the order it gives them.
+ */
+public final class OwnershipCodec {
+
+    private OwnershipCodec() {
+    }
+
+    /** The bytes of one batch: what CHOAM orders. */
+    public static byte[] encode(Batch batch) {
+        var record = BatchRecord.newBuilder()
+                                .setFormat(batch.format())
+                                .setNode(digest(batch.id().node()))
+                                .setRun(batch.id().run())
+                                .setSequence(batch.id().sequence())
+                                .setPadding(batch.padding())
+                                .setTick(batch.tick())
+                                .setSeen(batch.seen());
+        if (batch.viewId() != null) {
+            record.setViewId(digest(batch.viewId()));
+        }
+        batch.placement().forEach(e -> record.addPlacement(placement(e)));
+        batch.moves().forEach(m -> record.addMoves(move(m)));
+        batch.removals().forEach(r -> record.addRemovals(removal(r)));
+        batch.arrivals().forEach(a -> record.addArrivals(arrival(a)));
+        batch.releases().forEach(r -> record.addReleases(release(r)));
+        batch.silent().forEach(s -> record.addSilent(silent(s)));
+        if (!batch.regions().equals(RegionItems.NONE)) {
+            record.setRegions(regions(batch.regions()));
+        }
+        record.setMark(switch (batch.mark()) {
+            case NONE -> WorldMark.MARK_NONE;
+            case SAVE -> WorldMark.MARK_SAVE;
+            case STOP -> WorldMark.MARK_STOP;
+            case GO_ON -> WorldMark.MARK_GO_ON;
+        });
+        if (batch.loads() != null) {
+            record.setLoads(digest(batch.loads()));
+        }
+        return record.build().toByteArray();
+    }
+
+    /**
+     * @throws UnknownBatchFormatException the batch is of a format this build does not know; nothing else of it is read
+     * @throws IllegalArgumentException    the bytes are not a batch
+     */
+    public static Batch decode(byte[] bytes) {
+        BatchRecord record;
+        try {
+            record = BatchRecord.parseFrom(bytes);
+        } catch (InvalidProtocolBufferException e) {
+            throw new IllegalArgumentException("not an ownership batch", e);
+        }
+        if (record.getFormat() != Batch.FORMAT) {
+            throw new UnknownBatchFormatException(record.getFormat());
+        }
+        return new Batch(record.getFormat(),
+                         new BatchId(digest(record.getNode()), record.getRun(), record.getSequence()),
+                         record.getPadding(),
+                         record.getPlacementList().stream().map(OwnershipCodec::placement).toList(),
+                         record.hasLoads() ? digest(record.getLoads()) : null,
+                         record.hasViewId() ? digest(record.getViewId()) : null, record.getTick(),
+                         record.getMovesList().stream().map(OwnershipCodec::move).toList(),
+                         record.getRemovalsList().stream().map(OwnershipCodec::removal).toList(),
+                         record.getArrivalsList().stream().map(OwnershipCodec::arrival).toList(),
+                         record.getReleasesList().stream().map(OwnershipCodec::release).toList(),
+                         record.getSilentList().stream().map(OwnershipCodec::silent).toList(),
+                         record.hasRegions() ? regions(record.getRegions()) : RegionItems.NONE,
+                         switch (record.getMark()) {
+                             case MARK_NONE -> Batch.Mark.NONE;
+                             case MARK_SAVE -> Batch.Mark.SAVE;
+                             case MARK_STOP -> Batch.Mark.STOP;
+                             case MARK_GO_ON -> Batch.Mark.GO_ON;
+                             case UNRECOGNIZED -> throw new IllegalArgumentException("an unknown mark");
+                         }, record.getSeen());
+    }
+
+    /** The bytes of what one node sends another beside the log. */
+    public static byte[] encodeMessage(NodeMessage message) {
+        var record = NodeMessageRecord.newBuilder().setFormat(Batch.FORMAT);
+        switch (message) {
+            case HandoverState state -> record.setState(handover(state));
+            case Backup backup -> record.setBackup(backup(backup));
+            case BackupKept kept -> record.setKept(BackupKeptRecord.newBuilder()
+                                                                   .setRun(kept.run())
+                                                                   .setName(backup(kept.name())));
+            case BackupAsk ask -> {
+                var asked = BackupAskRecord.newBuilder().setNode(digest(ask.node())).setRun(ask.run());
+                if (ask.name() != null) {
+                    asked.setName(backup(ask.name()));
+                }
+                record.setAsk(asked);
+            }
+            case BackupAnswer answer -> {
+                var ask = answer.ask();
+                var answered = BackupAnswerRecord.newBuilder().setNode(digest(ask.node())).setRun(ask.run());
+                if (ask.name() != null) {
+                    answered.setName(backup(ask.name()));
+                }
+                if (answer.backup() != null) {
+                    answered.setBackup(backup(answer.backup()));
+                }
+                record.setAnswer(answered);
+            }
+            case RegionGiven given -> record.setGiven(RegionGivenRecord.newBuilder()
+                                                                       .setRun(given.run())
+                                                                       .setState(region(given.state())));
+            case RegionAsk ask -> {
+                var asked = RegionAskRecord.newBuilder().setTarget(digest(ask.target()));
+                ask.regions()
+                   .forEach(g -> asked.addRegions(RegionEpoch.newBuilder()
+                                                             .setRegion(bubble(g.region()))
+                                                             .setEpoch(g.epoch())));
+                record.setGive(asked);
+            }
+        }
+        return record.build().toByteArray();
+    }
+
+    /**
+     * @throws UnknownBatchFormatException the message is of a format this build does not know
+     * @throws IllegalArgumentException    the bytes are not a message between nodes
+     */
+    public static NodeMessage decodeMessage(byte[] bytes) {
+        NodeMessageRecord record;
+        try {
+            record = NodeMessageRecord.parseFrom(bytes);
+        } catch (InvalidProtocolBufferException e) {
+            throw new IllegalArgumentException("not a message between nodes", e);
+        }
+        if (record.getFormat() != Batch.FORMAT) {
+            throw new UnknownBatchFormatException(record.getFormat());
+        }
+        return switch (record.getMessageCase()) {
+            case STATE -> handover(record.getState());
+            case BACKUP -> backup(record.getBackup());
+            case KEPT -> new BackupKept(record.getKept().getRun(), name(record.getKept().hasName(),
+                                                                       record.getKept().getName()));
+            case ASK -> new BackupAsk(digest(record.getAsk().getNode()), record.getAsk().getRun(),
+                                      name(record.getAsk().hasName(), record.getAsk().getName()));
+            case ANSWER -> {
+                var answer = record.getAnswer();
+                yield new BackupAnswer(new BackupAsk(digest(answer.getNode()), answer.getRun(),
+                                                     name(answer.hasName(), answer.getName())),
+                                       answer.hasBackup() ? backup(answer.getBackup()) : null);
+            }
+            case GIVEN -> new RegionGiven(record.getGiven().getRun(), region(record.getGiven().getState()));
+            case GIVE -> new RegionAsk(digest(record.getGive().getTarget()),
+                                       record.getGive()
+                                             .getRegionsList()
+                                             .stream()
+                                             .map(r -> new RegionMove.Given(bubble(r.getRegion()), r.getEpoch()))
+                                             .toList());
+            case MESSAGE_NOT_SET -> throw new IllegalArgumentException("an empty message");
+        };
+    }
+
+    private static BackupName name(boolean has, BackupRecord name) {
+        return has ? backup(name) : null;
+    }
+
+    private static BackupStateRecord backup(Backup backup) {
+        var record = BackupStateRecord.newBuilder()
+                                      .setNode(digest(backup.node()))
+                                      .setRun(backup.run())
+                                      .setName(backup(backup.name()));
+        backup.regions().forEach(r -> record.addRegions(region(r)));
+        backup.given().forEach(r -> record.addGiven(region(r)));
+        backup.states().forEach(s -> record.addStates(handover(s)));
+        return record.build();
+    }
+
+    private static Backup backup(BackupStateRecord record) {
+        if (!record.hasName()) {
+            throw new IllegalArgumentException("a backup without a name");
+        }
+        return new Backup(digest(record.getNode()), record.getRun(), backup(record.getName()),
+                          record.getRegionsList().stream().map(OwnershipCodec::region).toList(),
+                          record.getGivenList().stream().map(OwnershipCodec::region).toList(),
+                          record.getStatesList().stream().map(OwnershipCodec::handover).toList());
+    }
+
+    private static RegionStateRecord region(RegionState region) {
+        var record = RegionStateRecord.newBuilder().setRegion(bubble(region.region())).setEpoch(region.epoch());
+        region.entities()
+              .forEach(e -> record.addEntities(ResidentRecord.newBuilder()
+                                                             .setEntityId(e.entityId())
+                                                             .setVersion(e.version())
+                                                             .setState(state(e.state()))
+                                                             .setRemoving(e.removing())));
+        return record.build();
+    }
+
+    private static RegionState region(RegionStateRecord record) {
+        return new RegionState(bubble(record.getRegion()), record.getEpoch(),
+                               record.getEntitiesList()
+                                     .stream()
+                                     .map(e -> new RegionState.Resident(e.getEntityId(), e.getVersion(),
+                                                                        state(e.getState()), e.getRemoving()))
+                                     .toList());
+    }
+
+    /** The bytes of a state message: what a source sends to the owner, beside the log. */
+    static byte[] encode(HandoverState message) {
+        return handover(message).toByteArray();
+    }
+
+    private static HandoverStateRecord handover(HandoverState message) {
+        var record = HandoverStateRecord.newBuilder()
+                                        .setFormat(Batch.FORMAT)
+                                        .setEntityId(message.entityId())
+                                        .setVersion(message.version())
+                                        .setRemoved(message.removed());
+        if (!message.removed()) {
+            record.setState(state(message.state()));
+        }
+        return record.build();
+    }
+
+    /**
+     * @throws UnknownBatchFormatException the message is of a format this build does not know
+     * @throws IllegalArgumentException    the bytes are not a state message
+     */
+    static HandoverState decodeState(byte[] bytes) {
+        HandoverStateRecord record;
+        try {
+            record = HandoverStateRecord.parseFrom(bytes);
+        } catch (InvalidProtocolBufferException e) {
+            throw new IllegalArgumentException("not a state message", e);
+        }
+        return handover(record);
+    }
+
+    private static HandoverState handover(HandoverStateRecord record) {
+        if (record.getFormat() != Batch.FORMAT) {
+            throw new UnknownBatchFormatException(record.getFormat());
+        }
+        if (record.getRemoved() == record.hasState()) {
+            // Never read as a removal because something is missing: the owner would take the entity out of the world.
+            throw new IllegalArgumentException("a state message with a state and a removal, or neither: "
+                                               + record.getEntityId());
+        }
+        return new HandoverState(record.getEntityId(), record.getVersion(),
+                                 record.hasState() ? state(record.getState()) : null);
+    }
+
+    /** The bytes a move adds to a batch, for the size limit. */
+    static int sizeOf(Move move) {
+        return move(move).getSerializedSize() + 4;
+    }
+
+    /** The bytes a removal adds to a batch, for the size limit. */
+    static int sizeOf(Removal removal) {
+        return removal(removal).getSerializedSize() + 4;
+    }
+
+    /** The bytes an arrival adds to a batch, for the size limit. */
+    static int sizeOf(Arrival arrival) {
+        return arrival(arrival).getSerializedSize() + 4;
+    }
+
+    /** The bytes a release adds to a batch, for the size limit. */
+    static int sizeOf(Release release) {
+        return release(release).getSerializedSize() + 4;
+    }
+
+    /** The bytes a silent entry adds to a batch, for the size limit. */
+    static int sizeOf(Silent silent) {
+        return silent(silent).getSerializedSize() + 4;
+    }
+
+    static BackupRecord backup(BackupName backup) {
+        return BackupRecord.newBuilder().setTick(backup.tick()).setHeight(backup.height()).build();
+    }
+
+    static BackupName backup(BackupRecord record) {
+        return new BackupName(record.getTick(), record.getHeight());
+    }
+
+    static HostingRecord hosting(Hosting hosting) {
+        var record = HostingRecord.newBuilder().setRun(sourceRun(hosting.run())).setEpoch(hosting.epoch());
+        var wait = hosting.awaited();
+        if (wait != null) {
+            var awaited = RegionWaitRecord.newBuilder()
+                                          .setFrom(digest(wait.from()))
+                                          .setRun(wait.run())
+                                          .setEpoch(wait.epoch())
+                                          .setHeight(wait.height())
+                                          .setHeld(wait.held());
+            if (wait.backup() != null) {
+                awaited.setBackup(backup(wait.backup()));
+            }
+            record.setAwaited(awaited);
+        }
+        return record.build();
+    }
+
+    static Hosting hosting(HostingRecord record) {
+        Hosting.Wait wait = null;
+        if (record.hasAwaited()) {
+            var awaited = record.getAwaited();
+            if (!awaited.hasFrom()) {
+                throw new IllegalArgumentException("a region that waits for no node");
+            }
+            wait = new Hosting.Wait(digest(awaited.getFrom()), awaited.getRun(), awaited.getEpoch(),
+                                    awaited.getHeight(), awaited.getHeld(),
+                                    awaited.hasBackup() ? backup(awaited.getBackup()) : null);
+        }
+        return new Hosting(sourceRun(record.getRun()), record.getEpoch(), wait);
+    }
+
+    private static CorrectionRecord correction(Correction correction) {
+        return CorrectionRecord.newBuilder()
+                               .setEntityId(correction.entityId())
+                               .setVersion(correction.version())
+                               .setRegion(bubble(correction.region()))
+                               .build();
+    }
+
+    private static Correction correction(CorrectionRecord record) {
+        if (!record.hasRegion()) {
+            throw new IllegalArgumentException("a correction without a region: " + record.getEntityId());
+        }
+        return new Correction(record.getEntityId(), record.getVersion(), bubble(record.getRegion()));
+    }
+
+    private static RegionItemsRecord regions(RegionItems items) {
+        var record = RegionItemsRecord.newBuilder();
+        if (items.confirmed() != null) {
+            record.setConfirmed(backup(items.confirmed()));
+        }
+        items.arrivals()
+             .forEach(a -> record.addArrivals(RegionEpoch.newBuilder()
+                                                         .setRegion(bubble(a.region()))
+                                                         .setEpoch(a.epoch())));
+        if (items.move() != null) {
+            var move = RegionMoveRecord.newBuilder().setTarget(digest(items.move().target()));
+            items.move()
+                 .regions()
+                 .forEach(g -> move.addRegions(RegionEpoch.newBuilder()
+                                                          .setRegion(bubble(g.region()))
+                                                          .setEpoch(g.epoch())));
+            items.move().corrections().forEach(c -> move.addCorrections(correction(c)));
+            record.setMove(move);
+        }
+        items.takeovers().forEach(t -> record.addTakeovers(takeover(t)));
+        return record.build();
+    }
+
+    private static RegionItems regions(RegionItemsRecord record) {
+        RegionMove move = null;
+        if (record.hasMove()) {
+            var given = record.getMove();
+            require(given.hasTarget(), "a region move to no node");
+            move = new RegionMove(digest(given.getTarget()), given.getRegionsList().stream().map(r -> {
+                require(r.hasRegion(), "a region move of no region");
+                return new RegionMove.Given(bubble(r.getRegion()), r.getEpoch());
+            }).toList(), given.getCorrectionsList().stream().map(OwnershipCodec::correction).toList());
+        }
+        return new RegionItems(record.hasConfirmed() ? backup(record.getConfirmed()) : null,
+                               record.getArrivalsList().stream().map(a -> {
+                                   require(a.hasRegion(), "an arrival of no region");
+                                   return new RegionArrival(bubble(a.getRegion()), a.getEpoch());
+                               }).toList(), move,
+                               record.getTakeoversList().stream().map(OwnershipCodec::takeover).toList());
+    }
+
+    private static TakeoverRecord takeover(Takeover takeover) {
+        var record = TakeoverRecord.newBuilder().setNode(digest(takeover.node())).setRun(takeover.run());
+        if (takeover.backup() != null) {
+            record.setBackup(backup(takeover.backup()));
+        }
+        takeover.regions()
+                .forEach(r -> record.addRegions(TakenRegion.newBuilder()
+                                                           .setRegion(bubble(r.region()))
+                                                           .setTarget(digest(r.target()))
+                                                           .setArrived(r.arrived())));
+        takeover.corrections().forEach(c -> record.addCorrections(correction(c)));
+        takeover.states()
+                .forEach(s -> record.addStates(OwedState.newBuilder()
+                                                        .setEntityId(s.entityId())
+                                                        .setVersion(s.version())
+                                                        .setState(state(s.state()))));
+        return record.build();
+    }
+
+    private static Takeover takeover(TakeoverRecord record) {
+        require(record.hasNode(), "a takeover of no node");
+        return new Takeover(digest(record.getNode()), record.getRun(),
+                            record.hasBackup() ? backup(record.getBackup()) : null,
+                            record.getRegionsList().stream().map(r -> {
+                                require(r.hasRegion() && r.hasTarget(), "a takeover with a part missing");
+                                return new Takeover.Taken(bubble(r.getRegion()), digest(r.getTarget()), r.getArrived());
+                            }).toList(), record.getCorrectionsList().stream().map(OwnershipCodec::correction).toList(),
+                            record.getStatesList().stream().map(s -> {
+                                require(s.hasState(), "an owed state without the state");
+                                return new Takeover.Owed(s.getEntityId(), s.getVersion(), state(s.getState()));
+                            }).toList());
+    }
+
+    private static void require(boolean holds, String otherwise) {
+        if (!holds) {
+            throw new IllegalArgumentException(otherwise);
+        }
+    }
+
+    private static SilentRecord silent(Silent silent) {
+        return SilentRecord.newBuilder()
+                           .setNode(digest(silent.node()))
+                           .setRun(silent.run())
+                           .setBeats(silent.beats())
+                           .setByOperator(silent.byOperator())
+                           .build();
+    }
+
+    private static Silent silent(SilentRecord record) {
+        return new Silent(digest(record.getNode()), record.getRun(), record.getBeats(),
+                          record.getByOperator());
+    }
+
+    public static MemberDigest member(Digest node) {
+        return digest(node);
+    }
+
+    public static Digest member(MemberDigest record) {
+        return digest(record);
+    }
+
+    static MemberDigest digest(Digest digest) {
+        var record = MemberDigest.newBuilder().setAlgorithm(digest.digestCode());
+        for (long word : digest.getLongs()) {
+            record.addHash(word);
+        }
+        return record.build();
+    }
+
+    static Digest digest(MemberDigest record) {
+        // Not narrowed to a byte: 257 is no digest code. The constructor checks the number of words.
+        var algorithm = DigestAlgorithm.fromDigestCode(record.getAlgorithm());
+        var words = record.getHashList().stream().mapToLong(Long::longValue).toArray();
+        return new Digest(algorithm, words);
+    }
+
+    public static BubbleId bubble(UUID id) {
+        return BubbleId.newBuilder().setMost(id.getMostSignificantBits()).setLeast(id.getLeastSignificantBits()).build();
+    }
+
+    public static UUID bubble(BubbleId record) {
+        return new UUID(record.getMost(), record.getLeast());
+    }
+
+    public static CellKey cell(TetreeKey<?> key) {
+        return CellKey.newBuilder()
+                      .setLevel(key.getLevel())
+                      .setLowBits(key.getLowBits())
+                      .setHighBits(key.getHighBits())
+                      .build();
+    }
+
+    public static TetreeKey<?> cell(CellKey record) {
+        return TetreeKey.create((byte) record.getLevel(), record.getLowBits(), record.getHighBits());
+    }
+
+    private static com.hellblazer.luciferase.lucien.ownership.proto.SourceRun sourceRun(SourceRun run) {
+        var record = com.hellblazer.luciferase.lucien.ownership.proto.SourceRun.newBuilder();
+        run.run().ifPresent(record::setRun);
+        return record.build();
+    }
+
+    private static SourceRun sourceRun(com.hellblazer.luciferase.lucien.ownership.proto.SourceRun record) {
+        return new SourceRun(record.hasRun() ? OptionalLong.of(record.getRun()) : OptionalLong.empty());
+    }
+
+    static PlacementRecord placement(PlacementEntry entry) {
+        return PlacementRecord.newBuilder()
+                              .setBubble(bubble(entry.bubble()))
+                              .setCell(cell(entry.cell()))
+                              .setNode(digest(entry.node()))
+                              .build();
+    }
+
+    static PlacementEntry placement(PlacementRecord record) {
+        return new PlacementEntry(bubble(record.getBubble()), cell(record.getCell()), digest(record.getNode()));
+    }
+
+    private static MoveRecord move(Move move) {
+        return MoveRecord.newBuilder()
+                         .setEntityId(move.entityId())
+                         .setVersion(move.version())
+                         .setRegion(bubble(move.region()))
+                         .setEpoch(move.epoch())
+                         .setTarget(bubble(move.targetBubble()))
+                         .setState(state(move.state()))
+                         .build();
+    }
+
+    private static Move move(MoveRecord record) {
+        if (!(record.hasRegion() && record.hasTarget() && record.hasState())) {
+            throw new IllegalArgumentException("a move with a part missing: " + record.getEntityId());
+        }
+        return new Move(record.getEntityId(), record.getVersion(), bubble(record.getRegion()), record.getEpoch(),
+                        bubble(record.getTarget()), state(record.getState()));
+    }
+
+    private static RemovalRecord removal(Removal removal) {
+        return RemovalRecord.newBuilder()
+                            .setEntityId(removal.entityId())
+                            .setVersion(removal.version())
+                            .setRegion(bubble(removal.region()))
+                            .setEpoch(removal.epoch())
+                            .build();
+    }
+
+    private static Removal removal(RemovalRecord record) {
+        if (!record.hasRegion()) {
+            throw new IllegalArgumentException("a removal without a region: " + record.getEntityId());
+        }
+        if (record.getEpoch() < 1) {
+            throw new IllegalArgumentException("a removal without an epoch: " + record.getEntityId());
+        }
+        return new Removal(record.getEntityId(), record.getVersion(), bubble(record.getRegion()), record.getEpoch());
+    }
+
+    private static ArrivalRecord arrival(Arrival arrival) {
+        return ArrivalRecord.newBuilder().setEntityId(arrival.entityId()).setVersion(arrival.version()).build();
+    }
+
+    private static Arrival arrival(ArrivalRecord record) {
+        return new Arrival(record.getEntityId(), record.getVersion());
+    }
+
+    private static ReleaseRecord release(Release release) {
+        return ReleaseRecord.newBuilder().setEntityId(release.entityId()).setVersion(release.version()).build();
+    }
+
+    private static Release release(ReleaseRecord record) {
+        return new Release(record.getEntityId(), record.getVersion());
+    }
+
+    /** An entity's state as moves, state messages and saved worlds carry it. */
+    public static EntityStateRecord state(EntityState state) {
+        var position = state.position();
+        var velocity = state.velocity();
+        var memory = state.memory();
+        var remembered = Memory.newBuilder()
+                               .setHeld(memory.held())
+                               .setEffort(memory.effort())
+                               .setRecovery(memory.recovery())
+                               .setChase(memory.chase())
+                               .setEnergy(memory.energy());
+        if (memory.target() != null) {
+            remembered.setTarget(memory.target());
+        }
+        var record = EntityStateRecord.newBuilder()
+                                      .setX(position.x)
+                                      .setY(position.y)
+                                      .setZ(position.z)
+                                      .setVx(velocity.x)
+                                      .setVy(velocity.y)
+                                      .setVz(velocity.z)
+                                      .setSensingRadius(state.sensingRadius())
+                                      .setAddedBucket(state.addedBucket())
+                                      .setMemory(remembered);
+        if (state.type() != null) {
+            record.setType(state.type().name());
+        }
+        if (state.content() != null) {
+            record.setContentKind(state.contentKind() == EntityState.ContentKind.STRING ? ContentKind.CONTENT_STRING
+                                                                                        : ContentKind.CONTENT_TYPE)
+                  .setContent(state.content());
+        }
+        return record.build();
+    }
+
+    /** @throws IllegalArgumentException the record is not a whole state */
+    public static EntityState state(EntityStateRecord record) {
+        if (!record.hasMemory()) {
+            // Read as it is, a missing memory is an energy of 0: a hunter that has starved.
+            throw new IllegalArgumentException("a state without a behaviour memory");
+        }
+        var memory = record.getMemory();
+        var contentKind = switch (record.getContentKind()) {
+            case CONTENT_NONE -> EntityState.ContentKind.NONE;
+            case CONTENT_STRING -> EntityState.ContentKind.STRING;
+            case CONTENT_TYPE -> EntityState.ContentKind.TYPE;
+            default -> throw new IllegalArgumentException("unknown content kind " + record.getContentKindValue());
+        };
+        return new EntityState(new Point3d(record.getX(), record.getY(), record.getZ()),
+                               new Vector3f(record.getVx(), record.getVy(), record.getVz()),
+                               record.hasType() ? EntityType.valueOf(record.getType()) : null,
+                               record.getSensingRadius(), record.getAddedBucket(),
+                               new BehaviourMemory(memory.hasTarget() ? memory.getTarget() : null, memory.getHeld(),
+                                                   memory.getEffort(), memory.getRecovery(), memory.getChase(),
+                                                   memory.getEnergy()), contentKind,
+                               record.hasContent() ? record.getContent() : null);
+    }
+}

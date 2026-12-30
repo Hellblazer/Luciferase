@@ -120,7 +120,7 @@ public class ConcurrentKNNStressTest {
         var endTime = System.nanoTime();
 
         executor.shutdown();
-        executor.awaitTermination(5, TimeUnit.SECONDS);
+        assertTrue(executor.awaitTermination(10, TimeUnit.SECONDS), "executor did not terminate");
 
         // Report results
         var totalTimeMs = (endTime - startTime) / 1_000_000.0;
@@ -244,7 +244,7 @@ public class ConcurrentKNNStressTest {
         var endTime = System.nanoTime();
 
         executor.shutdown();
-        executor.awaitTermination(5, TimeUnit.SECONDS);
+        assertTrue(executor.awaitTermination(10, TimeUnit.SECONDS), "executor did not terminate");
 
         // Report results
         var totalTimeMs = (endTime - startTime) / 1_000_000.0;
@@ -323,7 +323,7 @@ public class ConcurrentKNNStressTest {
         var completed = completeLatch.await(DEADLINE_SECONDS, TimeUnit.SECONDS);
 
         executor.shutdown();
-        executor.awaitTermination(5, TimeUnit.SECONDS);
+        assertTrue(executor.awaitTermination(10, TimeUnit.SECONDS), "executor did not terminate");
 
         var actualDuration = (System.nanoTime() - startTime) / 1_000_000.0;
 

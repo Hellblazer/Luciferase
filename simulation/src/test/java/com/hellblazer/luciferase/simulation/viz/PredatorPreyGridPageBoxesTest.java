@@ -638,6 +638,101 @@ class PredatorPreyGridPageBoxesTest {
         assertEquals(2, member(member(fakes, "log"), "created").getArraySize());
     }
 
+    /**
+     * Instance matrices as the motion module writes them: column-major 4x4, the third column as long as the size the
+     * entity is drawn at, the position in the fourth. {x, size} per entity, all at y and z of 5.
+     */
+    private Value instances(double[]... entities) {
+        var numbers = new StringBuilder();
+        for (var e : entities) {
+            numbers.append("1,0,0,0, 0,1,0,0, 0,0,").append(e[1]).append(",0, ").append(e[0]).append(",5,5,1,");
+        }
+        return page.eval("new Float32Array([" + numbers + "])");
+    }
+
+    @Test
+    void anEntityThatNoOutlineHoldsStretchesTheNearestOneUntilTheNextDraw() {
+        var fakes = page.eval(FAKES);
+        member(fakes, "deps").putMember("showToggle", member(fakes, "showToggle"));
+        var drawn = boxes.getMember("createEntityBoxes").execute(member(fakes, "deps"));
+        var frame = byId(box("a", 0, 10, 2), box("b", 30, 40, 2));
+        drawn.getMember("draw").execute(frame, frame, 0);
+        var created = member(member(fakes, "log"), "created");
+        var a = created.getArrayElement(0);
+        var reachA = created.getArrayElement(1);
+        var b = created.getArrayElement(2);
+        // One inside a box, one between them, one not visible yet, one still growing in; then, past the count, one that is
+        // shrinking away.
+        var matrices = instances(new double[] { 5, 1 }, new double[] { 13, 1 }, new double[] { 100, 0 },
+                                 new double[] { 26, 0.5 }, new double[] { 20, 1 });
+        drawn.getMember("cover").execute(matrices, 4);
+        assertArrayEquals(new double[] { 0, 13 }, extentX(a), 1e-5, "stretched to the one between, not to the shrinking one");
+        assertArrayEquals(new double[] { -2, 15 }, extentX(reachA), 1e-5, "the reach goes with its box");
+        assertArrayEquals(new double[] { 26, 40 }, extentX(b), 1e-5, "the one growing in is swimming too");
+        drawn.getMember("draw").execute(frame, frame, 0);
+        assertArrayEquals(new double[] { 0, 10 }, extentX(a), 1e-9, "the next draw starts from the boxes again");
+        assertArrayEquals(new double[] { 30, 40 }, extentX(b), 1e-9);
+        member(fakes, "showToggle").invokeMember("set", false);
+        drawn.getMember("cover").execute(matrices, 4);
+        assertArrayEquals(new double[] { 0, 10 }, extentX(a), 1e-9, "with the boxes switched off there is nothing to do");
+    }
+
+    @Test
+    void whichOutlineStretchesDoesNotDependOnTheOrderOfTheEntities() {
+        // 19 is 9 from a; 24 is 6 from b and 14 from a, but only 5 from a once a reaches to 19.
+        for (var order : new double[][] { { 19, 24 }, { 24, 19 } }) {
+            var fakes = page.eval(FAKES);
+            var drawn = boxes.getMember("createEntityBoxes").execute(member(fakes, "deps"));
+            var frame = byId(box("a", 0, 10, 2), box("b", 30, 40, 2));
+            drawn.getMember("draw").execute(frame, frame, 0);
+            var created = member(member(fakes, "log"), "created");
+            drawn.getMember("cover").execute(instances(new double[] { order[0], 1 }, new double[] { order[1], 1 }), 2);
+            var what = "first " + order[0];
+            assertArrayEquals(new double[] { 0, 19 }, extentX(created.getArrayElement(0)), 1e-5, what + ": a moved 9");
+            assertArrayEquals(new double[] { 24, 40 }, extentX(created.getArrayElement(2)), 1e-5, what + ": b moved 6");
+        }
+    }
+
+    @Test
+    void aNewbornThatHasDiedIsCoveredWhileItStillSwimsAndOneShrinkingAwayIsNot() {
+        // Frames 50 ms apart, two ticks each. z is in frames 0 to 10; a newborn is in frames 10 and 11 only. At 1680 ms the
+        // display is at about tick 23: z's death (tick 22) has been reached and the newborn's (tick 24) has not.
+        var motion = page.module("predator-prey-grid-motion.js").getMember("createEntityMotion").execute();
+        var matrices = page.eval("new Float32Array(16 * 8)");
+        var written = page.eval("""
+            (motion, matrices) => {
+                const swim = new Float32Array(3 * 8), at = (id, x) => ({ id, x, y: 5, z: 5, type: 'PREY' });
+                let next = 0, n = 0;
+                for (let r = 0; 1000 + r * 1000 / 60 <= 1681; r++) {
+                    const now = 1000 + r * 1000 / 60;
+                    for (; 1000 + 50 * next <= now; next++) {
+                        const entities = [at('a', 5)];
+                        if (next <= 10) { entities.push(at('z', 25)); }
+                        if (next === 10 || next === 11) { entities.push(at('newborn', 18)); }
+                        motion.frame(entities, 1000 + 50 * next, 2 * next);
+                    }
+                    n = motion.write('PREY', now, matrices, swim, 1, 8);
+                }
+                return n;
+            }""").execute(motion, matrices).asInt();
+        assertEquals(3, written, "all three are drawn");
+        assertEquals(1, motion.getMember("count").execute("PREY").asInt(), "one in the newest frame");
+        assertEquals(2, motion.getMember("alive").execute("PREY").asInt(), "the newborn is still swimming");
+        double newbornSize = matrices.getArrayElement(16 + 10).asDouble();
+        assertEquals(18, matrices.getArrayElement(16 + 12).asDouble(), 1e-4, "it comes before the one shrinking away");
+        assertTrue(newbornSize > 0 && newbornSize < 0.9, "and it is still growing in: " + newbornSize);
+        assertEquals(25, matrices.getArrayElement(32 + 12).asDouble(), 1e-4);
+
+        var fakes = page.eval(FAKES);
+        var drawn = boxes.getMember("createEntityBoxes").execute(member(fakes, "deps"));
+        var frame = byId(box("a", 0, 10, 2), box("b", 30, 40, 2));
+        drawn.getMember("draw").execute(frame, frame, 0);
+        drawn.getMember("cover").execute(matrices, motion.getMember("alive").execute("PREY"));
+        var created = member(member(fakes, "log"), "created");
+        assertArrayEquals(new double[] { 0, 18 }, extentX(created.getArrayElement(0)), 1e-4, "a reaches the newborn");
+        assertArrayEquals(new double[] { 30, 40 }, extentX(created.getArrayElement(2)), 1e-9, "z is on its way out");
+    }
+
     @Test
     void aLeafInOnlyOneOfTheTwoFramesIsDrawnAsItWasThereUntilTheOtherEndIsReached() {
         var fakes = page.eval(FAKES);

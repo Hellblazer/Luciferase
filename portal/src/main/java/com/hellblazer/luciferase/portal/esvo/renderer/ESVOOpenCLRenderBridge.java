@@ -18,6 +18,7 @@ package com.hellblazer.luciferase.portal.esvo.renderer;
 
 import com.hellblazer.luciferase.esvo.core.ESVOOctreeData;
 import com.hellblazer.luciferase.esvo.gpu.ESVOOpenCLRenderer;
+import com.hellblazer.luciferase.portal.gpu.BridgeRenderer;
 import javafx.application.Platform;
 import javafx.scene.image.PixelFormat;
 import javafx.scene.image.PixelWriter;
@@ -58,16 +59,13 @@ public class ESVOOpenCLRenderBridge implements AutoCloseable {
     private final int width;
     private final int height;
 
-    // OpenCL renderer
-    private ESVOOpenCLRenderer clRenderer;
-
     // Output image
     private WritableImage outputImage;
     private byte[] pixelArray;
 
     // Threading
     private final ExecutorService renderThread;
-    private final AtomicBoolean initialized = new AtomicBoolean(false);
+    private final BridgeRenderer<ESVOOpenCLRenderer> renderer;
     private final AtomicBoolean disposed = new AtomicBoolean(false);
 
     // Camera state (updated from any thread, read on render thread)
@@ -102,6 +100,8 @@ public class ESVOOpenCLRenderBridge implements AutoCloseable {
             return t;
         });
 
+        this.renderer = new BridgeRenderer<>(renderThread, () -> new ESVOOpenCLRenderer(width, height), this::start);
+
         // Initialize identity matrices
         viewMatrix.setIdentity();
         projMatrix.setIdentity();
@@ -117,26 +117,23 @@ public class ESVOOpenCLRenderBridge implements AutoCloseable {
 
     /**
      * Initialize the OpenCL context and renderer.
-     * Must be called before rendering.
+     * Must be called before rendering. A call while initialization is under way makes no second renderer, and a
+     * renderer that fails to initialize is closed.
      *
      * @return CompletableFuture that completes when initialization is done
      */
     public CompletableFuture<Void> initialize() {
-        if (initialized.get()) {
-            return CompletableFuture.completedFuture(null);
-        }
+        return renderer.initialize();
+    }
 
-        return CompletableFuture.runAsync(() -> {
-            try {
-                clRenderer = new ESVOOpenCLRenderer(width, height);
-                clRenderer.initialize();
-                initialized.set(true);
-                log.info("OpenCL render bridge initialized: {}x{}", width, height);
-            } catch (Exception e) {
-                log.error("Failed to initialize OpenCL render bridge", e);
-                throw new RuntimeException("OpenCL initialization failed", e);
-            }
-        }, renderThread);
+    private void start(ESVOOpenCLRenderer candidate) {
+        try {
+            candidate.initialize();
+            log.info("OpenCL render bridge initialized: {}x{}", width, height);
+        } catch (Exception e) {
+            log.error("Failed to initialize OpenCL render bridge", e);
+            throw new RuntimeException("OpenCL initialization failed", e);
+        }
     }
 
     /**
@@ -146,12 +143,12 @@ public class ESVOOpenCLRenderBridge implements AutoCloseable {
      * @return CompletableFuture that completes when upload is done
      */
     public CompletableFuture<Void> uploadData(ESVOOctreeData data) {
-        if (!initialized.get()) {
+        if (!renderer.isReady()) {
             throw new IllegalStateException("Bridge not initialized");
         }
 
         return CompletableFuture.runAsync(() -> {
-            clRenderer.uploadData(data);
+            renderer.get().uploadData(data);
             log.debug("Uploaded ESVO data to OpenCL: {} nodes", data.getNodeCount());
         }, renderThread);
     }
@@ -204,7 +201,7 @@ public class ESVOOpenCLRenderBridge implements AutoCloseable {
      * @param callback Called with the rendered image on JavaFX thread (always called, even on error)
      */
     public void renderAsync(Consumer<WritableImage> callback) {
-        if (!initialized.get()) {
+        if (!renderer.isReady()) {
             throw new IllegalStateException("Bridge not initialized");
         }
 
@@ -218,10 +215,11 @@ public class ESVOOpenCLRenderBridge implements AutoCloseable {
                 var oct2o = new Matrix4f(octreeToObject);
 
                 // Render using OpenCL
-                clRenderer.renderFrame(view, proj, o2w, oct2o);
+                var cl = renderer.get();
+                cl.renderFrame(view, proj, o2w, oct2o);
 
                 // Get output pixels
-                ByteBuffer pixels = clRenderer.getOutputImage();
+                ByteBuffer pixels = cl.getOutputImage();
 
                 // Copy to byte array for JavaFX
                 pixels.rewind();
@@ -257,7 +255,7 @@ public class ESVOOpenCLRenderBridge implements AutoCloseable {
      * @return The rendered image
      */
     public WritableImage renderSync() {
-        if (!initialized.get()) {
+        if (!renderer.isReady()) {
             throw new IllegalStateException("Bridge not initialized");
         }
 
@@ -317,7 +315,7 @@ public class ESVOOpenCLRenderBridge implements AutoCloseable {
      * Check if the bridge is initialized.
      */
     public boolean isInitialized() {
-        return initialized.get();
+        return renderer.isReady();
     }
 
     /**
@@ -333,18 +331,8 @@ public class ESVOOpenCLRenderBridge implements AutoCloseable {
             return;
         }
 
-        // Shutdown render thread with cleanup
-        renderThread.execute(() -> {
-            try {
-                if (clRenderer != null) {
-                    clRenderer.close();
-                    clRenderer = null;
-                }
-            } catch (Exception e) {
-                log.error("Error during OpenCL cleanup", e);
-            }
-        });
-
+        // Close the renderer on the render thread, then stop the thread
+        renderer.close();
         renderThread.shutdown();
         log.info("ESVOOpenCLRenderBridge disposed");
     }

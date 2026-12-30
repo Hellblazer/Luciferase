@@ -8,6 +8,9 @@
  */
 package com.hellblazer.luciferase.simulation.viz.render;
 
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.CountDownLatch;
+import java.util.ArrayList;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
@@ -44,31 +47,17 @@ class BuildIntegrationTest {
 
         var regionManager = server.getRegionManager();
         var builder = server.getRegionBuilder();
+        var cache = server.getRegionCache();
 
         assertNotNull(builder, "Builder should be created on start");
 
-        // Brief wait for async initialization (no backfill expected in this test)
-        Thread.sleep(50);
-        int initialQueueDepth = builder.getQueueDepth();
-
-        // Add entity (should trigger scheduleBuild)
         regionManager.updateEntity("entity1", 100.0f, 100.0f, 100.0f, "PREY");
-
-        // Mark region as visible to trigger high-priority build
         var region = regionManager.regionForPosition(100.0f, 100.0f, 100.0f);
         regionManager.scheduleBuild(region, true);
 
-        // Wait for build to be queued
-        Thread.sleep(100);
-
-        // Queue depth should increase (or build already completed)
-        int queueAfterSchedule = builder.getQueueDepth();
-        int totalBuilds = builder.getTotalBuilds();
-
-        // Either queued OR already completed
-        assertTrue(queueAfterSchedule > initialQueueDepth || totalBuilds > 0,
-                  "Build should be queued or completed. Queue: " + queueAfterSchedule +
-                  ", Total builds: " + totalBuilds);
+        TestUtils.awaitCondition(() -> cache.get(new RegionCache.CacheKey(region, 0)).isPresent(),
+                                 "the scheduled build of the entity's region cached", Duration.ofSeconds(10));
+        assertEquals(1, builder.getTotalBuilds());
     }
 
     @Test
@@ -94,7 +83,7 @@ class BuildIntegrationTest {
         regionManager.scheduleBuild(region, true);
 
         // Wait for build to complete
-        awaitBuilds(builder, initialBuilds + 1, Duration.ofSeconds(2));
+        awaitBuilds(builder, initialBuilds + 1, Duration.ofSeconds(10));
 
         int buildsAfterFirst = builder.getTotalBuilds();
         assertTrue(buildsAfterFirst > initialBuilds, "Should have completed at least one build");
@@ -104,18 +93,21 @@ class BuildIntegrationTest {
         TestUtils.awaitCondition(
             () -> cache.get(cacheKey).isPresent(),
             "region cached after first build",
-            Duration.ofSeconds(2));
+            Duration.ofSeconds(10));
         assertTrue(cache.get(cacheKey).isPresent(), "Region should be cached");
 
         // Schedule another build for the same region - should skip due to cache hit
         regionManager.scheduleBuild(region, true);
 
-        // Brief wait to allow cache check to happen (no build should start)
-        Thread.sleep(50);
+        // The builder has one worker and runs in submission order, so a rebuild of the cached region
+        // would have run before this second region's build
+        regionManager.updateEntity("other", 600.0f, 600.0f, 600.0f, "PREY");
+        var other = regionManager.regionForPosition(600.0f, 600.0f, 600.0f);
+        regionManager.scheduleBuild(other, true);
+        TestUtils.awaitCondition(() -> cache.get(new RegionCache.CacheKey(other, 0)).isPresent(),
+                                 "the second region cached", Duration.ofSeconds(10));
 
-        // Total builds should NOT increase (cache hit)
-        int buildsAfterSecond = builder.getTotalBuilds();
-        assertEquals(buildsAfterFirst, buildsAfterSecond,
+        assertEquals(buildsAfterFirst + 1, builder.getTotalBuilds(),
                     "Should not trigger new build for cached region");
     }
 
@@ -143,11 +135,11 @@ class BuildIntegrationTest {
         // Wait for first build to fully complete, including the entire whenComplete callback.
         // buildVersion increments LAST in the callback (after cache.put and dirty.set),
         // so waiting for it ensures the full callback has finished.
-        awaitBuilds(builder, initialBuilds + 1, Duration.ofSeconds(2));
+        awaitBuilds(builder, initialBuilds + 1, Duration.ofSeconds(10));
         TestUtils.awaitCondition(
             () -> regionState.buildVersion().get() > initialBuildVersion,
             "build version incremented after first build",
-            Duration.ofSeconds(2));
+            Duration.ofSeconds(10));
 
         var cacheKey = new RegionCache.CacheKey(region, 0);
         assertTrue(cache.get(cacheKey).isPresent(), "Region should be cached after first build");
@@ -168,7 +160,7 @@ class BuildIntegrationTest {
         regionManager.scheduleBuild(region, true);
 
         // Wait for second build to complete
-        awaitBuilds(builder, buildsAfterFirst + 1, Duration.ofSeconds(2));
+        awaitBuilds(builder, buildsAfterFirst + 1, Duration.ofSeconds(10));
 
         // Should have triggered a new build
         int buildsAfterRebuild = builder.getTotalBuilds();
@@ -209,15 +201,7 @@ class BuildIntegrationTest {
         // Explicitly trigger backfill
         regionManager.backfillDirtyRegions();
 
-        // Wait for backfill builds to complete (polling for at least 3 builds)
-        long startMs = System.currentTimeMillis();
-        long timeoutMs = Duration.ofSeconds(2).toMillis();
-        while (builder.getTotalBuilds() < 3) {
-            Thread.sleep(50);  // 50ms poll interval
-            if (System.currentTimeMillis() - startMs > timeoutMs) {
-                fail("Timeout waiting for 3 backfill builds, got: " + builder.getTotalBuilds());
-            }
-        }
+        awaitBuilds(builder, 3, Duration.ofSeconds(10));
 
         // Should have queued or completed builds for dirty regions
         int totalBuilds = builder.getTotalBuilds();
@@ -273,8 +257,9 @@ class BuildIntegrationTest {
             regionManager.scheduleBuild(region, true);
         }
 
-        // Wait for builds to complete (at least some, cache may skip others)
-        Thread.sleep(500); // Give builds time to process
+        TestUtils.awaitCondition(
+            () -> allRegions.stream().allMatch(r -> cache.get(new RegionCache.CacheKey(r, 0)).isPresent()),
+            "all 5 regions cached", Duration.ofSeconds(10));
 
         // Verify all 5 regions are cached
         int cachedRegions = 0;
@@ -292,7 +277,9 @@ class BuildIntegrationTest {
         assertTrue(buildsCompleted > 0, "Should have completed at least 1 build, got: " + buildsCompleted);
         assertEquals(0, builder.getFailedBuilds(), "Should have no failed builds");
 
-        // Verify cache stats
+        // Verify cache stats. They read the weight as Caffeine last recorded it, which it does some time after a put, so
+        // bring it up to date first.
+        cache.getUnpinnedMemoryBytes(true);
         var stats = cache.getStats();
         assertTrue(stats.totalCount() >= 5, "Cache should have at least 5 regions");
         assertTrue(stats.memoryPressure() > 0.0, "Memory pressure should be non-zero");
@@ -394,60 +381,49 @@ class BuildIntegrationTest {
     @Test
     void testGracefulDegradation_queueSaturation() throws Exception {
         // Test graceful degradation under queue saturation (M4)
-        var config = RenderingServerConfig.testing(); // maxQueueDepth = 100
+        var config = RenderingServerConfig.testing();
         server = new RenderingServer(config);
         server.start();
 
         var regionManager = server.getRegionManager();
         var builder = server.getRegionBuilder();
         var cache = server.getRegionCache();
+        int maxDepth = config.build().maxQueueDepth();
 
-        // Rapidly schedule 150 builds (exceeds queue capacity of 100)
-        int scheduledBuilds = 0;
-        for (int i = 0; i < 150; i++) {
-            float pos = 100.0f + (i * 2.0f);
-            regionManager.updateEntity("entity" + i, pos, pos, pos, "PREY");
-            var region = regionManager.regionForPosition(pos, pos, pos);
-
+        // hold the only worker, so that the queue fills
+        var release = new CountDownLatch(1);
+        builder.afterClaimHook = () -> {
             try {
-                regionManager.scheduleBuild(region, true);
-                scheduledBuilds++;
-            } catch (Exception e) {
-                // Expected: some builds may be rejected when queue is full
-                assertTrue(e.getMessage().contains("queue") || e.getMessage().contains("full"),
-                    "Should fail with queue-related message: " + e.getMessage());
+                release.await(60, TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
             }
+        };
+
+        // one entity in each of the 64 regions, more than the queue holds
+        var regions = new ArrayList<RegionId>();
+        for (int i = 0; i < 64; i++) {
+            float x = 128.0f + 256.0f * (i % 4);
+            float y = 128.0f + 256.0f * ((i / 4) % 4);
+            float z = 128.0f + 256.0f * (i / 16);
+            regionManager.updateEntity("entity" + i, x, y, z, "PREY");
+            regions.add(regionManager.regionForPosition(x, y, z));
         }
+        assertTrue(regions.size() > maxDepth);
 
-        // Wait for queue to drain
-        Thread.sleep(1000);
+        // a rejected build never reaches the caller as an exception
+        regions.forEach(region -> regionManager.scheduleBuild(region, true));
+        assertEquals(maxDepth, builder.getQueueDepth(), "the queue holds its maximum and no more");
 
-        // Verify graceful degradation
-        int totalBuilds = builder.getTotalBuilds();
-        int failedBuilds = builder.getFailedBuilds();
-        int queueDepth = builder.getQueueDepth();
+        release.countDown();
+        TestUtils.awaitCondition(() -> builder.getQueueDepth() == 0, "the queue drained", Duration.ofSeconds(10));
+        assertEquals(0, builder.getFailedBuilds());
 
-        assertTrue(totalBuilds > 0, "Should have completed some builds");
-        assertTrue(queueDepth < 100, "Queue should have drained");
-
-        // Either all scheduled builds succeeded, or some were rejected gracefully
-        assertTrue(scheduledBuilds <= 150, "Should not exceed attempted builds");
-
-        // System should remain operational - verify by scheduling another build
-        regionManager.updateEntity("recovery_test", 500.0f, 500.0f, 500.0f, "PREY");
-        var region = regionManager.regionForPosition(500.0f, 500.0f, 500.0f);
-
-        // Invalidate cache to ensure this build actually runs
-        var cacheKey = new RegionCache.CacheKey(region, 0);
-        cache.invalidate(cacheKey);
-
-        int beforeRecovery = builder.getTotalBuilds();
-        regionManager.scheduleBuild(region, true);
-
-        awaitBuilds(builder, beforeRecovery + 1, Duration.ofSeconds(2));
-
-        assertTrue(builder.getTotalBuilds() > beforeRecovery,
-            "System should recover and process new builds after saturation");
+        // a rejected region builds when asked for again
+        var rejected = regions.get(regions.size() - 1);
+        regionManager.scheduleBuild(rejected, true);
+        TestUtils.awaitCondition(() -> cache.get(new RegionCache.CacheKey(rejected, 0)).isPresent(),
+                                 "the rejected region built after saturation", Duration.ofSeconds(10));
     }
 
     @Test

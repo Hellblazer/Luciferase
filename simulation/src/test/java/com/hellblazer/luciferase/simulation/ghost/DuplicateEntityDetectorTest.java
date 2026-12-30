@@ -442,8 +442,11 @@ class DuplicateEntityDetectorTest {
             bubbles.get(0).addEntity(entityId, new Point3f(0.1f, 0.1f, 0.1f), null);
             bubbles.get(1).addEntity(entityId, new Point3f(0.1f, 0.1f, 0.1f), null);
 
-            // Should not throw
-            assertDoesNotThrow(() -> testDetector.detectAndReconcile(bubbles));
+            // Should not throw, and every level does the same: no migration history, so the duplicate is
+            // reported and both copies are kept
+            var result = assertDoesNotThrow(() -> testDetector.detectAndReconcile(bubbles));
+            assertEquals(new DuplicateEntityDetector.DuplicateDetectionResult(1, 0, 0), result);
+            assertEquals(2, bubbles.stream().mapToInt(b -> b.entityCount()).sum(), "both copies are kept");
         }
     }
 

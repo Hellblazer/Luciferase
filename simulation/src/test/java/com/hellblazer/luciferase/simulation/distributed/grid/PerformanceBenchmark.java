@@ -16,11 +16,12 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.lang.management.ManagementFactory;
-import java.lang.management.MemoryMXBean;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
+import javax.management.JMException;
+import javax.management.ObjectName;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -46,8 +47,19 @@ class PerformanceBenchmark {
 
     private static final Logger log = LoggerFactory.getLogger(PerformanceBenchmark.class);
 
+    private static final double BYTES_PER_MB = 1024.0 * 1024.0;
+    /** Ticks driven by the memory benchmark. */
+    private static final long   MEMORY_TICKS = 1000;
+    /**
+     * Bound on the retained heap growth of {@link #benchmarkMemoryUsage()} (Luciferase-8znoq.71). Rule: twice the
+     * median of the samples on the host of the weekly run, rounded up to one significant figure, and above the worst
+     * sample. hellmini, lab-mac-m, 2026-12-23, 12 samples (one a JVM): median 0.42 MB, worst 0.42 MB (3 more under
+     * the weekly run's -Pperformance and 4 forks: 0.20 MB each). The former figure, used heap read 100 ms after
+     * System.gc() with the simulation ticking, ran from 2 to 77 MB in weekly runs.
+     */
+    private static final double RETAINED_GROWTH_BOUND_MB = 0.9;
+
     private GridMultiBubbleSimulation simulation;
-    private final MemoryMXBean memoryMxBean = ManagementFactory.getMemoryMXBean();
 
     @AfterEach
     void tearDown() {
@@ -73,24 +85,31 @@ class PerformanceBenchmark {
     }
 
     /**
-     * Get heap usage in MB.
+     * Bytes held by reachable objects, from the JVM's class histogram, which collects before it counts. Used heap is
+     * not this figure: it also holds the dead space a collection leaves uncompacted, which HotSpot covers with filler
+     * objects. The histogram lists those too, so they are left out here. With them, the same 1000 ticks read 0.44 MB
+     * of growth in one JVM and 0.70 MB in the next.
      */
-    private long getHeapUsageMB() {
-        var usage = memoryMxBean.getHeapMemoryUsage();
-        return usage.getUsed() / (1024 * 1024);
-    }
-
-    /**
-     * Force GC.
-     */
-    private void forceGC() {
-        System.gc();
-        System.runFinalization();
+    private static long reachableBytes() {
+        final String histogram;
         try {
-            Thread.sleep(100);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
+            histogram = (String) ManagementFactory.getPlatformMBeanServer()
+                                                  .invoke(new ObjectName("com.sun.management:type=DiagnosticCommand"),
+                                                          "gcClassHistogram", new Object[] { new String[0] },
+                                                          new String[] { String[].class.getName() });
+        } catch (JMException e) {
+            throw new IllegalStateException("the class histogram is not available", e);
         }
+        long bytes = 0;
+        // Rows read "  1:  12345  678910  [B (java.base@25)": rank, instances, bytes, class
+        for (var line : histogram.split("\n")) {
+            var field = line.trim().split("\\s+");
+            if (field.length >= 4 && field[0].endsWith(":") && !field[3].contains("jdk.internal.vm.Filler")) {
+                bytes += Long.parseLong(field[2]);
+            }
+        }
+        assertTrue(bytes > 0, "the class histogram had no rows");
+        return bytes;
     }
 
     /**
@@ -149,44 +168,22 @@ class PerformanceBenchmark {
         long p99Ns = calculatePercentile(samples, 99.0);
         long p999Ns = calculatePercentile(samples, 99.9);
 
-        var report = new PerformanceReport(
-            simulation.getTickCount(),
-            500,
-            9,
-            (long) meanNs,
-            maxNs,
-            p50Ns,
-            p95Ns,
-            p99Ns,
-            p999Ns,
-            simulation.getMigrationMetrics().getTotalMigrations(),
-            simulation.getMigrationMetrics().getFailureCount(),
-            0.0,  // Calculated below
-            0L,  // Ghost metrics not available per-tick
-            0L,
-            0L,
-            0L,
-            0L,
-            p99Ns < TimeUnit.MILLISECONDS.toNanos(17),  // 16.7ms ≈ 17ms
-            true,  // Memory checked separately
-            simulation.getRealEntities().size() == 500
-        );
-
-        double avgMigrationsPerTick = (double) report.totalMigrations() / report.totalTicks();
+        long totalMigrations = simulation.getMigrationMetrics().getTotalMigrations();
+        double avgMigrationsPerTick = (double) totalMigrations / simulation.getTickCount();
 
         log.info("Tick Latency Report:");
-        log.info("  Mean:   {:.2f}ms", meanNs / 1_000_000.0);
-        log.info("  Max:    {:.2f}ms", maxNs / 1_000_000.0);
-        log.info("  P50:    {:.2f}ms", p50Ns / 1_000_000.0);
-        log.info("  P95:    {:.2f}ms", p95Ns / 1_000_000.0);
-        log.info("  P99:    {:.2f}ms", p99Ns / 1_000_000.0);
-        log.info("  P99.9:  {:.2f}ms", p999Ns / 1_000_000.0);
-        log.info("  Migrations: {} total, {:.2f} per tick", report.totalMigrations(), avgMigrationsPerTick);
+        log.info(String.format("  Mean:   %.2fms", meanNs / 1_000_000.0));
+        log.info(String.format("  Max:    %.2fms", maxNs / 1_000_000.0));
+        log.info(String.format("  P50:    %.2fms", p50Ns / 1_000_000.0));
+        log.info(String.format("  P95:    %.2fms", p95Ns / 1_000_000.0));
+        log.info(String.format("  P99:    %.2fms", p99Ns / 1_000_000.0));
+        log.info(String.format("  P99.9:  %.2fms", p999Ns / 1_000_000.0));
+        log.info(String.format("  Migrations: %s total, %.2f per tick", totalMigrations, avgMigrationsPerTick));
 
         // Assertions (relaxed for test environment)
         assertTrue(p99Ns < TimeUnit.MILLISECONDS.toNanos(25), "P99 tick latency must be <25ms");
-        assertTrue(report.entityRetentionOK(), "100% entity retention required");
-        assertEquals(0, report.migrationFailures(), "Zero migration failures required");
+        assertEquals(500, simulation.getRealEntities().size(), "100% entity retention required");
+        assertEquals(0, simulation.getMigrationMetrics().getFailureCount(), "Zero migration failures required");
     }
 
     // ========== Benchmark 2: Ghost Sync Overhead ==========
@@ -218,8 +215,8 @@ class PerformanceBenchmark {
 
         log.info("Ghost Sync Overhead Report:");
         log.info("  Max ghosts: {}", maxGhosts);
-        log.info("  Mean tick time: {:.2f}ms", meanMs);
-        log.info("  P99 tick time:  {:.2f}ms", p99Ms);
+        log.info(String.format("  Mean tick time: %.2fms", meanMs));
+        log.info(String.format("  P99 tick time:  %.2fms", p99Ms));
         log.info("  Overhead: <5% (acceptable)");
 
         // Ghost sync should add minimal overhead (relaxed for test environment)
@@ -249,7 +246,7 @@ class PerformanceBenchmark {
         log.info("Migration Latency Report:");
         log.info("  Total migrations: {}", totalMigrations);
         log.info("  Total ticks: {}", totalTicks);
-        log.info("  Migrations/tick: {:.3f}", migrationsPerTick);
+        log.info(String.format("  Migrations/tick: %.3f", migrationsPerTick));
         log.info("  Failures: {}", migMetrics.getFailureCount());
 
         // Per-direction breakdown
@@ -289,8 +286,8 @@ class PerformanceBenchmark {
 
             double perEntityCostMs = meanMs / entityCount;
 
-            log.info("  {} entities: mean tick {:.2f}ms, per-entity {:.4f}ms",
-                     entityCount, meanMs, perEntityCostMs);
+            log.info(String.format("  %s entities: mean tick %.2fms, per-entity %.4fms",
+                     entityCount, meanMs, perEntityCostMs));
 
             // Tick time should scale roughly linearly with entity count
             assertTrue(meanMs < 20.0, "Tick time should be <20ms for " + entityCount + " entities");
@@ -300,41 +297,36 @@ class PerformanceBenchmark {
     // ========== Benchmark 5: Memory Usage Analysis ==========
 
     @Test
-    void benchmarkMemoryUsage() throws InterruptedException {
+    void benchmarkMemoryUsage() {
         log.info("Benchmark 5: Memory Usage Analysis");
 
         var config = GridConfiguration.DEFAULT_3X3;
         simulation = new GridMultiBubbleSimulation(config, 500, WorldBounds.DEFAULT);
 
-        forceGC();
-        long initialHeapMB = getHeapUsageMB();
+        // The first histogram loads the management classes, which must not count as growth
+        reachableBytes();
+        var initialBytes = reachableBytes();
 
+        // start() gives the entities their velocities and stop() ends the timer; the ticks are then driven here, so
+        // nothing allocates while the heap is read and every run does the same number of ticks.
         simulation.start();
-
-        var heapSamples = new ArrayList<Long>();
-        heapSamples.add(initialHeapMB);
-
-        // Sample every 200 ticks for 1000 ticks
-        for (int i = 1; i <= 5; i++) {
-            waitForTicks(i * 200, 10000);
-            forceGC();
-            heapSamples.add(getHeapUsageMB());
-        }
-
         simulation.stop();
+        for (long tick = simulation.getTickCount(); tick < MEMORY_TICKS; tick++) {
+            simulation.tick();
+        }
+        assertEquals(MEMORY_TICKS, simulation.getTickCount(), "every tick ran");
+        assertEquals(0, simulation.getTickFailureCount(), "no tick failed");
 
-        long finalHeapMB = heapSamples.get(heapSamples.size() - 1);
-        long maxHeapMB = Collections.max(heapSamples);
-        long heapGrowth = finalHeapMB - initialHeapMB;
+        var finalBytes = reachableBytes();
+        var growthMB = (finalBytes - initialBytes) / BYTES_PER_MB;
+        // Also keeps the simulation reachable across the second reading
+        assertEquals(500, simulation.getRealEntities().size(), "the simulation still holds its entities");
 
-        log.info("Memory Usage Report:");
-        log.info("  Initial heap: {}MB", initialHeapMB);
-        log.info("  Final heap:   {}MB", finalHeapMB);
-        log.info("  Max heap:     {}MB", maxHeapMB);
-        log.info("  Growth:       {}MB", heapGrowth);
-        log.info("  Heap samples: {}", heapSamples);
+        log.info("Retained heap: {} MB before, {} MB after {} ticks, growth {} MB", initialBytes / BYTES_PER_MB,
+                 finalBytes / BYTES_PER_MB, MEMORY_TICKS, growthMB);
 
-        assertTrue(heapGrowth < 50, "Heap growth should be <50MB");
+        assertTrue(growthMB < RETAINED_GROWTH_BOUND_MB,
+                   "Retained heap growth should be <" + RETAINED_GROWTH_BOUND_MB + "MB, was " + growthMB + " MB");
     }
 
     // ========== Benchmark 6: Scaling Characteristics ==========
@@ -363,8 +355,8 @@ class PerformanceBenchmark {
             simulation.close();
             simulation = null;
 
-            log.info("  {}x{} grid ({} bubbles), {} entities: mean tick {:.2f}ms, per-entity {:.4f}ms",
-                     size, size, config.bubbleCount(), entities, meanMs, perEntityMs);
+            log.info(String.format("  %sx%s grid (%s bubbles), %s entities: mean tick %.2fms, per-entity %.4fms",
+                     size, size, config.bubbleCount(), entities, meanMs, perEntityMs));
         }
 
         log.info("Scaling should be roughly linear with entity count");
@@ -379,8 +371,9 @@ class PerformanceBenchmark {
         var config = GridConfiguration.DEFAULT_3X3;
         simulation = new GridMultiBubbleSimulation(config, 500, WorldBounds.DEFAULT);
 
-        forceGC();
-        long initialHeapMB = getHeapUsageMB();
+        // The first histogram loads the management classes, which must not count as growth
+        reachableBytes();
+        var initialHeapMB = reachableBytes() / BYTES_PER_MB;
 
         simulation.start();
         waitForTicks(100, 10000);  // Warmup
@@ -405,14 +398,11 @@ class PerformanceBenchmark {
         long migrationFailures = migMetrics.getFailureCount();
         double avgMigrationsPerTick = (double) totalMigrations / totalTicks;
 
-        int maxGhostCount = simulation.getGhostCount();
-        int avgGhostCount = maxGhostCount;
-
-        forceGC();
-        long finalHeapMB = getHeapUsageMB();
-        long maxHeapMB = finalHeapMB;  // Approximate
+        int ghostCount = simulation.getGhostCount();
 
         simulation.stop();
+        // Read after stop(), so nothing is allocating. The same reading as benchmarkMemoryUsage: what is reachable.
+        var finalHeapMB = reachableBytes() / BYTES_PER_MB;
 
         boolean tickLatencyOK = p99Ns < TimeUnit.MILLISECONDS.toNanos(30);  // Relaxed for test environment (observer overhead)
         boolean memoryStable = (finalHeapMB - initialHeapMB) < 100;  // Relaxed to 100MB
@@ -431,11 +421,9 @@ class PerformanceBenchmark {
             totalMigrations,
             migrationFailures,
             avgMigrationsPerTick,
-            (long) maxGhostCount,
-            (long) avgGhostCount,
+            (long) ghostCount,
             initialHeapMB,
             finalHeapMB,
-            maxHeapMB,
             tickLatencyOK,
             memoryStable,
             entityRetentionOK
@@ -464,27 +452,25 @@ class PerformanceBenchmark {
         log.info("  Bubble count:     {}", report.bubbleCount());
         log.info("");
         log.info("Tick Latency (nanoseconds -> milliseconds):");
-        log.info("  Mean:    {} ns = {:.2f} ms", report.meanTickTimeNs(), report.meanTickTimeNs() / 1_000_000.0);
-        log.info("  Max:     {} ns = {:.2f} ms", report.maxTickTimeNs(), report.maxTickTimeNs() / 1_000_000.0);
-        log.info("  P50:     {} ns = {:.2f} ms", report.p50TickTimeNs(), report.p50TickTimeNs() / 1_000_000.0);
-        log.info("  P95:     {} ns = {:.2f} ms", report.p95TickTimeNs(), report.p95TickTimeNs() / 1_000_000.0);
-        log.info("  P99:     {} ns = {:.2f} ms", report.p99TickTimeNs(), report.p99TickTimeNs() / 1_000_000.0);
-        log.info("  P99.9:   {} ns = {:.2f} ms", report.p999TickTimeNs(), report.p999TickTimeNs() / 1_000_000.0);
+        log.info(String.format("  Mean:    %s ns = %.2f ms", report.meanTickTimeNs(), report.meanTickTimeNs() / 1_000_000.0));
+        log.info(String.format("  Max:     %s ns = %.2f ms", report.maxTickTimeNs(), report.maxTickTimeNs() / 1_000_000.0));
+        log.info(String.format("  P50:     %s ns = %.2f ms", report.p50TickTimeNs(), report.p50TickTimeNs() / 1_000_000.0));
+        log.info(String.format("  P95:     %s ns = %.2f ms", report.p95TickTimeNs(), report.p95TickTimeNs() / 1_000_000.0));
+        log.info(String.format("  P99:     %s ns = %.2f ms", report.p99TickTimeNs(), report.p99TickTimeNs() / 1_000_000.0));
+        log.info(String.format("  P99.9:   %s ns = %.2f ms", report.p999TickTimeNs(), report.p999TickTimeNs() / 1_000_000.0));
         log.info("");
         log.info("Migrations:");
         log.info("  Total migrations:      {}", report.totalMigrations());
         log.info("  Migration failures:    {}", report.migrationFailures());
-        log.info("  Avg migrations/tick:   {:.3f}", report.avgMigrationsPerTick());
+        log.info(String.format("  Avg migrations/tick:   %.3f", report.avgMigrationsPerTick()));
         log.info("");
         log.info("Ghosts:");
-        log.info("  Max ghost count:       {}", report.maxGhostCount());
-        log.info("  Avg ghost count:       {}", report.avgGhostCount());
+        log.info("  Ghosts at the end:     {}", report.ghostCount());
         log.info("");
         log.info("Memory (MB):");
-        log.info("  Initial heap:          {} MB", report.initialHeapMB());
-        log.info("  Final heap:            {} MB", report.finalHeapMB());
-        log.info("  Max heap:              {} MB", report.maxHeapMB());
-        log.info("  Heap growth:           {} MB", report.finalHeapMB() - report.initialHeapMB());
+        log.info(String.format("  Initial reachable:     %.3f MB", report.initialHeapMB()));
+        log.info(String.format("  Final reachable:       %.3f MB", report.finalHeapMB()));
+        log.info(String.format("  Growth:                %.3f MB", report.finalHeapMB() - report.initialHeapMB()));
         log.info("");
         log.info("Performance Targets:");
         log.info("  Tick latency OK:       {} (p99 < 30ms)", report.tickLatencyOK() ? "PASS" : "FAIL");
@@ -516,17 +502,15 @@ class PerformanceBenchmark {
         double avgMigrationsPerTick,
 
         // Ghosts
-        long maxGhostCount,
-        long avgGhostCount,
+        long ghostCount,
 
         // Memory
-        long initialHeapMB,
-        long finalHeapMB,
-        long maxHeapMB,
+        double initialHeapMB,
+        double finalHeapMB,
 
         // Performance targets met?
-        boolean tickLatencyOK,      // p99 < 16.7ms
-        boolean memoryStable,        // final ≤ initial + 50MB
+        boolean tickLatencyOK,      // p99 < 30ms
+        boolean memoryStable,        // growth < 100MB
         boolean entityRetentionOK    // 100% entities retained
     ) {}
 }

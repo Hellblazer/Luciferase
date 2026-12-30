@@ -11,10 +11,17 @@ package com.hellblazer.luciferase.simulation.viz;
 import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.lucien.tetree.Tet;
 import com.hellblazer.luciferase.simulation.ghost.EntityBox;
+import com.hellblazer.luciferase.simulation.persistence.WorldSaveFiles;
+import com.hellblazer.luciferase.simulation.viz.camera.CameraFeed;
+import com.hellblazer.luciferase.simulation.viz.camera.CameraFrame;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import javax.vecmath.Point3f;
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -42,6 +49,13 @@ import java.util.function.Supplier;
  * whole-number speed, 15 to 30 at others from 1 up, and {@code 20 * speed} below 1. It draws entities between frames. When
  * ticks take longer than their share of the wall clock, the demo plays as fast as it can, logs it, and reports the speed
  * reached as {@code playback} in the status.
+ * <p>
+ * {@code predatorprey.save} names a folder that the world is saved in when the demo stops, by {@code runSeconds} or by an
+ * interrupt; one that holds a saved world already is refused at the start. {@code predatorprey.load} names a folder with a saved
+ * world to go on from. The settings are then the saved ones, so {@code ppgrid.*} properties are refused beside it.
+ * <p>
+ * {@code predatorprey.cameraFeed} names a socket file at which a {@link CameraServer}, a process of its own, can follow the
+ * animals. {@code predatorprey.cameraPort} is that server's port: the camera page is then opened there and not here.
  * <p>
  * <b>The run is set with {@code ppgrid.*} system properties</b> (Luciferase-rfxk9.12), for example
  * {@code mvn exec:java -Dexec.mainClass=... -Dppgrid.world=1024 -Dppgrid.prey=4000}. Each defaults to the value of
@@ -93,21 +107,33 @@ public final class PredatorPreyGridDemo {
         private final MultiBubbleVisualizationServer server;
         private final Thread ticker;
         private final AtomicBoolean stopped;
+        private final CameraFeed feed;
+        private Path saveTo;
+        private boolean closed;
 
         private Running(PredatorPreyGridSimulation simulation, MultiBubbleVisualizationServer server, Thread ticker,
-                        AtomicBoolean stopped) {
+                        AtomicBoolean stopped, CameraFeed feed) {
             this.simulation = simulation;
             this.server = server;
             this.ticker = ticker;
             this.stopped = stopped;
+            this.feed = feed;
         }
 
         public PredatorPreyGridSimulation simulation() { return simulation; }
 
         public int port() { return server.port(); }
 
+        /** Has {@link #close()} save the world in {@code folder}. */
+        synchronized void saveOnClose(Path folder) { saveTo = folder; }
+
+        /** Stops the demo, once. A second caller waits until the first is done, the save included. */
         @Override
-        public void close() {
+        public synchronized void close() {
+            if (closed) {
+                return;
+            }
+            closed = true;
             stopped.set(true);
             ticker.interrupt();
             try {
@@ -116,7 +142,26 @@ public final class PredatorPreyGridDemo {
                 Thread.currentThread().interrupt();
             }
             server.stop();
+            if (feed != null) {
+                feed.close();
+            }
+            if (saveTo != null) {
+                save();
+            }
             simulation.close();
+        }
+
+        private void save() {
+            if (ticker.isAlive()) {
+                log.error("The world is not saved: tick {} has not ended", simulation.currentTick());
+                return;
+            }
+            try {
+                simulation.save(saveTo);
+                log.info("Saved the world at tick {} in {}", simulation.currentTick(), saveTo);
+            } catch (IOException | RuntimeException failed) {
+                log.error("The world could not be saved in {}", saveTo, failed);
+            }
         }
     }
 
@@ -124,25 +169,93 @@ public final class PredatorPreyGridDemo {
         int port = args.length > 0 ? Integer.parseInt(args[0])
                                    : Integer.getInteger("predatorprey.port", DEFAULT_PORT);
         long runSeconds = Long.getLong("predatorprey.runSeconds", 0L);
-        PredatorPreyGridSimulation.Config config;
+        PredatorPreyGridSimulation simulation;
+        Path saveTo;
         double speed;
+        Cameras cameras;
         try {
             var properties = systemProperties();
-            config = configFrom(properties);
             speed = speedFrom(properties);
-        } catch (IllegalArgumentException refused) {
+            cameras = camerasFrom(properties);
+            saveTo = saveFolderFrom(properties);
+            simulation = simulationFrom(properties);
+        } catch (IllegalArgumentException | IOException refused) {
             log.error("Not starting: {}", refused.getMessage());
             System.err.println("Not starting: " + refused.getMessage());
             System.exit(2);
             return;
         }
-        try (var demo = start(port, config, speed)) {
+        try (var demo = start(port, simulation, speed, cameras)) {
+            if (saveTo != null) {
+                demo.saveOnClose(saveTo);
+                // An interrupt ends the JVM without closing the demo.
+                Runtime.getRuntime().addShutdownHook(new Thread(demo::close, "predator-prey-save"));
+            }
             if (runSeconds > 0) {
                 Thread.sleep(runSeconds * 1000L);
             } else {
                 Thread.currentThread().join();
             }
         }
+    }
+
+    /**
+     * The world of {@code properties}: the one saved in the folder {@code predatorprey.load}, or without that a new one with
+     * {@link #configFrom}'s configuration.
+     *
+     * @throws IOException              the folder holds no save, or one that cannot be read or run
+     * @throws IllegalArgumentException a {@code ppgrid.*} property is bad, or is set beside {@code predatorprey.load}
+     */
+    static PredatorPreyGridSimulation simulationFrom(Map<String, String> properties) throws IOException {
+        var folder = properties.get("predatorprey.load");
+        if (folder == null) {
+            return new PredatorPreyGridSimulation(configFrom(properties));
+        }
+        for (var name : properties.keySet()) {
+            if (name.startsWith("ppgrid.")) {
+                throw new IllegalArgumentException(name + " is set beside predatorprey.load; a loaded world keeps its own settings");
+            }
+        }
+        return PredatorPreyGridSimulation.load(Path.of(folder));
+    }
+
+    /**
+     * The folder of {@code predatorprey.save}, made if need be, or null when the property is absent. One that cannot be made or
+     * holds a saved world is refused now, not when the demo stops and the world would be lost.
+     */
+    static Path saveFolderFrom(Map<String, String> properties) throws IOException {
+        var folder = properties.get("predatorprey.save");
+        if (folder == null) {
+            return null;
+        }
+        var path = Path.of(folder);
+        if (WorldSaveFiles.exists(path)) {
+            throw new IllegalArgumentException("predatorprey.save='" + folder + "' holds a saved world already; name another folder");
+        }
+        return Files.createDirectories(path);
+    }
+
+    /**
+     * Where the cameras are when they are not in this process.
+     *
+     * @param feed the socket file a {@link CameraServer} follows the animals at, or null for none
+     * @param port the camera server's port, or 0 to keep the camera page here
+     */
+    record Cameras(Path feed, int port) {
+        static final Cameras HERE = new Cameras(null, 0);
+    }
+
+    /** The cameras of {@code predatorprey.cameraFeed} and {@code predatorprey.cameraPort}, both optional; a port needs a feed. */
+    static Cameras camerasFrom(Map<String, String> properties) {
+        var feed = properties.get("predatorprey.cameraFeed");
+        int port = intOf(properties, "predatorprey.cameraPort", 0);
+        if (port < 0 || port > 65535) {
+            throw bad("predatorprey.cameraPort", properties, "a port");
+        }
+        if (port != 0 && feed == null) {
+            throw new IllegalArgumentException("predatorprey.cameraPort is set without predatorprey.cameraFeed, so the camera server would have nothing to show");
+        }
+        return new Cameras(feed == null ? null : Path.of(feed), port);
     }
 
     private static Map<String, String> systemProperties() {
@@ -336,19 +449,49 @@ public final class PredatorPreyGridDemo {
      * above 0 and at most {@link #MAX_SPEED}.
      */
     public static Running start(int port, PredatorPreyGridSimulation.Config config, double speed) {
+        checkSpeed(speed);
+        return start(port, new PredatorPreyGridSimulation(config), speed);
+    }
+
+    private static void checkSpeed(double speed) {
         if (!(speed > 0.0 && speed <= MAX_SPEED)) {
             throw new IllegalArgumentException("speed " + speed + " is not above 0 and at most " + MAX_SPEED);
         }
-        var simulation = new PredatorPreyGridSimulation(config);
+    }
+
+    /** Like {@link #start(int, PredatorPreyGridSimulation.Config, double)}, going on with {@code simulation}. */
+    static Running start(int port, PredatorPreyGridSimulation simulation, double speed) {
+        return start(port, simulation, speed, Cameras.HERE);
+    }
+
+    static Running start(int port, PredatorPreyGridSimulation simulation, double speed, Cameras cameras) {
+        checkSpeed(speed);
+        var config = simulation.config();
         var server = new MultiBubbleVisualizationServer(port);
+        if (cameras.port() != 0) {
+            server.redirectCameraPage(cameras.port());
+        }
+        CameraFeed feed;
+        try {
+            feed = cameras.feed() == null ? null : CameraFeed.open(cameras.feed(), config.worldSize());
+        } catch (IOException refused) {
+            throw new UncheckedIOException("No camera feed at " + cameras.feed() + ": " + refused.getMessage(), refused);
+        }
 
         var pacer = new TickPacer(tickPeriodNanos(speed), PredatorPreyGridSimulation.TICK_MS * 1_000_000L);
-        wire(simulation, server, frameStride(speed), () -> playback(pacer));
-        server.start();
+        wire(simulation, server, frameStride(speed), () -> playback(pacer), feed);
+        try {
+            server.start();
+        } catch (RuntimeException e) {
+            if (feed != null) {
+                feed.close();
+            }
+            throw e;
+        }
 
-        log.info("Predator/prey demo: http://localhost:{}/predator-prey-grid.html (world {}, {} cells, {} entities: {} prey in {} groups of {} "
+        log.info("Predator/prey demo: http://localhost:{}/predator-prey-grid.html (tick {}, world {}, {} cells, {} entities; spawned {} prey in {} groups of {} "
                  + "and {} scattered, {} predators; split above {}, collapse below {}, check every {} ticks; seed {})",
-                 server.port(), config.worldSize(), simulation.grid().getBubbleCount(), simulation.probe().accountantTotal(),
+                 server.port(), simulation.currentTick(), config.worldSize(), simulation.grid().getBubbleCount(), simulation.probe().accountantTotal(),
                  config.groupCount() * config.preyPerGroup() + config.scatteredPrey(), config.groupCount(), config.preyPerGroup(),
                  config.scatteredPrey(), config.predators(), config.splitThreshold(), config.collapseThreshold(),
                  config.topologyCheckInterval(), config.seed());
@@ -388,7 +531,7 @@ public final class PredatorPreyGridDemo {
         }, "predator-prey-ticker");
         ticker.setDaemon(true);
         ticker.start();
-        return new Running(simulation, server, ticker, stopped);
+        return new Running(simulation, server, ticker, stopped, feed);
     }
 
     /**
@@ -423,12 +566,19 @@ public final class PredatorPreyGridDemo {
         wire(simulation, server, frameStride, null);
     }
 
-    /**
-     * Like {@link #wire(PredatorPreyGridSimulation, MultiBubbleVisualizationServer, int)}; when {@code playback} is not null,
-     * each tick's status carries what it returns as {@code "playback"}. It is called on the tick thread.
-     */
+    /** Like {@link #wire(PredatorPreyGridSimulation, MultiBubbleVisualizationServer, int, Supplier, CameraFeed)} without a feed. */
     static void wire(PredatorPreyGridSimulation simulation, MultiBubbleVisualizationServer server, int frameStride,
                      Supplier<Map<String, Object>> playback) {
+        wire(simulation, server, frameStride, playback, null);
+    }
+
+    /**
+     * Like {@link #wire(PredatorPreyGridSimulation, MultiBubbleVisualizationServer, int)}; when {@code playback} is not null,
+     * each tick's status carries what it returns as {@code "playback"}. It is called on the tick thread. {@code feed}, when not
+     * null, gets the same frames as the cameras of {@code server}.
+     */
+    static void wire(PredatorPreyGridSimulation simulation, MultiBubbleVisualizationServer server, int frameStride,
+                     Supplier<Map<String, Object>> playback, CameraFeed feed) {
         if (frameStride < 1) {
             throw new IllegalArgumentException("frameStride " + frameStride + " is below 1");
         }
@@ -452,6 +602,14 @@ public final class PredatorPreyGridDemo {
         simulation.setTickHook(() -> {
             if (simulation.currentTick() % frameStride == 0) {
                 server.publishEntityFrame(simulation.currentTick());
+                boolean fed = feed != null && feed.wanted();
+                if (fed || server.cameraStream().size() > 0) {
+                    var frame = CameraFrame.ofBubbles(simulation.currentTick(), simulation.grid().getAllBubbles());
+                    server.cameraStream().publish(frame);
+                    if (fed) {
+                        feed.publish(frame);
+                    }
+                }
             }
             var built = status.build(simulation);
             if (playback != null) {

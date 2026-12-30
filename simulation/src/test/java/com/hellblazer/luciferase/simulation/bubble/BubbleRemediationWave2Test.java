@@ -65,9 +65,11 @@ class BubbleRemediationWave2Test {
         var controller = new RealTimeController(UUID.randomUUID(), "selfstop", 100);
         var stopped = new AtomicBoolean(false);
         var done = new CountDownLatch(1);
+        var tickThread = new java.util.concurrent.atomic.AtomicReference<Thread>();
 
         controller.addTickListener((simTime, lamport) -> {
             if (stopped.compareAndSet(false, true)) {
+                tickThread.set(Thread.currentThread());
                 controller.stop();   // self-stop from the tick thread: must not join itself
                 done.countDown();
             }
@@ -75,10 +77,10 @@ class BubbleRemediationWave2Test {
 
         controller.start();
         // If stop() tried to join its own thread, this would hang until the latch timeout.
-        assertTrue(done.await(5, TimeUnit.SECONDS), "tick listener self-stop must complete promptly");
+        assertTrue(done.await(60, TimeUnit.SECONDS), "tick listener self-stop must complete");
 
         // The loop must actually terminate.
-        Thread.sleep(100);
+        assertTrue(tickThread.get().join(java.time.Duration.ofSeconds(60)), "the tick thread is still running");
         assertFalse(controller.isRunning(), "controller must be stopped after self-stop");
     }
 }

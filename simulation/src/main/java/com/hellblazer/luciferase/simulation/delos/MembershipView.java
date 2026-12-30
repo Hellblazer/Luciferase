@@ -17,6 +17,9 @@
 
 package com.hellblazer.luciferase.simulation.delos;
 
+import com.hellblazer.delos.cryptography.Digest;
+
+import java.util.Set;
 import java.util.function.Consumer;
 import java.util.stream.Stream;
 
@@ -65,18 +68,65 @@ public interface MembershipView<M> {
 
     /**
      * Register a listener for membership change events.
+     * <p>
+     * An implementation may run its listeners inline, one view change after another, before it takes the next one: a
+     * listener that blocks then delays the next {@link #installedView()}.
      *
      * @param listener consumer that receives ViewChange notifications
      */
     void addListener(Consumer<ViewChange<M>> listener);
 
     /**
+     * The view last announced: its identifier and all its members. Readers can poll it; no listener is needed.
+     * <p>
+     * Its members are the set the members of the view agreed on. {@link #activeMembers()} is not: it is this member's own
+     * opinion of who is reachable now, two members of one view can disagree on it, and it changes with no view change.
+     * <p>
+     * A view change that was never announced here, because this view was made after it, is not reported: the answer is
+     * null until the next one.
+     *
+     * @return the view last announced, or null before the first; a new object for each announcement, and the same one
+     *         until the next, so that readers may compare by reference
+     */
+    InstalledView<M> installedView();
+
+    /**
+     * Whether the views announced here carry identifiers. If they do, a view monitor refuses transfers until there is
+     * one.
+     * <p>
+     * True unless an implementation says otherwise, so that one which passes on to another view, or forgets to answer,
+     * is held to having an identifier rather than excused from it. A test double with no identifiers answers false.
+     *
+     * @return whether this view identifies its views
+     */
+    default boolean identifiesViews() {
+        return true;
+    }
+
+    /**
      * Represents a change in cluster membership.
      *
-     * @param joined  members that joined the cluster
+     * @param joined  members that joined the cluster. One just admitted may have no endpoint or signed note yet, so use
+     *                only its identifier
      * @param left    members that left the cluster
+     * @param viewId  identifier of the view this change installed (the Delos diadem, a digest over the view's members),
+     *                or null from a membership view that does not identify its views, such as a test double
      * @param <M>     the member type
      */
-    record ViewChange<M>(java.util.List<M> joined, java.util.List<M> left) {
+    record ViewChange<M>(java.util.List<M> joined, java.util.List<M> left, Digest viewId) {
+    }
+
+    /**
+     * One installed view: the identifier and members of one announcement.
+     *
+     * @param viewId  the view's identifier, or null from a test double
+     * @param members all members of the view, those this member cannot reach at the moment included. One just admitted
+     *                may have no endpoint or signed note yet, so use only the members' identifiers
+     * @param <M>     the member type
+     */
+    record InstalledView<M>(Digest viewId, Set<M> members) {
+        public InstalledView {
+            members = Set.copyOf(members);
+        }
     }
 }

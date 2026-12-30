@@ -22,6 +22,9 @@ import com.hellblazer.luciferase.lucien.SpatialKey;
  * Lucien-core port for exchanging 2:1 balance violations during butterfly-pattern rounds
  * (RDR-007 Phase 0 Inc3).
  *
+ * <p>A partner's batch carries, in {@link ViolationBatch#missingRanks()}, the ranks the partner knows its violations
+ * are short of, so that a result partial there is partial here.
+ *
  * <p>Inverts the dependency from the concrete grpc {@code BalanceCoordinatorClient}: the violation
  * aggregators depend on this domain interface, and the grpc adapter implements it. Transport failures
  * surface as {@link BalanceExchangeException} so retry/timeout policy stays in core. Generic on

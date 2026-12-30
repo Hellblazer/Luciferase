@@ -98,32 +98,35 @@ public class HierarchicalOcclusionCullerTest {
     
     @Test
     void testOcclusionWithLargeOccluder() {
-        // Enable DSOC on the octree
+        // the camera looks along +z; a 200 x 200 slab 300 units away shadows 233 units about the axis at 700 units
+        var eye = new Point3f(500, 500, 100);
+        var target = new Point3f(500, 500, 1000);
+        var view = Frustum3D.createPerspective(eye, target, new Vector3f(0, 1, 0), (float) Math.toRadians(60), 1f, 1f,
+                                               5000f);
+        LongEntityID occluder = idGenerator.generateID();
+        octree.insert(occluder, new Point3f(500, 500, 410), (byte) 10, "Occluder",
+                      new EntityBounds(new Point3f(400, 400, 400), new Point3f(600, 600, 420)));
+        LongEntityID hidden = idGenerator.generateID();
+        octree.insert(hidden, new Point3f(500, 500, 800), (byte) 10, "Hidden", null);
+        LongEntityID beside = idGenerator.generateID();
+        octree.insert(beside, new Point3f(850, 500, 800), (byte) 10, "Beside the shadow", null);
+        for (int i = 0; i < 50; i++) {
+            // behind the camera: the index holds enough entities for DSOC to run
+            octree.insert(idGenerator.generateID(), new Point3f(300 + i * 8, 500, 20), (byte) 10, "Behind", null);
+        }
+        var standard = octree.frustumCullVisible(view, eye).stream().map(FrustumIntersection::entityId)
+                             .collect(java.util.stream.Collectors.toSet());
+        assertEquals(Set.of(occluder, hidden, beside), standard, "all three are in the view volume");
+
         octree.enableDSOC(config, 512, 512);
-        
-        // Add a large occluder in front
-        LongEntityID occluderId = idGenerator.generateID();
-        octree.insert(occluderId, new Point3f(100, 100, 50), (byte) 10, "Occluder", 
-                      new EntityBounds(new Point3f(50, 50, 0), new Point3f(150, 150, 100)));
-        
-        // Add entity behind occluder
-        LongEntityID hiddenId = idGenerator.generateID();
-        octree.insert(hiddenId, new Point3f(100, 100, 150), (byte) 10, "Hidden", null);
-        
-        Point3f cameraPos = new Point3f(100, 100, -50);
-        float[] viewMatrix = createIdentityMatrix();
-        float[] projMatrix = createOrthographicMatrix(-200, 200, -200, 200, 0.1f, 1000);
-        
-        octree.updateCamera(viewMatrix, projMatrix, cameraPos);
-        
-        // Perform culling
-        List<FrustumIntersection<LongEntityID, String>> visible = 
-            octree.frustumCullVisible(frustum, cameraPos);
-        
-        // Check that occlusion happened
-        Map<String, Object> stats = octree.getDSOCStatistics();
-        assertNotNull(stats);
-        // The actual occlusion behavior depends on HierarchicalZBuffer implementation
+        octree.forceZBufferActivation();
+        octree.updateCamera(DsocOcclusionScene.viewMatrix(eye, target),
+                            DsocOcclusionScene.perspective(60, 1f, 1f, 5000f), eye);
+        var visible = octree.frustumCullVisible(view, eye).stream().map(FrustumIntersection::entityId)
+                            .collect(java.util.stream.Collectors.toSet());
+
+        assertEquals(Set.of(occluder, beside), visible, "the entity behind the slab is culled");
+        assertEquals(1L, octree.getDSOCStatistics().get("entitiesOccluded"));
     }
     
     @Test
@@ -164,23 +167,27 @@ public class HierarchicalOcclusionCullerTest {
     
     @Test
     void testResetStatistics() {
-        // Enable DSOC on the octree
-        octree.enableDSOC(config, 512, 512);
-        
-        // Add entity and perform culling
-        LongEntityID id = idGenerator.generateID();
-        octree.insert(id, new Point3f(100, 100, 100), (byte) 10, "Entity", null);
-        
-        Point3f cameraPos = new Point3f(0, 0, 0);
-        octree.frustumCullVisible(frustum, cameraPos);
-        
-        // Reset statistics
-        octree.resetDSOCStatistics();
-        
-        // Statistics should be reset
-        Map<String, Object> stats = octree.getDSOCStatistics();
-        assertNotNull(stats);
-        // Specific reset behavior depends on implementation
+        // 100 entities behind 5 occluders: the first cull finds the occluders and allocates the Z-buffer, the second
+        // tests nodes and entities against it
+        var scene = new DsocOcclusionScene(DsocOcclusionScene.OCTREE, 100, 5, 20_261_220L);
+        scene.index.enableDSOC(scene.config(), 512, 512);
+        scene.applyCameraToIndex();
+        for (int cull = 0; cull < 2; cull++) {
+            scene.index.nextFrame();
+            scene.index.frustumCullVisible(scene.frustum, scene.eye);
+        }
+        var counters = List.of("nodesTested", "entitiesTested", "entitiesVisible", "occludersRendered");
+        var before = scene.index.getDSOCStatistics();
+        for (var counter : counters) {
+            assertTrue((Long) before.get(counter) > 0, counter + " counted by the DSOC cull: " + before);
+        }
+
+        scene.index.resetDSOCStatistics();
+
+        var after = scene.index.getDSOCStatistics();
+        for (var counter : counters) {
+            assertEquals(0L, after.get(counter), counter);
+        }
     }
     
     /**

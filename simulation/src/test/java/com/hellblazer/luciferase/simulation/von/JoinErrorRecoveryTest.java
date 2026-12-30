@@ -26,7 +26,7 @@ import org.junit.jupiter.api.Test;
 
 import javax.vecmath.Point3f;
 import java.util.UUID;
-import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -99,22 +99,12 @@ class JoinErrorRecoveryTest {
         // When: Joiner attempts JOIN
         manager.joinAt(joiner, joiner.position());
 
-        // Give time for initial attempt to fail
-        Thread.sleep(100);
-        testClock.advance(10);
-
-        // Clear exception for retry to succeed (after first backoff of 50ms)
-        Thread.sleep(60);
-        testClock.advance(50);
+        // the response failed, so the joiner knows nobody yet; only a retry can tell it
+        assertThat(joiner.neighbors()).doesNotContain(acceptor.id());
         acceptorTransport.injectException(false);
-
-        // Allow retry processing
-        Thread.sleep(300);
-        testClock.advance(100);
+        awaitTrue("the retried JOIN response", () -> joiner.neighbors().contains(acceptor.id()));
 
         // Then: Verify retry occurred and succeeded
-        assertThat(joiner.neighbors()).as("Joiner should have acceptor as neighbor after retry")
-                                      .contains(acceptor.id());
         assertThat(acceptor.neighbors()).as("Acceptor should have joiner as neighbor")
                                         .contains(joiner.id());
     }
@@ -153,16 +143,11 @@ class JoinErrorRecoveryTest {
         // When: Joiner attempts JOIN
         manager.joinAt(joiner, joiner.position());
 
-        // Simulate exponential backoff intervals: 50ms, 100ms, 200ms, 400ms, 800ms
-        long[] backoffIntervals = {50, 100, 200, 400, 800};
-        for (long interval : backoffIntervals) {
-            Thread.sleep(interval + 50);  // Extra 50ms for processing
-            testClock.advance(interval);
-        }
+        // the acceptor takes the joiner on the request, before any response gets through
+        assertThat(acceptor.neighbors()).contains(joiner.id());
 
-        // Allow final compensation processing
-        Thread.sleep(200);
-        testClock.advance(100);
+        // it retries after 50, 100, 200, 400 and 800ms, then gives the joiner up
+        awaitTrue("the acceptor to give the joiner up", () -> !acceptor.neighbors().contains(joiner.id()));
 
         // Then: Verify neighbor was removed after max retries
         assertThat(acceptor.neighbors()).as("Acceptor should have removed joiner after persistent failure")
@@ -194,58 +179,45 @@ class JoinErrorRecoveryTest {
         var bubbleB = createBubbleAt(55.0f, 55.0f, 50.0f);
         bubbleB.setClock(testClock);
         manager.joinAt(bubbleB, bubbleB.position());
-        Thread.sleep(200);
 
         var bubbleC = createBubbleAt(60.0f, 60.0f, 50.0f);
         bubbleC.setClock(testClock);
         manager.joinAt(bubbleC, bubbleC.position());
-        Thread.sleep(200);
 
-        // Track message receipt
-        var bReceivedMove = new CountDownLatch(1);
-        var cReceivedMove = new CountDownLatch(1);
-        var bReceivedFromC = new AtomicInteger(0);  // Should stay 0
-        var cReceivedFromB = new AtomicInteger(0);  // Should stay 0
-
-        bubbleB.addEventListener(event -> {
-            if (event instanceof Event.Move move) {
-                if (move.nodeId().equals(bubbleA.id())) {
-                    bReceivedMove.countDown();
-                } else if (move.nodeId().equals(bubbleC.id())) {
-                    bReceivedFromC.incrementAndGet();
+        // Track the sender of each Move each bubble receives
+        var movesAtA = new CopyOnWriteArrayList<UUID>();
+        var movesAtB = new CopyOnWriteArrayList<UUID>();
+        var movesAtC = new CopyOnWriteArrayList<UUID>();
+        for (var at : java.util.List.of(java.util.Map.entry(bubbleA, movesAtA),
+                                        java.util.Map.entry(bubbleB, movesAtB),
+                                        java.util.Map.entry(bubbleC, movesAtC))) {
+            at.getKey().addEventListener(event -> {
+                if (event instanceof Event.Move move) {
+                    at.getValue().add(move.nodeId());
                 }
-            }
-        });
-
-        bubbleC.addEventListener(event -> {
-            if (event instanceof Event.Move move) {
-                if (move.nodeId().equals(bubbleA.id())) {
-                    cReceivedMove.countDown();
-                } else if (move.nodeId().equals(bubbleB.id())) {
-                    cReceivedFromB.incrementAndGet();
-                }
-            }
-        });
+            });
+        }
 
         // When: A moves and broadcasts to neighbors
         manager.move(bubbleA, new Point3d(52.0, 52.0, 50.0));
-        Thread.sleep(300);
-        testClock.advance(100);
 
-        // Then: Verify correct message routing
-        assertThat(bReceivedMove.await(2, TimeUnit.SECONDS)).as("Bubble B should receive MOVE from A")
-                                                             .isTrue();
-        assertThat(cReceivedMove.await(2, TimeUnit.SECONDS)).as("Bubble C should receive MOVE from A")
-                                                             .isTrue();
-
-        // Verify no cross-contamination
-        assertThat(bReceivedFromC.get()).as("Bubble B should NOT receive messages from non-neighbor C")
-                                        .isEqualTo(0);
-        assertThat(cReceivedFromB.get()).as("Bubble C should NOT receive messages from non-neighbor B")
-                                        .isEqualTo(0);
+        // Then: B and C each get A's move, once, and A does not get its own
+        assertThat(movesAtB).containsExactly(bubbleA.id());
+        assertThat(movesAtC).containsExactly(bubbleA.id());
+        assertThat(movesAtA).isEmpty();
     }
 
     // ========== Helper Methods ==========
+
+    /** Polls for what the retry thread does; 60s is a hang guard, not a bound. */
+    private static void awaitTrue(String what, java.util.function.BooleanSupplier condition)
+    throws InterruptedException {
+        var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60);
+        while (!condition.getAsBoolean() && System.nanoTime() < deadline) {
+            Thread.sleep(10);
+        }
+        assertThat(condition.getAsBoolean()).as("waited in vain for " + what).isTrue();
+    }
 
     private Bubble createBubbleAt(float x, float y, float z) {
         var bubble = manager.createBubble();

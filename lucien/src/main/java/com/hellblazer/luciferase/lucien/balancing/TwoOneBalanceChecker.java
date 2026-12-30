@@ -17,6 +17,7 @@
 package com.hellblazer.luciferase.lucien.balancing;
 
 import com.hellblazer.luciferase.lucien.Constants;
+import com.hellblazer.luciferase.lucien.HybridElement;
 import com.hellblazer.luciferase.lucien.SpatialIndex;
 import com.hellblazer.luciferase.lucien.SpatialKey;
 import com.hellblazer.luciferase.lucien.VolumeBounds;
@@ -25,16 +26,21 @@ import com.hellblazer.luciferase.lucien.entity.EntityID;
 import com.hellblazer.luciferase.lucien.forest.Forest;
 import com.hellblazer.luciferase.lucien.forest.ghost.GhostElement;
 import com.hellblazer.luciferase.lucien.forest.ghost.GhostLayer;
-import com.hellblazer.luciferase.lucien.neighbor.NeighborDetector;
 import com.hellblazer.luciferase.lucien.octree.MortonKey;
+import com.hellblazer.luciferase.lucien.pyramid.Pyramid;
+import com.hellblazer.luciferase.lucien.pyramid.PyramidIndex;
 import com.hellblazer.luciferase.lucien.pyramid.PyramidKey;
+import com.hellblazer.luciferase.lucien.tetree.Tet;
 import com.hellblazer.luciferase.lucien.tetree.TetreeKey;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.util.ArrayList;
-import java.util.HashSet;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.TreeSet;
 import java.util.stream.Collectors;
 
 /**
@@ -121,18 +127,15 @@ public class TwoOneBalanceChecker<Key extends SpatialKey<Key>, ID extends Entity
      *
      * @param ghostLayer ghost elements to check (non-local boundary elements from adjacent partitions)
      * @param forest local forest containing local elements
-     * @return list of violations found (empty if none)
+     * @return the violations found, each pair of local and ghost element once (empty if none)
      * @throws IllegalArgumentException if ghostLayer or forest is null
-     * @implNote MortonKey ghosts are probed in both directions: coarser ancestors (single masked-ancestor
-     *           cell) AND finer descendants (the full descendant code range via {@code spatialKeysInRange};
-     *           exhaustive as of Luciferase-a5nd). TetreeKey / PyramidKey ghosts (RDR-010 pi1.6) are routed
-     *           through the {@link NeighborDetector} and probe only the <em>coarser</em> direction
-     *           (ghost-fine / local-coarse): the ghost-coarse / local-fine arrangement is NOT probed locally
-     *           for these key types, because they have no level-aware descendant-enumeration primitive (no
-     *           {@code neighbor(Direction)} / {@code spatialKeysInRange} descent). Detecting it relies on the
-     *           partition that owns the finer element running its own boundary-ghost balance check — an assumed
-     *           distributed-protocol invariant. This is a deliberate asymmetry: Morton exhaustively probes
-     *           finer locally; Tet/Pyramid do not. Unhandled key types are logged, never silently dropped.
+     * @implNote Every key type is probed in both directions, for local cells coarser than the ghost and finer. A
+     *           MortonKey ghost's neighbours are found by code: coarser ancestors (single masked-ancestor cell) and
+     *           finer descendants (the descendant code range via {@code spatialKeysInRange}, of which those that touch
+     *           the ghost's cell are violations). TetreeKey and PyramidKey cells are compared by their geometry: a
+     *           local leaf is a neighbour of the ghost when the two closed cells meet, by a face, an edge or a corner.
+     *           A finer cell inside the ghost's own cell is not beside it; a coarser cell holding the ghost's is
+     *           reported, as for Morton cells. Other key types are logged, never silently dropped.
      */
     public List<BalanceViolation<Key>> findViolations(
         GhostLayer<Key, ID, Content> ghostLayer,
@@ -154,6 +157,7 @@ public class TwoOneBalanceChecker<Key extends SpatialKey<Key>, ID extends Entity
         // (actual stored cells), NOT the forest's getGlobalBounds() (maintained only on the ForestEntityManager
         // insert path); a null bounds entry means "cannot route — always probe", so routing never misses.
         List<TreeProbe<Key, ID, Content>> routableTrees = null;
+        LocalCells<Key> localCells = null; // the local leaves by the cube they are in, for tetrahedra and pyramids
 
         // Iterate through all ghost elements
         for (var ghost : ghostLayer.getAllGhostElements()) {
@@ -172,10 +176,11 @@ public class TwoOneBalanceChecker<Key extends SpatialKey<Key>, ID extends Entity
                 checkMortonNeighborsForViolations(mortonGhost, ghostLevel, routableTrees,
                                                  ghost.getOwnerRank(), violations);
             } else if (ghostKey instanceof TetreeKey<?> || ghostKey instanceof PyramidKey) {
-                // RDR-010 pi1.6: tetrahedral / pyramid (cross-shape) neighbor topology via the wired
-                // NeighborDetector — closes the silent-skip gap for non-Morton keys (Approach §4d).
-                checkDetectorNeighborsForViolations(ghostKey, ghostLevel, forest,
-                                                    ghost.getOwnerRank(), violations);
+                // RDR-010 pi1.6: tetrahedral and pyramid (cross-shape) cells, by their geometry
+                if (localCells == null) {
+                    localCells = new LocalCells<>(forest);
+                }
+                checkCellNeighborsForViolations(ghostKey, localCells, ghost.getOwnerRank(), violations);
             } else {
                 log.warn("No balance-neighbor strategy for ghost key type {}; skipping (would silently "
                          + "miss violations — file a follow-on if this key type needs balance checking)",
@@ -186,7 +191,8 @@ public class TwoOneBalanceChecker<Key extends SpatialKey<Key>, ID extends Entity
         log.debug("Found {} violations in ghost layer with {} ghost elements",
                  violations.size(), ghostLayer.getNumGhostElements());
 
-        return violations;
+        // A coarse cell that lies beside the ghost in several directions was found once for each
+        return violations.stream().distinct().collect(Collectors.toCollection(ArrayList::new));
     }
 
     /**
@@ -257,6 +263,8 @@ public class TwoOneBalanceChecker<Key extends SpatialKey<Key>, ID extends Entity
         int neighborsChecked = 0;
         int neighborsFound = 0;
         final int maxLevel = com.hellblazer.luciferase.lucien.Constants.getMaxRefinementLevel();
+
+        var ghostCell = cellBounds(ghostKey.getMortonCode(), ghostLevel);
 
         // Iterate through all possible directions
         for (var direction : MortonKey.Direction.values()) {
@@ -329,8 +337,11 @@ public class TwoOneBalanceChecker<Key extends SpatialKey<Key>, ID extends Entity
                         }
                     }
                 } else {
-                    // FINER band: any descendant of the neighbor cell at this level is a violating finer element.
-                    // All such descendants lie within the neighbor cell (at ghostLevel), so route by that cell.
+                    // FINER band: a descendant of the neighbor cell at this level is a violating finer element if it
+                    // touches the ghost's cell, by a face, an edge or a corner. One that does not is not adjacent to
+                    // it, and the ghost's owner, probing from the finer side, finds nothing to refine: reporting it
+                    // left a balance that could not converge. All descendants lie within the neighbor cell (at
+                    // ghostLevel), so route by that cell.
                     var lo = neighborAtSameLevel.firstDescendantAtLevel(level);
                     var hi = neighborAtSameLevel.lastDescendantAtLevel(level);
                     var probeCell = cellBounds(neighborMortonCode, ghostLevel);
@@ -343,14 +354,15 @@ public class TwoOneBalanceChecker<Key extends SpatialKey<Key>, ID extends Entity
                         }
                         var found = t.index().spatialKeysInRange((Key) lo, true, (Key) hi, true);
                         for (var localKey : found) {
-                            if (reported.add(localKey)) {
+                            var code = ((MortonKey) localKey).getMortonCode();
+                            if (cellBounds(code, level).intersects(ghostCell) && reported.add(localKey)) {
                                 neighborsFound++;
                                 violations.add(new BalanceViolation<>(localKey, (Key) ghostKey, level, ghostLevel,
                                                                      levelDiff, sourceRank));
                             }
                         }
                         if (!found.isEmpty()) {
-                            log.debug("Finer-local violation(s): {} descendant(s) at level {} vs ghost level {}",
+                            log.debug("Finer-local probe: {} descendant(s) at level {} vs ghost level {}",
                                      found.size(), level, ghostLevel);
                         }
                     }
@@ -362,94 +374,123 @@ public class TwoOneBalanceChecker<Key extends SpatialKey<Key>, ID extends Entity
     }
 
     /**
-     * Check non-Morton (Tetree / Pyramid) ghost-element neighbors for 2:1 balance violations via the
-     * forest's wired {@link NeighborDetector} (RDR-010 pi1.6, Approach §4d — closes the silent-skip gap).
-     *
-     * <p>TetreeKey/PyramidKey have no {@code neighbor(Direction)} method (unlike MortonKey), so neighbor
-     * topology comes from the shape's {@link NeighborDetector#findFaceNeighbors}. For each same-level
-     * face neighbor we then walk its {@link SpatialKey#parent()} chain to the root, probing the forest at
-     * each level — this mirrors the <em>coarser</em> half of the Morton level-scan (where a fine ghost
-     * neighbors a coarser local element).
-     *
-     * <p><b>Scope (documented, not silent — matches the chosen "Morton-behavior" scope).</b> This detects
-     * the ghost-fine / local-coarse arrangement. The finer arrangement (a coarse ghost neighboring a
-     * finer local element) requires descending a canonical child chain, which has no key-level primitive
-     * on PyramidKey; it is deferred. In a distributed forest that arrangement is still detected from the
-     * partition that owns the finer element (whose own boundary ghost is checked from its side), so no
-     * violation goes globally undetected — only locally, on this side, for this arrangement.
+     * Check a TetreeKey or PyramidKey ghost against the local leaves whose cells meet its cell, coarser by two levels or
+     * more and finer by two or more.
      */
-    private void checkDetectorNeighborsForViolations(
-        Key ghostKey,
-        int ghostLevel,
-        Forest<Key, ID, Content> forest,
-        int sourceRank,
-        List<BalanceViolation<Key>> violations
-    ) {
-        var detector = detectorFor(forest);
-        if (detector == null) {
-            // Every AbstractSpatialIndex subclass wires a detector in its constructor, so a null here is
-            // unexpected and would SILENTLY skip balance checking — warn rather than hide it.
-            log.warn("No neighbor detector available from forest trees; cannot balance-check ghost {} "
-                     + "(its violations are silently skipped)", ghostKey);
+    private void checkCellNeighborsForViolations(Key ghostKey, LocalCells<Key> cells, int sourceRank,
+                                                 List<BalanceViolation<Key>> violations) {
+        var ghost = LocalCells.cellOf(ghostKey);
+        if (ghost == null) {
+            log.warn("Ghost key {} is no cell of its tree; it cannot be balance-checked", ghostKey);
             return;
         }
+        for (var local : cells.near(ghost)) {
+            var levelDiff = Math.abs(local.level() - ghost.level());
+            if (levelDiff > 1 && ghost.zone().meets(local.zone())
+                && !(local.level() > ghost.level() && holds(ghostKey, local.key()))) {
+                violations.add(new BalanceViolation<>(local.key(), ghostKey, local.level(), ghost.level(), levelDiff,
+                                                      sourceRank));
+                log.debug("Violation: local level {} vs ghost level {}", local.level(), ghost.level());
+            }
+        }
+    }
 
-        var probed = new HashSet<Key>();
-        for (var neighbor : detector.findFaceNeighbors(ghostKey)) {
-            // Same-level neighbor plus its coarser ancestors (mirrors Morton's coarser level-scan).
-            Key probe = neighbor;
-            while (probe != null) {
-                // hthxs: only a LEAF local cell is a real 2:1 element. Tetree/Pyramid retain the parent key on
-                // subdivide (like Octree), so a retained internal parent here would re-report forever and block
-                // convergence — match only leaves.
-                if (probed.add(probe) && forestContainsLeaf(forest, probe)) {
-                    int localLevel = probe.getLevel();
-                    int levelDiff = Math.abs(localLevel - ghostLevel);
-                    if (levelDiff > 1) {
-                        violations.add(new BalanceViolation<>(probe, ghostKey, localLevel, ghostLevel,
-                                                              levelDiff, sourceRank));
-                        log.debug("VIOLATION (detector): local level {} vs ghost level {} (diff={})",
-                                  localLevel, ghostLevel, levelDiff);
+    private static <K extends SpatialKey<K>> boolean holds(K cell, K below) {
+        var up = below;
+        while (up != null && up.getLevel() > cell.getLevel()) {
+            up = up.parent();
+        }
+        return cell.equals(up);
+    }
+
+    /** A cell of a tetrahedral or pyramid tree: its key, the anchor of the cube it is in, and its bounds. */
+    private record Cell<K>(K key, int level, int x, int y, int z, CellZone zone) {
+    }
+
+    private record Cube(int level, int x, int y, int z) {
+    }
+
+    /** The local leaves of a forest's tetrahedral or pyramid trees, found by the cubes near a ghost's. */
+    private static final class LocalCells<K extends SpatialKey<K>> {
+        private final Map<Cube, List<Cell<K>>> atCube = new HashMap<>();
+        private final Set<Integer> levels = new TreeSet<>();
+        private final List<Cell<K>> leaves = new ArrayList<>();
+        // for a ghost level, the leaves two or more levels finer by the cube of that level they are in
+        private final Map<Integer, Map<Cube, List<Cell<K>>>> below = new HashMap<>();
+
+        private <I extends EntityID, C> LocalCells(Forest<K, I, C> forest) {
+            for (var tree : forest.getAllTrees()) {
+                var index = tree.getSpatialIndex();
+                for (var key : index.getSpatialKeys()) {
+                    // hthxs: only a LEAF cell is a 2:1 element; a subdivided parent kept in the index is not one
+                    if (index.hasChildren(key)) {
+                        continue;
+                    }
+                    var cell = cellOf(key);
+                    if (cell != null) {
+                        leaves.add(cell);
+                        levels.add(cell.level());
+                        atCube.computeIfAbsent(new Cube(cell.level(), cell.x(), cell.y(), cell.z()),
+                                               cube -> new ArrayList<>()).add(cell);
                     }
                 }
-                probe = probe.parent();
             }
         }
-    }
 
-    /** First non-null neighbor detector among the forest's trees (geometry is index-independent). */
-    private NeighborDetector<Key> detectorFor(Forest<Key, ID, Content> forest) {
-        for (var tree : forest.getAllTrees()) {
-            var detector = tree.getSpatialIndex().getNeighborDetector();
-            if (detector != null) {
-                return detector;
+        static <K extends SpatialKey<K>> Cell<K> cellOf(K key) {
+            HybridElement element = key instanceof TetreeKey<?> tet ? Tet.tetrahedron(tet)
+            : PyramidIndex.elementFromKey((PyramidKey) key);
+            if (element == null) {
+                return null;
             }
+            var corners = element instanceof Pyramid pyramid ? pyramid.coordinates() : ((Tet) element).coordinates();
+            return new Cell<>(key, element.level(), element.x(), element.y(), element.z(), new CellZone(corners));
         }
-        return null;
-    }
 
-    /** True if any tree in the forest contains {@code key} as an occupied spatial key. */
-    private boolean forestContains(Forest<Key, ID, Content> forest, Key key) {
-        for (var tree : forest.getAllTrees()) {
-            if (tree.getSpatialIndex().containsSpatialKey(key)) {
-                return true;
+        /**
+         * Every leaf that can meet the ghost's cell and differs from it by two levels or more, and more besides: the
+         * coarser ones in the cubes that reach the ghost's cube, and the finer ones in the 27 cubes of its level around
+         * it.
+         */
+        List<Cell<K>> near(Cell<K> ghost) {
+            var near = new ArrayList<Cell<K>>();
+            var side = Constants.lengthAtLevel((byte) ghost.level());
+            for (var level : levels) {
+                if (level >= ghost.level() - 1) {
+                    break;
+                }
+                var wide = Constants.lengthAtLevel((byte) level.intValue());
+                for (var x = Math.floorDiv(ghost.x() - 1, wide) * wide; x <= ghost.x() + side; x += wide) {
+                    for (var y = Math.floorDiv(ghost.y() - 1, wide) * wide; y <= ghost.y() + side; y += wide) {
+                        for (var z = Math.floorDiv(ghost.z() - 1, wide) * wide; z <= ghost.z() + side; z += wide) {
+                            near.addAll(atCube.getOrDefault(new Cube(level, x, y, z), List.of()));
+                        }
+                    }
+                }
             }
+            var finer = below.computeIfAbsent(ghost.level(), this::bucketBelow);
+            for (var dx = -side; dx <= side; dx += side) {
+                for (var dy = -side; dy <= side; dy += side) {
+                    for (var dz = -side; dz <= side; dz += side) {
+                        near.addAll(finer.getOrDefault(
+                        new Cube(ghost.level(), ghost.x() + dx, ghost.y() + dy, ghost.z() + dz), List.of()));
+                    }
+                }
+            }
+            return near;
         }
-        return false;
-    }
 
-    /**
-     * Whether some tree holds {@code key} as a LEAF (present and not subdivided). A retained internal parent is
-     * not a 2:1 element — matching it would block convergence (Luciferase-hthxs).
-     */
-    private boolean forestContainsLeaf(Forest<Key, ID, Content> forest, Key key) {
-        for (var tree : forest.getAllTrees()) {
-            var index = tree.getSpatialIndex();
-            if (index.containsSpatialKey(key) && !index.hasChildren(key)) {
-                return true;
+        private Map<Cube, List<Cell<K>>> bucketBelow(int level) {
+            var mask = -Constants.lengthAtLevel((byte) level);
+            var buckets = new HashMap<Cube, List<Cell<K>>>();
+            for (var cell : leaves) {
+                if (cell.level() > level + 1) {
+                    buckets.computeIfAbsent(new Cube(level, cell.x() & mask, cell.y() & mask, cell.z() & mask),
+                                            cube -> new ArrayList<>()).add(cell);
+                }
             }
+            return buckets;
         }
-        return false;
     }
 
     /**

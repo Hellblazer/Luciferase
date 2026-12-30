@@ -90,7 +90,12 @@ class FourBubbleGridMigrationTest {
             integration.processMigrations();
         }
 
-        log.info("View stability synchronized across grid");
+        // no bubble holds the entity, so none may start, finish or drop its migration
+        for (var integration : integrations) {
+            assertEquals(0, integration.getTotalMigrationsInitiated());
+        }
+        assertEquals(5, migrator.getDeferredQueueSize(entity), "the queued updates stay queued");
+        assertEquals(1, migrator.getPendingDeferredCount());
     }
 
     @Test
@@ -148,13 +153,17 @@ class FourBubbleGridMigrationTest {
         migrator.initiateOptimisticMigration(entity, bubbles[2].id());
         migrator.queueDeferredUpdate(entity, new float[]{1, 2, 3}, new float[]{0, 0, 0});
 
-        // All integrations get notified of view change
+        // All integrations get notified of view change: two migrations undone and one ghost, then a routine one
         for (var integration : integrations) {
-            integration.onViewChangeRollback(1, 0);
+            integration.onViewChangeRollback(2, 1);
+            integration.onViewChangeRollback(0, 0);
         }
 
-        var metrics = integrations[0].getMetrics();
-        assertTrue(metrics.contains("rolledBack="));
+        // every bubble counts the rolled back migrations, and not the ghost
+        for (var integration : integrations) {
+            assertEquals("EnhancedBubbleMigrationIntegration{initiated=0, completed=0, rolledBack=2, "
+                         + "timeouts=0, pending=0}", integration.getMetrics());
+        }
         log.info("Grid view change handled");
     }
 }

@@ -124,13 +124,10 @@ class GridGhostSyncAdapterTest {
         var bubble01 = grid.getBubble(new BubbleCoordinate(0, 1));
         var ghosts = adapter.getGhostsForBubble(bubble01.id());
 
-        if (!ghosts.isEmpty()) {
-            var ghost = ghosts.get(0);
-            var vel = ghost.velocity();
-            assertEquals(0f, vel.x, 1e-5f, "Without physics manager velX should be zero");
-            assertEquals(0f, vel.y, 1e-5f, "Without physics manager velY should be zero");
-            assertEquals(0f, vel.z, 1e-5f, "Without physics manager velZ should be zero");
-        }
-        // If no ghost was created (edge case), test passes vacuously — baseline confirmed
+        assertFalse(ghosts.isEmpty(), "the boundary entity must have a ghost in the neighboring cell");
+        var vel = ghosts.get(0).velocity();
+        assertEquals(0f, vel.x, 1e-5f, "Without physics manager velX should be zero");
+        assertEquals(0f, vel.y, 1e-5f, "Without physics manager velY should be zero");
+        assertEquals(0f, vel.z, 1e-5f, "Without physics manager velZ should be zero");
     }
 }

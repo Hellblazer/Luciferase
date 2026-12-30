@@ -63,7 +63,7 @@ class PredatorPreyGridGhostScenarioTest {
 
     @Test
     void withinTheRadiusEachPerceivesTheOtherAndBeyondItNeitherDoes() {
-        try (var sim = new PredatorPreyGridSimulation(GhostWorld.EMPTY)) {
+        try (var sim = GhostWorld.exchanging(GhostWorld.EMPTY)) {
             var sensing = stillPrey(sim);
             var face = GhostWorld.firstFace(sim);
             // 5 apart, 40 apart (inside R = 42), 44 apart and 60 apart (outside); each pair on its own stretch of the face.
@@ -96,7 +96,7 @@ class PredatorPreyGridGhostScenarioTest {
 
     @Test
     void theCountersSayHowManyGhostsEachBubbleHeldAndSent() {
-        try (var sim = new PredatorPreyGridSimulation(GhostWorld.EMPTY)) {
+        try (var sim = GhostWorld.exchanging(GhostWorld.EMPTY)) {
             stillPrey(sim);
             var face = GhostWorld.firstFace(sim);
             var one = GhostWorld.place(sim, face.inA(2.5), EntityType.PREY, R, new Vector3f());
@@ -122,7 +122,7 @@ class PredatorPreyGridGhostScenarioTest {
 
     @Test
     void aGhostNeverChangesTheEntityBoxOfTheBubbleThatHoldsIt() {
-        try (var sim = new PredatorPreyGridSimulation(GhostWorld.EMPTY)) {
+        try (var sim = GhostWorld.exchanging(GhostWorld.EMPTY)) {
             stillPrey(sim);
             var face = GhostWorld.firstFace(sim);
             var onA = face.inA(2.5);
@@ -141,8 +141,8 @@ class PredatorPreyGridGhostScenarioTest {
 
     @Test
     void whenGhostsAreOffEveryEntitySensesItsOwnBubbleOnly() {
-        try (var sim = new PredatorPreyGridSimulation(GhostWorld.EMPTY)) {
-            sim.setGhostsEnabled(false);
+        try (var sim = GhostWorld.exchanging(GhostWorld.EMPTY)) {
+            sim.setSensing(PredatorPreyGridSimulation.Sensing.OWN_BUBBLE);
             var sensing = stillPrey(sim);
             var face = GhostWorld.firstFace(sim);
             var one = GhostWorld.place(sim, face.inA(2.5), EntityType.PREY, R, new Vector3f());
@@ -160,7 +160,7 @@ class PredatorPreyGridGhostScenarioTest {
 
     @Test
     void anEntityThatCrossesAFaceIsNeverSensedTwiceAndNeverHeldAsOwnedAndGhostAfterAnyPhase() {
-        try (var sim = new PredatorPreyGridSimulation(GhostWorld.EMPTY)) {
+        try (var sim = GhostWorld.exchanging(GhostWorld.EMPTY)) {
             var still = stillPrey(sim);
             var face = GhostWorld.firstFace(sim);
             // One unit a tick (20 per second, 50 ms a tick) from 2.5 inside A to 3.5 inside B in 6 ticks.
@@ -216,7 +216,7 @@ class PredatorPreyGridGhostScenarioTest {
 
     @Test
     void anEntityThatMovesFromAToCIsHeldByBExactlyOnceOnEveryTickItIsInRange() {
-        try (var sim = new PredatorPreyGridSimulation(GhostWorld.EMPTY)) {
+        try (var sim = GhostWorld.exchanging(GhostWorld.EMPTY)) {
             var still = stillPrey(sim);
             var ac = GhostWorld.nearDiagonal(GhostWorld.firstFace(sim), 0.04);
             var into = new Vector3f(-ac.normalIntoA().x * 20f, -ac.normalIntoA().y * 20f, -ac.normalIntoA().z * 20f);
@@ -263,7 +263,7 @@ class PredatorPreyGridGhostScenarioTest {
 
     @Test
     void whenTheLastEntityLeavesABubbleItSendsNoAdvertReceivesNoBatchAndNothingThrows() {
-        try (var sim = new PredatorPreyGridSimulation(GhostWorld.EMPTY)) {
+        try (var sim = GhostWorld.exchanging(GhostWorld.EMPTY)) {
             var recording = new GhostWorld.RecordingExchange();
             sim.setExchange(recording);
             var still = stillPrey(sim);
@@ -311,7 +311,7 @@ class PredatorPreyGridGhostScenarioTest {
 
     @Test
     void aBubbleThatHoldsMoreGhostsThanItOwnsDropsNone() {
-        try (var sim = new PredatorPreyGridSimulation(GhostWorld.EMPTY)) {
+        try (var sim = GhostWorld.exchanging(GhostWorld.EMPTY)) {
             var sensing = stillPrey(sim);
             var face = GhostWorld.firstFace(sim);
             var lone = GhostWorld.place(sim, face.inB(2.5), EntityType.PREY, R, new Vector3f());
@@ -344,7 +344,7 @@ class PredatorPreyGridGhostScenarioTest {
 
     @Test
     void anEntityOutsideItsOwnersLeafStillReceivesEveryGhostItCanSense() {
-        try (var sim = new PredatorPreyGridSimulation(GhostWorld.EMPTY)) {
+        try (var sim = GhostWorld.exchanging(GhostWorld.EMPTY)) {
             var recording = new GhostWorld.RecordingExchange();
             sim.setExchange(recording);
             var sensing = stillPrey(sim);
@@ -366,7 +366,7 @@ class PredatorPreyGridGhostScenarioTest {
 
     @Test
     void anEntityOnALeafFaceNeedsNoSlack() {
-        try (var sim = new PredatorPreyGridSimulation(GhostWorld.EMPTY)) {
+        try (var sim = GhostWorld.exchanging(GhostWorld.EMPTY)) {
             var recording = new GhostWorld.RecordingExchange();
             sim.setExchange(recording);
             stillPrey(sim);
@@ -418,7 +418,7 @@ class PredatorPreyGridGhostScenarioTest {
     }
 
     private void zeroRadiusEntitiesNeverReadGhosts(EntityType zeroType, EntityBehavior real, EntityType controlType) {
-        try (var sim = new PredatorPreyGridSimulation(GhostWorld.EMPTY)) {
+        try (var sim = GhostWorld.exchanging(GhostWorld.EMPTY)) {
             assertEquals(0f, real.sensingRadius(), "the behaviour under test declares a radius of zero");
             var zero = new Spy(real);
             var control = new GhostWorld.Sensing(R);
@@ -459,7 +459,7 @@ class PredatorPreyGridGhostScenarioTest {
 
     @Test
     void anAdvertCarriesTheEntityBoxAndRadiusOfTheSnapshotOfItsTick() {
-        try (var sim = new PredatorPreyGridSimulation(GhostWorld.EMPTY)) {
+        try (var sim = GhostWorld.exchanging(GhostWorld.EMPTY)) {
             var recording = new GhostWorld.RecordingExchange();
             sim.setExchange(recording);
             sim.bindBehavior(EntityType.PREY, new GhostWorld.Sensing(R, R, new Vector3f(3f, 1f, 2f)));
@@ -490,7 +490,7 @@ class PredatorPreyGridGhostScenarioTest {
 
     @Test
     void aLeafMadeByASplitTakesPartInTheNextTicksExchangeAndTheRemovedParentIsSentNothing() {
-        try (var sim = new PredatorPreyGridSimulation(PredatorPreyGridSimulationTest.SMALL)) {
+        try (var sim = GhostWorld.exchanging(PredatorPreyGridSimulationTest.SMALL)) {
             var recording = new GhostWorld.RecordingExchange();
             sim.setExchange(recording);
             var splits = new ArrayList<SplitEvent>();
@@ -532,6 +532,7 @@ class PredatorPreyGridGhostScenarioTest {
                 }
             }
             assertTrue(takingPart > 0, "at least one child holds entities");
+            assertFalse(recording.sentIn(next).isEmpty(), "the tick's exchange sends batches to check");
             for (var sent : recording.sentIn(next)) {
                 assertNotEquals(parentKey, sent.to(), "nothing is addressed to the removed parent");
                 assertNotEquals(parentKey, sent.from(), "the removed parent sends nothing");
@@ -541,7 +542,7 @@ class PredatorPreyGridGhostScenarioTest {
 
     @Test
     void aLeafMadeByACollapseTakesPartInTheNextTicksExchangeAndTheRemovedChildrenAreSentNothing() {
-        try (var sim = new PredatorPreyGridSimulation(PredatorPreyGridSimulationTest.SMALL)) {
+        try (var sim = GhostWorld.exchanging(PredatorPreyGridSimulationTest.SMALL)) {
             var recording = new GhostWorld.RecordingExchange();
             sim.setExchange(recording);
             var collapses = new ArrayList<CollapseEvent>();
@@ -576,6 +577,7 @@ class PredatorPreyGridGhostScenarioTest {
             if (!parent.entityBox().empty()) {
                 assertNotNull(recording.advertOf(next, parentKey), "the parent advertises on the next tick");
             }
+            assertFalse(recording.sentIn(next).isEmpty(), "the tick's exchange sends batches to check");
             for (var sent : recording.sentIn(next)) {
                 assertFalse(removed.contains(sent.to()), "nothing is addressed to a removed child");
                 assertFalse(removed.contains(sent.from()), "a removed child sends nothing");
@@ -594,7 +596,7 @@ class PredatorPreyGridGhostScenarioTest {
      */
     @Test
     void theExchangeSendsExactlyTheEntitiesThatPassTheGhostRuleToExactlyTheCandidatesThatAdvertised() {
-        try (var sim = new PredatorPreyGridSimulation(PredatorPreyGridSimulationTest.SMALL)) {
+        try (var sim = GhostWorld.exchanging(PredatorPreyGridSimulationTest.SMALL)) {
             var recording = new GhostWorld.RecordingExchange();
             sim.setExchange(recording);
             var totals = new int[3];

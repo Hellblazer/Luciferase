@@ -278,31 +278,26 @@ class FourNodeGridTest {
     @DisplayName("Grid broadcast: entity from N1 visible to all 4 nodes")
     void testGridBroadcast() {
         var entityId = UUID.randomUUID();
-        var visibilityCount = new AtomicInteger(0);
+        var received = new HashMap<UUID, List<UUID>>();   // node -> entities it was told of
 
-        // Set up listeners on all nodes
-        node1.getNetworkChannel().setEntityDepartureListener((sourceId, evt) -> visibilityCount.incrementAndGet());
-        node2.getNetworkChannel().setEntityDepartureListener((sourceId, evt) -> visibilityCount.incrementAndGet());
-        node3.getNetworkChannel().setEntityDepartureListener((sourceId, evt) -> visibilityCount.incrementAndGet());
-        node4.getNetworkChannel().setEntityDepartureListener((sourceId, evt) -> visibilityCount.incrementAndGet());
+        // Set up listeners on all nodes; delivery is on the sending thread (no latency set)
+        for (var entry : Map.of(nodeN1, node1, nodeN2, node2, nodeN3, node3, nodeN4, node4).entrySet()) {
+            entry.getValue().getNetworkChannel().setEntityDepartureListener(
+                (sourceId, evt) -> received.computeIfAbsent(entry.getKey(), k -> new ArrayList<>())
+                                           .add(evt.getEntityId()));
+        }
 
         // N1 broadcasts to N2, N3, N4
-        migrator1.initiateOptimisticMigration(entityId, nodeN2);
-        migrator1.queueDeferredUpdate(entityId,
-            new float[]{1.0f, 2.0f, 3.0f}, new float[]{0.1f, 0.2f, 0.3f});
+        for (var target : List.of(nodeN2, nodeN3, nodeN4)) {
+            var event = new EntityDepartureEvent(
+                entityId, nodeN1, target,
+                EntityMigrationState.MIGRATING_OUT, 0L);
+            assertTrue(node1.sendEntityDeparture(target, event), "sent");
+        }
 
-        var event = new EntityDepartureEvent(
-            entityId, nodeN1, nodeN2,
-            EntityMigrationState.MIGRATING_OUT, 0L);
-
-        // Send to N2
-        node1.sendEntityDeparture(nodeN2, event);
-
-        // Propagate to N3 and N4
-        migrator3.queueDeferredUpdate(entityId,
-            new float[]{1.1f, 2.1f, 3.1f}, new float[]{0.1f, 0.2f, 0.3f});
-        migrator4.queueDeferredUpdate(entityId,
-            new float[]{1.2f, 2.2f, 3.2f}, new float[]{0.1f, 0.2f, 0.3f});
+        // N1 holds the entity; each of the other three is told of it once
+        assertEquals(Map.of(nodeN2, List.of(entityId), nodeN3, List.of(entityId), nodeN4, List.of(entityId)),
+                     received);
 
         log.info("✓ Grid broadcast: entity visible across network");
     }

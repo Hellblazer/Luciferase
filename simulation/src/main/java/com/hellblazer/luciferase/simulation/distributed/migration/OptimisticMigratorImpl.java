@@ -17,13 +17,16 @@
 
 package com.hellblazer.luciferase.simulation.distributed.migration;
 
+import com.hellblazer.luciferase.common.time.Clock;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import javax.vecmath.Point3f;
 import java.util.*;
+import java.util.concurrent.BlockingDeque;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.LinkedBlockingDeque;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * OptimisticMigratorImpl - Speculative entity migration with deferred update queue (Phase 7E Day 3)
@@ -37,11 +40,12 @@ import java.util.concurrent.CopyOnWriteArrayList;
  * - FIFO ordering for position/velocity updates
  * - Queued during MIGRATING_IN state only
  * - Flushed atomically when MIGRATING_IN → OWNED transition
- * - Overflow: logs warning, drops oldest events to maintain max size
+ * - Overflow: drops the oldest events to keep the max size. One warning when the drops start, a count at most once a
+ *   minute by the injected clock while they go on, and one line with the total when the queue is taken away
  *
  * THREAD SAFETY:
  * Uses ConcurrentHashMap for concurrent access to deferred queues.
- * Individual queue operations are atomic via LinkedBlockingDeque (lock-free, O(1)).
+ * Individual queue operations are atomic via LinkedBlockingDeque (O(1)).
  *
  * PERFORMANCE:
  * - initiateOptimisticMigration: O(1)
@@ -62,13 +66,16 @@ public class OptimisticMigratorImpl implements OptimisticMigrator {
     // Deferred update queue configuration
     private static final int MAX_DEFERRED_QUEUE_SIZE = 100;
     private static final int OVERFLOW_WARNING_THRESHOLD = 95;
+    private static final long OVERFLOW_REPORT_INTERVAL_MS = 60_000;
 
     // Deferred update entry: position and velocity
     private record DeferredUpdate(Point3f position, Point3f velocity) {
     }
 
-    // Per-entity deferred update queue (bounded, lock-free)
-    private final Map<UUID, java.util.concurrent.BlockingDeque<DeferredUpdate>> deferredQueues;
+    // Per-entity deferred update queue (bounded)
+    private final Map<UUID, DeferredQueue> deferredQueues;
+
+    private final Clock clock;
 
     // Integration with committee consensus (Phase 7G.3).
     // volatile: requestMigrationApproval is documented as concurrently callable (see the AtomicLong
@@ -96,6 +103,14 @@ public class OptimisticMigratorImpl implements OptimisticMigrator {
      * Create optimistic migrator with deferred queue management.
      */
     public OptimisticMigratorImpl() {
+        this(Clock.system());
+    }
+
+    /**
+     * @param clock paces the reports of an overflowing queue
+     */
+    public OptimisticMigratorImpl(Clock clock) {
+        this.clock = Objects.requireNonNull(clock, "clock cannot be null");
         this.deferredQueues = new ConcurrentHashMap<>();
         log.debug("OptimisticMigrator created");
     }
@@ -141,8 +156,8 @@ public class OptimisticMigratorImpl implements OptimisticMigrator {
         log.debug("Initiating optimistic migration: entity={}, target={}",
                 entityId, targetBubbleId.toString().substring(0, 8));
 
-        // Create bounded deferred queue for this entity (O(1) operations, lock-free)
-        deferredQueues.computeIfAbsent(entityId, k -> new java.util.concurrent.LinkedBlockingDeque<>(MAX_DEFERRED_QUEUE_SIZE));
+        // Create bounded deferred queue for this entity (O(1) operations)
+        deferredQueues.computeIfAbsent(entityId, k -> new DeferredQueue());
 
         totalMigrationsInitiated.incrementAndGet();
 
@@ -212,21 +227,8 @@ public class OptimisticMigratorImpl implements OptimisticMigrator {
             new Point3f(velocity[0], velocity[1], velocity[2])
         );
 
-        // Atomic offer-with-eviction using BlockingDeque (O(1), lock-free)
-        // Fix for Luciferase-zcne: replaced synchronized CopyOnWriteArrayList operations
-        if (!queue.offerLast(update)) {
-            // Queue full - drop oldest event and add new one
-            queue.pollFirst();  // Remove oldest (O(1))
-            queue.offerLast(update);  // Add new (guaranteed to succeed after poll)
-            log.warn("Deferred queue overflow for entity {}, dropped oldest event", entityId);
-        }
+        queue.add(entityId, update);
         totalDeferredEventsQueued.incrementAndGet();
-
-        var queueSize = queue.size();
-        if (queueSize > OVERFLOW_WARNING_THRESHOLD) {
-            log.warn("Deferred queue approaching limit for entity {}: {} events",
-                    entityId, queueSize);
-        }
     }
 
     @Override
@@ -234,13 +236,14 @@ public class OptimisticMigratorImpl implements OptimisticMigrator {
         Objects.requireNonNull(entityId, "entityId must not be null");
 
         var queue = deferredQueues.remove(entityId);
-        if (queue == null || queue.isEmpty()) {
+        if (queue == null || queue.updates.isEmpty()) {
             log.debug("No deferred updates to flush for entity {}", entityId);
             return;
         }
+        queue.close(entityId, "flushed");
 
         // Log flush operation
-        int flushedCount = queue.size();
+        int flushedCount = queue.updates.size();
         log.debug("Flushing {} deferred updates for entity {}", flushedCount, entityId);
 
         // In a real implementation, these updates would be applied to the entity
@@ -255,7 +258,10 @@ public class OptimisticMigratorImpl implements OptimisticMigrator {
     @Override
     public void discardDeferredUpdates(UUID entityId) {
         Objects.requireNonNull(entityId, "entityId must not be null");
-        deferredQueues.remove(entityId);
+        var queue = deferredQueues.remove(entityId);
+        if (queue != null) {
+            queue.close(entityId, "discarded");
+        }
     }
 
     @Override
@@ -270,7 +276,8 @@ public class OptimisticMigratorImpl implements OptimisticMigrator {
             log.debug("No migration of entity {} to roll back: reason={}", entityId, reason);
             return;
         }
-        int discardedCount = queue.size();
+        queue.close(entityId, "rolled back");
+        int discardedCount = queue.updates.size();
 
         log.info("Rolling back migration for entity {}: reason={}, discarded {} deferred updates",
                 entityId, reason, discardedCount);
@@ -282,7 +289,7 @@ public class OptimisticMigratorImpl implements OptimisticMigrator {
     public int getPendingDeferredCount() {
         int count = 0;
         for (var queue : deferredQueues.values()) {
-            if (!queue.isEmpty()) {
+            if (!queue.updates.isEmpty()) {
                 count++;
             }
         }
@@ -293,16 +300,19 @@ public class OptimisticMigratorImpl implements OptimisticMigrator {
     public int getDeferredQueueSize(UUID entityId) {
         Objects.requireNonNull(entityId, "entityId must not be null");
         var queue = deferredQueues.get(entityId);
-        return queue != null ? queue.size() : 0;
+        return queue != null ? queue.updates.size() : 0;
     }
 
     @Override
     public void clearAllDeferred() {
         int totalDiscarded = 0;
-        for (var queue : deferredQueues.values()) {
-            totalDiscarded += queue.size();
+        for (var entityId : deferredQueues.keySet()) {
+            var queue = deferredQueues.remove(entityId);
+            if (queue != null) {
+                queue.close(entityId, "all cleared");
+                totalDiscarded += queue.updates.size();
+            }
         }
-        deferredQueues.clear();
         log.info("Cleared all deferred updates: discarded {} events", totalDiscarded);
     }
 
@@ -332,7 +342,7 @@ public class OptimisticMigratorImpl implements OptimisticMigrator {
      */
     private double calculateAverageQueueSize() {
         var nonEmptyQueues = deferredQueues.values().stream()
-            .filter(q -> !q.isEmpty())
+            .filter(q -> !q.updates.isEmpty())
             .toList();
 
         if (nonEmptyQueues.isEmpty()) {
@@ -340,7 +350,7 @@ public class OptimisticMigratorImpl implements OptimisticMigrator {
         }
 
         return nonEmptyQueues.stream()
-            .mapToInt(q -> q.size())
+            .mapToInt(q -> q.updates.size())
             .average()
             .orElse(0.0);
     }
@@ -378,5 +388,55 @@ public class OptimisticMigratorImpl implements OptimisticMigrator {
     /** @return total deferred events flushed (thread-safe metric). */
     public long getTotalDeferredEventsFlushed() {
         return totalDeferredEventsFlushed.get();
+    }
+
+    /**
+     * One entity's deferred updates, and what has been logged about them. The log state goes when the queue goes, so the
+     * entity's next migration starts clean. An overflow episode runs from the first dropped update until the queue is
+     * taken away, since nothing else makes room in a full queue.
+     */
+    private final class DeferredQueue {
+        private final BlockingDeque<DeferredUpdate> updates = new LinkedBlockingDeque<>(MAX_DEFERRED_QUEUE_SIZE);
+        private final AtomicBoolean nearLimitLogged = new AtomicBoolean();
+
+        // guarded by this
+        private long    dropped;
+        private long    reportedAt;
+        private boolean closed;
+
+        void add(UUID entityId, DeferredUpdate update) {
+            while (!updates.offerLast(update)) {
+                // Full: drop the oldest. Another writer may take the room first, so try again.
+                if (updates.pollFirst() != null) {
+                    dropped(entityId);
+                }
+            }
+            var size = updates.size();
+            if (size > OVERFLOW_WARNING_THRESHOLD && nearLimitLogged.compareAndSet(false, true)) {
+                log.warn("Deferred queue approaching limit for entity {}: {} events", entityId, size);
+            }
+        }
+
+        private synchronized void dropped(UUID entityId) {
+            dropped++;
+            if (closed) {
+                return;
+            }
+            var now = clock.currentTimeMillis();
+            if (dropped == 1) {
+                reportedAt = now;
+                log.warn("Deferred queue overflow started for entity {}: dropping the oldest events", entityId);
+            } else if (now - reportedAt >= OVERFLOW_REPORT_INTERVAL_MS) {
+                reportedAt = now;
+                log.warn("Deferred queue still overflowing for entity {}: {} events dropped so far", entityId, dropped);
+            }
+        }
+
+        synchronized void close(UUID entityId, String how) {
+            closed = true;
+            if (dropped > 0) {
+                log.info("Deferred queue overflow cleared for entity {} ({}): {} events dropped", entityId, how, dropped);
+            }
+        }
     }
 }

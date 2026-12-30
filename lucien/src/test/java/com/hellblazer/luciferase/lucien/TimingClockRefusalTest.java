@@ -44,6 +44,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -242,6 +243,8 @@ class TimingClockRefusalTest {
         release.countDown();
         enable.join(10_000);
         replace.join(10_000);
+        assertFalse(enable.isAlive(), "enableDSOC did not finish");
+        assertFalse(replace.isAlive(), "setClock did not finish");
 
         assertSame(after, fieldOf(fieldOf(index, "dsoc"), "clock"));
         assertSame(after, fieldOf(index, "clock"));

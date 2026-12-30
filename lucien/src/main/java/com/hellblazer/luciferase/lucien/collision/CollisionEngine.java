@@ -20,40 +20,35 @@ import com.hellblazer.luciferase.lucien.Spatial;
 import com.hellblazer.luciferase.lucien.SpatialIndex.CollisionPair;
 import com.hellblazer.luciferase.lucien.SpatialIndexCore;
 import com.hellblazer.luciferase.lucien.SpatialKey;
-import com.hellblazer.luciferase.lucien.SpatialNodeImpl;
 import com.hellblazer.luciferase.lucien.VolumeBounds;
 import com.hellblazer.luciferase.lucien.entity.EntityBounds;
 import com.hellblazer.luciferase.lucien.entity.EntityID;
 import com.hellblazer.luciferase.lucien.internal.ObjectPools;
-import com.hellblazer.luciferase.lucien.internal.UnorderedPair;
 
 import javax.vecmath.Point3f;
 import javax.vecmath.Vector3f;
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.Collection;
 import java.util.Collections;
-import java.util.HashMap;
 import java.util.HashSet;
-import java.util.LinkedList;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
-import java.util.stream.Collectors;
 
 /**
  * The collision-detection feature object for a spatial index (RDR-008 P5).
  *
  * <p>Owns the collision cluster — seven public entries
  * ({@link #checkCollision}, {@link #findAllCollisions}, {@link #findCollisions}, {@link #findCollisionsFineGrained},
- * {@link #findCollisionsInRegion}, {@link #getCollisionShape}, {@link #setCollisionShape}) and the cluster's ~22
- * private helpers (AABB/point/mixed/shape collision checks, contact normal/point/penetration calculation, the
- * four-phase {@code findAllCollisions} sweep, the bounded/point entity collision finders, region-membership and
- * point-in-volume helpers). Verbatim preservation of the pre-extraction behavior.
+ * {@link #findCollisionsInRegion}, {@link #getCollisionShape}, {@link #setCollisionShape}) and their private helpers.
  *
- * <p>The two subclass-overridden hooks ({@link CollisionGeometry#findNodesIntersectingBounds} and
- * {@link CollisionGeometry#addNeighboringNodes}), the façade-resident range-query
- * ({@link CollisionGeometry#spatialRangeQuery}), and the two cached entity accessors
+ * <p>Which pairs are tried is decided from the entities' boxes and positions, not from the cells they are filed in:
+ * entities filed at different levels, or in cells far apart, collide when their boxes overlap. The node lookup and the
+ * range query supply the point entities near one entity or in a region; entities with bounds are looked at one by one,
+ * since their boxes may reach past the cells they are filed in.
+ *
+ * <p>The façade-resident range query and node lookup ({@link CollisionGeometry#spatialRangeQuery},
+ * {@link CollisionGeometry#nodesMeeting}) and the two cached entity accessors
  * ({@link CollisionGeometry#getCachedEntityPosition}, {@link CollisionGeometry#getCachedEntityBounds}) arrive
  * through the callback; the sorted node map, the read-write lock, the entity manager, and the
  * fine-grained locking strategy all arrive through {@link SpatialIndexCore}. RDR-008 P6 relocated the strategy
@@ -76,6 +71,9 @@ public final class CollisionEngine<Key extends SpatialKey<Key>, ID extends Entit
     // Lets tests assert the sweep-and-prune broad-phase keeps distant bounded pairs out of the narrow phase.
     private final java.util.concurrent.atomic.AtomicInteger lastNarrowPhaseChecks =
         new java.util.concurrent.atomic.AtomicInteger();
+
+    /** How far apart two entities' boxes can be, on each axis, and still collide: the point threshold, rounded up. */
+    private static final float REACH = 0.1001f;
 
     public CollisionEngine(SpatialIndexCore<Key, ID, Content> core, CollisionGeometry<Key, ID, Content> callback) {
         this.core = core;
@@ -124,29 +122,20 @@ public final class CollisionEngine<Key extends SpatialKey<Key>, ID extends Entit
         }
     }
 
-    /** Find all collisions in the spatial index (four-phase sweep). */
+    /**
+     * Find all collisions: one sweep, along the axis the boxes are most spread on, over the entities' own positions and
+     * boxes. It does not ask which node holds an entity, so a pair is found whatever levels the two are held at.
+     */
     public List<CollisionPair<ID, Content>> findAllCollisions() {
         core.lock().readLock().lock();
         try {
-            var collisions = ObjectPools.<CollisionPair<ID, Content>>borrowArrayList();
-            var checkedPairs = ObjectPools.<UnorderedPair<ID>>borrowHashSet();
+            var collisions = new ArrayList<CollisionPair<ID, Content>>();
             lastNarrowPhaseChecks.set(0);
-            try {
-                // Perform four phases of collision detection
-                findIntraNodeCollisions(collisions, checkedPairs);
-                findBoundedEntityCollisions(collisions, checkedPairs);
-                findAdjacentNodeCollisions(collisions, checkedPairs);
-                findPointBoundedCollisions(collisions, checkedPairs);
-                findMovedPointCollisions(collisions, checkedPairs);
+            sweep(core.entityManager().getAllEntityIds(), collisions);
 
-                // Sort by penetration depth (deepest first)
-                Collections.sort(collisions);
-
-                return new ArrayList<>(collisions);
-            } finally {
-                ObjectPools.returnArrayList(collisions);
-                ObjectPools.returnHashSet(checkedPairs);
-            }
+            // Sort by penetration depth (deepest first)
+            Collections.sort(collisions);
+            return collisions;
         } finally {
             core.lock().readLock().unlock();
         }
@@ -154,14 +143,13 @@ public final class CollisionEngine<Key extends SpatialKey<Key>, ID extends Entit
 
     /** Find collisions involving a specific entity. */
     public List<CollisionPair<ID, Content>> findCollisions(ID entityId) {
-        // Luciferase-fwfpm: read getEntityLocations INSIDE the read lock (mirroring findCollisionsFineGrained).
+        // Luciferase-fwfpm: ask what holds the entity INSIDE the read lock (mirroring findCollisionsFineGrained).
         // updateEntity clears then re-inserts the location set under the write lock; reading it before locking
         // could observe the transiently-empty set mid-move and short-circuit to emptyList() — a false-negative
         // collision result for an entity that is in fact colliding.
         core.lock().readLock().lock();
         try {
-            var locations = core.entityManager().getEntityLocations(entityId);
-            if (locations.isEmpty()) {
+            if (core.entityManager().getEntitySpanCount(entityId) == 0) {
                 return Collections.emptyList();
             }
 
@@ -170,13 +158,7 @@ public final class CollisionEngine<Key extends SpatialKey<Key>, ID extends Entit
             try {
                 checkedEntities.add(entityId);
 
-                var entityBounds = callback.getCachedEntityBounds(entityId);
-                if (entityBounds != null) {
-                    findBoundedEntityCollisions(entityId, entityBounds, checkedEntities, collisions);
-                } else {
-                    findPointEntityCollisions(entityId, locations, checkedEntities, collisions);
-                }
-                findCollisionsWithMoved(entityId, entityBounds, checkedEntities, collisions);
+                findCollisionsOf(entityId, checkedEntities, collisions);
 
                 Collections.sort(collisions);
                 return new ArrayList<>(collisions);
@@ -205,8 +187,7 @@ public final class CollisionEngine<Key extends SpatialKey<Key>, ID extends Entit
         // so the inner per-node reads are fine.
         core.lock().readLock().lock();
         try {
-            var locations = core.entityManager().getEntityLocations(entityId);
-            if (locations.isEmpty()) {
+            if (core.entityManager().getEntitySpanCount(entityId) == 0) {
                 return Collections.emptyList();
             }
 
@@ -218,13 +199,7 @@ public final class CollisionEngine<Key extends SpatialKey<Key>, ID extends Entit
                 try {
                     checkedEntities.add(entityId);
 
-                    var entityBounds = callback.getCachedEntityBounds(entityId);
-                    if (entityBounds != null) {
-                        findBoundedEntityCollisions(entityId, entityBounds, checkedEntities, collisions);
-                    } else {
-                        findPointEntityCollisions(entityId, locations, checkedEntities, collisions);
-                    }
-                    findCollisionsWithMoved(entityId, entityBounds, checkedEntities, collisions);
+                    findCollisionsOf(entityId, checkedEntities, collisions);
 
                     Collections.sort(collisions);
                     return new ArrayList<>(collisions);
@@ -243,7 +218,6 @@ public final class CollisionEngine<Key extends SpatialKey<Key>, ID extends Entit
         core.lock().readLock().lock();
         try {
             var collisions = new ArrayList<CollisionPair<ID, Content>>();
-            var checkedPairs = new HashSet<UnorderedPair<ID>>();
 
             // Find all nodes intersecting the region. Uses the static VolumeBounds.from rather than the
             // façade's protected getVolumeBounds wrapper; the wrapper today is a pure pass-through to the
@@ -255,58 +229,9 @@ public final class CollisionEngine<Key extends SpatialKey<Key>, ID extends Entit
                 return collisions;
             }
 
-            var nodesInRegion = callback.spatialRangeQuery(bounds, true);
-            var nodeList = nodesInRegion.collect(Collectors.toList());
-            var groups = new ArrayList<Collection<ID>>(nodeList.size() + 1);
-            nodeList.forEach(entry -> groups.add(entry.getValue().getEntityIds()));
-            // Entities a direct write moved are not in the nodes around their positions: one more group of candidates,
-            // of those in the region, so that the pairs among the rest are never enumerated
-            groups.add(core.entityManager()
-                           .entitiesAwayFromNodes()
-                           .stream()
-                           .filter(id -> isEntityInRegion(id, region))
-                           .toList());
-
-            // Check entities within and between nodes
-            for (int i = 0; i < groups.size(); i++) {
-                List<ID> nodeEntities = new ArrayList<>(groups.get(i));
-
-                // Check within node
-                for (int j = 0; j < nodeEntities.size(); j++) {
-                    for (int k = j + 1; k < nodeEntities.size(); k++) {
-                        var id1 = nodeEntities.get(j);
-                        var id2 = nodeEntities.get(k);
-
-                        // Check if both entities are actually in the region
-                        if (isEntityInRegion(id1, region) && isEntityInRegion(id2, region)) {
-                            var pair = new UnorderedPair<>(id1, id2);
-                            if (checkedPairs.add(pair)) {
-                                checkAndAddCollision(id1, id2, collisions);
-                            }
-                        }
-                    }
-                }
-
-                // Check between nodes
-                for (int j = i + 1; j < groups.size(); j++) {
-                    for (ID id1 : nodeEntities) {
-                        if (!isEntityInRegion(id1, region)) {
-                            continue;
-                        }
-
-                        for (ID id2 : groups.get(j)) {
-                            if (!isEntityInRegion(id2, region)) {
-                                continue;
-                            }
-
-                            var pair = new UnorderedPair<>(id1, id2);
-                            if (checkedPairs.add(pair)) {
-                                checkAndAddCollision(id1, id2, collisions);
-                            }
-                        }
-                    }
-                }
-            }
+            var candidates = candidates(bounds, region);
+            candidates.removeIf(id -> !isEntityInRegion(id, region));
+            sweep(candidates, collisions);
 
             Collections.sort(collisions);
             return collisions;
@@ -363,6 +288,11 @@ public final class CollisionEngine<Key extends SpatialKey<Key>, ID extends Entit
                 var dz = closestZ - sphere.centerZ();
                 yield (dx * dx + dy * dy + dz * dz) <= (sphere.radius() * sphere.radius());
             }
+
+            case Spatial.aabb box ->
+            bounds.getMaxX() >= box.originX() && bounds.getMinX() <= box.extentX()
+            && bounds.getMaxY() >= box.originY() && bounds.getMinY() <= box.extentY()
+            && bounds.getMaxZ() >= box.originZ() && bounds.getMinZ() <= box.extentZ();
 
             default -> true;
         };
@@ -501,33 +431,6 @@ public final class CollisionEngine<Key extends SpatialKey<Key>, ID extends Entit
         return Optional.empty();
     }
 
-    private void checkNeighborNodesForCollisions(ID entityId, Key nodeIndex, Set<ID> checkedEntities,
-                                                 List<CollisionPair<ID, Content>> collisions) {
-        var neighbors = new LinkedList<Key>();
-        var visitedNeighbors = new HashSet<Key>();
-        callback.addNeighboringNodes(nodeIndex, neighbors, visitedNeighbors);
-
-        while (!neighbors.isEmpty()) {
-            var neighborIndex = neighbors.poll();
-            checkNodeEntitiesForCollisions(entityId, neighborIndex, checkedEntities, collisions);
-        }
-    }
-
-    private void checkNodeEntitiesForCollisions(ID entityId, Key nodeIndex, Set<ID> checkedEntities,
-                                                List<CollisionPair<ID, Content>> collisions) {
-        var node = core.spatialIndex().get(nodeIndex);
-        if (node == null || node.isEmpty()) {
-            return;
-        }
-
-        for (ID otherId : node.getEntityIds()) {
-            if (!checkedEntities.add(otherId)) {
-                continue;
-            }
-            checkAndAddCollision(entityId, otherId, collisions);
-        }
-    }
-
     private Optional<CollisionPair<ID, Content>> checkPointCollision(ID id1, Content content1, EntityBounds bounds1,
                                                                      ID id2, Content content2, EntityBounds bounds2) {
         var pos1 = core.entityManager().getEntityPosition(id1);
@@ -571,263 +474,162 @@ public final class CollisionEngine<Key extends SpatialKey<Key>, ID extends Entit
             // Luciferase-zz8xp: carry the narrow-phase contact manifold through to the CollisionPair instead of
             // dropping it, so an angular resolver can distribute impulse across the contact area.
             return Optional.of(CollisionPair.create(id1, content1, bounds1, id2, content2, bounds2, result.contactPoint,
-                                                    result.contactNormal, result.penetrationDepth,
+                                                    result.normalFromFirst(), result.penetrationDepth,
                                                     result.contactManifold));
         }
         return Optional.empty();
     }
 
-    // ===== Entities moved by a direct write =====
+    // ===== Candidates =====
+
+    /** An entity's extent: its bounds, or its position alone. */
+    private record Box<I>(I id, boolean bounded, float minX, float minY, float minZ, float maxX, float maxY,
+                          float maxZ) {
+        boolean meets(Box<?> other) {
+            return minX - other.maxX <= REACH && other.minX - maxX <= REACH && minY - other.maxY <= REACH
+            && other.minY - maxY <= REACH && minZ - other.maxZ <= REACH && other.minZ - maxZ <= REACH;
+        }
+
+        float min(int axis) {
+            return axis == 0 ? minX : axis == 1 ? minY : minZ;
+        }
+
+        float max(int axis) {
+            return axis == 0 ? maxX : axis == 1 ? maxY : maxZ;
+        }
+    }
+
+    /** The axis along which the boxes' low faces are most spread, so that a sweep along it prunes the most pairs. */
+    private static <I> int widestAxis(List<Box<I>> boxes) {
+        var sum = new double[3];
+        var squares = new double[3];
+        for (var box : boxes) {
+            for (int axis = 0; axis < 3; axis++) {
+                sum[axis] += box.min(axis);
+                squares[axis] += (double) box.min(axis) * box.min(axis);
+            }
+        }
+        int widest = 0;
+        var spread = -1.0;
+        for (int axis = 0; axis < 3; axis++) {
+            var variance = boxes.isEmpty() ? 0 : squares[axis] / boxes.size() - Math.pow(sum[axis] / boxes.size(), 2);
+            if (variance > spread) {
+                spread = variance;
+                widest = axis;
+            }
+        }
+        return widest;
+    }
+
+    private Box<ID> boxOf(ID entityId) {
+        var bounds = core.entityManager().getEntityBounds(entityId);
+        if (bounds != null) {
+            return new Box<>(entityId, true, bounds.getMinX(), bounds.getMinY(), bounds.getMinZ(), bounds.getMaxX(),
+                             bounds.getMaxY(), bounds.getMaxZ());
+        }
+        var p = core.entityManager().getEntityPosition(entityId);
+        return p == null ? null : new Box<>(entityId, false, p.x, p.y, p.z, p.x, p.y, p.z);
+    }
 
     /**
-     * The nodes around a point entity's position do not say where it is when a direct write has moved it. Pair each
-     * such entity with every other. This is the last phase, so it reads {@code checkedPairs} and does not add to it:
-     * a moved entity that has been paired with every other is skipped as the other of a later one.
+     * Check one entity against those that can reach it: the holders of the nodes, at any level, that meet its box, and
+     * those a node search can miss.
      */
-    private void findMovedPointCollisions(List<CollisionPair<ID, Content>> collisions,
-                                          Set<UnorderedPair<ID>> checkedPairs) {
-        var away = core.entityManager().entitiesAwayFromNodes();
-        if (away.isEmpty()) {
+    private void findCollisionsOf(ID entityId, Set<ID> checkedEntities, List<CollisionPair<ID, Content>> collisions) {
+        var box = boxOf(entityId);
+        if (box == null) {
             return;
         }
-        var all = core.entityManager().getAllEntityIds();
-        var done = new HashSet<ID>();
-        for (var moved : away) {
-            if (core.entityManager().getEntityBounds(moved) != null) {
-                continue; // an entity with bounds collides by its bounds, which a position write does not move
-            }
-            done.add(moved);
-            for (var other : all) {
-                if (!done.contains(other) && !checkedPairs.contains(new UnorderedPair<>(moved, other))) {
-                    checkAndAddCollision(moved, other, collisions);
+        var reach = new VolumeBounds(Math.max(0, box.minX - REACH), Math.max(0, box.minY - REACH),
+                                     Math.max(0, box.minZ - REACH), box.maxX + REACH, box.maxY + REACH,
+                                     box.maxZ + REACH);
+        for (var nodeIndex : callback.nodesMeeting(reach)) {
+            var node = core.spatialIndex().get(nodeIndex);
+            if (node != null) {
+                for (ID otherId : node.getEntityIds()) {
+                    check(box, otherId, checkedEntities, collisions);
                 }
             }
+        }
+        // Bounds can reach past the cell that holds the entity, and a direct write moves an entity out of its cell
+        if (core.entityManager().mayHaveBoundedEntities()) {
+            for (var otherId : core.entityManager().getAllEntityIds()) {
+                if (core.entityManager().getEntityBounds(otherId) != null) {
+                    check(box, otherId, checkedEntities, collisions);
+                }
+            }
+        }
+        for (var otherId : core.entityManager().entitiesAwayFromNodes()) {
+            check(box, otherId, checkedEntities, collisions);
         }
     }
 
     /**
-     * The candidates of one entity that the node search cannot give: every entity, if it is a point moved by a direct
-     * write, and otherwise the entities so moved.
+     * Check every pair of these entities whose boxes meet, once: sweep and prune along the axis the boxes are most
+     * spread on (Luciferase-ig4yi), with no regard to the cells the entities are in. An id that no node holds is passed
+     * over.
      */
-    private void findCollisionsWithMoved(ID entityId, EntityBounds entityBounds, Set<ID> checkedEntities,
-                                         List<CollisionPair<ID, Content>> collisions) {
-        var moved = core.entityManager().entitiesAwayFromNodes();
-        var others = entityBounds == null && moved.contains(entityId) ? core.entityManager().getAllEntityIds() : moved;
-        for (var other : others) {
-            if (checkedEntities.add(other)) {
-                checkAndAddCollision(entityId, other, collisions);
+    private void sweep(Collection<ID> ids, List<CollisionPair<ID, Content>> collisions) {
+        var boxes = new ArrayList<Box<ID>>();
+        for (var entityId : ids) {
+            if (core.entityManager().getEntitySpanCount(entityId) > 0) { // held by a node
+                var box = boxOf(entityId);
+                if (box != null) {
+                    boxes.add(box);
+                }
             }
+        }
+        var axis = widestAxis(boxes);
+        boxes.sort((a, b) -> a.min(axis) != b.min(axis) ? Float.compare(a.min(axis), b.min(axis))
+                                                        : a.id.compareTo(b.id));
+
+        var active = new ArrayList<Box<ID>>();
+        for (var box : boxes) {
+            // Those that end before this one begins cannot meet it, nor anything after it
+            active.removeIf(other -> box.min(axis) - other.max(axis) > REACH);
+            for (var other : active) {
+                if (box.meets(other)) {
+                    // The bounded one first, as the contact normal of a mixed pair runs from it to the point
+                    var first = box.bounded != other.bounded ? (box.bounded ? box : other)
+                                                              : (box.id.compareTo(other.id) < 0 ? box : other);
+                    checkAndAddCollision(first.id, first == box ? other.id : box.id, collisions);
+                }
+            }
+            active.add(box);
         }
     }
 
-    // ===== Four-phase findAllCollisions sweep =====
-
-    private void findAdjacentNodeCollisions(List<CollisionPair<ID, Content>> collisions,
-                                            Set<UnorderedPair<ID>> checkedPairs) {
-        for (var nodeIndex : core.spatialIndex().keySet()) {
-            var node = core.spatialIndex().get(nodeIndex);
-            if (node == null || node.isEmpty()) {
-                continue;
-            }
-
-            var nodeEntities = new ArrayList<>(node.getEntityIds());
-
-            // Find neighboring nodes
-            var neighbors = new LinkedList<Key>();
-            var visitedNeighbors = new HashSet<Key>();
-            callback.addNeighboringNodes(nodeIndex, neighbors, visitedNeighbors);
-
-            // Check entities between this node and its neighbors
-            while (!neighbors.isEmpty()) {
-                var neighborIndex = neighbors.poll();
-
-                // Skip already processed nodes (SFC ordering optimization)
-                if (neighborIndex.compareTo(nodeIndex) < 0) {
-                    continue;
-                }
-
-                var neighborNode = core.spatialIndex().get(neighborIndex);
-                if (neighborNode == null || neighborNode.isEmpty()) {
-                    continue;
-                }
-
-                // Check entities between adjacent nodes
-                for (ID id1 : nodeEntities) {
-                    // Skip bounded entities (already handled)
-                    if (core.entityManager().getEntityBounds(id1) != null) {
-                        continue;
-                    }
-
-                    for (ID id2 : neighborNode.getEntityIds()) {
-                        var pair = new UnorderedPair<>(id1, id2);
-                        if (checkedPairs.add(pair)) {
-                            checkAndAddCollision(id1, id2, collisions);
-                        }
-                    }
+    /**
+     * The entities that may be in the volume: those in the cells that meet it, at every level; every entity that has
+     * bounds, since it is filed by its position and its box may reach anywhere; and those a direct write moved, whose
+     * cells do not say where they are.
+     */
+    private Set<ID> candidates(VolumeBounds volume, Spatial region) {
+        var found = new HashSet<ID>();
+        callback.spatialRangeQuery(volume, true).forEach(entry -> found.addAll(entry.getValue().getEntityIds()));
+        var entities = core.entityManager();
+        if (entities.mayHaveBoundedEntities()) {
+            for (var id : entities.getAllEntityIds()) {
+                var bounds = entities.getEntityBounds(id);
+                if (bounds != null && boundsIntersectVolume(bounds, region)) {
+                    found.add(id);
                 }
             }
         }
+        found.addAll(entities.entitiesAwayFromNodes());
+        return found;
     }
 
-    private void findBoundedEntityCollisions(ID entityId, EntityBounds entityBounds, Set<ID> checkedEntities,
-                                             List<CollisionPair<ID, Content>> collisions) {
-        var nodesToCheck = findNodesIntersectingBounds(entityBounds);
-
-        for (var nodeIndex : nodesToCheck) {
-            checkNodeEntitiesForCollisions(entityId, nodeIndex, checkedEntities, collisions);
-        }
-    }
-
-    private void findBoundedEntityCollisions(List<CollisionPair<ID, Content>> collisions,
-                                             Set<UnorderedPair<ID>> checkedPairs) {
-        // Sweep-and-prune on the X axis (Luciferase-ig4yi). The previous code tested every pair of bounded entities
-        // (O(n^2)). A node-membership broad-phase is UNSOUND here: bounded entities are stored only in their
-        // position node (SINGLE_NODE_ONLY), so two large AABBs overlapping in the gap between their position nodes
-        // would be silently missed. SAP is EXACT — it prunes only pairs that cannot overlap on X — and
-        // sub-quadratic for spatially distributed scenes. Each X-overlapping survivor still gets the full
-        // narrow-phase AABB test in checkAndAddCollision.
-        var bounded = new ArrayList<BoundedEntry<ID>>();
-        for (var entityId : core.entityManager().getAllEntityIds()) {
-            var bounds = core.entityManager().getEntityBounds(entityId);
-            if (bounds != null) {
-                bounded.add(new BoundedEntry<>(entityId, bounds));
+    private void check(Box<ID> box, ID otherId, Set<ID> checkedEntities, List<CollisionPair<ID, Content>> collisions) {
+        if (checkedEntities.add(otherId)) {
+            var other = boxOf(otherId);
+            if (other != null && box.meets(other)) {
+                checkAndAddCollision(box.id, otherId, collisions);
             }
-        }
-        bounded.sort(Comparator.comparingDouble(e -> e.minX));
-
-        var active = new ArrayList<BoundedEntry<ID>>();
-        for (var e : bounded) {
-            // Drop actives whose X span ends before e begins — they cannot overlap e or anything after it on X.
-            active.removeIf(f -> f.maxX < e.minX);
-            for (var f : active) {
-                var pair = new UnorderedPair<>(e.id, f.id);
-                if (checkedPairs.add(pair)) {
-                    checkAndAddCollision(e.id, f.id, collisions);
-                }
-            }
-            active.add(e);
-        }
-    }
-
-    /** X-axis sweep-and-prune entry for bounded-entity broad-phase (Luciferase-ig4yi). */
-    private static final class BoundedEntry<I> {
-        final I     id;
-        final float minX;
-        final float maxX;
-
-        BoundedEntry(I id, EntityBounds bounds) {
-            this.id = id;
-            this.minX = bounds.getMinX();
-            this.maxX = bounds.getMaxX();
-        }
-    }
-
-    private void findIntraNodeCollisions(List<CollisionPair<ID, Content>> collisions,
-                                         Set<UnorderedPair<ID>> checkedPairs) {
-        for (var nodeIndex : core.spatialIndex().keySet()) {
-            var node = core.spatialIndex().get(nodeIndex);
-            if (node == null || node.isEmpty()) {
-                continue;
-            }
-
-            var nodeEntities = new ArrayList<>(node.getEntityIds());
-            if (nodeEntities.size() < 2) {
-                continue;
-            }
-
-            // Check all pairs within this node
-            for (int i = 0; i < nodeEntities.size() - 1; i++) {
-                for (int j = i + 1; j < nodeEntities.size(); j++) {
-                    var id1 = nodeEntities.get(i);
-                    var id2 = nodeEntities.get(j);
-                    var pair = new UnorderedPair<>(id1, id2);
-                    if (checkedPairs.add(pair)) {
-                        checkAndAddCollision(id1, id2, collisions);
-                    }
-                }
-            }
-        }
-    }
-
-    private void findPointBoundedCollisions(List<CollisionPair<ID, Content>> collisions,
-                                            Set<UnorderedPair<ID>> checkedPairs) {
-        // First, collect all bounded entities and their expanded search regions
-        var boundedEntitySearchNodes = new HashMap<ID, Set<Key>>();
-
-        for (var nodeIndex : core.spatialIndex().keySet()) {
-            var node = core.spatialIndex().get(nodeIndex);
-            if (node == null || node.isEmpty()) {
-                continue;
-            }
-
-            for (ID entityId : node.getEntityIds()) {
-                var bounds = core.entityManager().getEntityBounds(entityId);
-                if (bounds != null) {
-                    // Calculate nodes that could contain point entities that might collide
-                    var threshold = 0.1f; // Collision threshold for point entities
-                    var expandedBounds = new EntityBounds(
-                    new Point3f(bounds.getMinX() - threshold, bounds.getMinY() - threshold,
-                                bounds.getMinZ() - threshold),
-                    new Point3f(bounds.getMaxX() + threshold, bounds.getMaxY() + threshold,
-                                bounds.getMaxZ() + threshold));
-                    var searchNodes = findNodesIntersectingBounds(expandedBounds);
-                    boundedEntitySearchNodes.put(entityId, searchNodes);
-                }
-            }
-        }
-
-        // Now check point entities against bounded entities in their search regions
-        for (var entry : boundedEntitySearchNodes.entrySet()) {
-            var boundedId = entry.getKey();
-            var searchNodes = entry.getValue();
-
-            for (var searchNodeIndex : searchNodes) {
-                var searchNode = core.spatialIndex().get(searchNodeIndex);
-                if (searchNode == null || searchNode.isEmpty()) {
-                    continue;
-                }
-
-                for (ID pointId : searchNode.getEntityIds()) {
-                    if (core.entityManager().getEntityBounds(pointId) == null) { // Only check point entities
-                        var pair = new UnorderedPair<>(boundedId, pointId);
-                        if (checkedPairs.add(pair)) {
-                            checkAndAddCollision(boundedId, pointId, collisions);
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    private void findPointEntityCollisions(ID entityId, Set<Key> locations, Set<ID> checkedEntities,
-                                           List<CollisionPair<ID, Content>> collisions) {
-        for (var nodeIndex : locations) {
-            // Check entities in the same node
-            checkNodeEntitiesForCollisions(entityId, nodeIndex, checkedEntities, collisions);
-
-            // Check entities in neighboring nodes
-            checkNeighborNodesForCollisions(entityId, nodeIndex, checkedEntities, collisions);
         }
     }
 
     // ===== Volume/region helpers =====
-
-    /**
-     * Find all nodes intersecting the bounds of a bounded entity. Verbatim port of the pre-extraction protected
-     * façade overload — composes over {@link CollisionGeometry#spatialRangeQuery}, NOT the raw subclass
-     * {@code findNodesIntersectingBounds(VolumeBounds)} hook, so the precise {@code doesNodeIntersectVolume}
-     * filter the range query applies is preserved. A direct call to the {@code VolumeBounds} hook skips that
-     * filter and returns false-positive candidate nodes, which silently dropped multi-entity collisions
-     * (caught by {@code OctreeCollisionAccuracyTest.testMultipleCollisionAccuracy} on the first P5 verification
-     * pass).
-     */
-    private Set<Key> findNodesIntersectingBounds(EntityBounds bounds) {
-        var volumeBounds = new VolumeBounds(bounds.getMinX(), bounds.getMinY(), bounds.getMinZ(), bounds.getMaxX(),
-                                            bounds.getMaxY(), bounds.getMaxZ());
-        var intersectingNodes = new HashSet<Key>();
-        callback.spatialRangeQuery(volumeBounds, true).forEach(entry -> intersectingNodes.add(entry.getKey()));
-        return intersectingNodes;
-    }
 
     private boolean isEntityInRegion(ID entityId, Spatial region) {
         var pos = core.entityManager().getEntityPosition(entityId);
@@ -866,6 +668,10 @@ public final class CollisionEngine<Key extends SpatialKey<Key>, ID extends Entit
             point.x >= cube.originX() && point.x <= cube.originX() + cube.extent() && point.y >= cube.originY()
             && point.y <= cube.originY() + cube.extent() && point.z >= cube.originZ()
             && point.z <= cube.originZ() + cube.extent();
+
+            case Spatial.aabb box ->
+            point.x >= box.originX() && point.x <= box.extentX() && point.y >= box.originY()
+            && point.y <= box.extentY() && point.z >= box.originZ() && point.z <= box.extentZ();
 
             case Spatial.Sphere sphere -> {
                 var dx = point.x - sphere.centerX();

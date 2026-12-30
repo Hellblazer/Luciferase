@@ -19,7 +19,9 @@ package com.hellblazer.luciferase.simulation.consensus.committee;
 
 import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
+import com.hellblazer.luciferase.simulation.consensus.committee.proto.CommitteeServiceGrpc;
 import io.grpc.Server;
+import io.grpc.netty.shaded.io.grpc.netty.NettyChannelBuilder;
 import io.grpc.netty.shaded.io.grpc.netty.NettyServerBuilder;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -111,7 +113,6 @@ public class CommitteeP2PIntegrationTest {
 
     @Test
     public void testSendProposalViaGrpc() throws Exception {
-        // Create a migration proposal
         var proposal = new MigrationProposal(
             UUID.randomUUID(),
             UUID.randomUUID(),
@@ -120,51 +121,74 @@ public class CommitteeP2PIntegrationTest {
             DigestAlgorithm.DEFAULT.digest("view1"),
             System.currentTimeMillis()
         );
+        assertFalse(memberConsensus.hasPendingProposals());
 
-        // Proposer requests consensus
-        var resultFuture = proposerConsensus.requestConsensus(proposal);
-        assertNotNull(resultFuture);
-        assertFalse(resultFuture.isDone(), "Should not complete immediately");
+        var channel = NettyChannelBuilder.forAddress("localhost", memberServer.getPort()).usePlaintext().build();
+        try {
+            var stub = CommitteeServiceGrpc.newBlockingStub(channel).withDeadlineAfter(60, TimeUnit.SECONDS);
+            // the service asks for consensus before it answers, so the answer means the proposal is in
+            stub.submitMigrationProposal(CommitteeProtoConverter.toProto(proposal, proposerAddress));
+        } finally {
+            channel.shutdownNow();
+            assertTrue(channel.awaitTermination(60, TimeUnit.SECONDS), "timed out");
+        }
 
-        // Give time for any processing
-        Thread.sleep(100);
-
-        // Verify result is still pending
-        assertFalse(resultFuture.isDone());
+        assertTrue(memberConsensus.hasPendingProposals(), "the member took up the proposal sent to it");
+        assertFalse(proposerConsensus.hasPendingProposals(), "nothing was asked of the proposer");
     }
 
     @Test
     public void testSendVoteViaGrpc() throws Exception {
-        // Create a vote
-        var vote = new Vote(
-            UUID.randomUUID(),
-            DigestAlgorithm.DEFAULT.digest("voter"),
-            true,
-            DigestAlgorithm.DEFAULT.digest("view1")
-        );
+        var view = DigestAlgorithm.DEFAULT.digest("view1");
+        var committee = new java.util.LinkedHashSet<Digest>();
+        for (var name : new String[] { "voter", "second", "third" }) {
+            committee.add(DigestAlgorithm.DEFAULT.digest(name));
+        }
+        var proposal = new MigrationProposal(UUID.randomUUID(), UUID.randomUUID(),
+                                             DigestAlgorithm.DEFAULT.digest("source"),
+                                             DigestAlgorithm.DEFAULT.digest("target"), view,
+                                             System.currentTimeMillis());
+        var decided = memberVotingProtocol.requestConsensus(proposal, committee);
+        var voters = committee.iterator();
 
-        // This should not throw
-        memberVotingProtocol.recordVote(vote);
+        var channel = NettyChannelBuilder.forAddress("localhost", memberServer.getPort()).usePlaintext().build();
+        try {
+            var stub = CommitteeServiceGrpc.newBlockingStub(channel).withDeadlineAfter(60, TimeUnit.SECONDS);
+            stub.submitVote(CommitteeProtoConverter.toProto(new Vote(proposal.proposalId(), voters.next(), true, view)));
+            assertFalse(decided.isDone(), "one vote of three is no quorum");
+            stub.submitVote(CommitteeProtoConverter.toProto(new Vote(proposal.proposalId(), voters.next(), true, view)));
+            assertTrue(decided.get(60, TimeUnit.SECONDS), "the votes sent over gRPC approve it");
+        } finally {
+            channel.shutdownNow();
+            assertTrue(channel.awaitTermination(60, TimeUnit.SECONDS), "timed out");
+        }
     }
 
     @Test
     public void testMultipleProposalsInSequence() throws Exception {
-        var proposals = new CopyOnWriteArrayList<MigrationProposal>();
+        var decisions = new java.util.ArrayList<java.util.concurrent.CompletableFuture<Boolean>>();
         for (int i = 0; i < 3; i++) {
             var proposal = new MigrationProposal(
                 UUID.randomUUID(),
                 UUID.randomUUID(),
-                DigestAlgorithm.DEFAULT.digest("source" + i),
-                DigestAlgorithm.DEFAULT.digest("target" + i),
+                DigestAlgorithm.DEFAULT.digest("source"),
+                DigestAlgorithm.DEFAULT.digest("target"),
                 DigestAlgorithm.DEFAULT.digest("view1"),
                 System.currentTimeMillis()
             );
-            proposals.add(proposal);
-            proposerConsensus.requestConsensus(proposal);
+            decisions.add(proposerConsensus.requestConsensus(proposal));
+        }
+        for (var decision : decisions) {
+            assertFalse(decision.isDone(), "no vote has come in");
         }
 
-        // All proposals should be tracked
-        assertEquals(3, proposals.size());
+        // All three are tracked: a view change rolls back each of them
+        proposerConsensus.onViewChange(DigestAlgorithm.DEFAULT.digest("view2"));
+
+        for (var decision : decisions) {
+            assertFalse(decision.get(60, TimeUnit.SECONDS), "a proposal of the old view is not approved");
+        }
+        assertFalse(proposerConsensus.hasPendingProposals());
     }
 
     @Test
@@ -172,9 +196,15 @@ public class CommitteeP2PIntegrationTest {
         // Service should track results
         var service = new CommitteeServiceImpl(proposerConsensus, proposerVotingProtocol);
         assertEquals(0, service.getCachedResultCount());
+        var proposalId = UUID.randomUUID().toString();
+        service.putResultEntry(proposalId, new CommitteeServiceImpl.ResultEntry(true, 0L));
+        assertEquals(1, service.getCachedResultCount());
+        assertTrue(service.hasResultEntry(proposalId));
 
         service.clearResultCache();
+
         assertEquals(0, service.getCachedResultCount());
+        assertFalse(service.hasResultEntry(proposalId));
     }
 
     @Test
@@ -261,6 +291,7 @@ public class CommitteeP2PIntegrationTest {
         var mockContext = Mockito.mock(com.hellblazer.delos.context.DynamicContext.class);
         when(mockContext.size()).thenReturn(3);
         when(mockContext.toleranceLevel()).thenReturn(1);
+        when(mockContext.isActive(Mockito.any(Digest.class))).thenReturn(true);
         when(mockContext.bftSubset(Mockito.any(Digest.class)))
             .thenReturn(new java.util.LinkedHashSet<>());
 
@@ -325,6 +356,7 @@ public class CommitteeP2PIntegrationTest {
         MockViewMonitor(Digest initialViewId) {
             super(new MockMembershipView());
             this.currentViewId = initialViewId;
+            this.installed = new com.hellblazer.luciferase.simulation.delos.MembershipView.InstalledView<>(initialViewId, java.util.Set.of());
         }
 
         @Override
@@ -334,6 +366,15 @@ public class CommitteeP2PIntegrationTest {
 
         void setCurrentViewId(Digest viewId) {
             this.currentViewId = viewId;
+            this.installed = new com.hellblazer.luciferase.simulation.delos.MembershipView.InstalledView<>(viewId, java.util.Set.of());
+        }
+
+        // a new object each time the view is set, as an announcement makes one
+        private volatile com.hellblazer.luciferase.simulation.delos.MembershipView.InstalledView<Object> installed;
+
+        @Override
+        public com.hellblazer.luciferase.simulation.delos.MembershipView.InstalledView<?> installedView() {
+            return installed;
         }
     }
 
@@ -341,6 +382,16 @@ public class CommitteeP2PIntegrationTest {
      * Mock MembershipView for testing.
      */
     private static class MockMembershipView implements com.hellblazer.luciferase.simulation.delos.MembershipView<com.hellblazer.delos.membership.Member> {
+        @Override
+        public InstalledView<com.hellblazer.delos.membership.Member> installedView() {
+            return null;  // this double announces no view
+        }
+
+        @Override
+        public boolean identifiesViews() {
+            return false;
+        }
+
         @Override
         public void addListener(java.util.function.Consumer listener) {
             // Mock - no listeners needed

@@ -12,6 +12,8 @@ import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.lucien.tetree.Tet;
 import com.hellblazer.luciferase.lucien.tetree.TetreeKey;
+import com.hellblazer.luciferase.lucien.world.proto.PredatorPreyEcology;
+import com.hellblazer.luciferase.lucien.world.proto.PredatorPreyRun;
 import com.hellblazer.luciferase.simulation.behavior.BehaviourMemory;
 import com.hellblazer.luciferase.simulation.behavior.DemoScale;
 import com.hellblazer.luciferase.simulation.behavior.Ecology;
@@ -21,10 +23,13 @@ import com.hellblazer.luciferase.simulation.behavior.Offspring;
 import com.hellblazer.luciferase.simulation.behavior.PackHuntingBehavior;
 import com.hellblazer.luciferase.simulation.behavior.Perception;
 import com.hellblazer.luciferase.simulation.behavior.PreyBehavior;
+import com.hellblazer.luciferase.simulation.behavior.Walls;
 import com.hellblazer.luciferase.simulation.bubble.BubbleSnapshot;
 import com.hellblazer.luciferase.simulation.bubble.EnhancedBubble;
+import com.hellblazer.luciferase.simulation.bubble.NeighbourIndex;
 import com.hellblazer.luciferase.simulation.bubble.TetreeBubbleGrid;
 import com.hellblazer.luciferase.simulation.config.WorldBounds;
+import com.hellblazer.luciferase.simulation.consensus.ownership.EntityState;
 import com.hellblazer.luciferase.simulation.distributed.integration.EntityAccountant;
 import com.hellblazer.luciferase.simulation.entity.EntityType;
 import com.hellblazer.luciferase.simulation.ghost.Advert;
@@ -35,6 +40,8 @@ import com.hellblazer.luciferase.simulation.ghost.GhostRecord;
 import com.hellblazer.luciferase.simulation.ghost.GhostRule;
 import com.hellblazer.luciferase.simulation.ghost.InProcessBubbleExchange;
 import com.hellblazer.luciferase.simulation.ghost.TetPointDistance;
+import com.hellblazer.luciferase.simulation.persistence.WorldSave;
+import com.hellblazer.luciferase.simulation.persistence.WorldSaveFiles;
 import com.hellblazer.luciferase.simulation.topology.Clearance;
 import com.hellblazer.luciferase.simulation.topology.CollapseProposal;
 import com.hellblazer.luciferase.simulation.topology.SplitPlane;
@@ -51,9 +58,12 @@ import com.hellblazer.luciferase.simulation.topology.metrics.DensityMonitor;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import javax.vecmath.Point3d;
 import javax.vecmath.Point3f;
 import javax.vecmath.Tuple3f;
 import javax.vecmath.Vector3f;
+import java.io.IOException;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
@@ -105,15 +115,16 @@ import java.util.concurrent.atomic.AtomicLong;
  *       counter advances, each bubble takes the entity box of its snapshot ({@link EnhancedBubble#entityBox()},
  *       RDR-024 step 2, Luciferase-rfxk9.5) and discards the ghosts of the last tick; a snapshot that refuses a record
  *       (a non-finite position or velocity) throws before any of these, so that tick changes nothing.</li>
- *   <li><b>Advertise</b>: every bubble whose entity box is not empty sends an {@link Advert} (its leaf key, entity box,
+ *   <li><b>Advertise</b> (nothing, unless the bubbles exchange ghosts; see below): every bubble whose entity box is not empty sends an {@link Advert} (its leaf key, entity box,
  *       R and tick) to each leaf that touches its own, read from {@link TetreeBubbleGrid#resolveAdjacentLeafKeys} at
  *       this moment.</li>
- *   <li><b>Send</b>: every bubble sends one {@link GhostBatch} to each neighbour whose advert it received, holding the
+ *   <li><b>Send</b>: the records of every snapshot are indexed as one ({@link Sensing#SHARED}). When the bubbles exchange
+ *       ghosts instead, every bubble sends one {@link GhostBatch} to each neighbour whose advert it received, holding the
  *       snapshot entities that pass the {@link GhostRule} against that advert; an empty batch is still sent. Once
  *       every batch is sent, each bubble stores the batches it received, by sender.</li>
  *   <li><b>Sense</b>: every entity computes its next velocity through a {@link Perception} over its bubble's
- *       snapshot and, when its declared sensing radius is above zero, the ghosts its bubble holds, with a random
- *       stream that depends on the run seed, its id and the tick. Nothing is written: not a position, not a
+ *       snapshot or, when its declared sensing radius is above zero, over every bubble's (the ghosts its bubble holds
+ *       stand in for the others' when they are exchanged), with a random stream that depends on the run seed, its id and the tick. Nothing is written: not a position, not a
  *       velocity, not an owner.</li>
  *   <li><b>Resolve</b>: of the hunters that struck one prey ({@link Intent.Strike}), the one with the lowest id takes
  *       it. This reads and settles decisions only, so it does not matter which bubble owns either of them.</li>
@@ -135,9 +146,18 @@ import java.util.concurrent.atomic.AtomicLong;
  *       before any advert reads one.</li>
  * </ol>
  * Every entity therefore senses the state at the start of the tick, whichever entity or leaf is visited first, and
- * no order in the tick can change the trajectory ({@code PredatorPreyGridVisitOrderTest}). Ghosts are valid for the
+ * no order in the tick can change the trajectory ({@code PredatorPreyGridVisitOrderTest}).
+ * <p>
+ * <b>Sensing across bubbles.</b> All the bubbles of a run are in one process, so by default they share one index over
+ * every snapshot and send one another nothing ({@link Sensing#SHARED}). The ghost exchange is what bubbles in different
+ * processes need, and a test runs it here ({@link Sensing#EXCHANGED}); the trajectory is the same, bit for bit
+ * ({@code PredatorPreyGridTrajectoryDigestTest}). Exchanged ghosts are valid for the
  * tick they were sent in: nothing expires by a clock and nothing caps their number, so a bubble holds a ghost of
  * every entity its own entities can sense, and no bubble holds an id as owned and as a ghost after any phase.
+ * <p>
+ * <b>Saving.</b> {@link #save(Path)} writes the whole world between two ticks and {@link #load(Path)} makes a simulation
+ * that goes on from there. Every random stream of a tick comes from the seed, an id and the tick number, so a loaded run
+ * is the run that was saved, bit for bit, as long as the behaviours are the same code.
  */
 public final class PredatorPreyGridSimulation implements AutoCloseable {
 
@@ -155,11 +175,15 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
     private static final float      REFERENCE_WORLD  = 100f;
     /** The cube edge of level 1, the coarsest level a grid of six leaves can be made at. */
     private static final float      MAX_WORLD_SIZE   = 1 << 20;
+    /**
+     * The simulated time of one tick, in milliseconds. A constant: playback speed changes how often a tick runs, not what
+     * it covers. It is {@code PreyBehavior}'s nominal tick, the longest step the demo's behaviours are tested at
+     * (Luciferase-rfxk9); {@code DemoBehaviourPropertiesTest} asserts it is not raised past that.
+     */
     public static final long        TICK_MS          = 50L;
     public static final int         PROBE_INTERVAL   = 100;
     private static final float      DELTA_TIME       = TICK_MS / 1000.0f;
     private static final float      SPAWN_MARGIN     = 2.0f;
-    private static final float      POSITION_EPSILON = 0.01f;
     private static final int        FAILED_SPLIT_RETRY_TICKS = 200;
 
     /**
@@ -349,7 +373,8 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
 
     /**
      * A leaf and its records as the tick began, with the leaf's key and what its entities sense: the snapshot
-     * alone until the send phase has stored the bubble's ghosts, then the snapshot merged with them.
+     * alone until the send phase, then every bubble's or, when ghosts are exchanged, the snapshot merged with the
+     * bubble's ghosts.
      */
     private static final class Snapshot {
         private final EnhancedBubble bubble;
@@ -404,6 +429,16 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
     /** The phases of a tick, in order. */
     enum Phase { SNAPSHOT, ADVERTISE, SEND, SENSE, RESOLVE, REMOVE, APPLY, BIRTH, TOPOLOGY }
 
+    /** How an entity senses those of the other bubbles. */
+    enum Sensing {
+        /** From one index over the snapshots of all bubbles, which are in this process. The default. */
+        SHARED,
+        /** From the ghosts its bubble was sent, as when the other bubbles are in another process. */
+        EXCHANGED,
+        /** Not at all, as the demo ran before RDR-024 step 3b. For tests that show what the others change. */
+        OWN_BUBBLE
+    }
+
     /** Told when each phase of a tick starts and finishes. For tests and measurement; the default does nothing. */
     interface PhaseListener {
         default void started(Phase phase) {}
@@ -430,8 +465,6 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
     private final Map<EntityType, EntityBehavior> behaviorOf = new EnumMap<>(EntityType.class);
     /** R_max: the largest sensing radius over the run's behaviours (RDR-024 step 4). */
     private final float                    maxSensingRadius;
-    /** Where each group was centred at spawn, in group order. */
-    private final List<Point3f>            groupCentres = new ArrayList<>();
     private final Map<UUID, Long>          noSplitUntil    = new HashMap<>();
     private final Map<UUID, Long>          noCollapseUntil = new HashMap<>();
     private final AtomicInteger            splitsOk        = new AtomicInteger();
@@ -454,10 +487,9 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
     /** When set, the entities of each bubble are visited in this order in the sense and apply phases. Set by a test. */
     private volatile Comparator<EnhancedBubble.EntityRecord> entityOrder;
     private volatile PhaseListener phaseListener = new PhaseListener() {};
-    /** The messages of the advertise and send phases; replaceable by a test that records them. */
+    /** The messages of the advertise and send phases, when ghosts are exchanged; replaceable by a test that records them. */
     private volatile BubbleExchange exchange = new InProcessBubbleExchange();
-    /** False only in a test that runs the demo as it ran before step 3b. */
-    private volatile boolean ghostsEnabled = true;
+    private volatile Sensing sensing = Sensing.SHARED;
     private final AtomicLong slackBeyondClearance = new AtomicLong();
     private final AtomicLong advertsFromNonCandidates = new AtomicLong();
     /** Ids of the bubbles whose slack past the clearance bound has been logged already (once per bubble). */
@@ -486,6 +518,11 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
 
     /** A simulation that uses {@code accountant}: for a test that makes it refuse a move. */
     PredatorPreyGridSimulation(Config config, EntityAccountant accountant) {
+        this(config, accountant, null);
+    }
+
+    /** A simulation that starts with a spawn or, when {@code saved} is not null, with the world saved in it. */
+    private PredatorPreyGridSimulation(Config config, EntityAccountant accountant, WorldSave saved) {
         this.accountant = accountant;
         this.config = config;
         this.random = new Random(config.seed());
@@ -493,21 +530,19 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
         this.worldScale = config.worldSize() / REFERENCE_WORLD;
 
         grid = new TetreeBubbleGrid((byte) 21);
-        grid.createOneCubeBubbles(config.worldSize(), 10L);
+        if (saved == null) {
+            grid.createOneCubeBubbles(config.worldSize(), 10L);
+        } else {
+            tick = saved.tick();
+            restoreBubbles(saved);
+        }
 
         // The behaviours do not depend on the grid or the executor, so R_max is known before the executor is built.
         // Prey cruise faster than hunters and sprint faster still; a hunter's chase speed beats the prey's sustained
         // flight, so a chase outlasting the burst closes.
-        preyBehavior = new PreyBehavior(preySensingRadius(config.worldSize(), config.maxRefinementLevels())
-                                        / PREY_SENSING_PER_AOI, DemoScale.PREY_CRUISE, DemoScale.PREY_BURST,
-                                        DemoScale.PREY_THRUST, 1.0f, 1.0f, 1.0f, 1.0f, world,
-                                        new Random(config.seed() + 1), config.ecology());
-        predatorBehavior = new PackHuntingBehavior(hunterSensingRadius(config.worldSize(), config.maxRefinementLevels()),
-                                                   DemoScale.HUNTER_CRUISE, DemoScale.HUNTER_BURST,
-                                                   DemoScale.HUNTER_THRUST, world, new Random(config.seed() + 2),
-                                                   config.ecology());
-        behaviorOf.put(EntityType.PREY, preyBehavior);
-        behaviorOf.put(EntityType.PREDATOR, predatorBehavior);
+        behaviorOf.putAll(behaviours(config));
+        preyBehavior = (PreyBehavior) behaviorOf.get(EntityType.PREY);
+        predatorBehavior = (PackHuntingBehavior) behaviorOf.get(EntityType.PREDATOR);
 
         // RDR-024 step 4. R_max must be below the clearance of the smallest leaf present: the executor checks that
         // against the grid when it is built. A later split is checked by the splitter, which has R_max for good.
@@ -531,14 +566,196 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
         densityMonitor = new DensityMonitor(config.splitThreshold(), Math.max(1, config.collapseThreshold() / 8));
         densityMonitor.setClock(simClock);
 
-        spawn();
+        if (saved == null) {
+            spawn();
+        } else {
+            try {
+                restoreEntities(saved);
+            } catch (RuntimeException refused) {
+                close();
+                throw refused;
+            }
+        }
         // The spawned entities are in the leaves; take each leaf's box so none holds entities and reports EMPTY before the first tick.
         recordSnapshots(grid.getAllBubbles());
         densityMonitor.update(accountant.getDistribution());
         displayStates = computeDisplayStates(accountant.getDistribution());
-        log.info("Spawned {} entities in {} base cells (partition level {}), seed {}", accountant.getDistribution()
+        log.info("{} {} entities in {} cells (partition level {}), seed {}, tick {}", saved == null ? "Spawned" : "Loaded", accountant.getDistribution()
                  .values().stream().mapToInt(Integer::intValue).sum(), grid.getBubbleCount(), grid.getBaseLevel(),
-                 config.seed());
+                 config.seed(), tick);
+    }
+
+    /** What the animals of a run with {@code config} do, by type. Another program that runs the same animals starts from it. */
+    public static Map<EntityType, EntityBehavior> behaviours(Config config) {
+        var world = new WorldBounds(0f, config.worldSize());
+        var behaviours = new EnumMap<EntityType, EntityBehavior>(EntityType.class);
+        behaviours.put(EntityType.PREY,
+                       new PreyBehavior(preySensingRadius(config.worldSize(), config.maxRefinementLevels())
+                                        / PREY_SENSING_PER_AOI, DemoScale.PREY_CRUISE, DemoScale.PREY_BURST,
+                                        DemoScale.PREY_THRUST, 1.0f, 1.0f, 1.0f, 1.0f, world,
+                                        new Random(config.seed() + 1), config.ecology()));
+        behaviours.put(EntityType.PREDATOR,
+                       new PackHuntingBehavior(hunterSensingRadius(config.worldSize(), config.maxRefinementLevels()),
+                                               DemoScale.HUNTER_CRUISE, DemoScale.HUNTER_BURST,
+                                               DemoScale.HUNTER_THRUST, world, new Random(config.seed() + 2),
+                                               config.ecology()));
+        return behaviours;
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // Saving and loading
+    // ---------------------------------------------------------------------------------------------
+
+    /**
+     * Writes the whole world into {@code folder}, to be read by {@link #load(Path)}. Call it between ticks, from the thread
+     * that ticks.
+     *
+     * @throws java.nio.file.FileAlreadyExistsException the folder holds a saved world already
+     */
+    public void save(Path folder) throws IOException {
+        WorldSaveFiles.write(folder, capture());
+    }
+
+    /**
+     * A simulation that goes on from the world saved in {@code folder}, with its configuration and its tick. What a save
+     * leaves out starts over: the counts of splits, collapses, refusals and ghosts, which say how a process has run and
+     * not what is in its world.
+     *
+     * @throws IOException the folder holds no save, or one this build cannot read or run
+     */
+    public static PredatorPreyGridSimulation load(Path folder) throws IOException {
+        var saved = WorldSaveFiles.read(folder);
+        try {
+            return new PredatorPreyGridSimulation(configOf(saved.run()), new EntityAccountant(), saved);
+        } catch (IllegalArgumentException refused) {
+            throw new IOException("the world saved in " + folder + " cannot be run: " + refused.getMessage(), refused);
+        }
+    }
+
+    /** The world as it is, between two ticks. */
+    WorldSave capture() {
+        var bubbles = new ArrayList<WorldSave.Bubble>();
+        var entities = new ArrayList<WorldSave.Entity>();
+        for (var entry : grid.getBubblesWithKeys().entrySet()) {
+            var bubble = entry.getValue();
+            bubbles.add(new WorldSave.Bubble(bubble.id(), entry.getKey(), noSplitUntil.getOrDefault(bubble.id(), 0L),
+                                             noCollapseUntil.getOrDefault(bubble.id(), 0L)));
+            for (var r : bubble.getAllEntityRecords()) {
+                if (r.content() != r.type()) {
+                    throw new IllegalStateException("entity " + r.id() + " of type " + r.type() + " has the content "
+                                                    + r.content() + "; in this simulation the content is the type");
+                }
+                entities.add(new WorldSave.Entity(r.id(), bubble.id(),
+                                                  new EntityState(new Point3d(r.position()), r.velocity(), r.type(),
+                                                                  r.sensingRadius(), r.addedBucket(), r.memory(),
+                                                                  EntityState.ContentKind.TYPE, r.type().name())));
+            }
+        }
+        return new WorldSave(tick, (int) TICK_MS, runRecord(), bubbles, entities);
+    }
+
+    private PredatorPreyRun runRecord() {
+        return recordOf(config).toBuilder()
+                              .setInitialPrey(initialPrey)
+                              .setInitialHunters(initialHunters)
+                              .setCatches(catches.get())
+                              .setContestedStrikes(contestedStrikes.get())
+                              .setPreyBorn(preyBorn.get())
+                              .setHuntersBorn(huntersBorn.get())
+                              .setStarved(starved.get())
+                              .build();
+    }
+
+    /** The configuration as a save has it, without the counts of what has happened in the world. */
+    public static PredatorPreyRun recordOf(Config config) {
+        var e = config.ecology();
+        return PredatorPreyRun.newBuilder()
+                              .setSeed(config.seed())
+                              .setWorldSize(config.worldSize())
+                              .setGroupCount(config.groupCount())
+                              .setPreyPerGroup(config.preyPerGroup())
+                              .setGroupSpread(config.groupSpread())
+                              .setScatteredPrey(config.scatteredPrey())
+                              .setPredators(config.predators())
+                              .setSplitThreshold(config.splitThreshold())
+                              .setCollapseThreshold(config.collapseThreshold())
+                              .setTopologyCheckInterval(config.topologyCheckInterval())
+                              .setMinAgeTicks(config.minAgeTicks())
+                              .setMaxRefinementLevels(config.maxRefinementLevels())
+                              .setEcology(PredatorPreyEcology.newBuilder()
+                                                             .setDrainSeconds(e.drainSeconds())
+                                                             .setTorporDrain(e.torporDrain())
+                                                             .setMealEnergy(e.mealEnergy())
+                                                             .setSatiatedEnergy(e.satiatedEnergy())
+                                                             .setMaxEnergy(e.maxEnergy())
+                                                             .setBirthEnergy(e.birthEnergy())
+                                                             .setBirthCompany(e.birthCompany())
+                                                             .setPreyBirthChance(e.preyBirthChance())
+                                                             .setPreyBirthCrowd(e.preyBirthCrowd()))
+                              .build();
+    }
+
+    /** @throws IllegalArgumentException no simulation can run with it */
+    public static Config configOf(PredatorPreyRun run) {
+        var e = run.getEcology();
+        return new Config(run.getSeed(), run.getWorldSize(), run.getGroupCount(), run.getPreyPerGroup(), run.getGroupSpread(),
+                          run.getScatteredPrey(), run.getPredators(), run.getSplitThreshold(), run.getCollapseThreshold(),
+                          run.getTopologyCheckInterval(), run.getMinAgeTicks(), run.getMaxRefinementLevels(),
+                          new Ecology(e.getDrainSeconds(), e.getTorporDrain(), e.getMealEnergy(), e.getSatiatedEnergy(),
+                                      e.getMaxEnergy(), e.getBirthEnergy(), e.getBirthCompany(), e.getPreyBirthChance(),
+                                      e.getPreyBirthCrowd()));
+    }
+
+    /** Puts back the leaves with their identifiers, which the cooldowns go by. */
+    private void restoreBubbles(WorldSave saved) {
+        if (saved.stepMillis() != TICK_MS) {
+            // What an animal remembers is counted in ticks, so it would mean something else at another step.
+            throw new IllegalArgumentException("its step is " + saved.stepMillis() + " ms and this simulation's " + TICK_MS);
+        }
+        var leaves = new HashMap<TetreeKey<?>, UUID>();
+        for (var bubble : saved.bubbles()) {
+            leaves.put(bubble.cell(), bubble.id());
+            if (bubble.noSplitBefore() > 0) {
+                noSplitUntil.put(bubble.id(), bubble.noSplitBefore());
+            }
+            if (bubble.noCollapseBefore() > 0) {
+                noCollapseUntil.put(bubble.id(), bubble.noCollapseBefore());
+            }
+        }
+        grid.restoreOneCubeBubbles(config.worldSize(), leaves, 10L);
+    }
+
+    /** Puts every entity into the bubble that held it, and the run's ledger back. */
+    private void restoreEntities(WorldSave saved) {
+        for (var entity : saved.entities()) {
+            var state = entity.state();
+            var position = new Point3f(state.position());
+            if (!behaviorOf.containsKey(state.type())) {
+                throw new IllegalArgumentException("entity " + entity.id() + " is of type " + state.type());
+            }
+            if (!isFinite(position) || !isFinite(state.velocity()) || ownerOf(position) == null) {
+                throw new IllegalArgumentException("entity " + entity.id() + " is at " + position + " with velocity "
+                                                   + state.velocity() + ", which is not in the world");
+            }
+            grid.getBubbleById(entity.bubble())
+                .putRecord(new EnhancedBubble.EntityRecord(entity.id(), position, state.type(), state.addedBucket(),
+                                                           state.velocity(), state.type(), state.sensingRadius(),
+                                                           state.memory()));
+            accountant.register(entity.bubble(), UUID.fromString(entity.id()));
+            if (state.type() == EntityType.PREY) {
+                preyHeld++;
+            } else {
+                huntersHeld++;
+            }
+        }
+        var run = saved.run();
+        initialPrey = run.getInitialPrey();
+        initialHunters = run.getInitialHunters();
+        catches.set(run.getCatches());
+        contestedStrikes.set(run.getContestedStrikes());
+        preyBorn.set(run.getPreyBorn());
+        huntersBorn.set(run.getHuntersBorn());
+        starved.set(run.getStarved());
     }
 
     // ---------------------------------------------------------------------------------------------
@@ -552,13 +769,26 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
     /** The world cube, {@code [0, config.worldSize()]} on each axis. */
     public WorldBounds world() { return world; }
 
-    /** The centre each prey group was spawned around, in group order. A copy. */
+    /**
+     * The centre each prey group is spawned around, in group order: a function of the configuration alone.
+     * <p>
+     * A centre is at least 3 sigma from every wall (so the cloud is not cut by the clamp of the spawn) and outside the prey's
+     * own wall-avoidance zone, and its three coordinates are drawn from the seeded stream, group by group.
+     */
     List<Point3f> groupCentres() {
-        var copy = new ArrayList<Point3f>(groupCentres.size());
-        for (var c : groupCentres) {
-            copy.add(new Point3f(c));
+        float clear = Math.max(3 * config.groupSpread() * config.worldSize(), groupWallClearance());
+        float span = world.max() - world.min() - 2 * clear;
+        // Centres have a stream of their own, seeded through a mixer: the first value of java.util.Random is nearly the same
+        // for consecutive seeds, so seeds 1, 2, 3 would otherwise put their first groups at almost one x. The entities'
+        // own stream is not touched, so a run with no groups spawns exactly what it did before groups existed.
+        var centreStream = new Random(mixSeed(config.seed()));
+        var centres = new ArrayList<Point3f>(config.groupCount());
+        for (int g = 0; g < config.groupCount(); g++) {
+            centres.add(new Point3f(world.min() + clear + centreStream.nextFloat() * span,
+                                    world.min() + clear + centreStream.nextFloat() * span,
+                                    world.min() + clear + centreStream.nextFloat() * span));
         }
-        return copy;
+        return centres;
     }
 
     public EntityAccountant accountant() { return accountant; }
@@ -662,10 +892,12 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
     void setPhaseListener(PhaseListener listener) { this.phaseListener = listener != null ? listener : new PhaseListener() {}; }
 
     /**
-     * Replaces the exchange the advertise and send phases use, from the next tick on; null restores a fresh in-process
-     * exchange. For a test that records the messages or reorders their delivery.
+     * Replaces the exchange the advertise and send phases use under {@link Sensing#EXCHANGED}, from the next tick on; null
+     * restores a fresh in-process exchange. For a test that records the messages or reorders their delivery.
      */
-    void setExchange(BubbleExchange replacement) { this.exchange = replacement != null ? replacement : new InProcessBubbleExchange(); }
+    void setExchange(BubbleExchange replacement) {
+        this.exchange = replacement != null ? replacement : new InProcessBubbleExchange();
+    }
 
     /**
      * Makes the exchange return every mailbox in an order shuffled with a stream seeded by {@code seed}: the same as
@@ -675,19 +907,20 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
     void setDeliveryShuffle(long seed) {
         var shuffled = new InProcessBubbleExchange();
         shuffled.setDeliveryShuffle(new Random(seed));
-        this.exchange = shuffled;
+        setExchange(shuffled);
     }
 
     /**
-     * Turns the ghost exchange off (false) or on (true, the default). Off, the advertise and send phases run and
-     * send nothing and every entity senses its own bubble's snapshot only, as the demo did before step 3b. For tests
-     * that show what ghosts change; the demo runs with ghosts.
+     * How an entity senses those of other bubbles, from the next tick on. For tests: the demo leaves it at
+     * {@link Sensing#SHARED}. With anything but {@link Sensing#EXCHANGED} the advertise phase does nothing and no bubble
+     * sends or holds a ghost.
      */
-    void setGhostsEnabled(boolean enabled) { this.ghostsEnabled = enabled; }
+    void setSensing(Sensing sensing) { this.sensing = java.util.Objects.requireNonNull(sensing, "sensing"); }
 
     /**
      * Day 2 counter (RDR-024 step 3b): the ghosts bubble {@code bubbleId} held after the send phase of the last tick,
-     * counting an entity once for each sender that sent it; zero for a bubble that did not exist then. The demo's status
+     * counting an entity once for each sender that sent it; zero for a bubble that did not exist then, and for every
+     * bubble unless ghosts are exchanged ({@link Sensing}), which the demo does not. The demo's status
      * ({@code GET /api/status}) reports it per leaf.
      */
     public int ghostsHeld(UUID bubbleId) { return ghostsHeld.getOrDefault(bubbleId, 0); }
@@ -700,7 +933,8 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
      * {@code R_max + slackA + slackB} was at or above the clearance of the smaller of A and B, counted once per bubble per
      * tick, over the whole run. Past that bound the candidate set (the leaves that touch the sender's) can miss a neighbour that
      * one of the bubble's entities outside its leaf senses; see {@link Advert}. A candidate with no entities has slack 0. Only
-     * candidates are examined, and a bubble with no entities is not counted. Diagnostic: nothing is refused or stopped. Zero in an
+     * candidates are examined, and a bubble with no entities is not counted. Nothing is counted unless ghosts are exchanged:
+     * a shared index has no candidates and misses no neighbour. Diagnostic: nothing is refused or stopped. Zero in an
      * ordinary run. The first time for each bubble is logged at error.
      */
     public long slackBeyondClearance() { return slackBeyondClearance.get(); }
@@ -798,10 +1032,11 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
         listener.finished(Phase.SNAPSHOT);
 
         // Advertise and send run after the snapshot phase, so every box they read is this tick's.
+        var mode = sensing;
         var exchanged = exchange;
         exchanged.clear();
         listener.started(Phase.ADVERTISE);
-        if (ghostsEnabled) {
+        if (mode == Sensing.EXCHANGED) {
             advertise(snapshots, exchanged);
         }
         listener.finished(Phase.ADVERTISE);
@@ -809,15 +1044,17 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
         listener.started(Phase.SEND);
         var held = new HashMap<UUID, Integer>();
         var sent = new HashMap<UUID, Integer>();
-        if (ghostsEnabled) {
+        if (mode == Sensing.EXCHANGED) {
             sendBatches(snapshots, exchanged, sent);
             receiveBatches(snapshots, exchanged, held, cellSide);
+        } else if (mode == Sensing.SHARED) {
+            share(snapshots, cellSide);
         }
         ghostsHeld = Map.copyOf(held);
         ghostsSent = Map.copyOf(sent);
         listener.finished(Phase.SEND);
 
-        // Sense: every entity decides its next velocity from its bubble's snapshot. Nothing is written.
+        // Sense: every entity decides its next velocity from the snapshots. Nothing is written.
         listener.started(Phase.SENSE);
         var decisions = new ArrayList<Decision>();
         for (var snapshot : snapshots) {
@@ -985,8 +1222,29 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
     }
 
     // ---------------------------------------------------------------------------------------------
-    // Ghost exchange (RDR-024 step 3b)
+    // Sensing across bubbles: one shared index, or the ghost exchange (RDR-024 step 3b)
     // ---------------------------------------------------------------------------------------------
+
+    /**
+     * Has the entities of every bubble sense one index over all the snapshots. The records are the snapshots' own, read
+     * only, so nothing is copied. An entity finds in it exactly what its own snapshot merged with its bubble's ghosts
+     * would answer, as long as each id is held by one bubble. An id held by two, which only a bug can cause, is sensed
+     * twice, where the exchange hides one of the copies. The leaves are taken in key order, so the copies always come in the
+     * same order, whichever leaf the tick visits first.
+     */
+    private static void share(List<Snapshot> snapshots, float cellSide) {
+        var records = new ArrayList<EnhancedBubble.EntityRecord>();
+        var byKey = new ArrayList<>(snapshots);
+        byKey.sort((a, b) -> a.key().compareTo(b.key()));
+        for (var snapshot : byKey) {
+            records.addAll(snapshot.frozen().records());
+        }
+        // The prey ask it for their nearest neighbours only.
+        var all = new NeighbourIndex(BubbleSnapshot.ofOwned(records, cellSide), EntityType.PREY);
+        for (var snapshot : snapshots) {
+            snapshot.sensed = all;
+        }
+    }
 
     /**
      * The test the {@link #slackBeyondClearance()} counter applies to a pair of leaves A and B:
@@ -1130,15 +1388,15 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
     // Movement and ownership
     // ---------------------------------------------------------------------------------------------
 
-    /** One entity's decision: its velocity from what it senses in its bubble's snapshot. Reads the snapshot only. */
+    /** One entity's decision: its velocity from what it senses. Reads the snapshots only. */
     private Decision sense(Snapshot snapshot, EnhancedBubble.EntityRecord record) {
         var id       = record.id();
         var position = record.position();
         var behavior = behaviorOf.get(record.type());
 
-        // What the entity senses: its own bubble as it was when the tick began, out to the radius its record
+        // What the entity senses: the bubbles as they were when the tick began, out to the radius its record
         // carries, with a random stream that depends on the run seed, its id and this tick only.
-        // An entity that declares a radius of zero senses its own bubble only and never reads a ghost. What it
+        // An entity that declares a radius of zero senses its own bubble only. What it
         // remembers is its own record's, so it comes with the entity whichever bubble owns it.
         var source = record.sensingRadius() > 0f ? snapshot.sensed : snapshot.frozen();
         var perception = Perception.of(source, id, position, record.sensingRadius(), tick, config.seed(),
@@ -1513,7 +1771,7 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
 
     /** {@link #innerMax()} as a function of the world size alone. */
     static float innerMax(float worldSize) {
-        return Math.min(worldSize - POSITION_EPSILON, Math.nextDown(worldSize));
+        return Walls.innerMax(worldSize);
     }
 
     private void reflect(Point3f p, Vector3f v) {
@@ -1526,11 +1784,7 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
      * wall both go through here, so a change to the bound is seen by the test.
      */
     static void reflect(Point3f p, Vector3f v, float worldMin, float worldMax) {
-        float lo = worldMin + POSITION_EPSILON;
-        float hi = innerMax(worldMax);
-        if (p.x < lo) { p.x = lo; v.x = Math.abs(v.x); } else if (p.x > hi) { p.x = hi; v.x = -Math.abs(v.x); }
-        if (p.y < lo) { p.y = lo; v.y = Math.abs(v.y); } else if (p.y > hi) { p.y = hi; v.y = -Math.abs(v.y); }
-        if (p.z < lo) { p.z = lo; v.z = Math.abs(v.z); } else if (p.z > hi) { p.z = hi; v.z = -Math.abs(v.z); }
+        Walls.reflect(p, v, worldMin, worldMax);
     }
 
     // ---------------------------------------------------------------------------------------------
@@ -1548,19 +1802,7 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
 
     private void spawn() {
         float sigma = config.groupSpread() * config.worldSize();
-        // A centre is at least 3 sigma from every wall (so the cloud is not cut by the clamp below) and outside the prey's
-        // own wall-avoidance zone, and its three coordinates are drawn from the seeded stream, group by group.
-        float clear = Math.max(3 * sigma, groupWallClearance());
-        float span = world.max() - world.min() - 2 * clear;
-        // Centres have a stream of their own, seeded through a mixer: the first value of java.util.Random is nearly the same
-        // for consecutive seeds, so seeds 1, 2, 3 would otherwise put their first groups at almost one x. The entities'
-        // own stream is not touched, so a run with no groups spawns exactly what it did before groups existed.
-        var centreStream = new Random(mixSeed(config.seed()));
-        for (int g = 0; g < config.groupCount(); g++) {
-            var centre = new Point3f(world.min() + clear + centreStream.nextFloat() * span,
-                                     world.min() + clear + centreStream.nextFloat() * span,
-                                     world.min() + clear + centreStream.nextFloat() * span);
-            groupCentres.add(centre);
+        for (var centre : groupCentres()) {
             for (int i = 0; i < config.preyPerGroup(); i++) {
                 var p = new Point3f(clampSpawn(centre.x + (float) random.nextGaussian() * sigma),
                                     clampSpawn(centre.y + (float) random.nextGaussian() * sigma),

@@ -114,9 +114,7 @@ class ManagerTest {
         // Then: Both bubbles should become neighbors
         assertThat(joinReceived.await(2, TimeUnit.SECONDS)).isTrue();
 
-        // Give time for async message processing
-        Thread.sleep(100);
-
+        // LocalServerTransport delivers on the calling thread: the join is complete when joinAt returns
         assertThat(bubble1.neighbors()).contains(bubble2.id());
         assertThat(bubble2.neighbors()).contains(bubble1.id());
     }
@@ -125,7 +123,6 @@ class ManagerTest {
     void testTenBubbleCluster_formation() throws Exception {
         // Given: Empty VON
         List<Bubble> bubbles = new ArrayList<>();
-        var allJoinsComplete = new CountDownLatch(10);
 
         // When: Create and join 10 bubbles
         for (int i = 0; i < 10; i++) {
@@ -134,34 +131,18 @@ class ManagerTest {
             float y = 50.0f + (i / 3) * 15.0f;
             addEntities(bubble, new Point3f(x, y, 50.0f), 10);
 
-            bubble.addEventListener(event -> {
-                if (event instanceof Event.Join) {
-                    allJoinsComplete.countDown();
-                }
-            });
-
             manager.joinAt(bubble, bubble.position());
             bubbles.add(bubble);
-
-            // Small delay to allow async processing
-            Thread.sleep(50);
         }
-
-        // Wait for joins to propagate
-        Thread.sleep(500);
 
         // Then: All bubbles should be in manager
         assertThat(manager.size()).isEqualTo(10);
 
-        // And: Each bubble should have at least one neighbor (except possibly first)
-        int bubblesWithNeighbors = 0;
+        // And: every joiner introduces itself to all its acceptor's neighbors, so all ten know each other
         for (var bubble : bubbles) {
-            if (!bubble.neighbors().isEmpty()) {
-                bubblesWithNeighbors++;
-            }
+            assertThat(bubble.neighbors()).containsExactlyInAnyOrderElementsOf(
+                bubbles.stream().map(Bubble::id).filter(id -> !id.equals(bubble.id())).toList());
         }
-        // At minimum, bubble 2+ should have neighbors (bubble 1 gets neighbors when others join)
-        assertThat(bubblesWithNeighbors).isGreaterThanOrEqualTo(8);
     }
 
     @Test
@@ -174,8 +155,6 @@ class ManagerTest {
         var bubble2 = manager.createBubble();
         addEntities(bubble2, new Point3f(55.0f, 55.0f, 50.0f), 10);
         manager.joinAt(bubble2, bubble2.position());
-
-        Thread.sleep(200);  // Let join complete
 
         var moveReceived = new CountDownLatch(1);
         bubble1.addEventListener(event -> {
@@ -201,8 +180,6 @@ class ManagerTest {
         var bubble2 = manager.createBubble();
         addEntities(bubble2, new Point3f(55.0f, 55.0f, 50.0f), 10);
         manager.joinAt(bubble2, bubble2.position());
-
-        Thread.sleep(200);  // Let join complete
 
         var leaveReceived = new CountDownLatch(1);
         bubble1.addEventListener(event -> {
@@ -230,21 +207,13 @@ class ManagerTest {
             float x = 50.0f + i * 10.0f;  // Within AOI_RADIUS of each other
             addEntities(bubble, new Point3f(x, 50.0f, 50.0f), 10);
             manager.joinAt(bubble, bubble.position());
-            Thread.sleep(200);  // Let joins propagate (increased from 100ms)
         }
 
-        Thread.sleep(1000);  // Wait for all joins to complete
-
-        // Then: Most bubbles should have neighbors
-        // In P2P mode, NC varies by topology - the first bubble is the hub
-        int bubblesWithNeighbors = 0;
+        // Then: each of the five knows the other four
+        assertThat(manager.getAllBubbles()).hasSize(5);
         for (var bubble : manager.getAllBubbles()) {
-            if (!bubble.neighbors().isEmpty()) {
-                bubblesWithNeighbors++;
-            }
+            assertThat(bubble.neighbors()).hasSize(4).doesNotContain(bubble.id());
         }
-        // At least 80% of bubbles should have neighbors
-        assertThat(bubblesWithNeighbors).isGreaterThanOrEqualTo(4);
     }
 
     @Test
@@ -261,8 +230,6 @@ class ManagerTest {
         var bubble2 = manager.createBubble();
         addEntities(bubble2, new Point3f(55.0f, 55.0f, 50.0f), 10);
         manager.joinAt(bubble2, bubble2.position());
-
-        Thread.sleep(300);  // Let events propagate
 
         // Then: Manager received join events
         assertThat(receivedEvents).anyMatch(e -> e instanceof Event.Join);
@@ -316,13 +283,10 @@ class ManagerTest {
         }
 
         // Wait for all joins to complete
-        assertThat(latch.await(5, TimeUnit.SECONDS)).isTrue();
+        assertThat(latch.await(60, TimeUnit.SECONDS)).isTrue();
 
         // Then: All bubbles should be in manager
         assertThat(manager.size()).isEqualTo(6);
-
-        // Give time for neighbor discovery
-        Thread.sleep(500);
 
         // All new bubbles should have at least initial bubble as neighbor
         for (var bubble : newBubbles) {
@@ -472,7 +436,6 @@ class ManagerTest {
             addEntities(bubble, new Point3f(x, 50.0f, 50.0f), 10);
             manager.joinAt(bubble, bubble.position());
             bubbles.add(bubble);
-            Thread.sleep(100);  // Let joins complete
         }
 
         assertThat(manager.size()).isEqualTo(5);
@@ -480,7 +443,6 @@ class ManagerTest {
         // When: Leave 3 bubbles
         for (int i = 0; i < 3; i++) {
             manager.leave(bubbles.get(i));
-            Thread.sleep(50);  // Let leave complete
         }
 
         // Then: 2 bubbles remain
@@ -490,8 +452,8 @@ class ManagerTest {
         var bubble4 = bubbles.get(3);
         var bubble5 = bubbles.get(4);
 
-        assertThat(bubble4.neighbors()).isNotNull();
-        assertThat(bubble5.neighbors()).isNotNull();
+        assertThat(bubble4.neighbors()).containsExactly(bubble5.id());
+        assertThat(bubble5.neighbors()).containsExactly(bubble4.id());
 
         // And: Can still move remaining bubbles
         manager.move(bubble4, new Point3d(85.0, 50.0, 50.0));
@@ -502,8 +464,8 @@ class ManagerTest {
         addEntities(newBubble, new Point3f(105.0f, 50.0f, 50.0f), 10);
         manager.joinAt(newBubble, newBubble.position());
 
-        Thread.sleep(200);  // Let join complete
         assertThat(manager.size()).isEqualTo(3);
+        assertThat(newBubble.neighbors()).containsExactlyInAnyOrder(bubble4.id(), bubble5.id());
     }
 
     /**
@@ -522,7 +484,6 @@ class ManagerTest {
             addEntities(bubble, new Point3f(x, 50.0f, 50.0f), 10);
             manager.joinAt(bubble, bubble.position());
             initialBubbles.add(bubble);
-            Thread.sleep(100);
         }
 
         assertThat(manager.size()).isEqualTo(5);
@@ -564,10 +525,10 @@ class ManagerTest {
         }
 
         // Wait for all operations to complete
-        assertThat(latch.await(10, TimeUnit.SECONDS)).isTrue();
+        assertThat(latch.await(60, TimeUnit.SECONDS)).isTrue();
 
         executor.shutdown();
-        assertThat(executor.awaitTermination(2, TimeUnit.SECONDS)).isTrue();
+        assertThat(executor.awaitTermination(60, TimeUnit.SECONDS)).isTrue();
 
         // Then: No errors occurred
         if (!errors.isEmpty()) {
@@ -599,7 +560,6 @@ class ManagerTest {
             addEntities(bubble, new Point3f(x, 50.0f, 50.0f), 10);
             manager.joinAt(bubble, bubble.position());
             bubbles.add(bubble);
-            Thread.sleep(100);
         }
 
         assertThat(manager.size()).isEqualTo(3);
@@ -607,7 +567,6 @@ class ManagerTest {
         // When: All bubbles leave
         for (var bubble : bubbles) {
             manager.leave(bubble);
-            Thread.sleep(50);
         }
 
         // Then: Manager is empty
@@ -621,8 +580,6 @@ class ManagerTest {
         var newBubble2 = manager.createBubble();
         addEntities(newBubble2, new Point3f(110.0f, 50.0f, 50.0f), 10);
         manager.joinAt(newBubble2, newBubble2.position());
-
-        Thread.sleep(200);
 
         // And: New bubbles are functional
         assertThat(manager.size()).isEqualTo(2);

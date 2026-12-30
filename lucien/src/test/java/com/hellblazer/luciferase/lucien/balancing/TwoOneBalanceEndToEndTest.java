@@ -21,6 +21,7 @@ import com.hellblazer.luciferase.lucien.entity.LongEntityID;
 import com.hellblazer.luciferase.lucien.entity.SequentialLongIDGenerator;
 import com.hellblazer.luciferase.lucien.forest.Forest;
 import com.hellblazer.luciferase.lucien.forest.ForestConfig;
+import com.hellblazer.luciferase.lucien.forest.ghost.DistributedGhostManager.SyncOutcome;
 import com.hellblazer.luciferase.lucien.forest.ghost.GhostLayer;
 import com.hellblazer.luciferase.lucien.forest.ghost.GhostType;
 import com.hellblazer.luciferase.lucien.octree.MortonKey;
@@ -130,7 +131,10 @@ class TwoOneBalanceEndToEndTest {
         phase.setForestContext(forest, ghostLayer);
         phase.setBalanceChecker(new SeamChecker(coarseKey, ghostKey, stillViolated));
         var ghostResyncs = new AtomicInteger(0);
-        phase.setGhostResync(ghostResyncs::incrementAndGet);
+        phase.setGhostResync(remaining -> {
+            ghostResyncs.incrementAndGet();
+            return SyncOutcome.COMPLETE;
+        });
 
         var result = phase.execute(forest, 0, 2);
 

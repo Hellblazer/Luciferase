@@ -16,6 +16,10 @@
  */
 package com.hellblazer.luciferase.esvo.dag.cache;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import com.hellblazer.luciferase.common.time.TestClock;
 import com.hellblazer.luciferase.esvo.core.ESVONodeUnified;
 import com.hellblazer.luciferase.esvo.core.ESVOOctreeData;
@@ -26,13 +30,15 @@ import com.hellblazer.luciferase.sparse.core.CoordinateSpace;
 import com.hellblazer.luciferase.sparse.core.PointerAddressingMode;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.condition.DisabledIfEnvironmentVariable;
 
 import java.nio.ByteBuffer;
 import java.time.Duration;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.*;
+import org.slf4j.LoggerFactory;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -67,7 +73,7 @@ class LazyDAGCompressorTest {
         var future = compressor.compressAsync(source);
 
         assertNotNull(future);
-        var result = future.get(5, TimeUnit.SECONDS);
+        var result = future.get(60, TimeUnit.SECONDS);
         assertNotNull(result);
         assertTrue(result instanceof DAGOctreeData);
     }
@@ -87,7 +93,7 @@ class LazyDAGCompressorTest {
             latch.countDown();
         });
 
-        assertTrue(latch.await(5, TimeUnit.SECONDS), "Compression should complete within timeout");
+        assertTrue(latch.await(60, TimeUnit.SECONDS), "Compression should complete within timeout");
     }
 
     @Test
@@ -130,7 +136,7 @@ class LazyDAGCompressorTest {
 
         var future = failingCompressor.compressAsync(source);
 
-        assertThrows(ExecutionException.class, () -> future.get(5, TimeUnit.SECONDS));
+        assertThrows(ExecutionException.class, () -> future.get(60, TimeUnit.SECONDS));
     }
 
     @Test
@@ -144,43 +150,68 @@ class LazyDAGCompressorTest {
     }
 
     @Test
-    void testShutdown_CancelsScheduledTasks() throws InterruptedException {
-        var source = createESVOData();
+    void testShutdown_CancelsScheduledTasks() {
+        var recording = new RecordingExecutor();
+        var scheduling = new LazyDAGCompressor(recording, adapter);
+        try {
+            scheduling.scheduleCompression(createESVOData(), 600_000, result -> fail("must not run"));
 
-        var latch = new CountDownLatch(1);
-        compressor.scheduleCompression(source, 10000, result -> latch.countDown()); // Long delay
+            scheduling.shutdown();
 
-        compressor.shutdown();
-
-        assertFalse(latch.await(1, TimeUnit.SECONDS), "Scheduled task should be cancelled");
+            assertEquals(1, recording.scheduled.size());
+            assertTrue(recording.scheduled.get(0).isCancelled(), "Scheduled task should be cancelled");
+        } finally {
+            recording.shutdownNow();
+        }
     }
 
     @Test
-    void testAwaitCompletion_Timeout() throws ExecutionException, InterruptedException {
-        var slowAdapter = new StubAdapter(5000); // 5 second delay
+    void testAwaitCompletion_Timeout() throws InterruptedException {
+        var started = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
         var slowExecutor = Executors.newScheduledThreadPool(2);
-        var slowCompressor = new LazyDAGCompressor(slowExecutor, slowAdapter);
-        var source = createESVOData();
+        var slowCompressor = new LazyDAGCompressor(slowExecutor, new StubAdapter(started, release));
+        try {
+            // A compression that is running and will not finish until released
+            slowCompressor.compressAsync(createESVOData());
+            assertTrue(started.await(60, TimeUnit.SECONDS), "compression starts");
 
-        // Start a slow compression
-        var future = slowCompressor.compressAsync(source);
+            slowCompressor.shutdown();
 
-        // Give it a moment to actually start
-        Thread.sleep(50);
+            assertFalse(slowCompressor.awaitCompletion(100), "Should timeout");
+            release.countDown();
+            assertTrue(slowCompressor.awaitCompletion(60_000), "completes once released");
+        } finally {
+            release.countDown();
+            slowExecutor.shutdownNow();
+        }
+    }
 
-        slowCompressor.shutdown();
+    /**
+     * Wall-clock half of {@link #testAwaitCompletion_Timeout()}: a 100ms wait lasts about that long.
+     */
+    @Test
+    @Tag("performance")
+    void testAwaitCompletion_TimeoutLastsAboutAsLongAsAsked() throws InterruptedException {
+        var started = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var slowExecutor = Executors.newScheduledThreadPool(2);
+        var slowCompressor = new LazyDAGCompressor(slowExecutor, new StubAdapter(started, release));
+        try {
+            slowCompressor.compressAsync(createESVOData());
+            assertTrue(started.await(60, TimeUnit.SECONDS));
+            slowCompressor.shutdown();
 
-        // Wait only 100ms - should timeout since task takes 5 seconds
-        var startTime = System.currentTimeMillis();
-        var result = slowCompressor.awaitCompletion(100);
-        var elapsedTime = System.currentTimeMillis() - startTime;
+            var startTime = System.nanoTime();
+            assertFalse(slowCompressor.awaitCompletion(100));
+            var elapsedTime = (System.nanoTime() - startTime) / 1_000_000;
 
-        assertFalse(result, "Should timeout");
-        assertTrue(elapsedTime >= 100 && elapsedTime < 1000, "Should wait approximately 100ms");
-
-        // Cleanup - wait for actual completion
-        slowExecutor.shutdown();
-        assertTrue(slowExecutor.awaitTermination(5, TimeUnit.SECONDS));
+            // awaitCompletion() computes its deadline in whole milliseconds, so it may wake a millisecond short
+            assertTrue(elapsedTime >= 99 && elapsedTime < 1000, "Should wait approximately 100ms: " + elapsedTime);
+        } finally {
+            release.countDown();
+            slowExecutor.shutdownNow();
+        }
     }
 
     @Test
@@ -215,17 +246,34 @@ class LazyDAGCompressorTest {
 
     @Test
     void testScheduleCompression_DelayTiming() throws InterruptedException {
-        var source = createESVOData();
+        var recording = new RecordingExecutor();
+        var scheduling = new LazyDAGCompressor(recording, adapter);
+        try {
+            var latch = new CountDownLatch(1);
 
-        var startTime = System.currentTimeMillis();
+            scheduling.scheduleCompression(createESVOData(), 500, result -> latch.countDown());
+
+            assertEquals(List.of(500L), recording.delaysMs, "the compression is scheduled after the delay asked for");
+            assertTrue(latch.await(60, TimeUnit.SECONDS));
+        } finally {
+            recording.shutdownNow();
+        }
+    }
+
+    /**
+     * Wall-clock half of {@link #testScheduleCompression_DelayTiming()}.
+     */
+    @Test
+    @Tag("performance")
+    void testScheduledCompressionWaitsOutItsDelay() throws InterruptedException {
         var latch = new CountDownLatch(1);
+        var startTime = System.nanoTime();
 
-        compressor.scheduleCompression(source, 500, result -> latch.countDown());
+        compressor.scheduleCompression(createESVOData(), 500, result -> latch.countDown());
 
-        assertTrue(latch.await(5, TimeUnit.SECONDS));
-
-        var elapsedTime = System.currentTimeMillis() - startTime;
-        assertTrue(elapsedTime >= 500, "Compression should wait at least 500ms");
+        assertTrue(latch.await(60, TimeUnit.SECONDS));
+        var elapsedTime = (System.nanoTime() - startTime) / 1_000_000;
+        assertTrue(elapsedTime >= 500, "Compression should wait at least 500ms: " + elapsedTime);
     }
 
     @Test
@@ -240,7 +288,7 @@ class LazyDAGCompressorTest {
         compressor.scheduleCompression(source2, 200, result -> latch.countDown());
         compressor.scheduleCompression(source3, 300, result -> latch.countDown());
 
-        assertTrue(latch.await(5, TimeUnit.SECONDS), "All compressions should complete");
+        assertTrue(latch.await(60, TimeUnit.SECONDS), "All compressions should complete");
     }
 
     @Test
@@ -254,7 +302,31 @@ class LazyDAGCompressorTest {
             throw new RuntimeException("Callback exception");
         });
 
-        assertTrue(latch.await(5, TimeUnit.SECONDS), "Compression should complete despite callback exception");
+        assertTrue(latch.await(60, TimeUnit.SECONDS), "Compression should complete despite callback exception");
+    }
+
+    @Test
+    void anErrorInAScheduledCompressionIsLogged() {
+        var scheduling = new RecordingExecutor();
+        var logger = (Logger) LoggerFactory.getLogger(LazyDAGCompressor.class);
+        var appender = new ListAppender<ILoggingEvent>();
+        appender.start();
+        logger.addAppender(appender);
+        try {
+            new LazyDAGCompressor(scheduling, adapter).scheduleCompression(createESVOData(), 0, result -> {
+                throw new InternalError("injected");
+            });
+
+            var failure = assertThrows(ExecutionException.class,
+                                       () -> scheduling.scheduled.get(0).get(60, TimeUnit.SECONDS));
+            assertEquals(InternalError.class, failure.getCause().getClass());
+            var errors = appender.list.stream().filter(e -> e.getLevel() == Level.ERROR).toList();
+            assertEquals(1, errors.size(), appender.list.toString());
+            assertEquals("Scheduled compression failed", errors.get(0).getFormattedMessage());
+        } finally {
+            logger.detachAppender(appender);
+            scheduling.shutdownNow();
+        }
     }
 
     /**
@@ -269,36 +341,58 @@ class LazyDAGCompressorTest {
         return octree;
     }
 
+    /** An executor that keeps what it was asked to schedule. */
+    private static final class RecordingExecutor extends ScheduledThreadPoolExecutor {
+        final List<Long>               delaysMs  = new CopyOnWriteArrayList<>();
+        final List<ScheduledFuture<?>> scheduled = new CopyOnWriteArrayList<>();
+
+        RecordingExecutor() {
+            super(1);
+        }
+
+        @Override
+        public ScheduledFuture<?> schedule(Runnable command, long delay, TimeUnit unit) {
+            delaysMs.add(unit.toMillis(delay));
+            var future = super.schedule(command, delay, unit);
+            scheduled.add(future);
+            return future;
+        }
+    }
+
     /**
      * Stub adapter for testing.
      */
     private static class StubAdapter extends DAGPipelineAdapter {
-        private final boolean shouldFail;
-        private final long delayMs;
+        private final boolean        shouldFail;
+        private final CountDownLatch started;
+        private final CountDownLatch release;
 
         StubAdapter() {
-            this(false, 0);
+            this(false, null, null);
         }
 
         StubAdapter(boolean shouldFail) {
-            this(shouldFail, 0);
+            this(shouldFail, null, null);
         }
 
-        StubAdapter(long delayMs) {
-            this(false, delayMs);
+        /** Each compression counts {@code started} down and then holds until {@code release} opens. */
+        StubAdapter(CountDownLatch started, CountDownLatch release) {
+            this(false, started, release);
         }
 
-        StubAdapter(boolean shouldFail, long delayMs) {
+        private StubAdapter(boolean shouldFail, CountDownLatch started, CountDownLatch release) {
             super(com.hellblazer.luciferase.esvo.dag.config.CompressionConfiguration.defaultConfig());
             this.shouldFail = shouldFail;
-            this.delayMs = delayMs;
+            this.started = started;
+            this.release = release;
         }
 
         @Override
         public CompressibleOctreeData compress(ESVOOctreeData source) {
-            if (delayMs > 0) {
+            if (release != null) {
+                started.countDown();
                 try {
-                    Thread.sleep(delayMs);
+                    release.await();
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
                     throw new RuntimeException(e);

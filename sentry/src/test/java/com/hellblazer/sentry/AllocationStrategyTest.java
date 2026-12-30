@@ -20,6 +20,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 
+import javax.vecmath.Point3f;
 import javax.vecmath.Tuple3f;
 import javax.vecmath.Vector3f;
 import java.util.ArrayList;
@@ -93,12 +94,11 @@ public class AllocationStrategyTest {
         
         grid.track(v5, random);
         
-        // Verify tetrahedrons were created/modified
+        // v5 is inside the tetrahedron of the first four, so inserting it splits tetrahedra
         var tetrahedronsAfter = grid.tetrahedrons().size();
-        assertTrue(tetrahedronsAfter > 0);
-        
-        // Verify all vertices are connected
-        assertEquals(5, grid.size());
+        assertTrue(tetrahedronsAfter > tetrahedronsBefore);
+        TetrahedralizationInvariants.assertWellFormed(grid, 5);
+        TetrahedralizationInvariants.assertDelaunay(grid);
     }
 
     @ParameterizedTest
@@ -116,8 +116,11 @@ public class AllocationStrategyTest {
         for (var point : points) {
             var tetrahedron = grid.locate(point, random);
             assertNotNull(tetrahedron, "Should find tetrahedron containing point");
-            // Note: In Delaunay tetrahedralization, points may be on boundaries
-            // So we just verify that locate() returns a non-null tetrahedron
+            // an inserted point is on the boundary of the tetrahedra of its star, never outside them
+            var query = new Point3f(point.x, point.y, point.z);
+            for (var face : Grid.VERTICES) {
+                assertTrue(tetrahedron.orientationWrt(face, query) >= 0, "does not contain " + query);
+            }
         }
     }
 
@@ -145,7 +148,9 @@ public class AllocationStrategyTest {
             }
         }
         
-        assertTrue(neighbors.size() > 0, "Should find neighbors");
+        // the lattice points within 0.3 of the center are those with each coordinate 0.4 or 0.6
+        assertEquals(8, neighbors.size(), "Should find neighbors");
+        TetrahedralizationInvariants.assertWellFormed(grid, 125);
     }
 
     @Test
@@ -204,7 +209,7 @@ public class AllocationStrategyTest {
         assertTrue(pooledStats.contains("acquired"));
         // The pooled allocator should show reuse during flip operations
         if (pooledAllocator instanceof PooledAllocator) {
-            assertTrue(pooledAllocator.getReuseRate() >= 0.0);
+            assertTrue(pooledAllocator.getReuseRate() > 0.0, "flips release tetrahedra, which are reused");
         }
         
         // Insert points into direct grid

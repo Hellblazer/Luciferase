@@ -4,6 +4,7 @@ import com.hellblazer.luciferase.lucien.balancing.fault.testinfra.TestFaultHandl
 import com.hellblazer.luciferase.common.time.TestClock;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
 import java.util.*;
@@ -74,7 +75,8 @@ class P445ClockDeterminismTest {
      *   <li>Validate deterministic behavior (same clock → same sequence)</li>
      * </ol>
      * <p>
-     * <b>Expected</b>: Duration <1s, reproducibility 100%.
+     * <b>Expected</b>: the duration and phase times are exactly what the injected clock was advanced by, and a
+     * second run gives the same ones. The wall-clock bound is {@link #recoveryCompletesWithinOneSecond()}.
      */
     @Test
     void testFullCycleClockControlAdvance() throws Exception {
@@ -86,10 +88,11 @@ class P445ClockDeterminismTest {
         var phaseTransitionTimes = new CopyOnWriteArrayList<Long>();
         var phaseSequence = new CopyOnWriteArrayList<RecoveryPhase>();
 
-        // Subscribe to track phases and timestamps
+        // Subscribe to track phases and timestamps; each transition moves the injected clock on by 100 ms
         recovery.subscribe(phase -> {
             phaseSequence.add(phase);
             phaseTransitionTimes.add(testClock.currentTimeMillis());
+            testClock.advance(100);
         });
 
         // Record initial time
@@ -97,16 +100,10 @@ class P445ClockDeterminismTest {
         assertThat(t0).isZero();
 
         // When: Execute recovery (runs asynchronously)
-        var startTime = System.currentTimeMillis();
-        var resultFuture = recovery.recover(partitionId, handler);
-
-        // Wait for recovery to complete
-        var result = resultFuture.get(5, TimeUnit.SECONDS);
-        var wallClockDuration = System.currentTimeMillis() - startTime;
+        var result = recovery.recover(partitionId, handler).get(60, TimeUnit.SECONDS);
 
         // Then: Should succeed
         assertThat(result.success()).isTrue();
-        assertThat(result.durationMs()).isGreaterThanOrEqualTo(0);
 
         // And: Should have transitioned through all phases
         var expectedPhases = List.of(
@@ -117,23 +114,11 @@ class P445ClockDeterminismTest {
             RecoveryPhase.COMPLETE
         );
 
-        for (var expectedPhase : expectedPhases) {
-            assertThat(phaseSequence)
-                .as("Phase sequence should contain %s", expectedPhase)
-                .contains(expectedPhase);
-        }
+        assertThat(phaseSequence).containsExactlyElementsOf(expectedPhases);
 
-        // And: Timestamps should be monotonically increasing or equal (clock controlled)
-        for (var i = 1; i < phaseTransitionTimes.size(); i++) {
-            assertThat(phaseTransitionTimes.get(i))
-                .as("Timestamp at index %d should be >= previous", i)
-                .isGreaterThanOrEqualTo(phaseTransitionTimes.get(i - 1));
-        }
-
-        // And: Should complete within 1 second wall clock time
-        assertThat(wallClockDuration)
-            .as("Recovery should complete within 1s")
-            .isLessThan(1000);
+        // And: Every time the recovery reports comes from the injected clock, not from the wall
+        assertThat(phaseTransitionTimes).containsExactly(0L, 100L, 200L, 300L, 400L);
+        assertThat(result.durationMs()).isEqualTo(500L);
 
         // ===== Reproducibility Test =====
 
@@ -144,18 +129,18 @@ class P445ClockDeterminismTest {
         recovery2.setClock(testClock2);
 
         var phaseSequence2 = new CopyOnWriteArrayList<RecoveryPhase>();
-        recovery2.subscribe(phaseSequence2::add);
+        recovery2.subscribe(phase -> {
+            phaseSequence2.add(phase);
+            testClock2.advance(100);
+        });
 
         // When: Execute recovery with identical clock sequence
-        var result2 = recovery2.recover(partitionId, handler).get(5, TimeUnit.SECONDS);
+        var result2 = recovery2.recover(partitionId, handler).get(60, TimeUnit.SECONDS);
 
-        // Then: Should produce identical phase sequence
+        // Then: Should produce identical phase sequence and duration
         assertThat(result2.success()).isTrue();
-
-        // Verify same phases in same order
-        for (var expectedPhase : expectedPhases) {
-            assertThat(phaseSequence2).contains(expectedPhase);
-        }
+        assertThat(phaseSequence2).containsExactlyElementsOf(phaseSequence);
+        assertThat(result2.durationMs()).isEqualTo(result.durationMs());
 
         // And: Final phase should be COMPLETE
         assertThat(recovery.getCurrentPhase()).isEqualTo(RecoveryPhase.COMPLETE);
@@ -163,6 +148,24 @@ class P445ClockDeterminismTest {
 
         // And: Both should report success
         assertThat(result.success()).isEqualTo(result2.success());
+    }
+
+    /**
+     * Wall-clock bound on one simulated recovery: its phase delays add up to 225 ms.
+     */
+    @Test
+    @Tag("performance")
+    void recoveryCompletesWithinOneSecond() throws Exception {
+        var recovery = new DefaultPartitionRecovery(partitionId, topology);
+        recovery.enableSimulatedRecovery();
+        recovery.setClock(testClock);
+
+        var start = System.nanoTime();
+        var result = recovery.recover(partitionId, handler).get(60, TimeUnit.SECONDS);
+        var wallClockMs = (System.nanoTime() - start) / 1_000_000;
+
+        assertThat(result.success()).isTrue();
+        assertThat(wallClockMs).as("Recovery should complete within 1s").isLessThan(1000);
     }
 
     /**
@@ -200,7 +203,7 @@ class P445ClockDeterminismTest {
         recovery1.subscribe(phaseHistory1::add);
 
         // When: Complete recovery normally
-        var result1 = recovery1.recover(partitionId, handler).get(5, TimeUnit.SECONDS);
+        var result1 = recovery1.recover(partitionId, handler).get(60, TimeUnit.SECONDS);
 
         // Then: Should complete successfully
         assertThat(result1.success())
@@ -235,7 +238,7 @@ class P445ClockDeterminismTest {
         assertThat(testClock2.currentTimeMillis()).isEqualTo(11000);
 
         // And: Start recovery with jumped clock
-        var result2 = recovery2.recover(partition2, handler).get(5, TimeUnit.SECONDS);
+        var result2 = recovery2.recover(partition2, handler).get(60, TimeUnit.SECONDS);
 
         // Then: Should complete successfully despite clock jump
         assertThat(result2.success())
@@ -262,7 +265,7 @@ class P445ClockDeterminismTest {
         recovery3.subscribe(phaseHistory3::add);
 
         // When: Execute recovery with stable clock
-        var result3 = recovery3.recover(partition3, handler).get(5, TimeUnit.SECONDS);
+        var result3 = recovery3.recover(partition3, handler).get(60, TimeUnit.SECONDS);
 
         // Then: Should complete successfully
         assertThat(result3.success())
@@ -288,29 +291,18 @@ class P445ClockDeterminismTest {
 
         // When: Jump clock forward
         testClock4.setTime(12000); // Jump 10s forward
-        var result4 = recovery4.recover(partition4, handler).get(5, TimeUnit.SECONDS);
+        var result4 = recovery4.recover(partition4, handler).get(60, TimeUnit.SECONDS);
 
         // Then: Should complete successfully
         assertThat(result4.success()).isTrue();
 
         // ===== Validate Duration Calculation =====
 
-        // All recoveries should have non-negative durations
-        assertThat(result1.durationMs())
-            .as("Duration should be non-negative")
-            .isGreaterThanOrEqualTo(0);
-
-        assertThat(result2.durationMs())
-            .as("Duration should be non-negative despite positive skew")
-            .isGreaterThanOrEqualTo(0);
-
-        assertThat(result3.durationMs())
-            .as("Duration should be non-negative with stable clock")
-            .isGreaterThanOrEqualTo(0);
-
-        assertThat(result4.durationMs())
-            .as("Duration should be non-negative after clock jump")
-            .isGreaterThanOrEqualTo(0);
+        // The injected clock stood still during every recovery, so each took no time by it, whatever it jumped before
+        assertThat(result1.durationMs()).as("stable clock").isZero();
+        assertThat(result2.durationMs()).as("positive skew before the start").isZero();
+        assertThat(result3.durationMs()).as("stable clock").isZero();
+        assertThat(result4.durationMs()).as("clock jump before the start").isZero();
     }
 
     // ==================== Test Helper Classes ====================

@@ -63,9 +63,9 @@ public record CollapseProposal(
             return new ValidationResult(false, "No grid key for anchor child: " + anchorChild);
         }
         var childTet = Tet.tetrahedron(childKey);
-        if (childTet.l() < 1) {
-            return new ValidationResult(false,
-                                        "Anchor child is at level " + childTet.l() + " (root has no parent to collapse into)");
+        if (childTet.l() <= coarsestLeafLevel(grid)) {
+            return new ValidationResult(false, "Anchor child is at level " + childTet.l()
+            + ": a collapse needs a cell below level " + coarsestLeafLevel(grid));
         }
 
         var parentTet = childTet.parent();
@@ -88,5 +88,14 @@ public record CollapseProposal(
         }
 
         return ValidationResult.success();
+    }
+
+    /**
+     * The finest level whose cells cannot collapse: the parent of one would be coarser than the grid's base level, which
+     * no leaf may be. It is at least 1, since the parent of a level 1 cell is the whole root cube, of 48 cells and not
+     * 8.
+     */
+    static int coarsestLeafLevel(TetreeBubbleGrid grid) {
+        return Math.max(1, grid.getBaseLevel());
     }
 }

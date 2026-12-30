@@ -142,9 +142,14 @@ __kernel void traverseOctree(
     const float3 sceneMax,
     __global float4* normals,     // xyz = normal of the nearest face of the voxel, w = RAY_MISS / RAY_HIT / RAY_OVERFLOW / RAY_INVALID
     const uint nodeCount,         // nodes in octree[]
-    const uint farCount)          // entries in farPointers[]
+    const uint farCount,          // entries in farPointers[]
+    const uint rayCount)          // rays in rays[] and entries in hitResults[] and normals[]
 {
     int gid = get_global_id(0);
+    // The global size is rounded up to the work group size: a work item past the last ray has nothing to read or write
+    if ((uint) gid >= rayCount) {
+        return;
+    }
     Ray ray = loadRayFromBuffer(rays, gid);
 
     // Initialize result (distance < 0 means no hit)

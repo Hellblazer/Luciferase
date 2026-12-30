@@ -617,8 +617,8 @@ public abstract class TetreeKey<K extends TetreeKey<K>> implements SpatialKey<Te
         return ranges;
     }
 
-    // Keys sort by level first: one jump per level, whatever the number of keys
-    private static List<Byte> occupiedLevels(NavigableSet<TetreeKey<? extends TetreeKey<?>>> keys) {
+    /** The levels that have a key in {@code keys}, shallowest first. Keys sort by level first: one jump per level. */
+    static List<Byte> occupiedLevels(NavigableSet<TetreeKey<? extends TetreeKey<?>>> keys) {
         var levels = new ArrayList<Byte>();
         var key = keys.isEmpty() ? null : keys.first();
         while (key != null) {

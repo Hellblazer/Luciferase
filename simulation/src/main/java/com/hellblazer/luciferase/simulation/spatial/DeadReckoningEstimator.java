@@ -24,13 +24,15 @@ import java.util.concurrent.ConcurrentHashMap;
  * // on an authoritative update
  * before = pending
  * pending = pending + (authoritativePosition - previousEstimate(updateTime))
- * if (nothing was pending, or |pending| &gt; |before| + 1 mm)
- *     framesLeft = MAX_CORRECTION_FRAMES                          // a new or larger error
+ * if (nothing was pending)
+ *     framesLeft = MAX_CORRECTION_FRAMES, minStep = 0
+ * else if (|pending| &gt; |before| + 1 mm)                           // a larger error restarts the count,
+ *     framesLeft = MAX_CORRECTION_FRAMES, minStep = the next step // and does not slow the correction
  *
  * // on each frame, until pending is zero
  * floor = velocity.length() × MAX_CORRECTION_PER_FRAME            // the 5% step
  * share = |pending| / framesLeft
- * step = min(|pending|, max(floor, share))                        // toward the estimate
+ * step = min(|pending|, max(floor, share, minStep))               // toward the estimate
  * pending = pending - step
  * framesLeft = framesLeft - 1
  *
@@ -39,14 +41,16 @@ import java.util.concurrent.ConcurrentHashMap;
  * </pre>
  * <b>Every correction is finished within {@link #MAX_CORRECTION_FRAMES} (30) frames of the last update that
  * increased the error</b>, whatever the speed, a ghost at rest included. An update that agrees with the estimate, or
- * leaves less to correct, keeps the count, so frequent updates do not postpone convergence. An increase of 1 mm or
- * less counts as none (rounding and jitter), so the last steps can carry a few millimetres more than the figures
- * below.
+ * leaves less to correct, keeps the count, so frequent updates do not postpone convergence. A larger error restarts
+ * the count but never takes a smaller step than the correction under way was taking, so a stream of small new errors
+ * cannot slow a large correction. An increase of 1 mm or less counts as none (rounding and jitter), so the last steps
+ * can carry a few millimetres more than the figures below.
  * <p>
  * The 5% step is a smoothness target, not a limit: an error larger than {@code 1.5 × speed} units (thirty 5% steps,
  * that is 1.5 seconds of travel) is taken in thirty equal steps, each more than 5% of the velocity. No step is larger
- * than the greater of 5% of the velocity and {@code error / 30}, the error being the one pending after the update that
- * started the count. An error smaller than 5% of the velocity is applied in a single frame; this is intended.
+ * than the greatest of 5% of the velocity, {@code error / 30} (the error being the one pending after the update that
+ * started the count) and the step of the correction that update replaced. An error smaller than 5% of the velocity is
+ * applied in a single frame; this is intended.
  * <p>
  * The drawn position is continuous across an update read at the update's own time, and across any later time when
  * the velocity did not change. When it did, a read after the update time also moves by the velocity change times
@@ -100,10 +104,12 @@ public class DeadReckoningEstimator {
      *
      * @param totalError      Remaining error to correct
      * @param framesRemaining Frames left to finish it in, at least 1
+     * @param minStep         The least a frame takes: the step of the correction this one replaced, 0 if none
      */
     public record CorrectionState(
         Vector3f totalError,
-        int framesRemaining
+        int framesRemaining,
+        float minStep
     ) {
     }
 
@@ -153,8 +159,12 @@ public class DeadReckoningEstimator {
      * Advance every pending correction by one frame. Call once per simulation tick.
      */
     public void advanceFrame() {
-        for (var id : tracks.keySet()) {
-            tracks.computeIfPresent(id, (key, track) -> advance(track));
+        // Most ghosts have nothing pending, and reading that costs far less than rewriting their entry. A correction
+        // that arrives while this runs is advanced on the next frame.
+        for (var entry : tracks.entrySet()) {
+            if (entry.getValue().correction() != null) {
+                tracks.computeIfPresent(entry.getKey(), (key, track) -> advance(track));
+            }
         }
     }
 
@@ -177,14 +187,19 @@ public class DeadReckoningEstimator {
             var pending = new Vector3f();
             pending.sub(authoritative, extrapolate(track.prediction(), next.timestamp()));
             var frames = MAX_CORRECTION_FRAMES;
-            if (track.correction() != null) {
-                var before = track.correction().totalError();
+            var minStep = 0f;
+            var underWay = track.correction();
+            if (underWay != null) {
+                var before = underWay.totalError();
                 pending.add(before);
                 if (pending.length() <= before.length() + NEGLIGIBLE_ERROR) {
-                    frames = track.correction().framesRemaining();   // no new error: the count carries on
+                    frames = underWay.framesRemaining();             // no new error: the count carries on
+                    minStep = underWay.minStep();
+                } else {
+                    minStep = nextStep(underWay, track.prediction().velocity());   // a restart never slows it
                 }
             }
-            var correction = pending.length() > NEGLIGIBLE_ERROR ? new CorrectionState(pending, frames) : null;
+            var correction = pending.length() > NEGLIGIBLE_ERROR ? new CorrectionState(pending, frames, minStep) : null;
             return new Track(next, correction);
         });
     }
@@ -196,6 +211,13 @@ public class DeadReckoningEstimator {
         return position;
     }
 
+    /** The distance the next frame moves a correction, before it is cut to what is left. */
+    private static float nextStep(CorrectionState correction, Vector3f velocity) {
+        float floor = velocity.length() * MAX_CORRECTION_PER_FRAME;
+        float share = correction.totalError().length() / correction.framesRemaining();
+        return Math.max(Math.max(floor, share), correction.minStep());
+    }
+
     private static Track advance(Track track) {
         var correction = track.correction();
         if (correction == null) {
@@ -203,8 +225,7 @@ public class DeadReckoningEstimator {
         }
         var error = correction.totalError();
         float length = error.length();
-        float floor = track.prediction().velocity().length() * MAX_CORRECTION_PER_FRAME;
-        float step = Math.max(floor, length / correction.framesRemaining());
+        float step = nextStep(correction, track.prediction().velocity());
         // the last frame's share is the whole remainder, so framesRemaining never passes 1 with an error pending
         if (step >= length - NEGLIGIBLE_ERROR) {
             return new Track(track.prediction(), null);
@@ -212,7 +233,8 @@ public class DeadReckoningEstimator {
 
         var remaining = new Vector3f(error);
         remaining.scale((length - step) / length);
-        return new Track(track.prediction(), new CorrectionState(remaining, correction.framesRemaining() - 1));
+        return new Track(track.prediction(),
+                         new CorrectionState(remaining, correction.framesRemaining() - 1, correction.minStep()));
     }
 
     /**

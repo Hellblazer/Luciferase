@@ -25,7 +25,7 @@ concurrency:
 
 jobs:
   # Documentation-only changes need no build (Luciferase-8znoq.62): a pull request or a
-  # push whose every changed file is documentation skips compile and the five test jobs.
+  # push whose every changed file is documentation skips compile and the six test jobs.
   # The skip is a job-level `if`, not a workflow-level paths-ignore, so build-status
   # still runs and reports: if branch protection ever requires build-status, a
   # documentation-only pull request still gets a result instead of a check that never
@@ -324,7 +324,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y xvfb libgl1 libgl1-mesa-dri libglu1-mesa libxrandr2 libxcursor1 libxinerama1 libxi6 libxxf86vm1
 
-      - name: Test Batch 2 (VON overlay + transport + integration + topology + animation)
+      - name: Test Batch 2 (VON overlay + transport)
         run: |
           export DISPLAY=:99.0
           # -Pci-batch-2: surefire <includes> compose with excludedGroups,
@@ -498,7 +498,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y xvfb libgl1 libgl1-mesa-dri libglu1-mesa libxrandr2 libxcursor1 libxinerama1 libxi6 libxxf86vm1
 
-      - name: Test Batch 4 (Distributed systems + network + Delos integration + consensus committee + ghost layer)
+      - name: Test Batch 4 (Distributed systems + network + Delos + consensus committee + ghost + integration + topology + animation + entity + persistence + scheduling + tick + examples)
         run: |
           export DISPLAY=:99.0
           # -Pci-batch-4. Tracker: Luciferase-8znoq.54. History: Luciferase-nz5 (closed).
@@ -515,10 +515,98 @@ jobs:
         if: always()
         run: scripts/check-test-floors.sh summarize --job ${{ github.job }} --github-output >> "$GITHUB_OUTPUT"
 
+  # Folded away on 2026-12-20 to save a runner start (Luciferase-8znoq.85); back for consensus/choam,
+  # which took 689 s as a step of test-batch-2 in run 52406328352 (2026-12-28).
+  test-batch-5:
+    needs: compile
+    runs-on: ubuntu-latest
+    # A hang guard, not a performance bound: the scenes take about 12 minutes, so 15 left room for under three 60 s guards.
+    timeout-minutes: 20
+    outputs:
+      summary: ${{ steps.summary.outputs.summary }}
+    permissions:
+      contents: read
+    env:
+      CI: true
+
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - uses: graalvm/setup-graalvm@v1
+        with:
+          java-version: '25'
+          distribution: 'graalvm'
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Maven wrapper distribution
+        uses: ./.github/actions/maven-wrapper
+
+      # Exact key only, and a miss fails the job. surefire:test does not compile, so a
+      # fallback entry from another commit (restore-keys) would silently run that commit's
+      # classes against this commit's sources. After the entry is evicted, "Re-run failed
+      # jobs" fails here on the cache miss; "Re-run all jobs" rebuilds it and is the remedy.
+      - name: Restore Maven cache from compile job
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.m2/repository
+            **/target/
+          key: luciferase-maven-${{ github.sha }}
+          fail-on-cache-miss: true
+
+      - name: Configure Maven for GitHub Packages
+        run: |
+          mkdir -p ~/.m2
+          cat > ~/.m2/settings.xml <<EOF
+          <settings xmlns="http://maven.apache.org/SETTINGS/1.0.0"
+                    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                    xsi:schemaLocation="http://maven.apache.org/SETTINGS/1.0.0
+                                        https://maven.apache.org/xsd/settings-1.0.0.xsd">
+            <servers>
+              <server>
+                <id>github</id>
+                <username>\${env.GITHUB_ACTOR}</username>
+                <password>\${env.GITHUB_TOKEN}</password>
+              </server>
+              <server>
+                <id>github-prime-mover</id>
+                <username>\${env.GITHUB_ACTOR}</username>
+                <password>\${env.PACKAGES_TOKEN}</password>
+              </server>
+            </servers>
+          </settings>
+          EOF
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PACKAGES_TOKEN: ${{ secrets.PACKAGES_TOKEN || secrets.GITHUB_TOKEN }}
+
+      # -Pci-batch-5: the CHOAM cluster scenes (consensus/choam), in one surefire JVM, so that
+      # no two clusters and no other test class compete with them for the runner's CPUs
+      # (Luciferase-ut59r). The profile in simulation/pom.xml pins the one JVM. No xvfb: these
+      # classes open no window.
+      - name: Test Batch 5, CHOAM cluster scenes (one JVM)
+        run: |
+          ./mvnw -batch-mode surefire:test -pl simulation -Pci-batch-5 --file pom.xml
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PACKAGES_TOKEN: ${{ secrets.PACKAGES_TOKEN || secrets.GITHUB_TOKEN }}
+
+      # Per-module executed-test counts for the floor check in build-status
+      # (scripts/check_test_floors.py). Runs even when the tests failed; the job
+      # result is judged by build-status, a missing or empty report set by the floor check.
+      - name: Summarize surefire reports
+        id: summary
+        if: always()
+        run: scripts/check-test-floors.sh summarize --job ${{ github.job }} --github-output >> "$GITHUB_OUTPUT"
+
   test-other-modules:
     needs: compile
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    # A hang guard. The job took 14 to 17 minutes on its runs of 2026-12-29, and a slow
+    # runner on 2026-12-30 reached 20 minutes while render's tests were still passing.
+    timeout-minutes: 30
     outputs:
       summary: ${{ steps.summary.outputs.summary }}
     permissions:
@@ -668,7 +756,7 @@ jobs:
         run: scripts/check-test-floors.sh summarize --job ${{ github.job }} --github-output >> "$GITHUB_OUTPUT"
 
   build-status:
-    needs: [changes, test-batch-1, test-batch-2, test-batch-3, test-batch-4, test-other-modules]
+    needs: [changes, test-batch-1, test-batch-2, test-batch-3, test-batch-4, test-batch-5, test-other-modules]
     runs-on: ubuntu-latest
     if: always()
     permissions:
@@ -691,6 +779,7 @@ jobs:
           BATCH2: ${{ needs.test-batch-2.result }}
           BATCH3: ${{ needs.test-batch-3.result }}
           BATCH4: ${{ needs.test-batch-4.result }}
+          BATCH5: ${{ needs.test-batch-5.result }}
           OTHER: ${{ needs.test-other-modules.result }}
         run: scripts/check-build-status.sh
 

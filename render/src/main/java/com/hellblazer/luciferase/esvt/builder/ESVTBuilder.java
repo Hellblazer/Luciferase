@@ -294,11 +294,11 @@ public class ESVTBuilder {
      */
     public <ID extends EntityID, Content> ESVTData build(Tetree<ID, Content> tetree) {
         log.debug("Building ESVT from Tetree with {} entities", tetree.entityCount());
-        var leaves = new ArrayList<Leaf>();
+        var leaves = new ArrayList<Tet>();
         for (var key : tetree.getSortedSpatialIndices()) {
-            leaves.add(new Leaf(Tet.tetrahedron(key), -1, 0));
+            leaves.add(Tet.tetrahedron(key));
         }
-        return assemble(leaves, null, 0, null);
+        return assemble(leaves, null, null, 0, null);
     }
 
     /**
@@ -404,7 +404,8 @@ public class ESVTBuilder {
         log.debug("Transforming voxels: scale={}, grid={}", frame.scale(), frame.gridResolution());
 
         // Each voxel marks every tetrahedron of the target level whose interior its box meets
-        var leaves = new ArrayList<Leaf>();
+        var leafVoxels = new LinkedHashMap<NodeId, int[]>();
+        var leafTets = new LinkedHashMap<NodeId, Tet>();
         var placed = new boolean[voxels.size()];
         var tetreeTriangles = triangles == null || triangles.length == 0 ? null : triangleTetreeCoordinates(triangles, frame);
         ESVTContourProducer contourProducer = null;
@@ -415,11 +416,10 @@ public class ESVTBuilder {
         }
         // The contour of a leaf is computed as the leaf is found, from the leaf's geometry as the readers draw it (the
         // floats descend works with), and only the encoded value is kept: a leaf's voxels and triangles are not
-        // stored. A leaf holds its first voxel and its contour. The descent meets each tetrahedron once, so the leaves
-        // need no map to keep them distinct; a map per leaf held the 256-grid build at the edge of a 1 GB heap.
+        // stored. leafVoxels holds, for each leaf, its first voxel and its contour.
         final var producer = contourProducer;
         enumerateLeaves(voxelBoxes(voxels, frame), voxels.size(), tetreeTriangles, maxDepth, (tet, drawn, type, level, meets, tris) -> {
-            if (leaves.size() >= maxLeaves) {
+            if (leafTets.size() >= maxLeaves) {
                 throw new TreeTooLargeException(maxDepth, maxLeaves);
             }
             int ax = Integer.MAX_VALUE, ay = Integer.MAX_VALUE, az = Integer.MAX_VALUE;
@@ -429,12 +429,14 @@ public class ESVTBuilder {
                 az = Math.min(az, (int) tet[3 * v + 2]);
             }
             var leaf = new Tet(ax, ay, az, (byte) level, (byte) type);
+            var id = NodeId.of(leaf);
+            leafTets.put(id, leaf);
             int contour = 0;
             if (producer != null) {
-                contour = producer.contourFor(drawn, leaf.x / COORDINATE_RANGE, leaf.y / COORDINATE_RANGE,
-                                              leaf.z / COORDINATE_RANGE, meets, tris);
+                contour = producer.contourFor(drawn, id.x() / COORDINATE_RANGE, id.y() / COORDINATE_RANGE,
+                                              id.z() / COORDINATE_RANGE, meets, tris);
             }
-            leaves.add(new Leaf(leaf, meets[0], contour));
+            leafVoxels.put(id, new int[] {meets[0], contour});
             for (int idx : meets) {
                 placed[idx] = true;
             }
@@ -449,9 +451,11 @@ public class ESVTBuilder {
             log.warn("{} of {} voxels lie outside the unit cube or meet no tetrahedron and are left out of the tree",
                      unlocated, voxels.size());
         }
-        log.debug("{} voxels meet {} leaf tetrahedra", voxels.size() - unlocated, leaves.size());
+        log.debug("{} voxels meet {} leaf tetrahedra", voxels.size() - unlocated, leafTets.size());
 
-        return assemble(leaves, contourProducer, frame.gridResolution(), voxels);
+        var leaves = new ArrayList<>(leafTets.values());
+        leafTets.clear(); // this frame stays on the stack through the assembly, and would keep the entries with it
+        return assemble(leaves, leafVoxels, contourProducer, frame.gridResolution(), voxels);
     }
 
     /**
@@ -644,51 +648,14 @@ public class ESVTBuilder {
     }
 
     /**
-     * A leaf of the input: its tetrahedron, and when the build has voxels the first input voxel that meets it
-     * ({@code -1} otherwise) and its contour value (0: none).
-     */
-    private record Leaf(Tet tet, int voxel, int contour) {}
-
-    /**
-     * A node while building. {@code leaf} is the input leaf the node was made for (null for an ancestor and for the cube
-     * root). {@code mortonIdx} is the node's slot in its parent's child mask: the Morton child index for a Bey child,
-     * the type for a child of the cube root. {@code children} is by slot, null while the node has none, and
-     * {@code index} is the node's place in the layout.
+     * A node while building. {@code leafTet} is the tetrahedron the node was located as, when it is a leaf of the
+     * input (null for an ancestor and for the cube root). {@code mortonIdx} is the node's slot in its parent's child
+     * mask: the Morton child index for a Bey child, the type for a child of the cube root.
      *
-     * <p>An entry does not hold its id: the ids are needed only to find parents while the tree is linked, and with one
-     * per node they are not kept past that. A level-0 tetrahedron of a type other than 0 is not a lucien {@link Tet}
-     * (lucien's level 0 is the one type-0 root), but the id of one is all the builder needs.
+     * <p>Ancestors are known by their id alone. A level-0 tetrahedron of a type other than 0 is not a lucien
+     * {@link Tet} (lucien's level 0 is the one type-0 root), but the id of one is all the builder needs.
      */
-    private static final class NodeEntry {
-        private final byte tetType;
-        private final byte level;
-        private final byte mortonIdx;
-        private Leaf leaf;
-        private NodeEntry[] children;
-        private int index;
-
-        private NodeEntry(NodeId id, Leaf leaf) {
-            this.tetType = (byte) id.type();
-            this.level = (byte) id.level();
-            this.mortonIdx = (byte) (id.level() < 0 ? 0 : mortonIndexOf(id));
-            this.leaf = leaf;
-        }
-
-        private boolean isLeaf() {
-            return children == null;
-        }
-
-        private void add(NodeEntry child) {
-            if (children == null) {
-                children = new NodeEntry[8];
-            }
-            if (children[child.mortonIdx] != null) {
-                throw new IllegalStateException("ESVTBuilder: two nodes in slot " + child.mortonIdx
-                                                + " of a node of type " + tetType + " at level " + level);
-            }
-            children[child.mortonIdx] = child;
-        }
-    }
+    private record NodeEntry(NodeId id, Tet leafTet, byte tetType, boolean isLeaf, NodeId parentId, int mortonIdx) {}
 
     /** The id one level up from {@code id}, by the upward-walk table {@code CID_TYPE_TO_PARENTTYPE} (level >= 1). */
     private static NodeId parentOf(NodeId id) {
@@ -747,44 +714,61 @@ public class ESVTBuilder {
         }
     }
 
-    /** The linked tree: the cube root (null when there is no leaf) and the number of nodes. */
-    private record Tree(NodeEntry root, int size) {}
-
     /**
      * Build the node entries: every leaf, its ancestors up to level 0, and the cube root above the level-0
      * tetrahedra. A tetrahedron that is a leaf and also an ancestor of another leaf is internal.
      */
-    private Tree buildTree(List<Leaf> leaves) {
-        var nodes = new HashMap<NodeId, NodeEntry>();
-        for (var leaf : leaves) {
-            computeMortonChildIndex(leaf.tet()); // fails loud on a pyramid-rooted tetrahedron
-            var id = NodeId.of(leaf.tet());
-            var node = nodes.get(id);
-            if (node != null) { // already in as an ancestor
-                if (node.leaf == null) {
-                    node.leaf = leaf;
+    private Map<NodeId, NodeEntry> buildTree(Collection<Tet> leafTets) {
+        var leafOf = new LinkedHashMap<NodeId, Tet>();
+        var ids = new LinkedHashSet<NodeId>();
+        // One instance of each parent id, which its children's entries share: a NodeId apiece for two million nodes is
+        // tens of megabytes of a large build's peak
+        var parents = new HashMap<NodeId, NodeId>();
+        for (var leaf : leafTets) {
+            computeMortonChildIndex(leaf); // fails loud on a pyramid-rooted tetrahedron
+            var id = NodeId.of(leaf);
+            leafOf.putIfAbsent(id, leaf);
+            while (true) {
+                boolean seen = !ids.add(id);
+                if (id.level() == 0) {
+                    parents.put(NodeId.CUBE, NodeId.CUBE);
+                    break;
                 }
-                continue;
-            }
-            node = new NodeEntry(id, leaf);
-            nodes.put(id, node);
-            while (id.level() >= 0) {
-                var parentId = id.level() == 0 ? NodeId.CUBE : parentOf(id);
-                var parent = nodes.get(parentId);
-                boolean seen = parent != null;
-                if (!seen) {
-                    parent = new NodeEntry(parentId, null);
-                    nodes.put(parentId, parent);
-                }
-                parent.add(node);
+                var parent = parentOf(id);
+                parents.putIfAbsent(parent, parent);
                 if (seen) {
                     break; // its ancestors are already in
                 }
-                node = parent;
-                id = parentId;
+                id = parent;
             }
         }
-        return new Tree(nodes.get(NodeId.CUBE), nodes.size());
+        var nodes = new LinkedHashMap<NodeId, NodeEntry>();
+        if (ids.isEmpty()) {
+            return nodes;
+        }
+        nodes.put(NodeId.CUBE, new NodeEntry(NodeId.CUBE, null, ESVTNodeUnified.CUBE_ROOT_TYPE, false, null, 0));
+        for (var id : ids) {
+            var parentId = id.level() == 0 ? NodeId.CUBE : parents.get(parentOf(id));
+            nodes.put(id, new NodeEntry(id, leafOf.get(id), (byte) id.type(), !parents.containsKey(id), parentId,
+                                        mortonIndexOf(id)));
+        }
+        return nodes;
+    }
+
+    /**
+     * The children of each node, sorted by slot.
+     */
+    private static Map<NodeId, List<NodeEntry>> childrenOf(Collection<NodeEntry> entries) {
+        var children = new HashMap<NodeId, List<NodeEntry>>();
+        for (var entry : entries) {
+            if (entry.parentId != null) {
+                children.computeIfAbsent(entry.parentId, k -> new ArrayList<>()).add(entry);
+            }
+        }
+        for (var list : children.values()) {
+            list.sort(Comparator.comparingInt(NodeEntry::mortonIdx));
+        }
+        return children;
     }
 
     /**
@@ -792,35 +776,31 @@ public class ESVTBuilder {
      * each child's subtree is emitted (depth-first). Siblings stay CONTIGUOUS in slot order (required by the
      * childMask + childPtr addressing), while child-pointer offsets stay subtree-local, so only a handful of
      * near-root nodes (whose earlier siblings have huge subtrees) need far pointers (Luciferase-yhue6). Parents always
-     * precede their children. The cube root is node 0. Each entry's {@code index} is set to its place.
+     * precede their children. The cube root is node 0.
      */
-    private static List<NodeEntry> sortChildContiguous(Tree tree) {
-        var result = new ArrayList<NodeEntry>(tree.size());
-        result.add(tree.root());
+    private List<NodeEntry> sortChildContiguous(Map<NodeId, NodeEntry> allNodes,
+                                                Map<NodeId, List<NodeEntry>> children) {
+        var result = new ArrayList<NodeEntry>(allNodes.size());
+        var root = allNodes.get(NodeId.CUBE);
+        result.add(root);
         var stack = new ArrayDeque<NodeEntry>();
-        stack.push(tree.root());
+        stack.push(root);
         while (!stack.isEmpty()) {
             var parent = stack.pop();
-            if (parent.children == null) {
+            var kids = children.get(parent.id);
+            if (kids == null) {
                 continue;
             }
             // Append this parent's children as a contiguous block, then recurse into them left-to-right (pushed in
             // reverse so child 0's subtree is laid out first, keeping its child block closest to it).
-            for (var kid : parent.children) {
-                if (kid != null) {
-                    kid.index = result.size();
-                    result.add(kid);
-                }
-            }
-            for (int slot = 7; slot >= 0; slot--) {
-                if (parent.children[slot] != null) {
-                    stack.push(parent.children[slot]);
-                }
+            result.addAll(kids);
+            for (int j = kids.size() - 1; j >= 0; j--) {
+                stack.push(kids.get(j));
             }
         }
-        if (result.size() != tree.size()) {
+        if (result.size() != allNodes.size()) {
             throw new IllegalStateException("Child-contiguous layout placed " + result.size() + " of "
-                                            + tree.size() + " nodes");
+                                            + allNodes.size() + " nodes");
         }
         return result;
     }
@@ -828,52 +808,60 @@ public class ESVTBuilder {
     /**
      * Build the data from the leaf tetrahedra.
      *
-     * @param leaves          the leaves, each with its voxel and contour when the build has voxels
-     * @param contourProducer computes leaf contours, or null for none
-     * @param gridResolution  the original voxel grid resolution (0 when not from voxels)
-     * @param voxels          the input voxels, or null when the build has none
+     * @param leafTets            the leaf tetrahedra
+     * @param voxelIndicesOfLeaf  for each leaf, the first input voxel that meets it and its contour value (0: none),
+     *                            as {@code {voxel, contour}}; null when the build has no voxels
+     * @param contourProducer     computes leaf contours, or null for none
+     * @param gridResolution      the original voxel grid resolution (0 when not from voxels)
+     * @param voxels              the input voxels, or null
      */
-    private ESVTData assemble(List<Leaf> leaves, ESVTContourProducer contourProducer, int gridResolution,
-                              List<Point3i> voxels) {
+    private ESVTData assemble(List<Tet> leafTets, Map<NodeId, int[]> voxelIndicesOfLeaf,
+                              ESVTContourProducer contourProducer,
+                              int gridResolution, List<Point3i> voxels) {
         // Phase 1: the node entries
-        var tree = buildTree(leaves);
-        if (tree.root() == null) {
+        var allNodes = buildTree(leafTets);
+        if (allNodes.isEmpty()) {
             log.warn("Empty tree, returning empty ESVT");
             return new ESVTData(new ESVTNodeUnified[0], 0, 0, 0, 0);
         }
-        log.debug("After buildTree: {} nodes", tree.size());
+        log.debug("After buildTree: {} nodes", allNodes.size());
+        var children = childrenOf(allNodes.values());
 
         // Phase 2: lay nodes out child-contiguous
-        var nodeList = sortChildContiguous(tree);
+        var nodeList = sortChildContiguous(allNodes, children);
+        var indexMap = new HashMap<NodeId, Integer>();
+        for (int i = 0; i < nodeList.size(); i++) {
+            indexMap.put(nodeList.get(i).id, i);
+        }
 
         // Phase 3: types come from the tetrahedra; each is checked against what its parent derives
         for (var entry : nodeList) {
-            if (entry.children != null) {
-                for (var child : entry.children) {
-                    if (child != null) {
-                        checkDerivedType(entry.tetType, child.mortonIdx, child.tetType);
-                    }
-                }
+            if (entry.parentId != null) {
+                checkDerivedType(nodeList.get(indexMap.get(entry.parentId)).tetType, entry.mortonIdx, entry.tetType);
             }
         }
+        // nodeList holds every entry: the map they were built in is done with. A large build reaches its peak between
+        // here and the contours (Luciferase-8znoq.73)
+        allNodes.clear();
 
         // Phase 4: create ESVT nodes with pointers
-        var buildResult = createNodes(nodeList);
+        var buildResult = createNodes(nodeList, indexMap, children);
+        children.clear();
 
         // Phase 5: statistics
         int leafCount = 0;
         int internalCount = 0;
         int maxDepth = 0;
         for (var entry : nodeList) {
-            maxDepth = Math.max(maxDepth, entry.level);
-            if (entry.isLeaf()) {
+            maxDepth = Math.max(maxDepth, entry.id.level());
+            if (entry.isLeaf) {
                 leafCount++;
             } else {
                 internalCount++;
             }
         }
 
-        if (voxels == null) {
+        if (voxelIndicesOfLeaf == null) {
             log.info("Built ESVT: {} nodes, depth {}, {} leaves, {} internal, {} far pointers",
                     buildResult.nodes.length, maxDepth, leafCount, internalCount, buildResult.farPointers.length);
             return new ESVTData(buildResult.nodes, new int[0], buildResult.farPointers,
@@ -884,47 +872,39 @@ public class ESVTBuilder {
         int[] leafVoxelCoords = new int[leafCount * 3];
         int leafIdx = 0;
         for (var entry : nodeList) {
-            if (entry.isLeaf()) {
-                var voxel = entry.leaf.voxel() < 0 ? null : voxels.get(entry.leaf.voxel());
+            if (entry.isLeaf) {
+                var indices = voxelIndicesOfLeaf.get(entry.id);
+                var voxel = indices == null ? null : voxels.get(indices[0]);
                 if (voxel != null) {
                     leafVoxelCoords[leafIdx * 3] = voxel.x;
                     leafVoxelCoords[leafIdx * 3 + 1] = voxel.y;
                     leafVoxelCoords[leafIdx * 3 + 2] = voxel.z;
                 } else {
-                    log.warn("No voxel mapping found for leaf {}", entry.leaf.tet());
+                    log.warn("No voxel mapping found for leaf {}", entry.id);
                 }
                 leafIdx++;
             }
         }
 
         // Phase 7: the geometry the readers draw for each leaf, and the contours
-        var rendered = renderedGeometry(nodeList);
-        var hook = renderedGeometryHook;
-        if (hook != null) {
-            var voxelLeaf = new boolean[nodeList.size()];
-            for (int i = 0; i < voxelLeaf.length; i++) {
-                voxelLeaf[i] = nodeList.get(i).isLeaf() && nodeList.get(i).leaf.voxel() >= 0;
-            }
-            hook.apply(rendered, voxelLeaf);
-        }
+        var drawnElsewhere = drawnAsAnotherTetrahedron(nodeList, indexMap, voxelIndicesOfLeaf);
+        indexMap.clear();
         int voxelLeaves = 0;
         int elsewhere = 0;
-        var drawnElsewhere = new boolean[nodeList.size()];
         for (int i = 0; i < nodeList.size(); i++) {
             var entry = nodeList.get(i);
-            if (entry.isLeaf() && entry.leaf.voxel() >= 0) {
+            if (entry.isLeaf && voxelIndicesOfLeaf.containsKey(entry.id)) {
                 voxelLeaves++;
-                if (!drawnAsOwnTetrahedron(rendered[i], entry.leaf.tet())) {
+                if (drawnElsewhere[i]) {
                     elsewhere++;
-                    drawnElsewhere[i] = true;
                 }
             }
         }
         leavesDrawnElsewhere = elsewhere;
         int[] contours = new int[0];
         if (contourProducer != null) {
-            contours = attachContours(nodeList, buildResult.nodes, contourProducer, voxelLeaves, elsewhere,
-                                      drawnElsewhere);
+            contours = attachContours(nodeList, buildResult.nodes, voxelIndicesOfLeaf, contourProducer,
+                                      voxelLeaves, elsewhere, drawnElsewhere);
         } else {
             log.info("Leaves: {} hold voxels; {} of them are drawn as a different tetrahedron than the one their voxels "
                      + "are in", voxelLeaves, elsewhere);
@@ -943,23 +923,44 @@ public class ESVTBuilder {
      * The geometry each node has for the readers, rebuilt top-down exactly as the traversal does: the six cube-root
      * children from the standard simplices, every other node by Bey subdivision of its parent.
      */
-    private static float[][] renderedGeometry(List<NodeEntry> nodeList) {
+    private static float[][] renderedGeometry(List<NodeEntry> nodeList, Map<NodeId, Integer> indexMap) {
         var rendered = new float[nodeList.size()][];
-        rendered[0] = new float[12];
         for (int i = 0; i < nodeList.size(); i++) {
             var entry = nodeList.get(i);
-            if (entry.children == null) {
-                continue;
+            var verts = new float[12];
+            if (entry.parentId != null) {
+                var parentIdx = indexMap.get(entry.parentId);
+                ESVTChildGeometry.childVertices(rendered[parentIdx], entry.mortonIdx,
+                                                nodeList.get(parentIdx).tetType, verts);
             }
-            for (var child : entry.children) {
-                if (child != null) { // after its parent in the layout, so the parent's row is here
-                    var verts = new float[12];
-                    ESVTChildGeometry.childVertices(rendered[i], child.mortonIdx, entry.tetType, verts);
-                    rendered[child.index] = verts;
-                }
-            }
+            rendered[i] = verts;
         }
         return rendered;
+    }
+
+    /**
+     * For each node, whether it is a leaf with voxels that the readers draw as another tetrahedron than its own. The
+     * drawn geometry, twelve floats a node, is this method's alone, so that a large build no longer holds it while it
+     * attaches the contours.
+     */
+    private boolean[] drawnAsAnotherTetrahedron(List<NodeEntry> nodeList, Map<NodeId, Integer> indexMap,
+                                                Map<NodeId, int[]> voxelIndicesOfLeaf) {
+        var rendered = renderedGeometry(nodeList, indexMap);
+        var hook = renderedGeometryHook;
+        if (hook != null) {
+            var voxelLeaf = new boolean[nodeList.size()];
+            for (int i = 0; i < voxelLeaf.length; i++) {
+                voxelLeaf[i] = nodeList.get(i).isLeaf && voxelIndicesOfLeaf.containsKey(nodeList.get(i).id);
+            }
+            hook.apply(rendered, voxelLeaf);
+        }
+        var elsewhere = new boolean[nodeList.size()];
+        for (int i = 0; i < nodeList.size(); i++) {
+            var entry = nodeList.get(i);
+            elsewhere[i] = entry.isLeaf && voxelIndicesOfLeaf.containsKey(entry.id)
+                           && !drawnAsOwnTetrahedron(rendered[i], entry.leafTet);
+        }
+        return elsewhere;
     }
 
     /** True when the four drawn vertices are the four vertices of the leaf's own tetrahedron (any order). */
@@ -995,7 +996,8 @@ public class ESVTBuilder {
      *
      * @return the contour array: four values per distinct contour, in the order the blocks were first used
      */
-    private int[] attachContours(List<NodeEntry> nodeList, ESVTNodeUnified[] nodes, ESVTContourProducer producer,
+    private int[] attachContours(List<NodeEntry> nodeList, ESVTNodeUnified[] nodes,
+                                 Map<NodeId, int[]> voxelIndicesOfLeaf, ESVTContourProducer producer,
                                  int voxelLeaves, int drawnElsewhere, boolean[] drawnAsAnotherTetrahedron) {
         var values = new ArrayList<Integer>();
         // A contour fills four identical slots, so leaves with the same value share one block
@@ -1004,10 +1006,14 @@ public class ESVTBuilder {
         int contoured = 0;
         for (int i = 0; i < nodeList.size(); i++) {
             var entry = nodeList.get(i);
-            if (!entry.isLeaf() || entry.leaf.voxel() < 0) {
+            if (!entry.isLeaf) {
                 continue;
             }
-            int contour = entry.leaf.contour();
+            var indices = voxelIndicesOfLeaf.get(entry.id);
+            if (indices == null) {
+                continue;
+            }
+            int contour = indices[1];
             if (contour == 0 || drawnAsAnotherTetrahedron[i]) {
                 // a leaf the readers draw as another tetrahedron has its contour in the wrong frame: none, no stamp
                 continue;
@@ -1058,9 +1064,12 @@ public class ESVTBuilder {
      * becomes an index into that array with the far flag set.</p>
      *
      * @param nodeList List of node entries in child-contiguous order (parents precede their children)
+     * @param indexMap Map from node id to node index
+     * @param childrenOf Children of each node, sorted by slot
      * @return NodeBuildResult containing nodes and any far pointers needed
      */
-    private NodeBuildResult createNodes(List<NodeEntry> nodeList) {
+    private NodeBuildResult createNodes(List<NodeEntry> nodeList, Map<NodeId, Integer> indexMap,
+                                        Map<NodeId, List<NodeEntry>> childrenOf) {
         var nodes = new ESVTNodeUnified[nodeList.size()];
         var farPointersList = new ArrayList<Integer>();
 
@@ -1068,16 +1077,18 @@ public class ESVTBuilder {
             var entry = nodeList.get(i);
             var node = new ESVTNodeUnified(entry.tetType);
 
-            if (!entry.isLeaf()) {
+            if (!entry.isLeaf) {
                 int childMask = 0;
                 int leafMask = 0;
                 int minChildIdx = Integer.MAX_VALUE;
 
-                for (var child : entry.children) {
-                    if (child != null) {
+                var kids = childrenOf.get(entry.id);
+                if (kids != null) {
+                    for (var child : kids) {
+                        int childIdxInArray = indexMap.get(child.id);
                         childMask |= (1 << child.mortonIdx);
-                        minChildIdx = Math.min(minChildIdx, child.index);
-                        if (child.isLeaf()) {
+                        minChildIdx = Math.min(minChildIdx, childIdxInArray);
+                        if (child.isLeaf) {
                             leafMask |= (1 << child.mortonIdx);
                         }
                     }

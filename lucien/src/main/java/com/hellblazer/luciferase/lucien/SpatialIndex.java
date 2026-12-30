@@ -19,6 +19,7 @@ package com.hellblazer.luciferase.lucien;
 import com.hellblazer.luciferase.lucien.collision.CollisionShape;
 import com.hellblazer.luciferase.lucien.entity.EntityBounds;
 import com.hellblazer.luciferase.lucien.entity.EntityID;
+import com.hellblazer.luciferase.lucien.entity.EntityView;
 import com.hellblazer.luciferase.lucien.visitor.TraversalStrategy;
 import com.hellblazer.luciferase.lucien.visitor.TreeVisitor;
 
@@ -43,7 +44,8 @@ import java.util.stream.Stream;
 public interface SpatialIndex<Key extends SpatialKey<Key>, ID extends EntityID, Content> {
 
     /**
-     * Get all nodes completely contained within a bounding volume
+     * Get all nodes completely contained within a bounding volume: the nodes whose cell lies inside it, and every node
+     * that lists an entity with bounds whose box lies inside it, when everything the node lists does.
      * <p>
      * The coordinate domain starts at 0 on each axis. For a volume that begins below it, {@code Tetree} throws
      * {@code IllegalArgumentException}; the other indices answer for the part inside the domain. The same holds for
@@ -57,7 +59,12 @@ public interface SpatialIndex<Key extends SpatialKey<Key>, ID extends EntityID, 
     // ===== Insert Operations =====
 
     /**
-     * Get all nodes that intersect with a bounding volume
+     * Get all nodes that intersect with a bounding volume: the nodes whose cell meets it, and every node that lists an
+     * entity with bounds whose box meets it, wherever that node's cell is.
+     * <p>
+     * A cell the volume only touches is reported by {@code Tetree}, {@code PyramidIndex} and {@code Prism}.
+     * {@code Octree} and {@code SFCArrayIndex} report a cell that a {@code Spatial.Cube} only touches when an entity in
+     * it reaches the cube, and not for the cell alone.
      *
      * @param volume the bounding volume
      * @return stream of nodes that intersect the volume
@@ -112,10 +119,10 @@ public interface SpatialIndex<Key extends SpatialKey<Key>, ID extends EntityID, 
     // ===== Entity Management =====
 
     /**
-     * Find the minimum enclosing node for a volume
+     * The smallest occupied node whose cell holds the whole of the volume's bounding box.
      *
      * @param volume the volume to enclose
-     * @return the minimum enclosing node, or null if not found
+     * @return the node of the finest level whose cell holds the box, or null if no occupied node's cell does
      */
     SpatialNode<Key, ID> enclosing(Spatial volume);
 
@@ -129,7 +136,8 @@ public interface SpatialIndex<Key extends SpatialKey<Key>, ID extends EntityID, 
     SpatialNode<Key, ID> enclosing(Tuple3i point, byte level);
 
     /**
-     * Find all entities within a bounding region
+     * Find all entities within a bounding region: an entity with bounds whose box meets it, and one without whose
+     * position is in it.
      *
      * @param region the bounding region
      * @return list of entity IDs in the region
@@ -150,7 +158,8 @@ public interface SpatialIndex<Key extends SpatialKey<Key>, ID extends EntityID, 
     void clear();
 
     /**
-     * Finalize bulk loading mode and process any deferred subdivisions.
+     * Finalize bulk loading mode and process any deferred subdivisions. The ghost update that follows runs under the
+     * write lock; when it fails, this throws with everything stored.
      */
     void finalizeBulkLoading();
 
@@ -202,7 +211,8 @@ public interface SpatialIndex<Key extends SpatialKey<Key>, ID extends EntityID, 
      * Get content for multiple entity IDs
      *
      * @param entityIds list of entity IDs
-     * @return list of content in same order (null entries for not found)
+     * @return the content of each id that is held, in the order asked: an id that is not held is left out, so the list
+     * may be shorter than the ids, and an entity that has no content gives a null entry
      */
     List<Content> getEntities(List<ID> entityIds);
 
@@ -214,12 +224,23 @@ public interface SpatialIndex<Key extends SpatialKey<Key>, ID extends EntityID, 
     Map<ID, Point3f> getEntitiesWithPositions();
 
     /**
-     * Get content for a specific entity ID
+     * Get content for a specific entity ID. This is the ambiguous lookup: null means either that the entity is not held
+     * or that it is held and has no content. A caller that must tell the two apart, or that also wants the position or
+     * the bounds, uses {@link #getEntityView}, which answers in one read.
      *
      * @param entityId the entity ID
-     * @return the content, or null if not found
+     * @return the content; null if the entity is not held, or if it is held and has no content
      */
     Content getEntity(ID entityId);
+
+    /**
+     * Get what the index holds of an entity: its content (null when it carries none), position and bounds, read together,
+     * so that all three are of one state of the entity.
+     *
+     * @param entityId the entity ID
+     * @return the view; empty if the entity is not held
+     */
+    Optional<EntityView<Content>> getEntityView(ID entityId);
 
     /**
      * Get the bounds of a specific entity
@@ -357,7 +378,8 @@ public interface SpatialIndex<Key extends SpatialKey<Key>, ID extends EntityID, 
      *
      * @param position the 3D position
      * @param level    the refinement level
-     * @param content  the content to store
+     * @param content  the content to store; may be null, which is an entity all the same: it is held, counted and
+     *                 answered by queries
      * @return the generated entity ID
      */
     ID insert(Point3f position, byte level, Content content);
@@ -365,12 +387,15 @@ public interface SpatialIndex<Key extends SpatialKey<Key>, ID extends EntityID, 
     // ===== Ray Intersection Operations =====
 
     /**
-     * Insert content with explicit entity ID
+     * Insert content with explicit entity ID. An entity already held under the id takes the position given and is filed
+     * there as well as in the nodes it is in, each listing it once; it keeps its content and, when none are given, its
+     * bounds. Use {@link #updateEntity} to move an entity.
      *
      * @param entityId the entity ID to use
      * @param position the 3D position
      * @param level    the refinement level
-     * @param content  the content to store
+     * @param content  the content to store; may be null, which is an entity all the same: it is held, counted and
+     *                 answered by queries
      */
     void insert(ID entityId, Point3f position, byte level, Content content);
 
@@ -380,7 +405,8 @@ public interface SpatialIndex<Key extends SpatialKey<Key>, ID extends EntityID, 
      * @param entityId the entity ID to use
      * @param position the 3D position
      * @param level    the refinement level
-     * @param content  the content to store
+     * @param content  the content to store; may be null, which is an entity all the same: it is held, counted and
+     *                 answered by queries
      * @param bounds   the entity bounds for spanning calculations
      */
     void insert(ID entityId, Point3f position, byte level, Content content, EntityBounds bounds);
@@ -389,11 +415,31 @@ public interface SpatialIndex<Key extends SpatialKey<Key>, ID extends EntityID, 
      * Insert multiple entities in a single batch operation. This is significantly more efficient than individual
      * insertions.
      *
+     * <p>
+     * The ghost update follows the store. It runs after the batch has let the write lock go, with two exceptions. A batch
+     * that defers subdivision ({@code deferSubdivision}) synchronizes under the lock, in its
+     * {@link #finalizeBulkLoading}, and then rebuilds the local boundary set after letting the lock go. A region of a
+     * parallel insert holds the lock through all of it. A synchronization made under the lock waits for the other ranks
+     * under it. If the tree of this index leaves its forest, or is split, while any part of the update runs without the
+     * lock, the batch cannot be taken out and <b>stands</b>: a refused update is then logged and the call returns, and
+     * any other failure is thrown with the batch still stored. A caller has no public way to detect a standing batch:
+     * what tells it apart is internal to the library.
+     *
+     * <p>
+     * With {@code deferSubdivision} the batch puts its splits off until it has stored: its own
+     * {@link #finalizeBulkLoading} makes them before this returns, under the same hold of the write lock. A batch
+     * inside the caller's own bulk load ({@link #enableBulkLoading}), whatever {@code deferSubdivision} says, returns
+     * with them outstanding: the nodes over the split threshold are not split, hold all their entities, and are queried
+     * as they are until the caller calls {@link #finalizeBulkLoading}. Nodes are also split during a load each time
+     * 10,000 of them are waiting. A batch that goes to the stack-based builder defers nothing.
+     *
      * @param positions the positions of entities to insert
      * @param contents  the contents to store (must be same length as positions)
      * @param level     the refinement level for all insertions
      * @return the generated entity IDs, the i-th for the i-th position. The list is empty when the batch goes to the
      *         stack-based builder and its configuration has {@code trackInsertedIds} off
+     * @throws RuntimeException if storing or the ghost update fails; nothing of the batch is then stored, except as
+     *                          above: what was is removed again, which change listeners see
      */
     List<ID> insertBatch(List<Point3f> positions, List<Content> contents, byte level);
 
@@ -403,10 +449,19 @@ public interface SpatialIndex<Key extends SpatialKey<Key>, ID extends EntityID, 
      * Insert multiple entities with bounds in a single batch operation. Supports entity spanning across multiple
      * nodes.
      *
+     * <p>
+     * The ghost update follows the store. It runs after the batch has let the write lock go, except for a batch that
+     * defers subdivision ({@code deferSubdivision}), whose {@link #finalizeBulkLoading} holds the lock. If the tree of
+     * this index leaves its forest, or is split, while the update runs without the lock, the batch cannot be taken out
+     * and <b>stands</b>: a refused update is then logged and the call returns, and any other failure is thrown with the
+     * batch still stored.
+     *
      * @param bounds   the bounds of entities to insert
      * @param contents the contents to store (must be same length as bounds)
      * @param level    the refinement level for all insertions
      * @return list of generated entity IDs in the same order as inputs
+     * @throws RuntimeException if storing or the ghost update fails; nothing of the batch is then stored, except as
+     *                          above: what was is removed again, which change listeners see
      */
     List<ID> insertBatchWithSpanning(List<EntityBounds> bounds, List<Content> contents, byte level);
 
@@ -422,7 +477,10 @@ public interface SpatialIndex<Key extends SpatialKey<Key>, ID extends EntityID, 
     List<ID> kNearestNeighbors(Point3f queryPoint, int k, float maxDistance);
 
     /**
-     * Look up all entities at a specific position
+     * Look up all entities at a specific position. The answer is what the cell holding the position at the given level
+     * holds: below a split node, the entities of the cell at that position further down; and, in Octree and Tetree,
+     * the entities held by a coarser node (after a merge, or after an insert at a coarser level) whose position is in
+     * the cell, or whose spanning bounds meet it.
      *
      * @param position the 3D position
      * @param level    the refinement level
@@ -530,7 +588,10 @@ public interface SpatialIndex<Key extends SpatialKey<Key>, ID extends EntityID, 
     // ===== Bulk Operations =====
 
     /**
-     * Set collision shape for an entity. If not set, AABB will be used for collision detection.
+     * Set collision shape for an entity. If not set, AABB will be used for collision detection. The shape gives the
+     * entity its box, in place of any box it had; a box given after the shape stands and moves with the entity, and one
+     * set to null stays null when it moves. Null removes the shape and the box it gave, not a box the caller gave. An
+     * entity whose box changes is filed again by it.
      *
      * @param entityId the entity ID
      * @param shape    the collision shape (null to use AABB)
@@ -558,7 +619,9 @@ public interface SpatialIndex<Key extends SpatialKey<Key>, ID extends EntityID, 
     void traverseFrom(TreeVisitor<Key, ID, Content> visitor, TraversalStrategy strategy, Key startNodeIndex);
 
     /**
-     * Traverse only nodes that intersect with the given region. Each node of the region that is not already visited
+     * Traverse the nodes of the given region. The region is cut by the range query of the volume's bounding box, which
+     * over-includes: nodes outside the volume, and outside its box, may be visited, so test entities against the region
+     * where that matters. Each node so found that is not already visited
      * as a descendant of an earlier one starts a traversal and reports its own key level as the visitor's
      * {@code level}. {@link TreeVisitor#getMaxDepth()} limits depth below each such start node, so a node pruned by
      * it can still be visited as a start of its own.

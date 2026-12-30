@@ -1,6 +1,7 @@
 package com.hellblazer.luciferase.simulation.ghost;
 
 import com.hellblazer.luciferase.common.time.TestClock;
+import com.hellblazer.luciferase.geometry.rd.RDGCoordinates;
 import com.hellblazer.luciferase.lucien.entity.EntityData;
 import com.hellblazer.luciferase.simulation.bubble.BubbleBounds;
 import com.hellblazer.luciferase.simulation.entity.StringEntityID;
@@ -8,7 +9,11 @@ import com.hellblazer.luciferase.simulation.events.EntityUpdateEvent;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import jdk.jfr.Recording;
+import jdk.jfr.consumer.RecordingFile;
 import javax.vecmath.Point3f;
+import java.io.IOException;
+import java.nio.file.Files;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -569,4 +574,44 @@ class GhostStateManagerTest {
         assertTrue(lc2.isExpired(id), "600ms: isExpired must be true");
     }
 
+    /**
+     * Containment and clamping are both decided in RDGCS, so one conversion of the extrapolated position serves both
+     * (Luciferase-8znoq.71). This runs for every ghost on every animated frame.
+     */
+    @Test
+    void clampingAPositionOutsideTheBoundsConvertsItOnce() throws IOException {
+        var id = new StringEntityID("leaving");
+        manager.updateGhost(sourceBubbleId,
+                            new EntityUpdateEvent(id, new Point3f(1f, 1f, 1f), new Point3f(1_000_000f, 0f, 0f), 1000L,
+                                                  1L));
+        var rdg = bounds.toRDG(new Point3f(100_001f, 1f, 1f));   // where 100 ms at that velocity takes it
+        assertFalse(bounds.contains(rdg));
+        var min = bounds.rdgMin();
+        var max = bounds.rdgMax();
+        var expected = bounds.toCartesian(new javax.vecmath.Point3i(Math.clamp(rdg.x, min.x, max.x),
+                                                                    Math.clamp(rdg.y, min.y, max.y),
+                                                                    Math.clamp(rdg.z, min.z, max.z)));
+
+        // toRDG is static, so the calls are counted by the JVM itself: one jdk.MethodTrace event for each
+        var file = Files.createTempFile("conversions", ".jfr");
+        try (var recording = new Recording()) {
+            recording.enable("jdk.MethodTrace")
+                     .with("filter", RDGCoordinates.class.getName() + "::toRDG");
+            recording.start();
+            var position = manager.getGhostPosition(id, 1100L);
+            recording.stop();
+            recording.dump(file);
+
+            var conversions = RecordingFile.readAllEvents(file)
+                                           .stream()
+                                           .filter(e -> e.getEventType().getName().equals("jdk.MethodTrace"))
+                                           .filter(e -> e.getThread().getJavaThreadId()
+                                                        == Thread.currentThread().threadId())
+                                           .count();
+            assertEquals(1, conversions, "conversions of the position");
+            assertEquals(new Point3f((float) expected.x, (float) expected.y, (float) expected.z), position);
+        } finally {
+            Files.delete(file);
+        }
+    }
 }

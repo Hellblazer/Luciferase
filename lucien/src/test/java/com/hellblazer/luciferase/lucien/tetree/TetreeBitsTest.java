@@ -16,6 +16,10 @@
  */
 package com.hellblazer.luciferase.lucien.tetree;
 
+import java.util.TreeSet;
+import java.util.Random;
+import java.util.List;
+import java.util.ArrayList;
 import com.hellblazer.luciferase.geometry.MortonCurve;
 import com.hellblazer.luciferase.lucien.Constants;
 import org.junit.jupiter.api.Test;
@@ -85,13 +89,62 @@ class TetreeBitsTest {
 
     @Test
     void testLowestCommonAncestorLevel_SameCoordinates() {
-        // Two tetrahedra at same logical position should have NCA at minimum level
+        // Two types on one anchor are two tetrahedra. The cube here is on the main diagonal, where each type descends
+        // from the root tree of its own type, so they meet only at the level 0 node
         int cellSize5 = Constants.lengthAtLevel((byte) 5);
         Tet tet1 = new Tet(cellSize5, cellSize5, cellSize5, (byte) 5, (byte) 0);
         Tet tet2 = new Tet(cellSize5, cellSize5, cellSize5, (byte) 5, (byte) 2);
 
         byte ncaLevel = TetreeBits.lowestCommonAncestorLevel(tet1, tet2);
-        assertEquals(5, ncaLevel); // Same position, so NCA is at their level
+        assertEquals(0, ncaLevel);
+        assertEquals(5, TetreeBits.lowestCommonAncestorLevel(tet1, tet1), "a tetrahedron meets itself at its level");
+    }
+
+    /** The oracle is the parent chain: the level at which walking up from each comes to the same tetrahedron. */
+    @Test
+    void testLowestCommonAncestorLevel_AgreesWithTheParentChain() {
+        var random = new Random(23);
+        var wrong = new ArrayList<String>();
+        var levelsMet = new TreeSet<Byte>();
+        for (int i = 0; i < 4_000; i++) {
+            var level = (byte) (1 + random.nextInt(8));
+            var other = (byte) (1 + random.nextInt(8));
+            var first = randomTet(random, level);
+            // half of the pairs share an anchor, or are a few cells apart, so that they meet below level 0
+            var second = i % 2 == 0 ? randomTet(random, other)
+                                    : new Tet(first.x(), first.y(), first.z(), level,
+                                              (byte) random.nextInt(6));
+            var expected = meetingLevel(first, second);
+            levelsMet.add(expected);
+            var found = TetreeBits.lowestCommonAncestorLevel(first, second);
+            if (found != expected) {
+                wrong.add(first + " and " + second + ": " + found + " not " + expected);
+            }
+        }
+        assertTrue(levelsMet.size() > 3, () -> "pairs meet at several levels: " + levelsMet);
+        assertEquals(List.of(), wrong.subList(0, Math.min(5, wrong.size())), wrong.size() + " wrong");
+    }
+
+    /** A tetrahedron near the origin corner, where pairs of them share ancestors at every level. */
+    private static Tet randomTet(Random random, byte level) {
+        var h = Constants.lengthAtLevel(level);
+        var cells = 1 << Math.min(level, 3);
+        return new Tet(random.nextInt(cells) * h, random.nextInt(cells) * h, random.nextInt(cells) * h, level,
+                       (byte) random.nextInt(6));
+    }
+
+    private static byte meetingLevel(Tet first, Tet second) {
+        while (first.l() > second.l()) {
+            first = first.parent();
+        }
+        while (second.l() > first.l()) {
+            second = second.parent();
+        }
+        while (first.l() > 0 && !first.equals(second)) {
+            first = first.parent();
+            second = second.parent();
+        }
+        return first.l();
     }
 
     @Test
@@ -106,9 +159,8 @@ class TetreeBitsTest {
 
         byte ncaLevel = TetreeBits.lowestCommonAncestorLevel(tet1, tet2);
 
-        // Since they have same coordinates but different types, the initial c_level is 5
-        // But if their ancestor types at level 5 are different, it should decrease
-        assertEquals(5, ncaLevel); // They're at same position, so NCA is at their level
+        // At the origin each type descends from the root tree of its own type: they meet only at the level 0 node
+        assertEquals(0, ncaLevel);
 
         // More complex case with actual coordinate differences
         int cellSize = Constants.lengthAtLevel((byte) 8);

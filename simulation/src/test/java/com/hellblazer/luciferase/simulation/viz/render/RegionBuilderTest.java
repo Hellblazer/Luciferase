@@ -540,6 +540,8 @@ class RegionBuilderTest {
             var done = new CountDownLatch(threads);
             var maxObserved = new AtomicInteger(0);
             var stopSampler = new AtomicBoolean(false);
+            var accepted = new AtomicInteger(0);
+            var unexpected = new java.util.concurrent.ConcurrentLinkedQueue<Throwable>();
 
             var sampler = new Thread(() -> {
                 while (!stopSampler.get()) {
@@ -560,13 +562,14 @@ class RegionBuilderTest {
                                 RegionBuilder.BuildType.ESVO, 1000L + id);
                             try {
                                 builder.build(req);
+                                accepted.incrementAndGet();
                             } catch (RegionBuilder.BuildQueueFullException
                                      | RegionBuilder.CircuitBreakerOpenException ignored) {
                                 // expected once the queue saturates
                             }
                         }
-                    } catch (Exception ignored) {
-                        // barrier/interrupt — irrelevant to the invariant
+                    } catch (Throwable e) {
+                        unexpected.add(e);
                     } finally {
                         done.countDown();
                     }
@@ -579,11 +582,32 @@ class RegionBuilderTest {
             assertFalse(sampler.isAlive(), "thread did not finish");
             pool.shutdownNow();
 
+            assertEquals(List.of(), List.copyOf(unexpected), "only backpressure rejections are expected");
+            assertTrue(accepted.get() > 0, "some builds must have been admitted");
             assertTrue(maxObserved.get() <= maxQueueDepth,
                        "queue depth must never exceed maxQueueDepth under concurrent submission (no TOCTOU "
                        + "overflow); observed max " + maxObserved.get() + " > " + maxQueueDepth);
             assertTrue(builder.getQueueDepth() <= maxQueueDepth, "final queue depth must be within the cap");
         }
+    }
+
+    @Test
+    void keyedBuildsAreCountedInTheMetrics() throws Exception {
+        var world = new OctreeSpatialIndexFacade(4, 8);
+        world.put(1L, new Point3f(100, 100, 100));
+        var key = world.keysContaining(new Point3f(100, 100, 100), 4, 4).iterator().next();
+
+        regionBuilder.buildKeyed(key, world, 1L).get(60, java.util.concurrent.TimeUnit.SECONDS);
+        assertEquals(1, regionBuilder.getTotalBuilds());
+        assertEquals(0, regionBuilder.getFailedBuilds());
+
+        // a key type the builder has no bounds for
+        var unknown = regionBuilder.buildKeyed(new com.hellblazer.luciferase.lucien.pyramid.PyramidKey((byte) 0, 0L, 0L),
+                                               world, 1L);
+        assertThrows(java.util.concurrent.ExecutionException.class,
+                     () -> unknown.get(60, java.util.concurrent.TimeUnit.SECONDS));
+        assertEquals(2, regionBuilder.getTotalBuilds());
+        assertEquals(1, regionBuilder.getFailedBuilds());
     }
 
     @Test
@@ -611,6 +635,8 @@ class RegionBuilderTest {
                 // Expected if queue fills
             }
         }
+
+        assertFalse(futures.isEmpty(), "at least one build must be accepted");
 
         // Wait for all builds to complete
         for (var future : futures) {
@@ -662,36 +688,32 @@ class RegionBuilderTest {
         }
     }
 
+    /**
+     * The only worker is held in a build, so close() gives up waiting and shuts the pool down hard: the running build
+     * is interrupted and the one still queued is failed. Takes the 5 s that close() waits.
+     */
     @Test
     void testClose_failsPendingBuilds() throws Exception {
         var smallBuilder = new RegionBuilder(1, 100, 10, 64);
+        var started = new CountDownLatch(1);
+        smallBuilder.afterClaimHook = () -> {
+            started.countDown();
+            try {
+                new CountDownLatch(1).await();   // until close() interrupts the worker
+            } catch (InterruptedException e) {
+                throw new IllegalStateException("interrupted by close", e);
+            }
+        };
+        var running = smallBuilder.build(request(1, true, 1));
+        assertTrue(started.await(60, TimeUnit.SECONDS), "the worker takes the first build");
+        var pending = smallBuilder.build(request(2, true, 2));
 
-        var positions = List.of(new Point3f(0.5f, 0.5f, 0.5f));
-        var bounds = new RegionBounds(0, 0, 0, 1, 1, 1);
-
-        // Submit build
-        var request = new RegionBuilder.BuildRequest(
-                new RegionId(999L, 0),
-                positions,
-                bounds,
-                0,
-                false,
-                RegionBuilder.BuildType.ESVO,
-                System.currentTimeMillis()
-        );
-
-        var future = smallBuilder.build(request);
-
-        // Close immediately
         smallBuilder.close();
 
-        // Future may complete or fail depending on timing
-        // Just verify close doesn't hang
-        try {
-            future.get(1, java.util.concurrent.TimeUnit.SECONDS);
-        } catch (Exception e) {
-            // Expected - build may fail or timeout
-        }
+        assertTrue(pending.isCompletedExceptionally(), "close() fails the build still queued");
+        var failure = assertThrows(ExecutionException.class, () -> pending.get(60, TimeUnit.SECONDS));
+        assertInstanceOf(IllegalStateException.class, failure.getCause());
+        assertThrows(ExecutionException.class, () -> running.get(60, TimeUnit.SECONDS), "the held build fails too");
     }
 
     // ===== Thread Pool Validation Tests =====
@@ -870,6 +892,8 @@ class RegionBuilderTest {
         var builder = new RegionBuilder(1, 5, 10, 64, 60_000L, 3, held);
         var first = builder.build(request(1, true, 1));
         var second = builder.build(request(2, false, 2));
+
+        assertEquals(2, builder.getQueueDepth());
 
         builder.close();   // nothing has run: the held tasks are dropped
 

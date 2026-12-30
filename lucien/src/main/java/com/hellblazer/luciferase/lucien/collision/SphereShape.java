@@ -31,12 +31,27 @@ public final class SphereShape extends CollisionShape {
 
     private final float radius;
 
+    /**
+     * @throws IllegalArgumentException if the centre or the radius is not finite, or the radius is not positive
+     */
     public SphereShape(Point3f center, float radius) {
         super(center);
+        // a part that is not finite gives contacts that are no number, or infinitely deep
+        if (!Float.isFinite(center.x) || !Float.isFinite(center.y) || !Float.isFinite(center.z)
+            || !Float.isFinite(radius)) {
+            throw new IllegalArgumentException(
+            "A sphere's centre and radius must be finite: " + center + " radius " + radius);
+        }
         if (radius <= 0) {
             throw new IllegalArgumentException("Radius must be positive");
         }
         this.radius = radius;
+    }
+
+    /** Every field as it is: a sphere moved to where nothing is finite still has a copy. */
+    private SphereShape(SphereShape original) {
+        super(original.position);
+        this.radius = original.radius;
     }
 
     @Override
@@ -67,30 +82,13 @@ public final class SphereShape extends CollisionShape {
 
     @Override
     public RayIntersectionResult intersectRay(Ray3D ray) {
-        var oc = new Vector3f();
-        oc.sub(ray.origin(), position);
-
-        var a = ray.direction().dot(ray.direction());
-        var b = 2.0f * oc.dot(ray.direction());
-        var c = oc.dot(oc) - radius * radius;
-
-        var discriminant = b * b - 4 * a * c;
-        if (discriminant < 0) {
+        var inside = RayClip.ball(ray, position, radius);
+        if (inside == null) {
             return RayIntersectionResult.noIntersection();
         }
-
-        var sqrtDiscriminant = (float) Math.sqrt(discriminant);
-        var t1 = (-b - sqrtDiscriminant) / (2 * a);
-        var t2 = (-b + sqrtDiscriminant) / (2 * a);
-
-        var t = -1f;
-        if (t1 >= 0 && t1 <= ray.maxDistance()) {
-            t = t1;
-        } else if (t2 >= 0 && t2 <= ray.maxDistance()) {
-            t = t2;
-        }
-
-        if (t < 0) {
+        // where the ray enters, or where it leaves if it starts inside
+        var t = (float) (inside[0] >= 0 ? inside[0] : inside[1]);
+        if (t < 0 || t > ray.maxDistance()) {
             return RayIntersectionResult.noIntersection();
         }
 
@@ -109,6 +107,6 @@ public final class SphereShape extends CollisionShape {
 
     @Override
     public SphereShape copy() {
-        return new SphereShape(new Point3f(position), radius);
+        return new SphereShape(this);
     }
 }

@@ -28,12 +28,15 @@ import javax.vecmath.Vector3f;
  * - 3 quadrilateral side faces
  * - 6 vertices
  * - 9 edges
- * 
+ * <p>
+ * A {@link PrismKey} describes a cell of the unit cube. The two-argument methods take a ray in those coordinates; the
+ * ones with a {@code worldSize} take a ray in the coordinates of a {@code Prism} of that world size and answer in them.
+ *
  * @author hal.hildebrand
  */
 public class PrismRayIntersector {
     
-    /** Small epsilon for floating point comparisons */
+    /** A ray whose determinant with a face is this small, relative to the face's edges, is taken as parallel to it. */
     private static final float EPSILON = 1e-6f;
     
     /**
@@ -129,7 +132,7 @@ public class PrismRayIntersector {
         // Determine the actual intersection results
         if (rayStartsInside) {
             // Ray starts inside the prism
-            if (tMax > EPSILON) {
+            if (tMax >= 0) {
                 // We found an exit point
                 Point3f nearPoint = new Point3f(ray.origin());
                 Point3f farPoint = new Point3f();
@@ -158,6 +161,50 @@ public class PrismRayIntersector {
     }
     
     /**
+     * {@link #intersectRayPrism(Ray3D, PrismKey)} in the coordinates of a world of side {@code worldSize}: the ray, the
+     * distances and the points are all in them. A prism entered beyond the ray's maximum distance is not hit.
+     * <p>
+     * This answers for the prism alone, in {@code float} arithmetic: a ray in the plane of a face may go either way. An
+     * index's ray queries do not use it; they test each cell's box, grown by the point radius, and then each entity.
+     */
+    public static IntersectionResult intersectRayPrism(Ray3D ray, PrismKey prism, float worldSize) {
+        var unit = intersectRayPrism(toUnit(ray, worldSize), prism);
+        if (!unit.hit || !ray.isWithinDistance(unit.tNear * worldSize)) {
+            return new IntersectionResult();
+        }
+        return new IntersectionResult(true, unit.tNear * worldSize, unit.tFar * worldSize,
+                                      toWorld(unit.nearPoint, worldSize), toWorld(unit.farPoint, worldSize),
+                                      unit.nearFace, unit.farFace);
+    }
+
+    /** {@link #intersectRayAABB(Ray3D, PrismKey)} for a ray in the coordinates of a world of side {@code worldSize}. */
+    public static boolean intersectRayAABB(Ray3D ray, PrismKey prism, float worldSize) {
+        return intersectRayAABB(toUnit(ray, worldSize), prism);
+    }
+
+    /** {@link #findEntryExitPoints(Ray3D, PrismKey)} in the coordinates of a world of side {@code worldSize}. */
+    public static float[] findEntryExitPoints(Ray3D ray, PrismKey prism, float worldSize) {
+        var result = intersectRayPrism(ray, prism, worldSize);
+        return result.hit ? new float[] { result.tNear, result.tFar } : null;
+    }
+
+    private static Ray3D toUnit(Ray3D ray, float worldSize) {
+        if (!(worldSize > 0)) {
+            throw new IllegalArgumentException("World size must be positive: " + worldSize);
+        }
+        var origin = new Point3f(ray.origin());
+        origin.scale(1 / worldSize);
+        return new Ray3D(origin, ray.direction(),
+                         ray.isUnbounded() ? Ray3D.UNBOUNDED : ray.maxDistance() / worldSize);
+    }
+
+    private static Point3f toWorld(Point3f point, float worldSize) {
+        var world = new Point3f(point);
+        world.scale(worldSize);
+        return world;
+    }
+
+    /**
      * Test ray intersection with a triangle using Möller–Trumbore algorithm.
      * 
      * @param ray The ray
@@ -172,7 +219,8 @@ public class PrismRayIntersector {
         h.cross(ray.direction(), edge2);
         
         float a = edge1.dot(h);
-        if (Math.abs(a) < EPSILON) {
+        // relative to the edges: a fine cell's edges are so short that an absolute bound would call every ray parallel
+        if (Math.abs(a) <= EPSILON * edge1.length() * edge2.length()) {
             return Float.MAX_VALUE; // Ray is parallel to triangle
         }
         

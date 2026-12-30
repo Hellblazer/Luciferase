@@ -266,6 +266,19 @@ public class CheckpointBandwidthTest {
         byte[] baseCompressed = compress(OptimizedCheckpointSerializer.serialize(baseCheckpoint));
         byte[] deltaCompressed = compress(OptimizedCheckpointSerializer.serialize(deltaCheckpoint));
 
+        // What a delta encoder would have to carry: the 100 changed entities and no others survive the round trip
+        var base = OptimizedCheckpointSerializer.deserialize(OptimizedCheckpointSerializer.serialize(baseCheckpoint));
+        var next = OptimizedCheckpointSerializer.deserialize(OptimizedCheckpointSerializer.serialize(deltaCheckpoint));
+        var changed = next.entities.entrySet()
+                                   .stream()
+                                   .filter(e -> e.getValue().x != base.entities.get(e.getKey()).x)
+                                   .map(Map.Entry::getKey)
+                                   .collect(java.util.stream.Collectors.toSet());
+        assertEquals(java.util.stream.IntStream.range(0, 100)
+                                               .mapToObj(n -> "E" + n)
+                                               .collect(java.util.stream.Collectors.toSet()),
+                     changed);
+
         System.out.println("=== Delta Checkpoint Analysis ===");
         System.out.println("Base checkpoint: " + baseCompressed.length / 1024.0 + " KB (compressed)");
         System.out.println("Delta checkpoint (10% changed): " + deltaCompressed.length / 1024.0 + " KB (compressed)");

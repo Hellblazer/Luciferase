@@ -29,6 +29,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.*;
+import java.util.stream.Collectors;
 
 /**
  * Parallel 2:1 balance violation detector using virtual threads.
@@ -158,8 +159,8 @@ public class ParallelViolationDetector<Key extends SpatialKey<Key>, ID extends E
 
         log.debug("Detected {} violations across {} chunks", violations.size(), chunks.size());
 
-        // Return aggregated results
-        return new ArrayList<>(violations);
+        // Two ghost elements of one cell in two chunks find the same pair; findViolations reports a pair once
+        return violations.stream().distinct().collect(Collectors.toCollection(ArrayList::new));
     }
 
     /**

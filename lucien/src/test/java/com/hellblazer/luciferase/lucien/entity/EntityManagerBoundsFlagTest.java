@@ -22,7 +22,9 @@ import org.junit.jupiter.api.Test;
 
 import javax.vecmath.Point3f;
 import java.lang.reflect.Modifier;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -69,6 +71,26 @@ class EntityManagerBoundsFlagTest {
         viaShape.createOrUpdateEntity(id, "c", new Point3f(0, 0, 0), null);
         viaShape.setEntityCollisionShape(id, new SphereShape(new Point3f(0, 0, 0), 1f));
         assertTrue(viaShape.mayHaveBoundedEntities(), "setEntityCollisionShape");
+    }
+
+    /**
+     * The undo of a failed batch writes the bounds back without {@code setEntityBounds}: the bounds listeners, which
+     * forget what an index's nodes hold of the old bounds, hear of it all the same.
+     */
+    @Test
+    void theBoundsListenersHearOfBoundsPutBack() {
+        var id = new LongEntityID(1);
+        var before = new EntityBounds(new Point3f(0, 0, 0), new Point3f(1, 1, 1));
+        manager.createOrUpdateEntity(id, "a", new Point3f(0, 0, 0), before);
+        var records = manager.recordsOf(id);
+        manager.setEntityBounds(id, new EntityBounds(new Point3f(0, 0, 0), new Point3f(5, 5, 5)));
+        var told = new ArrayList<LongEntityID>();
+        manager.addBoundsListener(told::add);
+
+        manager.restoreEntity(id, records);
+
+        assertEquals(before.getMax(), manager.getEntityBounds(id).getMax(), "put back");
+        assertEquals(List.of(id), told);
     }
 
     /**

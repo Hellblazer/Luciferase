@@ -14,7 +14,9 @@ import com.hellblazer.luciferase.simulation.von.Manager;
 import javax.vecmath.Point3d;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -138,14 +140,11 @@ class ManagerLifecycleTest {
     }
 
     /**
-     * Test that shutdown with timeout doesn't block indefinitely.
-     * <p>
-     * Validates:
-     * - Timeout mechanism works
-     * - Graceful degradation if components don't stop quickly
-     * - Manager doesn't hang on slow components
+     * Test that shutdown returns and leaves no bubble behind. The stop timeout itself is exercised with a slow
+     * component in {@code LifecycleCoordinatorTest}.
      */
     @Test
+    @Timeout(value = 60, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
     void testGracefulShutdownWithTimeout() {
         // Given: Manager with bubbles
         var bubble1 = manager.createBubble();
@@ -154,16 +153,27 @@ class ManagerLifecycleTest {
         var bubble2 = manager.createBubble();
         addEntities(bubble2, new Point3f(150.0f, 150.0f, 150.0f), 5);
 
-        // When: Close with timeout measurement
-        var startTime = System.currentTimeMillis();
         manager.close();
-        var duration = System.currentTimeMillis() - startTime;
 
-        // Then: Shutdown completes in reasonable time (under 10 seconds)
-        assertThat(duration).isLessThan(10000L);
         assertThat(manager.size()).isEqualTo(0);
+        assertThat(manager.getBubble(bubble1.id())).isNull();
+        assertThat(manager.getBubble(bubble2.id())).isNull();
+    }
 
-        log.info("testGracefulShutdownWithTimeout: Shutdown completed in {}ms", duration);
+    /**
+     * Wall-clock half of {@link #testGracefulShutdownWithTimeout()}.
+     */
+    @Test
+    @Tag("performance")
+    void gracefulShutdownCompletesWithinTenSeconds() {
+        addEntities(manager.createBubble(), new Point3f(50.0f, 50.0f, 50.0f), 5);
+        addEntities(manager.createBubble(), new Point3f(150.0f, 150.0f, 150.0f), 5);
+
+        var start = System.nanoTime();
+        manager.close();
+        var duration = (System.nanoTime() - start) / 1_000_000;
+
+        assertThat(duration).isLessThan(10000L);
     }
 
     /**

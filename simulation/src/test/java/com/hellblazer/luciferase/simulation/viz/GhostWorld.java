@@ -51,6 +51,13 @@ final class GhostWorld {
     private GhostWorld() {
     }
 
+    /** A simulation whose bubbles exchange ghosts, as bubbles in different processes do; the demo's share one index. */
+    static PredatorPreyGridSimulation exchanging(PredatorPreyGridSimulation.Config config) {
+        var sim = new PredatorPreyGridSimulation(config);
+        sim.setSensing(PredatorPreyGridSimulation.Sensing.EXCHANGED);
+        return sim;
+    }
+
     static Tet tet(TetreeKey<?> key) {
         return Tet.tetrahedron(key);
     }

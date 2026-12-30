@@ -28,6 +28,12 @@ message RefinementResponse {
     repeated lucien.ghost.GhostElement ghost_elements = 5;
     bool needs_further_refinement = 6;
     int64 timestamp = 7;
+  // Set by a responder whose elements are everything it holds in every cell it was asked about. A requester that reads
+  // the flag and every element retires each ghost of the responder's rank that it held in those cells, or below one,
+  // and that is not listed there; a ghost the answer lists in its own cell stays. An answer without the flag, as from
+  // a responder that predates it, retires only a ghost it supersedes: one in a cell that strictly contains one where
+  // the answer places the same entity, and that the answer does not also list in its own cell.
+  bool complete = 8;
 }
 
 // Balance coordination request
@@ -73,6 +79,8 @@ message ViolationBatch {
     int32 round_number = 3;
     repeated BalanceViolation violations = 4;
     int64 timestamp = 5;
+    // Ranks the sender's violations may be short of: it, or a rank whose batch reached it, did not hear from them
+    repeated int32 missing_ranks = 6;
 }
 
 // Acknowledgment for violation batch reception

@@ -146,6 +146,14 @@ class SingleBubbleAutonomyTest {
             prevClock = currentClock;
         }
 
+        // and time does move: a stopped clock is monotonic too
+        var deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(60);
+        var start = prevTime;
+        while (controller.getSimulationTime() <= start && System.nanoTime() < deadline) {
+            Thread.onSpinWait();
+        }
+        assertTrue(controller.getSimulationTime() > start, "simulation time advances");
+
         controller.stop();
     }
 
@@ -154,11 +162,36 @@ class SingleBubbleAutonomyTest {
      */
     @Test
     void testIndependentControllers() throws InterruptedException {
-        var bubble1 = UUID.randomUUID();
-        var bubble2 = UUID.randomUUID();
+        var controller1 = new RealTimeController(UUID.randomUUID(), "bubble-1", 1000);
+        var controller2 = new RealTimeController(UUID.randomUUID(), "bubble-2", 500);
 
-        var controller1 = new RealTimeController(bubble1, "bubble-1", 1000);
-        var controller2 = new RealTimeController(bubble2, "bubble-2", 500); // Half the speed
+        controller1.start();
+        controller2.start();
+        var deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(60);
+        while ((controller1.getSimulationTime() == 0 || controller2.getSimulationTime() == 0)
+               && System.nanoTime() < deadline) {
+            Thread.sleep(5);
+        }
+        controller1.stop();
+        var stoppedAt = controller1.getSimulationTime();
+        var other = controller2.getSimulationTime();
+        assertTrue(stoppedAt > 0, "Controller 1 should have advanced");
+        assertTrue(other > 0, "Controller 2 should have advanced");
+
+        // stopping one leaves the other running
+        while (controller2.getSimulationTime() == other && System.nanoTime() < deadline) {
+            Thread.sleep(5);
+        }
+        assertTrue(controller2.getSimulationTime() > other, "Controller 2 runs on");
+        assertEquals(stoppedAt, controller1.getSimulationTime(), "Controller 1 stays stopped");
+        controller2.stop();
+    }
+
+    @Test
+    @Tag("performance")
+    void testControllerTickRatesKeepTheirRatio() throws InterruptedException {
+        var controller1 = new RealTimeController(UUID.randomUUID(), "bubble-1", 1000);
+        var controller2 = new RealTimeController(UUID.randomUUID(), "bubble-2", 500); // Half the speed
 
         controller1.start();
         controller2.start();
@@ -170,10 +203,6 @@ class SingleBubbleAutonomyTest {
 
         controller1.stop();
         controller2.stop();
-
-        // Assert: Both advanced
-        assertTrue(time1 > 0, "Controller 1 should have advanced");
-        assertTrue(time2 > 0, "Controller 2 should have advanced");
 
         // Assert: Controller 1 ticked approximately twice as fast as controller 2
         var ratio = (double) time1 / time2;
@@ -192,13 +221,13 @@ class SingleBubbleAutonomyTest {
         controller.start();
 
         // Wait for some ticks
-        try {
-            Thread.sleep(50);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
+        var deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(60);
+        while (controller.getLamportClock() == 0 && System.nanoTime() < deadline) {
+            Thread.onSpinWait();
         }
 
         var localClock = controller.getLamportClock();
+        assertTrue(localClock > 0, "the controller ticks");
 
         // Simulate receiving remote event with higher clock
         var remoteClock = localClock + 100;

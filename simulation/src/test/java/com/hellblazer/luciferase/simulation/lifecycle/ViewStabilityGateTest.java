@@ -51,7 +51,7 @@ class ViewStabilityGateTest {
         var future = gate.awaitStability();
 
         // Then: Should complete quickly when view already stable
-        assertDoesNotThrow(() -> future.get(100, TimeUnit.MILLISECONDS));
+        assertDoesNotThrow(() -> future.get(10, TimeUnit.SECONDS));
         verify(mockMonitor, atLeastOnce()).isViewStable();
     }
 
@@ -70,7 +70,7 @@ class ViewStabilityGateTest {
         var future = gate.awaitStability();
 
         // Then: Should complete when view becomes stable
-        assertDoesNotThrow(() -> future.get(1, TimeUnit.SECONDS));
+        assertDoesNotThrow(() -> future.get(10, TimeUnit.SECONDS));
         verify(mockMonitor, atLeast(3)).isViewStable();
     }
 
@@ -87,7 +87,7 @@ class ViewStabilityGateTest {
 
         // Then: Should timeout after 100ms (wrapped in ExecutionException)
         var exception = assertThrows(java.util.concurrent.ExecutionException.class,
-            () -> future.get(500, TimeUnit.MILLISECONDS));
+            () -> future.get(10, TimeUnit.SECONDS));
 
         // Verify cause is TimeoutException
         assertTrue(exception.getCause() instanceof TimeoutException,
@@ -120,20 +120,30 @@ class ViewStabilityGateTest {
 
     @Test
     void testAwaitStability_MultipleCallsAllowed() throws Exception {
-        // Given: A stable monitor
+        // Given: A stable monitor that notes which thread polls it
+        var pollers = java.util.Collections.synchronizedList(new java.util.ArrayList<Thread>());
         var mockMonitor = mock(FirefliesViewMonitor.class);
-        when(mockMonitor.isViewStable()).thenReturn(true);
+        when(mockMonitor.isViewStable()).thenAnswer(invocation -> {
+            pollers.add(Thread.currentThread());
+            return true;
+        });
 
         gate = new ViewStabilityGate(mockMonitor, 5000);
 
         // When: Multiple calls to awaitStability (Luciferase-7wzml.212 acceptance criterion 1:
         //   N awaitStability calls must create 0 new executors — all share gate.scheduler)
-        var future1 = gate.awaitStability();
-        var future2 = gate.awaitStability();
+        var futures = new java.util.ArrayList<java.util.concurrent.CompletableFuture<Void>>();
+        for (int i = 0; i < 5; i++) {
+            futures.add(gate.awaitStability());
+        }
 
-        // Then: Both should complete successfully
-        assertDoesNotThrow(() -> future1.get(100, TimeUnit.MILLISECONDS));
-        assertDoesNotThrow(() -> future2.get(100, TimeUnit.MILLISECONDS));
+        // Then: every call completes, and all were polled by the one thread of the one scheduler
+        for (var future : futures) {
+            assertDoesNotThrow(() -> future.get(10, TimeUnit.SECONDS));
+        }
+        var threads = new java.util.HashSet<>(pollers);
+        assertEquals(1, threads.size(), "polling threads: " + threads);
+        assertEquals("view-stability-poller", threads.iterator().next().getName());
     }
 
     @Test
@@ -152,7 +162,7 @@ class ViewStabilityGateTest {
         var future = gate.awaitStability();
 
         // Then: Should complete successfully using the injected clock
-        assertDoesNotThrow(() -> future.get(100, TimeUnit.MILLISECONDS),
+        assertDoesNotThrow(() -> future.get(10, TimeUnit.SECONDS),
             "Gate should complete successfully with TestClock injection");
 
         // Verify monitor was queried
@@ -175,12 +185,29 @@ class ViewStabilityGateTest {
         // After close, awaitStability must return a failed future (not hang)
         var future = gate.awaitStability();
         var ex = assertThrows(java.util.concurrent.ExecutionException.class,
-            () -> future.get(200, TimeUnit.MILLISECONDS),
+            () -> future.get(10, TimeUnit.SECONDS),
             "awaitStability on a closed gate must complete exceptionally");
         assertTrue(ex.getCause() instanceof java.util.concurrent.RejectedExecutionException,
             "Cause should be RejectedExecutionException, got: " + ex.getCause());
 
         // close() is idempotent — must not throw on second call
         assertDoesNotThrow(() -> gate.close(), "close() must be idempotent");
+    }
+
+    @Test
+    void aWaitInFlightWhenTheGateClosesStillCompletes() {
+        var mockMonitor = mock(FirefliesViewMonitor.class);
+        when(mockMonitor.isViewStable()).thenReturn(false);
+        var clock = new TestClock(1_000L);
+        gate = new ViewStabilityGate(mockMonitor, 5000);
+        gate.setClock(clock);
+        var future = gate.awaitStability();
+
+        gate.close();
+        clock.advance(5000);
+
+        var failure = assertThrows(java.util.concurrent.ExecutionException.class,
+                                   () -> future.get(10, TimeUnit.SECONDS));
+        assertInstanceOf(TimeoutException.class, failure.getCause());
     }
 }

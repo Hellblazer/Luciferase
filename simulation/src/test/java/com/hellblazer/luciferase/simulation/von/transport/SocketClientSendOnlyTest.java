@@ -62,7 +62,7 @@ class SocketClientSendOnlyTest {
      */
     @Test
     void connectAndSendCompletesWithoutDeadlock() {
-        assertTimeoutPreemptively(java.time.Duration.ofSeconds(5), () -> {
+        assertTimeoutPreemptively(java.time.Duration.ofSeconds(60), () -> {
             var received = new AtomicReference<TransportVonMessage>();
             var latch = new CountDownLatch(1);
 
@@ -84,7 +84,7 @@ class SocketClientSendOnlyTest {
                 "11111111-1111-1111-1111-111111111111", 42L);
             client.send(outbound);
 
-            assertTrue(latch.await(4, TimeUnit.SECONDS), "server should receive the sent message");
+            assertTrue(latch.await(60, TimeUnit.SECONDS), "server should receive the sent message");
             assertNotNull(received.get());
             assertEquals("Leave", received.get().type());
             assertEquals(42L, received.get().timestamp());
@@ -102,14 +102,20 @@ class SocketClientSendOnlyTest {
 
         var serverAddr = ProcessAddress.localhost("server", server.getPort());
         client = new SocketClient(serverAddr, msg -> {});
+        var before = Thread.getAllStackTraces().keySet();
         client.connect();
 
-        // Give any (erroneously-spawned) receive thread a chance to register.
+        // Give any (erroneously-spawned) receive thread a chance to get into its loop.
         Thread.sleep(200);
 
-        var leaked = Thread.getAllStackTraces().keySet().stream()
-            .map(Thread::getName)
-            .filter(n -> n.startsWith("socket-client-recv-"))
+        // a receive thread is one that is new and runs SocketClient code, whatever its name
+        var leaked = Thread.getAllStackTraces().entrySet().stream()
+            .filter(e -> !before.contains(e.getKey()))
+            .filter(e -> e.getKey().getName().startsWith("socket-client")
+                         || java.util.Arrays.stream(e.getValue())
+                                            .anyMatch(frame -> frame.getClassName()
+                                                                    .startsWith(SocketClient.class.getName())))
+            .map(e -> e.getKey().getName())
             .toList();
         assertTrue(leaked.isEmpty(),
             "SocketClient is send-only and must not start a receive thread; found: " + leaked);

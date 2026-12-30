@@ -203,6 +203,39 @@ class GridMultiBubbleSimulationTest {
         sim.close();
     }
 
+    /**
+     * The velocity a behaviour returns goes into the entity's record, where the other behaviours read it: a prey tells
+     * from a hunter's record that it is coming.
+     */
+    @Test
+    void testTheVelocityGoesIntoTheRecord() {
+        var config = GridConfiguration.square(2, 100f);
+        var drift = new javax.vecmath.Vector3f(3f, 2f, 0f);
+        var behavior = new FlockingBehavior() {
+            @Override
+            public javax.vecmath.Vector3f computeVelocity(String entityId, javax.vecmath.Point3f position,
+                                                          javax.vecmath.Vector3f velocity,
+                                                          com.hellblazer.luciferase.simulation.bubble.EnhancedBubble bubble,
+                                                          float deltaTime) {
+                return new javax.vecmath.Vector3f(drift);
+            }
+        };
+        try (var sim = new GridMultiBubbleSimulation(config, 50, WorldBounds.DEFAULT, behavior)) {
+            sim.tick();
+            sim.tick();
+            int records = 0;
+            for (int row = 0; row < config.rows(); row++) {
+                for (int col = 0; col < config.columns(); col++) {
+                    for (var record : sim.getBubble(new BubbleCoordinate(row, col)).getAllEntityRecords()) {
+                        assertEquals(drift, record.velocity(), record.id());
+                        records++;
+                    }
+                }
+            }
+            assertEquals(50, records, "every entity was looked at");
+        }
+    }
+
     @Test
     void testCustomBehavior() {
         var config = GridConfiguration.square(2, 100f);

@@ -87,5 +87,6 @@ public class TetChildVsBeySubdivisionTest {
         }
         
         System.out.println("\nCoordinate systems are " + (same ? "IDENTICAL" : "DIFFERENT"));
+        org.junit.jupiter.api.Assertions.assertArrayEquals(t8Coords, subCoords);
     }
 }

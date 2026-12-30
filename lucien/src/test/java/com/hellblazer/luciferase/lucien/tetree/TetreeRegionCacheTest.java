@@ -71,7 +71,8 @@ class TetreeRegionCacheTest {
         cache.precomputeRegion(bounds, level);
 
         var key = cache.getCachedKey(x, y, z, level, type);
-        assertNotNull(key, "coord within 12-bit range must remain cacheable after fix");
+        assertEquals(new Tet(x, y, z, level, type).tmIndex(), key,
+                     "coord within 12-bit range must remain cacheable after fix");
     }
 
     /**

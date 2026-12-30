@@ -43,7 +43,7 @@ class PredatorPreyGridGhostOrderTest {
 
     /** 90 prey placed with a seeded stream around the cube's diagonal, where all six leaves meet, sensing and holding still. */
     private static Observed scripted(Consumer<PredatorPreyGridSimulation> setup) {
-        try (var sim = new PredatorPreyGridSimulation(GhostWorld.EMPTY)) {
+        try (var sim = GhostWorld.exchanging(GhostWorld.EMPTY)) {
             setup.accept(sim);
             var sensing = new GhostWorld.Sensing(GhostWorld.PREY_RADIUS);
             sim.bindBehavior(EntityType.PREY, sensing);
@@ -87,7 +87,7 @@ class PredatorPreyGridGhostOrderTest {
     private record Run(List<String> digests, int splits, int collapses, long ghostsHeldTotal) {}
 
     private static Run trajectory(int ticks, Consumer<PredatorPreyGridSimulation> setup) {
-        try (var sim = new PredatorPreyGridSimulation(PredatorPreyGridSimulationTest.SMALL)) {
+        try (var sim = GhostWorld.exchanging(PredatorPreyGridSimulationTest.SMALL)) {
             setup.accept(sim);
             var digests = new ArrayList<String>();
             long held = 0;
@@ -130,8 +130,8 @@ class PredatorPreyGridGhostOrderTest {
     @Test
     void ghostsChangeTheTrajectoryAndASwitchedOffRunRepeats() {
         var on = trajectory(60, sim -> { });
-        var off = trajectory(60, sim -> sim.setGhostsEnabled(false));
-        var offAgain = trajectory(60, sim -> sim.setGhostsEnabled(false));
+        var off = trajectory(60, sim -> sim.setSensing(PredatorPreyGridSimulation.Sensing.OWN_BUBBLE));
+        var offAgain = trajectory(60, sim -> sim.setSensing(PredatorPreyGridSimulation.Sensing.OWN_BUBBLE));
         assertEquals(0, off.ghostsHeldTotal());
         assertEquals(off.digests(), offAgain.digests(), "switched off, the run is repeatable");
         assertNotEquals(on.digests(), off.digests(), "with ghosts the entities near a face sense each other and move differently");

@@ -33,12 +33,14 @@ import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiFunction;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -253,6 +255,50 @@ class FineGrainedLockingContractTest {
         var replacement = locking.acquireReadLock(4L); // as new, and as unwritten, as the one that is gone
         assertFalse(locking.validateOptimisticLock(4L, orphaned.getStamp()), "a replacement does not vouch");
         assertTrue(locking.validateOptimisticLock(4L, replacement.getStamp()));
+    }
+
+    /**
+     * One optimistic read is overtaken before its stamp is named: a writer goes through and a second read is named. The
+     * late naming of the first must not displace the second.
+     */
+    @Test
+    void anOvertakenOptimisticReadDoesNotDisplaceALaterOne() {
+        var later = new AtomicReference<FineGrainedLockingStrategy.LockResult>();
+        var overtake = new AtomicBoolean(true);
+        var config = FineGrainedLockingStrategy.highConcurrencyConfig().withDeadlockDetection(false);
+        var locking = new FineGrainedLockingStrategy<LongEntityID, String>(
+        new Octree<>(new SequentialLongIDGenerator()), config, clock) {
+            @Override
+            void beforeNaming() {
+                if (overtake.getAndSet(false)) {
+                    executeWrite(3L, () -> null);
+                    later.set(acquireReadLock(3L));
+                }
+            }
+        };
+
+        var first = locking.acquireReadLock(3L);
+
+        assertTrue(locking.validateOptimisticLock(3L, later.get().getStamp()), "nothing was written since the read");
+        assertFalse(locking.validateOptimisticLock(3L, first.getStamp()), "a writer has been through");
+    }
+
+    /** An interrupted thread is refused the lock and stays interrupted. */
+    @Test
+    void anInterruptedAcquisitionLeavesTheThreadInterrupted() {
+        var locking = locking(FineGrainedLockingStrategy.defaultConfig().withDeadlockDetection(false));
+        List<Supplier<FineGrainedLockingStrategy.LockResult>> acquisitions = List.of(
+        () -> locking.acquireReadLock(3L), () -> locking.acquireWriteLock(3L));
+
+        for (var acquisition : acquisitions) {
+            Thread.currentThread().interrupt();
+            var result = acquisition.get();
+
+            assertTrue(Thread.interrupted(), "the interrupt is kept"); // and cleared for the next round
+            assertFalse(result.isSuccess());
+            assertInstanceOf(InterruptedException.class, result.getError());
+        }
+        assertTrue(writeLockIsFree(locking, 3L));
     }
 
     /**

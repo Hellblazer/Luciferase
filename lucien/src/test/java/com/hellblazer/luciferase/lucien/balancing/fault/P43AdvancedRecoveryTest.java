@@ -739,6 +739,8 @@ class P43AdvancedRecoveryTest {
 
         var modificationCount = new AtomicInteger(0);
 
+        // A handler delivers events only once it is started
+        sharedHandler.start();
         // Subscribe to handler changes
         sharedHandler.subscribeToChanges(event -> modificationCount.incrementAndGet());
 
@@ -770,8 +772,11 @@ class P43AdvancedRecoveryTest {
         assertRecovered(result2, "Recovery 2 should succeed");
 
         // And: Handler should have processed modifications
-        assertTrue(modificationCount.get() >= 0,
-            "Handler should process concurrent modifications");
+        // Each partition is announced once, when the first markHealthy registers it; marking a healthy one again
+        // changes nothing
+        assertEquals(2, modificationCount.get(), "Handler should announce each partition exactly once");
+        assertEquals(PartitionStatus.HEALTHY, sharedHandler.checkHealth(partitionId));
+        assertEquals(PartitionStatus.HEALTHY, sharedHandler.checkHealth(partition2));
     }
 
     // ==================== Test Helper Classes ====================

@@ -53,6 +53,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -557,7 +558,9 @@ class KnnCacheCorrectnessTest {
             for (var region : new float[] { 2000f, 1_500_000f }) {
                 var index = kind.create();
                 if (stackBuilt) {
-                    index.configureBulkOperations(BulkOperationConfig.highPerformance().withStackBuilderThreshold(100));
+                    index.configureBulkOperations(BulkOperationConfig.highPerformance()
+                                                                     .withStackBasedBuilder(true)
+                                                                     .withStackBuilderThreshold(100));
                 }
                 Map<Id, Point3f> live = new LinkedHashMap<>();
                 var points = IntStream.range(0, 1200).mapToObj(i -> randomPoint(random, region)).toList();
@@ -927,6 +930,8 @@ class KnnCacheCorrectnessTest {
         resume.countDown();
         reader.join(10_000);
         writer.join(10_000);
+        assertFalse(reader.isAlive(), "the reader did not finish");
+        assertFalse(writer.isAlive(), "the writer did not finish");
 
         assertNull(failure.get());
         assertEquals(List.of(old), answer.get());
@@ -962,6 +967,8 @@ class KnnCacheCorrectnessTest {
         resume.countDown();
         writer.join(10_000);
         reader.join(10_000);
+        assertFalse(writer.isAlive(), "the writer did not finish");
+        assertFalse(reader.isAlive(), "the reader did not finish");
 
         assertNull(failure.get());
         assertEquals(List.of(mover), answer.get());

@@ -339,17 +339,36 @@ public class CommitteeServiceImplTest {
         StubViewMonitor(com.hellblazer.delos.cryptography.Digest viewId) {
             super(new StubMembershipView());
             this.viewId = viewId;
+            this.installed = new com.hellblazer.luciferase.simulation.delos.MembershipView.InstalledView<>(viewId, java.util.Set.of());
         }
 
         @Override
         public com.hellblazer.delos.cryptography.Digest getCurrentViewId() {
             return viewId;
         }
+
+        // a new object each time the view is set, as an announcement makes one
+        private volatile com.hellblazer.luciferase.simulation.delos.MembershipView.InstalledView<Object> installed;
+
+        @Override
+        public com.hellblazer.luciferase.simulation.delos.MembershipView.InstalledView<?> installedView() {
+            return installed;
+        }
     }
 
     private static class StubMembershipView
         implements com.hellblazer.luciferase.simulation.delos.MembershipView<
             com.hellblazer.delos.membership.Member> {
+        @Override
+        public InstalledView<com.hellblazer.delos.membership.Member> installedView() {
+            return null;  // this double announces no view
+        }
+
+        @Override
+        public boolean identifiesViews() {
+            return false;
+        }
+
         @Override public void addListener(java.util.function.Consumer listener) {}
         @Override
         public java.util.stream.Stream<com.hellblazer.delos.membership.Member> getMembers() {

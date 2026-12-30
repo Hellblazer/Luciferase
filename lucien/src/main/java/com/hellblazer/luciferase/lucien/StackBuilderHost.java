@@ -66,4 +66,15 @@ public interface StackBuilderHost<Key extends SpatialKey<Key>, ID extends Entity
 
     /** Maximum entities per node before subdivision triggers. */
     int getMaxEntitiesPerNode();
+
+    /** Whether the index splits a full node into children; a flat or fixed-level index does not. */
+    boolean splitsNodes();
+
+    /**
+     * Make a tree of what a build stored: every node from {@code startLevel} down to each of the {@code storedAt} keys
+     * exists and is marked split, and a split node passes the entities it holds down to its children.
+     *
+     * @return the number of nodes created
+     */
+    int connectToTree(java.util.Collection<Key> storedAt, byte startLevel);
 }

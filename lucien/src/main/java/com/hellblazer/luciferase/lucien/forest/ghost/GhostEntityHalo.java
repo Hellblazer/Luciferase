@@ -34,14 +34,12 @@ public final class GhostEntityHalo<ID extends EntityID, Content> {
     private final long         timestamp;
 
     /**
-     * Create a halo stamped with the current time from {@link Clock#system()} (Luciferase-55pi: replaces a
-     * direct {@code System.currentTimeMillis()} call, honouring the no-raw-wall-clock contract). For
-     * deterministic tests, use the {@link #GhostEntityHalo(EntityID, Object, Point3f, EntityBounds, String,
-     * long) explicit-timestamp constructor}.
+     * Create a halo stamped with the current time from {@link Clock#system()}. For deterministic tests, use the
+     * {@link #GhostEntityHalo(EntityID, Object, Point3f, EntityBounds, String, Clock) clock constructor}.
      */
     public GhostEntityHalo(ID entityId, Content content, Point3f position, EntityBounds bounds,
                            String sourceTreeId) {
-        this(entityId, content, position, bounds, sourceTreeId, Clock.system().currentTimeMillis());
+        this(entityId, content, position, bounds, sourceTreeId, Clock.system());
     }
 
     /**

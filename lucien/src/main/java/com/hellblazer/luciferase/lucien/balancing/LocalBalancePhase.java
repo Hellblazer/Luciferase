@@ -35,15 +35,14 @@ import java.util.Objects;
  *
  * <p>This phase:
  * <ol>
- *   <li>Uses {@link TreeBalancer} to balance each tree in the forest independently</li>
+ *   <li>Uses {@link TreeBalancer} to balance each tree in the forest independently, passing over split trees and
+ *       trees that have left the forest</li>
  *   <li>Tracks metrics for round timing and refinements</li>
- *   <li>Extracts boundary ghost elements for subsequent exchange</li>
  * </ol>
+ * It extracts no boundary ghosts yet: {@link #extractBoundaryGhosts} returns an empty list.
  *
  * <p>The local balance phase operates entirely within a single partition,
  * requiring no inter-partition communication.
- *
- * <p><b>TDD RED PHASE</b>: This is a skeleton implementation that compiles but does NOT work yet.
  *
  * @param <Key> the spatial key type
  * @param <ID> the entity ID type
@@ -122,10 +121,25 @@ public class LocalBalancePhase<Key extends SpatialKey<Key>, ID extends EntityID,
             // Only proceed if there are trees to balance
             if (!trees.isEmpty()) {
                 for (var treeNode : trees) {
+                    // A split tree's entities are in its children, and its index takes no writes
+                    if (treeNode.isSubdivided()) {
+                        continue;
+                    }
                     var spatialIndex = treeNode.getSpatialIndex();
 
                     // Rebalance the tree directly (AbstractSpatialIndex provides this method)
-                    var rebalanceResult = spatialIndex.rebalanceTree();
+                    TreeBalancer.RebalancingResult rebalanceResult;
+                    try {
+                        rebalanceResult = spatialIndex.rebalanceTree();
+                    } catch (IllegalStateException e) {
+                        // A tree removed, merged away or split since the listing has an index that takes no writes
+                        if (forest.getTree(treeNode.getTreeId()) == treeNode && !treeNode.isSubdivided()) {
+                            throw e;
+                        }
+                        log.warn("Tree {} is not balanced: it has been removed or split since the trees were listed",
+                                 treeNode.getTreeId(), e);
+                        continue;
+                    }
 
                     // Track refinements
                     if (rebalanceResult.successful()) {
@@ -162,7 +176,8 @@ public class LocalBalancePhase<Key extends SpatialKey<Key>, ID extends EntityID,
         } catch (Exception e) {
             log.error("Local balance phase failed", e);
             var duration = since(startTime);
-            return new LocalBalanceResult(false, 0, duration);
+            // the trees balanced before the failure stay balanced
+            return new LocalBalanceResult(false, refinementsApplied, duration);
         }
     }
 

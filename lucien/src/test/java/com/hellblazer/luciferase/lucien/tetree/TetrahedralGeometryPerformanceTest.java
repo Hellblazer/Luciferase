@@ -59,7 +59,7 @@ public class TetrahedralGeometryPerformanceTest {
     void setUp() {
         random = new Random(42);
         testRays = generateTestRays(RAY_COUNT);
-        testTetIndices = generateTestTetIndices(TET_COUNT);
+        testTetIndices = generateTestTetIndices(random, TET_COUNT);
     }
 
     @Test
@@ -128,7 +128,8 @@ public class TetrahedralGeometryPerformanceTest {
         return rays;
     }
 
-    private List<TetreeKey<? extends TetreeKey<?>>> generateTestTetIndices(int count) {
+    /** Package visible: TetrahedralGeometryInputTest builds these keys in the default run. */
+    static List<TetreeKey<? extends TetreeKey<?>>> generateTestTetIndices(Random random, int count) {
         var indices = new ArrayList<TetreeKey<? extends TetreeKey<?>>>(count);
 
         // Generate tetrahedra at various levels

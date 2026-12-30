@@ -170,13 +170,11 @@ public final class ESVOOpenCLRenderer extends AbstractOpenCLRenderer<ESVONodeUni
     protected void uploadDataBuffers(ESVOOctreeData data) {
         // Release old buffers if they exist
         if (clNodeBuffer != 0) {
-            clReleaseMemObject(clNodeBuffer);
-            untrackRawHandle(clNodeBuffer);
+            releaseRawBuffer(clNodeBuffer);
             clNodeBuffer = 0;
         }
         if (clFarPointerBuffer != 0) {
-            clReleaseMemObject(clFarPointerBuffer);
-            untrackRawHandle(clFarPointerBuffer);
+            releaseRawBuffer(clFarPointerBuffer);
             clFarPointerBuffer = 0;
         }
 
@@ -276,6 +274,9 @@ public final class ESVOOpenCLRenderer extends AbstractOpenCLRenderer<ESVONodeUni
         // (a tree of no node is uploaded as one node of zeros)
         kernel.setIntArg(8, Math.max(1, nodeCount));
         kernel.setIntArg(9, uploadedFarCount);
+
+        // arg 10: the rays, so that a work item past the last one returns at once
+        kernel.setIntArg(10, rayCount);
     }
 
     @Override
@@ -370,13 +371,11 @@ public final class ESVOOpenCLRenderer extends AbstractOpenCLRenderer<ESVONodeUni
             cpuNormalBuffer = null;
         }
         if (clNodeBuffer != 0) {
-            clReleaseMemObject(clNodeBuffer);
-            untrackRawHandle(clNodeBuffer);
+            releaseRawBuffer(clNodeBuffer);
             clNodeBuffer = 0;
         }
         if (clFarPointerBuffer != 0) {
-            clReleaseMemObject(clFarPointerBuffer);
-            untrackRawHandle(clFarPointerBuffer);
+            releaseRawBuffer(clFarPointerBuffer);
             clFarPointerBuffer = 0;
         }
     }

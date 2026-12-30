@@ -316,16 +316,14 @@ public class PreyBehavior implements EntityBehavior {
             buffers.current().put(entityId, new Vector3f(velocity));
         }
 
-        // Everything sensed, in id order: every sum below runs in an order that does not depend on the store.
-        var neighbors = perception.withinRadius(predatorDetectionRadius);
+        // The nearest prey and every hunter, in id order: every sum below runs in an order that does not depend on the store.
+        var neighbors = perception.nearestAndOthers(EntityType.PREY, DemoScale.NEIGHBOURS, attractionRadius,
+                                                    predatorDetectionRadius);
 
-        float attractionSq = attractionRadius * attractionRadius;
         float sensingSq = predatorDetectionRadius * predatorDetectionRadius;
         var nearest = new EnhancedBubble.EntityRecord[DemoScale.NEIGHBOURS];
         var nearestSq = new float[DemoScale.NEIGHBOURS];
         int count = 0;
-        // The other prey near it, however many: what its chance of a young one falls with.
-        int crowd = 0;
 
         float fleeX = 0, fleeY = 0, fleeZ = 0, threat = 0;
         float predatorSq = Float.MAX_VALUE;
@@ -341,15 +339,8 @@ public class PreyBehavior implements EntityBehavior {
             float dz = position.z - at.z;
             float distSq = dx * dx + dy * dy + dz * dz;
             if (content == EntityType.PREY) {
-                if (distSq >= attractionSq || other.id().equals(entityId)) {
-                    continue;
-                }
-                crowd++;
-                if (count == nearest.length && distSq >= nearestSq[count - 1]) {
-                    continue;
-                }
                 // Kept nearest first; at an equal distance the lower id, which came first, stays ahead.
-                int slot = count < nearest.length ? count++ : count - 1;
+                int slot = count++;
                 while (slot > 0 && nearestSq[slot - 1] > distSq) {
                     nearest[slot] = nearest[slot - 1];
                     nearestSq[slot] = nearestSq[slot - 1];
@@ -557,10 +548,17 @@ public class PreyBehavior implements EntityBehavior {
             }
         }
         perception.remember(BehaviourMemory.of(null, secondHand, burst, recovery));
-        if (perception.hasMemory() && crowd < ecology.preyBirthCrowd()
-            && perception.chance(BIRTH_SALT)
-               < ecology.preyBirthChance() * (1.0f - (float) crowd / ecology.preyBirthCrowd())) {
-            perception.intend(new Intent.Birth());
+        // Its chance of a young one falls with the other prey near it, however many. They are counted only when it would
+        // have one were it alone, which is seldom.
+        if (perception.hasMemory()) {
+            double chance = perception.chance(BIRTH_SALT);
+            if (chance < ecology.preyBirthChance()) {
+                int crowd = perception.countCloserThan(EntityType.PREY, attractionRadius);
+                if (crowd < ecology.preyBirthCrowd()
+                    && chance < ecology.preyBirthChance() * (1.0f - (float) crowd / ecology.preyBirthCrowd())) {
+                    perception.intend(new Intent.Birth());
+                }
+            }
         }
 
         Steering.avoidWalls(want, position, velocity, worldBounds, WALL_MARGIN);

@@ -40,30 +40,18 @@ class GCPauseMeasurementTest {
 
     @Test
     void testGCPauseMeasurement_StartStop() {
-        // Given: Fresh GC pause measurement
+        var clock = new TestClock(0);
         var measurement = new GCPauseMeasurement();
+        measurement.setClock(clock);
+        assertEquals(0, measurement.getDurationMs(), "not started");
 
-        // When: Start measurement
         measurement.start();
+        clock.advance(100);
+        assertEquals(100, measurement.getDurationMs(), "the time since the start");
 
-
-        // When: Wait a bit
-        try {
-            Thread.sleep(100);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        }
-
-        // Then: Duration should increase
-        var durationBeforeStop = measurement.getDurationMs();
-        assertTrue(durationBeforeStop >= 90, "Duration should be at least ~100ms, got: " + durationBeforeStop);
-
-        // When: Stop measurement
         measurement.stop();
-
-        // Then: Final duration should be recorded
-        var finalDuration = measurement.getDurationMs();
-        assertTrue(finalDuration >= durationBeforeStop, "Duration should not decrease");
+        clock.advance(50);
+        assertEquals(100, measurement.getDurationMs(), "the final duration is recorded at the stop");
     }
 
     @Test
@@ -88,8 +76,10 @@ class GCPauseMeasurementTest {
         var measurement = new GCPauseMeasurement();
 
         // When: Stop without starting
-        // Then: Should not throw
+        // Then: Should not throw, and nothing was measured
         assertDoesNotThrow(measurement::stop, "Stop without start should not throw");
+        assertEquals(0, measurement.getPauseCount());
+        assertEquals(0, measurement.getDurationMs());
     }
 
     /**
@@ -123,29 +113,18 @@ class GCPauseMeasurementTest {
 
     @Test
     void testGCPauseMeasurement_DurationTracking() {
-        // Given: Fresh measurement
+        var clock = new TestClock(5_000L);
         var measurement = new GCPauseMeasurement();
+        measurement.setClock(clock);
 
-        // When: Start and wait
         measurement.start();
-        var durationAfterStart = measurement.getDurationMs();
-
-        try {
-            Thread.sleep(200);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        }
-
-        var durationAfterWait = measurement.getDurationMs();
+        assertEquals(0, measurement.getDurationMs());
+        clock.advance(200);
+        assertEquals(200, measurement.getDurationMs());
+        clock.advance(50);
+        assertEquals(250, measurement.getDurationMs(), "the duration goes on while measuring");
         measurement.stop();
-        var finalDuration = measurement.getDurationMs();
-
-        // Then: Durations should be monotonically increasing
-        assertTrue(durationAfterStart <= durationAfterWait,
-            "Duration should increase during measurement");
-        assertTrue(durationAfterWait <= finalDuration,
-            "Final duration should be at least wait duration");
-        assertTrue(finalDuration >= 190, "Final duration should be ~200ms, got: " + finalDuration);
+        assertEquals(250, measurement.getDurationMs());
     }
 
     private static final long STEP_MS = 25;
@@ -329,19 +308,14 @@ class GCPauseMeasurementTest {
     @Test
     void testGCPauseMeasurement_CustomPollInterval() {
         // Given: Measurement with 5ms poll interval
+        var clock = new TestClock(0);
         var measurement = new GCPauseMeasurement(5);
+        measurement.setClock(clock);
         measurement.start();
-
-        try {
-            Thread.sleep(100);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        }
-
+        clock.advance(100);
         measurement.stop();
 
-        // Then: Should complete without error
-        assertTrue(measurement.getDurationMs() >= 95, "Duration should reflect polling interval");
+        assertEquals(100, measurement.getDurationMs(), "the duration does not depend on the poll interval");
     }
 
     @Test

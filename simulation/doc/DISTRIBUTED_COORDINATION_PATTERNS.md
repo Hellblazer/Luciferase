@@ -36,6 +36,8 @@ Guidelines drawn from these classes:
 - Mark getters `@NonEvent`.
 - Read time through an injected `Clock` (section 4).
 
+A polling or ticking chain of events is stopped through `tick/EventChain`, one per start. The stop raises the chain's flag; `SimulationBubble` and `BucketScheduler` then wait, on a lock of their own, for the event in flight. The Prime-Mover controller is left running, because a controller stopped and started again can lose events or run two at once (`EventChain`'s javadoc). Whoever made the controller stops it, once, and only where the stop cannot catch an event: after the chain's last event has been evaluated, or, for `SimulationBubble`, while the stopped run's next tick is queued and more than a second off. `SimulationBubble.shutdown()` and `VolumeAnimator.close()` leave that to a thread of their own when they cannot do it within their wait. `BucketScheduler` is given its controller and never stops it. `CrossProcessMigration.stop()` stops its controller only once every event posted to it has been evaluated, and leaves it running otherwise. `tick/ControllerTime` keeps a restarted chain's controller time from falling back; `BucketScheduler` and `SimulationBubble` use it.
+
 ---
 
 ## 2. Membership from Fireflies

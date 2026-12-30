@@ -202,8 +202,10 @@ class SimpleFaultHandlerClockTest {
 
     @Test
     void notifyRecoveryComplete_failure_timestampFromClock() {
+        handler.registerRecovery(pid, new NoOpRecoveryImpl());
         handler.markHealthy(pid);
         handler.reportPartitionFailed(pid);
+        handler.initiateRecovery(pid).join();
         events.clear();
 
         clock.setTime(6_000L);

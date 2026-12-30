@@ -220,6 +220,38 @@ edit "$SP" "</profiles>" "<profile><id>ci-batch-2</id><build><plugins><plugin>
 printf '  test-sim2:\n    steps:\n      - run: ./mvnw -batch-mode surefire:test -pl simulation -Pci-batch-2 --file pom.xml\n' >> "$W"
 expect "test covered by a second batch passes" 0 "$D"
 
+# --- check 17: a one-JVM batch (Luciferase-ut59r) --------------------------------
+# onejvm NAME : a fixture whose ci-batch-5 holds consensus/choam and pins one surefire JVM
+onejvm() {
+  new "$1"; mkdir -p "$S/consensus/choam"; echo 'class CTest {}' > "$S/consensus/choam/CTest.java"
+  edit "$SP" "</profiles>" "<profile><id>ci-batch-5</id><build><plugins><plugin>
+<artifactId>maven-surefire-plugin</artifactId>
+<configuration><forkCount>1</forkCount>
+<includes><include>**/consensus/choam/**/*Test.java</include></includes></configuration>
+</plugin></plugins></build></profile></profiles>"
+  printf '  test-sim2:\n    steps:\n      - run: ./mvnw -batch-mode surefire:test -pl simulation -Pci-batch-5 --file pom.xml\n' >> "$W"
+  cat > "$D/lists.json" <<'X'
+{"exclusions": [["p/integration/multiprocess/MpTest.java", "failsafe only", "Luciferase-1.1"]], "unnamed": [],
+ "one_jvm": [["ci-batch-5", "**/consensus/choam/**/*Test.java", "clusters share the CPUs", "Luciferase-1.2"]]}
+X
+}
+onejvm one;     expect "a pinned one-JVM batch passes" 0 "$D" "one-jvm test files=1"
+onejvm nopin;   edit "$SP" "<forkCount>1</forkCount>" ""
+expect "the pin removed fails" 1 "$D" "'ci-batch-5' .*must pin <forkCount>1</forkCount>.*found none"
+onejvm four;    edit "$SP" "<forkCount>1</forkCount>" "<forkCount>4</forkCount>"
+expect "four forks fails" 1 "$D" "must pin <forkCount>1</forkCount>.*found 4"
+onejvm prop;    edit "$SP" "<forkCount>1</forkCount>" '<forkCount>${test.forks}</forkCount>'
+expect "a property in place of the pin fails" 1 "$D" "must pin <forkCount>1</forkCount>"
+onejvm cmt;     edit "$SP" "<forkCount>1</forkCount>" "<!-- <forkCount>1</forkCount> -->"
+expect "a commented-out pin fails" 1 "$D" "found none"
+onejvm renamed; edit "$SP" "<id>ci-batch-5</id>" "<id>ci-batch-6</id>"; edit "$W" "-Pci-batch-5" "-Pci-batch-6"
+expect "the one-JVM profile gone fails" 1 "$D" "'ci-batch-5', which simulation/pom.xml has no profile for"
+onejvm moved;   edit "$SP" "<include>**/consensus/choam/**/*Test.java</include>" "<include>**/none/**/*Test.java</include>"
+edit "$SP" "<include>**/bubble/**/*Test.java</include>" "<include>**/bubble/**/*Test.java</include><include>**/consensus/choam/**/*Test.java</include>"
+expect "its classes moved to another batch fails" 1 "$D" "CTest.java' must run in 'ci-batch-5'.*selected by ci-batch-1"
+onejvm gone;    rm "$S/consensus/choam/CTest.java"
+expect "a one-JVM glob that matches nothing fails" 1 "$D" "matches no simulation test file"
+
 # --- batch profile invocation ---------------------------------------------------
 new nopf;      edit "$W" " -Pci-batch-1 --file" " --file"
 expect "batch profile never invoked fails" 1 "$D" "ci-batch-1"
@@ -968,7 +1000,7 @@ new nosim;     rm -rf "$D/simulation/src"
 expect "no simulation tests is exit 2" 2 "$D" "sim tests"
 new nopkgfiles; rm -rf "$D/alpha/src" "$D/simulation/src"
 expect "no test files to package-check is exit 2" 2 "$D" "pkg files"
-# --- failure kind 17: a GPU-gated test class the weekly GPU job neither runs nor names (Luciferase-8znoq.71) ---
+# --- failure kind 18: a GPU-gated test class the weekly GPU job neither runs nor names (Luciferase-8znoq.71) ---
 # gpu_module DIR: a render module, in the -pl list, with one plain test.
 gpu_module() {
   edit "$1/pom.xml" "<module>beta</module>" "<module>beta</module>

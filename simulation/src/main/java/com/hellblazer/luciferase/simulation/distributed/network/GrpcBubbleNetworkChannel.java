@@ -13,11 +13,13 @@ import com.hellblazer.luciferase.lucien.distributed.migration.proto.MigrationRes
 
 // Domain event classes
 import com.hellblazer.luciferase.simulation.causality.EntityMigrationState;
+import com.hellblazer.luciferase.common.concurrent.LoggedTask;
 import com.hellblazer.luciferase.common.grpc.GrpcCredentialFactory;
 import com.hellblazer.luciferase.common.grpc.GrpcServerHardening;
 import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.lucien.distributed.TlsTransport;
 import com.hellblazer.luciferase.lucien.distributed.TransportSecurity;
+import com.hellblazer.luciferase.lucien.internal.DelegatingClock;
 import com.hellblazer.luciferase.lucien.internal.TimingClocks;
 import com.hellblazer.luciferase.simulation.events.EntityDepartureEvent;
 import com.hellblazer.luciferase.simulation.events.EntityRollbackEvent;
@@ -40,6 +42,8 @@ import java.io.IOException;
 import java.util.ArrayDeque;
 import java.util.Deque;
 import java.util.Map;
+import java.util.Queue;
+import java.util.Random;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.*;
@@ -95,7 +99,11 @@ public class GrpcBubbleNetworkChannel implements BubbleNetworkChannel, AutoClose
     private final Map<UUID, Throttle> refusals = new ConcurrentHashMap<>();
     // Confirmed departures nobody has answered yet: close() answers them
     private final Set<CompletableFuture<Boolean>> pending = ConcurrentHashMap.newKeySet();
+    // Sends waiting out the simulated latency, in the order they were made
+    private final Queue<DelayedSend> delayedSends = new ConcurrentLinkedQueue<>();
     private volatile boolean closed;
+    // Held while a channel is made and while closed is set, so that close() sees every channel there will be
+    private final Object channelLock = new Object();
     // Incoming departures taken or being taken, by source, entity and lamportClock, which a retry repeats exactly
     private final Map<String, CompletableFuture<Boolean>> arrivals = new ConcurrentHashMap<>();
     // The ones taken, oldest first, with when they may be forgotten
@@ -141,7 +149,10 @@ public class GrpcBubbleNetworkChannel implements BubbleNetworkChannel, AutoClose
     // Optional simulation parameters (for backward compatibility with FakeNetworkChannel)
     private volatile long networkLatencyMs = 0;
     private volatile double packetLossRate = 0.0;
+    private final Random lossRandom = new Random();
     private volatile Clock clock = Clock.system();
+    // what a channel is built with, so that setClock reaches the channels already cached
+    private final Clock channelClock = new DelegatingClock(() -> clock);
 
     public GrpcBubbleNetworkChannel() {
         // allowPlaintext defaults to false; callers must opt in via setAllowPlaintext(true)
@@ -295,7 +306,16 @@ public class GrpcBubbleNetworkChannel implements BubbleNetworkChannel, AutoClose
 
     @Override
     public void registerNode(UUID nodeId, String nodeAddress) {
-        nodeAddresses.put(nodeId, nodeAddress);
+        var previous = nodeAddresses.put(nodeId, nodeAddress);
+        consecutiveFailures.remove(nodeId); // whatever failed was the previous registration
+        if (previous != null && !previous.equals(nodeAddress)) {
+            // The pooled channel goes to the old address; calls in flight on it finish, later ones open a new one.
+            // The address is put first, so a channel being made now either reads it or is the one removed here
+            var stale = remoteChannels.remove(nodeId);
+            if (stale != null) {
+                stale.shutdown();
+            }
+        }
         log.debug("Registered remote node: {} at {}", nodeId, nodeAddress);
     }
 
@@ -332,12 +352,15 @@ public class GrpcBubbleNetworkChannel implements BubbleNetworkChannel, AutoClose
             warnThrottled(targetNodeId, "Target node {} unreachable", targetNodeId);
             return false;
         }
+        if (lost("EntityDepartureEvent", targetNodeId)) {
+            return false;
+        }
 
         try {
             var protoEvent = convertToProto(event);
 
             // Async RPC with bounded transient-failure retry (Luciferase-0frcy.23).
-            sendWithRetry("EntityDepartureEvent", targetNodeId, 0, observer ->
+            sendAfterLatency("EntityDepartureEvent", targetNodeId, observer ->
                 BubbleMigrationServiceGrpc.newStub(getOrCreateChannel(targetNodeId))
                     .withDeadlineAfter(DEFAULT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
                     .initiateMigration(protoEvent, observer),
@@ -451,6 +474,76 @@ public class GrpcBubbleNetworkChannel implements BubbleNetworkChannel, AutoClose
     }
 
     /**
+     * The first attempt of a send: at once, or once the simulated latency has passed. The caller is not held. The
+     * latency applies once to a send, not again to its retries, and not to the peer's answer.
+     * <p>
+     * A delayed send is made by the retry scheduler when the latency has passed, or by {@link #deliverPending} once
+     * the clock says it has, whichever comes first. {@link #close()} drops what is still held.
+     *
+     * @throws RejectedExecutionException if the send would be delayed and the channel is closed
+     */
+    @SuppressWarnings("rawtypes")
+    private void sendAfterLatency(String label, UUID peerId, java.util.function.Consumer<StreamObserver> rpc,
+                                  java.util.function.Consumer<Object> onNext, Runnable onGiveUp) {
+        var latency = networkLatencyMs;
+        if (latency == 0) {
+            sendWithRetry(label, peerId, 0, rpc, onNext, onGiveUp);
+            return;
+        }
+        var held = new DelayedSend(clock.currentTimeMillis() + latency, () -> {
+            try {
+                sendWithRetry(label, peerId, 0, rpc, onNext, onGiveUp);
+            } catch (RuntimeException e) {
+                errorThrottled(peerId, "Failed to send {} to {}", label, peerId, e);
+                onGiveUp.run();
+            } catch (Error e) {
+                onGiveUp.run();     // the Error is logged by the task around this
+                throw e;
+            }
+        });
+        delayedSends.add(held);
+        try {
+            retryScheduler.schedule(new LoggedTask("Delayed send of " + label + " to " + peerId, log,
+                                                   () -> release(held)), latency, TimeUnit.MILLISECONDS);
+        } catch (RejectedExecutionException closing) {
+            delayedSends.remove(held);
+            throw closing;
+        }
+    }
+
+    /**
+     * Make a held send, once: taking it off the queue is the claim. One that falls due once close() has begun is
+     * dropped; close() answers a confirmed one with false.
+     */
+    private void release(DelayedSend held) {
+        if (delayedSends.remove(held) && !closed) {
+            held.send.run();
+        }
+    }
+
+    /** Make the held sends whose latency has passed by this channel's clock. */
+    @Override
+    public void deliverPending() {
+        var now = clock.currentTimeMillis();
+        for (var held : delayedSends) {
+            if (now - held.dueMs >= 0) {
+                release(held);
+            }
+        }
+    }
+
+    /** A send waiting out the simulated latency; identified by itself, not by its contents. */
+    private static final class DelayedSend {
+        final long     dueMs;
+        final Runnable send;
+
+        DelayedSend(long dueMs, Runnable send) {
+            this.dueMs = dueMs;
+            this.send = send;
+        }
+    }
+
+    /**
      * Dispatch an async unary RPC and retry transient failures (UNAVAILABLE / DEADLINE_EXCEEDED)
      * with exponential backoff up to {@link #MAX_RPC_RETRIES} (Luciferase-0frcy.23). Non-transient
      * failures and exhausted retries are logged at error level and reported to {@code onGiveUp}. The boolean
@@ -491,14 +584,17 @@ public class GrpcBubbleNetworkChannel implements BubbleNetworkChannel, AutoClose
                     warnThrottled(peerId, "Transient failure sending {} to {} (attempt {}/{}, {}); retrying in {}ms",
                                   label, peerId, attempt + 1, MAX_RPC_RETRIES, code, backoff);
                     try {
-                        retryScheduler.schedule(() -> {
+                        retryScheduler.schedule(new LoggedTask("Retry of " + label + " to " + peerId, log, () -> {
                             try {
                                 sendWithRetry(label, peerId, attempt + 1, rpc, onNext, onGiveUp);
                             } catch (RuntimeException e) {
                                 log.error("Failed to send {} to {}: the retry could not be made", label, peerId, e);
                                 onGiveUp.run();
+                            } catch (Error e) {
+                                onGiveUp.run();     // the Error is logged by the task around this
+                                throw e;
                             }
-                        }, backoff, TimeUnit.MILLISECONDS);
+                        }), backoff, TimeUnit.MILLISECONDS);
                     } catch (RejectedExecutionException rejected) {
                         log.warn("Retry scheduler unavailable (shutting down) for {} to {}", label, peerId);
                         onGiveUp.run();
@@ -526,8 +622,15 @@ public class GrpcBubbleNetworkChannel implements BubbleNetworkChannel, AutoClose
 
     @Override
     public boolean sendViewSynchronyAck(UUID sourceNodeId, ViewSynchronyAck event) {
+        if (closed) {
+            warnThrottled(sourceNodeId, "Channel closed: view synchrony ack to node {} not sent", sourceNodeId);
+            return false;
+        }
         if (!isNodeReachable(sourceNodeId)) {
             log.warn("Source node {} unreachable", sourceNodeId);
+            return false;
+        }
+        if (lost("ViewSynchronyAck", sourceNodeId)) {
             return false;
         }
 
@@ -535,7 +638,7 @@ public class GrpcBubbleNetworkChannel implements BubbleNetworkChannel, AutoClose
             var protoAck = convertToProto(event);
 
             // Async RPC with bounded transient-failure retry (Luciferase-0frcy.23).
-            sendWithRetry("ViewSynchronyAck", sourceNodeId, 0, observer ->
+            sendAfterLatency("ViewSynchronyAck", sourceNodeId, observer ->
                 BubbleMigrationServiceGrpc.newStub(getOrCreateChannel(sourceNodeId))
                     .withDeadlineAfter(DEFAULT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
                     .acknowledgeViewSynchrony(protoAck, observer),
@@ -553,8 +656,15 @@ public class GrpcBubbleNetworkChannel implements BubbleNetworkChannel, AutoClose
 
     @Override
     public boolean sendEntityRollback(UUID targetNodeId, EntityRollbackEvent event) {
+        if (closed) {
+            warnThrottled(targetNodeId, "Channel closed: rollback to node {} not sent", targetNodeId);
+            return false;
+        }
         if (!isNodeReachable(targetNodeId)) {
             log.warn("Target node {} unreachable", targetNodeId);
+            return false;
+        }
+        if (lost("EntityRollbackEvent", targetNodeId)) {
             return false;
         }
 
@@ -562,7 +672,7 @@ public class GrpcBubbleNetworkChannel implements BubbleNetworkChannel, AutoClose
             var protoRollback = convertToProto(event);
 
             // Async RPC with bounded transient-failure retry (Luciferase-0frcy.23).
-            sendWithRetry("EntityRollbackEvent", targetNodeId, 0, observer ->
+            sendAfterLatency("EntityRollbackEvent", targetNodeId, observer ->
                 BubbleMigrationServiceGrpc.newStub(getOrCreateChannel(targetNodeId))
                     .withDeadlineAfter(DEFAULT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
                     .rollbackMigration(protoRollback, observer),
@@ -596,14 +706,31 @@ public class GrpcBubbleNetworkChannel implements BubbleNetworkChannel, AutoClose
     @Override
     public void setNetworkLatency(long latencyMs) {
         this.networkLatencyMs = Math.max(0, latencyMs);
-        log.debug("Network latency simulation set to {}ms (note: gRPC may not honor this exactly)",
-                 networkLatencyMs);
+        log.debug("Network latency simulation set to {}ms", networkLatencyMs);
     }
 
     @Override
     public void setPacketLoss(double lossRate) {
         this.packetLossRate = Math.max(0.0, Math.min(1.0, lossRate));
-        log.debug("Packet loss simulation set to {} (note: gRPC may not honor this)", packetLossRate);
+        log.debug("Packet loss simulation set to {}", packetLossRate);
+    }
+
+    /** Whether the simulated network loses this send: it is then not dispatched, and the caller is told false. */
+    private boolean lost(String label, UUID peerId) {
+        if (lossRandom.nextDouble() >= packetLossRate) {
+            return false;
+        }
+        log.debug("Simulated packet loss: {} to {}", label, peerId);
+        return true;
+    }
+
+    /**
+     * Seed the packet-loss draws, so that the same sends are dropped on every run.
+     *
+     * @param seed RNG seed
+     */
+    public void setSeed(long seed) {
+        lossRandom.setSeed(seed);
     }
 
     @Override
@@ -633,8 +760,8 @@ public class GrpcBubbleNetworkChannel implements BubbleNetworkChannel, AutoClose
 
     @Override
     public int getPendingMessageCount() {
-        // gRPC handles message queuing internally, so return 0
-        return 0;
+        // only what waits out the simulated latency: gRPC queues the rest itself
+        return delayedSends.size();
     }
 
     /**
@@ -648,7 +775,9 @@ public class GrpcBubbleNetworkChannel implements BubbleNetworkChannel, AutoClose
     @Override
     public void close() throws Exception {
         log.info("Shutting down gRPC channel: {}", localNodeId);
-        closed = true;
+        synchronized (channelLock) {
+            closed = true;
+        }
 
         // Deregister the JVM shutdown hook so it does not leak past close() (Luciferase-3l1b5). When close() is
         // itself running from the hook (JVM already shutting down), removeShutdownHook throws
@@ -691,6 +820,7 @@ public class GrpcBubbleNetworkChannel implements BubbleNetworkChannel, AutoClose
 
         // Shutdown retry scheduler (Luciferase-0frcy.23)
         retryScheduler.shutdownNow();
+        delayedSends.clear();    // after the scheduler stops, so that nothing new is held
 
         // Shutdown executor
         executorService.shutdown();
@@ -711,53 +841,61 @@ public class GrpcBubbleNetworkChannel implements BubbleNetworkChannel, AutoClose
     }
 
     /**
-     * Get or create a gRPC channel to the target node (connection pooling).
+     * Get or create a gRPC channel to the target node (connection pooling). A send that passed the closed check before
+     * {@link #close()} may arrive here after it: none is made then, as nothing would shut it down.
      *
-     * @throws IllegalStateException if plaintext has not been explicitly opted into and
+     * @throws IllegalStateException if this channel is closed, or if plaintext has not been explicitly opted into and
      *                               TLS is not yet configured (see Luciferase-l9dny)
      */
     private ManagedChannel getOrCreateChannel(UUID targetNodeId) {
-        return remoteChannels.computeIfAbsent(targetNodeId, nodeId -> {
-            var address = nodeAddresses.get(nodeId);
-            if (address == null) {
-                throw new IllegalStateException("No address registered for node: " + nodeId);
+        synchronized (channelLock) {
+            if (closed) {
+                throw new IllegalStateException("Channel closed: no connection to node " + targetNodeId);
             }
+            return remoteChannels.computeIfAbsent(targetNodeId, this::newChannel);
+        }
+    }
 
-            var parts = address.split(":");
-            var host = parts[0];
-            var port = Integer.parseInt(parts[1]);
+    private ManagedChannel newChannel(UUID nodeId) {
+        var address = nodeAddresses.get(nodeId);
+        if (address == null) {
+            throw new IllegalStateException("No address registered for node: " + nodeId);
+        }
 
-            // mTLS takes precedence over the plaintext opt-in (Luciferase-l9dny / RDR-023): when outbound
-            // channel credentials are configured, build a mutual-TLS channel; the server's
-            // PeerAuthInterceptor then authenticates this client's certificate identity.
-            var creds = this.channelCredentials;
-            if (creds != null) {
-                log.debug("Creating mTLS gRPC channel to {}:{}", host, port);
-                TransportSecurity.requireChannelCredentials("GrpcBubbleNetworkChannel", creds);
-                return TlsTransport.channelBuilder(host + ":" + port, creds, clock)
-                    .maxInboundMessageSize(com.hellblazer.luciferase.common.grpc.GrpcServerHardening
-                                               .DEFAULT_MAX_INBOUND_MESSAGE_BYTES)
-                    .executor(executorService)
-                    .build();
-            }
+        var parts = address.split(":");
+        var host = parts[0];
+        var port = Integer.parseInt(parts[1]);
 
-            // Client-side plaintext gate (Luciferase-7wzml.200). Passing this gate is an explicit
-            // acknowledgement that plaintext is intentional, NOT a security guarantee — configure mTLS via
-            // setCredentials(...) for authenticated transport (Luciferase-l9dny).
-            if (!allowPlaintext) {
-                throw new IllegalStateException(
-                    "transport requires either mTLS (setCredentials(...)) or an explicit plaintext "
-                    + "opt-in: call setAllowPlaintext(true) or use GrpcBubbleNetworkChannel(true). "
-                    + "Mutual TLS with peer verification (the peer is an active member; ids and ranks in requests "
-                    + "are not bound to it, Luciferase-ah3) is Luciferase-l9dny (RDR-023/RDR-005 cert plumbing).");
-            }
-
-            log.debug("Creating plaintext gRPC channel to {}:{} (opt-in)", host, port);
-            return NettyChannelBuilder.forAddress(host, port)
-                .usePlaintext()
+        // mTLS takes precedence over the plaintext opt-in (Luciferase-l9dny / RDR-023): when outbound
+        // channel credentials are configured, build a mutual-TLS channel; the server's
+        // PeerAuthInterceptor then authenticates this client's certificate identity.
+        var creds = this.channelCredentials;
+        if (creds != null) {
+            log.debug("Creating mTLS gRPC channel to {}:{}", host, port);
+            TransportSecurity.requireChannelCredentials("GrpcBubbleNetworkChannel", creds);
+            return TlsTransport.channelBuilder(host + ":" + port, creds, channelClock)
+                .maxInboundMessageSize(com.hellblazer.luciferase.common.grpc.GrpcServerHardening
+                                           .DEFAULT_MAX_INBOUND_MESSAGE_BYTES)
                 .executor(executorService)
                 .build();
-        });
+        }
+
+        // Client-side plaintext gate (Luciferase-7wzml.200). Passing this gate is an explicit
+        // acknowledgement that plaintext is intentional, NOT a security guarantee — configure mTLS via
+        // setCredentials(...) for authenticated transport (Luciferase-l9dny).
+        if (!allowPlaintext) {
+            throw new IllegalStateException(
+                "transport requires either mTLS (setCredentials(...)) or an explicit plaintext "
+                + "opt-in: call setAllowPlaintext(true) or use GrpcBubbleNetworkChannel(true). "
+                + "Mutual TLS with peer verification (the peer is an active member; ids and ranks in requests "
+                + "are not bound to it, Luciferase-ah3) is Luciferase-l9dny (RDR-023/RDR-005 cert plumbing).");
+        }
+
+        log.debug("Creating plaintext gRPC channel to {}:{} (opt-in)", host, port);
+        return NettyChannelBuilder.forAddress(host, port)
+            .usePlaintext()
+            .executor(executorService)
+            .build();
     }
 
     /**

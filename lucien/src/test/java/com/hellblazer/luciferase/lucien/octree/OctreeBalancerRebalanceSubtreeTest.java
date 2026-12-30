@@ -64,8 +64,8 @@ public class OctreeBalancerRebalanceSubtreeTest {
      *
      * <p>Additional invariants verified:
      * <ul>
-     *   <li>No empty nodes leaked into the spatial index after rebalancing (the
-     *       now-empty split parent must have been removed).</li>
+     *   <li>No empty leaf leaked into the spatial index after rebalancing: a node
+     *       that holds nothing is a split parent, kept and marked as split.</li>
      *   <li>The return value counts logical node operations (1 per split), not
      *       structural children created — so a single split of an overpopulated
      *       node into N children must return exactly 1 for that split operation
@@ -103,17 +103,23 @@ public class OctreeBalancerRebalanceSubtreeTest {
                    "rebalanceSubtree on a verifiably overpopulated node must return > 0 (got " + result + "); "
                    + "a stub-returning-0 cannot pass this check");
 
-        // No empty-node leak: every node remaining in the spatial index must hold entities.
-        // After a split the now-empty parent must have been removed — otherwise every
-        // subsequent traversal (range query, k-NN, getBalancingStats) sees phantom nodes.
+        // No empty leaf: a node that holds nothing must be a split parent. The parent stays so that an insert at its
+        // key goes down to a child; removed, it would be re-created as a leaf above the children.
         var spatialIndex = octree.getSpatialIndex();
         var emptyNodes = spatialIndex.entrySet().stream()
-                                     .filter(e -> e.getValue().getEntityCount() == 0)
+                                     .filter(e -> e.getValue().getEntityCount() == 0 && !e.getValue().hasChildren())
                                      .map(e -> e.getKey().toString())
                                      .toList();
         assertTrue(emptyNodes.isEmpty(),
-                   "Empty nodes leaked into spatial index after rebalance: " + emptyNodes
-                   + " — split parent must be removed once entities are redistributed to children");
+                   "Empty leaves in the spatial index after rebalance: " + emptyNodes);
+        var childless = spatialIndex.entrySet().stream()
+                                    .filter(e -> e.getValue().hasChildren())
+                                    .filter(e -> spatialIndex.keySet()
+                                                             .stream()
+                                                             .noneMatch(k -> e.getKey().equals(k.parent())))
+                                    .map(e -> e.getKey().toString())
+                                    .toList();
+        assertTrue(childless.isEmpty(), "Split parents with no child: " + childless);
 
         // Count-unit sanity: result is measured in logical operations (1 per SPLIT or MERGE),
         // not in child-node count.  With all 12 entities at the same point the balancer may

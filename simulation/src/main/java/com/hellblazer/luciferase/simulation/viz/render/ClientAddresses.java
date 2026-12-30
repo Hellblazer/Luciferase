@@ -30,14 +30,14 @@ import java.util.regex.Pattern;
  * Nothing here resolves a name: an address is parsed with {@link InetAddress#ofLiteral(String)} after a shape check,
  * and a string that is not a literal is not an address. Stateless apart from the proxy set; thread-safe.
  */
-final class ClientAddresses {
+public final class ClientAddresses {
     private static final Pattern IPV4_SHAPE = Pattern.compile("\\d{1,3}(\\.\\d{1,3}){3}");
     private static final Pattern IPV6_SHAPE = Pattern.compile("[0-9a-fA-F:.]+");
     private static final int LOG_TEXT_MAX = 80;
 
     private final Set<String> trusted;
 
-    ClientAddresses(Collection<String> trustedProxies) {
+    public ClientAddresses(Collection<String> trustedProxies) {
         var normalized = new HashSet<String>();
         for (var address : trustedProxies) {
             normalized.add(normalize(address));
@@ -51,7 +51,7 @@ final class ClientAddresses {
      * {@code 2130706433}, {@code [::1]}, {@code fe80::1%eth0}, {@code 1.2.3.4:5678} and names are not literals.
      * Never resolves a name. An IPv4-mapped IPv6 address ({@code ::ffff:127.0.0.1}) is its IPv4 address.
      */
-    static String normalize(String text) {
+    public static String normalize(String text) {
         if (text == null) {
             return null;
         }
@@ -74,7 +74,7 @@ final class ClientAddresses {
      * (a scoped link-local address, an unexpected socket type) is never a trusted proxy. A header with an entry that
      * does not parse is ignored in full, so a trusted proxy never lets a client name its own address with garbage.
      */
-    String clientAddress(String peer, String forwardedFor) {
+    public String clientAddress(String peer, String forwardedFor) {
         if (trusted.isEmpty() || forwardedFor == null || forwardedFor.isBlank()) {
             return peer;
         }

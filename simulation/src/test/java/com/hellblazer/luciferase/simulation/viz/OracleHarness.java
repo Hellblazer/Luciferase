@@ -31,6 +31,7 @@ import java.util.Map;
 import java.util.Random;
 import java.util.TreeMap;
 import java.util.UUID;
+import java.util.function.Consumer;
 import java.util.function.UnaryOperator;
 
 /**
@@ -480,8 +481,19 @@ final class OracleHarness {
 
     /** Runs {@code config} for {@code ticks} on the grid and on the oracle in step and compares them every tick. */
     static Result compare(String name, PredatorPreyGridSimulation.Config config, int ticks) {
-        try (var sim = new PredatorPreyGridSimulation(config)) {
+        try (var sim = GhostWorld.exchanging(config)) {
             return compare(name, sim, ticks);
+        }
+    }
+
+    /**
+     * As {@link #compare(String, PredatorPreyGridSimulation.Config, int)}, showing {@code eachTick} the grid run as it
+     * starts and after each of its ticks.
+     */
+    static Result compare(String name, PredatorPreyGridSimulation.Config config, int ticks,
+                          Consumer<PredatorPreyGridSimulation> eachTick) {
+        try (var sim = GhostWorld.exchanging(config)) {
+            return compare(name, sim, ticks, UnaryOperator.identity(), UnaryOperator.identity(), eachTick);
         }
     }
 
@@ -504,6 +516,12 @@ final class OracleHarness {
      */
     static Result compare(String name, PredatorPreyGridSimulation sim, int ticks, UnaryOperator<EntityBehavior> gridWrap,
                           UnaryOperator<EntityBehavior> oracleWrap) {
+        return compare(name, sim, ticks, gridWrap, oracleWrap, grid -> {});
+    }
+
+    private static Result compare(String name, PredatorPreyGridSimulation sim, int ticks,
+                                  UnaryOperator<EntityBehavior> gridWrap, UnaryOperator<EntityBehavior> oracleWrap,
+                                  Consumer<PredatorPreyGridSimulation> eachTick) {
         var config = sim.config();
         var initial = new ArrayList<EntityRecord>();
         for (var bubble : sim.grid().getAllBubbles()) {
@@ -536,6 +554,7 @@ final class OracleHarness {
         int pendingEvent = -1;
         int splits = 0, collapses = 0, leafCount = sim.grid().getBubbleCount();
 
+        eachTick.accept(sim);
         for (int t = 1; t <= ticks; t++) {
             // Who owns what as the tick begins: the grid run's own start-of-tick state, for counting cross-leaf sensing.
             var ownerAtStart = new HashMap<String, UUID>();
@@ -550,6 +569,7 @@ final class OracleHarness {
             }
             sim.tick();
             oracle.step();
+            eachTick.accept(sim);
 
             long tickNow = t;
             if (sim.currentTick() != oracle.tick()) {

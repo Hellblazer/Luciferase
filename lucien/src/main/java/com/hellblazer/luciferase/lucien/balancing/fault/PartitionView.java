@@ -13,7 +13,7 @@ import java.util.UUID;
  * <pre>{@code
  * PartitionView view = faultHandler.getPartitionView(partitionId);
  * if (view.status() == PartitionStatus.SUSPECTED) {
- *     long staleness = System.currentTimeMillis() - view.lastSeenMs();
+ *     long staleness = clock.currentTimeMillis() - view.lastSeenMs();
  *     if (staleness > 5000) {
  *         // Partition unresponsive for 5+ seconds
  *     }

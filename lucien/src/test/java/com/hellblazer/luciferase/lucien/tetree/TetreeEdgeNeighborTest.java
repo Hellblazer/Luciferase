@@ -120,15 +120,34 @@ public class TetreeEdgeNeighborTest {
         var tet1 = tetree.locateTetrahedron(p1, (byte) 1);
         var tetKey = tet1.tmIndex();
 
-        // Test all 6 edges (0-5)
+        // Test all 6 edges (0-5): the neighbors are the other stored tets that have both ends of the edge
+        var stored = List.of(p1, p2, p3, p4);
+        var total = 0;
         for (int edge = 0; edge < 6; edge++) {
+            var expected = storedEdgeSharers(stored, tet1, (byte) 1, edge);
             var edgeNeighbors = tetree.findEdgeNeighbors(tetKey, edge);
-            assertNotNull(edgeNeighbors, "Edge neighbors should not be null for edge " + edge);
 
-            // At minimum, neighbors should include face neighbors that share the edge
-            // Each edge is shared by 2 faces, so we expect at least those neighbors
-            assertTrue(edgeNeighbors.size() >= 0, "Should have at least some edge neighbors for edge " + edge);
+            assertEquals(expected, new HashSet<Object>(edgeNeighbors), "Edge neighbors for edge " + edge);
+            assertEquals(expected.size(), edgeNeighbors.size(), "No duplicates for edge " + edge);
+            total += edgeNeighbors.size();
         }
+        assertTrue(total > 0, "The four points share a cube, so its diagonal has neighbors");
+    }
+
+    /** The level-{@code level} tets holding one of {@code points}, other than {@code tet}, with both ends of the edge. */
+    private Set<Object> storedEdgeSharers(List<Point3f> points, Tet tet, byte level, int edge) {
+        var corners = tet.coordinates();
+        var a = corners[TetreeConnectivity.EDGE_VERTICES[edge][0]];
+        var b = corners[TetreeConnectivity.EDGE_VERTICES[edge][1]];
+        var sharers = new HashSet<Object>();
+        for (var point : points) {
+            var other = tetree.locateTetrahedron(point, level);
+            var otherCorners = java.util.Arrays.asList(other.coordinates());
+            if (!other.tmIndex().equals(tet.tmIndex()) && otherCorners.contains(a) && otherCorners.contains(b)) {
+                sharers.add(other.tmIndex());
+            }
+        }
+        return sharers;
     }
 
     @Test
@@ -209,6 +228,9 @@ public class TetreeEdgeNeighborTest {
 
     @Test
     void testEdgeNeighborsDenseConfiguration() {
+        // Nothing may split, so that every stored node is at the level queried
+        tetree = new Tetree<>(new SequentialLongIDGenerator(), 100, (byte) 10);
+
         // Create a dense configuration where many tets share edges
         // Use level 10 where cells are much smaller (2048 units)
         byte level = 10;
@@ -220,6 +242,7 @@ public class TetreeEdgeNeighborTest {
         float spacing = cellSize / 2.0f;
         float startPos = 100000; // Start far from origin to avoid boundary issues
 
+        var stored = new ArrayList<Point3f>();
         for (int x = 0; x < gridSize; x++) {
             for (int y = 0; y < gridSize; y++) {
                 for (int z = 0; z < gridSize; z++) {
@@ -227,6 +250,7 @@ public class TetreeEdgeNeighborTest {
                     float py = startPos + y * spacing;
                     float pz = startPos + z * spacing;
                     Point3f p = new Point3f(px, py, pz);
+                    stored.add(p);
                     tetree.insert(p, level, String.format("grid_%d_%d_%d", x, y, z));
                 }
             }
@@ -237,20 +261,15 @@ public class TetreeEdgeNeighborTest {
         Tet centerTet = tetree.locateTetrahedron(center, level);
         var centerKey = centerTet.tmIndex();
 
-        // In a dense configuration, we expect edge neighbors
-        int totalEdgeNeighbors = 0;
+        var total = 0;
         for (int edge = 0; edge < 6; edge++) {
+            var expected = storedEdgeSharers(stored, centerTet, level, edge);
             var neighbors = tetree.findEdgeNeighbors(centerKey, edge);
-            totalEdgeNeighbors += neighbors.size();
+
+            assertEquals(expected, new HashSet<Object>(neighbors), "Edge neighbors for edge " + edge);
+            total += neighbors.size();
         }
-
-        // With standard refinement, the edge neighbor relationships are different
-        // The test was written for Freudenthal subdivision which has different geometric properties
-        // For now, we'll just verify the method doesn't crash and returns a valid result
-        assertTrue(totalEdgeNeighbors >= 0, "Edge neighbor count should be non-negative, got: " + totalEdgeNeighbors);
-
-        // Note: With standard refinement, entities that were edge neighbors under Freudenthal
-        // subdivision may not be edge neighbors anymore due to different spatial organization
+        assertTrue(total > 0, "A dense grid puts stored tets around the central tet's edges");
     }
 
     // ===== RDR-014 Phase 1 (TDD-first, AC3/AC4): cross-level edge neighbor harness =====

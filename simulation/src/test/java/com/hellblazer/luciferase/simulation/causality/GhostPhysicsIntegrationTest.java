@@ -130,13 +130,6 @@ class GhostPhysicsIntegrationTest {
         var event = new EntityUpdateEvent(entityId, position, velocity, timestamp, 0L);
         ghostStateManager.updateGhost(sourceBubbleId, event);
 
-        // Wait for dead reckoning
-        try {
-            Thread.sleep(50);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        }
-
         // Get extrapolated position and validate against it (not original position)
         var currentTime = System.currentTimeMillis();
         var extrapolatedPosition = ghostStateManager.getGhostPosition(entityId, currentTime);
@@ -153,12 +146,6 @@ class GhostPhysicsIntegrationTest {
 
         // Trigger view change (should remove ghost)
         membershipView.triggerViewChange(List.of(new Object()), List.of());
-
-        try {
-            Thread.sleep(50);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        }
 
         // Assert: Ghost removed, metrics recorded
         assertEquals(0, ghostStateManager.getActiveGhostCount(), "Ghost should be removed after view change");
@@ -208,12 +195,6 @@ class GhostPhysicsIntegrationTest {
         }
 
         membershipView.triggerViewChange(List.of(new Object()), List.of());
-
-        try {
-            Thread.sleep(50);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        }
 
         // Assert: All ghosts removed
         assertEquals(0, ghostStateManager.getActiveGhostCount(), "All ghosts should be removed");
@@ -458,7 +439,7 @@ class GhostPhysicsIntegrationTest {
                         var event = new EntityUpdateEvent(updateId, position, vel, System.currentTimeMillis(), 0L);
                         ghostStateManager.updateGhost(sourceBubbleId, event);
                     }
-                } catch (Exception e) {
+                } catch (Throwable e) { // an assertion failure too
                     errors.incrementAndGet();
                     log.error("Thread {} error: {}", threadId, e.getMessage());
                 } finally {
@@ -468,7 +449,7 @@ class GhostPhysicsIntegrationTest {
         }
 
         // Wait for all threads
-        assertTrue(latch.await(10, TimeUnit.SECONDS), "All threads should complete");
+        assertTrue(latch.await(60, TimeUnit.SECONDS), "All threads should complete");
 
         // Assert: No errors, ghosts still exist
         assertEquals(0, errors.get(), "No errors should occur during concurrent manipulation");
@@ -479,6 +460,18 @@ class GhostPhysicsIntegrationTest {
      * Mock membership view for testing view change callbacks.
      */
     private static class MockMembershipView implements MembershipView<Object> {
+
+        private volatile InstalledView<Object> installed;
+
+        @Override
+        public InstalledView<Object> installedView() {
+            return installed;
+        }
+
+        @Override
+        public boolean identifiesViews() {
+            return false;
+        }
         private final Set<Object> members = Collections.synchronizedSet(new HashSet<>());
         private final List<java.util.function.Consumer<MembershipView.ViewChange<Object>>> listeners = new java.util.concurrent.CopyOnWriteArrayList<>();
 
@@ -507,7 +500,8 @@ class GhostPhysicsIntegrationTest {
             members.removeAll(left);
 
             // Notify listeners
-            var change = new MembershipView.ViewChange<>(joined, left);
+            installed = new InstalledView<>(null, members);
+            var change = new MembershipView.ViewChange<>(joined, left, null);
             for (var listener : listeners) {
                 listener.accept(change);
             }

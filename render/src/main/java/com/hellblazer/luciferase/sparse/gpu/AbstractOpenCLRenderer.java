@@ -94,6 +94,10 @@ public abstract class AbstractOpenCLRenderer<N extends SparseVoxelNode, D extend
     // OpenCL context (singleton)
     protected final OpenCLContext context;
 
+    // Set only once this renderer's own acquire() has returned: a failed acquire() is not counted by the context,
+    // so there is nothing to release, and releasing would take another user's reference
+    private boolean contextAcquired = false;
+
     // GPU kernel
     protected OpenCLKernel kernel;
 
@@ -208,11 +212,18 @@ public abstract class AbstractOpenCLRenderer<N extends SparseVoxelNode, D extend
     }
 
     /**
-     * Initialize the OpenCL context and compile the kernel.
+     * Initialize the OpenCL context and compile the kernel. Calling it again on an initialized renderer does nothing.
      *
-     * @throws RuntimeException if initialization fails
+     * <p>A renderer is used once. {@link #close()} disposes it, as does an initialization that throws anything, and a
+     * disposed renderer cannot be initialized again: create a new one.
+     *
+     * @throws IllegalStateException if the renderer has been disposed
+     * @throws RuntimeException if initialization fails with an exception; an {@code Error} is thrown as it is
      */
     public void initialize() {
+        if (disposed) {
+            throw new IllegalStateException(getRendererName() + " has been disposed; create a new renderer");
+        }
         if (initialized) {
             return;
         }
@@ -220,6 +231,7 @@ public abstract class AbstractOpenCLRenderer<N extends SparseVoxelNode, D extend
         try {
             // Acquire OpenCL context (increments ref count)
             context.acquire();
+            contextAcquired = true;
 
             // Compile kernel
             compileKernel();
@@ -238,12 +250,16 @@ public abstract class AbstractOpenCLRenderer<N extends SparseVoxelNode, D extend
                     getRendererName(), frameWidth, frameHeight, rayCount);
 
         } catch (Exception e) {
-            dispose();
             throw new RuntimeException("Failed to initialize OpenCL renderer", e);
+        } finally {
+            if (!initialized) {
+                dispose();
+            }
         }
     }
 
-    private void compileKernel() throws ComputeKernel.KernelCompilationException {
+    // package-private, as is allocateCommonBuffers(), so a test can run the lifecycle without a device
+    void compileKernel() throws ComputeKernel.KernelCompilationException {
         // Load kernel source
         var kernelSource = getKernelSource();
         if (kernelSource == null || kernelSource.isEmpty()) {
@@ -265,7 +281,7 @@ public abstract class AbstractOpenCLRenderer<N extends SparseVoxelNode, D extend
         }
     }
 
-    private void allocateCommonBuffers() {
+    void allocateCommonBuffers() {
         // Allocate CPU buffers
         cpuRayBuffer = memAllocFloat(rayCount * RAY_SIZE_FLOATS);
         cpuResultBuffer = memAllocFloat(rayCount * RESULT_SIZE_FLOATS);
@@ -371,6 +387,35 @@ public abstract class AbstractOpenCLRenderer<N extends SparseVoxelNode, D extend
     }
 
     /**
+     * Run the kernel on rays the caller supplies instead of a camera's, one per pixel of the frame; no image is made.
+     *
+     * @param rays six floats a ray (origin, then unit direction, in data space), {@code frameWidth * frameHeight} rays
+     */
+    public void traceRays(float[] rays) {
+        if (!initialized || disposed || !hasDataUploaded()) {
+            throw new IllegalStateException("Renderer is not initialized with data");
+        }
+        if (rays.length != rayCount * 6) {
+            throw new IllegalArgumentException("expected " + rayCount + " rays of six floats, got " + rays.length
+                                               + " floats");
+        }
+        cpuRayBuffer.clear();
+        for (int i = 0; i < rayCount; i++) {
+            cpuRayBuffer.put(rays, i * 6, 6);
+            cpuRayBuffer.put(0.001f);  // tmin
+            cpuRayBuffer.put(1000.0f); // tmax
+        }
+        cpuRayBuffer.flip();
+        try {
+            uploadRays();
+            executeKernel();
+            readResults();
+        } catch (ComputeKernel.KernelExecutionException e) {
+            throw new RuntimeException("Kernel execution failed", e);
+        }
+    }
+
+    /**
      * Generate primary rays for all pixels.
      */
     protected void generateRays(Matrix4f viewMatrix, Matrix4f projMatrix,
@@ -452,6 +497,15 @@ public abstract class AbstractOpenCLRenderer<N extends SparseVoxelNode, D extend
         rayBuffer.upload(cpuRayBuffer);
     }
 
+    /**
+     * The global work size of one frame: the rays rounded up to a multiple of {@link #LOCAL_WORK_SIZE}, so that a frame
+     * of any size runs in groups of that size. A kernel dispatched this way returns at once from a work item whose index
+     * is not below the ray count.
+     */
+    static int globalWorkSize(int rayCount) {
+        return (rayCount + LOCAL_WORK_SIZE - 1) / LOCAL_WORK_SIZE * LOCAL_WORK_SIZE;
+    }
+
     protected void executeKernel() throws ComputeKernel.KernelExecutionException {
         // Set common kernel arguments
         kernel.setBufferArg(0, rayBuffer, ComputeKernel.BufferAccess.READ);
@@ -459,9 +513,8 @@ public abstract class AbstractOpenCLRenderer<N extends SparseVoxelNode, D extend
         // Delegate to subclass for type-specific arguments
         setKernelArguments();
 
-        // Execute kernel with explicit local work size
-        long adjustedGlobal = ((rayCount + LOCAL_WORK_SIZE - 1) / LOCAL_WORK_SIZE) * LOCAL_WORK_SIZE;
-        kernel.execute((int) adjustedGlobal, 1, 1, LOCAL_WORK_SIZE, 1, 1);
+        // Work items past the last ray return at once: the kernels check their index against the ray count
+        kernel.execute(globalWorkSize(rayCount), 1, 1, LOCAL_WORK_SIZE, 1, 1);
 
         // Wait for completion
         kernel.finish();
@@ -511,10 +564,8 @@ public abstract class AbstractOpenCLRenderer<N extends SparseVoxelNode, D extend
      *
      * <p>The returned handle is recorded in the base-class tracking list so that
      * {@link #dispose()} can release it defensively even if the subclass's
-     * {@link #disposeTypeSpecificBuffers()} omits the release. Subclasses that
-     * release the handle themselves (via {@code clReleaseMemObject}) should call
-     * {@link #untrackRawHandle(long)} immediately after to avoid a double-free in
-     * {@code dispose()}.
+     * {@link #disposeTypeSpecificBuffers()} omits the release. A subclass releases
+     * the handle itself with {@link #releaseRawBuffer(long)}.
      *
      * @param data  source data
      * @param flags OpenCL buffer flags (e.g. {@code CL_MEM_READ_ONLY | CL_MEM_COPY_HOST_PTR})
@@ -551,6 +602,31 @@ public abstract class AbstractOpenCLRenderer<N extends SparseVoxelNode, D extend
             trackedRawHandles.add(clMem);
             return clMem;
         }
+    }
+
+    /**
+     * Release a raw buffer this renderer made and stop tracking it, so that {@link #dispose()} does not release it
+     * again.
+     *
+     * @param clMem raw cl_mem handle
+     */
+    protected final void releaseRawBuffer(long clMem) {
+        releaseMemObject(clMem);
+        untrackRawHandle(clMem);
+    }
+
+    /** The one call that frees a raw buffer of this renderer. A test overrides it to see what is freed. */
+    protected void releaseMemObject(long clMem) {
+        int error = clReleaseMemObject(clMem);
+        if (error != CL_SUCCESS) {
+            log.error("Error {} releasing raw buffer handle 0x{} in {}", error, Long.toHexString(clMem),
+                      getRendererName());
+        }
+    }
+
+    /** The raw cl_mem handles held now, for test assertions. */
+    protected List<Long> rawHandles() {
+        return new ArrayList<>(trackedRawHandles);
     }
 
     /**
@@ -638,7 +714,7 @@ public abstract class AbstractOpenCLRenderer<N extends SparseVoxelNode, D extend
         // ConcurrentModificationException if a release path (now or in future) untracks during cleanup.
         for (long handle : new ArrayList<>(trackedRawHandles)) {
             try {
-                clReleaseMemObject(handle);
+                releaseMemObject(handle);
                 log.debug("Defensively released tracked raw buffer handle 0x{} in {}",
                         Long.toHexString(handle), getRendererName());
             } catch (Throwable t) {
@@ -686,13 +762,14 @@ public abstract class AbstractOpenCLRenderer<N extends SparseVoxelNode, D extend
             log.error("Error freeing output image", e);
         }
 
-        // Release OpenCL context (decrements ref count) - always attempt this.
-        // context may be null in test-only instances created via the package-private
-        // (frameWidth, frameHeight, context) constructor.
-        try {
-            if (context != null) context.release();
-        } catch (Exception e) {
-            log.error("Error releasing OpenCL context", e);
+        // Release the reference this renderer took, if it took one (decrements ref count)
+        if (contextAcquired) {
+            contextAcquired = false;
+            try {
+                context.release();
+            } catch (Exception e) {
+                log.error("Error releasing OpenCL context", e);
+            }
         }
 
         disposed = true;

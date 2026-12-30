@@ -40,6 +40,21 @@ extends AbstractSpatialIndexPerformanceTest<Key, ID, Content> {
      */
     private static final byte DEFAULT_LEVEL = 14;
 
+    /**
+     * How the alternated medians of a comparison are taken: each path is warmed by {@code warmupInserts} inserts and at
+     * least {@code warmupPasses} passes, then timed {@code samples} times, each time over enough passes to insert
+     * {@code sampleInserts} entities.
+     */
+    private record Sampling(int warmupPasses, int warmupInserts, int samples, int sampleInserts) {}
+
+    /** For a comparison with a bound on it. */
+    private static final Sampling BOUNDED = new Sampling(3, 200_000, 31, 50_000);
+    /**
+     * For figures that are only printed: the weekly performance run compares a method's whole running time with its
+     * baseline entry, so this one is kept short.
+     */
+    private static final Sampling REPORTED = new Sampling(1, 20_000, 5, 10_000);
+
     // createTestContent is now abstract in parent class
 
     static Stream<Arguments> spatialDistributions() {
@@ -169,33 +184,20 @@ extends AbstractSpatialIndexPerformanceTest<Key, ID, Content> {
                 contents.add((Content) entity.content);
             }
 
-            // Run each path once unmeasured: the baseline runs first and would otherwise carry the JIT warm-up
-            // of the insert code that the later paths share, which inflates every speedup computed against it.
-            warmup(() -> {
+            // Path 1: Incremental insertion (baseline)
+            Runnable incremental = () -> {
                 SpatialIndex<Key, ID, Content> index = createSpatialIndex(DEFAULT_BOUNDS, DEFAULT_MAX_DEPTH);
                 for (TestEntity entity : entities) {
                     index.insert((ID) entity.id, entity.position, DEFAULT_LEVEL, (Content) entity.content);
                 }
-                index = createSpatialIndex(DEFAULT_BOUNDS, DEFAULT_MAX_DEPTH);
-                index.insertBatch(positions, contents, DEFAULT_LEVEL);
-            });
+            };
 
-            // Test 1: Incremental insertion (baseline)
-            PerformanceMetrics incrementalMetrics = measure("incremental_insertion_baseline", size, () -> {
-                SpatialIndex<Key, ID, Content> index = createSpatialIndex(DEFAULT_BOUNDS, DEFAULT_MAX_DEPTH);
-                for (TestEntity entity : entities) {
-                    index.insert((ID) entity.id, entity.position, DEFAULT_LEVEL, (Content) entity.content);
-                }
-            });
+            // Path 2: Basic bulk insertion
+            Runnable bulk = () -> createSpatialIndex(DEFAULT_BOUNDS, DEFAULT_MAX_DEPTH).insertBatch(positions, contents,
+                                                                                                   DEFAULT_LEVEL);
 
-            // Test 2: Basic bulk insertion
-            PerformanceMetrics bulkMetrics = measure("bulk_insertion_basic", size, () -> {
-                SpatialIndex<Key, ID, Content> index = createSpatialIndex(DEFAULT_BOUNDS, DEFAULT_MAX_DEPTH);
-                index.insertBatch(positions, contents, DEFAULT_LEVEL);
-            });
-
-            // Test 3: Optimized bulk insertion with pre-allocation
-            PerformanceMetrics optimizedBulkMetrics = measure("bulk_insertion_optimized", size, () -> {
+            // Path 3: Optimized bulk insertion with pre-allocation
+            Runnable optimized = () -> {
                 SpatialIndex<Key, ID, Content> index = createSpatialIndex(DEFAULT_BOUNDS, DEFAULT_MAX_DEPTH);
                 // Enable optimizations if supported by AbstractSpatialIndex
                 if (index instanceof final AbstractSpatialIndex<Key, ID, Content> abstractIndex) {
@@ -203,26 +205,36 @@ extends AbstractSpatialIndexPerformanceTest<Key, ID, Content> {
                     abstractIndex.preAllocateAdaptive(positions.subList(0, Math.min(1000, size)), size, DEFAULT_LEVEL);
                 }
                 index.insertBatch(positions, contents, DEFAULT_LEVEL);
-            });
+            };
 
-            // Test 4: Parallel bulk insertion for large datasets
-            PerformanceMetrics parallelMetrics = null;
-            if (size >= 10000) {
-                parallelMetrics = measure("bulk_insertion_parallel", size, () -> {
-                    SpatialIndex<Key, ID, Content> index = createSpatialIndex(DEFAULT_BOUNDS, DEFAULT_MAX_DEPTH);
-                    try {
-                        if (index instanceof final AbstractSpatialIndex<Key, ID, Content> abstractIndex) {
-                            abstractIndex.insertBatchParallel(positions, contents, DEFAULT_LEVEL);
-                        } else {
-                            // Fallback to regular bulk insertion
-                            index.insertBatch(positions, contents, DEFAULT_LEVEL);
-                        }
-                    } catch (InterruptedException e) {
-                        Thread.currentThread().interrupt();
-                        throw new RuntimeException("Parallel insertion interrupted", e);
+            // Path 4: Parallel bulk insertion for large datasets
+            Runnable parallel = () -> {
+                SpatialIndex<Key, ID, Content> index = createSpatialIndex(DEFAULT_BOUNDS, DEFAULT_MAX_DEPTH);
+                try {
+                    if (index instanceof final AbstractSpatialIndex<Key, ID, Content> abstractIndex) {
+                        abstractIndex.insertBatchParallel(positions, contents, DEFAULT_LEVEL);
+                    } else {
+                        // Fallback to regular bulk insertion
+                        index.insertBatch(positions, contents, DEFAULT_LEVEL);
                     }
-                });
-            }
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new RuntimeException("Parallel insertion interrupted", e);
+                }
+            };
+
+            var medians = size >= 10000
+                          ? alternatedMedians(REPORTED, size, new String[] { "incremental_insertion_baseline",
+                                                                   "bulk_insertion_basic", "bulk_insertion_optimized",
+                                                                   "bulk_insertion_parallel" },
+                                              incremental, bulk, optimized, parallel)
+                          : alternatedMedians(REPORTED, size, new String[] { "incremental_insertion_baseline",
+                                                                   "bulk_insertion_basic", "bulk_insertion_optimized" },
+                                              incremental, bulk, optimized);
+            var incrementalMetrics = medians[0];
+            var bulkMetrics = medians[1];
+            var optimizedBulkMetrics = medians[2];
+            var parallelMetrics = medians.length > 3 ? medians[3] : null;
 
             // Store all metrics
             performanceResults.add(incrementalMetrics);
@@ -249,28 +261,94 @@ extends AbstractSpatialIndexPerformanceTest<Key, ID, Content> {
                 / incrementalMetrics.getOperationsPerSecond();
                 System.out.printf("  Parallel:    %.2f ops/sec (%.2fx improvement)%n",
                                   parallelMetrics.getOperationsPerSecond(), parallelSpeedup);
+            }
+            // No 2.0x bounds (owner's decision of 2026-12-23): the comparison was set with the ratio inverted.
+        }
+    }
 
-                // Assert parallel provides best performance for large datasets
-                assertTrue(parallelSpeedup > 2.0,
-                           String.format("Parallel insertion should provide 2x+ speedup. Actual: %.2fx",
-                                         parallelSpeedup));
+    /**
+     * Bulk insertion must not be much slower than a loop of single inserts. Both paths build the same index
+     * (BulkIncrementalEquivalenceTest). The paths are compared by warmed, alternated medians: a single timing of each
+     * compares a pass over 1,000 entities while the code is still being compiled.
+     *
+     * <p>The 0.8 bound is provisional. Commit 733bc64c set it on 2026-12-20 from a ratio of about 1.0x measured on a
+     * loaded laptop at level 14, "pending re-measurement on a quiet host".
+     *
+     * <p>Measured with this method on 2026-12-23 on hellmini (lab-mac-s, one run), the ratio at 1,000, 10,000 and 50,000
+     * entities: Octree 0.96x, 0.96x, 0.99x; Tetree 1.07x, 1.03x, 1.00x.
+     */
+    @Test
+    @DisplayName("Test bulk insertion keeps up with incremental insertion")
+    void testBulkKeepsUpWithIncremental() {
+        for (int size : new int[] { 1000, 10000, 50000 }) {
+            List<TestEntity> entities = generateTestEntities(size, SpatialDistribution.UNIFORM_RANDOM);
+            List<Point3f> positions = new ArrayList<>();
+            List<Content> contents = new ArrayList<>();
+            for (TestEntity entity : entities) {
+                positions.add(entity.position);
+                contents.add((Content) entity.content);
             }
 
-            // Assert optimizations provide meaningful improvements
-            // Bulk insertion must not be much slower than a loop of single inserts. The earlier bound, bulk at least
-            // 1.5x incremental, was never met: with the ratio computed the right way round and the baseline warmed
-            // up, bulk measured about 1.0x incremental at level 14 (a loaded laptop, 2026-12-20; Octree 0.74x and
-            // Tetree 1.37x in the last run). The 0.8 bound is set from that figure and is pending re-measurement
-            // on a quiet host (2026-12-20). The optimized (2.0x) and parallel (2.0x) bounds below are as unsupported:
-            // the optimized path measured 0.25x to 0.37x, and the parallel path has not been measured, because this
-            // assertion failed first.
-            assertTrue(bulkSpeedup >= 0.8,
-                       String.format("Bulk insertion should be at least 0.8x the incremental rate. Actual: %.2fx",
-                                     bulkSpeedup));
-            assertTrue(optimizedSpeedup > 2.0,
-                       String.format("Optimized bulk insertion should provide 2x+ speedup. Actual: %.2fx",
-                                     optimizedSpeedup));
+            Runnable incremental = () -> {
+                SpatialIndex<Key, ID, Content> index = createSpatialIndex(DEFAULT_BOUNDS, DEFAULT_MAX_DEPTH);
+                for (TestEntity entity : entities) {
+                    index.insert((ID) entity.id, entity.position, DEFAULT_LEVEL, (Content) entity.content);
+                }
+            };
+            Runnable bulk = () -> createSpatialIndex(DEFAULT_BOUNDS, DEFAULT_MAX_DEPTH).insertBatch(positions, contents,
+                                                                                                   DEFAULT_LEVEL);
+
+            var medians = alternatedMedians(BOUNDED, size, new String[] { "incremental_insertion", "bulk_insertion" },
+                                            incremental, bulk);
+            var ratio = medians[0].getElapsedNanos() / (double) medians[1].getElapsedNanos();
+            System.out.printf("%s bulk against incremental, %d entities: incremental %.3fms, bulk %.3fms, %.2fx%n",
+                              getImplementationName(), size, medians[0].getElapsedMillis(),
+                              medians[1].getElapsedMillis(), ratio);
+            assertTrue(ratio >= 0.8,
+                       String.format("Bulk insertion should be at least 0.8x the incremental rate at %d. Actual: %.2fx",
+                                     size, ratio));
         }
+    }
+
+    /**
+     * The median time of one pass of each path. Each path is warmed first, then the paths are sampled in turn, the
+     * first one changing from sample to sample, so that what drifts during the run falls on all of them. A sample times
+     * several passes of a small size, since one pass over 1,000 entities takes under a millisecond. The samples are
+     * timed here and not by {@code measure}, which collects the heap and sleeps 100 ms before every call.
+     */
+    private PerformanceMetrics[] alternatedMedians(Sampling sampling, int size, String[] names, Runnable... paths) {
+        for (int i = 0; i < Math.max(sampling.warmupPasses(), sampling.warmupInserts() / size); i++) {
+            for (var path : paths) {
+                path.run();
+            }
+        }
+
+        int passes = Math.max(1, sampling.sampleInserts() / size);
+        var nanos = new long[paths.length][sampling.samples()];
+        collectGarbage();
+        for (int i = 0; i < sampling.samples(); i++) {
+            for (int j = 0; j < paths.length; j++) {
+                int next = (i + j) % paths.length;
+                long start = System.nanoTime();
+                for (int pass = 0; pass < passes; pass++) {
+                    paths[next].run();
+                }
+                nanos[next][i] = (System.nanoTime() - start) / passes;
+            }
+        }
+
+        var medians = new PerformanceMetrics[paths.length];
+        for (int i = 0; i < paths.length; i++) {
+            medians[i] = new PerformanceMetrics(names[i], size, median(nanos[i]), 0,
+                                                java.util.Map.of("implementation", getImplementationName()));
+        }
+        return medians;
+    }
+
+    private static long median(long[] samples) {
+        var sorted = samples.clone();
+        java.util.Arrays.sort(sorted);
+        return sorted[sorted.length / 2];
     }
 
     @Test

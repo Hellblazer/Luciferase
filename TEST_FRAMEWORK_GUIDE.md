@@ -1,6 +1,6 @@
 # Test Framework & Configuration Guide
 
-**Last Updated**: 2026-12-20
+**Last Updated**: 2026-12-28
 **Status**: Reference. Consolidates test patterns and recent fixes; thresholds checked against test sources on 2026-12-16.
 **Scope**: Luciferase test framework, performance test thresholds, CI/CD integration
 **Version**: 1.2
@@ -118,35 +118,15 @@ This test method carries `@DisabledIfEnvironmentVariable(named = "CI", matches =
 
 **Location**: `simulation/src/test/java/com/hellblazer/luciferase/simulation/animation/VolumeAnimatorGhostTest.java`
 
-**Configuration**:
-```java
-// Line 288-289: method-level disable on testNoPerformanceRegression
-@DisabledIfEnvironmentVariable(named = "CI", matches = "true",
-    disabledReason = "Flaky performance test: Ghost animation overhead varies with CI runner performance")
-void testNoPerformanceRegression() {
+**Threshold**: `testNoPerformanceRegression` requires that a live ghost cost less than 400 ns a frame, on the median of 21 passes (owner's decision of 2026-12-25, Luciferase-8znoq.71). It replaces a ratio: 100 ghosts added less than 150% to the cost of an animated frame. The method is tagged `performance`, so the default build and CI exclude it; the other tests in the class run in both. Run it locally with `mvn test -pl simulation -Dtest=VolumeAnimatorGhostTest`.
 
-// Line 349: performance threshold in testNoPerformanceRegression
-assertTrue(overhead < 1.5,  // 150% overhead tolerance
-    "Ghost animation overhead should be < 150%, was: " + (overhead * 100) + "%");
-```
+**What it protects**: this bounds `GhostStateManager` and `EnhancedVolumeAnimator`. The demo's ghosts go through `BubbleExchange` and `GhostStore`, which this test does not time.
 
-The class itself is not disabled. Only `testNoPerformanceRegression` is skipped in CI. The other tests in the class run there. Since Luciferase-8znoq.56 `testNoPerformanceRegression` also carries `@Tag("performance")`: it runs under `-Pperformance` only, not in the default local run.
+**What it times**: a frame receives every ghost again (`GhostStateManager.updateGhost`), calls `animator.tick` and `bubble.tickGhosts`, and reads `animator.getAnimatedEntities`. One bubble holds 100 owned entities and 250 ghosts, another the same 100 entities and no ghost. A pass is 500 frames; after 20 warm-up passes of each, 21 passes of each are timed in alternation, and a pass's cost of a ghost is the difference divided by 250. The test counts the live ghosts before timing and the animated entities in every pass. Those counts hold even if a resend or a tick does nothing, so after the timed passes the test also checks that every ghost holds the last frame's resend and that a tick past the ghosts' lifetime leaves none. The ghosts move where their velocity says, so no correction is pending. Of the 250, 104 lie inside the receiving bubble's bounds and are read where they are; the other 146 lie outside and are clamped. The log line and the failure message give the median, minimum and maximum.
 
-**Recent Fix** (commit b1084c26):
-- Problem: Performance overhead varies with CI runner speed (189% vs 50% local, as recorded in the commit and earlier revisions of this guide)
-- Solution: Disabled `testNoPerformanceRegression` in CI, increased acceptance threshold to 150%
-- Status: Optimization planned for Phase 7B.5+ (caching and batching)
+**Figures**: a probe of the same frames, which took the difference of the two medians of 21 passes, read on hellmini on 2026-12-25 a median of 189 ns at main `135f4466b` and 185 ns at `04fbad3c4`, this branch before PR 485 was merged in (20 JVM runs each, one fork). Most of that is receiving the ghost. What the three ghost-path cuts buy shows on a tick and read of a ghost that is not resent: about 38.1 to 32.7 ns per ghost per frame between the same two commits. `04fbad3c4` also carried the expiry-race fix. The test itself, run on hellmini at `1e0aad133` with the weekly job's command (`-Pperformance -Dtest.forks=4`), one run with a one-minute load of 8.8 at the start, read a median of 198.4 ns (minimum 184.4, maximum 246.1), passed and took 1.333 s.
 
-**Threshold Values**:
-- Current acceptance: 150% overhead (temporary, will be optimized)
-- Target for Phase 7B.5+: <100% overhead
-- Issue: 189% overhead when run under CI load (recorded value; not re-measured on 2026-12-16)
-- Success criterion (original): <5% for 100 ghosts (from earlier test comments)
-
-**When to Adjust**:
-- If optimizations implemented: Reduce threshold toward 100% target
-- If Phase 7B.5 caching complete: Remove CI disable and enforce <100%
-- Testing locally: Run with `mvn test -Dtest=VolumeAnimatorGhostTest`
+**Why the ratio went**: until this change (Luciferase-8znoq.71) it added its ghosts at simulation time 0 and a warm-up ticked them past their 500 ms lifetime, so it compared two loops with no ghost. With live ghosts it read about 160% to 190% on hellmini, and the ratio also moved with the cost of reading the owned entities.
 
 #### 3. MultiBubbleLoadTest (simulation module)
 
@@ -220,6 +200,27 @@ assertThat(stats.avgLatencyMs()).isLessThan(5.0);    // Replaces former <1ms p99
 - If avg bounds ever flake under `-Pperformance` (would require sustained contention across most samples, not a single hiccup): re-diagnose before relaxing, since that pattern looks like a real regression
 - Root-cause alternative: Clock injection (`InstrumentedGhostChannel.setClock`) would make latency deterministic; covered by the Clock-injection sweep (Luciferase-mt7hi)
 
+#### 5. Bounds measured on the weekly run's host (simulation module)
+
+Owner decision of 2026-12-23 (Luciferase-8znoq.71): three bounds set when the tests were written, and failing on hellmini, were set again from measurements there.
+
+**Rule**: the bound is twice the median of the samples on the host of the weekly run, rounded up to one significant figure, and above the worst sample seen. A sample is what one JVM asserts on. Take at least ten.
+
+**Samples**: hellmini, `lab-mac-m`, 2026-12-23, 12 JVM runs for each test, one fork. The `processTimeouts` samples ran `testPerformance1000QueueOps`, `testTimeoutPerformanceScalingCheck` and `benchmarkMemoryUsage` together; the memory samples ran that test alone (it reads less, 0.27 MB, when it follows the timing tests in one JVM). The queue samples were taken again after the migrator stopped logging every overflowing update. Runs of the simulation module's tagged tests as the weekly job runs them (`-Pperformance -Dtest.forks=4`) were made before that change to the migrator: `processTimeouts()` was at worst 12.0 ms in seven of them, and the retained heap 0.20 MB in each of the three that used the present memory measure. The queue bound of 0.8 ms has not been checked under the weekly job's four forks: no such run has been made on hellmini since the change.
+
+| Test | Asserts on | Median | Worst | Bound (before) |
+|------|------------|--------|-------|----------------|
+| `PerformanceRegressionTest.testPerformance1000QueueOps` | median of 11 timed passes of 1,000 queue operations | 0.36 ms | 0.37 ms | 0.8 ms (50 ms) |
+| `EntityMigrationTimeoutIntegrationTest.testTimeoutPerformanceScalingCheck` | median `processTimeouts()` of 11 timed passes, 400 rollbacks each | 8.9 ms | 9.3 ms | 20 ms (50 ms) |
+| `PerformanceBenchmark.benchmarkMemoryUsage` | retained heap growth over 1,000 driven ticks, 500 entities | 0.42 MB | 0.42 MB | 0.9 MB (50 MB) |
+
+**What changed in the measurements**:
+- The two timing tests took one pass in a cold JVM. They now run 5 untimed passes first and assert on the median of 11.
+- The memory test read used heap 100 ms after `System.gc()` while the simulation was still ticking, so it counted whatever had been allocated since the collection (2 to 77 MB across the weekly runs of 2026-12-20 to 22). It now drives the ticks with `GridMultiBubbleSimulation.tick()` and, with nothing running, sums the reachable objects in the JVM's class histogram, which collects first.
+- Used heap after a full collection is not that sum. It also holds the dead space the collection leaves uncompacted (`jdk.internal.vm.FillerElement`), which read 0.44 MB of growth in one JVM and 0.70 MB in the next. The histogram lists the filler too, so the test leaves it out; five JVMs then agreed within 2 KB.
+
+The queue figure was 26 ms until `OptimisticMigratorImpl` stopped logging two warnings for each update that overflowed a queue; it now logs when an overflow episode starts, a count at most once a minute, and when it ends. The `processTimeouts` figure is mostly console logging (one line for each rollback), so a change to the log configuration moves it.
+
 ---
 
 ## Flaky Test Handling
@@ -250,15 +251,7 @@ void testProbabilisticBehavior() {
 
 The annotation is applied per method in these examples. Each `disabledReason` string is copied from the source.
 
-**1. VolumeAnimatorGhostTest (Performance variance)**
-```java
-@Test
-@DisabledIfEnvironmentVariable(named = "CI", matches = "true",
-    disabledReason = "Flaky performance test: Ghost animation overhead varies with CI runner performance")
-void testNoPerformanceRegression() { ... }
-```
-
-**2. ForestConcurrencyTest (Lock contention)**
+**1. ForestConcurrencyTest (Lock contention)**
 ```java
 @Test
 @DisabledIfEnvironmentVariable(
@@ -269,14 +262,14 @@ void testNoPerformanceRegression() { ... }
 void testConcurrentEntityOperations() { ... }
 ```
 
-**3. and 4. testHeavyLoad500Entities, testLatencyDistribution** carried `@DisabledIfEnvironmentVariable(named = "CI", ...)` for a P99 bound until Luciferase-8znoq.73. The skips are removed: the bounds are tagged `performance` (see MultiBubbleLoadTest above).
+**2. and 3. testHeavyLoad500Entities, testLatencyDistribution** carried `@DisabledIfEnvironmentVariable(named = "CI", ...)` for a P99 bound until Luciferase-8znoq.73. The skips are removed: the bounds are tagged `performance` (see MultiBubbleLoadTest above).
 
 ### Wall-clock and Resource Bounds: Tag Them
 
 Owner decision of 2026-12-17 (Luciferase-8znoq.56): every assertion on elapsed wall-clock time, throughput or a host-dependent resource bound (a heap delta from `Runtime.totalMemory() - freeMemory()`, a thread count) carries `@Tag("performance")`. The default build and the PR build (`maven.yml`) exclude the group (root pom `test.excluded.groups`); `-Pperformance` runs it. `weekly-integration.yml` runs one tagged class, `PredatorPreyGridOracleLongTest`, by name, and `weekly-performance.yml` runs the whole `-Pperformance` group every Sunday on the self-hosted hellmini pool (`-Dtest.forks=4`) and compares it with `.github/perf-baseline-hellmini.json` through `scripts/perf_baseline_check.py` (see `.github/CI_PERFORMANCE_METRICS.md`): a new failing performance test fails that run, and a run that started on a loaded host is advisory. Do not widen the bound, add retries or sleeps.
 
 - A test that also checks correctness is split in two. The correctness half is untagged and runs in the default cycle and in CI, with no CI skip. The timing half is tagged. Example: `HilbertCurveComparatorTest.testLargeDatasetSortOrder` and `testLargeDatasetPerformance`.
-- A `@Timeout` that guards against a hang is not a performance assertion. Give it a limit far above the expected run time and state the reason. Every 5 s `@Timeout` guard in the tree is 60 s (46 methods, owner decision of 2026-12-17): at 5 s `CrossPartitionBalancePhaseTest` and `DistributedForestImplTest` failed on a runner that stalled the JVM for 5-6 s inside a method that only logs. A test that waits out a production timeout keeps its own limit (`testIdentifyRefinementNeeds_AsyncTimeout`, 10 s). `PredatorPreyGridDefaultsTest.theShippedThresholdsSplitAtTheFirstCheckAndCollapseAtTheMeasuredTick` has the 60 s guard: it runs 600 ticks of 2,000 entities, a few seconds on a laptop (it ran 1,340 ticks under a 180 s guard until Luciferase-rfxk9 moved the first collapse).
+- A `@Timeout` that guards against a hang is not a performance assertion. Give it a limit far above the expected run time and state the reason. Every 5 s `@Timeout` guard in the tree is 60 s (46 methods, owner decision of 2026-12-17): at 5 s `CrossPartitionBalancePhaseTest` and `DistributedForestImplTest` failed on a runner that stalled the JVM for 5-6 s inside a method that only logs. `testIdentifyRefinementNeeds_AsyncTimeout` used to wait out a 5 s request timeout under a 10 s guard, the same 5 s margin that failed elsewhere; it now reads the wait the phase asks for, ends it at once, and keeps the class's 60 s guard (Luciferase-8znoq.73). `PredatorPreyGridDefaultsTest.theShippedThresholdsSplitAtTheFirstCheckAndCollapseAtTheMeasuredTick` has the 60 s guard: it runs 600 ticks of 2,000 entities, a few seconds on a laptop (it ran 1,340 ticks under a 180 s guard until Luciferase-rfxk9 moved the first collapse).
 - A heap delta read from `totalMemory() - freeMemory()` moves in TLAB-sized steps and depends on the GC and heap size, so it is not a measure of what the code allocated. `CausalRollbackPrototypeTest.testMemoryFootprint` read 2097152 against a `< 2_000_000` bound on one host and 0 under other flags on another.
 - Moving tests behind the tag lowers the per-module executed counts in `.github/test-floors.json`. Lower the floor in the same PR and name the bead.
 
@@ -426,16 +419,7 @@ assertTrue(latch.await(45, TimeUnit.SECONDS), ...);
 
 ### Ghost Animation Overhead
 
-**Issue**: Processing 100 ghosts with animation adds overhead that varies with system load
-
-**Measurement**: 50% overhead locally and 189% in CI, as recorded in earlier revisions of this guide (not re-measured on 2026-12-16)
-
-**Threshold**: Currently 150% (temporary, will be optimized)
-
-**Solution Path**:
-1. Phase 7B.4 (recorded status): Document overhead, disable in CI to prevent false failures
-2. Phase 7B.5 (planned): Implement caching/batching to reduce to <100%
-3. Phase 7B.6 (planned): Re-enable with <100% threshold
+A live ghost cost about 190 ns a frame on hellmini on 2026-12-25 (received, ticked and read; 189 ns at main `135f4466b`, 185 ns at `04fbad3c4`, both before PR 485 was merged in), against a bound of 400 ns. See "2. VolumeAnimatorGhostTest" above.
 
 ### Network Simulation Timing
 
@@ -459,25 +443,26 @@ void testFailureRecovery() { ... }
 The workflow is `.github/workflows/maven.yml`. Its jobs are `changes`, `compile`, five `test-batch-N` jobs, `test-other-modules` and `build-status`. The `changes` job (`scripts/classify-changes.sh`) skips `compile` and every test job when each changed file is documentation (`*.md`, under `.beads/`, `LICENSE` or a markdown lint config); on a push it classifies the diff since the last commit whose run had both `compile` and `build-status` succeed. `build-status` still runs and asserts that every test job was skipped.
 
 **Architecture**:
-1. **Compile job**: `./mvnw clean test-compile install -DskipTests`, then one warm-up test of `common` (so the surefire provider is cached; its report is deleted before the cache is saved), with Maven Central first in the repository order (54 seconds in the 2026-01-13 run recorded in `.github/CI_PERFORMANCE_METRICS.md`)
-2. **Test jobs**: four simulation batches, each selecting a `ci-batch-N` profile in `simulation/pom.xml`, plus `test-other-modules`. The jobs run in parallel and restore the compile job's cache by its exact key (`fail-on-cache-miss`); they do not compile.
+1. **Compile job**: `./mvnw clean test-compile install -DskipTests`, then one warm-up test of `common` (so the surefire provider is cached; its report is deleted before the cache is saved), with Maven Central first in the repository order (the job took 221 s on run 52406328352, 2026-12-28)
+2. **Test jobs**: five simulation batch jobs, one for each `ci-batch-N` profile of `simulation/pom.xml`, plus `test-other-modules`. The jobs run in parallel and restore the compile job's cache by its exact key (`fail-on-cache-miss`); they do not compile.
 3. **Aggregator job** (`build-status`): fails if any test job failed, and on a documentation-only change asserts that every test job was skipped (`scripts/check-build-status.sh`)
 
-**Test batches** (composition from the current workflow and `simulation/pom.xml`, checked 2026-12-18). Each simulation test class is in exactly one batch: `scripts/check-ci-coverage.sh` fails when two `ci-batch-N` profiles include the same class. It also fails when a test source's `package` statement differs from its directory: the `ci-batch` includes match the compiled class path, so a class in the wrong package is selected by no batch and never runs (`SimRemediationWave4Test`, Luciferase-8znoq.84). Further checks of the same script: a test file's top-level class must carry the file's name (surefire selects by class name, the includes match the file name; Luciferase-vhgu7); every module's effective surefire `<excludes>` must keep `**/*$*` (a module's own `<excludes>` replaces the root list; Luciferase-8znoq.70); the default run of every module must select each of its test classes: a class that an `<exclude>` matches, or whose name no `<includes>` matches, fails unless it carries a class-level `@Tag("performance")` and a name `-Pperformance` selects (the default patterns or `*Benchmark.java`), or is listed with a reason in the script; so do an abstract test class or test interface that nothing concrete extends, and a member class with tests that is not a non-static `@Nested` class (Luciferase-8znoq.70); failsafe must keep its `<skipTests>${skipTests}</skipTests>` binding and the weekly workflow must run it; every job that runs tests is in the `needs` of `build-status`; a `-Dtest` run in a job whose reports are not summarized must be followed by an `rm -rf <module>/target/surefire-reports`; and every test source with a test that does not execute in CI (`@DisabledIfEnvironmentVariable(named = "CI")`, a read of `CI` or `GITHUB_ACTIONS`, `@Disabled`, `@EnabledIfEnvironmentVariable`, `@RequiresJavaFX`, a platform or version condition such as `@DisabledOnOs`, an `assumeTrue`, `assumeFalse` or `assumingThat` on a hardware probe, or `Assumptions.abort`) is in `.github/ci-gated-tests.json` with its reasons and a hand-written `decision` that starts with `proposed:` (regenerate with `scripts/check-ci-coverage.sh --write-ci-gates`, which keeps the decisions; Luciferase-8znoq.61, Luciferase-8znoq.85); and `MAVEN_ARGS` or a `-DexcludedGroups` argument outside a `run:` line of `maven.yml` or `weekly-integration.yml` fails, because the guards read `-D` arguments only from `run:` commands.
+**Test batches** (composition from the current workflow and `simulation/pom.xml`, checked 2026-12-28). Each simulation test class is in exactly one batch: `scripts/check-ci-coverage.sh` fails when two `ci-batch-N` profiles include the same class. It also fails when a test source's `package` statement differs from its directory: the `ci-batch` includes match the compiled class path, so a class in the wrong package is selected by no batch and never runs (`SimRemediationWave4Test`, Luciferase-8znoq.84). Further checks of the same script: a test file's top-level class must carry the file's name (surefire selects by class name, the includes match the file name; Luciferase-vhgu7); every module's effective surefire `<excludes>` must keep `**/*$*` (a module's own `<excludes>` replaces the root list; Luciferase-8znoq.70); the default run of every module must select each of its test classes: a class that an `<exclude>` matches, or whose name no `<includes>` matches, fails unless it carries a class-level `@Tag("performance")` and a name `-Pperformance` selects (the default patterns or `*Benchmark.java`), or is listed with a reason in the script; so do an abstract test class or test interface that nothing concrete extends, and a member class with tests that is not a non-static `@Nested` class (Luciferase-8znoq.70); failsafe must keep its `<skipTests>${skipTests}</skipTests>` binding and the weekly workflow must run it; every job that runs tests is in the `needs` of `build-status`; a `-Dtest` run in a job whose reports are not summarized must be followed by an `rm -rf <module>/target/surefire-reports`; and every test source with a test that does not execute in CI (`@DisabledIfEnvironmentVariable(named = "CI")`, a read of `CI` or `GITHUB_ACTIONS`, `@Disabled`, `@EnabledIfEnvironmentVariable`, `@RequiresJavaFX`, a platform or version condition such as `@DisabledOnOs`, an `assumeTrue`, `assumeFalse` or `assumingThat` on a hardware probe, or `Assumptions.abort`) is in `.github/ci-gated-tests.json` with its reasons and a hand-written `decision` that starts with `proposed:` (regenerate with `scripts/check-ci-coverage.sh --write-ci-gates`, which keeps the decisions; Luciferase-8znoq.61, Luciferase-8znoq.85); and `MAVEN_ARGS` or a `-DexcludedGroups` argument outside a `run:` line of `maven.yml` or `weekly-integration.yml` fails, because the guards read `-D` arguments only from `run:` commands.
 
 **Selection configuration the guard does not model fails it** (Luciferase-8znoq.70). The guard models the root and module surefire `<includes>`, `<excludes>` and `<excludedGroups>` as path globs, the `ci-batch-N` includes and excludes of `simulation/pom.xml` (a `ci-batch-N` profile anywhere else may not select), and the properties that `ci-build` and `env.CI` activation give CI. It fails on: any other surefire selection element (`excludesFile`, `includesFile`, `test`, `groups`, `skip`, `suiteXmlFiles`, `excludeJUnit5Engines`, any surefire `<properties>` and the like), the same elements in an `<execution>` or in a profile other than `performance*`, `ci-batch-N` and `explicit-test-selection`, compiler `testExcludes`/`testIncludes`, a `%regex`, `!`, `#` or `[...]` pattern, a surefire user property in a pom, `-Dsurefire.excludes*`, `-Dsurefire.includesFile`, `-Dgroups` and the like (or their `--define` form) on a workflow line or in `.mvn/`, a `-s`/`--settings` file outside `.github`, a `-f` other than `pom.xml`, a profile in a `.github` settings file or in one a workflow writes, a `-P` other than `ci-batch-N` or `ci-build` on a CI test command, a class that only CI commands with a `-P` run and that `-P` leaves out, a `@Tag` whose value is not a string literal, and an excluded tag that no profile's `<groups>` runs unless `UNRUN_GROUPS` names, per module, every class that carries it (today the `memory-intensive` class of render and the twelve `javafx` classes of portal). A class that a CI property excludes must be in `.github/ci-gated-tests.json`. A class listed as an exception may hold only `@Disabled` test methods, methods the entry names as launchers, or tagged methods `-Pperformance` runs. To add a new way of selecting tests, teach the guard about it in the same change.
 
 | Job | Selection | Packages |
 |-----|-----------|----------|
-| test-batch-1 | `-pl simulation -Pci-batch-1` | bubble, behavior, metrics (including topology/metrics), validation, tumbler, viz, spatial, lifecycle, config, events (including topology/events), SingleBubble*Test (top-level simulation package) |
-| test-batch-2 | `-pl simulation -Pci-batch-2` | von, transport, integration (the top-level simulation/integration package), topology (top-level classes only), animation, entity, persistence, scheduling, tick, examples |
+| test-batch-1 | `-pl simulation -Pci-batch-1` | bubble, behavior, animals, metrics (including topology/metrics), validation, tumbler, viz, spatial, lifecycle, config, events (including topology/events), SingleBubble*Test (top-level simulation package) |
+| test-batch-2 | `-pl simulation -Pci-batch-2` | von, transport |
 | test-batch-3 | `-pl simulation -Pci-batch-3` | causality, distributed/migration, distributed/grid |
-| test-batch-4 | `-pl simulation -Pci-batch-4` | distributed (top level), distributed/integration, distributed/network, delos, consensus (including consensus/committee/integration), ghost |
+| test-batch-4 | `-pl simulation -Pci-batch-4` | distributed (top level), distributed/integration, distributed/network, delos, consensus/committee, consensus/ownership, ghost, integration (the top-level simulation/integration package), topology (top-level classes only), animation, entity, persistence, scheduling, tick, examples |
+| test-batch-5 | `-pl simulation -Pci-batch-5` | consensus/choam, in one surefire JVM (the profile pins it; its clusters are CPU-bound) |
 | test-other-modules | `-pl grpc,common,lucien,lucien-distributed,sentry,render,portal` | All tests in those modules, with `render.excludedGroups` and `portal.excludedGroups` overridden to exclude memory-intensive and JavaFX tests |
 
 The portal tests tagged `javafx` run in `.github/workflows/weekly-javafx.yml`, not in `maven.yml`: Saturdays 10:23 UTC and on manual dispatch, on the macOS pool runner (`lab-mac-m`, hellmini), with `CI=false` and `-Dgroups=javafx`. The job fails on any failure or skip and when the executed count is not the `EXACT_EXECUTED_TESTS` it states, so a PR that adds or removes a `javafx` test changes that figure; `scripts/check-ci-coverage.sh` fails when the figure is not the number of `javafx`-tagged test methods in portal, without the `@Disabled` and `performance`-tagged ones, when `MIN_REPORT_FILES` is not the number of classes that hold one, or when one of those counted is not a plain `@Test`. `ViewportControllerTest` and `MetricsIntegrationTest` carry the tag and also `@DisabledIfEnvironmentVariable(named = "CI")`, which the `CI=false` of that job satisfies. The `performance` bounds on the same path are in `MetricsPerformanceTest`, which needs no toolkit, has no gate and runs in the weekly performance run. A test that only builds scene-graph nodes (`CellViewsTest`, `ScaledCellViewsTest`, `VoxelRendererTest`) needs no started toolkit and no display, and runs in the default build and in CI.
 
-Job times in main run 50617075626 (2026-12-20, commit 8892c807): test-other-modules 546 s, test-batch-3 189 s, test-batch-1 113 s, test-batch-2 72 s, test-batch-4 49 s, and the former test-batch-5 39 s (compile 105 s). test-batch-5 was folded into test-batch-4 on 2026-12-20 (Luciferase-8znoq.85): both were mostly job set-up, and the merged job has to stay under test-batch-3's 189 s to leave the run's length unchanged. test-other-modules is the long pole, so rebalancing the simulation batches does not shorten the run; the 2026-01-13 figures in `.github/CI_PERFORMANCE_METRICS.md` (batches 2 and 4 at 8-9 minutes) predate the current batch composition.
+Job times in pull request run 52423710348 (2026-12-29, commit `34cd74095`): test-batch-5 723 s, test-other-modules 684 s, test-batch-1 257 s, test-batch-3 182 s, test-batch-4 104 s, test-batch-2 46 s (compile 204 s). `test-batch-5` and `test-other-modules` have a 20 minute limit and the other simulation batches 15. The longest path is compile, then the longer of `test-other-modules` and `test-batch-5`, so rebalancing batches 1 to 4 does not shorten a run. Job times vary by minutes between runs; see `.github/CI_PERFORMANCE_METRICS.md`.
 
 ### Executed-Test Floors
 
@@ -510,7 +495,7 @@ What to do:
 
 Two files hold floors, and they measure different things. `.github/test-floors.json` is the count of tests executed in CI. `FLOORS` in `scripts/check_ci_coverage.py` is a non-vacuity minimum on what that script examines (modules, `ci-batch` profiles, simulation test files, test sources checked for package against directory, test classes checked for selection). Merging or removing a module, or deleting many tests, can need a change to both; each file's header points at the other. Tool: `scripts/check_test_floors.py`; fixtures: `scripts/test-check-test-floors.sh`.
 
-The coverage step of the `compile` job runs the fixture suites (`scripts/test-check-ci-coverage.sh`, `test-check-test-floors.sh`, `test-refcheck.sh`, `test-weekly-report-summary.sh`, `test-gpu-test-floors.sh`) before `scripts/check_ci_coverage.py`. It cost 25 s on run 50617075626 (main) and 49 s on run 50641892019 (the green run of this PR's previous head). `scripts/check_ci_coverage.py` also compares `.github/ci-gated-tests.json` with the test sources (check 13): each file with a gate, a CI read, a `@Disabled`, an `@EnabledIfEnvironmentVariable`, a `@RequiresJavaFX`, a platform or version condition (`@DisabledOnOs` and the like) or an assumption on a hardware probe (`assumeTrue`, `assumeFalse`, `assumingThat`, `Assumptions.abort`) is listed with its reason and a decision. The assumption scan reads the first argument of the call for a probe word (OpenCL, GPU, GLFW, display, vendor, the CI variable); it misses a condition held in a variable or a field, an `assumeTrue(false, <variable message>)`, and a skip reached through a helper whose name carries no probe word. A CI read that chooses between failing and skipping carries a `// ci-policy-read: <reason>` comment that names the method holding the read; it is refused when that method, or a method in the same file that calls it, can also skip, and a skip reached through two calls or another file is not seen. After adding or changing such a form, run `scripts/check-ci-coverage.sh --write-ci-gates` and commit the file. Policy: `simulation/doc/DISABLED_TESTS_POLICY.md`.
+The "Check CI test coverage" step of the `compile` job runs nine fixture suites (`scripts/test-check-ci-coverage.sh`, `test-check-test-floors.sh`, `test-weekly-report-summary.sh`, `test-refcheck.sh`, `test-classify-changes.sh`, `test-check-build-status.sh`, `test-perf-baseline-check.sh`, `test-check-selfhosted-workflows.sh`, `test-gpu-test-floors.sh`), then `scripts/check_selfhosted_workflows.py`, `scripts/gpu_test_floors.py list`, then `scripts/check-ci-coverage.sh`, which runs `scripts/check_ci_coverage.py`. The step took 120 s on run 52406328352 (2026-12-28). `scripts/check_ci_coverage.py` also compares `.github/ci-gated-tests.json` with the test sources (check 13): each file with a gate, a CI read, a `@Disabled`, an `@EnabledIfEnvironmentVariable`, a `@RequiresJavaFX`, a platform or version condition (`@DisabledOnOs` and the like) or an assumption on a hardware probe (`assumeTrue`, `assumeFalse`, `assumingThat`, `Assumptions.abort`) is listed with its reason and a decision. The assumption scan reads the first argument of the call for a probe word (OpenCL, GPU, GLFW, display, vendor, the CI variable); it misses a condition held in a variable or a field, an `assumeTrue(false, <variable message>)`, and a skip reached through a helper whose name carries no probe word. A CI read that chooses between failing and skipping carries a `// ci-policy-read: <reason>` comment that names the method holding the read; it is refused when that method, or a method in the same file that calls it, can also skip, and a skip reached through two calls or another file is not seen. After adding or changing such a form, run `scripts/check-ci-coverage.sh --write-ci-gates` and commit the file. Policy: `simulation/doc/DISABLED_TESTS_POLICY.md`.
 
 ### Reference Check Before Deleting a Class or File
 
@@ -524,7 +509,7 @@ Limits: reflection, `Class.forName`, ServiceLoader file names, string-built clas
 
 **Reference**: `.github/CI_PERFORMANCE_METRICS.md`
 
-**Key Optimization**: Maven repositories reordered to place Maven Central first. In the 2026-01-13 runs, compile time fell from 10-12 minutes to 54 seconds.
+**Key Optimization**: the root `pom.xml` lists Maven Central first, so common dependencies do not wait on GitHub Packages.
 
 ---
 
@@ -532,7 +517,7 @@ Limits: reflection, `Class.forName`, ServiceLoader file names, string-built clas
 
 ### Summary of Recent Changes
 
-Changes made during the PrimeMover 1.0.6 upgrade and the test framework consolidation. Commit hashes were checked against git history on 2026-12-16. Each entry describes the commit at the time it was made.
+Changes made when the project took PrimeMover 1.0.6, and during the test framework consolidation. The thresholds were not re-measured on PrimeMover 1.1.0. Commit hashes were checked against git history on 2026-12-16. Each entry describes the commit at the time it was made.
 
 **Commit: d61f26e2** "Adjust performance test thresholds for full test suite execution"
 - Updated MultiBubbleLoadTest thresholds
@@ -545,7 +530,7 @@ Changes made during the PrimeMover 1.0.6 upgrade and the test framework consolid
 - Changes: Timeout adjusted to 45 seconds
 
 **Commit: b1084c26** "Adjust ghost animation performance threshold to accommodate system load variance"
-- Disabled the performance test `testNoPerformanceRegression` in CI (at HEAD, the annotation is on that method only)
+- Disabled the performance test `testNoPerformanceRegression` in CI (that annotation is no longer in the source; the method is tagged `performance`)
 - Context: 189% overhead varies with CI runner
 - Changes: Performance threshold increased to 150% (temporary)
 
@@ -574,17 +559,13 @@ int operationsPerThread = 20;
 assertTrue(latch.await(60, TimeUnit.SECONDS), ...);
 ```
 
-### VolumeAnimatorGhostTest Performance Varies
+### VolumeAnimatorGhostTest Fails Under -Pperformance
 
-**Symptom**: Overhead measured as 50% locally, 189% in CI (recorded values)
+**Symptom**: `testNoPerformanceRegression` reports a median of 400 ns or more per ghost per frame
 
-**Cause**: System load affects animation loop performance
+**Cause**: the path a ghost takes in a frame has become slower, or the host is loaded; see "2. VolumeAnimatorGhostTest" above
 
-**Status**: Temporary limitation, optimized in Phase 7B.5
-
-**Current**: `testNoPerformanceRegression` is disabled in CI to prevent false failures
-
-**Workaround**: Run locally with `mvn test -Dtest=VolumeAnimatorGhostTest`
+**Run it**: `mvn test -pl simulation -Dtest=VolumeAnimatorGhostTest` (naming a class clears the tag exclusion)
 
 ### MultiBubbleLoadTest P99 Exceeds Threshold
 
@@ -644,5 +625,5 @@ VERBOSE_TESTS=true mvn test
 ---
 
 **Document Version**: 1.2
-**Last Updated**: 2026-12-20
+**Last Updated**: 2026-12-28
 **Status**: Reference. Next review when Phase 7B.5 (ghost animation optimization) completes.

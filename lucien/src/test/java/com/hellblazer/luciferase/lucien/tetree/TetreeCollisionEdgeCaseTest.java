@@ -289,16 +289,11 @@ public class TetreeCollisionEdgeCaseTest {
         Point3f pos1 = new Point3f(10000, 10000, 10000); // Large but reasonable coordinates
         Point3f pos2 = new Point3f(10000.05f, 10000.05f, 10000.05f);
 
-        try {
-            LongEntityID id1 = tetree.insert(pos1, (byte) 5, "LargeCoordEntity1");
-            LongEntityID id2 = tetree.insert(pos2, (byte) 5, "LargeCoordEntity2");
+        LongEntityID id1 = tetree.insert(pos1, (byte) 5, "LargeCoordEntity1");
+        LongEntityID id2 = tetree.insert(pos2, (byte) 5, "LargeCoordEntity2");
 
-            Optional<SpatialIndex.CollisionPair<LongEntityID, String>> collision = tetree.checkCollision(id1, id2);
-            assertTrue(collision.isPresent(), "Large coordinate entities should collide when close");
-        } catch (IllegalArgumentException e) {
-            // Some coordinate ranges might not be supported - that's acceptable
-            assertTrue(true, "Tetree properly rejected coordinates outside its range");
-        }
+        Optional<SpatialIndex.CollisionPair<LongEntityID, String>> collision = tetree.checkCollision(id1, id2);
+        assertTrue(collision.isPresent(), "Large coordinate entities should collide when close");
     }
 
     @Test

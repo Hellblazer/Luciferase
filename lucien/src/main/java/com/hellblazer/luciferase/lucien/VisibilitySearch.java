@@ -297,8 +297,10 @@ public class VisibilitySearch {
                 EntityLineOfSightResult<ID, Content> losResult = testLineOfSight(observer, entityPos, octree, 0.1f);
 
                 if (losResult.hasLineOfSight || isEntitySelfVisible(entityId, losResult)) {
-                    var content = octree.getEntity(entityId);
-                    if (content != null) {
+                    // No lock is held: presence and content in one lookup, so that a removed entity is not reported
+                    var entity = octree.getEntityManager().getEntity(entityId);
+                    if (entity != null) {
+                        var content = entity.getContent(); // may be null
                         // Calculate distance to target point along view direction
                         Point3f targetPoint = new Point3f();
                         targetPoint.scaleAdd(maxViewDistance, normalizedDirection, observer);
@@ -403,8 +405,9 @@ public class VisibilitySearch {
 
                     if (visType == VisibilityType.PARTIALLY_OCCLUDING || visType == VisibilityType.FULLY_OCCLUDING) {
 
-                        Content content = octree.getEntity(entityId);
-                        if (content != null) {
+                        var entity = octree.getEntityManager().getEntity(entityId); // null once removed
+                        if (entity != null) {
+                            Content content = entity.getContent(); // may be null
                             EntityVisibilityResult<ID, Content> result = new EntityVisibilityResult<>(entityId, content,
                                                                                                       entityPos,
                                                                                                       distanceFromObserver,

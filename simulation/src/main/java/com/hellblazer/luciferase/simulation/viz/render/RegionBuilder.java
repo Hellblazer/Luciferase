@@ -592,12 +592,17 @@ public class RegionBuilder implements AutoCloseable {
         }
         var future = new CompletableFuture<BuiltKeyedRegion>();
         buildPool.submit(() -> {
+            // counted as doBuild() counts its own, so the metrics cover both entry points
+            long startNs = clock.nanoTime();
+            totalBuilds.incrementAndGet();
             try {
                 var positions = facade.positionsAt(key);
                 var type = key instanceof TetreeKey ? BuildType.ESVT : BuildType.ESVO;
                 var data = doBuildFromPositions(key, positions, type);
+                totalBuildTimeNs.addAndGet(clock.nanoTime() - startNs);
                 future.complete(new BuiltKeyedRegion(key, type, data, buildVersion));
             } catch (Exception e) {
+                failedBuilds.incrementAndGet();
                 future.completeExceptionally(e);
             }
         });

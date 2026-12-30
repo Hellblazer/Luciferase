@@ -154,7 +154,10 @@ jobs:
       - name: Check Mesa capabilities
         run: |
           export DISPLAY=:99.0
-          Xvfb :99 -screen 0 1024x768x24 &
+          # -noreset: by default Xvfb resets when its last client disconnects, and refuses whoever connects at that
+          # moment. The GL tests close and open the display between tests, so now and then glfwInit failed
+          # (run 52501199493). maven.yml and release.yml have it for the same reason (Luciferase-8znoq.82).
+          Xvfb :99 -screen 0 1024x768x24 -noreset &
           sleep 2
 
           echo "=== Mesa OpenGL Info ==="
@@ -234,7 +237,7 @@ jobs:
       - name: Run GL compute tests under Mesa (gl-software — GATING)
         run: |
           export DISPLAY=:99.0
-          if ! pgrep -x Xvfb >/dev/null; then Xvfb :99 -screen 0 1024x768x24 & fi
+          if ! pgrep -x Xvfb >/dev/null; then Xvfb :99 -screen 0 1024x768x24 -noreset & fi
           sleep 2
 
           # Deterministic GL compute tests (SSBO size-accounting, etc.) tagged @Tag("gl-software").
@@ -274,8 +277,9 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-      # Gating (owner, 2026-12-23, replacing the "not gating" decision of Luciferase-8znoq.7): the job fails when a test of ESVTGPUIntegrationTest fails, and
-      # when fewer than all of them ran. It was continue-on-error until then, on the expectation that
+      # Gating (owner, 2026-12-23, confirmed 2026-12-30, replacing the "not gating" decision of
+      # Luciferase-8znoq.7): the job fails when a test of ESVTGPUIntegrationTest fails, and when fewer
+      # than all of them ran. It was continue-on-error until then, on the expectation that
       # software-GL output varies. It did not: in the runs that executed the test from 2026-12-20 to
       # 2026-12-23 the only failures were one real defect, and because the step could not fail the job,
       # PR #416 merged with it. A Mesa upgrade on the runner image can still move pixels; treat that as
@@ -284,7 +288,7 @@ jobs:
         id: esvt-gpu
         run: |
           export DISPLAY=:99.0
-          if ! pgrep -x Xvfb >/dev/null; then Xvfb :99 -screen 0 1024x768x24 & fi
+          if ! pgrep -x Xvfb >/dev/null; then Xvfb :99 -screen 0 1024x768x24 -noreset & fi
           sleep 2
 
           # A report left by an earlier step or a restored target/ must not satisfy the count below.

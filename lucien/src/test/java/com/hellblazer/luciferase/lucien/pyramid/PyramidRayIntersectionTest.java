@@ -5,6 +5,7 @@
  */
 package com.hellblazer.luciferase.lucien.pyramid;
 
+import com.hellblazer.luciferase.lucien.cull.CullGeometry;
 import com.hellblazer.luciferase.lucien.Constants;
 import com.hellblazer.luciferase.lucien.Ray3D;
 import com.hellblazer.luciferase.lucien.entity.LongEntityID;
@@ -240,8 +241,10 @@ class PyramidRayIntersectionTest {
         assertTrue(index.doesRayIntersectNode(key, ray),
                    "Ray hitting the f4 diagonal seam must be claimed by at least one split triangle (no gap)");
         float t = index.getRayNodeIntersectionDistance(key, ray);
-        assertEquals(standoff, t, 1e-2f,
-                     "Entry distance at the seam must equal the analytic standoff to the base plane");
+        // the cell grown by the point-hit radius, and by four ulps of its top, is entered that much before the base
+        var grown = CullGeometry.POINT_HIT_RADIUS + 4 * Math.ulp((float) (corners[0].z + child.length()));
+        assertEquals(standoff - grown, t, 1e-2f,
+                     "Entry distance at the seam must equal the analytic standoff to the grown base plane");
     }
 
     /**

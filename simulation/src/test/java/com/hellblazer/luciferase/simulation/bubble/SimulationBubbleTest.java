@@ -21,19 +21,28 @@ import com.hellblazer.luciferase.common.time.TestClock;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.condition.DisabledIfEnvironmentVariable;
 
 import javax.vecmath.Point3f;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Random;
 import java.util.UUID;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 
+import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
@@ -286,27 +295,42 @@ class SimulationBubbleTest {
         }
     }
 
+    /** Every entity is driven far past the bounds in one tick, so only the clamp keeps it inside them. */
     @Test
-    void testEntitiesStayInBounds() throws Exception {
-        var worldBounds = new WorldBounds(0.0f, 200.0f);  // [0, 200] bounds
-        var behavior = new RandomWalkBehavior(new Random(42), 20.0f, 30.0f, 1.0f, WorldBounds.DEFAULT);  // Fast movement
-        simulation = new SimulationBubble(bubble, behavior, 16, worldBounds);
+    void testEntitiesStayInBounds() {
+        var worldBounds = new WorldBounds(50.0f, 150.0f);
+        var direction = new float[]{1000f};
+        var push = new EntityBehavior() {
+            @Override
+            public javax.vecmath.Vector3f computeVelocity(String entityId, Point3f position,
+                                                          javax.vecmath.Vector3f velocity, EnhancedBubble b,
+                                                          float deltaTime) {
+                return new javax.vecmath.Vector3f(direction[0], direction[0], direction[0]);
+            }
 
-        for (int i = 0; i < 31; i++) {  // about 500 ms at 16 ms per tick
-            simulation.step(0.016f);
+            @Override
+            public float getAoiRadius() {
+                return 10f;
+            }
+
+            @Override
+            public float getMaxSpeed() {
+                return 1000f;
+            }
+        };
+        simulation = new SimulationBubble(bubble, push, 16, worldBounds);
+
+        simulation.step(1.0f);
+        for (var entity : bubble.getAllEntityRecords()) {
+            assertEquals(new Point3f(150f, 150f, 150f), entity.position(), entity.id() + " stops at the upper bound");
         }
 
-        // Verify all entities are within bounds
-        var entities = bubble.getAllEntityRecords();
-        for (var entity : entities) {
-            var pos = entity.position();
-            assertTrue(pos.x >= 0.0f && pos.x <= 200.0f,
-                       "Entity " + entity.id() + " x out of bounds: " + pos.x);
-            assertTrue(pos.y >= 0.0f && pos.y <= 200.0f,
-                       "Entity " + entity.id() + " y out of bounds: " + pos.y);
-            assertTrue(pos.z >= 0.0f && pos.z <= 200.0f,
-                       "Entity " + entity.id() + " z out of bounds: " + pos.z);
+        direction[0] = -1000f;
+        simulation.step(1.0f);
+        for (var entity : bubble.getAllEntityRecords()) {
+            assertEquals(new Point3f(50f, 50f, 50f), entity.position(), entity.id() + " stops at the lower bound");
         }
+        assertEquals(10, bubble.getAllEntityRecords().size());
     }
 
     /**
@@ -367,8 +391,7 @@ class SimulationBubbleTest {
      * them after the same number of ticks. Production deltaTime is {@code frameRateNs / 1e9f}, not wall
      * time, so state is a function of seed and tick count.
      * <p>
-     * {@code stop()} only interrupts the controller thread and the tick counter is a plain field, so
-     * reading them after {@code stop()} has no happens-before edge to the last tick. Instead a decorating
+     * The tick counter is a plain field and the controller runs on, so the test reads at a known tick: a decorating
      * behavior parks the controller thread at the first entity of tick {@code K + 1}; the latch gives the
      * test thread a happens-before edge to everything the controller thread did in ticks 1..K, which are
      * then the only completed ticks. No sleep is involved.
@@ -379,8 +402,6 @@ class SimulationBubbleTest {
         var worldBounds = WorldBounds.DEFAULT;
         var completedTicks = 3;  // ticks 2 and 3 only run if the Kronos reschedule works
 
-        // Constructing a SimulationBubble registers it as the global Kairos controller, so the twin is
-        // built first and the timer-driven simulation last.
         var twinBubble = TestBubbleFactory.createTestBubble(10, new Random(seed));
         var twinBehavior = new RandomWalkBehavior(new Random(seed), 10.0f, 20.0f, 0.5f, worldBounds);
         var twin = new SimulationBubble(twinBubble, twinBehavior, 16L, worldBounds);
@@ -530,6 +551,11 @@ class SimulationBubbleTest {
         private final EntityBehavior delegate;
         private final int            parkAtCall;
         private int                  calls;
+        volatile Thread              thread;   // the one parked
+        final AtomicInteger          inside    = new AtomicInteger();
+        final AtomicInteger          maxInside = new AtomicInteger(); // over every entity of every tick
+        volatile Runnable            beforeParking = () -> {
+        };
 
         ParkingBehavior(EntityBehavior delegate, int parkAtCall) {
             this.delegate = delegate;
@@ -540,7 +566,19 @@ class SimulationBubbleTest {
         public javax.vecmath.Vector3f computeVelocity(String entityId, Point3f position,
                                                       javax.vecmath.Vector3f velocity, EnhancedBubble bubble,
                                                       float deltaTime) {
+            maxInside.accumulateAndGet(inside.incrementAndGet(), Math::max);
+            try {
+                return park(entityId, position, velocity, bubble, deltaTime);
+            } finally {
+                inside.decrementAndGet();
+            }
+        }
+
+        private javax.vecmath.Vector3f park(String entityId, Point3f position, javax.vecmath.Vector3f velocity,
+                                            EnhancedBubble bubble, float deltaTime) {
             if (calls++ == parkAtCall) {
+                beforeParking.run();
+                thread = Thread.currentThread();
                 parked.countDown();
                 try {
                     assertTrue(release.await(60, TimeUnit.SECONDS),  // longer than the test's park wait, so a slow test thread cannot be overtaken
@@ -580,7 +618,8 @@ class SimulationBubbleTest {
 
     @Test
     void testEntityChurnRobustness() throws Exception {
-        var behavior = new RandomWalkBehavior(new Random(42), 5.0f, 10.0f, 0.1f, WorldBounds.DEFAULT);
+        // A direction change every tick, so every entity a tick updates has moved
+        var behavior = new RandomWalkBehavior(new Random(42), 5.0f, 10.0f, 1.0f, WorldBounds.DEFAULT);
         simulation = new SimulationBubble(bubble, behavior);
 
         // Add initial entities
@@ -611,14 +650,484 @@ class SimulationBubbleTest {
 
         simulation.stop();
 
-        // Verify: Simulation handles entity churn without crashing
-        var finalEntities = bubble.getAllEntityRecords();
-        assertTrue(finalEntities.size() > 0, "Should have entities after churn");
-        assertTrue(simulation.getTickCount() > 0, "Should have executed ticks during churn");
+        // Only the last cycle's entities remain (no tick brought a removed one back), and the ticks moved each
+        var expected = new HashMap<String, Point3f>();
+        for (int i = 0; i < 10; i++) {
+            expected.put("cycle-4-entity-" + i, new Point3f(100 + i * 10, 100, 100));
+        }
+        var finalPositions = capturePositions(bubble);
+        assertEquals(expected.keySet(), finalPositions.keySet());
+        for (var entry : expected.entrySet()) {
+            assertNotEquals(entry.getValue(), finalPositions.get(entry.getKey()), entry.getKey() + " was ticked");
+        }
+    }
 
-        System.out.println("Entity churn test: " + simulation.getTickCount() +
-                          " ticks, " + finalEntities.size() + " final entities, " +
-                          "5 churn cycles completed successfully");
+    /** Two simulations built and started on one thread each tick on their own controller (they used to share one). */
+    @Test
+    void twoSimulationsOnOneThreadBothTick() throws Exception {
+        var callers = com.hellblazer.primeMover.runtime.Kairos.queryController();
+        var other = TestBubbleFactory.createTestBubble(10, new Random(7));
+        var behavior = new RandomWalkBehavior(new Random(42), 5.0f, 10.0f, 0.1f, WorldBounds.DEFAULT);
+        simulation = new SimulationBubble(bubble, behavior);
+        var second = new SimulationBubble(other, new RandomWalkBehavior(new Random(43), 5.0f, 10.0f, 0.1f,
+                                                                        WorldBounds.DEFAULT));
+        try {
+            simulation.start();
+            second.start();
+
+            awaitTicks(simulation, 3);
+            awaitTicks(second, 3);
+            assertSame(callers, com.hellblazer.primeMover.runtime.Kairos.queryController(),
+                       "building and starting a simulation leaves the calling thread's controller as it was");
+        } finally {
+            second.shutdown();
+        }
+    }
+
+    /** One controller for the bubble's life: a restart neither replaces it nor leaves one behind. */
+    @Test
+    void restartsKeepTheOneController() throws Exception {
+        var behavior = new RandomWalkBehavior(new Random(42), 5.0f, 10.0f, 0.1f, WorldBounds.DEFAULT);
+        simulation = new SimulationBubble(bubble, behavior, 1L);
+        var controller = simulation.getController();
+        for (int i = 0; i < 100; i++) {
+            simulation.start();
+            if (i % 10 == 0) {
+                awaitTicks(simulation, simulation.getMetrics().getTotalTicks() + 2); // some runs end, some do not
+            }
+            simulation.stop();
+            assertSame(controller, simulation.getController(), "restart " + i + " replaced the controller");
+        }
+        simulation.start();
+        awaitTicks(simulation, simulation.getMetrics().getTotalTicks() + 1);
+    }
+
+    /**
+     * The controller's time does not go back across a restart, and the time the bubble stood stopped is taken up at
+     * once, not ticked through one interval at a time.
+     */
+    @Test
+    void aRestartMovesSimulatedTimeOnAndNeverBack() throws Exception {
+        var skew = new AtomicLong();
+        var behavior = new RandomWalkBehavior(new Random(42), 5.0f, 10.0f, 0.1f, WorldBounds.DEFAULT);
+        simulation = new SimulationBubble(bubble, behavior, 16L, WorldBounds.DEFAULT, aheadBy(skew));
+        simulation.start();
+        awaitTicks(simulation, 5);
+        simulation.stop();
+        var controller = simulation.getController();
+        var before = controller.getCurrentTime();
+        var ticks = simulation.getMetrics().getTotalTicks();
+        var hour = TimeUnit.HOURS.toNanos(1);
+        skew.set(hour); // as if the bubble had stood stopped for an hour
+        try {
+            simulation.start();
+
+            await().atMost(Duration.ofSeconds(60)).until(() -> controller.getCurrentTime() - before >= hour);
+            assertTrue(simulation.getMetrics().getTotalTicks() > ticks);
+            simulation.stop();
+            assertTrue(controller.getCurrentTime() >= before + hour);
+        } finally {
+            skew.set(0); // the queued tick is then an hour off, and shutdown() stops the controller
+        }
+    }
+
+    /** stop(), start(), stop(), start() around a tick that outlasts the wait: nothing runs beside that tick. */
+    @Test
+    void restartsAroundAHeldTickNeverRunTwoAtOnce() throws Exception {
+        var parking = new ParkingBehavior(new RandomWalkBehavior(new Random(42), 5.0f, 10.0f, 0.1f,
+                                                                 WorldBounds.DEFAULT), 0);
+        try {
+            simulation = new SimulationBubble(bubble, parking, 16L);
+            simulation.start();
+            assertTrue(parking.parked.await(60, TimeUnit.SECONDS));
+            simulation.setStopWaitForTesting(Duration.ofMillis(1));
+            simulation.stop();
+            simulation.start();
+            simulation.stop();
+            simulation.start();
+
+            simulation.setStopWaitForTesting(Duration.ofSeconds(60));
+            var stopper = new Thread(simulation::stop);
+            stopper.start();
+
+            // nothing releases the tick during this second: a stop() that returns in it did not wait for the tick
+            assertFalse(stopper.join(Duration.ofSeconds(1)), "stop() returned over the held tick");
+            parking.release.countDown();
+            assertTrue(stopper.join(Duration.ofSeconds(60)));
+            assertEquals(1, parking.maxInside.get(), "two ticks ran at once");
+        } finally {
+            parking.release.countDown();
+        }
+    }
+
+    /** The same four calls from inside a tick: each stop() returns there without waiting, and no second tick starts. */
+    @Test
+    void restartsFromInsideATickNeverRunTwoAtOnce() throws Exception {
+        var parking = new ParkingBehavior(new RandomWalkBehavior(new Random(42), 5.0f, 10.0f, 0.1f,
+                                                                 WorldBounds.DEFAULT), 0);
+        parking.beforeParking = () -> {
+            simulation.stop();
+            simulation.start();
+            simulation.stop();
+            simulation.start();
+        };
+        try {
+            simulation = new SimulationBubble(bubble, parking, 16L);
+            simulation.setStopWaitForTesting(Duration.ofSeconds(60)); // a stop() that waited here would not return
+            simulation.start();
+            assertTrue(parking.parked.await(30, TimeUnit.SECONDS), "stop() from within a tick waited for itself");
+            var stopper = new Thread(simulation::stop);
+            stopper.start();
+
+            assertFalse(stopper.join(Duration.ofSeconds(1)), "stop() returned over the held tick");
+            parking.release.countDown();
+            assertTrue(stopper.join(Duration.ofSeconds(60)));
+            assertEquals(1, parking.maxInside.get(), "two ticks ran at once");
+        } finally {
+            parking.release.countDown();
+        }
+    }
+
+    /** A stop() made after another thread has restarted still waits for the tick an earlier run has in flight. */
+    @Test
+    void aStopAfterAnotherThreadRestartedStillWaitsForTheHeldTick() throws Exception {
+        var parking = new ParkingBehavior(new RandomWalkBehavior(new Random(42), 5.0f, 10.0f, 0.1f,
+                                                                 WorldBounds.DEFAULT), 0);
+        try {
+            simulation = new SimulationBubble(bubble, parking, 16L);
+            simulation.setStopWaitForTesting(Duration.ofSeconds(60));
+            simulation.start();
+            assertTrue(parking.parked.await(60, TimeUnit.SECONDS));
+            var first = new Thread(simulation::stop);
+            first.start();
+            await().atMost(Duration.ofSeconds(60))
+                   .until(() -> first.getState() == Thread.State.TIMED_WAITING || !first.isAlive());
+            simulation.start();
+            var third = new Thread(simulation::stop);
+            third.start();
+
+            assertFalse(third.join(Duration.ofSeconds(1)), "stop() returned over the held tick");
+            parking.release.countDown();
+            assertTrue(first.join(Duration.ofSeconds(60)));
+            assertTrue(third.join(Duration.ofSeconds(60)));
+        } finally {
+            parking.release.countDown();
+        }
+    }
+
+    /** An interrupt does not cut the wait for the tick in flight short, and is still set afterwards. */
+    @Test
+    void anInterruptedStopStillWaitsForTheTickInFlight() throws Exception {
+        var parking = new ParkingBehavior(new RandomWalkBehavior(new Random(42), 5.0f, 10.0f, 0.1f,
+                                                                 WorldBounds.DEFAULT), 0);
+        try {
+            simulation = new SimulationBubble(bubble, parking, 16L);
+            simulation.setStopWaitForTesting(Duration.ofSeconds(60));
+            simulation.start();
+            assertTrue(parking.parked.await(60, TimeUnit.SECONDS));
+            var interrupted = new AtomicBoolean();
+            var stopper = new Thread(() -> {
+                Thread.currentThread().interrupt();
+                simulation.stop();
+                interrupted.set(Thread.currentThread().isInterrupted());
+            });
+            stopper.start();
+
+            assertFalse(stopper.join(Duration.ofSeconds(1)), "the interrupt cut the wait short");
+            parking.release.countDown();
+            assertTrue(stopper.join(Duration.ofSeconds(60)));
+            assertTrue(interrupted.get(), "the interrupt was swallowed");
+        } finally {
+            parking.release.countDown();
+        }
+    }
+
+    /** shutdown() is final, also for a start() made while it is still waiting for a tick. */
+    @Test
+    void aShutDownBubbleDoesNotStartAgain() throws Exception {
+        var parking = new ParkingBehavior(new RandomWalkBehavior(new Random(42), 5.0f, 10.0f, 0.1f,
+                                                                 WorldBounds.DEFAULT), 0);
+        try {
+            simulation = new SimulationBubble(bubble, parking, 16L);
+            simulation.setStopWaitForTesting(Duration.ofSeconds(60));
+            simulation.start();
+            assertTrue(parking.parked.await(60, TimeUnit.SECONDS));
+            var closer = new Thread(simulation::shutdown);
+            closer.start();
+            await().atMost(Duration.ofSeconds(60))
+                   .until(() -> closer.getState() == Thread.State.TIMED_WAITING || !closer.isAlive());
+
+            assertThrows(IllegalStateException.class, simulation::start, "started while shutting down");
+            parking.release.countDown();
+            assertTrue(closer.join(Duration.ofSeconds(60)));
+            assertThrows(IllegalStateException.class, simulation::start, "started after shutdown");
+            assertFalse(simulation.isRunning());
+        } finally {
+            parking.release.countDown();
+        }
+    }
+
+    /** With the next tick far off there is nothing to wait for, and shutdown() stops the controller all the same. */
+    @Test
+    void shutdownStopsTheControllerOfALongInterval() throws Exception {
+        var behavior = new RandomWalkBehavior(new Random(42), 5.0f, 10.0f, 0.1f, WorldBounds.DEFAULT);
+        simulation = new SimulationBubble(bubble, behavior, 100_000L);
+        var stops = new AtomicInteger();
+        simulation.setControllerStopForTesting(controller -> {
+            stops.incrementAndGet();
+            controller.stop();
+        });
+        simulation.setStopWaitForTesting(Duration.ofMillis(10));
+        simulation.start();
+        awaitTicks(simulation, 1);
+        await().atMost(Duration.ofSeconds(60)).until(() -> simulation.getController().getCurrentTime() > 0);
+
+        simulation.shutdown();
+
+        await().atMost(Duration.ofSeconds(60)).until(() -> stops.get() == 1);
+    }
+
+    /** A tick that shuts its bubble down cannot wait for itself: the controller is stopped once it has returned. */
+    @Test
+    void aTickMayShutItsOwnBubbleDown() throws Exception {
+        var uncaught = new CopyOnWriteArrayList<Throwable>();
+        var handler = Thread.getDefaultUncaughtExceptionHandler();
+        Thread.setDefaultUncaughtExceptionHandler((thread, thrown) -> uncaught.add(thrown));
+        var parking = new ParkingBehavior(new RandomWalkBehavior(new Random(42), 5.0f, 10.0f, 0.1f,
+                                                                 WorldBounds.DEFAULT), 0);
+        parking.beforeParking = () -> simulation.shutdown();
+        parking.release.countDown(); // no parking: the tick only shuts down
+        try {
+            simulation = new SimulationBubble(bubble, parking, 16L);
+            var stopped = new CountDownLatch(1);
+            simulation.setControllerStopForTesting(controller -> {
+                controller.stop();
+                stopped.countDown();
+            });
+
+            simulation.start();
+
+            assertTrue(stopped.await(60, TimeUnit.SECONDS), "the controller was left running");
+            assertEquals(List.of(), uncaught);
+        } finally {
+            Thread.setDefaultUncaughtExceptionHandler(handler);
+        }
+    }
+
+    /** The controller does not count a tick that threw; shutdown() stops it all the same. */
+    @Test
+    void shutdownStopsTheControllerAfterATickThrew() throws Exception {
+        var ticking = new AtomicReference<Thread>();
+        var throwing = new ParkingBehavior(new RandomWalkBehavior(new Random(42), 5.0f, 10.0f, 0.1f,
+                                                                  WorldBounds.DEFAULT), 0);
+        throwing.beforeParking = () -> {
+            ticking.set(Thread.currentThread());
+            throw new IllegalStateException("the tick fails");
+        };
+        simulation = new SimulationBubble(bubble, throwing, 16L);
+        var stops = countControllerStops(simulation);
+        simulation.start();
+        await().atMost(Duration.ofSeconds(60)).until(() -> ticking.get() != null && !ticking.get().isAlive());
+
+        simulation.shutdown();
+
+        assertEquals(1, stops.get());
+    }
+
+    /**
+     * No tick interval leaves the controller running: on either side of the second past which a queued tick is far off,
+     * of the two seconds shutdown() waits, and of the two together.
+     */
+    @ParameterizedTest
+    @ValueSource(longs = { 900, 1100, 1900, 2100, 2500, 3100 })
+    void shutdownStopsTheControllerAtAnyTickInterval(long intervalMs) throws Exception {
+        var behavior = new RandomWalkBehavior(new Random(42), 5.0f, 10.0f, 0.1f, WorldBounds.DEFAULT);
+        simulation = new SimulationBubble(bubble, behavior, intervalMs);
+        var stops = countControllerStops(simulation);
+        simulation.start();
+        awaitTicks(simulation, 1);
+
+        simulation.shutdown();
+
+        await().atMost(Duration.ofSeconds(60)).until(() -> stops.get() > 0);
+        assertEquals(1, stops.get());
+    }
+
+    /** A stop() made after a tick has begun and before it holds the tick lock: that tick does no work. */
+    @Test
+    void aTickThatStopOvertakesDoesNothing() throws Exception {
+        var behavior = new RandomWalkBehavior(new Random(42), 5.0f, 10.0f, 0.1f, WorldBounds.DEFAULT);
+        simulation = new SimulationBubble(bubble, behavior, 16L);
+        var lock = simulation.tickLockForTesting();
+        lock.lock();
+        try {
+            simulation.start();
+            await().atMost(Duration.ofSeconds(60)).until(lock::hasQueuedThreads);
+            simulation.stop(); // does not wait: this thread holds the lock
+        } finally {
+            lock.unlock();
+        }
+        await().atMost(Duration.ofSeconds(60)).until(() -> simulation.getController().getTotalEvents() > 0);
+
+        assertEquals(0, simulation.getMetrics().getTotalTicks());
+    }
+
+    private static AtomicInteger countControllerStops(SimulationBubble bubble) {
+        var stops = new AtomicInteger();
+        bubble.setControllerStopForTesting(controller -> {
+            stops.incrementAndGet();
+            controller.stop();
+        });
+        return stops;
+    }
+
+    private static Clock aheadBy(AtomicLong skew) {
+        return new Clock() {
+            @Override
+            public long currentTimeMillis() {
+                return Clock.system().currentTimeMillis();
+            }
+
+            @Override
+            public long nanoTime() {
+                return Clock.system().nanoTime() + skew.get();
+            }
+        };
+    }
+
+    /** A second start() of a running simulation does not add a second chain of ticks. */
+    @Test
+    void startingARunningSimulationDoesNotDoubleItsRate() throws Exception {
+        var behavior = new RandomWalkBehavior(new Random(42), 5.0f, 10.0f, 0.1f, WorldBounds.DEFAULT);
+        simulation = new SimulationBubble(bubble, behavior, 16L);
+        simulation.start();
+        simulation.start();
+
+        awaitTicks(simulation, 60);
+        var ticks = simulation.getMetrics().getTotalTicks();
+        var simulatedMs = simulation.getController().getCurrentTime() / 1_000_000;
+        simulation.stop();
+
+        // One chain ticks once per 16 ms of simulated time; two tick twice. The margin covers the reads being apart
+        assertTrue(ticks * 16 <= simulatedMs * 3 / 2,
+                   ticks + " ticks in " + simulatedMs + " ms of simulated time");
+    }
+
+    /** stop() returns only once the tick in flight has run to its end. */
+    @Test
+    void stopWaitsForTheTickInFlight() throws Exception {
+        var parking = new ParkingBehavior(new RandomWalkBehavior(new Random(42), 5.0f, 10.0f, 0.1f,
+                                                                 WorldBounds.DEFAULT), 0);
+        simulation = new SimulationBubble(bubble, parking);
+        simulation.setStopWaitForTesting(Duration.ofSeconds(60));
+        simulation.start();
+        assertTrue(parking.parked.await(60, TimeUnit.SECONDS));
+        var ticksWhenStopReturned = new AtomicLong(-1);
+        var stopper = new Thread(() -> {
+            simulation.stop();
+            ticksWhenStopReturned.set(simulation.getMetrics().getTotalTicks());
+        });
+        stopper.start();
+        // Either stop() is waiting, or it has already returned without doing so
+        await().atMost(Duration.ofSeconds(60))
+               .until(() -> stopper.getState() == Thread.State.TIMED_WAITING || !stopper.isAlive());
+
+        parking.release.countDown();
+
+        assertTrue(stopper.join(Duration.ofSeconds(60)));
+        assertEquals(1, ticksWhenStopReturned.get(), "the tick in flight finished before stop() returned");
+    }
+
+    /**
+     * A stop that gives up on a tick in flight leaves the controller running, so a restart queues its first tick behind
+     * that one on the same controller: the two do not run at once, and one chain of ticks runs.
+     */
+    @Test
+    void restartWhileATickIsInFlightRunsOneChain() throws Exception {
+        var uncaught = new CopyOnWriteArrayList<Throwable>();
+        var handler = Thread.getDefaultUncaughtExceptionHandler();
+        // Prime-Mover evaluates events on threads of its own: what escapes one reaches nobody but this handler
+        Thread.setDefaultUncaughtExceptionHandler((thread, thrown) -> uncaught.add(thrown));
+        var parking = new ParkingBehavior(new RandomWalkBehavior(new Random(42), 5.0f, 10.0f, 0.1f,
+                                                                 WorldBounds.DEFAULT), 0);
+        try {
+            simulation = new SimulationBubble(bubble, parking, 16L);
+            simulation.start();
+            assertTrue(parking.parked.await(60, TimeUnit.SECONDS));
+
+            simulation.setStopWaitForTesting(Duration.ofMillis(1));
+            simulation.stop(); // gives up: the tick is held
+            var controller = simulation.getController();
+            simulation.start();
+            assertSame(controller, simulation.getController(), "a controller of its own would tick beside the held one");
+            parking.release.countDown();
+
+            awaitTicks(simulation, 30);
+            var ticks = simulation.getMetrics().getTotalTicks();
+            var simulatedMs = simulation.getController().getCurrentTime() / 1_000_000;
+            // One chain ticks once per 16 ms of simulated time; two tick twice. The margin covers the reads being apart
+            assertTrue(ticks * 16 <= simulatedMs * 3 / 2,
+                       ticks + " ticks in " + simulatedMs + " ms of simulated time");
+            simulation.setStopWaitForTesting(Duration.ofSeconds(60));
+            simulation.stop();
+            assertEquals(List.of(), uncaught);
+        } finally {
+            parking.release.countDown();
+            Thread.setDefaultUncaughtExceptionHandler(handler);
+        }
+    }
+
+    /**
+     * shutdown() does not stop the controller under a tick that is still in flight: Prime-Mover would then throw on the
+     * tick's thread ({@code Devi.java:678}).
+     */
+    @Test
+    void shutdownLeavesTheControllerToATickStillInFlight() throws Exception {
+        var uncaught = new CopyOnWriteArrayList<Throwable>();
+        var handler = Thread.getDefaultUncaughtExceptionHandler();
+        Thread.setDefaultUncaughtExceptionHandler((thread, thrown) -> uncaught.add(thrown));
+        var parking = new ParkingBehavior(new RandomWalkBehavior(new Random(42), 5.0f, 10.0f, 0.1f,
+                                                                 WorldBounds.DEFAULT), 0);
+        try {
+            simulation = new SimulationBubble(bubble, parking);
+            simulation.start();
+            assertTrue(parking.parked.await(60, TimeUnit.SECONDS));
+            simulation.setStopWaitForTesting(Duration.ofMillis(1));
+            var stops = new AtomicInteger();
+            simulation.setControllerStopForTesting(controller -> {
+                stops.incrementAndGet();
+                controller.stop();
+            });
+
+            simulation.shutdown(); // gives up: the tick is held
+            assertEquals(0, stops.get(), "no controller is stopped under a tick in flight");
+            parking.release.countDown();
+
+            assertTrue(parking.thread.join(Duration.ofSeconds(60)));
+            await().atMost(Duration.ofSeconds(60)).until(() -> stops.get() == 1);
+            assertEquals(List.of(), uncaught);
+        } finally {
+            parking.release.countDown();
+            Thread.setDefaultUncaughtExceptionHandler(handler);
+        }
+    }
+
+    /** With nothing in flight, shutdown() stops the run's controller. */
+    @Test
+    void shutdownStopsTheController() throws Exception {
+        simulation = new SimulationBubble(bubble, new RandomWalkBehavior(new Random(42), 5.0f, 10.0f, 0.1f,
+                                                                         WorldBounds.DEFAULT));
+        var stops = new AtomicInteger();
+        simulation.setControllerStopForTesting(controller -> {
+            stops.incrementAndGet();
+            controller.stop();
+        });
+        simulation.start();
+        awaitTicks(simulation, 1);
+
+        simulation.shutdown();
+
+        assertEquals(1, stops.get());
     }
 
     /**

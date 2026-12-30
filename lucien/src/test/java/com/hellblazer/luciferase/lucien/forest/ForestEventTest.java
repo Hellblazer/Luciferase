@@ -124,6 +124,8 @@ class ForestEventTest {
             new ForestEvent.EntityMigrated(0L, "f", "e", "from", "to")
         );
 
+        assertEquals(List.of("TreeAdded", "TreeRemoved", "TreeSubdivided", "TreesMerged", "EntityMigrated"),
+                     events.stream().map(this::getEventTypeName).toList(), "each event type is told apart");
         for (var event : events) {
             var type = getEventTypeName(event);
             assertNotNull(type, "Pattern matching should handle all event types");

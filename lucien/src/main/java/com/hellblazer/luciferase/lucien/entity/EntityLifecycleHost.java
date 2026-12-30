@@ -16,6 +16,7 @@
  */
 package com.hellblazer.luciferase.lucien.entity;
 
+import java.util.concurrent.atomic.AtomicBoolean;
 import com.hellblazer.luciferase.lucien.BulkOperationConfig;
 import com.hellblazer.luciferase.lucien.BulkOperationProcessor;
 import com.hellblazer.luciferase.lucien.DeferredSubdivisionManager;
@@ -57,6 +58,12 @@ public interface EntityLifecycleHost<Key extends SpatialKey<Key>, ID extends Ent
 
     /** Maximum entities per node before subdivision triggers. */
     int maxEntitiesPerNode();
+
+    /**
+     * The entity count a node at {@code level} may hold before it splits: the index's maximum, or with adaptive
+     * subdivision configured, a count that grows with depth.
+     */
+    int splitThreshold(byte level);
 
     /** Maximum subdivision depth allowed by the index. */
     byte maxDepth();
@@ -108,6 +115,22 @@ public interface EntityLifecycleHost<Key extends SpatialKey<Key>, ID extends Ent
 
     /** Notify the ghost coordinator that a bulk insert just landed (triggers the configured update strategy). */
     void triggerGhostUpdateAfterBulkInsert();
+
+    /**
+     * The flag of the parallel insert's region that the batch now beginning on this thread is, or null; asked under the
+     * write lock, and given once. Whoever sets it first decides: the batch, once it is stored and its ghosts updated,
+     * keeps itself; the caller of the parallel insert gives it up, and the batch then takes itself out.
+     */
+    AtomicBoolean takeRegion();
+
+    /** Tell the ghost layer that the tree changed, as {@link #finalizeBulkLoading} does for a deferred batch. */
+    void triggerGhostUpdateAfterAdaptation();
+
+    /**
+     * Publish this rank's distributed ghosts again, after writes that may have been published were taken back out. Does
+     * nothing when nothing has been published.
+     */
+    void republishGhosts();
 
     /** Run the auto-balancing check after a structural mutation; no-op when auto-balance is disabled. */
     void checkAutoBalance();

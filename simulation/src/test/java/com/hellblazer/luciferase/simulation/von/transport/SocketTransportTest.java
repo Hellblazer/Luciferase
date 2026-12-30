@@ -99,6 +99,7 @@ class SocketTransportTest {
         transports.add(transport1);
         assertDoesNotThrow(() -> transport1.listenOn(ProcessAddress.localhost("p1", 0)),
                            "Should accept 127.0.0.1");
+        assertTrue(transport1.getBoundAddress().port() > 0, "bound to an assigned port");
 
         // Should accept "localhost"
         var transport2 = TestTransportFactory.createTestTransport(
@@ -108,6 +109,7 @@ class SocketTransportTest {
         transports.add(transport2);
         assertDoesNotThrow(() -> transport2.listenOn(new ProcessAddress("p2", "localhost", 0)),
                            "Should accept localhost");
+        assertTrue(transport2.getBoundAddress().port() > 0, "bound to an assigned port");
     }
 
     /**
@@ -148,7 +150,6 @@ class SocketTransportTest {
         transport1.listenOn(ProcessAddress.localhost("process-1", 0));
         transport2.listenOn(ProcessAddress.localhost("process-2", 0));
         var process2Addr = transport2.getBoundAddress();
-        Thread.sleep(100);
 
         // Connect transport1 -> transport2 using the actual bound address
         transport1.connectTo(process2Addr);
@@ -190,7 +191,6 @@ class SocketTransportTest {
         transport2.listenOn(ProcessAddress.localhost("process-2", 0));
         var process1Addr = transport1.getBoundAddress();
         var process2Addr = transport2.getBoundAddress();
-        Thread.sleep(100);
 
         // Establish bidirectional connections using actual bound addresses
         transport1.connectTo(process2Addr);
@@ -201,11 +201,13 @@ class SocketTransportTest {
         transport1.registerMember(uuid2, process2Addr);
         transport2.registerMember(uuid1, process1Addr);
 
-        transport1.sendToNeighbor(uuid2, factory.createAck(UUID.randomUUID(), uuid1));
-        transport2.sendToNeighbor(uuid1, factory.createAck(UUID.randomUUID(), uuid2));
+        var first = factory.createAck(UUID.randomUUID(), uuid1);
+        var second = factory.createAck(UUID.randomUUID(), uuid2);
+        transport1.sendToNeighbor(uuid2, first);
+        transport2.sendToNeighbor(uuid1, second);
 
-        assertNotNull(received2.poll(5, TimeUnit.SECONDS), "Transport2 should receive message");
-        assertNotNull(received1.poll(5, TimeUnit.SECONDS), "Transport1 should receive message");
+        assertEquals(first, received2.poll(10, TimeUnit.SECONDS), "Transport2 receives what transport1 sent");
+        assertEquals(second, received1.poll(10, TimeUnit.SECONDS), "Transport1 receives what transport2 sent");
     }
 
     /**
@@ -229,7 +231,6 @@ class SocketTransportTest {
         transport3.listenOn(ProcessAddress.localhost("p3", 0));
         var addr2 = transport2.getBoundAddress();
         var addr3 = transport3.getBoundAddress();
-        Thread.sleep(100);
 
         assertEquals(0, transport1.getConnectedProcesses().size(), "No connections initially");
 

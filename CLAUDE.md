@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-**Last Updated**: 2026-12-22
+**Last Updated**: 2026-12-30
 **Status**: Current
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
@@ -34,28 +34,30 @@ Spawn multiple parallel subtasks of claude whenever applicable. Leverage the cap
 
 The project uses **parallel GitHub Actions workflow** for fast feedback:
 
-- **Total Runtime**: about 10 minutes (612 s on main run 50657098856, commit `d952f96e`, 2026-12-20)
-- **Compile**: 157 seconds on that run (103 s on the pull-request run before it)
-- **Architecture**: 1 `changes` job + 1 compile job + 4 simulation test batches + test-other-modules (5 parallel test jobs) + 1 aggregator (`build-status`). A documentation-only change skips compile and the test jobs. The test jobs restore the compile job's exact cache key and fail on a miss.
+- **Total Runtime**: about 16 minutes (pull-request run 52423710348, commit `34cd74095`, 2026-12-29): compile, then `test-batch-5`, the longest job on that run.
+- **Compile**: 204 seconds on that run
+- **Architecture**: 1 `changes` job + 1 compile job + 5 simulation test batches + test-other-modules (6 parallel test jobs) + 1 aggregator (`build-status`). A documentation-only change skips compile and the test jobs. The test jobs restore the compile job's exact cache key and fail on a miss.
+- **The longest path** is compile, then the longer of `test-other-modules` and `test-batch-5`; job times vary by minutes between runs. `test-batch-5` has a 20 minute limit, a hang guard.
 - **Guards** (added 2026-12-16 to 2026-12-20):
-  - `scripts/check_ci_coverage.py` runs first in the compile job. It fails when a module with tests is in no CI test command, when a simulation test matches no `ci-batch` profile, or when the module, batch or test counts fall below its floors.
+  - `scripts/check_ci_coverage.py` runs in the compile job's "Check CI test coverage" step, after the fixture suites and `check_selfhosted_workflows.py` and before the build. It fails when a module with tests is in no CI test command, when a simulation test matches no `ci-batch` profile, or when the module, batch or test counts fall below its floors.
   - `build-status` runs `scripts/check_test_floors.py` against `.github/test-floors.json`: the tests executed per module must equal the floor. A count below the floor always fails. A count above it fails on a PR that touches test sources, a `pom.xml` or `maven.yml`, and warns elsewhere, so a PR that adds tests raises the floor in the same PR. A PR that lowers a floor names a bead and needs the owner's approval.
   - The compile job runs one small test before it saves the Maven cache, so the surefire provider is cached and the test jobs download nothing from Maven Central.
-  - `.github/workflows/weekly-integration.yml` runs the failsafe multiprocess tests in simulation once a week and fails on any test failure.
+  - `.github/workflows/weekly-integration.yml` runs the failsafe multiprocess tests in simulation once a week, then the long predator-prey oracle tests. A failed multiprocess test is rerun once and turns the run red only if it fails again; an oracle test is not rerun. The run is also red when either step verified too little (too few tests or reports, or any test skipped).
   - `.github/ci-gated-tests.json` lists every test that an annotation or assumption keeps out of CI, each with a proposed or owner-accepted decision. `scripts/check_ci_coverage.py` fails when the file and the sources disagree; `scripts/check-ci-coverage.sh --write-ci-gates` regenerates it, and puts an accepted entry back to proposed when its gate's counts or reasons change.
   - `scripts/check_selfhosted_workflows.py` runs in the compile job: a job on a self-hosted runner may run only on a schedule or a manual dispatch, in this repository, with read-only contents permission.
   - `.github/workflows/weekly-performance.yml` runs `-Pperformance` on the hellmini pool (`runs-on: lab-mac-m`), Sundays at 12:00 UTC and on manual dispatch only, against `.github/perf-baseline-hellmini.json`.
-- **Test Distribution** (batch contents in `TEST_FRAMEWORK_GUIDE.md`; job times from main run 50657098856, 2026-12-20):
-  - test-batch-1 (`-Pci-batch-1`): bubble, behavior, metrics, validation, tumbler, viz, spatial, lifecycle, config, events - 123 s
-  - test-batch-2 (`-Pci-batch-2`): von, transport, integration, topology, animation, entity, persistence, scheduling, tick - 86 s
-  - test-batch-3 (`-Pci-batch-3`): causality, distributed/migration, distributed/grid - 190 s
-  - test-batch-4 (`-Pci-batch-4`): distributed, distributed/integration, distributed/network, delos, consensus, ghost - 66 s
-  - test-other-modules: grpc, common, lucien, lucien-distributed, sentry, render, portal - 412 s
+- **Test Distribution** (batch contents in `TEST_FRAMEWORK_GUIDE.md`; job times from run 52423710348; for more see `.github/CI_PERFORMANCE_METRICS.md`):
+  - test-batch-1 (`-Pci-batch-1`): bubble, behavior, animals, metrics, validation, tumbler, viz, spatial, lifecycle, config, events, SingleBubble*Test - 257 s
+  - test-batch-2 (`-Pci-batch-2`): von, transport - 46 s
+  - test-batch-3 (`-Pci-batch-3`): causality, distributed/migration, distributed/grid - 182 s
+  - test-batch-4 (`-Pci-batch-4`): distributed, distributed/integration, distributed/network, delos, consensus/committee, consensus/ownership, ghost, integration, topology, animation, entity, persistence, scheduling, tick, examples - 104 s
+  - test-batch-5 (`-Pci-batch-5`): consensus/choam, on one test JVM - 723 s
+  - test-other-modules: grpc, common, lucien, lucien-distributed, sentry, render, portal - 684 s
 
 **Performance Metrics**: See `.github/CI_PERFORMANCE_METRICS.md`
 **Implementation Details**: See `simulation/doc/TECHNICAL_DECISION_PARALLEL_CI.md`
 
-**Key Optimization**: Maven repositories reordered to place Maven Central first, avoiding 10-12 minute GitHub Packages dependency resolution timeouts.
+**Key Optimization**: the root `pom.xml` lists Maven Central first, so common dependencies do not wait on GitHub Packages.
 
 ## Requirements
 
@@ -90,7 +92,7 @@ Luciferase is a 3D spatial data structure and visualization library with these c
 | **render** | ESVO and ESVT rendering with LWJGL and OpenCL paths - 233 Java files (recounted 2026-12-22) |
 | **sentry** | Delaunay tetrahedralization for kinetic point tracking |
 | **portal** | JavaFX 3D visualization and mesh handling - 117 Java files |
-| **simulation** | Distributed simulation with deterministic testing support (Clock interface) - 341 Java files (recounted 2026-12-22) |
+| **simulation** | Distributed simulation with deterministic testing support (Clock interface) - 424 Java files (recounted 2026-12-29) |
 
 Counts are main-source `.java` files, recounted 2026-12-20 (render and simulation on 2026-12-22). On 2026-12-18, 84 classes were deleted (76 with no reference, 8 used only by their own tests) across lucien, render, portal, simulation and sentry. The module list is the eight entries of the root `pom.xml` `<modules>` section. The `geometry` module was merged into `common` on 2026-12-17, and `dyada-java` moved to its own repository, https://github.com/Hellblazer/dyada-java.
 
@@ -172,19 +174,33 @@ Historical reference:
 - **JMH**: Benchmarking framework
 - **PrimeMover**: Custom simulation framework dependency
 
-## PrimeMover 1.0.6 Upgrade
+## Prime-Mover 1.1.0
 
-**Current Version**: 1.0.6 (updated from 1.0.5, January 2026)
+**Current Version**: 1.1.0 (Prime-Mover release v1.1.0, published 2026-12-30). Luciferase moved from 1.0.6 in PR 548, merged to main as c52711dc8.
 
-**Key Improvements in 1.0.6**:
-- **Clock Drift Fixes**: InjectableClockTest now passing, improved deterministic time handling
-- **Virtual Time Improvements**: Enhanced RealTimeController with better synchronization
-- **Bytecode Transformation Enhancements**: Improved ClassFile API transformation reliability and performance
-- **Better Error Handling**: Improved exception propagation in event evaluation
+**Upgrade rules** (from the v1.1.0 release notes, checked 2026-12-30):
+- After a version change, run a clean build so entity classes are transformed again. An entity superclass built with an older version does not work with 1.1.0, and this covers library classes whose entities this project extends.
+- A subclass of an entity class needs its own `@Entity`. Without it, the subclass's overrides run as direct calls, and the plugin warns about this.
+- The Maven plugin's `transform` and `transform-test` goals bind to `process-classes` and `process-test-classes` by default. `simulation/pom.xml` names both goals with no `<phase>`.
+- Event counts are `long`: `getTotalEvents()`, the values of `getSpectrum()`, and the same in `ControllerReport` and `Simulation.SimulationResult`. Code that keeps a count in an `int`, an `Integer` or an `IntSupplier` must change.
+- Results recorded on 1.0.6 do not compare with 1.1.0 results: the order of events at the same time and the event counts changed.
+- The desmoj-ish and Janus changes do not affect this project. No Java source imports either module (checked 2026-12-30).
+
+**Behaviour this project relies on** (checked by the project's tests against 1.1.0, 2026-12-30):
+- `Kronos.eventOf(call)` and `Kronos.eventOf(dt, call)` return an `Event` handle with `cancel()`.
+- Events at the same time run in posting order.
+- `controller.submit(call)` hands a call to a controller from another thread. A running `SimulationController` refuses a direct post from another thread.
+- `getTotalEvents()` returns `long`. An event that blocks is counted once.
+- `eventLoop()` restores the controller that was bound to the thread before it. 1.0.6 cleared the binding.
+- A negative `Kronos.sleep` throws `IllegalArgumentException`.
+
+**Luciferase code that depends on it**:
+- `tick/EventChain` takes a `LongSupplier` for the event count. A chain's events must not make blocking calls.
+- `CrossProcessMigration`'s controller counts evaluations, through an override of `recordEvent`, to know when it is idle. A blocking call posts its event again to resume it, so `getTotalEvents()` alone cannot give idle.
 
 **Configuration** (in pom.xml):
 ```xml
-<prime-mover.version>1.0.6</prime-mover.version>
+<prime-mover.version>1.1.0</prime-mover.version>
 ```
 
 **Usage in Simulation Module**:
@@ -294,11 +310,14 @@ Historical reference:
 ```java
 // SocketTransport hooks into Fireflies round timer (100Hz)
 public CompletableFuture<Message.Ack> sendToNeighborAsync(UUID neighborId, Message message) {
-    1. Send message immediately via socket
-    2. Capture current Fireflies view ID
+    1. Read the installed view (membership.installedView()), before sending
+       - If there is no view yet → send nothing, complete exceptionally
+    2. Send message via socket
     3. Register RealTimeController.TickListener (checks every 10ms)
     4. On each tick:
-       - If view changed → complete exceptionally (delivery uncertain)
+       - If the installed view is not the same object as in step 1 → complete
+         exceptionally (delivery uncertain). A membership that leaves and returns
+         has the same identifier, so identifiers are not compared.
        - If view stable → complete successfully (delivery guaranteed)
     5. Auto-cleanup: Remove listener when future completes
     6. Timeout: 5 seconds if view never stabilizes
@@ -348,7 +367,7 @@ var ack = ackFuture.get(500, TimeUnit.MILLISECONDS);  // Waits for view stabilit
 ## Testing Configuration
 
 **Comprehensive Test Framework Documentation**: See `TEST_FRAMEWORK_GUIDE.md` for complete guidance on:
-- Performance test thresholds (recent adjustments for PrimeMover 1.0.6)
+- Performance test thresholds (adjustments made when the project took Prime-Mover 1.0.6; not re-measured on 1.1.0)
 - Timing-dependent and flaky test rules (the performance tag, hang guards)
 - Concurrent test constraints
 - CI/CD test distribution and optimization
@@ -360,7 +379,7 @@ var ack = ackFuture.get(500, TimeUnit.MILLISECONDS);  // Waits for view stabilit
 - **Port Conflicts**: Design interfaces/functions so dynamic port assignments are easily configured
 - **Deterministic Testing**: Use Clock interface injection instead of System.currentTimeMillis() or System.nanoTime()
 
-**Recent Performance Test Adjustments** (PrimeMover 1.0.6):
+**Recent Performance Test Adjustments** (set when the project took Prime-Mover 1.0.6; not re-measured on 1.1.0):
 - ForestConcurrencyTest: Reduced to 5 threads, 30 ops/thread (high lock contention)
 - VolumeAnimatorGhostTest: `testNoPerformanceRegression` is tagged `performance` and also skipped in CI (the class is not; 189% overhead recorded under test load)
 - MultiBubbleLoadTest: its timing bounds (frame time, P99 latency, heap, ghost sync, scaling) are `@Tag("performance")` tests that the default build and CI exclude; the CI environment skips are gone (Luciferase-8znoq.73).

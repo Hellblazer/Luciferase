@@ -122,8 +122,8 @@ public class GhostBoundaryDetector<Key extends SpatialKey<Key>, ID extends Entit
 
         log.info("Creating ghost layer with type: {}", ghostLayer.getGhostType());
 
-        // Clear previous ghost data
-        ghostLayer.clear();
+        // Clear previous ghost data. What another rank published and was fetched stays until a fetch replaces it
+        ghostLayer.clearAllButReplaced();
         boundaryElements.clear();
         processedElements.clear();
 
@@ -214,6 +214,12 @@ public class GhostBoundaryDetector<Key extends SpatialKey<Key>, ID extends Entit
         return elementOwners.getOrDefault(key, 0);
     }
 
+    /** The rank registered for {@code key} with {@link #setElementOwner}, empty where none is. */
+    public OptionalInt registeredOwner(Key key) {
+        var owner = elementOwners.get(key);
+        return owner == null ? OptionalInt.empty() : OptionalInt.of(owner);
+    }
+
     /**
      * Number of elements with an explicitly-registered owner (Luciferase-9m31). The owner map is the single
      * source of truth shared with {@link DistributedGhostManager} after owner-map unification.
@@ -222,6 +228,14 @@ public class GhostBoundaryDetector<Key extends SpatialKey<Key>, ID extends Entit
      */
     public int getTrackedOwnerCount() {
         return elementOwners.size();
+    }
+
+    /**
+     * Whether every cell is this rank's own as far as this detector knows: no owner is registered, and this rank is the
+     * one an unregistered cell defaults to. No element is then on a boundary, whatever the index holds.
+     */
+    boolean ownsEveryCell() {
+        return currentRank == 0 && elementOwners.isEmpty();
     }
 
     /**
@@ -327,17 +341,26 @@ public class GhostBoundaryDetector<Key extends SpatialKey<Key>, ID extends Entit
         }
 
         boundaryElements.clear();
-
-        var spatialKeys = spatialIndex.getSpatialKeys();
-        log.debug("Identifying boundary elements from {} total elements", spatialKeys.size());
-
-        for (var key : spatialKeys) {
-            if (isPartitionBoundary(key)) {
-                boundaryElements.add(key);
-            }
-        }
+        boundaryElements.addAll(scanBoundary());
 
         log.debug("Identified {} partition-boundary elements", boundaryElements.size());
+    }
+
+    /**
+     * The partition-boundary elements as the index is now, found without reading or changing what the last
+     * {@link #createGhostLayer} found.
+     */
+    Set<Key> scanBoundary() {
+        var found = new HashSet<Key>();
+        if (neighborDetector == null || spatialIndex == null) {
+            return found;
+        }
+        for (var key : spatialIndex.getSpatialKeys()) {
+            if (isPartitionBoundary(key)) {
+                found.add(key);
+            }
+        }
+        return found;
     }
 
     /**
@@ -473,18 +496,12 @@ public class GhostBoundaryDetector<Key extends SpatialKey<Key>, ID extends Entit
         // Defensive: should not be reached in practice (caller guard ensures absence).
         // Retained to handle any future call sites that bypass the standard guard.
         for (var entityId : entityIds) {
-            var position = spatialIndex.getEntityPosition(entityId);
-            if (position == null) {
-                log.warn("Entity {} at key {} has no position — skipping ghost materialization", entityId, neighborKey);
+            var view = spatialIndex.getEntityView(entityId).orElse(null);
+            if (view == null) {
+                log.debug("Entity {} at key {} is gone — skipping ghost materialization", entityId, neighborKey);
                 continue;
             }
-            var content = spatialIndex.getEntity(entityId);
-            if (content == null) {
-                log.warn("Entity {} at key {} has no content (removed mid-flight) — skipping ghost", entityId,
-                         neighborKey);
-                continue;
-            }
-            var ghost = new GhostElement<>(neighborKey, entityId, content, position, ownerRank, 0L);
+            var ghost = new GhostElement<>(neighborKey, entityId, view.content(), view.position(), ownerRank, 0L);
             ghostLayer.addGhostElement(ghost);
             log.trace("Materialized local ghost for key {} entity {} owner-rank {}", neighborKey, entityId, ownerRank);
         }

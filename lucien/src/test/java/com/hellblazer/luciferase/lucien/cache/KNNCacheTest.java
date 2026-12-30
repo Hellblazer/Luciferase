@@ -14,6 +14,7 @@ import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -231,7 +232,7 @@ class KNNCacheTest {
 
     @Test
     @DisplayName("Thread-safe concurrent access")
-    void testConcurrentAccess() throws InterruptedException {
+    void testConcurrentAccess() throws Exception {
         long version = 1;
         int threadCount = 10;
         int operationsPerThread = 1000;
@@ -246,9 +247,10 @@ class KNNCacheTest {
         }
 
         // Concurrent reads and writes
+        var futures = new ArrayList<Future<?>>();
         for (int t = 0; t < threadCount; t++) {
             final int threadId = t;
-            executor.submit(() -> {
+            futures.add(executor.submit(() -> {
                 try {
                     for (int i = 0; i < operationsPerThread; i++) {
                         var key = new KNNQueryKey<>(new MortonKey((threadId * operationsPerThread + i) % 100, (byte) 1), 5, 100.0f);
@@ -264,16 +266,17 @@ class KNNCacheTest {
                 } finally {
                     latch.countDown();
                 }
-            });
+            }));
         }
 
         assertTrue(latch.await(10, TimeUnit.SECONDS), "Concurrent operations timed out");
+        for (var future : futures) {
+            future.get(10, TimeUnit.SECONDS); // a failure on a worker surfaces here
+        }
         executor.shutdown();
         assertTrue(executor.awaitTermination(5, TimeUnit.SECONDS));
 
-        // Should complete without exceptions
         // Cache should be in valid state
-        assertTrue(cache.size() >= 0);
         assertTrue(cache.size() <= 100);
     }
 

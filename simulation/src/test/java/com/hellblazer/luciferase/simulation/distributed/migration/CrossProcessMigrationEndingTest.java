@@ -21,7 +21,10 @@ import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
 import com.hellblazer.luciferase.common.time.TestClock;
+import com.hellblazer.primeMover.annotations.Entity;
+import com.hellblazer.primeMover.api.Controller;
 import com.hellblazer.primeMover.controllers.RealTimeController;
+import com.hellblazer.primeMover.runtime.EventImpl;
 import com.hellblazer.primeMover.runtime.Kairos;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -39,9 +42,11 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
@@ -221,6 +226,40 @@ class CrossProcessMigrationEndingTest {
         assertTrue(later.future().join().success(), "the real outcome was recorded");
     }
 
+    /**
+     * A migration that outlasts stop()'s wait runs to its end afterwards, and nothing is thrown on its event's thread,
+     * where no caller could catch it.
+     */
+    @Test
+    void stopUnderARunningMigrationThrowsNothingOnTheEventsThread() throws Exception {
+        migration.setStopWaitForTesting(0);
+        var inAdd = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var eventThread = new AtomicReference<Thread>();
+        b.onAdd = () -> {
+            eventThread.set(Thread.currentThread());
+            block(inAdd, release);
+        };
+        var uncaught = new CopyOnWriteArrayList<Throwable>();
+        var previous = Thread.getDefaultUncaughtExceptionHandler();
+        Thread.setDefaultUncaughtExceptionHandler((thread, thrown) -> uncaught.add(thrown));
+        try {
+            var future = migration.migrate(UUID.randomUUID(), ENTITY, a, b);
+            assertTrue(inAdd.await(60, TimeUnit.SECONDS));
+            try {
+                migration.stop();
+                assertUnknown(future, MigrationResult.OUTCOME_UNKNOWN_STOPPED);
+            } finally {
+                release.countDown();
+            }
+            assertTrue(eventThread.get().join(java.time.Duration.ofSeconds(60)), "the event ran to its end");
+
+            assertEquals(List.of(), uncaught);
+        } finally {
+            Thread.setDefaultUncaughtExceptionHandler(previous);
+        }
+    }
+
     @Test
     void aRepeatOfAnOrphanedMigrationThatIsStillRunningIsNotLeftWaiting() throws Exception {
         var inAdd = new CountDownLatch(1);
@@ -263,6 +302,110 @@ class CrossProcessMigrationEndingTest {
 
         migration.setEntityStarterForTesting(entity -> entity.startMigration());
         assertTrue(await(migration.migrate(id, ENTITY, a, b)).success());
+    }
+
+    /** The controller does not count an event that threw; stop() stops it all the same. */
+    @Test
+    void stopStopsTheControllerAfterAMigrationThrew() throws Exception {
+        b.onAdd = () -> {
+            throw new Error("injected");
+        };
+        var future = migration.migrate(UUID.randomUUID(), ENTITY, a, b);
+        future.handle((result, failure) -> null).get(60, TimeUnit.SECONDS);
+        var controller = Kairos.getController();
+        awaitIdle(controller);
+
+        migration.stop();
+
+        assertFalse(migration.isControllerRunningForTesting());
+    }
+
+    /** A blocking call posts its caller a second time, to resume it, and getTotalEvents() counts that event once. */
+    @Test
+    void stopStopsTheControllerAfterABlockingCall() throws Exception {
+        var resumed = new CountDownLatch(1);
+        var resumption = new AtomicBoolean();
+        migration.setEntityStarterForTesting(entity -> new Asker().ask(() -> {
+            resumption.set(isResumption());
+            resumed.countDown();
+        }));
+        migration.migrate(UUID.randomUUID(), ENTITY, a, b);
+        var controller = Kairos.getController();
+        assertTrue(resumed.await(60, TimeUnit.SECONDS), "what follows the call ran");
+        assertTrue(resumption.get(), "the call blocked: what follows it ran in a resumption");
+        awaitIdle(controller);
+
+        migration.stop();
+
+        assertFalse(migration.isControllerRunningForTesting());
+    }
+
+    /** The resumed part of an event is not in getTotalEvents(), so that count cannot say whether it is over. */
+    @Test
+    void stopLeavesTheControllerRunningWhileAResumedEventRuns() throws Exception {
+        var resumed = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var resumption = new AtomicBoolean();
+        migration.setEntityStarterForTesting(entity -> new Asker().ask(() -> {
+            resumption.set(isResumption());
+            block(resumed, release);
+        }));
+        migration.migrate(UUID.randomUUID(), ENTITY, a, b);
+        var controller = Kairos.getController();
+        try {
+            assertTrue(resumed.await(60, TimeUnit.SECONDS), "what follows the call ran");
+            assertTrue(resumption.get(), "the call blocked: what follows it ran in a resumption");
+
+            migration.stop(); // gives up after its own wait
+
+            assertTrue(migration.isControllerRunningForTesting(), "not stopped under a running event");
+        } finally {
+            release.countDown();
+        }
+        awaitIdle(controller);
+
+        migration.stop();
+
+        assertFalse(migration.isControllerRunningForTesting());
+    }
+
+    /**
+     * A callee that throws to its caller is counted, and the caller, resumed to hear of it, is counted only once: the
+     * controller is idle when both are over, and not before.
+     */
+    @Test
+    void theControllerIsIdleOnlyOnceABlockingCallThatThrewIsOver() throws Exception {
+        var inCallee = new CountDownLatch(1);
+        var releaseCallee = new CountDownLatch(1);
+        var inCaller = new CountDownLatch(1);
+        var releaseCaller = new CountDownLatch(1);
+        var resumption = new AtomicBoolean();
+        migration.setEntityStarterForTesting(
+        entity -> new Asker().askARefuser(() -> block(inCallee, releaseCallee), () -> {
+            resumption.set(isResumption());
+            block(inCaller, releaseCaller);
+        }));
+        migration.migrate(UUID.randomUUID(), ENTITY, a, b);
+        var controller = (RealTimeController) Kairos.getController();
+        try {
+            assertTrue(inCallee.await(60, TimeUnit.SECONDS), "the callee ran");
+            assertFalse(isIdle(controller), "the caller is waiting for its answer");
+
+            releaseCallee.countDown();
+
+            assertTrue(inCaller.await(60, TimeUnit.SECONDS), "the caller heard of the throw");
+            assertTrue(resumption.get(), "it heard of it in a resumption");
+            assertFalse(isIdle(controller), "the resumed caller is still running");
+        } finally {
+            releaseCallee.countDown();
+            releaseCaller.countDown();
+        }
+        awaitIdle(controller);
+        assertEquals(2, controller.getTotalEvents(), "the caller once and the callee once");
+
+        migration.stop();
+
+        assertFalse(migration.isControllerRunningForTesting());
     }
 
     // ---- an answer never contradicts where the entity ends up ----
@@ -577,6 +720,30 @@ class CrossProcessMigrationEndingTest {
         assertEquals(0, metrics.getOutcomeUnknownMigrations());
     }
 
+    /**
+     * The lock wait is a wait. The retries it replaced were posted after {@code Kronos.sleep} from a private method,
+     * which ran them at once: a migration that met a held lock was refused without waiting at all.
+     */
+    @Test
+    void aMigrationWaitsForAHeldEntityLockAndGoesOnWhenItIsFreed() throws Exception {
+        migration.stop();
+        // a wait of 60 s: only a lock never freed, or a wait that is none, ends in a refusal
+        migration = new CrossProcessMigration(store, metrics, new MigrationConfig(100L, 300L, 1_000_000_000L, 60));
+        migration.setClock(clock);
+        var lockFor = CrossProcessMigration.class.getDeclaredMethod("getLockForEntity", String.class);
+        lockFor.setAccessible(true);
+        var lock = (ReentrantLock) lockFor.invoke(migration, ENTITY);
+        CompletableFuture<MigrationResult> result;
+        try (var hold = migration.tryHold(ENTITY)) {
+            assertNotNull(hold);
+            result = migration.migrate(ENTITY, a, b);
+            poll(() -> lock.hasQueuedThreads() || result.isDone());
+            assertFalse(result.isDone(), "the migration was refused while the lock was only just taken");
+        }
+
+        assertTrue(await(result).success());
+    }
+
     // ---- the narrow windows ----
 
     @Test
@@ -756,6 +923,65 @@ class CrossProcessMigrationEndingTest {
     }
 
     // ---- helpers ----
+
+    /** Answers a call, so that the event that makes it blocks until it has. */
+    @Entity
+    public static class Answerer {
+        public int answer() {
+            return 42;
+        }
+    }
+
+    /** Answers a call by throwing, after running what it was given. */
+    @Entity
+    public static class Refuser {
+        public int refuse(Runnable first) {
+            first.run();
+            throw new IllegalStateException("refused");
+        }
+    }
+
+    /** Makes one blocking call, then runs what it was given. */
+    @Entity
+    public static class Asker {
+        public void ask(Runnable resumed) {
+            assertEquals(42, new Answerer().answer());
+            resumed.run();
+        }
+
+        public void askARefuser(Runnable inCallee, Runnable refused) {
+            try {
+                new Refuser().refuse(inCallee);
+            } catch (IllegalStateException e) {
+                refused.run();
+            }
+        }
+    }
+
+    /** For a running event: whether it is a resumption, as what follows a blocking call is. */
+    private static boolean isResumption() {
+        return ((EventImpl) Kairos.getController().getCurrentEvent()).isResumption();
+    }
+
+    /** Wait for the controller to read idle, so that no stall can make {@code stop()} give up on it first. */
+    private static void awaitIdle(Controller controller) {
+        var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while (!isIdle(controller)) {
+            assertTrue(System.nanoTime() < deadline, "the controller never read idle");
+            Thread.onSpinWait();
+        }
+    }
+
+    /** Whether the coordinator's controller says it is idle, which is what {@code stop()} waits for. */
+    private static boolean isIdle(Controller controller) {
+        try {
+            var isIdle = controller.getClass().getDeclaredMethod("isIdle");
+            isIdle.setAccessible(true);
+            return (boolean) isIdle.invoke(controller);
+        } catch (ReflectiveOperationException e) {
+            throw new AssertionError(e);
+        }
+    }
 
     private void coordinator(IdempotencyStore idempotency, MigrationConfig config) {
         store = idempotency;

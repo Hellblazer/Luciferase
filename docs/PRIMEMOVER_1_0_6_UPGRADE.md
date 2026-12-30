@@ -1,5 +1,7 @@
 # PrimeMover 1.0.6 Upgrade Guide
 
+The project is on Prime-Mover 1.1.0 now. This page is the record of the move to 1.0.6; current notes are in the "Prime-Mover 1.1.0" section of `CLAUDE.md`.
+
 **Last Updated**: 2026-12-16
 **Status**: Active
 **Owner**: Project Maintainers
@@ -60,14 +62,16 @@ Used in this repository:
 
 | Class | Constructor | Methods with call sites |
 |-------|-------------|-------------------------|
-| `RealTimeController` | `RealTimeController(String name)` | `start()` and `stop()` (in `BucketScheduler`, `CrossProcessMigration` and `VolumeAnimator`); `getSimulationEnd()` (in `VolumeAnimatorCloseTest` only) |
+| `RealTimeController` | `RealTimeController(String name)` | `start()` (in `CrossProcessMigration`, `SimulationBubble`, `VolumeAnimator` and the example nodes); `start(long)` (in `BucketScheduler`); `stop()` (in `CrossProcessMigration`, `SimulationBubble`, `VolumeAnimator` and `TwoNodeExample`); `post(EventImpl)` (overridden in `CrossProcessMigration`); `getTotalEvents()` (in `BucketScheduler`, `CrossProcessMigration`, `SimulationBubble`, `VolumeAnimator` and `TwoNodeExample`); `getCurrentTime()` (in `BucketScheduler` and `ControllerTime`) and `setCurrentTime(long)` (in `ControllerTime`); `getSimulationEnd()` (in `VolumeAnimatorCloseTest` only) |
 
 Present in 1.0.6 but not called in this repository:
 
 | Class | Methods |
 |-------|---------|
-| `RealTimeController` | `start(long)`, `getSimulationStart()`, `getSpectrum()`, `setTrackSpectrum(boolean)`, protected `eventLoop()` |
+| `RealTimeController` | `getSimulationStart()`, `getSpectrum()`, `setTrackSpectrum(boolean)`, protected `eventLoop()` |
 | `SimulationController` | `SimulationController()`, `eventLoop()` (public, throws `SimulationException`), `setCurrentTime(long)`, `getTotalEvents()`, `getSpectrum()`. The repository has no reference to this class. |
+
+A `RealTimeController` that has been stopped should not be started again. In 1.0.6, `stop()` interrupts the event thread without joining it, so a quick `start()` can keep the old thread, which then fails its next event and can leave the controller running two events at once (`EventChain`'s javadoc has the details).
 
 `RealTimeController` has no no-argument constructor. Its `eventLoop()` is protected, so event loops are driven through `start()` or through a `SimulationController`.
 
@@ -168,5 +172,5 @@ For the CI batch layout, see `docs/MAVEN_PARALLEL_CI_OPTIMIZATION.md`.
 
 | Version | Date | Notes |
 |---------|------|-------|
-| 1.0.6 | January 2026 | Current version in root `pom.xml` |
+| 1.0.6 | January 2026 | Version in root `pom.xml` until the move to 1.1.0 |
 | 1.0.5 | December 2025 | Previous version |

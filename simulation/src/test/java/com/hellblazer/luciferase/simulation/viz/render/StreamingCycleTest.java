@@ -67,4 +67,32 @@ class StreamingCycleTest {
         assertInstanceOf(ServerMessage.RegionUpdate.class, msg,
             "dirty key in frustum must be pushed after tick");
     }
+
+    /** A key above the frame's level cap is left out; it neither stops the cycle nor counts as sent. */
+    @Test
+    void aKeyTheFrameCannotCarryIsSkippedAndTheOthersStillStream() throws Exception {
+        var facade = new FixedKeyWorld(FixedKeyWorld.UNCARRIABLE, FixedKeyWorld.CARRIABLE);
+        var transport = new InProcessTransport();
+        var client = transport.clientView();
+        var tracker = new DirtyTracker();
+        var cache = new StreamingCache();
+        builder = new RegionBuilder(1, 10, 8, 64);
+        var buildQueue = new BuildQueue(facade, tracker, builder, (k, v, d) -> cache.put(k, v, d));
+        var subscriptions = new SubscriptionManager();
+        subscriptions.subscribe("s1", transport.serverTransport(), java.util.Map.of(), TestFrustums.fullScene(), 4);
+        for (var key : java.util.List.of(FixedKeyWorld.UNCARRIABLE, FixedKeyWorld.CARRIABLE)) {
+            tracker.bump(key);
+            cache.put(key, tracker.version(key), new byte[] { 1 });
+        }
+
+        new StreamingCycle(facade, tracker, cache, buildQueue, subscriptions).tick(60_000_000_000L);
+
+        var frame = client.nextBinaryFrame(10, TimeUnit.SECONDS);
+        assertNotNull(frame, "the key the frame can carry is streamed");
+        var header = com.hellblazer.luciferase.simulation.viz.render.protocol.BinaryFrameCodec.decodeHeader(
+            java.nio.ByteBuffer.wrap(frame));
+        assertEquals(7L, header.key());
+        assertNull(client.nextBinaryFrame(0, TimeUnit.MILLISECONDS), "and no other frame");
+        assertEquals(0L, subscriptions.knownVersion("s1", FixedKeyWorld.UNCARRIABLE), "not recorded as sent");
+    }
 }

@@ -103,20 +103,19 @@ public class SimulationTickOrchestrator {
     }
 
     /**
-     * Execute one simulation tick.
-     * <p>
-     * Sequence:
-     * 1. Prepare frame (swap velocity buffers if needed)
-     * 2. Process all bubbles in grid
-     * 3. Record metrics
-     * 4. Log periodically (every 600 ticks)
-     * 5. Handle exceptions
+     * Execute one simulation tick: swap the velocity buffers of a {@link FlockingBehavior}, update every bubble of the
+     * grid, record the tick in the metrics, and log every 600 ticks. A bubble whose update throws does not stop the
+     * others: the failure is logged at error level with the bubble's ID, and the tick is recorded with
+     * {@link SimulationMetrics#recordFailedTick()}, once however many bubbles failed, instead of
+     * {@link SimulationMetrics#recordTick}. Every tick is counted by {@link #getTickCount()}, failed or not. Nothing is
+     * rolled back: the entities of a bubble that threw are as its update left them. No exception is propagated.
      */
     public void executeTick() {
+        long startNs = clock.nanoTime();
+        float deltaTime = DEFAULT_TICK_INTERVAL_MS / 1000.0f;
+        var failed = false;
+        var totalEntities = 0;
         try {
-            long startNs = clock.nanoTime();
-            float deltaTime = DEFAULT_TICK_INTERVAL_MS / 1000.0f;
-
             // Swap velocity buffers for FlockingBehavior
             if (behavior instanceof FlockingBehavior fb) {
                 fb.swapVelocityBuffers();
@@ -129,26 +128,34 @@ public class SimulationTickOrchestrator {
                     if (bubble == null) {
                         continue; // Empty grid cell — getBubble() returns null (see getTotalEntityCount).
                     }
-                    entityUpdater.updateEntities(bubble, deltaTime);
+                    try {
+                        entityUpdater.updateEntities(bubble, deltaTime);
+                    } catch (Exception e) {
+                        failed = true;
+                        log.error("Tick {}: bubble {} failed to update: {}", tickCount.get(), bubble.id(),
+                                  e.getMessage(), e);
+                    }
                 }
             }
-
-            // Record metrics
-            long frameTimeNs = clock.nanoTime() - startNs;
-            int totalEntities = getTotalEntityCount();
-            metrics.recordTick(frameTimeNs, totalEntities);
-
-            tickCount.incrementAndGet();
-
-            // Log periodically
-            long currentTick = tickCount.get();
-            if (currentTick > 0 && currentTick % 600 == 0) {
-                log.debug("Tick {}: {} entities across {} bubbles, {}",
-                         currentTick, totalEntities, gridConfig.bubbleCount(), metrics);
-            }
-
+            totalEntities = getTotalEntityCount();
         } catch (Exception e) {
+            failed = true;
             log.error("Error in simulation tick: {}", e.getMessage(), e);
+        }
+
+        // Record metrics
+        if (failed) {
+            metrics.recordFailedTick();
+        } else {
+            metrics.recordTick(clock.nanoTime() - startNs, totalEntities);
+        }
+
+        long currentTick = tickCount.incrementAndGet();
+
+        // Log periodically
+        if (currentTick % 600 == 0) {
+            log.debug("Tick {}: {} entities across {} bubbles, {}",
+                     currentTick, totalEntities, gridConfig.bubbleCount(), metrics);
         }
     }
 

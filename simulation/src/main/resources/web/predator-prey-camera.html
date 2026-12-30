@@ -1,0 +1,111 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Among the Animals - Predator/Prey Demo</title>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+            background: #0a0a1e;
+            color: #e0e0e0;
+            overflow: hidden;
+        }
+
+        #canvas-container { width: 100vw; height: 100vh; touch-action: none; }
+
+        .panel {
+            position: fixed;
+            top: 20px;
+            background: rgba(20, 20, 40, 0.9);
+            border: 1px solid rgba(96, 165, 250, 0.3);
+            border-radius: 12px;
+            padding: 16px;
+            width: 230px;
+            font-size: 13px;
+        }
+
+        #info-panel { left: 20px; }
+        #controls-panel { right: 20px; }
+
+        .stat-row { display: flex; justify-content: space-between; margin-bottom: 8px; }
+        .stat-label { color: #a0a0b0; }
+        .stat-value { font-variant-numeric: tabular-nums; }
+
+        .panel button {
+            width: 100%;
+            padding: 8px;
+            margin-bottom: 8px;
+            background: #2563eb;
+            color: white;
+            border: none;
+            border-radius: 6px;
+            font-size: 13px;
+            cursor: pointer;
+            user-select: none;
+            -webkit-user-select: none;
+        }
+
+        .panel button:hover { background: #1d4ed8; }
+        .panel input[type="range"] { width: 100%; }
+        .help { color: #a0a0b0; font-size: 12px; line-height: 1.5; margin-top: 8px; }
+
+        #notice {
+            position: fixed;
+            bottom: 30px;
+            left: 50%;
+            transform: translateX(-50%);
+            background: rgba(20, 20, 40, 0.9);
+            border-radius: 8px;
+            padding: 10px 18px;
+            font-size: 14px;
+        }
+
+        [hidden] { display: none !important; }
+
+        @media (max-width: 640px) {
+            .panel { width: 160px; padding: 10px; font-size: 12px; top: 10px; }
+            #info-panel { left: 10px; }
+            #controls-panel { right: 10px; }
+            .help { display: none; }
+        }
+    </style>
+</head>
+<body>
+    <div id="canvas-container"></div>
+
+    <div id="info-panel" class="panel">
+        <div class="stat-row"><span class="stat-label">Status</span><span class="stat-value" id="status-text">Connecting...</span></div>
+        <div class="stat-row"><span class="stat-label">Prey in reach</span><span class="stat-value" id="stat-prey">0</span></div>
+        <div class="stat-row"><span class="stat-label">Predators in reach</span><span class="stat-value" id="stat-predators">0</span></div>
+        <div class="stat-row"><span class="stat-label">Received</span><span class="stat-value" id="stat-rate">0 kbit/s</span></div>
+        <div class="stat-row"><span class="stat-label">FPS</span><span class="stat-value" id="stat-fps">0</span></div>
+        <div id="stat-crowded" hidden>Crowded: only the nearest are shown.</div>
+    </div>
+
+    <div id="controls-panel" class="panel">
+        <button id="btn-world">Whole World</button>
+        <button id="btn-reset">Back to the Middle</button>
+        <button id="btn-ahead">Fly Ahead (hold)</button>
+        <label>Body size <span id="body-size-value"></span>
+            <input type="range" id="body-size" autocomplete="off">
+        </label>
+        <div class="help">Click an animal to follow it. Drag to look around it, scroll to get closer. W A S D or the arrow keys fly, Q and E
+            go down and up, Shift is faster.</div>
+    </div>
+
+    <div id="notice" role="status" hidden></div>
+
+    <script type="importmap">
+    {
+        "imports": {
+            "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+            "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/"
+        }
+    }
+    </script>
+    <script type="module" src="predator-prey-camera.js"></script>
+</body>
+</html>

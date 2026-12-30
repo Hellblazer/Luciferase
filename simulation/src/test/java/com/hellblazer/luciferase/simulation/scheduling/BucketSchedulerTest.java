@@ -204,8 +204,12 @@ class BucketSchedulerTest {
         // Should wait for second neighbor
         var result = scheduler.advanceBucket();
 
-        // Depending on timeout policy, might succeed with partial neighbors or wait
-        assertNotNull(result);
+        // The wait times out, names the neighbour that never reported, and the bucket advances anyway
+        assertFalse(result.isSuccess());
+        assertEquals(Set.of(neighbors.get(1)), result.missingNeighbors());
+        assertEquals(0L, result.previousBucket());
+        assertEquals(1L, result.newBucket());
+        assertEquals(1, physicsCallCount.get());
     }
 
     @Test
@@ -282,13 +286,9 @@ class BucketSchedulerTest {
 
         var result = scheduler.advanceBucket();
 
-        // Result depends on timeout policy
-        if (!result.isSuccess()) {
-            assertFalse(result.missingNeighbors().isEmpty(),
-                       "Missing neighbors should be reported");
-            assertTrue(result.missingNeighbors().contains(neighbors.get(1)),
-                      "Second neighbor should be in missing list");
-        }
+        // the second neighbor never reports, so the wait for it times out
+        assertFalse(result.isSuccess());
+        assertEquals(java.util.Set.of(neighbors.get(1)), new java.util.HashSet<>(result.missingNeighbors()));
     }
 
     @Test

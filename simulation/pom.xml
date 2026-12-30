@@ -15,13 +15,16 @@
 
     <properties>
         <sim.agent.jar>_sim-agent.jar</sim.agent.jar>
-        <!-- Surefire forks of this module's tests, the four ci-batch profiles included. It follows
+        <!-- Surefire forks of this module's tests, the ci-batch profiles included. It follows
              test.forks: the root pom's 15, or -Dtest.forks, which maven.yml and weekly-performance.yml
-             pass as 4 and a local build may set lower. maven.yml does not set this property, so a pull
-             request can try another count for the simulation batches by changing the value here. Do not
-             merge such a value: a literal here overrides -Dtest.forks for this module
-             (Luciferase-8znoq.90). -->
+             pass as 4 (ci-batch-5 pins its own count) and a local build may set lower. maven.yml
+             does not set this property, so a pull request can try another count for the simulation
+             batches by changing the value here. Do not merge such a value: a literal here overrides
+             -Dtest.forks for this module (Luciferase-8znoq.90). -->
         <simulation.forkCount>${test.forks}</simulation.forkCount>
+        <!-- consensus/choam's ClusterThreads lists a cluster's virtual threads from the JDK's thread
+             containers, so that waiting for them to end needs no thread dump (JDK-8364314). -->
+        <surefire.extra.argLine>--add-exports java.base/jdk.internal.vm=ALL-UNNAMED</surefire.extra.argLine>
     </properties>
 
     <dependencies>
@@ -105,6 +108,10 @@
             <artifactId>caffeine</artifactId>
         </dependency>
         <dependency>
+            <groupId>com.fasterxml.uuid</groupId>
+            <artifactId>java-uuid-generator</artifactId>
+        </dependency>
+        <dependency>
             <!-- CommitteeBallotBox imports HashMultiset; arrived only through delos and grpc. -->
             <groupId>com.google.guava</groupId>
             <artifactId>guava</artifactId>
@@ -172,15 +179,40 @@
             <groupId>com.hellblazer.delos</groupId>
             <artifactId>stereotomy</artifactId>
         </dependency>
-        <!-- Delos needs these at run time; only simulation's tests name their classes. -->
+        <!-- The node of a world on several machines (consensus/choam, RDR-025 phase 3): CHOAM, TLS between the nodes, and
+             the identity on disk. -->
+        <dependency>
+            <groupId>com.hellblazer.delos</groupId>
+            <artifactId>choam</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.hellblazer.delos</groupId>
+            <artifactId>ethereal</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.hellblazer.delos</groupId>
+            <artifactId>protocols</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>io.netty</groupId>
+            <artifactId>netty-handler</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.liquibase</groupId>
+            <artifactId>liquibase-core</artifactId>
+        </dependency>
         <dependency>
             <groupId>org.jooq</groupId>
             <artifactId>joou</artifactId>
-            <scope>runtime</scope>
         </dependency>
         <dependency>
             <groupId>io.micrometer</groupId>
             <artifactId>micrometer-core</artifactId>
+        </dependency>
+        <dependency>
+            <!-- liquibase-core cannot run without it, and does not bring it -->
+            <groupId>org.yaml</groupId>
+            <artifactId>snakeyaml</artifactId>
             <scope>runtime</scope>
         </dependency>
 
@@ -360,14 +392,12 @@
                 <executions>
                     <execution>
                         <id>transform-classes</id>
-                        <phase>process-classes</phase>
                         <goals>
                             <goal>transform</goal>
                         </goals>
                     </execution>
                     <execution>
                         <id>transform-test-classes</id>
-                        <phase>process-test-classes</phase>
                         <goals>
                             <goal>transform-test</goal>
                         </goals>
@@ -407,6 +437,7 @@
                     <includes>
                         <include>**/bubble/**/*Test.java</include>
                         <include>**/behavior/**/*Test.java</include>
+                        <include>**/animals/**/*Test.java</include>
                         <include>**/metrics/**/*Test.java</include>
                         <include>**/validation/**/*Test.java</include>
                         <include>**/tumbler/**/*Test.java</include>
@@ -430,19 +461,24 @@
                     <includes>
                         <include>**/von/**/*Test.java</include>
                         <include>**/transport/**/*Test.java</include>
-                        <!-- Each test class belongs to exactly one batch (scripts/check-ci-coverage.sh fails on
-                             a class that two batches include). The other integration directories are in
-                             ci-batch-4 (distributed/integration, consensus/committee/integration);
-                             topology/metrics and topology/events are in ci-batch-1 (metrics, events). -->
-                        <include>**/simulation/integration/**/*Test.java</include>
-                        <include>**/topology/*Test.java</include>
-                        <include>**/animation/**/*Test.java</include>
-                        <include>**/entity/**/*Test.java</include>
-                        <include>**/persistence/**/*Test.java</include>
-                        <include>**/scheduling/**/*Test.java</include>
-                        <include>**/tick/**/*Test.java</include>
-                        <!-- examples/TwoNodeExampleTest spawns two JVMs on dynamic localhost ports -->
-                        <include>**/examples/**/*Test.java</include>
+                    </includes>
+                </configuration>
+            </plugin></plugins></build>
+        </profile>
+        <!-- The CHOAM cluster tests. Job test-batch-5 runs this. One surefire JVM,
+             pinned here (scripts/check_ci_coverage.py, check 17, holds it): their clusters are CPU-bound,
+             and beside other test JVMs their methods competed for the runner's 4 vCPUs. They do not run
+             with the rest of consensus in ci-batch-4: beside them a 60 s-guarded test of that batch ran out
+             its guard (CI run 51785813994, Luciferase-ut59r). -->
+        <profile>
+            <id>ci-batch-5</id>
+            <build><plugins><plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-surefire-plugin</artifactId>
+                <configuration>
+                    <forkCount>1</forkCount>
+                    <includes>
+                        <include>**/consensus/choam/**/*Test.java</include>
                     </includes>
                 </configuration>
             </plugin></plugins></build>
@@ -472,10 +508,29 @@
                         <include>**/distributed/integration/**/*Test.java</include>
                         <include>**/distributed/network/**/*Test.java</include>
                         <include>**/delos/**/*Test.java</include>
-                        <!-- Folded in from the former ci-batch-5 (Luciferase-8znoq.85): one job instead of two,
-                             about 65 s and 76 s each of which most was job set-up. -->
-                        <include>**/consensus/**/*Test.java</include>
+                        <!-- Folded in from the former ci-batch-5, a different profile from today's ci-batch-5
+                             (Luciferase-8znoq.85): one job instead of two, about 65 s and 76 s each of which
+                             most was job set-up. -->
+                        <!-- consensus/choam runs in ci-batch-5, so the other consensus packages are
+                             named one by one; check_ci_coverage.py fails on a class no batch selects. -->
+                        <include>**/consensus/committee/**/*Test.java</include>
+                        <include>**/consensus/ownership/**/*Test.java</include>
+                        <include>**/consensus/segment/**/*Test.java</include>
                         <include>**/ghost/**/*Test.java</include>
+                        <!-- Moved from ci-batch-2 to make room in job test-batch-2, which then ran ci-batch-5
+                             as a second step and was close to its time limit (Luciferase-ut59r). Each test
+                             class belongs to exactly one batch (scripts/check-ci-coverage.sh fails on a class
+                             that two batches include): topology/metrics and topology/events are in ci-batch-1
+                             (metrics, events). -->
+                        <include>**/simulation/integration/**/*Test.java</include>
+                        <include>**/topology/*Test.java</include>
+                        <include>**/animation/**/*Test.java</include>
+                        <include>**/entity/**/*Test.java</include>
+                        <include>**/persistence/**/*Test.java</include>
+                        <include>**/scheduling/**/*Test.java</include>
+                        <include>**/tick/**/*Test.java</include>
+                        <!-- examples/TwoNodeExampleTest spawns two JVMs on dynamic localhost ports -->
+                        <include>**/examples/**/*Test.java</include>
                     </includes>
                 </configuration>
             </plugin></plugins></build>

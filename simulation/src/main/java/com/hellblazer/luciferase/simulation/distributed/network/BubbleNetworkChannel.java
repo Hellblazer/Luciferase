@@ -35,7 +35,9 @@ public interface BubbleNetworkChannel extends AutoCloseable {
     void initialize(UUID nodeId, String nodeAddress);
 
     /**
-     * Register a remote node in the network.
+     * Register a remote node in the network, or give a registered one a new address. With a new address the
+     * connection to the old one is closed: calls already in flight on it finish, and later calls go to the new address.
+     * Failures counted against the earlier registration are forgotten.
      *
      * @param nodeId    Unique identifier for the remote node
      * @param nodeAddress Network address for the remote node
@@ -159,9 +161,8 @@ public interface BubbleNetworkChannel extends AutoCloseable {
 
     /**
      * Deliver queued messages whose delivery time has been reached. Called once per tick by
-     * {@link DistributedBubbleNode#processTick()}. A channel that delivers on its own threads (a
-     * transport) has nothing to do here, so the default does nothing; an in-memory channel that queues
-     * messages for a simulated latency overrides it.
+     * {@link DistributedBubbleNode#processTick()}. A channel that holds messages for a simulated latency overrides
+     * this; for one that holds none back there is nothing to do, so the default does nothing.
      */
     default void deliverPending() {
     }

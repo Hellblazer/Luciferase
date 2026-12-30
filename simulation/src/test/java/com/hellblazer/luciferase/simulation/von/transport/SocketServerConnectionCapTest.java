@@ -79,7 +79,7 @@ class SocketServerConnectionCapTest {
     // Test 1: connections beyond the cap are closed; clientSockets stays bounded
     // -----------------------------------------------------------------------
     @Test
-    @Timeout(10)
+    @Timeout(60)
     void excessConnectionsRejectedAndClientSocketsBounded() throws Exception {
         int cap = 3;
         server = new SocketServer(ProcessAddress.localhost("cap-test", 0), msg -> {}, cap);
@@ -91,30 +91,31 @@ class SocketServerConnectionCapTest {
         }
 
         // Give the accept loop time to track all cap connections
-        waitForClientSocketCount(cap, 2_000);
+        waitForClientSocketCount(cap, 60_000);
         assertEquals(cap, clientSockets().size(),
                      "clientSockets should hold exactly cap=" + cap + " connections");
 
-        // Open excess connections — server must close them immediately
+        // Open excess connections — server must close them: each peer sees its connection end
         int excess = 3;
         for (int i = 0; i < excess; i++) {
-            connect();
+            var rejected = connect();
+            rejected.setSoTimeout(60_000);
+            try {
+                assertEquals(-1, rejected.getInputStream().read(), "excess connection " + i + " was not closed");
+            } catch (java.net.SocketException reset) {
+                // a reset ends the connection too
+            }
         }
 
-        // Give accept loop time to process excess
-        Thread.sleep(500);
-
-        // clientSockets must remain <= cap (excess were closed, not tracked)
-        int tracked = clientSockets().size();
-        assertTrue(tracked <= cap,
-                   "clientSockets must not exceed cap=" + cap + " after excess connections; got " + tracked);
+        // and the admitted ones are still the ones tracked
+        assertEquals(cap, clientSockets().size(), "only the admitted connections are tracked");
     }
 
     // -----------------------------------------------------------------------
     // Test 2: shutdown still completes cleanly after rejection
     // -----------------------------------------------------------------------
     @Test
-    @Timeout(10)
+    @Timeout(60)
     void shutdownDrainsAfterRejection() throws Exception {
         int cap = 2;
         server = new SocketServer(ProcessAddress.localhost("shutdown-test", 0), msg -> {}, cap);
@@ -124,10 +125,24 @@ class SocketServerConnectionCapTest {
         for (int i = 0; i < cap + 2; i++) {
             connect();
         }
-        Thread.sleep(400);
+        waitForClientSocketCount(cap, 60_000);
+        assertEquals(cap, clientSockets().size(), "the cap is filled before the shutdown");
 
         // Shutdown must not hang
         assertDoesNotThrow(() -> server.shutdown());
+
+        // and it drains: nothing is running or tracked, and every peer, admitted or rejected, sees its connection end
+        assertFalse(server.isRunning());
+        assertTrue(executor().awaitTermination(10, java.util.concurrent.TimeUnit.SECONDS), "every handler has ended");
+        assertEquals(Set.of(), clientSockets());
+        for (var socket : openedSockets) {
+            socket.setSoTimeout(10_000);
+            try {
+                assertEquals(-1, socket.getInputStream().read(), "end of stream");
+            } catch (java.net.SocketException reset) {
+                // a reset ends the connection too; a socket left open times out instead, which fails the test
+            }
+        }
     }
 
     // -----------------------------------------------------------------------

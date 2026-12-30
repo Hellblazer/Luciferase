@@ -16,6 +16,8 @@
  */
 package com.hellblazer.luciferase.lucien.occlusion;
 
+import com.hellblazer.luciferase.lucien.entity.EntityBounds;
+import java.util.List;
 import com.hellblazer.luciferase.lucien.octree.Octree;
 import com.hellblazer.luciferase.lucien.tetree.Tetree;
 import com.hellblazer.luciferase.lucien.prism.Prism;
@@ -165,40 +167,56 @@ public class DSOCZBufferAdaptationTest {
         }
     }
     
+    static Stream<DsocOcclusionScene.Kind> sceneKinds() {
+        return Stream.of(DsocOcclusionScene.KINDS);
+    }
+
     @ParameterizedTest(name = "{0}")
-    @MethodSource("spatialIndexProvider")
+    @MethodSource("sceneKinds")
     @DisplayName("Z-buffer precision at different depths")
-    void testZBufferPrecision(String indexType, AbstractSpatialIndex<?, LongEntityID, String> index) {
-        index.enableDSOC(baseConfig, 1024, 1024); // High resolution for precision
-        
-        // Insert entities at various depths
-        float[] depths = {0.1f, 0.2f, 0.5f, 0.8f, 0.9f, 0.95f, 0.99f};
-        
-        for (int i = 0; i < depths.length; i++) {
-            for (int j = 0; j < 5; j++) {
-                var id = new LongEntityID(i * 10 + j);
-                var pos = getValidPosition(i * 10 + j, indexType);
-                pos.z = depths[i];
-                index.insert(id, pos, (byte) 10, "Depth" + depths[i] + "_" + j);
-            }
+    void testZBufferPrecision(DsocOcclusionScene.Kind kind) throws Exception {
+        var index = kind.factory().get();
+        var s = kind.scale();
+        var eye = new Point3f(0.5f * s, 0.15f * s, -1.5f * s);
+        var target = new Point3f(0.5f * s, 0.15f * s, 0.5f * s);
+        // a slab over z 0.398..0.402, and a small box 0.002 (a thousandth of its distance) behind it and in front
+        var occluder = insertBox(index, kind, 1, 0.5f, 0.40f, 0.1f, 0.05f, 0.002f);
+        var behind = insertBox(index, kind, 2, 0.5f, 0.405f, 0.001f, 0.001f, 0.001f);
+        // beside the one behind, so that only the slab can hide that one
+        var inFront = insertBox(index, kind, 3, 0.52f, 0.395f, 0.001f, 0.001f, 0.001f);
+        for (int i = 0; i < 50; i++) {
+            // enough entities for DSOC to run
+            index.insert(new LongEntityID(10 + i), new Point3f((0.32f + 0.0008f * i) * s, 0.06f * s, 0.1f * s),
+                         kind.level(), "Filler" + i);
         }
-        
-        // Test culling from different camera positions
-        float[] cameraZs = {-0.5f, -1.0f, -2.0f, -5.0f};
-        
-        for (float camZ : cameraZs) {
-            var camera = new Point3f(0.5f, 0.5f, camZ);
-            var viewMatrix = createViewMatrix(camera, new Point3f(0.5f, 0.5f, 0.5f), new Vector3f(0, 1, 0));
-            var projMatrix = createPerspectiveMatrix(60.0f, 1.0f, 0.01f, 100.0f);
-            
-            index.updateCamera(viewMatrix, projMatrix, camera);
-            index.nextFrame();
-            
-            var frustum = createTestFrustum();
-            var visible = index.frustumCullVisible(frustum, camera);
-            
-            // Camera position and visibility test completed
-        }
+        var frustum = Frustum3D.createPerspective(eye, target, new Vector3f(0, 1, 0), (float) Math.toRadians(30), 1f,
+                                                  0.1f * s, 10f * s);
+        var standard = DsocOcclusionCorrectnessTest.ids(index.frustumCullVisible(frustum, eye));
+        assertTrue(standard.containsAll(List.of(occluder, behind, inFront)), "all three are in the view: " + standard);
+
+        // the slab (volume 8e-5 in the unit cube) is above the occluder threshold at this kind's scale
+        index.enableDSOC(baseConfig.withMinOccluderVolume(3e-5f * s * s * s), 1024, 1024);
+        index.forceZBufferActivation();
+        // nearest box first: what is measured is the buffer's depth test, not the order the index walks its nodes in
+        DsocOcclusionCorrectnessTest.controllerOf(index).nearestBoxFirst = true;
+        index.updateCamera(DsocOcclusionScene.viewMatrix(eye, target),
+                           DsocOcclusionScene.perspective(30, 1f, 0.1f * s, 10f * s), eye);
+        var visible = DsocOcclusionCorrectnessTest.ids(index.frustumCullVisible(frustum, eye));
+
+        assertTrue(visible.contains(occluder));
+        assertTrue(visible.contains(inFront), "0.002 in front of the slab");
+        assertFalse(visible.contains(behind), "0.002 behind the slab");
+        assertEquals(1L, index.getDSOCStatistics().get("entitiesOccluded"));
+    }
+
+    private static LongEntityID insertBox(AbstractSpatialIndex<?, LongEntityID, String> index,
+                                          DsocOcclusionScene.Kind kind, int number, float x, float z,
+                                          float hx, float hy, float hz) {
+        var s = kind.scale();
+        var id = new LongEntityID(number);
+        var at = new Point3f(x * s, 0.15f * s, z * s);
+        index.insert(id, at, kind.level(), "Box" + number, new EntityBounds(at, hx * s, hy * s, hz * s));
+        return id;
     }
     
     @ParameterizedTest(name = "{0}")
@@ -254,37 +272,34 @@ public class DSOCZBufferAdaptationTest {
     @ParameterizedTest(name = "{0}")
     @MethodSource("spatialIndexProvider")
     @DisplayName("Z-buffer memory efficiency")
-    void testZBufferMemoryEfficiency(String indexType, AbstractSpatialIndex<?, LongEntityID, String> index) {
-        // Test memory usage with different Z-buffer sizes
-        int[] sizes = {256, 512, 1024};
-        
-        for (int size : sizes) {
-            // Re-enable with different size
-            
-            // Measure memory before
-            System.gc();
-            long memBefore = Runtime.getRuntime().totalMemory() - Runtime.getRuntime().freeMemory();
-            
-            index.enableDSOC(baseConfig, size, size);
-            
-            // Force Z-buffer allocation
-            insertTestEntities(index, indexType, 100);
-            var frustum = createTestFrustum();
-            index.updateCamera(createIdentityMatrix(), createIdentityMatrix(), new Point3f(0, 0, -1));
-            index.frustumCullVisible(frustum, new Point3f(0, 0, -1));
-            
-            // Measure memory after
-            System.gc();
-            long memAfter = Runtime.getRuntime().totalMemory() - Runtime.getRuntime().freeMemory();
-            long memUsed = memAfter - memBefore;
-            
-            // Memory efficiency measurement completed
-            
-            // Clean up
-            for (int i = 0; i < 100; i++) {
-                index.removeEntity(new LongEntityID(i));
-            }
+    void testZBufferMemoryEfficiency(String indexType, AbstractSpatialIndex<?, LongEntityID, String> index)
+    throws Exception {
+        // bytes of one float per pixel and level; the levels halve the side down to 32 pixels
+        var sizes = new int[] { 256, 512, 1024 };
+        var bytes = new long[] { 348_160, 1_396_736, 5_591_040 };
+        for (int i = 0; i < sizes.length; i++) {
+            index.enableDSOC(baseConfig, sizes[i], sizes[i]);
+            index.forceZBufferActivation();
+            var buffer = DsocOcclusionCorrectnessTest.controllerOf(index).zBufferConfig();
+            assertEquals(sizes[i], buffer.width);
+            assertEquals(sizes[i], buffer.height);
+            assertEquals(bytes[i], buffer.memoryFootprint, indexType + " at " + sizes[i]);
         }
+    }
+
+    @Test
+    @org.junit.jupiter.api.Tag("performance")
+    @DisplayName("Z-buffer heap growth")
+    void testZBufferHeapGrowth() {
+        var index = new Octree<LongEntityID, String>(new SequentialLongIDGenerator());
+        System.gc();
+        var before = Runtime.getRuntime().totalMemory() - Runtime.getRuntime().freeMemory();
+        index.enableDSOC(baseConfig, 1024, 1024);
+        index.forceZBufferActivation();
+        System.gc();
+        var grown = Runtime.getRuntime().totalMemory() - Runtime.getRuntime().freeMemory() - before;
+        assertTrue(grown < 64L << 20, "one 1024 x 1024 buffer (5.6 MB) grew the heap by " + grown + " bytes");
+        assertTrue(index.isDSOCEnabled()); // keeps the index reachable across the measurement
     }
     
     @Test

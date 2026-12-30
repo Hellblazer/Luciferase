@@ -20,10 +20,14 @@ import com.hellblazer.luciferase.lucien.SpatialKey;
 import com.hellblazer.luciferase.lucien.entity.EntityID;
 import com.hellblazer.luciferase.lucien.forest.Forest;
 import com.hellblazer.luciferase.lucien.forest.ghost.DistributedGhostManager;
+import com.hellblazer.luciferase.lucien.forest.ghost.GhostElement;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Objects;
+import java.util.concurrent.CompletableFuture;
 
 /**
  * Concrete implementation of DistributedForest providing unified interface for distributed operations.
@@ -33,6 +37,8 @@ import java.util.Objects;
  *   <li>Local forest for partition-specific tree operations</li>
  *   <li>Distributed ghost manager for inter-partition communication</li>
  *   <li>Partition registry for distributed coordination</li>
+ *   <li>Refinement exchange for asking other partitions for their cells, injected by whoever assembles the distributed
+ *   system: {@code GrpcBalanceExchange} of lucien-distributed, which this module does not depend on</li>
  * </ul>
  *
  * <p>Thread-safe: Uses thread-safe components and immutable wrappers.
@@ -47,14 +53,18 @@ public class DistributedForestImpl<Key extends SpatialKey<Key>, ID extends Entit
 
     private static final Logger log = LoggerFactory.getLogger(DistributedForestImpl.class);
 
+    /** The round a request outside a balance is stamped with; 0 is the butterfly exchange's sentinel. */
+    private static final int REQUEST_ROUND = 1;
+
     private final Forest<Key, ID, Content> localForest;
     private final DistributedGhostManager<Key, ID, Content> ghostManager;
     private final ParallelBalancer.PartitionRegistry partitionRegistry;
     private final int partitionRank;
     private final int totalPartitions;
+    private final RefinementExchange<Key, ID, Content> exchange; // null where no refinement is asked for
 
     /**
-     * Create a new distributed forest wrapper.
+     * Create a new distributed forest wrapper that asks no other partition for refinement.
      *
      * @param localForest the local forest for this partition
      * @param ghostManager the distributed ghost manager
@@ -73,6 +83,29 @@ public class DistributedForestImpl<Key extends SpatialKey<Key>, ID extends Entit
         this.partitionRegistry = Objects.requireNonNull(partitionRegistry, "partitionRegistry cannot be null");
         this.partitionRank = partitionRank;
         this.totalPartitions = totalPartitions;
+        this.exchange = null;
+
+        log.debug("Created DistributedForest: rank={}, total partitions={}", partitionRank, totalPartitions);
+    }
+
+    /**
+     * Create a new distributed forest wrapper that can ask other partitions for refinement.
+     *
+     * @param exchange how the other partitions are asked
+     * @see #DistributedForestImpl(Forest, DistributedGhostManager, ParallelBalancer.PartitionRegistry, int, int)
+     */
+    public DistributedForestImpl(Forest<Key, ID, Content> localForest,
+                                DistributedGhostManager<Key, ID, Content> ghostManager,
+                                ParallelBalancer.PartitionRegistry partitionRegistry,
+                                int partitionRank,
+                                int totalPartitions,
+                                RefinementExchange<Key, ID, Content> exchange) {
+        this.localForest = Objects.requireNonNull(localForest, "localForest cannot be null");
+        this.ghostManager = Objects.requireNonNull(ghostManager, "ghostManager cannot be null");
+        this.partitionRegistry = Objects.requireNonNull(partitionRegistry, "partitionRegistry cannot be null");
+        this.partitionRank = partitionRank;
+        this.totalPartitions = totalPartitions;
+        this.exchange = Objects.requireNonNull(exchange, "exchange cannot be null");
 
         log.debug("Created DistributedForest: rank={}, total partitions={}", partitionRank, totalPartitions);
     }
@@ -150,19 +183,53 @@ public class DistributedForestImpl<Key extends SpatialKey<Key>, ID extends Entit
     }
 
     /**
-     * Submit a refinement request to neighboring partitions.
+     * Ask every other partition what it holds in a cell, and take what they answer into the ghost layer. The answer of a
+     * partition retires ghosts of that partition only, only of those held in the cell or below it when it was asked, and
+     * never one it lists in that ghost's own cell, for that entity and tree. Any answer retires a coarse ghost that it
+     * supersedes, one whose cell strictly contains a cell where the answer places the same entity of the same tree. A
+     * complete answer also retires every other ghost it does not so list (see
+     * {@link RefinementExchange#requestRefinementAsync}). A ghost already held of an entity in a cell is replaced.
+     * Each partition is asked once; one that has only itself asks nobody.
      *
-     * <p>This method coordinates with the partition registry to route refinement
-     * requests to neighbors based on spatial locality.
-     *
-     * @param refinementKey the spatial key needing refinement
-     * @param level the level in the tree to refine
+     * @param refinementKey the cell asked about
+     * @param level         the tree level requiring refinement
+     * @return future of the answers, by rank, completed when every partition asked has answered or failed and the
+     *         answers that came are in the ghost layer; it fails if any request did
+     * @throws IllegalStateException if this forest was built without a refinement exchange
      */
-    public void submitRefinementRequest(Key refinementKey, int level) {
+    public CompletableFuture<List<RefinementResponse<Key, ID, Content>>> submitRefinementRequest(Key refinementKey,
+                                                                                               int level) {
+        Objects.requireNonNull(refinementKey, "refinementKey cannot be null");
+        if (exchange == null) {
+            throw new IllegalStateException("This forest was built without a refinement exchange");
+        }
         log.debug("Submitting refinement request: key={}, level={}, partition={}", refinementKey, level, partitionRank);
-        // TODO: Implement refinement request routing
-        // Should coordinate with partition registry to send RefinementRequest messages
-        // to neighboring partitions based on spatial locality
+
+        var answers = new ArrayList<CompletableFuture<RefinementResponse<Key, ID, Content>>>();
+        var ghostsByRank = ResponseGhosts.byRank(ghostManager.getGhostLayer());
+        for (var rank = 0; rank < totalPartitions; rank++) {
+            if (rank == partitionRank) {
+                continue;
+            }
+            try {
+                var held = ResponseGhosts.heldIn(ghostsByRank.getOrDefault(rank, List.of()), List.of(refinementKey));
+                answers.add(exchange.requestRefinementAsync(rank, 0L, REQUEST_ROUND, level, List.of(refinementKey))
+                                    .thenApply(answer -> take(answer, held)));
+            } catch (RuntimeException e) {
+                answers.add(CompletableFuture.failedFuture(e));
+            }
+        }
+        return CompletableFuture.allOf(answers.toArray(CompletableFuture[]::new))
+                                .thenApply(all -> answers.stream().map(CompletableFuture::join).toList());
+    }
+
+    /** Retire what an answer shows is gone, of what was held when it was asked for, and put its ghosts in. */
+    private RefinementResponse<Key, ID, Content> take(RefinementResponse<Key, ID, Content> answer,
+                                                      List<GhostElement<Key, ID, Content>> held) {
+        var layer = ghostManager.getGhostLayer();
+        ResponseGhosts.retire(layer, held, answer.ghostElements(), answer.complete());
+        answer.ghostElements().forEach(ghost -> ResponseGhosts.add(layer, ghost, false));
+        return answer;
     }
 
     /**

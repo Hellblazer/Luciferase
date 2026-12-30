@@ -71,12 +71,16 @@ class SocketConnectionManagerTest {
         managers.add(mgr1);
         assertDoesNotThrow(() -> mgr1.listenOn(ProcessAddress.localhost("p1", 0)),
                           "Should accept 127.0.0.1");
+        assertTrue(mgr1.isRunning());
+        assertTrue(mgr1.getBoundAddress().port() > 0, "bound to an assigned port");
 
         // DNS name "localhost" with OS-assigned port
         var mgr2 = new SocketConnectionManager(new ProcessAddress("p2", "localhost", 0), msg -> {});
         managers.add(mgr2);
         assertDoesNotThrow(() -> mgr2.listenOn(new ProcessAddress("p2", "localhost", 0)),
                           "Should accept 'localhost'");
+        assertTrue(mgr2.isRunning());
+        assertTrue(mgr2.getBoundAddress().port() > 0, "bound to an assigned port");
     }
 
     /**
@@ -112,6 +116,7 @@ class SocketConnectionManagerTest {
 
         assertDoesNotThrow(() -> client.connectTo(serverAddr),
                           "Should accept 127.0.0.1 for connectTo");
+        assertEquals(List.of(serverAddr), client.getConnectedProcesses(), "connected to the server");
     }
 
     /**
@@ -150,12 +155,6 @@ class SocketConnectionManagerTest {
 
         // After connection to actual server address
         client.connectTo(serverAddr);
-
-        try {
-            Thread.sleep(50);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        }
 
         var connected = client.getConnectedProcesses();
         assertEquals(1, connected.size(), "Should have 1 connection");
@@ -266,7 +265,9 @@ class SocketConnectionManagerTest {
 
         client.sendToProcess("server", testMsg);
 
-        assertTrue(latch.await(2, TimeUnit.SECONDS), "Should receive message within timeout");
+        // A wait for the server thread, not a bound: the first message pays for protobuf start-up, which took
+        // 2.9 s on a loaded machine (2026-12-29).
+        assertTrue(latch.await(10, TimeUnit.SECONDS), "Should receive the message");
         assertNotNull(received.get(), "Should receive message");
         assertEquals("JoinRequest", received.get().type(), "Message type should match");
     }
@@ -409,7 +410,7 @@ class SocketConnectionManagerTest {
         readThread.start();
         readThread2.start();
 
-        assertTrue(latch.await(5, TimeUnit.SECONDS), "Threads should complete");
+        assertTrue(latch.await(60, TimeUnit.SECONDS), "Threads should complete");
         assertEquals(0, errors.get(), "Should have no errors from concurrent access");
 
         assertEquals(1, client.getConnectedProcesses().size(),

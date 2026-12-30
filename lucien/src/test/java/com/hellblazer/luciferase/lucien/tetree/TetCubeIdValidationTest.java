@@ -49,29 +49,14 @@ public class TetCubeIdValidationTest {
 
     @Test
     void demonstrateCubeIdIssue() {
-        System.out.println("\n=== Demonstrating CubeId Issue ===\n");
-
-        // Test coordinates that will cause issues with > 0 check
-        // When h is large (high bits), x & h can be negative in Java
+        // at every level, the cube id of a cell is the three coordinate bits of that level
         int maxLevel = MortonCurve.MAX_REFINEMENT_LEVEL;
-
-        for (byte level = 0; level < 5; level++) {
-            System.out.printf("Level %d:\n", level);
+        for (byte level = 1; level <= maxLevel; level++) {
             int h = 1 << (maxLevel - level);
-            System.out.printf("  h = %d (0x%08X) = 2^%d\n", h, h, maxLevel - level);
-
-            // Test some coordinates
-            int[] testCoords = { 0, 100, 500, 1000, 0x7FFFFFFF, 0x40000000 };
-
-            for (int coord : testCoords) {
-                int andResult = coord & h;
-                boolean wrongCheck = andResult > 0;
-                boolean correctCheck = andResult != 0;
-
-                System.out.printf("  coord=%d: coord & h = %d, >0=%b, !=0=%b %s\n", coord, andResult, wrongCheck,
-                                  correctCheck, (wrongCheck != correctCheck) ? "*** DIFFERENT ***" : "");
+            for (int id = 0; id < 8; id++) {
+                var tet = new Tet((id & 1) * h, ((id >> 1) & 1) * h, ((id >> 2) & 1) * h, level, (byte) 0);
+                assertEquals(id, tet.cubeId(level), "level " + level);
             }
-            System.out.println();
         }
     }
 
@@ -83,47 +68,36 @@ public class TetCubeIdValidationTest {
         int z = 0x10000000;
 
         // Can only test at valid coordinates for root tetrahedron
-        Tet tet = new Tet(0, 0, 0, (byte) 0, (byte) 0);
+        // one coordinate bit per level: x at level 1, y at level 2, z at level 3
+        Tet tet = new Tet(1 << 20, 1 << 19, 1 << 18, (byte) 3, (byte) 0);
+        byte[] expected = { 0, 1, 2, 4 };
 
         System.out.printf("\nTesting coordinate (%d, %d, %d) across levels:\n", 0, 0, 0);
         System.out.println("Level | h         | cubeId | Binary");
         System.out.println("------|-----------|--------|-------");
 
-        for (byte level = 0; level < 10; level++) {
+        for (byte level = 0; level < 4; level++) {
             int h = 1 << (MortonCurve.MAX_REFINEMENT_LEVEL - level);
             byte cubeId = tet.cubeId(level);
 
             System.out.printf("%5d | %9d | %6d | %s\n", level, h, cubeId,
                               String.format("%3s", Integer.toBinaryString(cubeId)).replace(' ', '0'));
+            org.junit.jupiter.api.Assertions.assertEquals(expected[level], cubeId, "level " + level);
         }
     }
 
     @Test
     void testSpecificProblematicCase() {
-        // This test shows a specific case where > 0 fails but != 0 works
+        // every bit of every level set: the finest cell at the far corner is child 7 of each of its ancestors, the
+        // highest bit of the domain included
         int maxLevel = MortonCurve.MAX_REFINEMENT_LEVEL;
-        byte level = 1;
-        int h = 1 << (maxLevel - level); // h = 2^20 = 1048576 = 0x100000
-
-        // When x has bit 20 set, x & h will equal h
-        // In Java, if bit 31 is also set, the result can be negative
-        int x = 0x80100000; // Bit 31 and bit 20 set
-
-        int andResult = x & h;
-
-        System.out.print("\nProblematic case:\n");
-        System.out.printf("x = 0x%08X (%d)\n", x, x);
-        System.out.printf("h = 0x%08X (%d)\n", h, h);
-        System.out.printf("x & h = 0x%08X (%d)\n", andResult, andResult);
-        System.out.printf("(x & h) > 0 = %b (WRONG)\n", andResult > 0);
-        System.out.printf("(x & h) != 0 = %b (CORRECT)\n", andResult != 0);
-
-        // The bitwise AND gives us the bit we want (bit 20)
-        // But in Java's signed arithmetic, this appears positive
-        // so actually this specific case works, but demonstrates the principle
-
-        // Let's try another case where it actually fails
-        // This would require very specific bit patterns
+        int far = (1 << maxLevel) - 1;
+        var corner = new Tet(far, far, far, (byte) maxLevel, (byte) 0);
+        for (byte level = 1; level <= maxLevel; level++) {
+            assertEquals(7, corner.cubeId(level), "level " + level);
+        }
+        // a cell has no cube id below its own level
+        assertEquals(0, new Tet(1 << 20, 1 << 20, 1 << 20, (byte) 1, (byte) 0).cubeId((byte) 2));
     }
 
     @Test

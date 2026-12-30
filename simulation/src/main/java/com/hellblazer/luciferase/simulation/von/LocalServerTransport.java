@@ -70,6 +70,13 @@ public class LocalServerTransport implements Transport {
     private volatile long injectDelayMs = 0;
     private volatile boolean injectPartition = false;
     private volatile boolean injectException = false;
+    private volatile DelaySleeper delaySleeper = Thread::sleep;
+
+    /** Waits out an injected delay. */
+    @FunctionalInterface
+    public interface DelaySleeper {
+        void sleep(long millis) throws InterruptedException;
+    }
 
     /**
      * Create a LocalServerTransport (use Registry.register() instead).
@@ -100,9 +107,10 @@ public class LocalServerTransport implements Transport {
         }
 
         // Failure injection: Simulate network delay
-        if (injectDelayMs > 0) {
+        var delay = injectDelayMs;
+        if (delay > 0) {
             try {
-                Thread.sleep(injectDelayMs);
+                delaySleeper.sleep(delay);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 throw new TransportException("Interrupted during injected delay", e);
@@ -245,6 +253,14 @@ public class LocalServerTransport implements Transport {
     public void injectDelay(long delayMs) {
         this.injectDelayMs = delayMs;
         log.debug("Injected delay: {} ms", delayMs);
+    }
+
+    /**
+     * Replace the wait that {@link #injectDelay(long)} applies, so a test can see each delay asked for without
+     * timing it. The default is {@link Thread#sleep(long)}.
+     */
+    public void setDelaySleeper(DelaySleeper sleeper) {
+        this.delaySleeper = Objects.requireNonNull(sleeper, "sleeper cannot be null");
     }
 
     /**

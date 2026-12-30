@@ -32,10 +32,26 @@ public final class BoxShape extends CollisionShape {
     private final Vector3f     halfExtents;
     private       EntityBounds bounds;
 
+    /**
+     * @throws IllegalArgumentException if the centre or a half extent is not finite
+     */
     public BoxShape(Point3f center, Vector3f halfExtents) {
         super(center);
+        // a part that is not finite gives contacts that are no number, or infinitely deep
+        if (!Float.isFinite(center.x) || !Float.isFinite(center.y) || !Float.isFinite(center.z)
+            || !Float.isFinite(halfExtents.x) || !Float.isFinite(halfExtents.y) || !Float.isFinite(halfExtents.z)) {
+            throw new IllegalArgumentException(
+            "A box's centre and half extents must be finite: " + center + " " + halfExtents);
+        }
         this.halfExtents = new Vector3f(halfExtents);
         this.bounds = new EntityBounds(center, halfExtents.x, halfExtents.y, halfExtents.z);
+    }
+
+    /** Every field as it is: a box moved to where nothing is finite still has a copy. */
+    private BoxShape(BoxShape original) {
+        super(original.position);
+        this.halfExtents = new Vector3f(original.halfExtents);
+        this.bounds = new EntityBounds(position, halfExtents.x, halfExtents.y, halfExtents.z);
     }
 
     public BoxShape(Point3f center, float halfWidth, float halfHeight, float halfDepth) {
@@ -112,62 +128,13 @@ public final class BoxShape extends CollisionShape {
 
     @Override
     public RayIntersectionResult intersectRay(Ray3D ray) {
-        var tmin = 0.0f;
-        var tmax = ray.maxDistance();
-
-        // For each axis
-        for (var i = 0; i < 3; i++) {
-            var origin = switch (i) {
-                case 0 -> ray.origin().x;
-                case 1 -> ray.origin().y;
-                case 2 -> ray.origin().z;
-                default -> throw new IllegalStateException();
-            };
-
-            var direction = switch (i) {
-                case 0 -> ray.direction().x;
-                case 1 -> ray.direction().y;
-                case 2 -> ray.direction().z;
-                default -> throw new IllegalStateException();
-            };
-
-            var min = switch (i) {
-                case 0 -> bounds.getMinX();
-                case 1 -> bounds.getMinY();
-                case 2 -> bounds.getMinZ();
-                default -> throw new IllegalStateException();
-            };
-
-            var max = switch (i) {
-                case 0 -> bounds.getMaxX();
-                case 1 -> bounds.getMaxY();
-                case 2 -> bounds.getMaxZ();
-                default -> throw new IllegalStateException();
-            };
-
-            if (Math.abs(direction) < 1e-6f) {
-                // Ray is parallel to slab
-                if (origin < min || origin > max) {
-                    return RayIntersectionResult.noIntersection();
-                }
-            } else {
-                var invD = 1.0f / direction;
-                var t1 = (min - origin) * invD;
-                var t2 = (max - origin) * invD;
-
-                if (t1 > t2) {
-                    var temp = t1;
-                    t1 = t2;
-                    t2 = temp;
-                }
-
-                tmin = Math.max(tmin, t1);
-                tmax = Math.min(tmax, t2);
-
-                if (tmin > tmax) {
-                    return RayIntersectionResult.noIntersection();
-                }
-            }
+        var inside = RayClip.box(ray, bounds.getMin(), bounds.getMax());
+        if (inside == null) {
+            return RayIntersectionResult.noIntersection();
+        }
+        var tmin = (float) Math.max(0, inside[0]);
+        if (inside[1] < 0 || tmin > ray.maxDistance()) {
+            return RayIntersectionResult.noIntersection();
         }
 
         var intersectionPoint = ray.pointAt(tmin);
@@ -200,7 +167,17 @@ public final class BoxShape extends CollisionShape {
     }
 
     @Override
+    public Runnable savePlacement() {
+        var placed = super.savePlacement();
+        var box = bounds;
+        return () -> {
+            placed.run();
+            bounds = box;
+        };
+    }
+
+    @Override
     public BoxShape copy() {
-        return new BoxShape(new Point3f(position), new Vector3f(halfExtents));
+        return new BoxShape(this);
     }
 }

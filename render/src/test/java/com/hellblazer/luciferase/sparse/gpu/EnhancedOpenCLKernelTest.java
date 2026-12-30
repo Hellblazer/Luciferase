@@ -218,8 +218,7 @@ class EnhancedOpenCLKernelTest {
     @DisplayName("Invalid build options cause compilation failure")
     void testInvalidBuildOptions() {
         try (var kernel = EnhancedOpenCLKernel.create("invalidOptions")) {
-            // Not a compiler option of the OpenCL specification, so clBuildProgram refuses it
-            // (CL_INVALID_BUILD_OPTIONS). "-D NAME" with no value is valid: it defines NAME as 1.
+            // an option no OpenCL compiler defines; "-D NAME" without a value is valid and defines NAME as 1
             var invalidOptions = "-cl-no-such-option";
 
             var exception = assertThrows(
@@ -228,6 +227,32 @@ class EnhancedOpenCLKernelTest {
             );
 
             assertFalse(kernel.isCompiled(), "Kernel should not be compiled after failure");
+        }
+    }
+
+    @EnabledIfEnvironmentVariable(named = "RUN_GPU_TESTS", matches = "true")
+    @Test
+    @DisplayName("An empty source is refused before it reaches the driver")
+    void testEmptySourceIsRefused() {
+        try (var kernel = EnhancedOpenCLKernel.create("emptySource")) {
+            var exception = assertThrows(ComputeKernel.KernelCompilationException.class,
+                                         () -> kernel.compile("", "multiplyArray"));
+
+            assertTrue(exception.getMessage().contains("source is empty"), exception.getMessage());
+            assertFalse(kernel.isCompiled());
+        }
+    }
+
+    @EnabledIfEnvironmentVariable(named = "RUN_GPU_TESTS", matches = "true")
+    @Test
+    @DisplayName("A source with a NUL is refused, not built up to the NUL")
+    void testSourceWithNulIsRefused() {
+        try (var kernel = EnhancedOpenCLKernel.create("nulSource")) {
+            var exception = assertThrows(ComputeKernel.KernelCompilationException.class,
+                                         () -> kernel.compile(TEST_KERNEL_SOURCE + "\0 not OpenCL", "multiplyArray"));
+
+            assertInstanceOf(IllegalArgumentException.class, exception.getCause());
+            assertFalse(kernel.isCompiled());
         }
     }
 

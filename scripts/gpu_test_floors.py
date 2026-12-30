@@ -21,7 +21,7 @@ counts what executed and what skipped, class by class, against .github/gpu-test-
           request, so the counts are exact in both directions.
 
 Exit 2: the floor file cannot be read or is not the shape above. scripts/check_ci_coverage.py
-checks that every GPU-gated test class of render and portal (its check 17 says which gates
+checks that every GPU-gated test class of render and portal (its check 18 says which gates
 it reads) is in "classes" or "not_run".
 Change an entry when the tests change; never to make a run pass.
 """

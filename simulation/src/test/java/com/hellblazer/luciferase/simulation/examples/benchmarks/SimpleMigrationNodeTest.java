@@ -16,6 +16,7 @@ import org.junit.jupiter.api.Timeout;
 import org.slf4j.LoggerFactory;
 
 import javax.vecmath.Point3f;
+import javax.vecmath.Vector3f;
 import java.io.IOException;
 import java.net.ServerSocket;
 import java.util.ArrayList;
@@ -73,6 +74,18 @@ class SimpleMigrationNodeTest {
 
         assertEquals(COUNT, departed);
         assertEquals(spawned, upper.ids(), "Every entity sent must be held, under the id it left with");
+    }
+
+    @Test
+    void anEntitysRecordCarriesTheVelocityItMovesWith() {
+        var half = half(true);
+        var bubble = bubbles.getLast();
+        half.spawn(1);
+
+        half.step(event -> SENT);
+
+        var record = bubble.getAllEntityRecords().getFirst();
+        assertEquals(new Vector3f(25f, 0f, 0f), record.velocity(), "heading for the boundary at the node's speed");
     }
 
     @Test

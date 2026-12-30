@@ -41,6 +41,51 @@ mvn exec:java \
 
 The port is the first argument, else the `predatorprey.port` system property, else 7081. `-Dpredatorprey.runSeconds=90` stops the demo after 90 s; without it the demo runs until you stop it with Ctrl+C. Open `http://localhost:7081/predator-prey-grid.html`.
 
+**Fly Inside** in the page (or `predator-prey-camera.html`) puts a camera among the animals. That page gets only the animals within 200 units of its camera, the nearest 1,000 when there are more, over `/ws/camera`: about 0.07 Mbit/s with the demo's 2,000 animals. The camera only watches: the animals move exactly as they would without it. Click an animal to follow it; the keys are on the page.
+
+**Cameras in a process of their own.** `CameraServer` serves the same camera page and stream from a second process on the same machine, so viewers cannot slow down or crash the simulation. From `simulation/`, in two terminals and in any order:
+
+```bash
+mvn process-classes exec:java -Dexec.mainClass="com.hellblazer.luciferase.simulation.viz.PredatorPreyGridDemo" \
+  -Dpredatorprey.cameraFeed=/tmp/predator-prey.sock -Dpredatorprey.cameraPort=7082
+mvn process-classes exec:java -Dexec.mainClass="com.hellblazer.luciferase.simulation.viz.CameraServer" \
+  -Dcamera.feed=/tmp/predator-prey.sock -Dcamera.worldPort=7081
+```
+
+**Fly Inside** then opens the camera page at port 7082. The two talk over the socket file, which only your user can open. Either one can be stopped and started again while the other runs, and the page connects again by itself.
+
+**Cameras in a world on several machines.** Each machine runs a `CameraServer` beside its part of the simulation. A camera server asks the others for the animals near its viewers, so a viewer sees across the borders. The browser connects to the next machine's camera server when its camera comes near that machine's part, and goes over to it 90 units past the border. When a server dies, the browser goes on to another. For this, each camera server also gets:
+
+| Property | Meaning |
+|----------|---------|
+| `camera.peers` | `host:port` of every machine's camera server, separated by commas; the server's own may be among them |
+| `camera.areaPort` | the port at which the other camera servers connect to this one |
+| `camera.areaHost` | the address it listens at for them, by default `127.0.0.1` |
+| `camera.address` | where browsers find this one, such as `wss://one.example.org` |
+
+Whoever reaches `camera.areaPort` can read the whole world, so keep it on a network that only the machines of the world are on. The simulation on each machine names its machine when it opens its `CameraFeed`, and says with `CameraFeed.map` which machine has which region. The demo runs the whole world on one machine and needs none of this.
+
+**Who may watch.** Everyone who reaches a camera server's port, unless these say otherwise. Give all camera servers of a world the same:
+
+| Property | Meaning |
+|----------|---------|
+| `camera.maxViewers` | how many browsers may be connected at once |
+| `camera.maxPerAddress` | how many of them from one address (for IPv6, from one /64 network). People in one household or office usually share an address |
+| `camera.trustedProxies` | the addresses of the reverse proxies in front, separated by commas. Without it, all browsers behind a proxy count as one address |
+| `camera.ticketKey` | a file with a secret text of 32 or more characters: only browsers with a ticket made from it are let in |
+
+A browser that changes machine is connected to two camera servers for a while, and counts at both. If the next one is full, the browser stays with the one it has and asks again every 2 s.
+
+To hand out a world to people, make a key and a ticket, here one for 48 hours, and put the ticket at the end of the link:
+
+```bash
+openssl rand -base64 32 > camera.key
+mvn -q process-classes exec:java -Dexec.mainClass="com.hellblazer.luciferase.simulation.viz.camera.CameraTickets" -Dexec.args="camera.key 48"
+# https://one.example.org/predator-prey-camera.html#ticket=<the ticket>
+```
+
+Whoever has the link can watch and pass it on until its time is up. A ticket that ends does not end a connection that is open. To end all tickets early, change the key and start the camera servers again. The tickets are only as safe as the connection, so use them with `https` and `wss`. The demo's own page that shows the whole world asks for no ticket.
+
 From an IDE or Maven test runner, `PredatorPreyGridWebDemo` (a JUnit class in the test tree) starts the same demo: `mvn test -pl simulation -Dtest=PredatorPreyGridWebDemo`.
 
 The log prints a `PPDEMO` line every 100 ticks with the entity total seen by the accountant, by the bubbles and as distinct ids, the validation result, and the split and collapse counts. The three totals stay equal unless a topology rollback lists an entity it could not restore. Then the probe's `unrestored=` count is above zero. A record that the rollback could not put back is declared lost when a bubble added by the failed split or collapse still held it, when no bubble would take it back, or when the splitter's own put-back threw: it is logged in full at error, its accountant entry and that bubble are removed, and all three totals fall by one together. A duplicate id at the destination keeps one copy, so the totals stay equal. The accountant total and the bubble total differ only when the rollback found no record, no bubble object or no accountant entry for an entity; that entity is listed and counted in `unrestored=`. Per-bubble counts can differ from the accountant's after a duplicate or a failed move while the totals stay equal.

@@ -129,8 +129,11 @@ class CoherenceHeatmapPaneTest extends JavaFXTestBase {
     void testPaneInitialization() throws Exception {
         runOnFxThreadAndWait(() -> {
             var pane = new CoherenceHeatmapPane();
-            assertNotNull(pane, "Pane should be created");
-            // Pane should contain canvas (verified by non-null construction)
+            assertEquals(1, pane.getChildren().size(), "the pane holds its canvas");
+            var canvas = assertInstanceOf(javafx.scene.canvas.Canvas.class, pane.getChildren().get(0));
+            assertEquals(256.0, canvas.getWidth());
+            assertEquals(256.0, canvas.getHeight());
+            assertNull(pane.getCurrentSnapshot(), "no snapshot before the first update");
         });
     }
 }

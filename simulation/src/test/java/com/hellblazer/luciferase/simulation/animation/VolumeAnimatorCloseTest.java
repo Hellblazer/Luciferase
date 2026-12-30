@@ -1,10 +1,17 @@
 package com.hellblazer.luciferase.simulation.animation;
 
+import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.primeMover.runtime.Kairos;
 import org.junit.jupiter.api.Test;
 
+import java.time.Duration;
 import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -52,6 +59,7 @@ class VolumeAnimatorCloseTest {
         // in RealTimeController: returns early when running==false, does not set simulationEnd)
         var animator = new VolumeAnimator("va-no-start-" + System.nanoTime());
         assertDoesNotThrow(animator::close);
+        assertThrows(IllegalStateException.class, animator::start, "it is closed all the same");
     }
 
     @Test
@@ -62,6 +70,7 @@ class VolumeAnimatorCloseTest {
             animator.close();
             animator.close(); // second close must not throw
         });
+        assertThrows(IllegalStateException.class, animator::start, "a closed animator does not start again");
     }
 
     @Test
@@ -72,17 +81,26 @@ class VolumeAnimatorCloseTest {
         for (int i = 0; i < n; i++) {
             var name = "va-cycle-" + i + "-" + System.nanoTime();
             names.add(name);
+            com.hellblazer.primeMover.controllers.RealTimeController controller;
             try (var animator = new VolumeAnimator(name)) {
                 animator.start();
-                Thread.sleep(20); // let virtual thread spin up
-                var controller = VolumeAnimatorTestAccessor.getController(animator);
+                var frame = animator.getFrame();
+                var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60);
+                while (frame.getFrameCount() == 0) {   // close() meets a running frame loop
+                    assertTrue(System.nanoTime() < deadline, "Cycle " + i + ": no frame ran");
+                    Thread.sleep(2);
+                }
+                controller = VolumeAnimatorTestAccessor.getController(animator);
                 assertEquals(0L, controller.getSimulationEnd(),
                         "Cycle " + i + ": simulationEnd should be 0 before close()");
                 // try-with-resources calls close() here
             }
+            var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60);
+            while (controller.getSimulationEnd() == 0) {
+                assertTrue(System.nanoTime() < deadline, "Cycle " + i + ": the controller was left running");
+                Thread.sleep(2);
+            }
         }
-        // All animators were closed; no assertion about platform threads needed
-        // (virtual threads are not enumerable, but stop() was verified per iteration above)
     }
 
     @Test
@@ -93,11 +111,160 @@ class VolumeAnimatorCloseTest {
         assertNull(Kairos.queryController(), "leaving the block closes the animator, which unbinds it");
     }
 
+    /**
+     * close() is final: a start() after it is refused, also on a thread still bound to the controller (close() came
+     * from another one), where it would start the stopped controller again, its clock back at zero and the frames held
+     * back until that clock reached their times.
+     */
+    @Test
+    void aClosedAnimatorDoesNotStartAgain() throws Exception {
+        var animator = new VolumeAnimator("va-restart-" + System.nanoTime());
+        animator.start();
+        animator.close();
+        Kairos.setController(VolumeAnimatorTestAccessor.getController(animator));
+        try {
+            assertThrows(IllegalStateException.class, animator::start);
+        } finally {
+            Kairos.setController(null);
+        }
+    }
+
+    /** A second start() of a running animator does not add a second chain of frames. */
+    @Test
+    void startingARunningAnimatorDoesNotDoubleItsFrameRate() throws Exception {
+        try (var animator = new VolumeAnimator("va-twice-" + System.nanoTime())) {
+            animator.start();
+            animator.start();
+            var controller = VolumeAnimatorTestAccessor.getController(animator);
+            var frame = animator.getFrame();
+            var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60);
+            while (frame.getFrameCount() < 60) {
+                assertTrue(System.nanoTime() < deadline, "frames: " + frame.getFrameCount());
+                Thread.sleep(2);
+            }
+            var frames = frame.getFrameCount();
+            var simulatedMs = controller.getCurrentTime() / 1_000_000;
+
+            // One chain draws a frame per 10 ms of simulated time; two draw two. The margin covers the reads being apart
+            assertTrue(frames * 10 <= simulatedMs * 3 / 2,
+                       frames + " frames in " + simulatedMs + " ms of simulated time");
+        }
+    }
+
+    /** The frame queued before a stop() does not join the chain the next start() begins. */
+    @Test
+    void stopThenStartLeavesOneChainOfFrames() throws Exception {
+        try (var animator = new VolumeAnimator("va-stop-start-" + System.nanoTime())) {
+            var controller = VolumeAnimatorTestAccessor.getController(animator);
+            var frame = animator.getFrame();
+            animator.start();
+            awaitFrames(frame, 5);
+
+            frame.stop();
+            animator.start();
+            var framesAtRestart = frame.getFrameCount();
+            var msAtRestart = controller.getCurrentTime() / 1_000_000;
+            awaitFrames(frame, framesAtRestart + 60);
+            var frames = frame.getFrameCount() - framesAtRestart;
+            var simulatedMs = controller.getCurrentTime() / 1_000_000 - msAtRestart;
+
+            assertTrue(frames * 10 <= simulatedMs * 3 / 2,
+                       frames + " frames in " + simulatedMs + " ms of simulated time");
+        }
+    }
+
+    /** start() holds the animator's monitor, so two cannot both find it idle and each begin a chain. */
+    @Test
+    void concurrentStartsAreOneAtATime() throws Exception {
+        try (var animator = new VolumeAnimator("va-concurrent-" + System.nanoTime())) {
+            var controller = VolumeAnimatorTestAccessor.getController(animator);
+            var second = new Thread(() -> {
+                Kairos.setController(controller);
+                animator.start();
+            });
+            var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60);
+            synchronized (animator) {
+                second.start();
+                while (second.getState() != Thread.State.BLOCKED && second.isAlive()) {
+                    assertTrue(System.nanoTime() < deadline, "state: " + second.getState());
+                    Thread.onSpinWait();
+                }
+                assertTrue(second.isAlive(), "start() did not wait for the monitor");
+            }
+            assertTrue(second.join(Duration.ofSeconds(60)));
+        }
+    }
+
+    /**
+     * Prime-Mover's stop() does not wait for the frame being evaluated. close() stops the controller only once the
+     * frame is over, and nothing is thrown on the frame's thread.
+     */
+    @Test
+    void closeUnderAFrameThrowsNothingOnItsThread() throws Exception {
+        var inFrame = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var frameThread = new AtomicReference<Thread>();
+        var uncaught = new CopyOnWriteArrayList<Throwable>();
+        var handler = Thread.getDefaultUncaughtExceptionHandler();
+        Thread.setDefaultUncaughtExceptionHandler((thread, thrown) -> uncaught.add(thrown));
+        var testThread = Thread.currentThread();
+        try {
+            var animator = new VolumeAnimator("va-held-" + System.nanoTime());
+            animator.setClock(new Clock() {
+                @Override
+                public long currentTimeMillis() {
+                    return Clock.system().currentTimeMillis();
+                }
+
+                @Override
+                public long nanoTime() {
+                    if (Thread.currentThread() != testThread && frameThread.compareAndSet(null, Thread.currentThread())) {
+                        inFrame.countDown();
+                        try {
+                            release.await(60, TimeUnit.SECONDS);
+                        } catch (InterruptedException e) {
+                            Thread.currentThread().interrupt();
+                        }
+                    }
+                    return Clock.system().nanoTime();
+                }
+            });
+            animator.start();
+            assertTrue(inFrame.await(60, TimeUnit.SECONDS));
+            var controller = VolumeAnimatorTestAccessor.getController(animator);
+            try {
+                animator.close(); // gives up waiting: the frame is held
+                assertEquals(0L, controller.getSimulationEnd(), "not stopped under the frame");
+            } finally {
+                release.countDown();
+            }
+            assertTrue(frameThread.get().join(Duration.ofSeconds(60)));
+            var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60);
+            while (controller.getSimulationEnd() == 0) {
+                assertTrue(System.nanoTime() < deadline, "the controller was left running");
+                Thread.sleep(2);
+            }
+            assertEquals(List.of(), uncaught);
+        } finally {
+            release.countDown();
+            Thread.setDefaultUncaughtExceptionHandler(handler);
+        }
+    }
+
+    private static void awaitFrames(VolumeAnimator.AnimationFrame frame, long frames) throws InterruptedException {
+        var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60);
+        while (frame.getFrameCount() < frames) {
+            assertTrue(System.nanoTime() < deadline, "frames: " + frame.getFrameCount());
+            Thread.sleep(2);
+        }
+    }
+
     @Test
     void kairosBindingClearedAfterClose() {
         // Kairos.setController is ThreadLocal. After close(), calling thread's binding == null.
         var animator = new VolumeAnimator("va-kairos-" + System.nanoTime());
         animator.start();
+        assertNotNull(Kairos.queryController(), "bound while the animator is open");
         animator.close();
 
         assertNull(Kairos.queryController(),
@@ -113,14 +280,15 @@ class VolumeAnimatorCloseTest {
         var t = new Thread(() -> {
             var animator = new VolumeAnimator("va-thread-kairos-" + System.nanoTime());
             animator.start();
+            var boundWhileOpen = Kairos.queryController() != null;
             animator.close();
-            callerHadNullAfterClose.set(Kairos.queryController() == null);
+            callerHadNullAfterClose.set(boundWhileOpen && Kairos.queryController() == null);
         });
         t.start();
         t.join(60_000);
         assertFalse(t.isAlive(), "thread did not finish");
 
         assertTrue(callerHadNullAfterClose.get(),
-                "Kairos binding on the animator's thread must be null after close()");
+                "Kairos binding on the animator's thread must be set while open and null after close()");
     }
 }

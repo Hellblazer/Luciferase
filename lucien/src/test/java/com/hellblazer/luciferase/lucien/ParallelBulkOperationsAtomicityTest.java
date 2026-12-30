@@ -105,7 +105,8 @@ class ParallelBulkOperationsAtomicityTest {
         var result = pbo.updateBatchParallel(ids, newPositions, level).get(30, TimeUnit.SECONDS);
 
         stop.set(true);
-        reader.join(5000);
+        reader.join(10_000);
+        assertFalse(reader.isAlive(), "the reader did not stop");
 
         assertEquals(n, result.size(), "every entity was updated");
         assertEquals(ids, result, "returned ids must equal input ids (id-preserving, Luciferase-7wzml.61)");
@@ -147,7 +148,8 @@ class ParallelBulkOperationsAtomicityTest {
 
         int removed = pbo.removeBatchParallel(new ArrayList<>(toRemove)).get(30, TimeUnit.SECONDS);
         stop.set(true);
-        reader.join(5000);
+        reader.join(10_000);
+        assertFalse(reader.isAlive(), "the reader did not stop");
 
         assertEquals(n / 2, removed, "exactly the requested entities are removed");
         assertEquals(n - n / 2, octree.entityCount(), "remaining count is correct (no missing/duplicate)");

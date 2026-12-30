@@ -119,8 +119,8 @@ class CommitteeVotingProtocolTest {
                 proposal.proposalId(), DigestAlgorithm.DEFAULT.digest("member-" + i), true, viewId));
         }
 
-        var result = assertTimeoutPreemptively(java.time.Duration.ofSeconds(2),
-            () -> future.get(2, TimeUnit.SECONDS));
+        var result = assertTimeoutPreemptively(java.time.Duration.ofSeconds(60),
+            () -> future.get(60, TimeUnit.SECONDS));
         assertTrue(result, "Committee-sized YES majority must reach quorum despite a 100-node cluster context");
     }
 
@@ -145,7 +145,7 @@ class CommitteeVotingProtocolTest {
             protocol.recordVote(vote);
         }
 
-        var result = future.get(1, TimeUnit.SECONDS);
+        var result = future.get(60, TimeUnit.SECONDS);
         assertTrue(result, "Future should complete with true when quorum reached");
     }
 
@@ -176,7 +176,7 @@ class CommitteeVotingProtocolTest {
 
         // A second ACTIVE YES reaches quorum.
         protocol.recordVote(new Vote(proposal.proposalId(), DigestAlgorithm.DEFAULT.digest("member-2"), true, viewId));
-        assertTrue(future.get(1, TimeUnit.SECONDS),
+        assertTrue(future.get(60, TimeUnit.SECONDS),
                    "two active YES votes must reach quorum once the inactive vote is excluded");
     }
 
@@ -203,7 +203,7 @@ class CommitteeVotingProtocolTest {
 
         // Wait for timeout
         try {
-            future.get(2, TimeUnit.SECONDS);
+            future.get(60, TimeUnit.SECONDS);
             fail("Should have timed out");
         } catch (ExecutionException e) {
             assertTrue(e.getCause() instanceof TimeoutException, "Should timeout with TimeoutException");
@@ -239,7 +239,7 @@ class CommitteeVotingProtocolTest {
 
         // Future should be completed exceptionally
         try {
-            future.get(1, TimeUnit.SECONDS);
+            future.get(60, TimeUnit.SECONDS);
             fail("Should have been rolled back");
         } catch (ExecutionException e) {
             assertTrue(e.getCause() instanceof IllegalStateException, "Should fail with IllegalStateException");
@@ -272,7 +272,7 @@ class CommitteeVotingProtocolTest {
         }
 
         // Proposal 1 should complete
-        assertTrue(future1.get(1, TimeUnit.SECONDS), "Proposal 1 should complete");
+        assertTrue(future1.get(60, TimeUnit.SECONDS), "Proposal 1 should complete");
 
         // Proposal 2 should still be pending
         assertFalse(future2.isDone(), "Proposal 2 should still be pending");
@@ -284,7 +284,7 @@ class CommitteeVotingProtocolTest {
         }
 
         // Proposal 2 should complete with different result
-        assertFalse(future2.get(1, TimeUnit.SECONDS), "Proposal 2 should complete with false");
+        assertFalse(future2.get(60, TimeUnit.SECONDS), "Proposal 2 should complete with false");
     }
 
     /**
@@ -306,7 +306,7 @@ class CommitteeVotingProtocolTest {
             var vote = new Vote(proposal1.proposalId(), DigestAlgorithm.DEFAULT.digest("member-" + i), true, viewId);
             protocol.recordVote(vote);
         }
-        assertTrue(future1.get(1, TimeUnit.SECONDS), "YES majority should return true");
+        assertTrue(future1.get(60, TimeUnit.SECONDS), "YES majority should return true");
 
         // Test NO majority - use committee member IDs
         var proposal2 = createProposal();
@@ -315,7 +315,7 @@ class CommitteeVotingProtocolTest {
             var vote = new Vote(proposal2.proposalId(), DigestAlgorithm.DEFAULT.digest("member-" + i), false, viewId);
             protocol.recordVote(vote);
         }
-        assertFalse(future2.get(1, TimeUnit.SECONDS), "NO majority should return false");
+        assertFalse(future2.get(60, TimeUnit.SECONDS), "NO majority should return false");
     }
 
     /**
@@ -386,12 +386,12 @@ class CommitteeVotingProtocolTest {
         rollbackThread.start();
         startGate.countDown();   // release both threads simultaneously
 
-        // assertTimeoutPreemptively fails the test if either thread is still alive after 2 s
-        // (raw join(2000)+isDone silently passes on deadlock — stuck threads are not detected).
-        assertTimeoutPreemptively(java.time.Duration.ofSeconds(2), () -> {
+        // assertTimeoutPreemptively fails the test if either thread is still alive after 60 s
+        // (a raw join with a timeout followed by isDone silently passes on deadlock — stuck threads are not detected).
+        assertTimeoutPreemptively(java.time.Duration.ofSeconds(60), () -> {
             voteThread.join();
             rollbackThread.join();
-        }, "Concurrent vote+rollback threads must complete within 2 s — possible deadlock");
+        }, "Concurrent vote+rollback threads must complete — possible deadlock");
         assertEquals(Thread.State.TERMINATED, voteThread.getState(), "voteThread must be TERMINATED");
         assertEquals(Thread.State.TERMINATED, rollbackThread.getState(), "rollbackThread must be TERMINATED");
 

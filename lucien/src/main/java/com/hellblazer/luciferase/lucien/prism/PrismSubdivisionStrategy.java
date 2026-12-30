@@ -415,6 +415,15 @@ extends SubdivisionStrategy<PrismKey, ID, Content> {
     
     // Configuration methods
     
+    @Override
+    public boolean hasSameSettings(SubdivisionStrategy<?, ?, ?> other) {
+        return super.hasSameSettings(other) && other instanceof PrismSubdivisionStrategy<?, ?> prism
+        && Double.compare(horizontalRefinementThreshold, prism.horizontalRefinementThreshold) == 0
+        && Double.compare(verticalRefinementThreshold, prism.verticalRefinementThreshold) == 0
+        && Double.compare(aspectRatioWeight, prism.aspectRatioWeight) == 0
+        && enableDirectionalRefinement == prism.enableDirectionalRefinement;
+    }
+
     public PrismSubdivisionStrategy<ID, Content> withHorizontalRefinementThreshold(double threshold) {
         this.horizontalRefinementThreshold = threshold;
         return this;

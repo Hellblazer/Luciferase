@@ -72,6 +72,7 @@ class SocketConnectionManagerAdapterTest {
     void testStopTransition() throws ExecutionException, InterruptedException, TimeoutException {
         // Start then stop
         adapter.start().get(2, TimeUnit.SECONDS);
+        assertTrue(connectionManager.isRunning(), "running before the stop");
         var stopFuture = adapter.stop();
         stopFuture.get(2, TimeUnit.SECONDS);
 

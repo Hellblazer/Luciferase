@@ -144,36 +144,15 @@ public class TetreeDSOCTest {
     }
     
     @Test
-    @DisplayName("Temporal Bounding Volume (TBV) creation with Tetree")
-    void testTBVCreation() {
-        tetree.enableDSOC(config, 512, 512);
-        // Auto-dynamics enabled through DSOC configuration
-        
-        var id = new LongEntityID(1);
-        var initialPos = new Point3f(0.1f, 0.1f, 0.1f);
-        tetree.insert(id, initialPos, (byte) 10, "MovingEntity");
-        
-        // Simulate entity movement over multiple frames
-        float velocity = 0.02f;
-        for (int frame = 0; frame < 5; frame++) {
-            tetree.nextFrame();
-            var newPos = new Point3f(
-                initialPos.x + velocity * frame,
-                initialPos.y,
-                initialPos.z
-            );
-            tetree.updateEntity(id, newPos, (byte) 10);
-        }
-        
-        // Mark entity as hidden to potentially create TBV
-        var frustum = createExcludingFrustum(id);
-        tetree.frustumCullVisible(frustum, new Point3f(0, 0, -1));
-        tetree.nextFrame();
-        
-        // Check if TBV was created
-        var stats = tetree.getDSOCStatistics();
-        // TBV creation depends on visibility state changes
-        assertNotNull(stats.get("activeTBVs"));
+    void testTBVCreation() throws Exception {
+        // an entity seen by one cull, moved behind an occluder and culled again gets a temporal bounding volume
+        var setup = new DsocDeferredMoveTest.Setup(DsocOcclusionScene.TETREE, false, true);
+        assertEquals(java.util.Set.of(), DsocOcclusionCorrectnessTest.tbvIds(setup.controller));
+
+        setup.hideWithTbv();
+
+        assertEquals(java.util.Set.of(setup.e), DsocOcclusionCorrectnessTest.tbvIds(setup.controller));
+        assertEquals(1L, ((Number) setup.index.getDSOCStatistics().get("activeTBVs")).longValue());
     }
     
     @Test

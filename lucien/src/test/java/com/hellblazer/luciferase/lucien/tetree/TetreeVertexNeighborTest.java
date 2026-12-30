@@ -202,6 +202,9 @@ public class TetreeVertexNeighborTest {
 
     @Test
     void testVertexNeighborsDenseGrid() {
+        // Nothing may split, so that every stored node is at level 4
+        tetree = new Tetree<>(new SequentialLongIDGenerator(), 100, (byte) 10);
+
         // Create a very dense 3D grid
         int gridSize = 4;
         for (int x = 0; x < gridSize; x++) {
@@ -229,9 +232,10 @@ public class TetreeVertexNeighborTest {
             totalVertexNeighbors += neighbors.size();
         }
 
-        // In a dense grid, we may have vertex neighbors
-        assertTrue(totalVertexNeighbors >= 0,
-                   "Dense grid vertex neighbor count should be non-negative, got: " + totalVertexNeighbors);
+        // Every point is in the level-4 cube at the origin, and the grid holds all six orderings of x, y and z,
+        // so all six tets of that cube are stored. The cube's two diagonal corners are in all six (five neighbors
+        // each); the other two corners of the central tet are each in one other tet.
+        assertEquals(12, totalVertexNeighbors, "Vertex neighbors of the central tet");
     }
 
     @Test

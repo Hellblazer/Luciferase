@@ -150,20 +150,23 @@ class TetrahedralMigrationTest {
 
     @Test
     void testClearCooldowns() {
-        // Add entity
-        var bubble = bubbleGrid.getAllBubbles().iterator().next();
-        bubble.addEntity("entity-1", new Point3f(1000.0f, 1000.0f, 1000.0f), null);
+        var bubbles = cubeOfBubbles();
+        var first = bubbles.get(0).getValue();
+        var second = bubbles.get(1).getValue();
+        var third = bubbles.get(2).getValue();
 
-        // Trigger migration
+        first.addEntity("mover", centroid(bubbles.get(1).getKey()), null);
         migration.checkMigrations(0);
+        assertEquals(1, second.getAllEntityRecords().size());
 
-        // Clear cooldowns
+        // It leaves again at once: the cooldown would hold it until tick 30
+        second.updateEntityPosition("mover", centroid(bubbles.get(2).getKey()));
         migration.clearCooldowns();
-
-        // Should be able to migrate immediately
         migration.checkMigrations(1);
 
-        // No assertion needed - just verify it doesn't crash
+        assertEquals(2, migration.getMetrics().getTotalMigrations(), "no cooldown is left to hold it");
+        assertEquals(0, second.getAllEntityRecords().size());
+        assertEquals(1, third.getAllEntityRecords().size());
     }
 
     @Test

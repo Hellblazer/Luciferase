@@ -23,6 +23,7 @@ import java.util.HashMap;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -33,8 +34,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * collision in it as a positive, so it passed vacuously while the live {@code generateCacheKey} (fast-path
  * bit-pack for small coordinates / golden-ratio hash otherwise) had zero coverage.
  *
- * <p>The live cache is a direct-mapped open-addressing table: {@code slot = key & (SIZE-1)} with a stored-key
- * guard on read ({@code KEYS[slot] == key}). A slot collision therefore MUST return a miss ({@code -1}), never
+ * <p>The live cache is a direct-mapped open-addressing table: the slot is a mix of the key, and a read checks the
+ * stored tuple. A slot collision therefore MUST return a miss ({@code -1}), never
  * another tuple's value. These tests exercise that contract through the public cache API, and are non-vacuous:
  * removing the stored-key guard (serving {@code VALUES[slot]} unconditionally) would make
  * {@link #slotCollisionNeverServesAnotherTuplesValue} fail.
@@ -83,31 +84,49 @@ public class TetreeLevelCacheKeyCollisionTest {
     }
 
     /**
-     * Cache two tuples chosen to land in the SAME index-cache slot but with DIFFERENT keys. After caching the
-     * second, the first must report a miss (-1) — evicted — and never the second's (stale/wrong) value.
+     * Cache two tuples that share an index-cache slot but have different keys. After caching the second, the first must
+     * report a miss (-1) — evicted — and never the second's value. The pair is found by caching tuples until one of
+     * them evicts the first, so the test does not depend on how the cache computes a slot.
      */
     @Test
     public void slotCollisionEvictsRatherThanServingStale() {
-        // INDEX_CACHE_SIZE = 4096 -> slot is key & 0xFFF. For small coords, key = x<<28|y<<18|z<<8|level<<3|type,
-        // so the low 12 bits depend on (z low 4 bits, level, type). Pick two tuples with identical low-12-bit
-        // patterns but different high bits (different y) => same slot, different key.
-        int yA = 1, yB = 2;            // different high bits -> different key
         int x = 0, z = 0;
-        byte level = 2, type = 1;      // identical low bits for both
-        long vA = 9001L, vB = 9002L;
+        byte level = 2, type = 1;
+        long first = 9001L;
+        TetreeLevelCache.cacheIndex(x, 0, z, level, type, first);
+        assertEquals(first, TetreeLevelCache.getCachedIndex(x, 0, z, level, type), "precondition: the first is cached");
 
-        TetreeLevelCache.cacheIndex(x, yA, z, level, type, vA);
-        long slotShared = TetreeLevelCache.getCachedIndex(x, yA, z, level, type);
-        assertEquals(vA, slotShared, "precondition: A is cached");
+        for (int y = 1; y < 1 << 20; y++) {
+            long value = first + y;
+            TetreeLevelCache.cacheIndex(x, y, z, level, type, value);
+            long held = TetreeLevelCache.getCachedIndex(x, 0, z, level, type);
+            if (held != first) {
+                assertEquals(-1L, held, "the evicted tuple must miss, never read the colliding tuple's value");
+                assertEquals(value, TetreeLevelCache.getCachedIndex(x, y, z, level, type));
+                return;
+            }
+        }
+        throw new AssertionError("no tuple shared the slot of the first");
+    }
 
-        TetreeLevelCache.cacheIndex(x, yB, z, level, type, vB);  // collides into A's slot with a different key
+    /** The same guard for the key cache: the evicted tuple misses, and never reads the colliding tuple's key. */
+    @Test
+    public void slotCollisionInTheKeyCacheEvictsRatherThanServingStale() {
+        byte level = 2, type = 1;
+        var first = new CompactTetreeKey(level, 1L);
+        TetreeLevelCache.cacheTetreeKey(0, 0, 0, level, type, first);
+        assertEquals(first, TetreeLevelCache.getCachedTetreeKey(0, 0, 0, level, type), "precondition: cached");
 
-        // B reads its own value; A must NOT read B's value — at worst a miss.
-        assertEquals(vB, TetreeLevelCache.getCachedIndex(x, yB, z, level, type));
-        long a = TetreeLevelCache.getCachedIndex(x, yA, z, level, type);
-        assertTrue(a == vA || a == -1L,
-                   "after a same-slot/different-key write, the evicted tuple must read its own value or a miss, "
-                   + "never the colliding tuple's value (got " + a + ")");
+        for (int y = 1; y < 1 << 23; y++) {
+            var value = new CompactTetreeKey(level, 1L + y % 60);
+            TetreeLevelCache.cacheTetreeKey(0, y, 0, level, type, value);
+            var held = TetreeLevelCache.getCachedTetreeKey(0, 0, 0, level, type);
+            if (held != first) {
+                assertNull(held, "the evicted tuple must miss");
+                return;
+            }
+        }
+        throw new AssertionError("no tuple shared the slot of the first");
     }
 
     /**

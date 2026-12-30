@@ -98,15 +98,37 @@ class BubbleMigratorTest {
     }
 
     @Test
-    void testMigrator_noFactoryConfigured() {
+    void testMigrator_noFactoryConfigured() throws Exception {
+        var bubble = new Bubble(UUID.randomUUID(), (byte) 5, 16L, mock(Transport.class));
+        bubble.addEntity(UUID.randomUUID().toString(), new Point3f(1f, 0f, 0f), "content1");
+
         // Without a factory, migration should fail gracefully
+        var result = migrator.migrate(bubble, sourceServerId, targetServerId).get(60, TimeUnit.SECONDS);
+
+        assertThat(result.success()).isFalse();
+        assertThat(result.message()).contains("No bubble transfer factory configured");
+        assertThat(bubble.entityCount()).as("the source keeps its entity").isEqualTo(1);
         assertThat(migrator.inFlightCount()).isEqualTo(0);
     }
 
     @Test
-    void testMigrator_cleanupCooldowns() {
-        // Should not throw
+    void testMigrator_cleanupCooldowns() throws Exception {
+        var clock = new TestClock(1000L);
+        migrator.setClock(clock);
+        var bubble = new Bubble(UUID.randomUUID(), (byte) 5, 16L, mock(Transport.class));
+        bubble.addEntity(UUID.randomUUID().toString(), new Point3f(1f, 0f, 0f), "content1");
+        var target = new Bubble(UUID.randomUUID(), (byte) 5, 16L, mock(Transport.class));
+        migrator.setBubbleTransferFactory((tgtServerId, src) -> target);
+        var first = migrator.migrate(bubble, sourceServerId, targetServerId).get(60, TimeUnit.SECONDS);
+        assertThat(first.success()).as(first.message()).isTrue();
+
+        // half way through the 100 ms cooldown
+        clock.advance(50);
         migrator.cleanupCooldowns();
+
+        var second = migrator.migrate(bubble, sourceServerId, targetServerId).get(60, TimeUnit.SECONDS);
+        assertThat(second.success()).isFalse();
+        assertThat(second.message()).as("a running cooldown survives the cleanup").contains("In cooldown (50ms");
     }
 
     @Test

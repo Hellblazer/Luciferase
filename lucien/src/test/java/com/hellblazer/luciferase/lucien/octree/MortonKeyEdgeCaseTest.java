@@ -151,9 +151,6 @@ class MortonKeyEdgeCaseTest {
         // Test various level 0 keys
         MortonKey level0Key = new MortonKey(0L, (byte) 0);
         assertTrue(level0Key.isValid(), "Level 0 key should be valid");
-
-        // Test that level 0 is within valid range
-        assertTrue(0 >= 0 && 0 <= Constants.getMaxRefinementLevel(), "Level 0 should be in valid range");
     }
 
     @Test

@@ -162,10 +162,9 @@ class WriteAheadLogTest {
         // When: Create new WAL instance
         var recoveredWal = new WriteAheadLog(nodeId, tempDir);
 
-        // Then: Unflushed events might be lost (BufferedWriter cache)
+        // Then: close() writes out what was buffered, so the event is there (a killed process is not simulated here)
         var events = recoveredWal.readAllEvents();
-        // This is expected behavior: unflushed data may not survive crash
-        // The test validates that WAL doesn't throw exceptions on recovery
+        assertEquals(java.util.List.of("UNFLUSHED_EVENT"), events.stream().map(e -> e.get("type")).toList());
 
         recoveredWal.close();
     }

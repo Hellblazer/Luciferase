@@ -80,7 +80,6 @@ class RemoteBubbleProxyTest {
         transport2.listenOn(ProcessAddress.localhost("bubble2", 0));
         var addr1 = transport1.getBoundAddress();
         var addr2 = transport2.getBoundAddress();
-        Thread.sleep(100);  // Let servers start
 
         transport1.connectTo(addr2);
         transport2.connectTo(addr1);
@@ -135,7 +134,6 @@ class RemoteBubbleProxyTest {
         var addr1 = transport1.getBoundAddress();
         var addr2 = transport2.getBoundAddress();
         var addr3 = transport3.getBoundAddress();
-        Thread.sleep(100);  // Let servers start
 
         transport1.connectTo(addr2);
         transport2.connectTo(addr1);
@@ -197,7 +195,6 @@ class RemoteBubbleProxyTest {
         transport2.listenOn(ProcessAddress.localhost("bubble2", 0));
         var addr1 = transport1.getBoundAddress();
         var addr2 = transport2.getBoundAddress();
-        Thread.sleep(100);  // Let servers start
 
         transport1.connectTo(addr2);
         transport2.connectTo(addr1);

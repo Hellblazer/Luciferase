@@ -16,12 +16,15 @@
  */
 package com.hellblazer.luciferase.simulation.bubble;
 
+import com.hellblazer.luciferase.common.concurrent.PeriodicTask;
 import com.hellblazer.luciferase.common.time.Clock;
 
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.locks.ReentrantLock;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /**
  * Simulation tick loop execution engine.
@@ -42,6 +45,8 @@ import java.util.concurrent.locks.ReentrantLock;
  * @author hal.hildebrand
  */
 public class SimulationExecutionEngine implements AutoCloseable {
+
+    private static final Logger log = LoggerFactory.getLogger(SimulationExecutionEngine.class);
 
     /**
      * Default tick interval: 60fps (16.67ms).
@@ -96,14 +101,14 @@ public class SimulationExecutionEngine implements AutoCloseable {
         }
 
         // Guard tick execution with lock so stop() can wait for in-flight ticks
-        Runnable guarded = () -> {
+        var guarded = new PeriodicTask("Simulation tick", log, () -> clock.currentTimeMillis(), () -> {
             tickLock.lock();
             try {
                 tickCallback.run();
             } finally {
                 tickLock.unlock();
             }
-        };
+        });
 
         tickTask = scheduler.scheduleAtFixedRate(
             guarded,

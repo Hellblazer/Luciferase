@@ -144,13 +144,6 @@ class ViewChangeReconciliationTest {
         var member = new Object();
         membershipView.triggerViewChange(List.of(member), List.of());
 
-        // Wait briefly for async callback
-        try {
-            Thread.sleep(10);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        }
-
         // Verify reconciliation occurred (ghost removed because entity is OWNED)
         assertEquals(0, ghostStateManager.getActiveGhostCount(), "Ghost should be removed after reconciliation");
 
@@ -277,13 +270,6 @@ class ViewChangeReconciliationTest {
         // Trigger view change
         membershipView.triggerViewChange(List.of(new Object()), List.of());
 
-        // Wait for async callback
-        try {
-            Thread.sleep(10);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        }
-
         // Ghost should be removed (reconciliation occurred)
         assertEquals(0, ghostStateManager.getActiveGhostCount(), "Reconciliation should have occurred");
     }
@@ -310,15 +296,8 @@ class ViewChangeReconciliationTest {
             membershipView.triggerViewChange(List.of(new Object()), List.of());
         }
 
-        // Wait for all callbacks
-        try {
-            Thread.sleep(50);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        }
-
         // System should handle all view changes without errors
-        assertTrue(ghostStateListener.getReconciliationCount() >= 5, "All view changes should trigger reconciliation");
+        assertEquals(5, ghostStateListener.getReconciliationCount(), "All view changes should trigger reconciliation");
 
         // Ghost should still exist (entity is GHOST)
         assertEquals(1, ghostStateManager.getActiveGhostCount(), "Ghost should be preserved");
@@ -382,11 +361,6 @@ class ViewChangeReconciliationTest {
         var viewChangeThread = new Thread(() -> {
             for (int i = 0; i < 10; i++) {
                 membershipView.triggerViewChange(List.of(new Object()), List.of());
-                try {
-                    Thread.sleep(1);
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                }
             }
             latch.countDown();
         });
@@ -399,11 +373,6 @@ class ViewChangeReconciliationTest {
                 } else {
                     transitionToGhostState(entity);
                 }
-                try {
-                    Thread.sleep(1);
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                }
             }
             latch.countDown();
         });
@@ -411,18 +380,18 @@ class ViewChangeReconciliationTest {
         viewChangeThread.start();
         transitionThread.start();
 
-        assertTrue(latch.await(2, TimeUnit.SECONDS), "Concurrent operations should complete");
+        assertTrue(latch.await(60, TimeUnit.SECONDS), "Concurrent operations should complete");
 
-        // No exceptions should be thrown
-        // Final state should be consistent
-        var currentState = fsm.getState(entity);
-        if (currentState == EntityMigrationState.GHOST) {
-            // Ghost may or may not exist depending on reconciliation timing
-            assertTrue(ghostStateManager.getActiveGhostCount() <= 1, "At most one ghost should exist");
-        } else {
-            // Ghost should be removed if not in GHOST state after reconciliation
-            // (may take a moment for final reconciliation)
-        }
+        // the transition thread only repeats the way into GHOST, so no view change may have taken the ghost
+        assertEquals(10, ghostStateListener.getReconciliationCount());
+        assertEquals(EntityMigrationState.GHOST, fsm.getState(entity));
+        assertEquals(1, ghostStateManager.getActiveGhostCount(), "a ghost in GHOST state is preserved");
+
+        // and reconciliation still works afterwards
+        fsm.transition(entity, EntityMigrationState.MIGRATING_IN);
+        fsm.transition(entity, EntityMigrationState.OWNED);
+        membershipView.triggerViewChange(List.of(new Object()), List.of());
+        assertEquals(0, ghostStateManager.getActiveGhostCount());
     }
 
     /**
@@ -445,14 +414,7 @@ class ViewChangeReconciliationTest {
         ghostStateListener.registerWithViewMonitor(viewMonitor);
         membershipView.triggerViewChange(List.of(new Object()), List.of());
 
-        // Wait for async callback
-        try {
-            Thread.sleep(10);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        }
-
-        assertTrue(ghostStateListener.getReconciliationCount() >= 3, "Count should increment on view change");
+        assertEquals(3, ghostStateListener.getReconciliationCount(), "Count should increment on view change");
     }
 
     // ========== Mock MembershipView for Testing ==========
@@ -461,6 +423,18 @@ class ViewChangeReconciliationTest {
      * Mock MembershipView for testing.
      */
     private static class MockMembershipView implements MembershipView<Object> {
+
+        private volatile InstalledView<Object> installed;
+
+        @Override
+        public InstalledView<Object> installedView() {
+            return installed;
+        }
+
+        @Override
+        public boolean identifiesViews() {
+            return false;
+        }
 
         private final Set<Object> members = Collections.synchronizedSet(new HashSet<>());
         private final List<java.util.function.Consumer<ViewChange<Object>>> listeners = new CopyOnWriteArrayList<>();
@@ -490,7 +464,8 @@ class ViewChangeReconciliationTest {
             members.removeAll(left);
 
             // Notify listeners
-            var change = new ViewChange<>(joined, left);
+            installed = new InstalledView<>(null, members);
+            var change = new ViewChange<>(joined, left, null);
             for (var listener : listeners) {
                 listener.accept(change);
             }

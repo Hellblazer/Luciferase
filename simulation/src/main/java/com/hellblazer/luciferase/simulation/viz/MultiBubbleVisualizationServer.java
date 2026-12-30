@@ -8,11 +8,13 @@
  */
 package com.hellblazer.luciferase.simulation.viz;
 
+import com.hellblazer.luciferase.common.concurrent.PeriodicTask;
 import com.hellblazer.luciferase.simulation.bubble.EnhancedBubble;
 import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.simulation.entity.EntityType;
 import com.hellblazer.luciferase.simulation.topology.events.TopologyEventStream;
 import com.hellblazer.luciferase.simulation.topology.metrics.DensityMonitor;
+import com.hellblazer.luciferase.simulation.viz.camera.CameraStream;
 import io.javalin.Javalin;
 import io.javalin.websocket.WsContext;
 import org.slf4j.Logger;
@@ -37,6 +39,7 @@ import java.util.function.Function;
  *   (see {@link #publishEntityFrame(long)})
  * - WebSocket /ws/bubbles - Bubble boundary updates
  * - WebSocket /ws/topology - Real-time topology change events (split/merge/move)
+ * - WebSocket /ws/camera - To each browser, only the entities near its camera ({@link CameraStream})
  * - GET /api/health - Health check
  * - GET /api/bubbles - Bubble metadata (boundaries, entity counts)
  * - GET /api/density - Density metrics (entity counts, states, ratios)
@@ -44,6 +47,7 @@ import java.util.function.Function;
  * <p>
  * Static files served from /web:
  * - predator-prey-grid.html - Three.js visualization
+ * - predator-prey-camera.html - The same from inside, by /ws/camera
  * - predator-prey-grid.js - WebSocket client
  */
 public class MultiBubbleVisualizationServer {
@@ -58,6 +62,7 @@ public class MultiBubbleVisualizationServer {
     private final Set<WsContext> entityClients = ConcurrentHashMap.newKeySet();
     private final Set<WsContext> bubbleClients = ConcurrentHashMap.newKeySet();
     private final TopologyEventStream topologyEventStream = new TopologyEventStream();
+    private final CameraStream cameraStream = new CameraStream();
     private final AtomicBoolean streaming = new AtomicBoolean(false);
     private final ScheduledExecutorService scheduler = Executors.newSingleThreadScheduledExecutor();
     private final StampedLock streamingLock = new StampedLock();
@@ -93,6 +98,10 @@ public class MultiBubbleVisualizationServer {
 
     // Pluggable clock for deterministic testing - defaults to system time
     private volatile Clock clock = Clock.system();
+    // One for the server, not one for each start of streaming, so that its bound on the log lines holds across them
+    private final PeriodicTask broadcastTask = new PeriodicTask("Entity broadcast", log,
+                                                                () -> this.clock.currentTimeMillis(),
+                                                                this::broadcastEntities);
 
     /**
      * Create server with default port.
@@ -155,6 +164,7 @@ public class MultiBubbleVisualizationServer {
                 "bubbles", snapshot.bubbles().size(),
                 "entityClients", entityClients.size(),
                 "bubbleClients", bubbleClients.size(),
+                "cameras", cameraStream.size(),
                 "streaming", streaming.get()
             ));
         });
@@ -307,6 +317,9 @@ public class MultiBubbleVisualizationServer {
             });
         });
 
+        // WebSocket for cameras: each browser gets only what is around its own
+        javalin.ws("/ws/camera", cameraStream::configure);
+
         return javalin;
     }
 
@@ -323,6 +336,23 @@ public class MultiBubbleVisualizationServer {
             throw new IllegalArgumentException("worldSize must be a positive number, got " + worldSize);
         }
         this.worldSize = worldSize;
+        cameraStream.setWorldSize(worldSize);
+    }
+
+    /**
+     * The cameras of {@code /ws/camera}. The producer publishes to it after a tick, beside or in place of
+     * {@link #publishEntityFrame(long)}: no other frame reaches a camera.
+     */
+    public CameraStream cameraStream() {
+        return cameraStream;
+    }
+
+    /**
+     * Sends browsers that ask for the camera page to the {@link CameraServer} on {@code port} of this machine, which has the
+     * same page. Call it before {@link #start()}.
+     */
+    void redirectCameraPage(int port) {
+        CameraServer.redirect(app, "/predator-prey-camera.html", port);
     }
 
     /**
@@ -543,6 +573,7 @@ public class MultiBubbleVisualizationServer {
     public void stop() {
         stopStreamingInternal();
         app.stop();
+        cameraStream.stop();
         scheduler.shutdown();
         log.info("MultiBubbleVisualizationServer stopped");
     }
@@ -586,7 +617,7 @@ public class MultiBubbleVisualizationServer {
     private void startStreamingInternal() {
         if (streaming.compareAndSet(false, true)) {
             streamTask = scheduler.scheduleAtFixedRate(
-                this::broadcastEntities,
+                broadcastTask,
                 0,
                 streamIntervalMs,
                 TimeUnit.MILLISECONDS

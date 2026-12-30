@@ -125,7 +125,7 @@ public final class TetreeLevelCache {
 
     public static void cacheIndex(int x, int y, int z, byte level, byte type, long index) {
         var key = generateCacheKey(x, y, z, level, type);
-        var slot = (int) (key & (INDEX_CACHE_SIZE - 1));
+        var slot = slotFor(key, INDEX_CACHE_SIZE);
         INDEX_CACHE.set(slot, new Holder<>(x, y, z, level, type, index));
     }
 
@@ -141,7 +141,7 @@ public final class TetreeLevelCache {
      */
     public static void cacheParent(int x, int y, int z, byte level, byte type, Tet parent) {
         var key = generateCacheKey(x, y, z, level, type);
-        var slot = (int) (key & (PARENT_CACHE_SIZE - 1));
+        var slot = slotFor(key, PARENT_CACHE_SIZE);
         PARENT_CACHE.set(slot, new Holder<>(x, y, z, level, type, parent));
     }
 
@@ -153,7 +153,7 @@ public final class TetreeLevelCache {
      */
     public static void cacheParentChain(Tet tet, Tet[] chain) {
         var key = generateCacheKey(tet.x(), tet.y(), tet.z(), tet.l(), tet.type());
-        var slot = (int) (key & (PARENT_CHAIN_CACHE_SIZE - 1));
+        var slot = slotFor(key, PARENT_CHAIN_CACHE_SIZE);
         PARENT_CHAIN_CACHE.set(slot, new Holder<>(tet.x(), tet.y(), tet.z(), tet.l(), tet.type(), chain));
     }
 
@@ -169,7 +169,7 @@ public final class TetreeLevelCache {
      */
     public static void cacheParentType(int x, int y, int z, byte level, byte type, byte parentType) {
         var key = generateCacheKey(x, y, z, level, type);
-        var slot = (int) (key & (PARENT_TYPE_CACHE_SIZE - 1));
+        var slot = slotFor(key, PARENT_TYPE_CACHE_SIZE);
         PARENT_TYPE_CACHE.set(slot, new Holder<>(x, y, z, level, type, parentType));
     }
 
@@ -185,7 +185,7 @@ public final class TetreeLevelCache {
      */
     public static void cacheTetreeKey(int x, int y, int z, byte level, byte type, TetreeKey tetreeKey) {
         var key = generateCacheKey(x, y, z, level, type);
-        var slot = (int) (key & (TETREE_KEY_CACHE_SIZE - 1));
+        var slot = slotFor(key, TETREE_KEY_CACHE_SIZE);
         TETREE_KEY_CACHE.set(slot, new Holder<>(x, y, z, level, type, tetreeKey));
     }
 
@@ -226,6 +226,15 @@ public final class TetreeLevelCache {
         // In a real implementation, we would need the actual tetrahedron to compute this
         // For now, return -1 to indicate we can't compute this without more information
         return -1;
+    }
+
+    /**
+     * The slot of {@code key} in a direct-mapped table of {@code size} entries, a power of two. The key is mixed first:
+     * the packed form of small coordinates holds z, level and type in its low bits, so those bits alone send every x,
+     * and all but two bits of y, to the same slot.
+     */
+    private static int slotFor(long key, int size) {
+        return (int) ((key * 0x9E3779B97F4A7C15L) >>> (Long.SIZE - Integer.numberOfTrailingZeros(size)));
     }
 
     /**
@@ -279,7 +288,7 @@ public final class TetreeLevelCache {
 
     public static long getCachedIndex(int x, int y, int z, byte level, byte type) {
         var key = generateCacheKey(x, y, z, level, type);
-        var slot = (int) (key & (INDEX_CACHE_SIZE - 1));
+        var slot = slotFor(key, INDEX_CACHE_SIZE);
         var holder = INDEX_CACHE.get(slot);
         if (holder != null && holder.isFor(x, y, z, level, type)) {
             return holder.value();
@@ -303,7 +312,7 @@ public final class TetreeLevelCache {
         }
 
         var key = generateCacheKey(x, y, z, level, type);
-        var slot = (int) (key & (PARENT_CACHE_SIZE - 1));
+        var slot = slotFor(key, PARENT_CACHE_SIZE);
         var holder = PARENT_CACHE.get(slot);
         if (holder != null && holder.isFor(x, y, z, level, type)) {
             parentCacheHits.increment();
@@ -321,7 +330,7 @@ public final class TetreeLevelCache {
      */
     public static Tet[] getCachedParentChain(Tet tet) {
         var key = generateCacheKey(tet.x(), tet.y(), tet.z(), tet.l(), tet.type());
-        var slot = (int) (key & (PARENT_CHAIN_CACHE_SIZE - 1));
+        var slot = slotFor(key, PARENT_CHAIN_CACHE_SIZE);
         var holder = PARENT_CHAIN_CACHE.get(slot);
         if (holder != null && holder.isFor(tet.x(), tet.y(), tet.z(), tet.l(), tet.type())) {
             parentChainHits.increment();
@@ -343,7 +352,7 @@ public final class TetreeLevelCache {
      */
     public static byte getCachedParentType(int x, int y, int z, byte level, byte type) {
         var key = generateCacheKey(x, y, z, level, type);
-        var slot = (int) (key & (PARENT_TYPE_CACHE_SIZE - 1));
+        var slot = slotFor(key, PARENT_TYPE_CACHE_SIZE);
         var holder = PARENT_TYPE_CACHE.get(slot);
         if (holder != null && holder.isFor(x, y, z, level, type)) {
             return holder.value();
@@ -363,7 +372,7 @@ public final class TetreeLevelCache {
      */
     public static TetreeKey getCachedTetreeKey(int x, int y, int z, byte level, byte type) {
         var key = generateCacheKey(x, y, z, level, type);
-        var slot = (int) (key & (TETREE_KEY_CACHE_SIZE - 1));
+        var slot = slotFor(key, TETREE_KEY_CACHE_SIZE);
         var holder = TETREE_KEY_CACHE.get(slot);
         if (holder != null && holder.isFor(x, y, z, level, type)) {
             cacheHits.increment();

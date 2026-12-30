@@ -87,23 +87,26 @@ class TetreeKeyHelperTest {
 
     @Test
     void testPositionToKey_NegativeCoordinates() {
-        // Negative coordinates are outside tetree bounds
+        // Negative coordinates are outside the tetree bounds: null, as for coordinates past the far faces
         var position = new Point3f(-0.5f, -0.5f, -0.5f);
 
-        // Should throw IllegalArgumentException
-        assertThrows(IllegalArgumentException.class,
-                    () -> TetreeKeyHelper.positionToKey(position, (byte) 5),
-                    "Negative coordinates should throw exception");
+        assertNull(TetreeKeyHelper.positionToKey(position, (byte) 5));
+        assertFalse(TetreeKeyHelper.isWithinBounds(position, (byte) 5));
+        assertFalse(TetreeKeyHelper.isWithinBounds(0.5f, -0.001f, 0.5f, (byte) 5), "one coordinate is enough");
+        assertFalse(TetreeKeyHelper.isWithinBounds(Float.NaN, 0.5f, 0.5f, (byte) 5), "not a number is nowhere");
+        assertTrue(TetreeKeyHelper.isWithinBounds(0.0f, 0.0f, 0.0f, (byte) 5), "the near corner is inside");
     }
 
     @Test
     void testPositionToKey_LargeCoordinates() {
-        // Coordinates beyond unit cube
+        // Coordinates beyond unit cube are outside the tetree bounds
         var position = new Point3f(10.0f, 10.0f, 10.0f);
 
-        // May return null or handle based on Tet implementation
-        // Test that it doesn't throw
-        assertDoesNotThrow(() -> TetreeKeyHelper.positionToKey(position, (byte) 5));
+        assertNull(TetreeKeyHelper.positionToKey(position, (byte) 5), "no tetrahedron contains the point");
+        assertFalse(TetreeKeyHelper.isWithinBounds(position, (byte) 5));
+        assertNull(TetreeKeyHelper.positionToKey(0.5f, 1.5f, 0.5f, (byte) 5), "one coordinate is enough");
+        // the far face of the cube itself is inside
+        assertNotNull(TetreeKeyHelper.positionToKey(1.0f, 1.0f, 1.0f, (byte) 5));
     }
 
     @Test

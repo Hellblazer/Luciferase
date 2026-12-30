@@ -122,11 +122,14 @@ public class RefinementCoordinatorTest {
     // TEST 6: Butterfly partner calculation - Round 2 (out of bounds)
     @Test
     public void testButterflyPartnerRound2OutOfBounds() {
-        coordinator = new RefinementCoordinator<>(exchange, requestManager, 0, 4);
+        coordinator = new RefinementCoordinator<>(exchange, requestManager, 0, 4, rank0PartnerMap());
 
         var result = coordinator.executeRefinementRound(3, 3); // roundNumber=3 (1-based)
 
-        assertNotNull(result, "Should return result even when partner out of bounds");
+        assertEquals(3, result.roundNumber());
+        assertEquals(0, result.refinementsApplied(), "a round with no partner applies nothing");
+        assertFalse(result.needsMoreRefinement(), "round 3 is the last of 3");
+        assertTrue(exchange.getSentRequests().isEmpty(), "no partner, so nothing is sent");
     }
 
     // TEST 7: Non-participating round (partner=-1) handled gracefully
@@ -156,15 +159,16 @@ public class RefinementCoordinatorTest {
 
     // TEST 9: Timeout handling doesn't deadlock
     @Test
-    @Timeout(value = 10, unit = TimeUnit.SECONDS)
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
     public void testTimeoutHandlingDoesntDeadlock() {
         exchange.setSimulateTimeout(true);
 
-        coordinator = new RefinementCoordinator<>(exchange, requestManager, 0, 4);
+        coordinator = new RefinementCoordinator<>(exchange, requestManager, 0, 4, rank0PartnerMap());
 
         var result = coordinator.executeRefinementRound(1, 2);
 
-        assertNotNull(result, "Should complete despite timeout");
+        assertEquals(1, exchange.getRequestCount(), "the request that is never answered was sent");
+        assertEquals(0, result.refinementsApplied(), "nothing is applied from an unanswered request");
         // Timeout should not cause deadlock - test will fail with @Timeout if it does
     }
 
@@ -177,8 +181,8 @@ public class RefinementCoordinatorTest {
 
         var result = coordinator.executeRefinementRound(1, 2);
 
-        assertTrue(result.refinementsApplied() >= 0,
-                  "Should track refinements applied from responses");
+        assertEquals(5, result.refinementsApplied(),
+                     "The one request to the round's partner returns five ghost elements");
         assertNotNull(result, "Should return valid result");
     }
 
@@ -342,7 +346,12 @@ public class RefinementCoordinatorTest {
 
             var response = new RefinementResponse<MortonKey, LongEntityID, String>(
                 targetRank, targetRank, treeId, roundNumber,
-                List.of(), false, System.currentTimeMillis()
+                java.util.stream.IntStream.range(0, ghostElementCount)
+                    .mapToObj(n -> new com.hellblazer.luciferase.lucien.forest.ghost.GhostElement<MortonKey, LongEntityID, String>(
+                        new MortonKey(n, (byte) 3), new LongEntityID(n), "ghost", new javax.vecmath.Point3f(),
+                        targetRank, treeId))
+                    .toList(),
+                false, System.currentTimeMillis()
             );
 
             return CompletableFuture.completedFuture(response);

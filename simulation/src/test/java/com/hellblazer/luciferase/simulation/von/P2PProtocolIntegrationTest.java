@@ -106,8 +106,6 @@ class P2PProtocolIntegrationTest {
 
         // Then: Full message flow completes
         assertThat(requestReceived.await(2, TimeUnit.SECONDS)).isTrue();
-        Thread.sleep(200);  // Allow response processing
-
         // Bidirectional neighbor relationship established
         assertThat(entryPoint.neighbors()).contains(joiner.id());
         assertThat(joiner.neighbors()).contains(entryPoint.id());
@@ -121,25 +119,16 @@ class P2PProtocolIntegrationTest {
 
         var bubble2 = createBubbleAt(55.0f, 55.0f, 50.0f);
         manager.joinAt(bubble2, bubble2.position());
-        Thread.sleep(200);
 
         var bubble3 = createBubbleAt(52.0f, 52.0f, 50.0f);
         manager.joinAt(bubble3, bubble3.position());
-        Thread.sleep(200);
 
         // When: New bubble joins
         var joiner = createBubbleAt(53.0f, 53.0f, 50.0f);
         manager.joinAt(joiner, joiner.position());
-        Thread.sleep(300);  // Allow neighbor list transfer
 
-        // Then: Joiner receives neighbor list from acceptor
-        // Should have at least the entry point as neighbor
-        assertThat(joiner.neighbors()).isNotEmpty();
-
-        // The entry point should include existing neighbors in response
-        // Joiner may have multiple neighbors from the cluster
-        Set<java.util.UUID> joinerNeighbors = joiner.neighbors();
-        System.out.println("Joiner neighbors: " + joinerNeighbors.size());
+        // Then: the acceptor's list carries the whole cluster, whichever bubble accepted
+        assertThat(joiner.neighbors()).containsExactlyInAnyOrder(bubble1.id(), bubble2.id(), bubble3.id());
     }
 
     // ========== MOVE Protocol Tests ==========
@@ -153,11 +142,10 @@ class P2PProtocolIntegrationTest {
 
         manager.joinAt(bubble1, bubble1.position());
         manager.joinAt(bubble2, bubble2.position());
-        Thread.sleep(200);
         manager.joinAt(bubble3, bubble3.position());
-        Thread.sleep(300);
 
         var movesReceived = new CopyOnWriteArrayList<Event.Move>();
+        var movesReceivedBy3 = new CopyOnWriteArrayList<Event.Move>();
         bubble1.addEventListener(event -> {
             if (event instanceof Event.Move move) {
                 movesReceived.add(move);
@@ -165,7 +153,7 @@ class P2PProtocolIntegrationTest {
         });
         bubble3.addEventListener(event -> {
             if (event instanceof Event.Move move) {
-                movesReceived.add(move);
+                movesReceivedBy3.add(move);
             }
         });
 
@@ -173,8 +161,8 @@ class P2PProtocolIntegrationTest {
         manager.move(bubble2, new Point3d(57.0, 57.0, 50.0));
 
         // Then: All neighbors receive move notification
-        Thread.sleep(200);
-        assertThat(movesReceived).anyMatch(m -> m.nodeId().equals(bubble2.id()));
+        assertThat(movesReceived).extracting(Event.Move::nodeId).containsExactly(bubble2.id());
+        assertThat(movesReceivedBy3).extracting(Event.Move::nodeId).containsExactly(bubble2.id());
     }
 
     @Test
@@ -185,19 +173,21 @@ class P2PProtocolIntegrationTest {
 
         manager.joinAt(bubble1, bubble1.position());
         manager.joinAt(bubble2, bubble2.position());
-        Thread.sleep(200);
 
         var initialState = bubble1.getNeighborState(bubble2.id());
 
-        // When: Bubble2 moves
-        var newPosition = new Point3d(60.0, 60.0, 50.0);
-        manager.move(bubble2, newPosition);
-        Thread.sleep(200);
+        // When: Bubble2's entities move, and it announces the move
+        var oldPosition = bubble2.position();
+        for (int i = 0; i < 10; i++) {
+            bubble2.updateEntityPosition("entity-" + i, new Point3f(60.0f + i * 0.1f, 60.0f, 50.0f));
+        }
+        assertThat(bubble2.position()).isNotEqualTo(oldPosition);
+        manager.move(bubble2, bubble2.position());
 
         // Then: Bubble1's tracked state for bubble2 is updated
         var updatedState = bubble1.getNeighborState(bubble2.id());
-        assertThat(updatedState).isNotNull();
-        assertThat(updatedState.lastUpdateMs()).isGreaterThanOrEqualTo(initialState.lastUpdateMs());
+        assertThat(initialState.position()).isEqualTo(oldPosition);
+        assertThat(updatedState.position()).isEqualTo(bubble2.position());
     }
 
     // ========== LEAVE Protocol Tests ==========
@@ -210,14 +200,12 @@ class P2PProtocolIntegrationTest {
 
         manager.joinAt(bubble1, bubble1.position());
         manager.joinAt(bubble2, bubble2.position());
-        Thread.sleep(200);
 
         // Verify they're neighbors
         assertThat(bubble1.neighbors()).contains(bubble2.id());
 
         // When: Bubble2 leaves
         manager.leave(bubble2);
-        Thread.sleep(200);
 
         // Then: Bubble1 no longer has bubble2 as neighbor
         assertThat(bubble1.neighbors()).doesNotContain(bubble2.id());
@@ -233,9 +221,7 @@ class P2PProtocolIntegrationTest {
 
         manager.joinAt(bubble1, bubble1.position());
         manager.joinAt(bubble2, bubble2.position());
-        Thread.sleep(200);
         manager.joinAt(bubble3, bubble3.position());
-        Thread.sleep(300);
 
         var leavesReceived = new CountDownLatch(2);
         bubble1.addEventListener(event -> {
@@ -253,10 +239,9 @@ class P2PProtocolIntegrationTest {
         manager.leave(bubble2);
 
         // Then: Both remaining bubbles receive leave notification
-        // Note: May not receive both if not all were neighbors
-        Thread.sleep(500);
-        // At least one should have received leave
-        assertThat(bubble1.neighbors()).doesNotContain(bubble2.id());
+        assertThat(leavesReceived.await(60, TimeUnit.SECONDS)).isTrue();
+        assertThat(bubble1.neighbors()).containsExactly(bubble3.id());
+        assertThat(bubble3.neighbors()).containsExactly(bubble1.id());
     }
 
     // ========== Performance Tests ==========
@@ -325,24 +310,12 @@ class P2PProtocolIntegrationTest {
             );
             manager.joinAt(bubble, bubble.position());
             bubbles.add(bubble);
-            Thread.sleep(200);  // Allow propagation and introductions
         }
 
-        Thread.sleep(1000);  // Allow final convergence
-
-        // Then: Most bubbles should have multiple neighbors due to introductions
-        int bubblesWithMultipleNeighbors = 0;
+        // Then: introductions connect every bubble to every other
         for (var bubble : bubbles) {
-            int neighborCount = bubble.neighbors().size();
-            System.out.println("Bubble " + bubble.id() + " neighbors: " + neighborCount);
-            if (neighborCount >= 2) {
-                bubblesWithMultipleNeighbors++;
-            }
+            assertThat(bubble.neighbors()).hasSize(9).doesNotContain(bubble.id());
         }
-
-        // The hub (first bubble) should have many neighbors, others should have at least 2
-        // (the hub + at least one other from introduction)
-        assertThat(bubblesWithMultipleNeighbors).isGreaterThanOrEqualTo(5);
     }
 
     // ========== Edge Case Tests ==========
@@ -363,14 +336,26 @@ class P2PProtocolIntegrationTest {
 
     @Test
     void testEdgeCase_leaveAlreadyGoneBubble() throws Exception {
-        // Given: Bubble that has left
+        // Given: a bubble that has left, and a neighbor that heard it leave
+        var neighbor = createBubbleAt(55.0f, 55.0f, 50.0f);
+        manager.joinAt(neighbor, neighbor.position());
         var bubble = createBubbleAt(50.0f, 50.0f, 50.0f);
         manager.joinAt(bubble, bubble.position());
+        var leaves = new CopyOnWriteArrayList<Event.Leave>();
+        neighbor.addEventListener(event -> {
+            if (event instanceof Event.Leave leave) {
+                leaves.add(leave);
+            }
+        });
         manager.leave(bubble);
 
-        // When: Try to leave again (should not throw)
-        // The bubble is already closed, so calling leave on manager should be safe
+        // When: Try to leave again
+        manager.leave(bubble);
+
+        // Then: nothing is announced a second time
+        assertThat(leaves).extracting(Event.Leave::nodeId).containsExactly(bubble.id());
         assertThat(manager.getBubble(bubble.id())).isNull();
+        assertThat(manager.size()).isEqualTo(1);
     }
 
     // ========== Helper Methods ==========

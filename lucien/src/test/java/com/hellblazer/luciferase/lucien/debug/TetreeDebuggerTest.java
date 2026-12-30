@@ -18,6 +18,7 @@ package com.hellblazer.luciferase.lucien.debug;
 
 import com.hellblazer.luciferase.lucien.entity.LongEntityID;
 import com.hellblazer.luciferase.lucien.entity.SequentialLongIDGenerator;
+import com.hellblazer.luciferase.lucien.tetree.Tet;
 import com.hellblazer.luciferase.lucien.tetree.Tetree;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
@@ -25,6 +26,10 @@ import org.junit.jupiter.api.Test;
 import javax.vecmath.Point3f;
 import java.io.IOException;
 import java.nio.file.Files;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Map;
+import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -55,33 +60,54 @@ public class TetreeDebuggerTest {
         
         var stats = debugger.analyzeBalance();
         assertNotNull(stats);
-        assertTrue(stats.totalNodes > 0);
-        assertTrue(stats.totalEntities > 0);
-        assertTrue(stats.maxDepth >= 0);
-        assertTrue(stats.avgBranchingFactor >= 0);
-        
-        // Tetree-specific stats
-        if (stats instanceof TetreeDebugger.TreeBalanceStats tetStats) {
-            assertTrue(tetStats.tetTypeBalance >= 0.0);
-            assertTrue(tetStats.tetTypeBalance <= 1.0);
-        }
-        
+        assertEquals(4, stats.totalNodes);
+        assertEquals(13, stats.totalEntities);
+        assertEquals(3, stats.maxDepth);
+                // every node is at level 3 and none holds another
+        assertEquals(4, stats.leafNodes);
+        assertEquals(0, stats.internalNodes);
+        assertEquals(3, stats.minLeafDepth);
+        assertEquals(0, stats.balanceFactor);
+        assertEquals(0.0, stats.avgBranchingFactor);
+
         System.out.println("\nTetree Balance Analysis:");
         System.out.println(stats);
     }
 
     @Test
     public void testTetTypeDistribution() {
-        var tetree = createSampleTetree();
-        var debugger = new TetreeDebugger<>(tetree);
-        
-        var distribution = debugger.visualizeTetTypeDistribution((byte) 3);
-        assertNotNull(distribution);
-        assertTrue(distribution.contains("Type Distribution"));
-        assertTrue(distribution.contains("Type 0") || distribution.contains("nodes"));
-        
-        System.out.println("\nTetree Type Distribution:");
-        System.out.println(distribution);
+        // In a cube of level 3 the six tetrahedra are told apart by the order of a point's offsets from the cube's
+        // anchor: type 0 is x>z>y, 1 is x>y>z, 2 is y>x>z, 3 is y>z>x, 4 is z>y>x, 5 is z>x>y. Both cubes here lie
+        // wholly in the root tetrahedron (x>z>y by whole cubes).
+        var side = 1 << 18;
+        var offsets = new int[][] { { 3, 1, 2 }, { 3, 2, 1 }, { 2, 3, 1 }, { 1, 3, 2 }, { 1, 2, 3 }, { 2, 1, 3 } };
+        var cubes = new int[][] { { 5, 1, 3 }, { 7, 0, 4 } };
+        var tetree = new Tetree<LongEntityID, String>(new SequentialLongIDGenerator(), 100, (byte) 4);
+        var nodes = new int[6];
+        var entities = new int[6];
+        for (var type = 0; type < 6; type++) {
+            for (var cube = 0; cube <= type % 2; cube++) { // odd types are in two cells, even types in one
+                nodes[type]++;
+                for (var i = 0; i <= type; i++) {
+                    var at = cubes[cube];
+                    var offset = offsets[type];
+                    tetree.insert(new Point3f(at[0] * side + offset[0] * 60_000 + i, at[1] * side + offset[1] * 60_000 + i,
+                                              at[2] * side + offset[2] * 60_000 + i), (byte) 3, "e");
+                    entities[type]++;
+                }
+            }
+        }
+
+        var distribution = new TetreeDebugger<>(tetree).visualizeTetTypeDistribution((byte) 3);
+
+        var total = Arrays.stream(nodes).sum();
+        var expected = new StringBuilder("Tetrahedral Type Distribution at Level 3\n")
+        .append("==========================================\n");
+        for (var type = 0; type < 6; type++) {
+            expected.append(String.format("Type %d (S%d): %3d nodes (%5.1f%%), %4d entities\n", type, type,
+                                          nodes[type], nodes[type] * 100.0 / total, entities[type]));
+        }
+        assertEquals(expected.toString(), distribution);
     }
 
     @Test
@@ -205,15 +231,78 @@ public class TetreeDebuggerTest {
     public void testTypeDistributionAtDifferentLevels() {
         var tetree = createSampleTetree();
         var debugger = new TetreeDebugger<>(tetree);
-        
-        // Test distribution at different levels
+        var counted = 0;
+
         for (byte level = 1; level <= 4; level++) {
-            var distribution = debugger.visualizeTetTypeDistribution(level);
-            assertNotNull(distribution);
-            
-            System.out.println(String.format("\nType Distribution at Level %d:", level));
-            System.out.println(distribution);
+            var nodes = new int[6];
+            var entities = new int[6];
+            for (var key : tetree.getSpatialKeys()) {
+                if (key.getLevel() == level) {
+                    var type = Tet.tetrahedron(key).type();
+                    nodes[type]++;
+                    entities[type] += tetree.getEntityIdsAt(key).size();
+                    counted += tetree.getEntityIdsAt(key).size();
+                }
+            }
+            var all = java.util.Arrays.stream(nodes).sum();
+            var expected = new StringBuilder(String.format("Tetrahedral Type Distribution at Level %d\n", level))
+                           .append("==========================================\n");
+            for (var type = 0; type <= 5; type++) {
+                expected.append(String.format("Type %d (S%d): %3d nodes (%5.1f%%), %4d entities\n", type, type,
+                                              nodes[type], all == 0 ? 0.0 : nodes[type] * 100.0 / all, entities[type]));
+            }
+
+            assertEquals(expected.toString(), debugger.visualizeTetTypeDistribution(level));
         }
+        assertEquals(tetree.entityCount(), counted, "every entity is in the distribution of its level");
+    }
+
+    @Test
+    public void testNodeCountsAndTypesAreTheCellsOfTheKeys() {
+        // A level-2 tetrahedron holding three of its children, and a level-1 tetrahedron outside it
+        var root = new Tet(0, 0, 0, (byte) 0, (byte) 0);
+        var parent = root.child(0).child(3);
+        var apart = root.child(7);
+        var tetree = new Tetree<LongEntityID, String>(new SequentialLongIDGenerator(), 5, (byte) 4);
+        var cells = List.of(parent, parent.child(0), parent.child(1), parent.child(4), apart);
+        for (var cell : cells) {
+            tetree.insert(centroid(cell), cell.l(), "at " + cell);
+        }
+        var debugger = new TetreeDebugger<>(tetree);
+
+        var stats = assertInstanceOf(TetreeDebugger.TreeBalanceStats.class, debugger.analyzeBalance());
+
+        assertEquals(5, stats.totalNodes);
+        assertEquals(5, stats.totalEntities);
+        assertEquals(3, stats.maxDepth);
+        assertEquals(4, stats.leafNodes);
+        assertEquals(1, stats.internalNodes);
+        assertEquals(1, stats.minLeafDepth);
+        assertEquals(3, stats.maxLeafDepth);
+        assertEquals(2, stats.balanceFactor);
+        assertEquals(3.0, stats.avgBranchingFactor);
+        assertEquals(Map.of(1, 1, 2, 1, 3, 3), stats.nodesByLevel);
+        var types = cells.stream().collect(Collectors.groupingBy(Tet::type, Collectors.counting()));
+        assertTrue(types.size() > 1 && types.keySet().stream().anyMatch(type -> type != 0),
+                   "the cells are of more than one type: " + types);
+        var fewest = types.values().stream().mapToLong(Long::longValue).min().orElseThrow();
+        var most = types.values().stream().mapToLong(Long::longValue).max().orElseThrow();
+        assertEquals((double) fewest / most, stats.tetTypeBalance);
+
+        var ascii = debugger.toAsciiArt(3);
+        for (var cell : cells) {
+            assertTrue(ascii.contains("[T" + cell.type() + "] " + cell.tmIndex()), cell + " in " + ascii);
+        }
+    }
+
+    private static Point3f centroid(Tet cell) {
+        var sum = new Point3f();
+        for (var vertex : cell.coordinates()) {
+            sum.x += vertex.x / 4f;
+            sum.y += vertex.y / 4f;
+            sum.z += vertex.z / 4f;
+        }
+        return sum;
     }
 
     // Helper method to create a sample tetree

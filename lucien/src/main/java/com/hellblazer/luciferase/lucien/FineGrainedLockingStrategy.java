@@ -58,6 +58,11 @@ public class FineGrainedLockingStrategy<ID extends EntityID, Content> {
     private final ThreadLocal<java.util.Set<Long>>               heldLocks = ThreadLocal.withInitial(
     java.util.HashSet::new);
 
+    /** The configuration this strategy was built with. */
+    LockingConfig getConfig() {
+        return config;
+    }
+
     public FineGrainedLockingStrategy(AbstractSpatialIndex<?, ID, Content> spatialIndex,
                                       LockingConfig config) {
         this(spatialIndex, config, Clock.system());
@@ -116,6 +121,7 @@ public class FineGrainedLockingStrategy<ID extends EntityID, Content> {
             var nodeLock = lockFor(nodeIndex);
             long stamp = nodeLock.tryOptimisticRead();
             if (stamp != 0) { // zero under a writer, and for good on a lock that cleanup has retired
+                beforeNaming();
                 return new LockResult(nodeIndex, null, name(nodeLock, stamp), true, false);
             }
         }
@@ -130,6 +136,9 @@ public class FineGrainedLockingStrategy<ID extends EntityID, Content> {
             trackLockAcquisition(nodeIndex);
             return new LockResult(nodeIndex, nodeLock, stamp, false, false);
 
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return LockResult.failure(e);
         } catch (Exception e) {
             return LockResult.failure(e);
         } finally {
@@ -151,6 +160,9 @@ public class FineGrainedLockingStrategy<ID extends EntityID, Content> {
             trackLockAcquisition(nodeIndex);
             return new LockResult(nodeIndex, nodeLock, stamp, false, true);
 
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return LockResult.failure(e);
         } catch (Exception e) {
             return LockResult.failure(e);
         } finally {
@@ -420,11 +432,18 @@ public class FineGrainedLockingStrategy<ID extends EntityID, Content> {
             if (named != null && named.stamp() == stamp) {
                 return named.name();
             }
-            var next = new NamedStamp(stamp, -optimisticNames.incrementAndGet());
-            if (nodeLock.named.compareAndSet(named, next)) {
-                return next.name();
+            var name = -optimisticNames.incrementAndGet();
+            // The remembered stamp only moves forward. A stamp that still validates is newer than the one remembered,
+            // and a later read naming its own in between makes the compareAndSet fail. A read that a writer has
+            // overtaken gets a name that is never remembered: it never validates and displaces nothing.
+            if (!nodeLock.validate(stamp) || nodeLock.named.compareAndSet(named, new NamedStamp(stamp, name))) {
+                return name;
             }
         }
+    }
+
+    /** Runs between an optimistic read and the naming of its stamp. A test overrides it to put a writer there. */
+    void beforeNaming() {
     }
 
     private NodeLock lockFor(long nodeIndex) {
@@ -476,12 +495,21 @@ public class FineGrainedLockingStrategy<ID extends EntityID, Content> {
     /**
      * Locking configuration and policies
      */
-    public static class LockingConfig {
+    public static class LockingConfig implements Cloneable {
         private long        lockTimeoutMs           = 5000;
         private int         maxRetries              = 3;
         private boolean     useOptimisticReads      = true;
         private boolean     enableDeadlockDetection = true;
         private LockingMode mode                    = LockingMode.ADAPTIVE;
+
+        /** A configuration with these settings, changed independently of this one. */
+        public LockingConfig copy() {
+            try {
+                return (LockingConfig) clone();
+            } catch (CloneNotSupportedException e) {
+                throw new AssertionError(e);
+            }
+        }
 
         // Getters
         public long getLockTimeoutMs() {
