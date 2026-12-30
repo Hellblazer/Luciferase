@@ -509,14 +509,16 @@ public class CrossProcessMigration implements AutoCloseable, MigrationRecovery.C
             // result; the store stamps an unrecorded success when it next sees it, so it expires
             log.error("Could not record the outcome of migration request {} for entity {} (result={}, error={})",
                       attempt.requestId, attempt.entityId, result, exception, e);
-        }
-        attempts.remove(attempt.requestId, attempt);
-        if (exception != null) {
-            attempt.record.completeExceptionally(exception);
-            attempt.answer.completeExceptionally(exception);
-        } else {
-            attempt.record.complete(result);
-            attempt.answer.complete(result);
+        } finally {
+            // In a finally: the log call above can itself throw when memory or stack has run out
+            attempts.remove(attempt.requestId, attempt);
+            if (exception != null) {
+                attempt.record.completeExceptionally(exception);
+                attempt.answer.completeExceptionally(exception);
+            } else {
+                attempt.record.complete(result);
+                attempt.answer.complete(result);
+            }
         }
     }
 
@@ -1257,6 +1259,14 @@ public class CrossProcessMigration implements AutoCloseable, MigrationRecovery.C
         // Shared with the coordinator's entry for this migration, which closes it to stop the migration running.
         // Set before the start; fields are used directly because a call on an entity is an event
         AtomicInteger                                     gate = new AtomicInteger(GATE_WAITING);
+        // What the caller is answered with if the result cannot be built as the migration ends, or a refusal cannot be
+        // made: built with the entity, before the lock is taken, so that completing with one of them then allocates no
+        // result. Package-private for the tests
+        final MigrationResult                             unbuiltSuccess;
+        final MigrationResult                             unbuiltFailure;
+        // Package-private seam: runs as the result of the migration is about to be built; set before the start
+        Runnable                                          beforeResult = () -> {
+        };
         // Told when the migration's event throws; set before the start, like the gate
         Runnable                                          threw = () -> {
         };
@@ -1360,6 +1370,9 @@ public class CrossProcessMigration implements AutoCloseable, MigrationRecovery.C
             this.walRecordOrphaned = walRecordOrphaned;
             this.recordUnresolvedWal = recordUnresolvedWal;
             this.walClearFor = walClearFor;
+            this.unbuiltSuccess = new MigrationResult(true, entityId, dest == null ? null : dest.getBubbleId(), null,
+                                                      null);
+            this.unbuiltFailure = MigrationResult.failure(entityId, "INTERNAL_ERROR");
         }
 
         /**
@@ -1410,24 +1423,23 @@ public class CrossProcessMigration implements AutoCloseable, MigrationRecovery.C
             } else {
                 // Lock held by another migration. The lock is not ours: a throw here must only complete the future,
                 // which releases the request id (the controller drops an exception from an event)
+                // Claim the gate, so that stop() or the orphan pass does not also end and count this request
+                if (!gate.compareAndSet(GATE_WAITING, GATE_ABANDONED)) {
+                    return;
+                }
                 try {
-                    // Claim the gate, so that stop() or the orphan pass does not also end and count this request
-                    if (!gate.compareAndSet(GATE_WAITING, GATE_ABANDONED)) {
-                        return;
-                    }
                     recordAlreadyMigrating.run();
                     log.debug("Entity {} already being migrated, rejecting concurrent attempt", entityId);
                     resultFuture.complete(MigrationResult.failure(entityId, "ALREADY_MIGRATING"));
-                } catch (RuntimeException e) {
+                } catch (RuntimeException | Error e) {
+                    // The gate is claimed, so nothing else answers the caller, after an Error either
+                    // (Luciferase-jv5rh). Answer first, with the result made beforehand: logging allocates
+                    resultFuture.complete(unbuiltFailure);
                     log.error("Migration of entity {} failed while waiting for the entity lock: {}", entityId,
                               e.getMessage(), e);
-                    resultFuture.complete(MigrationResult.failure(entityId, "INTERNAL_ERROR"));
-                } catch (Error e) {
-                    // An Error does not leave the future incomplete either (Luciferase-jv5rh)
-                    log.error("Migration of entity {} failed with an Error while waiting for the entity lock",
-                              entityId, e);
-                    resultFuture.complete(MigrationResult.failure(entityId, "INTERNAL_ERROR"));
-                    throw e;
+                    if (e instanceof Error error) {
+                        throw error;
+                    }
                 }
             }
         }
@@ -2066,7 +2078,7 @@ public class CrossProcessMigration implements AutoCloseable, MigrationRecovery.C
             } catch (RuntimeException e) {
                 log.error("Idempotency key release failed for entity {}: {}", entityId, e.getMessage(), e);
             } finally {
-                releaseAndComplete(MigrationResult.success(entityId, destBubbleId, latency));
+                releaseAndComplete(true, latency, null);
             }
         }
 
@@ -2088,20 +2100,25 @@ public class CrossProcessMigration implements AutoCloseable, MigrationRecovery.C
             } catch (RuntimeException e) {
                 log.error("Idempotency key release failed for entity {}: {}", entityId, e.getMessage(), e);
             } finally {
-                releaseAndComplete(MigrationResult.failure(entityId, reason));
+                releaseAndComplete(false, 0L, reason);
             }
         }
 
         /**
          * Release the entity lock, decrement the concurrency gauge and complete the future, each step in a finally
          * of the one before, so a throw from any of them (an unlock on the wrong thread, a failing metrics sink, an
-         * Error) skips none of the others. The gauge flag is cleared before the decrement runs.
+         * Error) skips none of the others. The gauge flag is cleared before the decrement runs. The result is built
+         * last, after the lock is free: building it allocates, and what it throws must not leave the entity locked.
+         * The lock belongs to the thread that took it, not to this migration: left locked, a later migration of the
+         * entity is refused, or, if its event runs on that same thread, takes the reentrant lock again. If the result
+         * cannot be built, the future is completed with the one made before the migration ran ({@code unbuiltSuccess}
+         * or {@code unbuiltFailure}), so that completing allocates no result, and what was thrown still propagates.
          * <p>
          * Luciferase-zwyf2: guarantee future completion even if unlock() throws (e.g.
          * IllegalMonitorStateException when a PrimeMover continuation resumes on a different thread than the one
          * that locked), or a blocked caller of migrate(...).get() hangs forever.
          */
-        private void releaseAndComplete(MigrationResult result) {
+        private void releaseAndComplete(boolean success, long latency, String reason) {
             try {
                 migrationLock.unlock();
             } catch (Exception e) {
@@ -2115,7 +2132,14 @@ public class CrossProcessMigration implements AutoCloseable, MigrationRecovery.C
                 } catch (RuntimeException e) {
                     log.error("Concurrency gauge decrement failed for entity {}: {}", entityId, e.getMessage(), e);
                 } finally {
-                    resultFuture.complete(result);
+                    var result = success ? unbuiltSuccess : unbuiltFailure;
+                    try {
+                        beforeResult.run();
+                        result = success ? MigrationResult.success(entityId, destBubbleId, latency)
+                                         : MigrationResult.failure(entityId, reason);
+                    } finally {
+                        resultFuture.complete(result);
+                    }
                 }
             }
         }
