@@ -368,6 +368,9 @@ public class CrossProcessMigration implements AutoCloseable, MigrationRecovery.C
         // What the callers' futures are taken from: the recorded outcome, or an earlier "unknown" from a give-up
         final CompletableFuture<MigrationResult> answer;
         volatile CrossProcessMigrationEntity     entity;
+        // Answers an attempt that is abandoned if its own result cannot be built: made with the attempt, because one
+        // may be abandoned before its entity exists
+        final MigrationResult                    unbuiltFailure;
 
         Attempt(UUID requestId, String entityId, long acceptedAt, AtomicInteger gate,
                 CompletableFuture<MigrationResult> outcome, CompletableFuture<MigrationResult> record,
@@ -379,6 +382,7 @@ public class CrossProcessMigration implements AutoCloseable, MigrationRecovery.C
             this.gate = gate;
             this.outcome = outcome;
             this.record = record;
+            this.unbuiltFailure = MigrationResult.failure(entityId, "INTERNAL_ERROR");
         }
     }
 
@@ -434,10 +438,16 @@ public class CrossProcessMigration implements AutoCloseable, MigrationRecovery.C
         if (!attempt.gate.compareAndSet(GATE_WAITING, GATE_ABANDONED)) {
             return false;
         }
-        // Counted before any future completes, so a waiter reads a count that includes its own failure
-        countFailure(why.neverRan, attempt.entityId);
-        attempt.outcome.complete(MigrationResult.failure(attempt.entityId, why.neverRan));
-        attempts.remove(attempt.requestId, attempt);  // an injected entry has no completion callback of ours
+        // The gate is claimed: nothing else can end this attempt, so it ends in a finally
+        var result = attempt.unbuiltFailure;
+        try {
+            result = MigrationResult.failure(attempt.entityId, why.neverRan);
+            // Counted before any future completes, so a waiter reads a count that includes its own failure
+            countFailure(why.neverRan, attempt.entityId);
+        } finally {
+            attempt.outcome.complete(result);
+            attempts.remove(attempt.requestId, attempt);  // an injected entry has no completion callback of ours
+        }
         return true;
     }
 

@@ -24,6 +24,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -110,15 +111,7 @@ class CrossProcessMigrationUnbuildableResultTest {
 
     @Test
     void anErrorWhileRefusingForAHeldLockStillAnswers() throws Exception {
-        migration.stop();
-        var refusalFails = new MigrationMetrics() {
-            @Override
-            public void recordAlreadyMigrating() {
-                throw new AssertionError("injected: the refusal cannot be counted");
-            }
-        };
-        coordinator(new IdempotencyStore(60_000L), refusalFails, new MigrationConfig(100L, 300L, 1_000_000L, 1));
-        watchTheStart();
+        failTheRefusal();
 
         try (var hold = migration.tryHold(ENTITY)) {
             assertNotNull(hold);
@@ -145,29 +138,94 @@ class CrossProcessMigrationUnbuildableResultTest {
             }
         };
         coordinator(unrecordable, new MigrationMetrics(), MigrationConfig.defaults());
-        var logger = (Logger) LoggerFactory.getLogger(CrossProcessMigration.class);
         var thrown = new CountDownLatch(1);
-        var unloggable = new AppenderBase<ILoggingEvent>() {
-            @Override
-            protected void append(ILoggingEvent event) {
-                if (event.getMessage().startsWith("Could not record the outcome")) {
-                    thrown.countDown();
-                    throw new AssertionError("injected: the failure cannot be logged");
-                }
-            }
-        };
-        unloggable.setContext(logger.getLoggerContext());
-        unloggable.start();
-        logger.addAppender(unloggable);
-        try {
+        try (var unloggable = throwingOnLog("Could not record the outcome", thrown)) {
             var result = answerTo(UUID.randomUUID());
 
             assertTrue(result.success(), result.reason());
             assertTrue(thrown.await(30, TimeUnit.SECONDS), "the log call threw");
             assertEntityAt(destination, source);
-        } finally {
-            logger.detachAppender(unloggable);
         }
+    }
+
+    @Test
+    void theRefusalIsAnsweredBeforeItsFailureIsLogged() throws Exception {
+        failTheRefusal();
+        var thrown = new CountDownLatch(1);
+        try (var unloggable = throwingOnLog("Migration of entity {} failed while waiting", thrown);
+             var hold = migration.tryHold(ENTITY)) {
+            assertNotNull(hold);
+
+            var result = answerTo(UUID.randomUUID());
+
+            assertSame(started.get().unbuiltFailure, result, "answered although the log call after it throws");
+            assertTrue(thrown.await(30, TimeUnit.SECONDS), "the log call threw");
+        }
+        assertEntityAt(source, destination);
+    }
+
+    @Test
+    void anErrorWhileCountingAMigrationStoppedBeforeItRanStillAnswers() throws Exception {
+        migration.stop();
+        coordinator(new IdempotencyStore(60_000L), uncountableFailures(), MigrationConfig.defaults());
+        migration.setEntityStarterForTesting(entity -> {
+        });  // accepted and never started
+        var future = migration.migrate(UUID.randomUUID(), ENTITY, source, destination);
+
+        assertThrows(AssertionError.class, migration::stop, "the Error still reaches the caller of stop()");
+
+        var result = future.get(30, TimeUnit.SECONDS);
+        assertFalse(result.success());
+        assertEquals("COORDINATOR_STOPPED", result.reason());
+        assertEntityAt(source, destination);
+    }
+
+    /** A coordinator whose refusal of a held entity throws, with the start watched. */
+    private void failTheRefusal() {
+        migration.stop();
+        var refusalFails = new MigrationMetrics() {
+            @Override
+            public void recordAlreadyMigrating() {
+                throw new AssertionError("injected: the refusal cannot be counted");
+            }
+        };
+        coordinator(new IdempotencyStore(60_000L), refusalFails, new MigrationConfig(100L, 300L, 1_000_000L, 1));
+        watchTheStart();
+    }
+
+    private static MigrationMetrics uncountableFailures() {
+        return new MigrationMetrics() {
+            @Override
+            public void recordFailure(String reason) {
+                throw new AssertionError("injected: the failure cannot be counted");
+            }
+        };
+    }
+
+    /**
+     * Make the coordinator's log call for a message starting with {@code prefix} throw, until closed. Logback passes an
+     * {@code Error} from an appender on to the caller of the log method.
+     */
+    private static Unloggable throwingOnLog(String prefix, CountDownLatch thrown) {
+        var logger = (Logger) LoggerFactory.getLogger(CrossProcessMigration.class);
+        var appender = new AppenderBase<ILoggingEvent>() {
+            @Override
+            protected void append(ILoggingEvent event) {
+                if (event.getMessage().startsWith(prefix)) {
+                    thrown.countDown();
+                    throw new AssertionError("injected: the failure cannot be logged");
+                }
+            }
+        };
+        appender.setContext(logger.getLoggerContext());
+        appender.start();
+        logger.addAppender(appender);
+        return () -> logger.detachAppender(appender);
+    }
+
+    private interface Unloggable extends AutoCloseable {
+        @Override
+        void close();
     }
 
     private void coordinator(IdempotencyStore store, MigrationMetrics with, MigrationConfig config) {
