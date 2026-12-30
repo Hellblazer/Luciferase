@@ -3,6 +3,7 @@ package com.hellblazer.luciferase.simulation.scheduling;
 import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.common.time.TestClock;
 import com.hellblazer.luciferase.lucien.entity.EntityID;
+import com.hellblazer.luciferase.simulation.tick.EventEnds;
 import com.hellblazer.primeMover.controllers.RealTimeController;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -139,7 +140,7 @@ class BucketSchedulerEventDrivenTest {
 
     @BeforeEach
     void setUp() {
-        // Prime-Mover evaluates events on threads of its own: what escapes one reaches nobody but this handler
+        // Prime-Mover evaluates events on threads of its own: what escapes the loop on one reaches only this handler
         handler = Thread.getDefaultUncaughtExceptionHandler();
         uncaught.clear();
         Thread.setDefaultUncaughtExceptionHandler((thread, thrown) -> uncaught.add(thrown));
@@ -174,7 +175,7 @@ class BucketSchedulerEventDrivenTest {
         final CountDownLatch          held     = new CountDownLatch(1);
         final CountDownLatch          release  = new CountDownLatch(1);
         final AtomicBoolean           finished = new AtomicBoolean();
-        final AtomicReference<Thread> thread   = new AtomicReference<>();
+        EventEnds                     ends; // of the held poll, set once it is held
         private final AtomicBoolean   first    = new AtomicBoolean(true);
 
         @Override
@@ -183,7 +184,6 @@ class BucketSchedulerEventDrivenTest {
             if (!first.compareAndSet(true, false)) {
                 return;
             }
-            thread.set(Thread.currentThread());
             held.countDown();
             try {
                 release.await(HANG_GUARD.toSeconds(), TimeUnit.SECONDS);
@@ -201,6 +201,7 @@ class BucketSchedulerEventDrivenTest {
         bothReadyThrough(0L);
         scheduler.start();
         assertThat(poll.held.await(HANG_GUARD.toSeconds(), TimeUnit.SECONDS)).isTrue();
+        poll.ends = EventEnds.of(controller);
         return poll;
     }
 
@@ -542,7 +543,8 @@ class BucketSchedulerEventDrivenTest {
 
         assertThat(stopper.join(HANG_GUARD)).isTrue();
         assertThat(finishedWhenStopReturned).as("the poll in flight finished before stop() returned").isTrue();
-        assertThat(poll.thread.get().join(HANG_GUARD)).isTrue();
+        poll.ends.await();
+        assertThat(poll.ends.failures()).as("the held poll ran to its end without throwing").isEmpty();
         assertThat(uncaught).isEmpty();
     }
 
@@ -558,7 +560,8 @@ class BucketSchedulerEventDrivenTest {
         scheduler.start();
 
         poll.release.countDown();
-        assertThat(poll.thread.get().join(HANG_GUARD)).as("the held poll ends").isTrue();
+        poll.ends.await(); // the held poll ends
+        assertThat(poll.ends.failures()).isEmpty();
 
         assertOneChainOfPolls();
         scheduler.setStopWaitForTesting(HANG_GUARD);

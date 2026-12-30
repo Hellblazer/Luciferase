@@ -5,6 +5,7 @@ import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.simulation.behavior.PreyBehavior;
 import com.hellblazer.luciferase.simulation.bubble.EnhancedBubble;
 import com.hellblazer.luciferase.simulation.tick.EventChain;
+import com.hellblazer.luciferase.simulation.tick.EventEnds;
 import com.hellblazer.primeMover.controllers.RealTimeController;
 import com.hellblazer.primeMover.runtime.Kairos;
 import org.junit.jupiter.api.Test;
@@ -17,7 +18,6 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -29,11 +29,9 @@ class TwoNodeExampleShutdownTest {
     void shutdownUnderATickThrowsNothingOnItsThread() throws Exception {
         var inTick = new CountDownLatch(1);
         var release = new CountDownLatch(1);
-        var tickThread = new AtomicReference<Thread>();
         var behavior = new PreyBehavior() {
             @Override
             public void swapVelocityBuffers() {
-                tickThread.set(Thread.currentThread());
                 inTick.countDown();
                 try {
                     release.await(60, TimeUnit.SECONDS);
@@ -55,6 +53,7 @@ class TwoNodeExampleShutdownTest {
                                                              null, UUID.randomUUID());
             var ticks = new EventChain(controller::getTotalEvents, Clock.system());
             Kairos.setController(controller);
+            var ends = EventEnds.of(controller); // of the one tick posted here
             controller.start();
             entity.simulationTick(ticks);
             assertTrue(inTick.await(60, TimeUnit.SECONDS));
@@ -64,7 +63,8 @@ class TwoNodeExampleShutdownTest {
 
             assertTrue(closed.get());
             release.countDown();
-            assertTrue(tickThread.get().join(Duration.ofSeconds(60)));
+            ends.await();
+            assertEquals(List.of(), ends.failures(), "the held tick ran to its end without throwing");
             assertEquals(List.of(), uncaught);
         } finally {
             release.countDown();
