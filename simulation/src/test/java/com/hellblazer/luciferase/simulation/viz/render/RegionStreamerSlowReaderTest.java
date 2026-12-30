@@ -150,14 +150,18 @@ class RegionStreamerSlowReaderTest {
      */
     private int sendUntilBackpressure(RegionStreamer.ClientSession session, RegionCache.CachedRegion region) {
         int sent = 0;
-        while (session.pendingSends.get() < streamingConfig.maxPendingSendsPerClient() && sent < MAX_FRAMES) {
-            streamer.sendBinaryFrameAsync(session, region);
-            synchronized (session) {
-                streamer.flushBuffer(session);
+        int inFlight;
+        do {
+            while (session.pendingSends.get() < streamingConfig.maxPendingSendsPerClient() && sent < MAX_FRAMES) {
+                streamer.sendBinaryFrameAsync(session, region);
+                synchronized (session) {
+                    streamer.flushBuffer(session);
+                }
+                sent++;
             }
-            sent++;
-        }
-        int inFlight = stableInFlight(session);
+            // A write the socket still had room for completes after the slots were full: send into the slot it freed
+            inFlight = stableInFlight(session);
+        } while (inFlight < streamingConfig.maxPendingSendsPerClient() && sent < MAX_FRAMES);
         assertTrue(inFlight >= streamingConfig.maxPendingSendsPerClient(),
                    "the socket buffers never filled after " + sent + " frames of " + FRAME_PAYLOAD_BYTES
                    + " bytes; frames in flight: " + inFlight);

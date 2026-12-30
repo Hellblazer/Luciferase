@@ -1,6 +1,9 @@
 package com.hellblazer.luciferase.simulation.animation;
 
 import com.hellblazer.luciferase.common.time.Clock;
+import com.hellblazer.luciferase.simulation.tick.EventEnds;
+import com.hellblazer.primeMover.api.Controller;
+import com.hellblazer.primeMover.controllers.RealTimeController;
 import com.hellblazer.primeMover.runtime.Kairos;
 import org.junit.jupiter.api.Test;
 
@@ -197,13 +200,13 @@ class VolumeAnimatorCloseTest {
 
     /**
      * Prime-Mover's stop() does not wait for the frame being evaluated. close() stops the controller only once the
-     * frame is over, and nothing is thrown on the frame's thread.
+     * frame is over, and the frame does not fail.
      */
     @Test
     void closeUnderAFrameThrowsNothingOnItsThread() throws Exception {
         var inFrame = new CountDownLatch(1);
         var release = new CountDownLatch(1);
-        var frameThread = new AtomicReference<Thread>();
+        var held = new AtomicBoolean();
         var uncaught = new CopyOnWriteArrayList<Throwable>();
         var handler = Thread.getDefaultUncaughtExceptionHandler();
         Thread.setDefaultUncaughtExceptionHandler((thread, thrown) -> uncaught.add(thrown));
@@ -218,7 +221,7 @@ class VolumeAnimatorCloseTest {
 
                 @Override
                 public long nanoTime() {
-                    if (Thread.currentThread() != testThread && frameThread.compareAndSet(null, Thread.currentThread())) {
+                    if (Thread.currentThread() != testThread && held.compareAndSet(false, true)) {
                         inFrame.countDown();
                         try {
                             release.await(60, TimeUnit.SECONDS);
@@ -232,13 +235,15 @@ class VolumeAnimatorCloseTest {
             animator.start();
             assertTrue(inFrame.await(60, TimeUnit.SECONDS));
             var controller = VolumeAnimatorTestAccessor.getController(animator);
+            var ends = EventEnds.of(controller); // of the held frame
             try {
                 animator.close(); // gives up waiting: the frame is held
                 assertEquals(0L, controller.getSimulationEnd(), "not stopped under the frame");
             } finally {
                 release.countDown();
             }
-            assertTrue(frameThread.get().join(Duration.ofSeconds(60)));
+            ends.await();
+            assertEquals(List.of(), ends.failures(), "the held frame ran to its end without throwing");
             var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60);
             while (controller.getSimulationEnd() == 0) {
                 assertTrue(System.nanoTime() < deadline, "the controller was left running");
@@ -256,6 +261,157 @@ class VolumeAnimatorCloseTest {
         while (frame.getFrameCount() < frames) {
             assertTrue(System.nanoTime() < deadline, "frames: " + frame.getFrameCount());
             Thread.sleep(2);
+        }
+    }
+
+    /** A close on the controller's thread before the first frame cannot wait there for that frame. */
+    @Test
+    void closeOnTheControllersThreadBeforeTheFirstFrameDoesNotWaitForIt() throws Exception {
+        var animator = new VolumeAnimator("va-early-close-" + System.nanoTime());
+        var controller = VolumeAnimatorTestAccessor.getController(animator);
+        animator.setStopWaitForTesting(Duration.ofSeconds(120));
+        var returned = new CountDownLatch(1);
+        try {
+            controller.start();
+
+            controller.submit(() -> {
+                animator.start(); // queues the first frame, which runs only once this event has returned
+                animator.close();
+                returned.countDown();
+            });
+
+            assertTrue(returned.await(60, TimeUnit.SECONDS), "close() held the controller's thread");
+            var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60);
+            while (controller.getSimulationEnd() == 0) {
+                assertTrue(System.nanoTime() < deadline, "the controller was left running");
+                Thread.sleep(2);
+            }
+            assertEquals(0, animator.getFrame().getFrameCount());
+        } finally {
+            Kairos.setController(null); // the constructor bound it here
+        }
+    }
+
+    /** A frame that throws ends its chain, so close() has nothing left to wait for. */
+    @Test
+    void closeDoesNotWaitForAFrameThatThrew() throws Exception {
+        var animator = new VolumeAnimator("va-failed-frame-" + System.nanoTime());
+        try {
+            var controller = VolumeAnimatorTestAccessor.getController(animator);
+            var testThread = Thread.currentThread();
+            animator.setClock(new Clock() {
+                @Override
+                public long currentTimeMillis() {
+                    return Clock.system().currentTimeMillis();
+                }
+
+                @Override
+                public long nanoTime() {
+                    if (Thread.currentThread() != testThread) {
+                        throw new IllegalStateException("the frame fails");
+                    }
+                    return Clock.system().nanoTime();
+                }
+            });
+            animator.setStopWaitForTesting(Duration.ofSeconds(120));
+            var ends = EventEnds.of(controller);
+            animator.start();
+            ends.await();
+            assertEquals(1, ends.failures().size());
+            var closed = new CountDownLatch(1);
+
+            Thread.ofVirtual().start(() -> {
+                animator.close();
+                closed.countDown();
+            });
+
+            assertTrue(closed.await(60, TimeUnit.SECONDS), "close() waited for the frame that threw");
+            assertTrue(controller.getSimulationEnd() > 0, "the controller was stopped");
+        } finally {
+            Kairos.setController(null); // the constructor bound it here
+        }
+    }
+
+    /**
+     * The events of a controller share a thread. close() made in a later one than start() leaves that event the binding
+     * it posts through.
+     */
+    @Test
+    void closeInALaterEventThanStartLeavesThatEventItsBinding() throws Exception {
+        var animator = new VolumeAnimator("va-later-close-" + System.nanoTime());
+        try {
+            var controller = VolumeAnimatorTestAccessor.getController(animator);
+            var startedOn = new AtomicReference<Thread>();
+            var closedOn = new AtomicReference<Thread>();
+            var bound = new AtomicReference<Controller>();
+            var closed = new CountDownLatch(1);
+            controller.start();
+
+            controller.submit(() -> {
+                startedOn.set(Thread.currentThread());
+                animator.start();
+            });
+            controller.submit(() -> {
+                closedOn.set(Thread.currentThread());
+                animator.close();
+                bound.set(Kairos.queryController());
+                closed.countDown();
+            });
+
+            assertTrue(closed.await(60, TimeUnit.SECONDS));
+            assertSame(startedOn.get(), closedOn.get(), "the premise: both events ran on one thread");
+            assertSame(controller, bound.get(), "close() took the binding from the event that called it");
+        } finally {
+            Kairos.setController(null); // the constructor bound it here
+        }
+    }
+
+    /**
+     * The constructor binds the animator's controller to the thread that calls it. An event of another controller that
+     * builds an animator is not thereby taken for an event of the animator's controller: close() made in it waits for
+     * the frames, stops the controller before it returns, and takes the binding off.
+     */
+    @Test
+    void closeInTheEventOfAnotherControllerThatBuiltTheAnimatorWaitsForItsFrames() throws Exception {
+        var other = new RealTimeController("va-others-event");
+        var stoppedAt = new AtomicReference<Long>();
+        var bound = new AtomicReference<Controller>();
+        var closed = new CountDownLatch(1);
+        other.start();
+        try {
+            other.submit(() -> {
+                var animator = new VolumeAnimator("va-built-in-others-event-" + System.nanoTime());
+                var controller = (RealTimeController) Kairos.queryController(); // the constructor bound it
+                animator.setStopWaitForTesting(Duration.ofSeconds(120));
+                animator.start();
+                animator.close();
+                stoppedAt.set(controller.getSimulationEnd());
+                bound.set(Kairos.queryController());
+                closed.countDown();
+            });
+
+            assertTrue(closed.await(60, TimeUnit.SECONDS));
+            assertNull(bound.get(), "close() left the binding the constructor made");
+            assertTrue(stoppedAt.get() > 0, "close() returned before the controller was stopped");
+        } finally {
+            other.close();
+        }
+    }
+
+    /** close() takes off the binding to its own controller only. */
+    @Test
+    void closeLeavesAnotherControllersBindingAlone() throws Exception {
+        var animator = new VolumeAnimator("va-others-binding-" + System.nanoTime());
+        var other = new RealTimeController("va-others-binding");
+        try {
+            Kairos.setController(other);
+
+            animator.close();
+
+            assertSame(other, Kairos.queryController());
+        } finally {
+            Kairos.setController(null);
+            other.close();
         }
     }
 

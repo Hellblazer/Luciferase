@@ -520,8 +520,8 @@ jobs:
   test-batch-5:
     needs: compile
     runs-on: ubuntu-latest
-    # A hang guard, not a performance bound: the scenes take about 12 minutes, so 15 left room for under three 60 s guards.
-    timeout-minutes: 20
+    # A hang guard, not a performance bound: the job took 16.4 minutes on PR 550, too close to a limit of 20.
+    timeout-minutes: 30
     outputs:
       summary: ${{ steps.summary.outputs.summary }}
     permissions:

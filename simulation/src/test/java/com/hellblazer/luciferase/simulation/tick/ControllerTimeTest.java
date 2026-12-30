@@ -46,7 +46,7 @@ class ControllerTimeTest {
     void beforeAnyObservationResumeLeavesTheTimeAlone() {
         controller.setCurrentTime(SECOND);
 
-        assertEquals(0L, time.ahead(controller));
+        assertEquals(0L, time.until(controller.getCurrentTime()));
         time.resume(controller);
 
         assertEquals(SECOND, controller.getCurrentTime());
@@ -67,14 +67,13 @@ class ControllerTimeTest {
     }
 
     @Test
-    void aheadIsHowFarTheControllerIsPastTheClock() {
+    void untilIsHowLongBeforeATimeFallsDue() {
         controller.setCurrentTime(SECOND);
         time.observe(controller);
 
-        controller.setCurrentTime(6 * SECOND);
-        assertEquals(5 * SECOND, time.ahead(controller));
+        assertEquals(5 * SECOND, time.until(6 * SECOND));
 
         clock.advance(2_000);
-        assertEquals(3 * SECOND, time.ahead(controller));
+        assertEquals(3 * SECOND, time.until(6 * SECOND));
     }
 }

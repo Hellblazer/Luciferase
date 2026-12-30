@@ -52,10 +52,10 @@ public final class ControllerTime {
     }
 
     /**
-     * How far the controller's simulated time is past the wall clock, in nanoseconds: how long until what was posted at
-     * that time falls due. Zero before the first observation.
+     * How long until what is posted at {@code time} of the controller's simulated time falls due, in nanoseconds;
+     * negative once it is overdue. Zero before the first observation.
      */
-    public long ahead(RealTimeController controller) {
-        return seen ? controller.getCurrentTime() - (clock.nanoTime() - behind) : 0;
+    public long until(long time) {
+        return seen ? time - (clock.nanoTime() - behind) : 0;
     }
 }
