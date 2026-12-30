@@ -9,6 +9,7 @@
 package com.hellblazer.luciferase.simulation.animals;
 
 import com.hellblazer.delos.cryptography.Digest;
+import org.joou.ULong;
 import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.simulation.behavior.DemoScale;
 import com.hellblazer.luciferase.simulation.viz.camera.CameraFeed;
@@ -43,6 +44,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.OptionalInt;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
@@ -131,6 +133,9 @@ public final class AnimalNodeMain {
     private          Long                  asked;
     /** The world stood still after a last save when this was last looked at. */
     private          boolean               stood;
+    /** What CHOAM has last said of being behind the others' stores, and of having halted. */
+    private          Optional<ULong>       behind = Optional.empty();
+    private          OptionalInt           halted = OptionalInt.empty();
     /** The regions that were in this node's part of the newest save. */
     private volatile Set<UUID>             inPart = Set.of();
     private volatile boolean               moving;
@@ -545,6 +550,20 @@ public final class AnimalNodeMain {
         }
     }
 
+    /** Note what CHOAM says of the member, when it changes. Nothing is done about it: that is the operator's. */
+    private void report(NetworkNode member) {
+        var nowBehind = member.behindTheStores();
+        if (!nowBehind.equals(behind)) {
+            behind = nowBehind;
+            records.note("behindTheStores", nowBehind.map(ULong::longValue).orElse(null));
+        }
+        var nowHalted = member.halted();
+        if (!nowHalted.equals(halted)) {
+            halted = nowHalted;
+            records.note("halted", nowHalted.isPresent() ? nowHalted.getAsInt() : null);
+        }
+    }
+
     private void sample(ChoamOwnershipLog log, OwnershipNode node, AnimalNode animals, NetworkNode member) {
         CompletableFuture<Void> failure = member.failure();
         if (failure.isDone()) {
@@ -554,6 +573,7 @@ public final class AnimalNodeMain {
         if (node.failure() != null) {
             throw new IllegalStateException("a block could not be applied: " + node.failure());
         }
+        report(member);
         boolean stands = node.standing();
         if (stands != stood) {
             stood = stands;
