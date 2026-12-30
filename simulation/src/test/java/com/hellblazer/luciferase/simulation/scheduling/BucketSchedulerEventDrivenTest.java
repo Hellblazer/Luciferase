@@ -822,37 +822,27 @@ class BucketSchedulerEventDrivenTest {
         }
     }
 
-    /** shutdown() takes the scheduler's listener off the caller's controller, which others go on using. */
+    /** The controller answers for its own threads: a scheduler puts no listener on the caller's controller. */
     @Test
-    void shutdownTakesItsListenerOffTheCallersController() {
+    void theSchedulerPutsNoListenerOnTheCallersController() {
         var listening = new CopyOnWriteArrayList<EventListener>();
         var callers = new RealTimeController("EventDrivenTestListeners") {
             @Override
-            public synchronized void addEventListener(EventListener listener) {
+            public void addEventListener(EventListener listener) {
                 listening.add(listener);
                 super.addEventListener(listener);
             }
-
-            @Override
-            public synchronized void removeEventListener(EventListener listener) {
-                listening.remove(listener);
-                super.removeEventListener(listener);
-            }
         };
-        var first = new BucketScheduler<>(rollback, barrier, this::createCheckpoint, processed::add, callers);
-        var second = new BucketScheduler<>(rollback, barrier, this::createCheckpoint, processed::add, callers);
-        assertThat(listening).hasSize(2);
+        var built = new BucketScheduler<>(rollback, barrier, this::createCheckpoint, processed::add, callers);
+        assertThat(listening).isEmpty();
 
-        first.shutdown();
-        assertThat(listening).hasSize(1);
-        second.shutdown();
+        built.shutdown();
         assertThat(listening).isEmpty();
     }
 
-
     /**
-     * A scheduler built by an event of a controller that is already running has not seen that event start, and knows
-     * its thread for the controller's all the same: shutdown() made there does not wait for a poll that cannot run.
+     * A scheduler built by an event of a controller that is already running knows that event for the controller's:
+     * shutdown() made there does not wait for a poll that cannot run.
      */
     @Test
     void shutdownInTheEventThatBuiltTheSchedulerDoesNotWaitForItsPoll() throws Exception {
@@ -889,8 +879,8 @@ class BucketSchedulerEventDrivenTest {
     }
 
     /**
-     * An event that blocked before the scheduler was built started unseen, and resumes on a thread no start was heard
-     * on. shutdown() made there knows it for the controller's and does not wait for a poll that cannot run.
+     * An event that blocked before the scheduler was built is known for the controller's once it has resumed:
+     * shutdown() made there does not wait for a poll that cannot run.
      */
     @Test
     void shutdownInAnEventThatBlockedBeforeTheSchedulerWasBuiltDoesNotWaitForItsPoll() throws Exception {
@@ -975,42 +965,20 @@ class BucketSchedulerEventDrivenTest {
     }
 
     /**
-     * Today's limit: while an event of another controller has bound this one itself, and no event of this one has
-     * started on its thread, shutdown() there is taken for one on this controller's thread and does not wait for the
-     * queued poll.
+     * An event of another controller that has bound this one itself is not taken for an event of this one: shutdown()
+     * made in it waits for the queued poll.
      */
     @Test
-    void shutdownInAnotherControllersEventThatHasThisOneBoundDoesNotWaitForTheQueuedPoll() throws Exception {
-        scheduler.shutdown();
-        scheduler = null;
-        var other = new RealTimeController("EventDrivenTestOther");
-        var held = new CountDownLatch(1);
-        var release = new CountDownLatch(1);
-        var returned = new CountDownLatch(1);
-        controller.start();
-        other.start();
-        try {
-            controller.submit(() -> {
-                held.countDown();
-                hold(release); // the poll queued behind this one cannot run
-            });
-            assertThat(held.await(HANG_GUARD.toSeconds(), TimeUnit.SECONDS)).isTrue();
-            other.submit(() -> {
-                Kairos.setController(controller);
-                var built = newScheduler(processed::add);
-                built.setStopWaitForTesting(HANG_GUARD.multipliedBy(2));
-                built.start();
-                built.shutdown();
-                returned.countDown();
-            });
+    void shutdownInAnotherControllersEventThatHasThisOneBoundWaitsForTheQueuedPoll() throws Exception {
+        var bound = Duration.ofMillis(500);
 
-            assertThat(returned.await(HANG_GUARD.toSeconds(), TimeUnit.SECONDS)).as("shutdown() waited for the poll")
-                                                                               .isTrue();
-            assertThat(checkpointed).as("the poll was still queued").isEmpty();
-        } finally {
-            release.countDown();
-            other.close();
-        }
+        var waited = shutdownTimeInAnotherControllersEvent(bound, () -> {
+            Kairos.setController(controller);
+            return newScheduler(processed::add);
+        });
+
+        // A lower bound: a shutdown that waited for the poll took at least the wait it was given
+        assertThat(waited).as("shutdown() did not wait for the queued poll").isGreaterThanOrEqualTo(bound.toNanos());
     }
 
     /**
@@ -1084,46 +1052,41 @@ class BucketSchedulerEventDrivenTest {
     }
 
     /**
-     * The other side of that: an event of this controller which has another one bound when it builds a scheduler cannot
-     * be told from an event of that other one. shutdown() made in it holds the controller for the wait it is given, and
-     * returns with the poll queued.
+     * The other side of that: an event of this controller which has another one bound is still an event of this one.
+     * shutdown() made in it does not wait for a poll that cannot run.
      */
     @Test
-    void shutdownInAnEventThatHadAnotherControllerBoundWhenItBuiltTheSchedulerWaitsOutItsBound() throws Exception {
+    void shutdownInAnEventThatHasAnotherControllerBoundDoesNotWaitForItsPoll() throws Exception {
         scheduler.shutdown();
         scheduler = null;
         var other = new RealTimeController("EventDrivenTestOther"); // bound only, never started
-        var waited = new AtomicLong();
         var returned = new CountDownLatch(1);
-        var bound = Duration.ofMillis(500);
         controller.start();
         try {
             controller.submit(() -> {
                 Kairos.setController(other);
                 var built = newScheduler(processed::add);
-                built.setStopWaitForTesting(bound);
-                built.start();
-                var from = System.nanoTime();
+                built.setStopWaitForTesting(HANG_GUARD.multipliedBy(2));
+                built.start(); // queues the first poll, which runs only once this event has returned
                 built.shutdown();
-                waited.set(System.nanoTime() - from);
                 returned.countDown();
             });
 
-            assertThat(returned.await(HANG_GUARD.toSeconds(), TimeUnit.SECONDS)).isTrue();
-            assertThat(waited.get()).as("shutdown() knew the event for this controller's")
-                                    .isGreaterThanOrEqualTo(bound.toNanos());
+            assertThat(returned.await(HANG_GUARD.toSeconds(), TimeUnit.SECONDS)).as("shutdown() held the controller")
+                                                                               .isTrue();
+            assertThat(checkpointed).isEmpty();
         } finally {
             other.close();
         }
     }
 
     /**
-     * An event that was taken for another controller's does not mark its thread for good while a user of the
-     * controller is still listening: once an event of this controller has been seen to start there, a scheduler built
-     * while a later one runs knows that one for this controller's.
+     * Nothing an earlier event left on the thread changes the answer in a later one: an event that had another
+     * controller bound built a scheduler and shut it down, and a scheduler built while a later event runs on that
+     * thread knows that one for this controller's.
      */
     @Test
-    void shutdownInALaterEventOfTheThreadKnowsItAgain() throws Exception {
+    void shutdownInALaterEventOfTheThreadKnowsItForThisControllers() throws Exception {
         scheduler.shutdown();
         scheduler = null;
         var other = new RealTimeController("EventDrivenTestOther"); // bound only, never started
@@ -1138,7 +1101,7 @@ class BucketSchedulerEventDrivenTest {
             controller.submit(() -> {
                 builtOn.set(Thread.currentThread());
                 Kairos.setController(other);
-                newScheduler(processed::add); // takes this thread for another controller's, and listens from here on
+                newScheduler(processed::add).shutdown();
             });
             controller.submit(() -> {
                 shutOn.set(Thread.currentThread());
@@ -1149,7 +1112,7 @@ class BucketSchedulerEventDrivenTest {
                 returned.countDown();
             });
             assertThat(held.await(HANG_GUARD.toSeconds(), TimeUnit.SECONDS)).isTrue();
-            later.set(newScheduler(processed::add)); // has not seen the running event start
+            later.set(newScheduler(processed::add)); // built while the event runs
             later.get().setStopWaitForTesting(HANG_GUARD.multipliedBy(2));
             release.countDown();
 
