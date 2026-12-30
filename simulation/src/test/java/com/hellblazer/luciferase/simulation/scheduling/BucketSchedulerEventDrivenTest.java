@@ -845,4 +845,29 @@ class BucketSchedulerEventDrivenTest {
         assertThat(listening).isEmpty();
     }
 
+
+    /**
+     * A scheduler built by an event of a controller that is already running has not seen that event start, and knows
+     * its thread for the controller's all the same: shutdown() made there does not wait for a poll that cannot run.
+     */
+    @Test
+    void shutdownInTheEventThatBuiltTheSchedulerDoesNotWaitForItsPoll() throws Exception {
+        scheduler.shutdown();
+        scheduler = null;
+        controller.start();
+        var returned = new CountDownLatch(1);
+
+        controller.submit(() -> {
+            var built = newScheduler(processed::add);
+            built.setStopWaitForTesting(Duration.ofSeconds(120));
+            built.start(); // queues the first poll, which runs only once this event has returned
+            built.shutdown();
+            returned.countDown();
+        });
+
+        assertThat(returned.await(HANG_GUARD.toSeconds(), TimeUnit.SECONDS)).as("shutdown() held the controller")
+                                                                           .isTrue();
+        assertThat(checkpointed).isEmpty();
+    }
+
 }
