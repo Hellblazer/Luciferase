@@ -86,7 +86,7 @@ External dependencies: [gpu-support](https://github.com/Hellblazer/gpu-support) 
 - Maven 3.9.1 or later (enforced)
 - JavaFX 25 (`javafx.version` follows `java.target.version`)
 - LWJGL 3.3.6 (`lwjgl.version`)
-- PrimeMover 1.0.6 (`prime-mover.version`)
+- PrimeMover 1.1.0 (`prime-mover.version`)
 
 ## Build
 
@@ -141,7 +141,7 @@ The module also uses:
 
 - Ghost messages in `grpc/src/main/proto/lucien/ghost.proto`.
 - The `Clock` interface (`common/src/main/java/com/hellblazer/luciferase/common/time/Clock.java`) in place of direct system-time calls.
-- PrimeMover 1.0.6 for bytecode-transformed discrete event simulation.
+- PrimeMover 1.1.0 for bytecode-transformed discrete event simulation.
 
 ## Key Architecture
 
