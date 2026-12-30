@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-**Last Updated**: 2026-12-26
+**Last Updated**: 2026-12-30
 **Status**: Current
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
@@ -174,19 +174,33 @@ Historical reference:
 - **JMH**: Benchmarking framework
 - **PrimeMover**: Custom simulation framework dependency
 
-## PrimeMover 1.0.6 Upgrade
+## Prime-Mover 1.1.0
 
-**Current Version**: 1.0.6 (updated from 1.0.5, January 2026)
+**Current Version**: 1.1.0 (Prime-Mover release v1.1.0, published 2026-12-30). Luciferase moved from 1.0.6 in PR 548, merged to main as c52711dc8.
 
-**Key Improvements in 1.0.6**:
-- **Clock Drift Fixes**: InjectableClockTest now passing, improved deterministic time handling
-- **Virtual Time Improvements**: Enhanced RealTimeController with better synchronization
-- **Bytecode Transformation Enhancements**: Improved ClassFile API transformation reliability and performance
-- **Better Error Handling**: Improved exception propagation in event evaluation
+**Upgrade rules** (from the v1.1.0 release notes, checked 2026-12-30):
+- After a version change, run a clean build so entity classes are transformed again. An entity superclass built with an older version does not work with 1.1.0, and this covers library classes whose entities this project extends.
+- A subclass of an entity class needs its own `@Entity`. Without it, the subclass's overrides run as direct calls, and the plugin warns about this.
+- The Maven plugin's `transform` and `transform-test` goals bind to `process-classes` and `process-test-classes` by default. `simulation/pom.xml` names both goals with no `<phase>`.
+- Event counts are `long`: `getTotalEvents()`, the values of `getSpectrum()`, and the same in `ControllerReport` and `Simulation.SimulationResult`. Code that keeps a count in an `int`, an `Integer` or an `IntSupplier` must change.
+- Results recorded on 1.0.6 do not compare with 1.1.0 results: the order of events at the same time and the event counts changed.
+- The desmoj-ish and Janus changes do not affect this project. No Java source imports either module (checked 2026-12-30).
+
+**Behaviour this project relies on** (checked by the project's tests against 1.1.0, 2026-12-30):
+- `Kronos.eventOf(call)` and `Kronos.eventOf(dt, call)` return an `Event` handle with `cancel()`.
+- Events at the same time run in posting order.
+- `controller.submit(call)` hands a call to a controller from another thread. A running `SimulationController` refuses a direct post from another thread.
+- `getTotalEvents()` returns `long`. An event that blocks is counted once.
+- `eventLoop()` restores the controller that was bound to the thread before it. 1.0.6 cleared the binding.
+- A negative `Kronos.sleep` throws `IllegalArgumentException`.
+
+**Luciferase code that depends on it**:
+- `tick/EventChain` takes a `LongSupplier` for the event count. A chain's events must not make blocking calls.
+- `CrossProcessMigration`'s controller counts evaluations, through an override of `recordEvent`, to know when it is idle. A blocking call posts its event again to resume it, so `getTotalEvents()` alone cannot give idle.
 
 **Configuration** (in pom.xml):
 ```xml
-<prime-mover.version>1.0.6</prime-mover.version>
+<prime-mover.version>1.1.0</prime-mover.version>
 ```
 
 **Usage in Simulation Module**:
@@ -353,7 +367,7 @@ var ack = ackFuture.get(500, TimeUnit.MILLISECONDS);  // Waits for view stabilit
 ## Testing Configuration
 
 **Comprehensive Test Framework Documentation**: See `TEST_FRAMEWORK_GUIDE.md` for complete guidance on:
-- Performance test thresholds (recent adjustments for PrimeMover 1.0.6)
+- Performance test thresholds (adjustments made when the project took Prime-Mover 1.0.6; not re-measured on 1.1.0)
 - Timing-dependent and flaky test rules (the performance tag, hang guards)
 - Concurrent test constraints
 - CI/CD test distribution and optimization
@@ -365,7 +379,7 @@ var ack = ackFuture.get(500, TimeUnit.MILLISECONDS);  // Waits for view stabilit
 - **Port Conflicts**: Design interfaces/functions so dynamic port assignments are easily configured
 - **Deterministic Testing**: Use Clock interface injection instead of System.currentTimeMillis() or System.nanoTime()
 
-**Recent Performance Test Adjustments** (PrimeMover 1.0.6):
+**Recent Performance Test Adjustments** (set when the project took Prime-Mover 1.0.6; not re-measured on 1.1.0):
 - ForestConcurrencyTest: Reduced to 5 threads, 30 ops/thread (high lock contention)
 - VolumeAnimatorGhostTest: `testNoPerformanceRegression` is tagged `performance` and also skipped in CI (the class is not; 189% overhead recorded under test load)
 - MultiBubbleLoadTest: its timing bounds (frame time, P99 latency, heap, ghost sync, scaling) are `@Tag("performance")` tests that the default build and CI exclude; the CI environment skips are gone (Luciferase-8znoq.73).

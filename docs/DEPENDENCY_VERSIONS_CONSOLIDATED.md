@@ -33,7 +33,7 @@ Root `pom.xml` `<properties>`:
 | `grpc.version` | 1.77.0 |
 | `protobuf.version` | 4.28.3 |
 | `javafx.version` | `${java.target.version}` (25) |
-| `prime-mover.version` | 1.0.6 |
+| `prime-mover.version` | 1.1.0 |
 | `delos.version` | 0.5.6 |
 | `jmh.version` | 1.37 |
 | `lwjgl.version` | 3.3.6 |
@@ -151,7 +151,7 @@ The root pom does not pin a `protoc` artifact version. The `protobuf-maven-plugi
 | `versions-maven-plugin` | 2.8.1 | `pluginManagement` |
 | `maven-dependency-plugin` | 3.9.0 | `pluginManagement`; 3.7.0 cannot read Java 25 class files |
 | `os-maven-plugin` (extension) | 1.7.1 | root `<build><extensions>` |
-| `primemover-maven-plugin` | `prime-mover.version` (1.0.6) | `pluginManagement`; executed in `simulation/pom.xml` |
+| `primemover-maven-plugin` | `prime-mover.version` (1.1.0) | `pluginManagement`; executed in `simulation/pom.xml` |
 
 The enforcer runs `requireMavenVersion`, `requireJavaVersion` and `dependencyConvergence`. The convergence rule runs during the build, so a conflict fails it.
 
