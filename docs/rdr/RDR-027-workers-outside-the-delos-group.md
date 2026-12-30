@@ -375,13 +375,15 @@ if those, the traffic or the standing log turn out to matter.
 The rules, what was tested and what wasn't are in
 [DIRECT_HANDOVER_PROTOTYPE.md](../../simulation/doc/DIRECT_HANDOVER_PROTOTYPE.md).
 
-## Open Questions for the Owner
+## Questions Put to the Owner
 
-1. Is choice 18 to be replaced, and D2 narrowed, as in the table above?
-2. Now, or when a world needs more than about five machines? The proposal is to
-   accept the direction and build it then.
-3. For the pause at a crossing: early submission alone, with stage 2 kept as an
-   experiment, as proposed under "Stage 2"? Or stage 2 as well?
+The owner agreed with the draft's proposals on 2026-12-30:
+
+1. Control members replace choice 18, and D2 is narrowed, as in the table above. RDR-025
+   is amended when this is built.
+2. It is built when a world needs more than about five machines, not now.
+3. For the pause at a crossing, early submission comes first, in RDR-026. Stage 2 stays
+   an experiment, and D4 stays in force.
 
 ## Finalization Gate
 
@@ -392,4 +394,4 @@ Not run yet.
 - 2026-12-30: first draft, with the experiment. Revised the same day after a critique:
   messages between workers, one worker on each machine, how long a gate keeps batches,
   who is present, and no minimum for workers. Set against the owner's decisions of that
-  day.
+  day. The owner's answers added.
