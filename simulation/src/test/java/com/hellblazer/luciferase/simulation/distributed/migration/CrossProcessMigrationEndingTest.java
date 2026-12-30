@@ -21,6 +21,7 @@ import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
 import com.hellblazer.luciferase.common.time.TestClock;
+import com.hellblazer.primeMover.annotations.Entity;
 import com.hellblazer.primeMover.controllers.RealTimeController;
 import com.hellblazer.primeMover.runtime.Kairos;
 import org.junit.jupiter.api.AfterEach;
@@ -308,6 +309,41 @@ class CrossProcessMigrationEndingTest {
         };
         var future = migration.migrate(UUID.randomUUID(), ENTITY, a, b);
         future.handle((result, failure) -> null).get(60, TimeUnit.SECONDS);
+
+        migration.stop();
+
+        assertFalse(migration.isControllerRunningForTesting());
+    }
+
+    /** A blocking call posts its caller a second time, to resume it, and getTotalEvents() counts that event once. */
+    @Test
+    void stopStopsTheControllerAfterABlockingCall() throws Exception {
+        var resumed = new CountDownLatch(1);
+        migration.setEntityStarterForTesting(entity -> new Asker().ask(resumed::countDown));
+        migration.migrate(UUID.randomUUID(), ENTITY, a, b);
+        assertTrue(resumed.await(60, TimeUnit.SECONDS), "the blocked event resumed");
+
+        migration.stop();
+
+        assertFalse(migration.isControllerRunningForTesting());
+    }
+
+    /** The resumed part of an event is not in getTotalEvents(), so that count cannot say whether it is over. */
+    @Test
+    void stopLeavesTheControllerRunningWhileAResumedEventRuns() throws Exception {
+        var resumed = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        migration.setEntityStarterForTesting(entity -> new Asker().ask(() -> block(resumed, release)));
+        migration.migrate(UUID.randomUUID(), ENTITY, a, b);
+        try {
+            assertTrue(resumed.await(60, TimeUnit.SECONDS), "the blocked event resumed");
+
+            migration.stop(); // gives up after its own wait
+
+            assertTrue(migration.isControllerRunningForTesting(), "not stopped under a running event");
+        } finally {
+            release.countDown();
+        }
 
         migration.stop();
 
@@ -829,6 +865,23 @@ class CrossProcessMigrationEndingTest {
     }
 
     // ---- helpers ----
+
+    /** Answers a call, so that the event that makes it blocks until it has. */
+    @Entity
+    public static class Answerer {
+        public int answer() {
+            return 42;
+        }
+    }
+
+    /** Makes one blocking call, then runs what it was given. */
+    @Entity
+    public static class Asker {
+        public void ask(Runnable resumed) {
+            assertEquals(42, new Answerer().answer());
+            resumed.run();
+        }
+    }
 
     private void coordinator(IdempotencyStore idempotency, MigrationConfig config) {
         store = idempotency;

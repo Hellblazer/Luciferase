@@ -301,7 +301,8 @@ public class CrossProcessMigration implements AutoCloseable, MigrationRecovery.C
     /** A controller that knows whether it has evaluated everything posted to it. */
     private static final class MigrationController extends RealTimeController {
         private final AtomicInteger posted = new AtomicInteger();
-        private final AtomicInteger thrown = new AtomicInteger(); // events that threw, which getTotalEvents() leaves out
+        private final AtomicInteger evaluated = new AtomicInteger(); // evaluations that returned, resumptions included
+        private final AtomicInteger thrown = new AtomicInteger(); // events that threw, which are not evaluated to the end
         private volatile Thread     lastThrower;
 
         private MigrationController() {
@@ -312,6 +313,12 @@ public class CrossProcessMigration implements AutoCloseable, MigrationRecovery.C
         public void post(EventImpl event) {
             posted.incrementAndGet();
             super.post(event);
+        }
+
+        @Override
+        protected void recordEvent(EventImpl event) {
+            super.recordEvent(event);
+            evaluated.incrementAndGet();
         }
 
         private boolean isRunning() {
@@ -327,10 +334,11 @@ public class CrossProcessMigration implements AutoCloseable, MigrationRecovery.C
         /**
          * Whether nothing is queued or being evaluated: an event is counted only once its evaluation is over, and one
          * that threw is over once its thread has ended. Events run one at a time, so only the last thrower can still be
-         * running.
+         * running. An event that blocks is posted again to resume it, and {@link #getTotalEvents()} counts it once,
+         * so it is every evaluation that is counted here.
          */
         private boolean isIdle() {
-            var over = getTotalEvents() + thrown.get();
+            var over = evaluated.get() + thrown.get();
             var thrower = lastThrower; // read after the count, which its increment follows
             return !running.get() || (over >= posted.get() && (thrower == null || !thrower.isAlive()));
         }
