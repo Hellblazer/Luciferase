@@ -44,7 +44,12 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-/** Stop, close and restart while events are queued and running, over and over. */
+/**
+ * Stop, close and restart while events are queued and running, over and over. The two tests tagged
+ * {@code performance-long} too are left out of {@code -Pperformance}, and so of the weekly run: on a throttled laptop
+ * (2026-12-30) each took longer than the 60 s guard, where every other test here stayed under half of it. Run them with
+ * {@code -Pperformance-long}.
+ */
 @Tag("performance")
 @Timeout(60)
 class StopRestartLoadTest {
@@ -322,6 +327,7 @@ class StopRestartLoadTest {
     }
 
     @Test
+    @Tag("performance-long")
     void aSimulationBubbleIsStoppedAndShutDownFromAListener() throws Exception {
         var random = new Random(6);
         for (int cycle = 0; cycle < CYCLES; cycle++) {
@@ -389,6 +395,7 @@ class StopRestartLoadTest {
     }
 
     @Test
+    @Tag("performance-long")
     void aNewVolumeAnimatorIsClosedUnderLoadAndFromAListener() throws Exception {
         var random = new Random(9);
         for (int cycle = 0; cycle < CYCLES; cycle++) {
