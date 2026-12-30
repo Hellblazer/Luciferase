@@ -259,11 +259,11 @@ public class BucketScheduler<ID extends EntityID, Content> {
      * controller's events run on, from one of its events or a listener callback made there.
      * <p>
      * The constructor leaves the controller bound to the calling thread, which does not make an event of another
-     * controller that builds the scheduler one of this controller's: a call made in it waits. Two cases are told
-     * wrongly ({@link ControllerThreads}). An event of this controller that was running or blocked when the scheduler
-     * was built, and has another controller bound, now or when it built the scheduler, is not known: the call holds the
-     * controller for the two seconds it waits and returns with the poll queued. An event of another controller that has
-     * bound this one itself is taken for one of this one's: the call does not wait.
+     * controller that builds the scheduler one of this controller's: a call made in it waits. Events that were running
+     * or blocked when the scheduler was built can be told wrongly ({@link ControllerThreads}): one of this controller
+     * that does not, or did not when it built a scheduler, have this controller bound may hold the controller for the
+     * two seconds the call waits and return with the poll queued, and one of another controller that has bound this one
+     * itself may be taken for this controller's, so that the call does not wait.
      */
     public void shutdown() {
         synchronized (this) {

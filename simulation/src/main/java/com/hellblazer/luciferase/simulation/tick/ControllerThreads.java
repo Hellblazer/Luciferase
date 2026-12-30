@@ -20,11 +20,14 @@ import java.util.WeakHashMap;
  * event loop, which is asked at each call. A user that leaves the controller bound to the thread that builds it binds
  * it with {@link #bind()}, so that an event of another controller is not thereby taken for one of this one's.
  * <p>
- * Two cases get the wrong answer, both for an event that no start was heard for. An event of this controller that has
- * another one bound, at the call or when it called {@code bind()}, is not known: what it waits for from the controller
- * cannot come, and it holds the controller until the wait gives up. An event of another controller that has bound this
- * one itself is taken for one of this one's while it has it bound. Prime-Mover answers the question itself only to a
- * subclass of the controller ({@code isCalledFromEvent()}), which a controller handed in by a caller is not.
+ * Some events that no start was heard for get the wrong answer. An event of this controller is not known if it does
+ * not have this controller bound at the call, or did not when it called {@code bind()}: what it waits for from the
+ * controller cannot come, and it holds the controller until the wait gives up. What {@code bind()} noted then stays on
+ * the thread until a listening instance hears an event of this controller start there; if none was listening when the
+ * next one started, a later event on that thread whose start no instance heard is not known either. An event of
+ * another controller that has bound this one itself is taken for one of this one's while it has it bound, unless
+ * {@code bind()} has noted this one on its thread. Prime-Mover answers the question itself only to a subclass of the
+ * controller ({@code isCalledFromEvent()}), which a controller handed in by a caller is not.
  */
 public final class ControllerThreads implements EventListener {
 
@@ -32,9 +35,9 @@ public final class ControllerThreads implements EventListener {
     private static final String EVENT_LOOP = "com.hellblazer.primeMover.runtime.EventLoop";
 
     /**
-     * The controllers {@link #bind()} has bound to this thread from an event of another controller, each until one of
-     * its own events starts here. Shared by all instances: a second user of a controller, built by that same event,
-     * finds the controller bound already.
+     * The controllers {@link #bind()} has bound to this thread from an event of another controller, each until a
+     * listening instance hears one of its own events start here. Shared by all instances: a second user of a
+     * controller, built by that same event, finds the controller bound already.
      */
     private static final ThreadLocal<Set<Controller>> BOUND_IN_OTHERS_EVENTS = new ThreadLocal<>();
 

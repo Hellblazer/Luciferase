@@ -1118,9 +1118,9 @@ class BucketSchedulerEventDrivenTest {
     }
 
     /**
-     * An event that was taken for another controller's does not mark its thread for good: once an event of this
-     * controller has been seen to start there, a scheduler built while a later one runs knows that one for this
-     * controller's.
+     * An event that was taken for another controller's does not mark its thread for good while a user of the
+     * controller is still listening: once an event of this controller has been seen to start there, a scheduler built
+     * while a later one runs knows that one for this controller's.
      */
     @Test
     void shutdownInALaterEventOfTheThreadKnowsItAgain() throws Exception {

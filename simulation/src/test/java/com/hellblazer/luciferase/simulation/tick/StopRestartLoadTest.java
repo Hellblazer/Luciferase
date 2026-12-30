@@ -328,7 +328,8 @@ class StopRestartLoadTest {
 
     @Test
     // 71 s on a throttled laptop, past the guard; the fork count of that run is not recorded. Drop the tag once it
-    // is timed well under 60 s on hellmini with four forks, as weekly-performance.yml runs it; not timed there yet.
+    // is timed well under 60 s on hellmini with -Dtest.forks=4, the fork count weekly-performance.yml uses; not timed
+    // there.
     @Tag("performance-long")
     void aSimulationBubbleIsStoppedAndShutDownFromAListener() throws Exception {
         var random = new Random(6);
@@ -398,7 +399,8 @@ class StopRestartLoadTest {
 
     @Test
     // 173 s on a throttled laptop, past the guard; the fork count of that run is not recorded. Drop the tag once it
-    // is timed well under 60 s on hellmini with four forks, as weekly-performance.yml runs it; not timed there yet.
+    // is timed well under 60 s on hellmini with -Dtest.forks=4, the fork count weekly-performance.yml uses; not timed
+    // there.
     @Tag("performance-long")
     void aNewVolumeAnimatorIsClosedUnderLoadAndFromAListener() throws Exception {
         var random = new Random(9);
