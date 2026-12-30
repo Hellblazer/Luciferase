@@ -130,6 +130,15 @@ public final class ChoamOwnershipLog implements NodeLog, ClusterExecutor {
 
     @Override
     public void beginBlock(ULong at, Digest hash) {
+        // if the processing of a block throws, CHOAM's thread goes on to the next with the lock still held for that one
+        if (lock.isHeldByCurrentThread() && holding) {
+            try {
+                fail(executing, new IllegalStateException("The block at height " + executing + " never ended"));
+            } finally {
+                holding = false;
+                lock.unlock();
+            }
+        }
         executing = at.longValue();
         submitters.clear();
     }
@@ -258,6 +267,9 @@ public final class ChoamOwnershipLog implements NodeLog, ClusterExecutor {
     /** Restores the checkpoint of the block at {@code at} into the subscriber's state. */
     void restore(byte[] checkpoint, long at) {
         under(() -> {
+            if (failed) {
+                return null;
+            }
             try {
                 state.restore(checkpoint, at);
                 height = at;

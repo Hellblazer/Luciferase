@@ -68,6 +68,8 @@ class ChoamOwnershipLogTest {
         private final    List<byte[]>       restored = new CopyOnWriteArrayList<>();
         private volatile Supplier<Throwable> onDecided;
         private volatile Supplier<Throwable> onRestore;
+        private volatile Supplier<Throwable> onCheckpoint;
+        private volatile byte[]              state    = { 1, 2, 3 };
 
         @Override
         public void decided(Batch batch, long height) {
@@ -82,7 +84,8 @@ class ChoamOwnershipLogTest {
 
         @Override
         public byte[] checkpoint() {
-            return new byte[] { 1, 2, 3 };
+            raise(onCheckpoint);
+            return state;
         }
 
         @Override
@@ -227,6 +230,75 @@ class ChoamOwnershipLogTest {
 
         assertEquals(1, told.failures.size());
         assertEquals(0, told.restored.size(), "nothing is restored from it");
+        assertNoFiles();
+    }
+
+    @Test
+    void aCheckpointThatCannotBeWrittenIsAFailure() throws Exception {
+        log = new ChoamOwnershipLog(directory.resolve("not-there"), Duration.ofSeconds(1));
+        log.subscribe(told);
+        log.checkpointed(told);
+
+        assertThrows(UncheckedIOException.class, () -> log.checkpointer().apply(ULong.valueOf(5)));
+
+        assertEquals(1, told.failures.size(), "one failure");
+        assertEquals(5, told.failures.getFirst().height());
+        assertTrue(log.failed().isCompletedExceptionally(), "the process is told to exit");
+        assertFree();
+    }
+
+    @Test
+    void aStateThatCannotBeCheckpointedIsAFailure() throws Exception {
+        log();
+        told.onCheckpoint = () -> new AssertionError("not in one piece");
+
+        assertThrows(AssertionError.class, () -> log.checkpointer().apply(ULong.valueOf(5)));
+
+        assertEquals(1, told.failures.size());
+        assertTrue(log.failed().isCompletedExceptionally());
+        assertNoFiles();
+        assertFree();
+    }
+
+    /** The write throws when the file is there already: a state of no bytes at all is what makes it. */
+    @Test
+    void aCheckpointThatIsHalfWrittenIsLeftNowhere() throws Exception {
+        log();
+        told.state = null;
+
+        assertThrows(NullPointerException.class, () -> log.checkpointer().apply(ULong.valueOf(5)));
+
+        assertEquals(1, told.failures.size());
+        assertNoFiles();
+    }
+
+    @Test
+    void aBlockThatNeverEndedIsAFailureAndLetsTheLockGo() throws Exception {
+        log();
+        log.beginBlock(ULong.valueOf(4), HASH);
+        log.execute(0, HASH, transaction(0), new CompletableFuture<>());
+
+        log.beginBlock(ULong.valueOf(5), HASH);
+
+        assertEquals(1, told.failures.size(), "half of a block is applied");
+        assertEquals(4, told.failures.getFirst().height());
+        assertTrue(log.failed().isCompletedExceptionally());
+        assertFree();
+        log.endBlock(ULong.valueOf(5), HASH);
+        assertFree();
+        assertEquals(0, log.height(), "neither block is in");
+    }
+
+    @Test
+    void nothingIsRestoredAfterTheLogFailed() throws Exception {
+        log();
+        told.onDecided = () -> new IllegalStateException("half applied");
+        block(5, new CompletableFuture<>());
+
+        log.restorer().accept(header(9), checkpoint(new byte[] { 4 }));
+
+        assertEquals(List.of(), told.restored, "the state is left as the failure left it");
+        assertEquals(0, log.height());
         assertNoFiles();
     }
 
