@@ -4,6 +4,7 @@ import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.common.time.TestClock;
 import com.hellblazer.luciferase.lucien.entity.EntityID;
 import com.hellblazer.luciferase.simulation.tick.EventEnds;
+import com.hellblazer.primeMover.api.EventListener;
 import com.hellblazer.primeMover.controllers.RealTimeController;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -788,4 +789,60 @@ class BucketSchedulerEventDrivenTest {
         assertThat(processed).isEmpty();
         assertThat(uncaught).isEmpty();
     }
+
+    /** A poll that throws ends its chain, so shutdown() has nothing left to wait for. */
+    @Test
+    void shutdownDoesNotWaitForAPollThatThrew() throws Exception {
+        scheduler.shutdown();
+        scheduler = newScheduler(bucket -> {
+            throw new IllegalStateException("the poll fails");
+        });
+        bothReadyThrough(0L);
+        scheduler.setStopWaitForTesting(Duration.ofSeconds(120));
+        var ends = EventEnds.of(controller);
+        scheduler.start();
+        ends.await();
+        assertThat(ends.failures()).hasSize(1);
+        var down = new CountDownLatch(1);
+        var failed = scheduler;
+        try {
+            Thread.ofVirtual().start(() -> {
+                failed.shutdown();
+                down.countDown();
+            });
+
+            assertThat(down.await(HANG_GUARD.toSeconds(), TimeUnit.SECONDS)).as("shutdown() waited for the poll")
+                                                                           .isTrue();
+        } finally {
+            failed.setStopWaitForTesting(Duration.ofMillis(1)); // for tearDown, if the chain was left open
+        }
+    }
+
+    /** shutdown() takes the scheduler's listener off the caller's controller, which others go on using. */
+    @Test
+    void shutdownTakesItsListenerOffTheCallersController() {
+        var listening = new CopyOnWriteArrayList<EventListener>();
+        var callers = new RealTimeController("EventDrivenTestListeners") {
+            @Override
+            public synchronized void addEventListener(EventListener listener) {
+                listening.add(listener);
+                super.addEventListener(listener);
+            }
+
+            @Override
+            public synchronized void removeEventListener(EventListener listener) {
+                listening.remove(listener);
+                super.removeEventListener(listener);
+            }
+        };
+        var first = new BucketScheduler<>(rollback, barrier, this::createCheckpoint, processed::add, callers);
+        var second = new BucketScheduler<>(rollback, barrier, this::createCheckpoint, processed::add, callers);
+        assertThat(listening).hasSize(2);
+
+        first.shutdown();
+        assertThat(listening).hasSize(1);
+        second.shutdown();
+        assertThat(listening).isEmpty();
+    }
+
 }

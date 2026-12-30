@@ -19,6 +19,10 @@ import com.hellblazer.luciferase.simulation.entity.EntityType;
 import com.hellblazer.luciferase.simulation.tick.EventEnds;
 import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.common.time.TestClock;
+import com.hellblazer.primeMover.annotations.Entity;
+import com.hellblazer.primeMover.api.Event;
+import com.hellblazer.primeMover.api.EventListener;
+import com.hellblazer.primeMover.api.Kronos;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -1191,6 +1195,99 @@ class SimulationBubbleTest {
         simulation.shutdown();
 
         assertEquals(1, stops.get());
+    }
+
+    /**
+     * Events of a caller's own on a bubble's controller, which block and move the controller's time on. The time an
+     * event has slept is when what it posts falls due, the event of a blocking call included.
+     */
+    @Entity
+    public static class Sleeper {
+        public void sleepThen(long nanos, long ahead, Runnable after) {
+            Kronos.blockingSleep(nanos);
+            Kronos.sleep(ahead);
+            after.run();
+        }
+
+        /** Block on a call whose own event is {@code ahead} off, so that nothing runs after this one has blocked. */
+        public void blockBehind(long ahead) {
+            Kronos.sleep(ahead);
+            Kronos.blockingSleep(1);
+        }
+    }
+
+    /** A bubble whose first tick has run and whose next is an hour off, counting the stops of its controller. */
+    private AtomicInteger startWithAFarOffTick() throws InterruptedException {
+        simulation = new SimulationBubble(bubble, new RandomWalkBehavior(new Random(42), 5.0f, 10.0f, 0.1f,
+                                                                         WorldBounds.DEFAULT), 3_600_000L);
+        var stops = new AtomicInteger();
+        simulation.setControllerStopForTesting(controller -> {
+            stops.incrementAndGet();
+            controller.stop();
+        });
+        var firstTick = EventEnds.of(simulation.getController());
+        simulation.start();
+        firstTick.await();
+        simulation.setStopWaitForTesting(Duration.ofMillis(1));
+        return stops;
+    }
+
+    /** An event that has blocked is no longer being evaluated: nothing holds the stop back. */
+    @Test
+    void shutdownStopsTheControllerAtOnceUnderABlockedEventAndAFarOffTick() throws Exception {
+        var stops = startWithAFarOffTick();
+        var controller = simulation.getController();
+        var blocked = new CountDownLatch(1);
+        controller.addEventListener(new EventListener() {
+            @Override
+            public void blocked(Event event, Event on, long time) {
+                blocked.countDown();
+            }
+        });
+        try {
+            var sleeper = new Sleeper();
+            controller.submit(() -> sleeper.blockBehind(TimeUnit.HOURS.toNanos(1)));
+            assertTrue(blocked.await(60, TimeUnit.SECONDS), "the event did not block");
+
+            simulation.shutdown();
+
+            assertEquals(1, stops.get(), "the controller was not stopped by the time shutdown() returned");
+        } finally {
+            controller.close(); // ends the blocked event
+        }
+    }
+
+    /**
+     * An event that has been resumed is being evaluated again: the controller is not stopped under it, although the
+     * controller's time is an hour on, as after a tick that has queued a far-off successor.
+     */
+    @Test
+    void shutdownDoesNotStopTheControllerUnderAResumedEvent() throws Exception {
+        var stops = startWithAFarOffTick();
+        var controller = simulation.getController();
+        var resumed = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        try {
+            var sleeper = new Sleeper();
+            controller.submit(() -> sleeper.sleepThen(TimeUnit.MILLISECONDS.toNanos(1), TimeUnit.HOURS.toNanos(1), () -> {
+                resumed.countDown();
+                try {
+                    release.await(60, TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }));
+            assertTrue(resumed.await(60, TimeUnit.SECONDS), "the event did not resume");
+
+            simulation.shutdown();
+
+            assertEquals(0, stops.get(), "the controller was stopped under the resumed event");
+            release.countDown();
+            await().atMost(Duration.ofSeconds(60)).until(() -> stops.get() == 1);
+        } finally {
+            release.countDown();
+            controller.close();
+        }
     }
 
     /**

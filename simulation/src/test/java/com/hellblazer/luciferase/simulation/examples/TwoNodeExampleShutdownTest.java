@@ -21,6 +21,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** The node's shutdown, run while a tick is being evaluated. */
@@ -75,4 +76,39 @@ class TwoNodeExampleShutdownTest {
             Thread.setDefaultUncaughtExceptionHandler(handler);
         }
     }
+
+    @Test
+    void shutdownStopsTheControllerAfterATickThatThrew() throws Exception {
+        var behavior = new PreyBehavior() {
+            @Override
+            public void swapVelocityBuffers() {
+                throw new IllegalStateException("the tick fails");
+            }
+        };
+        var controller = new RealTimeController("TwoNodeExampleShutdownTest");
+        var previous = Kairos.queryController();
+        try {
+            var bubble = new EnhancedBubble(UUID.randomUUID(), (byte) 10, 50);
+            var entity = new TwoNodeExample.SimulationEntity("Node1", bubble, new ConcurrentHashMap<>(), behavior,
+                                                             null, UUID.randomUUID());
+            var ticks = new EventChain(controller::getTotalEvents, ControllerThreads.of(controller)::isCurrent,
+                                       Clock.system());
+            Kairos.setController(controller);
+            var ends = EventEnds.of(controller);
+            controller.start();
+            entity.simulationTick(ticks);
+            ends.await();
+            assertEquals(1, ends.failures().size());
+
+            AutoCloseable channel = () -> {
+            };
+            TwoNodeExample.shutDownNode("Node1", ticks, controller, channel);
+
+            assertFalse(controller.isRunning(), "the controller was left running: the failed tick never ended");
+        } finally {
+            controller.stop();
+            Kairos.setController(previous);
+        }
+    }
+
 }

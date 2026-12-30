@@ -289,6 +289,46 @@ class VolumeAnimatorCloseTest {
         }
     }
 
+    /** A frame that throws ends its chain, so close() has nothing left to wait for. */
+    @Test
+    void closeDoesNotWaitForAFrameThatThrew() throws Exception {
+        var animator = new VolumeAnimator("va-failed-frame-" + System.nanoTime());
+        try {
+            var controller = VolumeAnimatorTestAccessor.getController(animator);
+            var testThread = Thread.currentThread();
+            animator.setClock(new Clock() {
+                @Override
+                public long currentTimeMillis() {
+                    return Clock.system().currentTimeMillis();
+                }
+
+                @Override
+                public long nanoTime() {
+                    if (Thread.currentThread() != testThread) {
+                        throw new IllegalStateException("the frame fails");
+                    }
+                    return Clock.system().nanoTime();
+                }
+            });
+            animator.setStopWaitForTesting(Duration.ofSeconds(120));
+            var ends = EventEnds.of(controller);
+            animator.start();
+            ends.await();
+            assertEquals(1, ends.failures().size());
+            var closed = new CountDownLatch(1);
+
+            Thread.ofVirtual().start(() -> {
+                animator.close();
+                closed.countDown();
+            });
+
+            assertTrue(closed.await(60, TimeUnit.SECONDS), "close() waited for the frame that threw");
+            assertTrue(controller.getSimulationEnd() > 0, "the controller was stopped");
+        } finally {
+            Kairos.setController(null); // the constructor bound it here
+        }
+    }
+
     @Test
     void kairosBindingClearedAfterClose() {
         // Kairos.setController is ThreadLocal. After close(), calling thread's binding == null.
