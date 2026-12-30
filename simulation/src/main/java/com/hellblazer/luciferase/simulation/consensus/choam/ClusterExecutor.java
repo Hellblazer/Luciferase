@@ -15,6 +15,7 @@ import org.joou.ULong;
 
 import java.io.File;
 import java.nio.file.Path;
+import java.util.concurrent.CompletableFuture;
 import java.util.function.BiConsumer;
 import java.util.function.Function;
 
@@ -30,6 +31,14 @@ public interface ClusterExecutor extends TransactionExecutor {
 
     /** The function CHOAM calls with a checkpoint it has assembled from its peers. */
     BiConsumer<HashedBlock, CheckpointState> restorer();
+
+    /**
+     * Completes, with what was thrown, if the executor could not apply a block or restore a checkpoint. The state is
+     * then not that of the log any more, and the process is to exit (RDR-025, "Failures"). Never completes normally.
+     */
+    default CompletableFuture<Void> failed() {
+        return new CompletableFuture<>();
+    }
 
     /** Makes the executor of one node, each time the node starts. */
     @FunctionalInterface
