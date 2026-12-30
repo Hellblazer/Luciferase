@@ -316,13 +316,18 @@ public class SimulationBubble {
      * Stop the simulation for good and release resources: {@link #start()} throws from here on.
      * <p>
      * The controller is stopped while no tick is being evaluated, as its {@code stop()} does not wait for one
-     * ({@link EventChain}): once the stopped run's last tick has been evaluated, or while its queued tick is more than
-     * a second off, which the stop then drops. This waits up to two seconds for that,
-     * after {@link #stop()} has waited up to two seconds for a tick in flight. Where neither holds by then, as with a
-     * tick interval of a few seconds or a tick still running, a thread of its own stops the controller when one does.
-     * Called from within a tick, this leaves all of that to another thread; called from another event or a listener of
-     * the controller, it does not wait there and leaves the controller to such a thread too, unless the queued tick is
-     * far off.
+     * ({@link EventChain}): once the stopped run's last tick has been evaluated, or while no event is being evaluated
+     * and the queued tick is more than a second off by the controller's time, which the stop then drops. This waits up
+     * to two seconds for the first, after {@link #stop()} has waited up to two seconds for a tick in flight. Where
+     * neither holds by then, as with a tick interval of a few seconds or a tick still running, a thread of its own
+     * stops the controller when one does.
+     * <p>
+     * Called from within a tick, this leaves all of that to another thread. Called on a thread the controller's events
+     * run on, from another of its events or a listener callback made there, it does not wait: it stops the controller
+     * at once if one of the two holds already, and leaves it to a thread of its own otherwise. Within an event the
+     * second cannot hold, that event being evaluated; in a listener's ended, failed or blocked callback it can. A
+     * listener callback made on another thread, as posted and cancelled are when that thread posts or cancels, waits as
+     * any other caller does.
      * <p>
      * Releases the EnhancedBubble's ghost coordinator and owned controller via bubble.close().
      * EnhancedBubble.close() is idempotent; safe to call even if caller also closes the bubble.

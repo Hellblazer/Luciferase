@@ -38,7 +38,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
  */
 class VolumeAnimatorStopTest {
 
-    /** Prime-Mover 1.1.0's eventLoop() restores the controller bound before it (1.0.6 cleared it): unbind it. */
+    /** Prime-Mover's eventLoop() restores the controller bound before it, so that one is still bound: unbind it. */
     @AfterEach
     void unbindController() {
         Kairos.setController(null);

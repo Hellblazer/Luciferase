@@ -555,7 +555,6 @@ class SimulationBubbleTest {
         private final EntityBehavior delegate;
         private final int            parkAtCall;
         private int                  calls;
-        volatile Thread              thread;   // the one parked
         final AtomicInteger          inside    = new AtomicInteger();
         final AtomicInteger          maxInside = new AtomicInteger(); // over every entity of every tick
         volatile Runnable            beforeParking = () -> {
@@ -582,7 +581,6 @@ class SimulationBubbleTest {
                                             EnhancedBubble bubble, float deltaTime) {
             if (calls++ == parkAtCall) {
                 beforeParking.run();
-                thread = Thread.currentThread();
                 parked.countDown();
                 try {
                     assertTrue(release.await(60, TimeUnit.SECONDS),  // longer than the test's park wait, so a slow test thread cannot be overtaken

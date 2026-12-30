@@ -255,8 +255,8 @@ public class BucketScheduler<ID extends EntityID, Content> {
      * Stop the scheduler for good: {@link #start()} throws from here on. The controller was given to the scheduler and
      * is left running, for its maker to stop. On return none of this scheduler's polls is queued or being evaluated, so
      * the controller may be stopped as far as this scheduler goes ({@link EventChain}); a sharer's polls are not waited
-     * for. A poll that takes over two seconds is not waited for, nor is any poll by a call made on the controller's own
-     * thread, from an event or a listener of it.
+     * for. A poll that takes over two seconds is not waited for, nor is any poll by a call made on a thread the
+     * controller's events run on, from one of its events or a listener callback made there.
      */
     public void shutdown() {
         synchronized (this) {

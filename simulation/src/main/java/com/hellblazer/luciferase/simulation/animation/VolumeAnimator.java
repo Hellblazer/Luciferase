@@ -164,8 +164,9 @@ public class VolumeAnimator implements AutoCloseable {
      * <p>
      * The controller is stopped once no frame is queued on it or being evaluated: its {@code stop()} does not wait for
      * the event being evaluated, and drops a queued frame, whose run would then never end ({@link EventChain}). This
-     * waits up to two seconds per pending run for that, and not at all on the controller's own thread, from an event or
-     * a listener of it; after that, a thread of its own stops the controller when the frames have ended. Events of the caller's own on this controller are not waited for.
+     * waits up to two seconds per pending run for that, and not at all on a thread the controller's events run on, from
+     * one of its events or a listener callback made there; after that, a thread of its own stops the controller when
+     * the frames have ended. Events of the caller's own on this controller are not waited for.
      * <p>
      * The Kairos controller binding is thread-local: call this on the thread that called
      * {@link #start()}. From another thread the controller is still stopped, but that thread's
