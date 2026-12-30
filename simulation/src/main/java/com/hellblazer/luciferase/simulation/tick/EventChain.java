@@ -8,6 +8,7 @@ import java.util.Objects;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.LockSupport;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.BooleanSupplier;
 import java.util.function.LongSupplier;
 
 /**
@@ -32,20 +33,24 @@ import java.util.function.LongSupplier;
  */
 public final class EventChain {
 
-    private final LongSupplier evaluated;
-    private final Clock       clock;
-    private volatile boolean  stopped;
-    private volatile boolean  failed;
-    private volatile Thread   evaluating;
-    private volatile long     endedAt   = -1;   // the events counted when the last one ran; -1 before that
+    private final LongSupplier    evaluated;
+    private final BooleanSupplier onControllerThread;
+    private final Clock           clock;
+    private volatile boolean      stopped;
+    private volatile long         endedAt = -1;   // the events counted when the last one ran; -1 before that
 
     /**
-     * @param evaluated the controller's {@code getTotalEvents()}: an event is counted once, when its evaluation first
-     *                  returns, which for one that blocks is when it blocks. One that throws is not counted
-     * @param clock     what the waits for the chain are timed by: its {@code nanoTime()} must advance with real time
+     * @param evaluated          the controller's {@code getTotalEvents()}: an event is counted once, when its evaluation
+     *                           first returns or throws, which for one that blocks is when it blocks
+     * @param onControllerThread whether the caller is on a thread the controller's events run on, as
+     *                           {@link ControllerThreads#isCurrent()} answers. A wait asks once, so the answer must be
+     *                           one that nothing changes while the calling thread waits
+     * @param clock              what the waits for the chain are timed by: its {@code nanoTime()} must advance with real
+     *                           time
      */
-    public EventChain(LongSupplier evaluated, Clock clock) {
+    public EventChain(LongSupplier evaluated, BooleanSupplier onControllerThread, Clock clock) {
         this.evaluated = Objects.requireNonNull(evaluated, "evaluated");
+        this.onControllerThread = Objects.requireNonNull(onControllerThread, "onControllerThread");
         this.clock = Objects.requireNonNull(clock, "clock");
     }
 
@@ -59,18 +64,12 @@ public final class EventChain {
             end();
             return false;
         }
-        evaluating = Thread.currentThread();
         return true;
     }
 
-    /** The running event posts no successor. */
+    /** The running event posts no successor, whether it goes on to return or to throw. */
     public void end() {
         endedAt = evaluated.getAsLong();
-    }
-
-    /** The running event threw: it posts no successor, and the controller will not count it. */
-    public void fail() {
-        failed = true;
     }
 
     /** No further event of this chain does any work. */
@@ -83,14 +82,10 @@ public final class EventChain {
     }
 
     /**
-     * Whether none is queued or running: the last event of the chain has run and the controller has counted it, or an
-     * event threw, which the controller does not count, and its thread has ended.
+     * Whether none is queued or running: the last event of the chain has run, to its return or its throw, and the
+     * controller has counted it.
      */
     public boolean hasEnded() {
-        if (failed) {
-            var thrower = evaluating;
-            return thrower != null && !thrower.isAlive();
-        }
         var at = endedAt;
         return at >= 0 && evaluated.getAsLong() > at;
     }
@@ -100,15 +95,19 @@ public final class EventChain {
      * short; the caller finds itself interrupted afterwards.
      *
      * @param bound how long to wait at most
-     * @return {@link #hasEnded()}: false if the chain has not ended after {@code bound}, or if the caller is one of its
-     * own events
+     * @return {@link #hasEnded()}: false if the chain has not ended after {@code bound}, or, at once, if the caller is
+     * on a thread the controller's events run on: the chain cannot go on while such a caller waits
      */
     public boolean awaitEnd(Duration bound) {
         var deadline = clock.nanoTime() + bound.toNanos();
+        // Asked once: finding out may walk the stack, and only the calling thread, which waits here, changes the answer
+        if (!hasEnded() && onControllerThread.getAsBoolean()) {
+            return false;
+        }
         var interrupted = false;
         try {
             while (!hasEnded()) {
-                if (evaluating == Thread.currentThread() || clock.nanoTime() - deadline >= 0) {
+                if (clock.nanoTime() - deadline >= 0) {
                     return false;
                 }
                 LockSupport.parkNanos(100_000);

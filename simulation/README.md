@@ -89,7 +89,7 @@ Main source packages (under `com.hellblazer.luciferase.simulation`): `animation`
 
 ## Dependencies
 
-- PrimeMover 1.1.0: discrete event simulation (`RealTimeController`, `Kronos`, `@Entity`).
+- PrimeMover 1.2.0: discrete event simulation (`RealTimeController`, `Kronos`, `@Entity`).
 - Lucien: `Tetree` spatial indexing, the `GhostBoundaryDetector` and `GhostCoordinator` ghost layer, and `Forest` multi-tree support.
 - common: the `Clock` interface.
 

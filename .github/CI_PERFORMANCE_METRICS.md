@@ -1,6 +1,6 @@
 # CI performance metrics
 
-Last Updated: 2026-12-29
+Last Updated: 2026-12-30
 
 This file describes the workflow in `.github/workflows/maven.yml` (name "Java CI"), how long its jobs take, what its guards check and how to measure it again.
 
@@ -16,11 +16,11 @@ The workflow runs on pushes to `main` and on pull requests to `main`. A new push
 | test-batch-2 | simulation, `-Pci-batch-2` | 15 min |
 | test-batch-3 | simulation, `-Pci-batch-3` | 15 min |
 | test-batch-4 | simulation, `-Pci-batch-4` | 15 min |
-| test-batch-5 | simulation, `-Pci-batch-5`: the CHOAM cluster scenes in one test JVM | 20 min |
-| test-other-modules | grpc, common, lucien, lucien-distributed, sentry, render, portal | 20 min |
+| test-batch-5 | simulation, `-Pci-batch-5`: the CHOAM cluster scenes in one test JVM | 30 min |
+| test-other-modules | grpc, common, lucien, lucien-distributed, sentry, render, portal | 30 min |
 | build-status | the verdict and the per-module test floors | none set |
 
-`test-batch-5` has the longer limit because its scenes take about 12 minutes on one JVM and carry 60-second hang guards: 15 minutes left room for under three of them. The limit guards against a hang and is not a performance bound.
+`test-batch-5` and `test-other-modules` have longer limits than the other batches. The scenes of `test-batch-5` take about 12 minutes on one JVM and carry 60-second hang guards, and the job took 16.4 minutes on PR 550, too close to its earlier limit of 20. `test-other-modules` took 14 to 17 minutes on its runs of 2026-12-29, and a slow runner on 2026-12-30 reached 20 minutes while render's tests were still passing. The limits guard against a hang and are not performance bounds.
 
 The six test jobs run in parallel after compile. The package list of each simulation batch is in [TEST_FRAMEWORK_GUIDE.md](../TEST_FRAMEWORK_GUIDE.md#cicd-test-distribution).
 
@@ -60,6 +60,7 @@ The compile job runs these before it builds. Each script also has a fixture suit
 
 - `scripts/check-ci-coverage.sh`: every module with tests is in a CI test command; every simulation `*Test.java` is in exactly one `ci-batch-N` profile or on a listed exclusion, and every profile is run; `consensus/choam` runs only in `ci-batch-5`, which pins one JVM; every job that runs tests is in the `needs` of `build-status`; every test that does not execute in CI is recorded in `.github/ci-gated-tests.json`. It also fails on test selection configuration it does not model, and when it examined fewer modules, batches or files than its floors. The full rules are in [TEST_FRAMEWORK_GUIDE.md](../TEST_FRAMEWORK_GUIDE.md#cicd-test-distribution).
 - `scripts/check_selfhosted_workflows.py`: a job on a self-hosted runner may run only on a schedule or a manual dispatch, in this repository, with read-only contents permission.
+- `scripts/gpu_test_floors.py list`: `.github/gpu-test-floors.json`, the class list of the weekly GPU job (`weekly-gpu.yml`), can be read. That job runs on no pull request; `check-ci-coverage.sh` also fails when a GPU-gated test class of `render` or `portal` is missing from the file.
 
 After compiling, the compile job runs one test of `common` so that the saved cache holds the surefire provider and the test jobs do not all fetch it from Maven Central at once.
 
@@ -84,7 +85,7 @@ The measurements behind 4 (Luciferase-8rfa8, Luciferase-8znoq.90, Luciferase-aub
 
 ## Weekly performance run
 
-The default build and `maven.yml` exclude `@Tag("performance")`. `.github/workflows/weekly-performance.yml` runs those tests with `./mvnw test -Pperformance -Dtest.forks=4` on the self-hosted hellmini pool (`lab-mac-m`, 6 cores and 10 GB), Sundays at 12:00 UTC and on manual dispatch, with a 60 minute limit. `scripts/perf_baseline_check.py` then compares the reports with `.github/perf-baseline-hellmini.json`, which holds 477 tests from runs 50666711196 and 50668572780 (2026-12-20); its `about` text says which tests are known failures and which durations were replaced since. The baseline is valid for hellmini at `lab-mac-m` only.
+The default build and `maven.yml` exclude `@Tag("performance")`. `.github/workflows/weekly-performance.yml` runs those tests with `./mvnw test -Pperformance -Dtest.forks=4` on the self-hosted hellmini pool (`lab-mac-m`, 6 cores and 10 GB), Sundays at 12:00 UTC and on manual dispatch, with a 60 minute limit. `scripts/perf_baseline_check.py` then compares the reports with `.github/perf-baseline-hellmini.json`, which holds 477 tests from runs 50666711196 and 50668572780 (2026-12-20); its `about` text says which tests are known failures and which durations were replaced since. The baseline is valid for hellmini at `lab-mac-m` only. The job sets `RUN_GPU_TESTS=true` (owner, 2026-12-23), which turns on the performance-tagged, GPU-gated tests of `render` on hellmini's Apple GPU; `-Dtest.forks=4` does not reach `render`, whose pom sets `render.forkCount`, 2.
 
 A new failing test, fewer than 90% of the baseline's executed tests or a failed build fails the run. A slower test fails it only when the one-minute load at the start was 12 or less. The scheduled run of 2026-12-27 (52106451012) failed.
 

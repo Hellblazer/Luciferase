@@ -52,6 +52,8 @@ jobs:
       # of 12, twice the grant's six cores, is well past anything measured. See
       # .github/CI_PERFORMANCE_METRICS.md.
       LOAD_ADVISORY_ABOVE: '12'
+      # Turns on render's RUN_GPU_TESTS-gated performance tests (the Apple GPU): frame-rate and upload bounds, GPU benchmarks.
+      RUN_GPU_TESTS: 'true'
 
     steps:
       # Self-hosted: the workspace outlives the job. clean removes anything a previous run

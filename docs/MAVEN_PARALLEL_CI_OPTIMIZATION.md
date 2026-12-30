@@ -1,6 +1,6 @@
 # Maven Parallel Test Execution and CI Optimization
 
-**Last Updated**: 2026-12-28
+**Last Updated**: 2026-12-30
 **Status**: Active
 **Owner**: Project Maintainers
 
@@ -84,7 +84,7 @@ xvfb-run -a ./mvnw -batch-mode surefire:test \
   --file pom.xml
 ```
 
-The render and portal overrides add `memory-intensive` (render) and `javafx` (portal) to the excluded tags. The job has `timeout-minutes: 20`.
+The render and portal overrides add `memory-intensive` (render) and `javafx` (portal) to the excluded tags. The job has `timeout-minutes: 30`.
 
 ---
 
