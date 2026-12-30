@@ -18,6 +18,8 @@ import com.hellblazer.luciferase.simulation.tick.ControllerTime;
 import com.hellblazer.luciferase.simulation.tick.EventChain;
 import com.hellblazer.primeMover.annotations.Entity;
 import com.hellblazer.primeMover.annotations.NonEvent;
+import com.hellblazer.primeMover.api.Event;
+import com.hellblazer.primeMover.api.EventListener;
 import com.hellblazer.primeMover.api.Kronos;
 import com.hellblazer.primeMover.runtime.Kairos;
 import org.slf4j.Logger;
@@ -30,6 +32,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.LockSupport;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Consumer;
@@ -116,7 +119,7 @@ public class SimulationBubble {
     private       volatile Clock           clock = Clock.system();
     private       volatile boolean         running = false;
     private       volatile EventChain      chain;       // the ticks of the last start()
-    private       volatile Thread          lastTick;    // the thread of the last tick to begin
+    private final AtomicReference<Event>   evaluating = new AtomicReference<>(); // the event being evaluated
     private       volatile Duration        stopWait = Duration.ofSeconds(2);
     private       volatile Consumer<com.hellblazer.primeMover.controllers.RealTimeController> controllerStop =
     com.hellblazer.primeMover.controllers.RealTimeController::stop;
@@ -191,9 +194,43 @@ public class SimulationBubble {
         this.controllerTime = new ControllerTime(wallClock);
         this.controller = new com.hellblazer.primeMover.controllers.RealTimeController("SimBubble-" + bubble.id());
         this.entity = new SimulationBubbleEntity(tickIntervalMs);
+        watchEvents();
 
         log.debug("Created SimulationBubble: bubble={}, tickIntervalMs={}, worldBounds={}",
                   bubble.id(), tickIntervalMs, worldBounds);
+    }
+
+    /**
+     * Keep {@link #evaluating}. The event is kept rather than a flag: an event that closes its controller is still
+     * running when the blocked events have failed, and theirs must not clear it.
+     */
+    private void watchEvents() {
+        controller.addEventListener(new EventListener() {
+            @Override
+            public void started(Event event, long time) {
+                evaluating.set(event);
+            }
+
+            @Override
+            public void resumed(Event event, long time) {
+                evaluating.set(event);
+            }
+
+            @Override
+            public void blocked(Event event, Event on, long time) {
+                evaluating.compareAndSet(event, null);
+            }
+
+            @Override
+            public void ended(Event event, long time) {
+                evaluating.compareAndSet(event, null);
+            }
+
+            @Override
+            public void failed(Event event, Throwable failure, long time) {
+                evaluating.compareAndSet(event, null);
+            }
+        });
     }
 
     /**
@@ -315,13 +352,11 @@ public class SimulationBubble {
     }
 
     /**
-     * Whether no tick is being evaluated and the stopped run's queued one is over a second off, as with a long tick
-     * interval, so that stopping the controller drops that tick and leaves none running. Each event runs on a thread of
-     * its own, which ends with its evaluation.
+     * Whether no event is being evaluated and the stopped run's queued tick is over a second off, as with a long tick
+     * interval, so that stopping the controller drops that tick and leaves none running.
      */
     private boolean nextTickFarOff() {
-        var last = lastTick;
-        return (last == null || !last.isAlive()) && controllerTime.ahead(controller) > TimeUnit.SECONDS.toNanos(1);
+        return evaluating.get() == null && controllerTime.ahead(controller) > TimeUnit.SECONDS.toNanos(1);
     }
 
     /**
@@ -590,7 +625,6 @@ public class SimulationBubble {
          * Follows VolumeAnimator.AnimationFrame.track() pattern exactly.
          */
         public void physicsTick(EventChain run) {
-            lastTick = Thread.currentThread();
             if (!run.enter()) {
                 return;
             }

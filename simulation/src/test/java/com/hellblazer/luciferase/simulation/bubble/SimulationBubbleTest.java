@@ -887,6 +887,40 @@ class SimulationBubbleTest {
         await().atMost(Duration.ofSeconds(60)).until(() -> stops.get() == 1);
     }
 
+    /** A queued tick that is far off does not let shutdown() stop the controller under an event that is running. */
+    @Test
+    void shutdownLeavesTheControllerToARunningEventThoughTheNextTickIsFarOff() throws Exception {
+        var behavior = new RandomWalkBehavior(new Random(42), 5.0f, 10.0f, 0.1f, WorldBounds.DEFAULT);
+        simulation = new SimulationBubble(bubble, behavior, 100_000L);
+        var stops = countControllerStops(simulation);
+        simulation.setStopWaitForTesting(Duration.ofMillis(10));
+        simulation.start();
+        awaitTicks(simulation, 1);
+        var controller = simulation.getController();
+        var running = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        controller.submit(() -> {
+            // as a sleeping event does: the controller's time is well ahead while the event still runs
+            controller.advance(TimeUnit.SECONDS.toNanos(10));
+            running.countDown();
+            try {
+                release.await(60, TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        });
+        try {
+            assertTrue(running.await(60, TimeUnit.SECONDS));
+
+            simulation.shutdown();
+
+            assertEquals(0, stops.get(), "no controller is stopped under a running event");
+        } finally {
+            release.countDown();
+        }
+        await().atMost(Duration.ofSeconds(60)).until(() -> stops.get() == 1);
+    }
+
     /** A tick that shuts its bubble down cannot wait for itself: the controller is stopped once it has returned. */
     @Test
     void aTickMayShutItsOwnBubbleDown() throws Exception {
