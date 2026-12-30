@@ -97,7 +97,8 @@ class OwnershipNodesTest {
 
     /**
      * The node is voted out and cannot join again, since nobody answers it. It tries as often as its settings say, and
-     * then the check that a running node makes ends it, and says why. A report of the vote that throws is not an attempt.
+     * then the check that a running node makes ends it, and says why. The report of the vote throws here, which the node
+     * gets past.
      */
     @Test
     @Timeout(60)
