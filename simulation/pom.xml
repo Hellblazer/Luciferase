@@ -515,6 +515,7 @@
                              named one by one; check_ci_coverage.py fails on a class no batch selects. -->
                         <include>**/consensus/committee/**/*Test.java</include>
                         <include>**/consensus/ownership/**/*Test.java</include>
+                        <include>**/consensus/segment/**/*Test.java</include>
                         <include>**/ghost/**/*Test.java</include>
                         <!-- Moved from ci-batch-2 to make room in job test-batch-2, which then ran ci-batch-5
                              as a second step and was close to its time limit (Luciferase-ut59r). Each test
