@@ -24,6 +24,8 @@ import com.hellblazer.luciferase.common.time.TestClock;
 import com.hellblazer.luciferase.simulation.tick.EventEnds;
 import com.hellblazer.primeMover.annotations.Entity;
 import com.hellblazer.primeMover.api.Controller;
+import com.hellblazer.primeMover.api.Event;
+import com.hellblazer.primeMover.api.EventListener;
 import com.hellblazer.primeMover.controllers.RealTimeController;
 import com.hellblazer.primeMover.runtime.EventImpl;
 import com.hellblazer.primeMover.runtime.Kairos;
@@ -395,6 +397,153 @@ class CrossProcessMigrationEndingTest {
 
         // a wait for itself times out, and the shutdownNow that follows interrupts the thread
         assertFalse(interrupted.get(60, TimeUnit.SECONDS), "stop() waited for the thread it was running on");
+    }
+
+    // ---- stop() where a wait for the controller's events could not end ----
+
+    /**
+     * A listener of the controller is called on the thread its events run on. A stop() made there cannot wait for the
+     * controller, which is waiting for it: the controller is stopped once the listener has returned.
+     */
+    @Test
+    void stopFromAListenerOfTheControllerDoesNotWaitForTheThreadItIsOn() throws Exception {
+        migration.setControllerStopWaitForTesting(90_000L); // longer than the wait for the listener below
+        a.put(OTHER_ENTITY);
+        var inAdd = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        b.onAdd = () -> block(inAdd, release);
+        var running = migration.migrate(ENTITY, a, b);
+        assertTrue(inAdd.await(60, TimeUnit.SECONDS));
+        var queued = migration.migrate(OTHER_ENTITY, a, b);
+        var returned = new CountDownLatch(1);
+        var called = new AtomicBoolean();
+        controller().addEventListener(new EventListener() {
+            @Override
+            public void ended(Event event, long time) {
+                if (called.compareAndSet(false, true)) {
+                    migration.stop();
+                    returned.countDown();
+                }
+            }
+        });
+        release.countDown();
+
+        assertTrue(returned.await(40, TimeUnit.SECONDS), "stop() waited for the thread it was on");
+        assertTrue(running.isDone(), "every caller is told");
+        assertTrue(running.join().success());
+        assertRefused(queued, STOPPED);
+        poll(() -> !migration.isControllerRunningForTesting());
+    }
+
+    /** An event of the controller that is no migration holds the controller's thread all the same. */
+    @Test
+    void stopFromAnEventOfTheControllerDoesNotWaitForThatEvent() throws Exception {
+        migration.setControllerStopWaitForTesting(90_000L);
+        holdStarts();
+        var future = migration.migrate(ENTITY, a, b);
+        var returned = new CountDownLatch(1);
+        controller().submit(() -> {
+            migration.stop();
+            returned.countDown();
+        });
+
+        assertTrue(returned.await(40, TimeUnit.SECONDS), "stop() waited for the event it was called from");
+        assertRefused(future, STOPPED);
+        poll(() -> !migration.isControllerRunningForTesting());
+    }
+
+    /**
+     * A migration's own event may call stop(), here from the destination it is adding the entity to. Its callers are
+     * told only as that event goes on, so stop() does not wait for them, and the migration reports its real result.
+     */
+    @Test
+    void stopFromTheRunningMigrationsOwnEventDoesNotWaitForIt() throws Exception {
+        migration.setStopWaitForTesting(90_000L);
+        migration.setControllerStopWaitForTesting(90_000L);
+        a.put(OTHER_ENTITY);
+        var inAdd = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var returned = new CountDownLatch(1);
+        b.onAdd = () -> {
+            block(inAdd, release);
+            migration.stop();
+            returned.countDown();
+        };
+        var running = migration.migrate(ENTITY, a, b);
+        assertTrue(inAdd.await(60, TimeUnit.SECONDS));
+        var queued = migration.migrate(OTHER_ENTITY, a, b);
+        release.countDown();
+
+        assertTrue(returned.await(40, TimeUnit.SECONDS), "stop() waited for the migration that called it");
+        assertRefused(queued, STOPPED);
+        poll(running::isDone);
+        assertTrue(running.join().success(), "with its real result: " + running.join().reason());
+        poll(() -> !migration.isControllerRunningForTesting());
+    }
+
+    /**
+     * Listeners hear that an event was posted from under the lock of the controller's queue, on the posting thread, so
+     * no event is taken while they run. A stop() made there cannot wait for the controller either.
+     */
+    @Test
+    void stopFromAListenerHearingAPostDoesNotWaitForThatEvent() throws Exception {
+        migration.setControllerStopWaitForTesting(90_000L);
+        var returned = new CountDownLatch(1);
+        var called = new AtomicBoolean();
+        controller().addEventListener(new EventListener() {
+            @Override
+            public void posted(Event event, long time) {
+                if (called.compareAndSet(false, true)) {
+                    migration.stop();
+                    returned.countDown();
+                }
+            }
+        });
+        var future = new AtomicReference<CompletableFuture<MigrationResult>>();
+        var poster = new Thread(() -> future.set(migration.migrate(ENTITY, a, b)), "poster");
+        poster.start();
+
+        assertTrue(returned.await(40, TimeUnit.SECONDS), "stop() waited for the event that was being posted");
+        poster.join(TimeUnit.SECONDS.toMillis(60));
+        assertRefused(future.get(), STOPPED);
+        poll(() -> !migration.isControllerRunningForTesting());
+    }
+
+    /**
+     * migrate() leaves the coordinator's controller bound to its caller. An event of another controller that calls it
+     * and then stop() is not thereby taken for one of the coordinator's: stop() waits for the controller there as on
+     * any other thread, and has stopped it when it returns.
+     */
+    @Test
+    void stopFromAnotherControllersEventWaitsForTheController() throws Exception {
+        migration.setControllerStopWaitForTesting(90_000L);
+        var held = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        controller().submit(() -> block(held, release));
+        assertTrue(held.await(60, TimeUnit.SECONDS));
+        var other = new RealTimeController("stop-from-another");
+        closeAfter.add(other);
+        other.start();
+        var stopping = new AtomicReference<Thread>();
+        var runningOnReturn = new AtomicBoolean();
+        var returned = new CountDownLatch(1);
+        try {
+            other.submit(() -> {
+                migration.migrate(ENTITY, a, b);
+                stopping.set(Thread.currentThread());
+                migration.stop();
+                runningOnReturn.set(migration.isControllerRunningForTesting());
+                returned.countDown();
+            });
+            // either stop() returns, or it is seen waiting for the controller
+            poll(() -> returned.getCount() == 0 || stopping.get() != null && waitsForTheController(stopping.get()));
+            assertEquals(1, returned.getCount(), "stop() did not wait for the controller");
+        } finally {
+            release.countDown();
+        }
+
+        assertTrue(returned.await(60, TimeUnit.SECONDS));
+        assertFalse(runningOnReturn.get(), "stop() returned with the controller running");
     }
 
     @Test
@@ -1348,6 +1497,23 @@ class CrossProcessMigrationEndingTest {
         for (var frame : thread.getStackTrace()) {
             if (frame.getClassName().equals(CompletableFuture.class.getName())
                 && (frame.getMethodName().equals("timedGet") || frame.getMethodName().equals("waitingGet"))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** The coordinator's controller, for a test that must reach it before anything is posted to it. */
+    private RealTimeController controller() throws ReflectiveOperationException {
+        var field = CrossProcessMigration.class.getDeclaredField("controller");
+        field.setAccessible(true);
+        return (RealTimeController) field.get(migration);
+    }
+
+    private static boolean waitsForTheController(Thread thread) {
+        for (var frame : thread.getStackTrace()) {
+            if (frame.getClassName().equals(CrossProcessMigration.class.getName())
+                && frame.getMethodName().equals("stopController")) {
                 return true;
             }
         }

@@ -23,7 +23,6 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.concurrent.locks.LockSupport;
 
 import static com.hellblazer.luciferase.simulation.tick.LoadTally.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -138,13 +137,11 @@ class CrossProcessMigrationStopLoadTest {
     }
 
     /**
-     * <b>Known defect, owned by PR 458</b> (branch fix/migration-stop-waits-for-futures): stop() called from a listener
-     * of the controller waits for migrations that need the thread it is called on. It holds that thread for the whole
-     * of its two second wait and returns with the controller still running, and nothing stops it afterwards. No caller
-     * is left unanswered. This asserts that behaviour, so that it goes red when the defect is fixed: update it then.
+     * stop() called from a listener of the controller is on the thread every event needs. It does not wait for them: it
+     * returns with every caller told, and the controller is stopped once the listener has returned.
      */
     @Test
-    void knownDefectOfPr458_stopFromAListenerHoldsTheThreadAndLeavesTheControllerRunning() throws Exception {
+    void stopFromAListenerDoesNotHoldTheThreadAndStopsTheController() throws Exception {
         for (int cycle = 0; cycle < 10; cycle++) {
             var c = new Cycle(0);
             var called = new AtomicBoolean();
@@ -152,7 +149,6 @@ class CrossProcessMigrationStopLoadTest {
             var returned = new AtomicBoolean();
             var ended = new AtomicInteger();
             var at = 1 + cycle % 5;
-            var running = new AtomicBoolean();  // the controller, as stop() returned
             var unanswered = new AtomicInteger(); // callers, as stop() returned
             c.migrate(new EventListener() {
                 @Override
@@ -161,7 +157,6 @@ class CrossProcessMigrationStopLoadTest {
                         var start = System.nanoTime();
                         c.migration.stop();
                         took[0] = System.nanoTime() - start;
-                        running.set(c.migration.isControllerRunningForTesting());
                         unanswered.set((int) c.futures.stream().filter(f -> !f.isDone()).count());
                         returned.set(true);
                     }
@@ -169,15 +164,10 @@ class CrossProcessMigrationStopLoadTest {
             });
             await(returned::get, () -> "stop() from the listener did not return, ended=" + ended);
             assertEquals(0, unanswered.get(), "a caller was left waiting when stop() returned");
-            assertTrue(took[0] >= TimeUnit.MILLISECONDS.toNanos(1_900),
-                       "PR 458: stop() no longer holds the listener's thread, " + took[0] / 1_000_000 + " ms");
-            assertTrue(running.get(), "PR 458: stop() now returns with the controller stopped");
-            await(() -> c.tally.running.get() == 0, () -> "running=" + c.tally.running);
-            var watched = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(500);
-            while (System.nanoTime() < watched) { // nothing is left that would stop it
-                assertTrue(c.migration.isControllerRunningForTesting(), "PR 458: the controller is now stopped later");
-                LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(5));
-            }
+            // under the two seconds a stop() that waits for the controller takes to give up
+            assertTrue(took[0] < TimeUnit.MILLISECONDS.toNanos(1_900),
+                       "stop() held the listener's thread for " + took[0] / 1_000_000 + " ms");
+            await(() -> !c.migration.isControllerRunningForTesting(), () -> "the controller was left running");
             c.assertStopped();
         }
     }

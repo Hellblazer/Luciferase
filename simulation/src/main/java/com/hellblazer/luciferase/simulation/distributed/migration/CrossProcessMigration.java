@@ -130,8 +130,8 @@ public class CrossProcessMigration implements AutoCloseable, MigrationRecovery.C
     private final        Map<UUID, Attempt>    attempts              = new ConcurrentHashMap<>();
     // Ended attempts whose callers are still being told
     private final        java.util.Set<Attempt> concluding           = ConcurrentHashMap.newKeySet();
-    // Threads in a stop() that a caller's callback made: what they are telling is not told until that stop() returns
-    private final        java.util.Set<Thread>  stoppingFromCallback = ConcurrentHashMap.newKeySet();
+    // Threads in a stop() that a teller made (Attempt.tellers): what they are to tell is not told until it returns
+    private final        java.util.Set<Thread>  stoppingTellers      = ConcurrentHashMap.newKeySet();
     // Set by stop(): no migration is accepted after it
     private volatile     boolean               stopped;
     private volatile     Thread                cleanupThread;
@@ -252,8 +252,10 @@ public class CrossProcessMigration implements AutoCloseable, MigrationRecovery.C
     /**
      * Stop accepting migrations, end the ones that have not finished, and stop the controller and cleanup scheduler.
      * The controller is stopped once it has no event to evaluate. This waits up to two seconds for that, and not at all
-     * when a callback of a migration's future made the call, since the callback may be running on that very event. Past
-     * that it returns, and a thread of its own stops the controller when the event has returned.
+     * where the wait could not end: called from a callback of a migration's future, from an event of the controller or a
+     * listener callback made on its thread, or from a listener callback that hears an event being posted, which is made
+     * under the lock of the controller's queue. Past that it returns, and a thread of its own stops the controller when
+     * it has nothing left to evaluate.
      * <p>
      * A migration that has not started never runs: its future fails {@code COORDINATOR_STOPPED} and its request id is
      * free. One that is running cannot be interrupted: this method waits for it, five seconds or
@@ -264,28 +266,30 @@ public class CrossProcessMigration implements AutoCloseable, MigrationRecovery.C
      * <p>
      * It also waits, within the same bound, for the futures of an ended migration to have been completed. It does not
      * wait for that when a callback of one of those futures is what called it: the migration's other futures complete
-     * when the callback returns. Nor does such a call wait for a migration whose own callback is in stop() too.
+     * when the callback returns. Nor when the migration's own event called it: that one is not given up, and its callers
+     * get its real result as the event goes on, after this has returned. Neither call waits for a migration whose own
+     * callback or event is in stop() too.
      */
     public void stop() {
         var thread = Thread.currentThread();
-        var fromCallback = Stream.concat(attempts.values().stream(), concluding.stream())
-                                 .anyMatch(attempt -> attempt.tellers.contains(thread));
+        var fromTeller = Stream.concat(attempts.values().stream(), concluding.stream())
+                               .anyMatch(attempt -> attempt.tellers.contains(thread));
         // Said before anything is waited for, so of two such calls at least one sees the other
-        var entered = fromCallback && stoppingFromCallback.add(thread);
+        var entered = fromTeller && stoppingTellers.add(thread);
         try {
-            end(fromCallback);
+            end(fromTeller);
         } finally {
             if (entered) {
-                stoppingFromCallback.remove(thread);
+                stoppingTellers.remove(thread);
             }
         }
     }
 
-    private void end(boolean fromCallback) {
+    private void end(boolean fromTeller) {
         stopped = true;
-        endAttempts(fromCallback);
-        // a callback may be running on the event it would wait for
-        stopController(fromCallback ? 0 : controllerStopWaitNs);
+        endAttempts(fromTeller);
+        // No wait where it could not end. A callback on another thread may still be what an event is waiting for
+        stopController(fromTeller || controller.isHeldUpByThisThread() ? 0 : controllerStopWaitNs);
         // Luciferase-77tn: Shutdown cleanup scheduler
         if (cleanupScheduler != null) {
             cleanupScheduler.shutdown();
@@ -382,6 +386,16 @@ public class CrossProcessMigration implements AutoCloseable, MigrationRecovery.C
         }
 
         /**
+         * Whether the controller cannot get on while the calling thread waits for it: the thread is running one of its
+         * events, or a listener callback made where one runs, or is posting one, which listeners hear of under the
+         * queue's lock. {@code tick.ControllerThreads} is not used: it takes a thread of another controller's events that
+         * has this one bound for one of this one's, and {@link #migrate} leaves its caller bound to this one.
+         */
+        private boolean isHeldUpByThisThread() {
+            return isCalledFromEvent() || queueLock instanceof ReentrantLock lock && lock.isHeldByCurrentThread();
+        }
+
+        /**
          * Whether nothing is queued or being evaluated. Each event is counted when it is posted and once more when it is
          * over, and a blocking call is an event of its own, so a blocked event is still counted. When an event has ended
          * or failed its own code is over, finally blocks included, and what it posts has been counted. The events that
@@ -436,7 +450,8 @@ public class CrossProcessMigration implements AutoCloseable, MigrationRecovery.C
         // Completed once the callers' futures have been completed from the answer. The answer itself wakes a waiter
         // first and completes the callers' futures after, so stop() waits for this instead
         final CompletableFuture<Void>            told = new CompletableFuture<>();
-        // The threads completing callers' futures of this attempt now: one of their callbacks may call stop()
+        // The threads that are running this migration's event or completing its callers' futures: a stop() that one of
+        // them makes, from the event or from a callback, returns before those callers have all been told
         final java.util.Set<Thread>              tellers = ConcurrentHashMap.newKeySet();
         volatile CrossProcessMigrationEntity     entity;
         // Answers an attempt that is abandoned if its own result cannot be built: made with the attempt, because one
@@ -457,7 +472,7 @@ public class CrossProcessMigration implements AutoCloseable, MigrationRecovery.C
         }
     }
 
-    private void endAttempts(boolean fromCallback) {
+    private void endAttempts(boolean fromTeller) {
         for (var attempt : attempts.values()) {
             if (!attempt.outcome.isDone()) {
                 abandon(attempt, GiveUp.STOPPED);  // if it has not started
@@ -466,11 +481,11 @@ public class CrossProcessMigration implements AutoCloseable, MigrationRecovery.C
         // What is left is running, or has ended and is being recorded or told
         var unfinished = new java.util.HashSet<>(attempts.values());
         unfinished.addAll(concluding);
-        // If a callback of one of these futures called us, it is told when that callback returns, not before. The same
-        // goes for one whose own callback is in stop(), and two such calls must not wait for each other
+        // If the event of one of these, or a callback of one of its futures, called us, it is told when that goes on, not
+        // before. The same goes for one whose own teller is in stop(), and two such calls must not wait for each other
         var thread = Thread.currentThread();
         unfinished.removeIf(attempt -> attempt.tellers.contains(thread)
-                                       || fromCallback && !Collections.disjoint(attempt.tellers, stoppingFromCallback));
+                                       || fromTeller && !Collections.disjoint(attempt.tellers, stoppingTellers));
         try {
             CompletableFuture.allOf(unfinished.stream().map(a -> a.told).toArray(CompletableFuture[]::new))
                              .get(stopWaitMs, TimeUnit.MILLISECONDS);
@@ -790,6 +805,7 @@ public class CrossProcessMigration implements AutoCloseable, MigrationRecovery.C
                 this::walClearFor
             );
             entity.gate = attempt.gate;
+            entity.tellers = attempt.tellers;
             attempt.entity = entity;
 
             if (stopped) {
@@ -1365,6 +1381,8 @@ public class CrossProcessMigration implements AutoCloseable, MigrationRecovery.C
         // Shared with the coordinator's entry for this migration, which closes it to stop the migration running.
         // Set before the start; fields are used directly because a call on an entity is an event
         AtomicInteger                                     gate = new AtomicInteger(GATE_WAITING);
+        // Shared with the coordinator's entry too: holds the thread of the migration's event while it runs
+        java.util.Set<Thread>                             tellers = ConcurrentHashMap.newKeySet();
         // What the caller is answered with if the result cannot be built as the migration ends, or a refusal cannot be
         // made: built with the entity, before the lock is taken, so that completing with one of them then allocates no
         // result. Package-private for the tests
@@ -1482,8 +1500,17 @@ public class CrossProcessMigration implements AutoCloseable, MigrationRecovery.C
          * Start the migration state machine.
          */
         public void startMigration() {
-            currentState = State.ACQUIRING_LOCK;
-            acquireLock();
+            // The callers are told from this event: a stop() made anywhere in it must not wait for that
+            var thread = Thread.currentThread();
+            var entered = tellers.add(thread);
+            try {
+                currentState = State.ACQUIRING_LOCK;
+                acquireLock();
+            } finally {
+                if (entered) {
+                    tellers.remove(thread);
+                }
+            }
         }
 
         /**
