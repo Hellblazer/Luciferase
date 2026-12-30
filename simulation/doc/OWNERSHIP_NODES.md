@@ -76,11 +76,20 @@ intervals also set how soon a silent node is taken for gone, so machines that ar
 
 ## Run it
 
-On machine `i`:
+On machine `i`, for the first start of a world:
 
 ```bash
-JAVA_OPTS=-Xmx2g ./ownership-node run world 0
+JAVA_OPTS=-Xmx2g ./ownership-node run world 0 mode=form
 ```
+
+Each start has to say which it is; a node does not work it out from its directory:
+
+| Option | The start |
+| --- | --- |
+| `mode=form` | the first of a new world, and again of a node whose first start ended before its log had started |
+| `mode=resume` | of a node that kept its directory: `blocks`, `blocks.consensus`, `view.votes` and `identity` |
+| `mode=join` | of a node whose block store has been set aside; it gets the log from the others |
+| `others-stopped=N` | with `resume` or `join`, after all the nodes have stopped: node `N` starts the view again |
 
 The order does not matter: the nodes ask the first one until it answers. A node gives up if one of the steps to a
 running world takes longer than `starts=SECONDS` (120). For a run of days, start it as a service, or with `nohup`, so
@@ -101,17 +110,49 @@ was chosen has no say in it, also when it is back, and if one more goes in that 
 one is back. The next committee is chosen while the present one is in office, so a line that was there before the node
 came back says nothing about the committee that follows.
 
-To take a node out, send it TERM, or KILL for a crash. It may be started again with the same command, and is then the
-same member with the blocks and the view votes it had (`blocks` and `view.votes` in its directory). Never start a node
-from an older copy of its directory. A second process on the same directory does not start, since the first holds a
-lock on `identity/lock`, and a node whose records and block store disagree on whether it has run before refuses to
-start. Wait until the others have left it out: the last `view` line of their records no
-longer names it. A node that is left out again soon after it came back joins again by itself if they tell it, as
-below, and otherwise has to be started once more. Without a `lease`, entities that had never changed nodes are lost
-when the node that created them stops, since the log does not know of them. An entity whose state a stopped node still
-has to send then stands still until that node comes back. If all nodes have stopped, prepare a new world. A world that
-ran with Delos 0.5.3 or earlier cannot be run again, since its block stores are refused. Delos has no rolling upgrade:
-all nodes change version together.
+To take a node out, send it TERM, or KILL for a crash. Wait until the others have left it out: the last `view` line of
+their records no longer names it. Then start it again with `mode=resume`:
+
+```bash
+./ownership-node run world 3 mode=resume
+```
+
+It is the same member with the blocks, consensus keys and view votes it had. It refuses to start if one of them is not
+there, and `mode=form` or `mode=join` is refused while a block store is there. Never start a node from an older copy of
+its directory, and never one that has lost `view.votes`: it can vote against what it voted before. A second process on
+the same directory does not start, since the first holds a lock on `identity/lock`. A node that is left out again soon
+after it came back joins again by itself if they tell it, as below, and otherwise has to be started once more. Without a
+`lease`, entities that had never changed nodes are lost when the node that created them stops, since the log does not
+know of them. An entity whose state a stopped node still has to send then stands still until that node comes back. A
+world that ran with Delos 0.5.3 or earlier cannot be run again, since its block stores are refused. Delos has no rolling
+upgrade: all nodes change version together.
+
+**A node whose store has to go.** A node whose records say `behindTheStores` cannot get the blocks it lacks from the
+others any more, and nothing in it removes its store: that is for a person to do, one node at a time. The same holds for
+a node that has lost or damaged `blocks` or `blocks.consensus` (the two belong together). Stop it, wait until the others
+have left it out, move both aside and join it:
+
+```bash
+mkdir world/node-3/set-aside && mv world/node-3/blocks world/node-3/blocks.consensus world/node-3/set-aside/
+./ownership-node run world 3 mode=join
+```
+
+Keep `identity` and `view.votes`. Delos's recovery guide (`DISASTER_RECOVERY.md`, S-01) has the rules. A node whose
+records say `halted` is one for the same guide.
+
+**When all nodes have stopped**, run each with `others-stopped=N`, the same `N` on all of them, a node that kept its
+store. Node `N` starts the view and the others join it. A node that lost its store is run with `mode=join`, the others
+with `mode=resume`:
+
+```bash
+./ownership-node run world 0 mode=join others-stopped=1
+./ownership-node run world 1 mode=resume others-stopped=1
+```
+
+Give `others-stopped` for that start only. A node started with it while the others run asks only node `N`, and node `N`
+started with it then starts a view of its own.
+This brings back the group and its log. The entities were in the memory of the processes, so the world does not come
+back as it was; to measure, prepare a new one. The full stop has been run with `animal-node` and not with these nodes.
 
 The others may also vote out a node that runs but has not answered them for a while. If it asks them, they tell it, and
 it joins them with a new view while its log goes on; its records get a `votedOut` line. It has three attempts of 60
@@ -125,8 +166,8 @@ epochs.
 
 The nodes leave a stopped one out by a vote on the view, which with four nodes needs three of them. Once the others
 have voted on a view without the stopped ones and are too few to install it, they say `The view cannot change` in
-their logs and take nobody back, not even the stopped nodes when they are started again. Stop all nodes and prepare a
-new world. How many of five or more nodes may stop together is not established here. Delos's recovery guide (S-03a,
+their logs and take nobody back, not even the stopped nodes when they are started again. Stop all nodes; then either
+resume them as above or prepare a new world. How many of five or more nodes may stop together is not established here. Delos's recovery guide (S-03a,
 "A Group That Has Lost Too Many Voters") has the steps for keeping the log, which have not been tried with these nodes.
 
 ### Move regions
