@@ -27,7 +27,7 @@
         <grpc.version>1.77.0</grpc.version>
         <protobuf.version>4.28.3</protobuf.version>
         <javafx.version>${java.target.version}</javafx.version>
-        <prime-mover.version>1.1.0</prime-mover.version>
+        <prime-mover.version>1.2.0</prime-mover.version>
         <delos.version>0.5.6</delos.version>
         <jmh.version>1.37</jmh.version>
         <lwjgl.version>3.3.6</lwjgl.version>

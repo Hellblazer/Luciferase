@@ -321,10 +321,6 @@ public class CrossProcessMigration implements AutoCloseable, MigrationRecovery.C
             evaluated.incrementAndGet();
         }
 
-        private boolean isRunning() {
-            return running.get();
-        }
-
         /** Called by an event that is about to throw, on its own thread. */
         private void threw() {
             lastThrower = Thread.currentThread();
