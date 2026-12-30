@@ -4,8 +4,11 @@ import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.common.time.TestClock;
 import com.hellblazer.luciferase.lucien.entity.EntityID;
 import com.hellblazer.luciferase.simulation.tick.EventEnds;
+import com.hellblazer.primeMover.annotations.Entity;
 import com.hellblazer.primeMover.api.EventListener;
+import com.hellblazer.primeMover.api.Kronos;
 import com.hellblazer.primeMover.controllers.RealTimeController;
+import com.hellblazer.primeMover.runtime.Kairos;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Tag;
@@ -868,6 +871,152 @@ class BucketSchedulerEventDrivenTest {
         assertThat(returned.await(HANG_GUARD.toSeconds(), TimeUnit.SECONDS)).as("shutdown() held the controller")
                                                                            .isTrue();
         assertThat(checkpointed).isEmpty();
+    }
+
+    /** An event of a caller's own which blocks: {@code before} runs while it is blocked, {@code after} once resumed. */
+    @Entity
+    public static class Blocker {
+        public void hold(Runnable before) {
+            before.run();
+        }
+
+        public void blockThen(Runnable before, Runnable after) {
+            this.hold(before); // due now, so it runs before the sleep ends
+            Kronos.blockingSleep(TimeUnit.MILLISECONDS.toNanos(1));
+            after.run();
+        }
+    }
+
+    /**
+     * An event that blocked before the scheduler was built started unseen, and resumes on a thread no start was heard
+     * on. shutdown() made there knows it for the controller's and does not wait for a poll that cannot run.
+     */
+    @Test
+    void shutdownInAnEventThatBlockedBeforeTheSchedulerWasBuiltDoesNotWaitForItsPoll() throws Exception {
+        scheduler.shutdown();
+        scheduler = null;
+        var built = new AtomicReference<BucketScheduler<TestEntityID, TestEntityState>>();
+        var held = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var returned = new CountDownLatch(1);
+        var blocker = new Blocker();
+        controller.start();
+        try {
+            controller.submit(() -> blocker.blockThen(() -> {
+                held.countDown();
+                hold(release);
+            }, () -> {
+                built.get().start(); // queues the first poll, which runs only once this event has returned
+                built.get().shutdown();
+                returned.countDown();
+            }));
+            assertThat(held.await(HANG_GUARD.toSeconds(), TimeUnit.SECONDS)).as("the event did not block").isTrue();
+            built.set(newScheduler(processed::add));
+            built.get().setStopWaitForTesting(HANG_GUARD.multipliedBy(2));
+        } finally {
+            release.countDown();
+        }
+
+        assertThat(returned.await(HANG_GUARD.toSeconds(), TimeUnit.SECONDS)).as("shutdown() held the controller")
+                                                                           .isTrue();
+        assertThat(checkpointed).isEmpty();
+    }
+
+    /**
+     * An event of another controller that has bound this one to build a scheduler is not taken for an event of this one
+     * once it has returned: shutdown() in a later event of the other controller waits for the queued poll.
+     */
+    @Test
+    void shutdownInALaterEventOfAnotherControllerWaitsForTheQueuedPoll() throws Exception {
+        scheduler.shutdown();
+        scheduler = null;
+        var other = new RealTimeController("EventDrivenTestOther");
+        var built = new AtomicReference<BucketScheduler<TestEntityID, TestEntityState>>();
+        var builtOn = new AtomicReference<Thread>();
+        var shutOn = new AtomicReference<Thread>();
+        var waited = new AtomicLong();
+        var held = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var returned = new CountDownLatch(1);
+        var bound = Duration.ofMillis(500);
+        controller.start();
+        other.start();
+        try {
+            controller.submit(() -> {
+                held.countDown();
+                hold(release); // the poll queued behind this one cannot run
+            });
+            assertThat(held.await(HANG_GUARD.toSeconds(), TimeUnit.SECONDS)).isTrue();
+            other.submit(() -> {
+                builtOn.set(Thread.currentThread());
+                Kairos.setController(controller);
+                built.set(newScheduler(processed::add));
+                built.get().setStopWaitForTesting(bound);
+            });
+            other.submit(() -> {
+                shutOn.set(Thread.currentThread());
+                built.get().start();
+                var from = System.nanoTime();
+                built.get().shutdown();
+                waited.set(System.nanoTime() - from);
+                returned.countDown();
+            });
+
+            assertThat(returned.await(HANG_GUARD.toSeconds(), TimeUnit.SECONDS)).isTrue();
+            assertThat(shutOn.get()).as("the premise: both events ran on one thread").isSameAs(builtOn.get());
+            // A lower bound: a shutdown that waited for the poll took at least the wait it was given
+            assertThat(waited.get()).as("shutdown() did not wait for the queued poll")
+                                    .isGreaterThanOrEqualTo(bound.toNanos());
+        } finally {
+            release.countDown();
+            other.close();
+        }
+    }
+
+    /**
+     * Today's limit: while an event of another controller has this one bound, and no event of this one has started on
+     * its thread, shutdown() there is taken for one on this controller's thread and does not wait for the queued poll.
+     */
+    @Test
+    void shutdownInAnotherControllersEventThatHasThisOneBoundDoesNotWaitForTheQueuedPoll() throws Exception {
+        scheduler.shutdown();
+        scheduler = null;
+        var other = new RealTimeController("EventDrivenTestOther");
+        var held = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var returned = new CountDownLatch(1);
+        controller.start();
+        other.start();
+        try {
+            controller.submit(() -> {
+                held.countDown();
+                hold(release); // the poll queued behind this one cannot run
+            });
+            assertThat(held.await(HANG_GUARD.toSeconds(), TimeUnit.SECONDS)).isTrue();
+            other.submit(() -> {
+                Kairos.setController(controller);
+                var built = newScheduler(processed::add);
+                built.setStopWaitForTesting(HANG_GUARD.multipliedBy(2));
+                built.start();
+                built.shutdown();
+                returned.countDown();
+            });
+
+            assertThat(returned.await(HANG_GUARD.toSeconds(), TimeUnit.SECONDS)).as("shutdown() waited for the poll")
+                                                                               .isTrue();
+            assertThat(checkpointed).as("the poll was still queued").isEmpty();
+        } finally {
+            release.countDown();
+            other.close();
+        }
+    }
+
+    private static void hold(CountDownLatch release) {
+        try {
+            release.await(HANG_GUARD.toSeconds(), TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
     }
 
 }

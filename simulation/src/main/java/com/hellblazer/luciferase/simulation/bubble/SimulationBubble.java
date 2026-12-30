@@ -115,6 +115,9 @@ public class SimulationBubble {
     private final SimulationBubbleEntity   entity;
     private final Clock                    wallClock;   // the time the controller runs on
     private final ControllerTime           controllerTime;
+    // The simulated time the run's latest tick was posted at. The controller's own time does not say: an event of a
+    // caller's own moves it back to now while the tick is still queued
+    private volatile long                  nextTickAt;
     private final ReentrantLock            tickLock = new ReentrantLock(); // held over the work of every tick
     private       boolean                  shutDown;    // guarded by this: shutdown() was called
     private       volatile Clock           clock = Clock.system();
@@ -270,6 +273,7 @@ public class SimulationBubble {
         var previous = Kairos.queryController();
         Kairos.setController(controller);
         try {
+            nextTickAt = controller.getCurrentTime();
             entity.physicsTick(run);
         } finally {
             Kairos.setController(previous);
@@ -317,7 +321,7 @@ public class SimulationBubble {
      * <p>
      * The controller is stopped while no tick is being evaluated, as its {@code stop()} does not wait for one
      * ({@link EventChain}): once the stopped run's last tick has been evaluated, or while no event is being evaluated
-     * and the queued tick is more than a second off by the controller's time, which the stop then drops. This waits up
+     * and the queued tick is not due for more than a second, which the stop then drops. This waits up
      * to two seconds for the first, after {@link #stop()} has waited up to two seconds for a tick in flight. Where
      * neither holds by then, as with a tick interval of a few seconds or a tick still running, a thread of its own
      * stops the controller when one does.
@@ -366,7 +370,7 @@ public class SimulationBubble {
      * interval, so that stopping the controller drops that tick and leaves none running.
      */
     private boolean nextTickFarOff() {
-        return evaluating.get() == null && controllerTime.ahead(controller) > TimeUnit.SECONDS.toNanos(1);
+        return evaluating.get() == null && controllerTime.until(nextTickAt) > TimeUnit.SECONDS.toNanos(1);
     }
 
     /**
@@ -689,6 +693,7 @@ public class SimulationBubble {
 
             // Schedule next tick (recursive event scheduling)
             Kronos.sleep(frameRateNs);
+            nextTickAt = controller.getCurrentTime();
             this.physicsTick(run);
         }
     }

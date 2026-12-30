@@ -1230,6 +1230,23 @@ class SimulationBubbleTest {
         return stops;
     }
 
+    /**
+     * An event of a caller's own moves the controller's time back to now. The queued tick is an hour off all the same,
+     * and shutdown() stops the controller without waiting for it.
+     */
+    @Test
+    void shutdownStopsTheControllerOfAFarOffTickAfterACallersEvent() throws Exception {
+        var stops = startWithAFarOffTick();
+        var controller = simulation.getController();
+        var ran = EventEnds.of(controller);
+        controller.submit(() -> { });
+        ran.await();
+
+        simulation.shutdown();
+
+        assertEquals(1, stops.get(), "the controller was not stopped by the time shutdown() returned");
+    }
+
     /** An event that has blocked is no longer being evaluated: nothing holds the stop back. */
     @Test
     void shutdownStopsTheControllerAtOnceUnderABlockedEventAndAFarOffTick() throws Exception {

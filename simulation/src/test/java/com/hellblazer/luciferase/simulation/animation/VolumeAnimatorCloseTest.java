@@ -3,6 +3,7 @@ package com.hellblazer.luciferase.simulation.animation;
 import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.simulation.tick.EventEnds;
 import com.hellblazer.primeMover.api.Controller;
+import com.hellblazer.primeMover.controllers.RealTimeController;
 import com.hellblazer.primeMover.runtime.Kairos;
 import org.junit.jupiter.api.Test;
 
@@ -362,6 +363,23 @@ class VolumeAnimatorCloseTest {
             assertSame(controller, bound.get(), "close() took the binding from the event that called it");
         } finally {
             Kairos.setController(null); // the constructor bound it here
+        }
+    }
+
+    /** close() takes off the binding to its own controller only. */
+    @Test
+    void closeLeavesAnotherControllersBindingAlone() throws Exception {
+        var animator = new VolumeAnimator("va-others-binding-" + System.nanoTime());
+        var other = new RealTimeController("va-others-binding");
+        try {
+            Kairos.setController(other);
+
+            animator.close();
+
+            assertSame(other, Kairos.queryController());
+        } finally {
+            Kairos.setController(null);
+            other.close();
         }
     }
 
