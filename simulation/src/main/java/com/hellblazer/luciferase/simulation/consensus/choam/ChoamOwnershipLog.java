@@ -191,6 +191,13 @@ public final class ChoamOwnershipLog implements NodeLog, ClusterExecutor {
         }
     }
 
+    private void failUnderLock(long at, Throwable e) {
+        under(() -> {
+            fail(at, e);
+            return null;
+        });
+    }
+
     private <T> T under(Supplier<T> action) {
         lock.lock();
         try {
@@ -205,24 +212,26 @@ public final class ChoamOwnershipLog implements NodeLog, ClusterExecutor {
         return at -> {
             var file = directory.resolve("ownership-" + at.longValue() + "-" + files.getAndIncrement() + ".gz");
             var written = false;
-            lock.lock();
             try {
-                if (failed) {
-                    throw new IllegalStateException("The log has failed; no checkpoint of its state is written");
-                }
+                // the state is read under the lock, and written without it
+                var bytes = under(() -> {
+                    if (failed) {
+                        throw new IllegalStateException("The log has failed; no checkpoint of its state is written");
+                    }
+                    return state.checkpoint();
+                });
                 try (var out = new GZIPOutputStream(Files.newOutputStream(file))) {
-                    out.write(state.checkpoint());
+                    out.write(bytes);
                 }
                 written = true;
                 return file.toFile();
             } catch (IOException e) {
-                fail(at.longValue(), e);
+                failUnderLock(at.longValue(), e);
                 throw new UncheckedIOException(e);
             } catch (RuntimeException | Error e) {
-                fail(at.longValue(), e);
+                failUnderLock(at.longValue(), e);
                 throw e;
             } finally {
-                lock.unlock();
                 if (!written) {
                     delete(file);
                 }
@@ -239,10 +248,7 @@ public final class ChoamOwnershipLog implements NodeLog, ClusterExecutor {
                 checkpoint.assemble(file.toFile());
                 restore(Files.readAllBytes(file), at);
             } catch (Throwable e) {
-                under(() -> {
-                    fail(at, e);
-                    return null;
-                });
+                failUnderLock(at, e);
             } finally {
                 delete(file);
             }
