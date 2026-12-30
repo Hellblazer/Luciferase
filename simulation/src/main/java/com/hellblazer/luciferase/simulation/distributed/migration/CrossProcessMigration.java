@@ -21,8 +21,9 @@ import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.simulation.bubble.EnhancedBubble;
 import com.hellblazer.luciferase.simulation.bubble.MutationLocks;
 import com.hellblazer.primeMover.annotations.Entity;
+import com.hellblazer.primeMover.api.Event;
+import com.hellblazer.primeMover.api.EventListener;
 import com.hellblazer.primeMover.controllers.RealTimeController;
-import com.hellblazer.primeMover.runtime.EventImpl;
 import com.hellblazer.primeMover.runtime.Kairos;
 import javax.vecmath.Point3d;
 import org.slf4j.Logger;
@@ -298,45 +299,45 @@ public class CrossProcessMigration implements AutoCloseable, MigrationRecovery.C
         return controller.isRunning();
     }
 
-    /** A controller that knows whether it has evaluated everything posted to it. */
+    /** A controller that knows whether it has anything left to evaluate. */
     private static final class MigrationController extends RealTimeController {
-        private final AtomicInteger posted = new AtomicInteger();
-        private final AtomicInteger evaluated = new AtomicInteger(); // evaluations that returned, resumptions included
-        private final AtomicInteger thrown = new AtomicInteger(); // events that threw, which are not evaluated to the end
-        private volatile Thread     lastThrower;
+        private final AtomicInteger unfinished = new AtomicInteger(); // posted, and not yet ended, failed or cancelled
 
         private MigrationController() {
             super("CrossProcessMigration");
-        }
+            // Only the count: a listener takes no lock and calls no event method
+            addEventListener(new EventListener() {
+                @Override
+                public void posted(Event event, long time) {
+                    unfinished.incrementAndGet();
+                }
 
-        @Override
-        public void post(EventImpl event) {
-            posted.incrementAndGet();
-            super.post(event);
-        }
+                @Override
+                public void ended(Event event, long time) {
+                    unfinished.decrementAndGet();
+                }
 
-        @Override
-        protected void recordEvent(EventImpl event) {
-            super.recordEvent(event);
-            evaluated.incrementAndGet();
-        }
+                @Override
+                public void failed(Event event, Throwable failure, long time) {
+                    unfinished.decrementAndGet();
+                }
 
-        /** Called by an event that is about to throw, on its own thread. */
-        private void threw() {
-            lastThrower = Thread.currentThread();
-            thrown.incrementAndGet();
+                @Override
+                public void cancelled(Event event, long time) {
+                    unfinished.decrementAndGet();
+                }
+            });
         }
 
         /**
-         * Whether nothing is queued or being evaluated: an event is counted only once its evaluation is over, and one
-         * that threw is over once its thread has ended. Events run one at a time, so only the last thrower can still be
-         * running. An event that blocks is posted again to resume it, and {@link #getTotalEvents()} counts it once,
-         * so it is every evaluation that is counted here.
+         * Whether nothing is queued or being evaluated. Each event is counted when it is posted and once more when it is
+         * over, and a blocking call is an event of its own, so a blocked event is still counted. When an event has ended
+         * or failed its own code is over, finally blocks included, and what it posts has been counted. The events that
+         * stop() drops are not reported, so a stopped controller reads idle whatever the count; this one is not started
+         * again.
          */
         private boolean isIdle() {
-            var over = evaluated.get() + thrown.get();
-            var thrower = lastThrower; // read after the count, which its increment follows
-            return !running.get() || (over >= posted.get() && (thrower == null || !thrower.isAlive()));
+            return !isRunning() || unfinished.get() == 0;
         }
     }
 
@@ -692,7 +693,6 @@ public class CrossProcessMigration implements AutoCloseable, MigrationRecovery.C
                 pending -> pendingWal.put(pending.transactionId(), pending),
                 this::walClearFor
             );
-            entity.threw = controller::threw;
             entity.gate = attempt.gate;
             attempt.entity = entity;
 
@@ -1277,9 +1277,6 @@ public class CrossProcessMigration implements AutoCloseable, MigrationRecovery.C
         // Package-private seam: runs as the result of the migration is about to be built; set before the start
         Runnable                                          beforeResult = () -> {
         };
-        // Told when the migration's event throws; set before the start, like the gate
-        Runnable                                          threw = () -> {
-        };
         // Luciferase-0frcy.31/.32: transaction start time, captured ONCE when the lock is
         // acquired and never overwritten. Used for the total-2PC timeout guard in abort() and
         // for the end-to-end totalLatency metric in commit(), both of which previously measured
@@ -1389,13 +1386,8 @@ public class CrossProcessMigration implements AutoCloseable, MigrationRecovery.C
          * Start the migration state machine.
          */
         public void startMigration() {
-            try {
-                currentState = State.ACQUIRING_LOCK;
-                acquireLock();
-            } catch (RuntimeException | Error e) {
-                threw.run(); // the controller does not count an event that throws
-                throw e;
-            }
+            currentState = State.ACQUIRING_LOCK;
+            acquireLock();
         }
 
         /**

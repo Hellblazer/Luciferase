@@ -21,6 +21,7 @@ import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
 import com.hellblazer.luciferase.common.time.TestClock;
+import com.hellblazer.luciferase.simulation.tick.EventEnds;
 import com.hellblazer.primeMover.annotations.Entity;
 import com.hellblazer.primeMover.api.Controller;
 import com.hellblazer.primeMover.controllers.RealTimeController;
@@ -235,25 +236,23 @@ class CrossProcessMigrationEndingTest {
         migration.setStopWaitForTesting(0);
         var inAdd = new CountDownLatch(1);
         var release = new CountDownLatch(1);
-        var eventThread = new AtomicReference<Thread>();
-        b.onAdd = () -> {
-            eventThread.set(Thread.currentThread());
-            block(inAdd, release);
-        };
+        b.onAdd = () -> block(inAdd, release);
         var uncaught = new CopyOnWriteArrayList<Throwable>();
         var previous = Thread.getDefaultUncaughtExceptionHandler();
         Thread.setDefaultUncaughtExceptionHandler((thread, thrown) -> uncaught.add(thrown));
         try {
             var future = migration.migrate(UUID.randomUUID(), ENTITY, a, b);
             assertTrue(inAdd.await(60, TimeUnit.SECONDS));
+            var ends = EventEnds.of(Kairos.getController());
             try {
                 migration.stop();
                 assertUnknown(future, MigrationResult.OUTCOME_UNKNOWN_STOPPED);
             } finally {
                 release.countDown();
             }
-            assertTrue(eventThread.get().join(java.time.Duration.ofSeconds(60)), "the event ran to its end");
+            ends.await();
 
+            assertEquals(List.of(), ends.failures(), "the event ran to its end without throwing");
             assertEquals(List.of(), uncaught);
         } finally {
             Thread.setDefaultUncaughtExceptionHandler(previous);
@@ -318,6 +317,21 @@ class CrossProcessMigrationEndingTest {
         migration.stop();
 
         assertFalse(migration.isControllerRunningForTesting());
+    }
+
+    /** A cancelled event is never evaluated, and is nothing the controller still has to do. */
+    @Test
+    void theControllerIsIdleOnceItsQueuedEventIsCancelled() {
+        holdStarts();
+        migration.migrate(UUID.randomUUID(), ENTITY, a, b);
+        var controller = (RealTimeController) Kairos.getController();
+        var queued = controller.eventOf(TimeUnit.HOURS.toNanos(1), () -> new Asker().ask(() -> {
+        }));
+        assertFalse(isIdle(controller), "an event is queued");
+
+        queued.cancel();
+
+        assertTrue(isIdle(controller));
     }
 
     /** A blocking call posts its caller a second time, to resume it, and getTotalEvents() counts that event once. */

@@ -5,12 +5,15 @@ import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.AppenderBase;
 import com.hellblazer.luciferase.common.time.TestClock;
+import com.hellblazer.luciferase.simulation.tick.EventEnds;
+import com.hellblazer.primeMover.runtime.Kairos;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.slf4j.LoggerFactory;
 
+import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
@@ -44,7 +47,7 @@ class CrossProcessMigrationUnbuildableResultTest {
 
     private final AtomicReference<CrossProcessMigration.CrossProcessMigrationEntity> started    = new AtomicReference<>();
     private final AtomicInteger                                                      starts     = new AtomicInteger();
-    private final CountDownLatch                                                     propagated = new CountDownLatch(1);
+    private final AtomicReference<EventEnds>                                         ends       = new AtomicReference<>();
 
     private TestClock             clock;
     private CrossProcessMigration migration;
@@ -121,7 +124,7 @@ class CrossProcessMigrationUnbuildableResultTest {
 
             assertSame(started.get().unbuiltFailure, result, "the result made before the migration ran");
             assertEquals("INTERNAL_ERROR", result.reason());
-            assertTrue(propagated.await(30, TimeUnit.SECONDS), "the Error still leaves the migration's event");
+            assertTheErrorLeftTheEvent();
         }
         assertEntityAt(source, destination);
         assertEquals(0, destination.addCalls.get());
@@ -273,11 +276,7 @@ class CrossProcessMigrationUnbuildableResultTest {
         migration.setEntityStarterForTesting(entity -> {
             starts.incrementAndGet();
             started.set(entity);
-            var counted = entity.threw;
-            entity.threw = () -> {
-                counted.run();
-                propagated.countDown();
-            };
+            ends.set(EventEnds.of(Kairos.getController()));  // the migration's controller, before its one event
             beforeTheStart.accept(entity);
             entity.startMigration();
         });
@@ -288,8 +287,14 @@ class CrossProcessMigrationUnbuildableResultTest {
         assertFalse(other.holds(ENTITY), "and only there");
     }
 
+    private void assertTheErrorLeftTheEvent() throws InterruptedException {
+        ends.get().await();
+        assertEquals(List.of(AssertionError.class), ends.get().failures().stream().map(Object::getClass).toList(),
+                     "the Error still leaves the migration's event");
+    }
+
     private void assertEndedWithTheError() throws InterruptedException {
-        assertTrue(propagated.await(30, TimeUnit.SECONDS), "the Error still leaves the migration's event");
+        assertTheErrorLeftTheEvent();
         assertFalse(migration.isEntityLocked(ENTITY), "the entity's lock is released");
         assertEquals(0, metrics.getConcurrentMigrations(), "the migration is no longer counted as running");
     }
