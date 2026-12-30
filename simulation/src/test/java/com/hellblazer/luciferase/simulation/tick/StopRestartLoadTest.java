@@ -27,12 +27,15 @@ import org.slf4j.LoggerFactory;
 
 import javax.vecmath.Point3f;
 import javax.vecmath.Vector3f;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Deque;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Random;
 import java.util.Set;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -49,6 +52,13 @@ class StopRestartLoadTest {
     private static final int CYCLES = 1_000;
 
     private final Map<ch.qos.logback.classic.Logger, Level> levels = new HashMap<>();
+    /** Every controller a test made, closed after it, whether or not it passed: close() ends its threads. */
+    private final Deque<RealTimeController>                 open   = new ArrayDeque<>();
+
+    private RealTimeController closedAfterwards(RealTimeController controller) {
+        open.push(controller);
+        return controller;
+    }
 
     @BeforeEach
     void quiet() {
@@ -61,7 +71,10 @@ class StopRestartLoadTest {
     }
 
     @AfterEach
-    void restore() {
+    void restore() throws Exception {
+        while (!open.isEmpty()) {
+            open.pop().close();
+        }
         levels.forEach(ch.qos.logback.classic.Logger::setLevel);
         Kairos.setController(null);
     }
@@ -102,7 +115,7 @@ class StopRestartLoadTest {
 
     @Test
     void aRealTimeControllerStopsAndRestartsUnderLoad() throws Exception {
-        var controller = new RealTimeController("restart");
+        var controller = closedAfterwards(new RealTimeController("restart"));
         var tally = new LoadTally();
         controller.addEventListener(tally);
         var random = new Random(1);
@@ -134,7 +147,7 @@ class StopRestartLoadTest {
         var random = new Random(2);
         long started = 0, failed = 0, blockedAtClose = 0;
         for (int cycle = 0; cycle < CYCLES; cycle++) {
-            var controller = new RealTimeController("close");
+            var controller = closedAfterwards(new RealTimeController("close"));
             var tally = new LoadTally();
             controller.addEventListener(tally);
             Kairos.setController(controller);
@@ -156,7 +169,7 @@ class StopRestartLoadTest {
 
     @Test
     void aRealTimeControllerIsStoppedFromAListener() throws Exception {
-        var controller = new RealTimeController("from-listener");
+        var controller = closedAfterwards(new RealTimeController("from-listener"));
         var tally = new LoadTally();
         controller.addEventListener(tally);
         var target = new AtomicLong(Long.MAX_VALUE);
@@ -242,7 +255,7 @@ class StopRestartLoadTest {
     void aSimulationBubbleStopsAndRestartsUnderLoad() throws Exception {
         var behavior = new Behavior();
         var simulation = new SimulationBubble(TestBubbleFactory.createTestBubble(20, new Random(42)), behavior, 1L);
-        var controller = simulation.getController();
+        var controller = closedAfterwards(simulation.getController());
         var tally = new LoadTally();
         controller.addEventListener(tally);
         var random = new Random(4);
@@ -288,7 +301,7 @@ class StopRestartLoadTest {
             var interval = cycle % 100 == 99 ? 100_000L : 1L; // some with the next tick far off
             var simulation = new SimulationBubble(TestBubbleFactory.createTestBubble(bubble, new Random(cycle)),
                                                   behavior, interval);
-            var controller = simulation.getController();
+            var controller = closedAfterwards(simulation.getController());
             var tally = new LoadTally();
             controller.addEventListener(tally);
             if (cycle % 3 == 0) {
@@ -315,7 +328,7 @@ class StopRestartLoadTest {
             var behavior = new Behavior();
             var simulation = new SimulationBubble(TestBubbleFactory.createTestBubble(10, new Random(cycle)), behavior,
                                                   1L);
-            var controller = simulation.getController();
+            var controller = closedAfterwards(simulation.getController());
             var tally = new LoadTally();
             controller.addEventListener(tally);
             var shutdown = cycle % 2 == 0;
@@ -353,7 +366,7 @@ class StopRestartLoadTest {
     @Test
     void aVolumeAnimatorStopsAndRestartsItsFramesUnderLoad() throws Exception {
         var animator = new VolumeAnimator("restart");
-        var controller = (RealTimeController) Kairos.queryController();
+        var controller = closedAfterwards((RealTimeController) Kairos.queryController());
         var tally = new LoadTally();
         controller.addEventListener(tally);
         var random = new Random(8);
@@ -380,7 +393,7 @@ class StopRestartLoadTest {
         var random = new Random(9);
         for (int cycle = 0; cycle < CYCLES; cycle++) {
             var animator = new VolumeAnimator("close-" + cycle);
-            var controller = (RealTimeController) Kairos.queryController();
+            var controller = closedAfterwards((RealTimeController) Kairos.queryController());
             var tally = new LoadTally();
             controller.addEventListener(tally);
             var fromListener = cycle % 2 == 1;
@@ -436,7 +449,7 @@ class StopRestartLoadTest {
 
     @Test
     void aBucketSchedulerStopsAndRestartsUnderLoad() throws Exception {
-        var controller = new RealTimeController("scheduler");
+        var controller = closedAfterwards(new RealTimeController("scheduler"));
         var tally = new LoadTally();
         controller.addEventListener(tally);
         var polls = new AtomicLong();
@@ -476,7 +489,7 @@ class StopRestartLoadTest {
     void aNewBucketSchedulerIsShutDownUnderLoadAndFromAListener() throws Exception {
         var random = new Random(11);
         for (int cycle = 0; cycle < CYCLES; cycle++) {
-            var controller = new RealTimeController("scheduler-" + cycle);
+            var controller = closedAfterwards(new RealTimeController("scheduler-" + cycle));
             var tally = new LoadTally();
             controller.addEventListener(tally);
             var polls = new AtomicLong();
@@ -522,7 +535,7 @@ class StopRestartLoadTest {
 
     /**
      * A shutdown or close made on the controller's thread before the chain has had an event run cannot be waited for
-     * there: see how long the call holds the thread, and that everything still ends.
+     * there: the call returns at once, well inside the two seconds it would wait anywhere else, and everything ends.
      */
     @Test
     void aStopFromAnEventBeforeTheFirstFrameOrPoll() throws Exception {
@@ -534,13 +547,13 @@ class StopRestartLoadTest {
             Runnable stop;
             var polls = new AtomicLong();
             if (kind.startsWith("Bucket")) {
-                controller = new RealTimeController("early");
+                controller = closedAfterwards(new RealTimeController("early"));
                 var scheduler = scheduler(controller, polls::incrementAndGet);
                 start = scheduler::start;
                 stop = scheduler::shutdown;
             } else {
                 var animator = new VolumeAnimator("early");
-                controller = (RealTimeController) Kairos.queryController();
+                controller = closedAfterwards((RealTimeController) Kairos.queryController());
                 start = animator::start;
                 stop = animator::close;
             }
@@ -572,6 +585,8 @@ class StopRestartLoadTest {
             Kairos.setController(null);
             out("%s from a listener before the first event of its chain: held the thread %d ms", kind,
                 took.get() / 1_000_000);
+            assertTrue(took.get() < TimeUnit.SECONDS.toNanos(1),
+                       kind + " waited on the controller's own thread for " + took.get() / 1_000_000 + " ms");
         }
     }
 
