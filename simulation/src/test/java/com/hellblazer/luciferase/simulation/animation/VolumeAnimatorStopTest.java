@@ -8,6 +8,7 @@
  */
 package com.hellblazer.luciferase.simulation.animation;
 
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
@@ -36,6 +37,12 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
  * @author hal.hildebrand
  */
 class VolumeAnimatorStopTest {
+
+    /** Prime-Mover 1.1.0's eventLoop() restores the controller bound before it (1.0.6 cleared it): unbind it. */
+    @AfterEach
+    void unbindController() {
+        Kairos.setController(null);
+    }
 
     /**
      * When track() is called before start() (running=false by default),
