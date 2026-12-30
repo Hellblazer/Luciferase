@@ -327,7 +327,7 @@ class StopRestartLoadTest {
     }
 
     @Test
-    @Tag("performance-long")
+    @Tag("performance-long") // 71 s throttled, past the guard; drop the tag once timed well under 60 s on hellmini
     void aSimulationBubbleIsStoppedAndShutDownFromAListener() throws Exception {
         var random = new Random(6);
         for (int cycle = 0; cycle < CYCLES; cycle++) {
@@ -395,7 +395,7 @@ class StopRestartLoadTest {
     }
 
     @Test
-    @Tag("performance-long")
+    @Tag("performance-long") // 173 s throttled, past the guard; drop the tag once timed well under 60 s on hellmini
     void aNewVolumeAnimatorIsClosedUnderLoadAndFromAListener() throws Exception {
         var random = new Random(9);
         for (int cycle = 0; cycle < CYCLES; cycle++) {
