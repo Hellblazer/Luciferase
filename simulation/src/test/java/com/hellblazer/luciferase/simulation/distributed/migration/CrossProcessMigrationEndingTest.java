@@ -402,11 +402,7 @@ class CrossProcessMigrationEndingTest {
      */
     @Test
     void stopOnTheCleanupThreadDoesNotWaitForItself() throws Exception {
-        var field = CrossProcessMigration.class.getDeclaredField("cleanupScheduler");
-        field.setAccessible(true);
-        var cleanup = (ScheduledExecutorService) field.get(migration);
-
-        var interrupted = cleanup.submit(() -> {
+        var interrupted = cleanupScheduler().submit(() -> {
             migration.stop();
             return Thread.currentThread().isInterrupted();
         });
@@ -809,6 +805,198 @@ class CrossProcessMigrationEndingTest {
         assertFalse(told.isDone(), "told with a caller's future pending");
         inHand.complete(future.join());
         assertTrue(told.isDone());
+    }
+
+    /** The event's time starts when stop() has done its waiting: a maintenance pass it waited for is not out of it. */
+    @Test
+    void aMaintenancePassThatStopWaitedForIsNotTakenOutOfTheEventsTime() throws Exception {
+        var bound = 2_000L;
+        migration.setStopWaitForTesting(bound);
+        var inAdd = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var returned = new CountDownLatch(1);
+        var eventMayEnd = new CountDownLatch(1);
+        var stopCalledAt = new AtomicLong();
+        b.onAdd = () -> {
+            block(inAdd, release);
+            stopCalledAt.set(System.nanoTime());
+            migration.stop();
+            block(returned, eventMayEnd);
+        };
+        var future = migration.migrate(ENTITY, a, b);
+        assertTrue(inAdd.await(60, TimeUnit.SECONDS));
+        var passRunning = new CountDownLatch(1);
+        var passMayEnd = new CountDownLatch(1);
+        cleanupScheduler().execute(() -> block(passRunning, passMayEnd));
+        assertTrue(passRunning.await(60, TimeUnit.SECONDS));
+        release.countDown();
+        try {
+            // the pass is held until the caller is answered, or until the whole bound has gone by inside stop()
+            poll(() -> stopCalledAt.get() != 0 && (future.isDone() || System.nanoTime() - stopCalledAt.get()
+                                                                      > TimeUnit.MILLISECONDS.toNanos(bound + 500)));
+            passMayEnd.countDown();
+            assertTrue(returned.await(30, TimeUnit.SECONDS));
+        } finally {
+            passMayEnd.countDown();
+            eventMayEnd.countDown();
+        }
+
+        assertTrue(future.get(30, TimeUnit.SECONDS).success(), "the caller: " + future.join().reason());
+    }
+
+    /**
+     * A call from outside has already told the callers. The event then calls stop() and does not return: the controller
+     * is stopped under it all the same, and not before that call's event has had the bound.
+     */
+    @Test
+    void anEventThatCallsStopAfterAnotherCallAndHangsHasItsControllerStopped() throws Exception {
+        var bound = 500L;
+        migration.setStopWaitForTesting(bound);
+        migration.setControllerStopWaitForTesting(0);
+        var inAdd = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var returned = new CountDownLatch(1);
+        var eventMayEnd = new CountDownLatch(1);
+        var stopCalledAt = new AtomicLong();
+        b.onAdd = () -> {
+            block(inAdd, release);
+            stopCalledAt.set(System.nanoTime());
+            migration.stop();
+            block(returned, eventMayEnd);
+        };
+        var future = migration.migrate(ENTITY, a, b);
+        assertTrue(inAdd.await(60, TimeUnit.SECONDS));
+        try {
+            migration.stop();
+            assertUnknown(future, MigrationResult.OUTCOME_UNKNOWN_STOPPED);
+            var outsideReturned = System.nanoTime();
+            poll(() -> System.nanoTime() - outsideReturned > TimeUnit.MILLISECONDS.toNanos(2 * bound));
+            assertTrue(migration.isControllerRunningForTesting(), "the premise: it is left running under the event");
+
+            release.countDown();
+            assertTrue(returned.await(30, TimeUnit.SECONDS));
+            poll(() -> !migration.isControllerRunningForTesting());
+
+            // a lower bound, which a slow host cannot fail
+            assertTrue(System.nanoTime() - stopCalledAt.get() >= TimeUnit.MILLISECONDS.toNanos(bound),
+                       "stopped under the event before the event's own call had given it the bound");
+        } finally {
+            release.countDown();
+            eventMayEnd.countDown();
+        }
+    }
+
+    /**
+     * A repeat that has claimed its id when the event calls stop(), and looks for the coordinator to be stopped before
+     * that call has passed its attempt over, gets the result too.
+     */
+    @Test
+    void aRepeatThatRacesAStopFromTheEventGetsTheRealResult() throws Exception {
+        migration.stop();
+        var claimed = new CountDownLatch(1);
+        var stopping = new CountDownLatch(1);
+        var registered = new CountDownLatch(1);
+        var repeater = new AtomicReference<Thread>();
+        metrics = new MigrationMetrics() {
+            @Override
+            public void recordFailure(String reason) {
+                super.recordFailure(reason);
+                if (STOPPED.equals(reason)) {
+                    block(stopping, registered); // stop() has said it is stopped, and has passed nothing over yet
+                }
+            }
+        };
+        coordinator(new IdempotencyStore(60_000L) {
+            @Override
+            Claim claim(UUID requestId, String entityId, UUID sourceId, UUID destId, long now) {
+                var claim = super.claim(requestId, entityId, sourceId, destId, now);
+                if (Thread.currentThread() == repeater.get()) {
+                    block(claimed, stopping);
+                }
+                return claim;
+            }
+        }, MigrationConfig.defaults());
+        migration.setStopWaitForTesting(90_000L);
+        a.put(OTHER_ENTITY);
+        var inAdd = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var returned = new CountDownLatch(1);
+        b.onAdd = () -> {
+            block(inAdd, release);
+            migration.stop();
+            returned.countDown();
+        };
+        var id = UUID.randomUUID();
+        var future = migration.migrate(id, ENTITY, a, b);
+        assertTrue(inAdd.await(60, TimeUnit.SECONDS));
+        migration.migrate(OTHER_ENTITY, a, b); // queued: stop() refuses it, and counts that, before it passes over
+        var repeat = new AtomicReference<CompletableFuture<MigrationResult>>();
+        var thread = new Thread(() -> {
+            repeat.set(migration.migrate(id, ENTITY, a, b));
+            registered.countDown();
+        }, "repeater");
+        repeater.set(thread);
+        thread.start();
+        assertTrue(claimed.await(60, TimeUnit.SECONDS));
+        release.countDown();
+
+        assertTrue(returned.await(40, TimeUnit.SECONDS));
+        assertTrue(future.get(30, TimeUnit.SECONDS).success());
+        thread.join(TimeUnit.SECONDS.toMillis(60));
+        assertTrue(repeat.get().get(30, TimeUnit.SECONDS).success(), "the repeat: " + repeat.get().join().reason());
+    }
+
+    /**
+     * The thread that completed the answer can return before every caller's future is done. The attempt is kept until
+     * they are, so that a stop() made in between waits for them.
+     */
+    @Test
+    @SuppressWarnings("unchecked")
+    void stopWaitsForAnEndedMigrationWithACallerStillInAnotherThreadsHands() throws Exception {
+        var held = holdStarts();
+        var future = migration.migrate(ENTITY, a, b);
+        var attempt = attemptOf(ENTITY);
+        var inHand = new CompletableFuture<MigrationResult>(); // stands for one another thread has yet to complete
+        ((Collection<CompletableFuture<MigrationResult>>) fieldOf(attempt, attempt.getClass(), "views")).add(inHand);
+        var told = toldOf(ENTITY);
+        runAndWait(held.get(0));
+        assertFalse(told.isDone(), "the premise: a caller is still to be told");
+        migration.setStopWaitForTesting(60_000L);
+
+        var stopper = new Thread(migration::stop, "stopper");
+        stopper.start();
+        try {
+            poll(() -> waitsForCallers(stopper) || !stopper.isAlive());
+            assertTrue(stopper.isAlive(), "stop returned with a caller still to be told");
+        } finally {
+            inHand.complete(future.join());
+        }
+        stopper.join(TimeUnit.SECONDS.toMillis(60));
+        assertEquals(Set.of(), fieldOf(migration, CrossProcessMigration.class, "concluding"), "and then let go");
+    }
+
+    /** If telling threw, the callers may never count as told: the attempt is not kept waiting for that. */
+    @Test
+    @SuppressWarnings("unchecked")
+    void anAttemptWhoseTellingThrewIsNotKept() throws Exception {
+        var held = holdStarts();
+        migration.migrate(ENTITY, a, b);
+        var attempt = attemptOf(ENTITY);
+        declared(attempt.getClass(), "tellers").set(attempt, new HashSet<Thread>() {
+            @Override
+            public boolean add(Thread thread) {
+                throw new AssertionError("injected: no memory to note the thread");
+            }
+        });
+        var never = new CompletableFuture<MigrationResult>();
+        ((Collection<CompletableFuture<MigrationResult>>) fieldOf(attempt, attempt.getClass(), "views")).add(never);
+
+        runAndWait(held.get(0));
+        try {
+            assertEquals(Set.of(), fieldOf(migration, CrossProcessMigration.class, "concluding"));
+        } finally {
+            never.complete(null); // or the teardown's stop() waits for it
+        }
     }
 
     /** migrate() posts to the coordinator's controller and leaves the calling thread's binding as it found it. */
@@ -1821,6 +2009,10 @@ class CrossProcessMigrationEndingTest {
         return (CompletableFuture<?>) fieldOf(attempt, attempt.getClass(), "told");
     }
 
+
+    private ScheduledExecutorService cleanupScheduler() throws ReflectiveOperationException {
+        return (ScheduledExecutorService) fieldOf(migration, CrossProcessMigration.class, "cleanupScheduler");
+    }
 
     /** The coordinator's controller, for a test that must reach it before anything is posted to it. */
     private RealTimeController controller() throws ReflectiveOperationException {

@@ -135,9 +135,11 @@ public class CrossProcessMigration implements AutoCloseable, MigrationRecovery.C
     private final        java.util.Set<Attempt> concluding           = ConcurrentHashMap.newKeySet();
     // Threads in a stop() that a teller made (Attempt.tellers): what they are to tell is not told until it returns
     private final        java.util.Set<Thread>  stoppingTellers      = ConcurrentHashMap.newKeySet();
-    // Attempts that a stop() made by a teller did not wait for. One still unanswered when the thread that is to stop
-    // the controller has waited stop()'s bound is answered as unknown
+    // Attempts that a stop() made by a teller did not wait for: repeats of them are left to them
     private final        java.util.Set<Attempt> passedOver           = ConcurrentHashMap.newKeySet();
+    // When the thread that is to stop the controller gives up on a passed-over attempt: stop()'s bound after the last
+    // call that passed it over had done its waiting
+    private final        Map<Attempt, Long>    giveUpAt              = new ConcurrentHashMap<>();
     // Set by stop(): no migration is accepted after it
     private volatile     boolean               stopped;
     private volatile     Thread                cleanupThread;
@@ -264,37 +266,48 @@ public class CrossProcessMigration implements AutoCloseable, MigrationRecovery.C
      * still running then, its callers get an unknown outcome, {@link MigrationResult#OUTCOME_UNKNOWN_STOPPED}: it may
      * still move the entity. The id stays claimed, and the real outcome is recorded when it ends. Pending futures this
      * coordinator gave to repeats of another coordinator's running request get the same unknown outcome. Within the
-     * same bound it also waits for the futures of an ended migration to have been completed.
+     * same bound it also waits for the futures of an ended migration to have been completed. It then waits up to five
+     * seconds for a maintenance pass in progress, unless that pass made the call.
      * <p>
-     * The controller is stopped once it has no event to evaluate. This waits up to two seconds for that, and does not
-     * wait for the thread it is on: not when called from an event of the controller or a listener callback made on its
-     * thread, from a listener callback that hears an event being posted, which is made under the lock of the
+     * Last, the controller is stopped once it has no event to evaluate. This waits up to two seconds for that, and does
+     * not wait for the thread it is on: not when called from an event of the controller or a listener callback made on
+     * its thread, from a listener callback that hears an event being posted, which is made under the lock of the
      * controller's queue, or in either of the first two cases below. So the controller may still be running on return,
-     * and a thread of its own then stops it when it has nothing left to evaluate.
+     * and a thread of its own then stops it when it has nothing left to evaluate. Where a call made from a migration's
+     * event, or from a callback run as one of its futures is completed, leaves that migration unfinished, that thread
+     * gives it the bound, counted from when the call has done its other waiting; if it is still unfinished then, its
+     * callers are answered if they have not been, and the controller is stopped under its event, which is not
+     * interrupted.
      * <p>
      * A future this coordinator handed out may still be incomplete on return in these cases:
      * <ul>
-     * <li>Called from the running migration's own event: that migration is neither waited for nor given up. Its
-     * callers, repeats included, get its real result as the event goes on, after this has returned. If the event has
-     * not answered them when the bound has passed once more, they get the unknown outcome and the controller is stopped
+     * <li>Called from the running migration's own event: it does not wait for that migration or for the controller.
+     * That migration's callers, repeats of its id made before this call included, get its real result as the event
+     * goes on, after this has returned, unless another call or the orphan pass gives the migration up first; a repeat
+     * made after this call gets the unknown outcome while the migration runs. If the event has not answered them one
+     * bound after this call has done its other waiting, for other migrations and for a maintenance pass in progress,
+     * they are answered then, with the unknown outcome unless the migration has ended, and the controller is stopped
      * under the event.</li>
      * <li>Called from a callback of one of a migration's futures: that migration's other futures complete when the
      * callback returns.</li>
      * <li>Two such calls, for two migrations, do not wait for each other's.</li>
-     * <li>Past the bound: a migration that has ended and whose callbacks are still running is not waited for.</li>
-     * <li>An interrupted caller does not wait. A running migration gets the unknown outcome at once, and one that has
-     * ended is passed over with whatever futures of it are still to be completed. The interrupt status is kept.</li>
+     * <li>Past the bound: a migration that has ended, or has been given up, and whose callbacks are still running is
+     * not waited for.</li>
+     * <li>An interrupted caller does not wait for callers to be told: a running migration that it would have waited for
+     * gets the unknown outcome at once, and one that has ended is not waited for. It still waits up to two seconds for
+     * the controller, though not for a maintenance pass. The interrupt status is kept.</li>
      * </ul>
      * Two callers are not recognised, and wait out the bound for the migration that is waiting for them: a thread that
      * the event or a callback hands this call to and then waits for (and, after the bound, up to two seconds more for
-     * the controller), and a {@link MigrationMetrics} or {@link IdempotencyStore} method that the coordinator calls on
-     * a thread that is not running the migration's event.
+     * the controller), and a {@link MigrationMetrics} or {@link IdempotencyStore} method that calls this on a thread
+     * not running the migration's event, while a migration's callers wait for that method to return.
      */
     public void stop() {
         var thread = Thread.currentThread();
         var fromTeller = Stream.concat(attempts.values().stream(), concluding.stream())
                                .anyMatch(attempt -> attempt.tellers.contains(thread));
-        // Said before anything is waited for, so of two such calls at least one sees the other
+        // Said before anything is waited for, so of two such calls at least one sees the other; and before the
+        // coordinator says it is stopped, which isLeftToItsAttempt() relies on
         var entered = fromTeller && stoppingTellers.add(thread);
         try {
             end(fromTeller);
@@ -307,30 +320,37 @@ public class CrossProcessMigration implements AutoCloseable, MigrationRecovery.C
 
     private void end(boolean fromTeller) {
         stopped = true;
-        endAttempts(fromTeller);
-        // No wait where it could not end. A callback on another thread may still be what an event is waiting for
+        var passed = endAttempts(fromTeller);
+        // Before the controller: the wait for a maintenance pass must not come out of the time that an event is given
+        shutDownCleanup();
+        // This call's waiting is done: the event or callback that made it has stop()'s bound from here to go on in
+        var due = wallClock.nanoTime() + TimeUnit.MILLISECONDS.toNanos(stopWaitMs);
+        passed.forEach(attempt -> giveUpAt.put(attempt, due));
+        // Last. No wait where it could not end. A callback on another thread may still be what an event is waiting for
         stopController(fromTeller || controller.isHeldUpByThisThread() ? 0 : controllerStopWaitNs);
-        // Luciferase-77tn: Shutdown cleanup scheduler
-        if (cleanupScheduler != null) {
-            cleanupScheduler.shutdown();
-            if (Thread.currentThread() == cleanupThread) {
-                return;  // the scheduler ends when this task does
-            }
-            try {
-                if (!cleanupScheduler.awaitTermination(5, TimeUnit.SECONDS)) {
-                    cleanupScheduler.shutdownNow();
-                }
-            } catch (InterruptedException e) {
+    }
+
+    // Luciferase-77tn: Shutdown cleanup scheduler
+    private void shutDownCleanup() {
+        cleanupScheduler.shutdown();
+        if (Thread.currentThread() == cleanupThread) {
+            return;  // the scheduler ends when this task does
+        }
+        try {
+            if (!cleanupScheduler.awaitTermination(5, TimeUnit.SECONDS)) {
                 cleanupScheduler.shutdownNow();
-                Thread.currentThread().interrupt();
             }
+        } catch (InterruptedException e) {
+            cleanupScheduler.shutdownNow();
+            Thread.currentThread().interrupt();
         }
     }
 
     /**
      * Stop the controller once it has nothing to evaluate. Prime-Mover's {@code stop()} does not wait for the event
      * being evaluated, which runs to its end, and drops the queued ones; a controller stopped here has neither. It is
-     * stopped here if that comes within {@code waitNs}, else by another thread once it does.
+     * stopped here if that comes within {@code waitNs}, else by another thread once it does, or once a migration that a
+     * stop() passed over is overdue ({@code giveUpAt}).
      */
     private void stopController(long waitNs) {
         var deadline = wallClock.nanoTime() + waitNs;
@@ -357,21 +377,23 @@ public class CrossProcessMigration implements AutoCloseable, MigrationRecovery.C
             return;  // a thread is already waiting to
         }
         log.debug("A migration event is still being evaluated: its controller is stopped when it returns");
-        // Counted from now, after stop()'s own wait: the event that called it gets the whole bound again
-        var due = wallClock.nanoTime() + TimeUnit.MILLISECONDS.toNanos(stopWaitMs);
         Thread.ofVirtual().name("CrossProcessMigration-Stop").start(() -> {
             while (!controller.isIdle()) {
-                if (wallClock.nanoTime() - due >= 0) {
-                    var unanswered = passedOver.stream().filter(attempt -> !attempt.answer.isDone()).toList();
-                    if (!unanswered.isEmpty()) {
-                        // The event that called stop() has not gone on to answer, and may never
-                        try {
-                            unanswered.forEach(this::answerNow);
-                        } finally {
-                            controller.stop(); // which does not wait for the event
-                        }
-                        return;
+                var now = wallClock.nanoTime();
+                var overdue = giveUpAt.entrySet()
+                                      .stream()
+                                      .filter(e -> now - e.getValue() >= 0)
+                                      .map(Map.Entry::getKey)
+                                      .filter(a -> !a.answer.isDone() || !a.outcome.isDone())
+                                      .toList();
+                if (!overdue.isEmpty()) {
+                    // What stop() was called from has not gone on to end these, and may never
+                    try {
+                        overdue.forEach(this::answerNow);
+                    } finally {
+                        controller.stop(); // which does not wait for the event
                     }
+                    return;
                 }
                 LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(10));
             }
@@ -518,7 +540,8 @@ public class CrossProcessMigration implements AutoCloseable, MigrationRecovery.C
         }
     }
 
-    private void endAttempts(boolean fromTeller) {
+    /** @return the attempts this call passed over */
+    private Collection<Attempt> endAttempts(boolean fromTeller) {
         for (var attempt : attempts.values()) {
             if (!attempt.outcome.isDone()) {
                 abandon(attempt, GiveUp.STOPPED);  // if it has not started
@@ -527,27 +550,31 @@ public class CrossProcessMigration implements AutoCloseable, MigrationRecovery.C
         // What is left is running, or has ended and is being recorded or told
         var unfinished = new HashSet<>(attempts.values());
         unfinished.addAll(concluding);
-        if (fromTeller) {
-            passOver(unfinished);
-        }
+        var passed = fromTeller ? passOver(unfinished) : List.<Attempt>of();
         awaitTold(unfinished);
         unfinished.forEach(this::answerNow);
         repeats.forEach(this::endRepeat);
+        return passed;
     }
 
     /**
      * Take out of {@code unfinished} what cannot be told while this call waits. If the event of an attempt, or a
      * callback of one of its futures, made the call, its callers are told when that goes on, not before. The same goes
      * for one whose own teller is in stop(), and two such calls must not wait for each other.
+     *
+     * @return what was taken out
      */
-    private void passOver(Collection<Attempt> unfinished) {
+    private Collection<Attempt> passOver(Collection<Attempt> unfinished) {
+        var passed = new ArrayList<Attempt>();
         for (var each = unfinished.iterator(); each.hasNext(); ) {
             var attempt = each.next();
             if (!Collections.disjoint(attempt.tellers, stoppingTellers)) {
                 passedOver.add(attempt);
+                passed.add(attempt);
                 each.remove();
             }
         }
+        return passed;
     }
 
     /** Wait, within stop()'s bound, until the callers of each of these attempts have been told. */
@@ -584,7 +611,7 @@ public class CrossProcessMigration implements AutoCloseable, MigrationRecovery.C
      */
     private void endRepeat(CompletableFuture<MigrationResult> future, Repeat repeat) {
         var record = repeat.record();
-        if (passedOver.stream().anyMatch(attempt -> attempt.record == record)) {
+        if (isLeftToItsAttempt(record)) {
             return;
         }
         if (!record.isDone() && dedup.holdForRepeat(repeat.requestId(), record)) {
@@ -592,6 +619,17 @@ public class CrossProcessMigration implements AutoCloseable, MigrationRecovery.C
         } else {
             relay(record, future);
         }
+    }
+
+    /**
+     * Whether a stop() has passed over the attempt of this request, or is about to. A call made from a teller is in
+     * stoppingTellers before it says the coordinator is stopped, so a repeat that finds it stopped finds that call here
+     * before passOver() has listed the attempt. In that order: the call leaves stoppingTellers after it has listed it.
+     */
+    private boolean isLeftToItsAttempt(CompletableFuture<MigrationResult> record) {
+        return Stream.concat(attempts.values().stream(), concluding.stream())
+                     .anyMatch(a -> a.record == record && !Collections.disjoint(a.tellers, stoppingTellers))
+               || passedOver.stream().anyMatch(a -> a.record == record);
     }
 
     /**
@@ -693,6 +731,7 @@ public class CrossProcessMigration implements AutoCloseable, MigrationRecovery.C
                 entered = attempt.tellers.add(thread);  // the record's dependents are callers' futures too
             } finally {
                 // Nested: the two adds above allocate, and the callers are answered whether or not they could
+                var returned = false;
                 try {
                     // The record is complete before the attempt leaves the map: a repeat reads the outcome there
                     if (exception != null) {
@@ -702,11 +741,18 @@ public class CrossProcessMigration implements AutoCloseable, MigrationRecovery.C
                     }
                     attempts.remove(attempt.requestId, attempt);
                     tell(attempt, result, exception);
+                    returned = true;
                 } finally {
                     if (entered) {
                         attempt.tellers.remove(thread);
                     }
-                    concluding.remove(attempt);
+                    // Kept until the callers are told, which tell() can return before, another thread having one of
+                    // their futures in hand. Not kept if it threw: they may then never count as told
+                    if (returned) {
+                        attempt.told.whenComplete((done, failure) -> concluding.remove(attempt));
+                    } else {
+                        concluding.remove(attempt);
+                    }
                 }
             }
         }
@@ -778,16 +824,16 @@ public class CrossProcessMigration implements AutoCloseable, MigrationRecovery.C
      * runs on, the id stays claimed until it ends, and its real outcome is recorded, so a duplicate cannot start
      * a second move.
      * <p>
-     * The coordinator gives up on a migration that is not finished five minutes after it was accepted, and on one
-     * still unfinished at {@link #stop()}; a migration whose own event called {@code stop()} is given up only if it has
-     * not answered its callers when the bound there has passed after that call returned. Giving up is reported as a
-     * failure only if the migration had not started: it never runs, its reason is {@code ORPHANED_CLEANUP} or
-     * {@code COORDINATOR_STOPPED}, and its id is free. If it was running it may still move the entity, and the result
-     * says the outcome is unknown ({@link MigrationResult#outcomeUnknown()}, reason
-     * {@link MigrationResult#OUTCOME_UNKNOWN_ORPHANED} or {@link MigrationResult#OUTCOME_UNKNOWN_STOPPED}).
-     * Repeat the request id to learn the outcome: until the migration ends a repeat gets the unknown outcome again,
-     * and afterwards the recorded one. A success is kept for the time to live; a failure is kept (no longer than that)
-     * until one repeat has read it, and the repeat after that starts a new attempt.
+     * The coordinator gives up on a migration that is not finished five minutes after it was accepted, and on one still
+     * unfinished at {@link #stop()}; a migration whose own event called {@code stop()} is left to that event, and given
+     * up for that call only if it has not answered its callers one bound after the call had done its other waiting.
+     * Giving up is reported as a failure only if the migration had not started: it never runs, its reason is
+     * {@code ORPHANED_CLEANUP} or {@code COORDINATOR_STOPPED}, and its id is free. If it was running it may still move
+     * the entity, and the result says the outcome is unknown ({@link MigrationResult#outcomeUnknown()}, reason
+     * {@link MigrationResult#OUTCOME_UNKNOWN_ORPHANED} or {@link MigrationResult#OUTCOME_UNKNOWN_STOPPED}). Repeat the
+     * request id to learn the outcome: until the migration ends a repeat gets the unknown outcome again, and afterwards
+     * the recorded one. A success is kept for the time to live; a failure is kept (no longer than that) until one
+     * repeat has read it, and the repeat after that starts a new attempt.
      * <p>
      * A stopped coordinator runs nothing. A repeat of an id that the store remembers gets the recorded outcome, or the
      * unknown outcome while the request is still running; any other request fails {@code COORDINATOR_STOPPED} and
