@@ -210,6 +210,62 @@ class InspectionParityDeviceTest {
         assertTrue(failures.isEmpty(), String.join("; ", failures));
     }
 
+    /**
+     * One dispatch after another: an Apple M5 Pro (macOS 27.0.1) answered some rays wrongly in some dispatches only,
+     * clustered in blocks of 32 consecutive work items (Luciferase-8znoq.73). The kernel that read the visit order late
+     * showed it most with seeded rays. One that also took the parent type from the node in hand showed it with edge-on
+     * rays, in about 1 dispatch of 200. The two sets take turns, so a dispatch that does not run leaves the answers to
+     * the other set.
+     */
+    @Test
+    void theKernelAnswersAsTheCpuReaderDoesInEveryDispatch() {
+        int rows = 156, count = 64 * rows;
+        var data = scene("spheres", 11, 32, 5, 4, false);
+        var names = new String[] { "edge-on", "seeded" };
+        var rays = new float[][] { EdgeOnRays.at(BruteForceOracle.of(data), 1e-4, count, 11),
+                                   InspectionRays.seeded(7, count) };
+        var leastHits = new int[] { 9000, 1000 };
+        var expected = new float[2][count];
+        var reader = new CpuCaster(data);
+        for (int set = 0; set < 2; set++) {
+            int hits = 0;
+            for (int i = 0; i < count; i++) {
+                var hit = reader.cast(rays[set], i);
+                expected[set][i] = hit.hit() ? hit.distance() : -1f;
+                hits += hit.hit() ? 1 : 0;
+            }
+            assertTrue(hits > leastHits[set], "too few " + names[set] + " hits to compare: " + hits);
+        }
+        assertTrue(wrongRays(expected[0], expected[1]).size() > 1000, "the two sets have the same answers");
+        try (var renderer = new ESVTOpenCLRenderer(64, rows)) {
+            renderer.initialize();
+            renderer.uploadData(data);
+            for (int dispatch = 0; dispatch < 1200; dispatch++) {
+                int set = dispatch % 2;
+                renderer.traceRays(rays[set]);
+                var results = renderer.hitResults();
+                var normals = renderer.hitNormals();
+                var actual = new float[count];
+                for (int i = 0; i < count; i++) {
+                    actual[i] = normals[i * 4 + 3] > 0.5f ? results[i * 4 + 3] : -1f;
+                }
+                var wrong = wrongRays(expected[set], actual);
+                assertTrue(wrong.isEmpty(), "dispatch " + dispatch + ", " + names[set] + " rays, " + wrong.size()
+                                            + " wrong, -1 is a miss: " + wrong.subList(0, Math.min(5, wrong.size())));
+            }
+        }
+    }
+
+    private static List<String> wrongRays(float[] expected, float[] actual) {
+        var wrong = new ArrayList<String>();
+        for (int i = 0; i < expected.length; i++) {
+            if (!(Math.abs(actual[i] - expected[i]) <= RayParity.distanceTolerance(expected[i]))) {
+                wrong.add("ray " + i + ": CPU " + expected[i] + " device " + actual[i]);
+            }
+        }
+        return wrong;
+    }
+
     @Test
     void theResultsCannotBeReadOnceTheRendererIsClosed() {
         var renderer = new ESVTOpenCLRenderer(64, 1);
