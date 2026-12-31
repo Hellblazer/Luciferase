@@ -711,7 +711,10 @@ complete runs. In the classes here they change the following:
   one, for the node that made it and for each keeper. The pure logic gets by
   with the assumption that a node which starts again is another node with a new
   number, and has no way for one to come back; it is to carry the run beside
-  the number, as the node will.
+  the number, as the node will. The same holds for the node that made the
+  backup: a confirmation that names a run of its node which has ended is
+  refused, also when the node is back in a new run. The epoch of a region
+  catches that only where the region has moved on.
 - *What a keeper holds.* A keeper keeps the confirmed backup, and beside it
   every later one that it has answered for, until a later one is confirmed; it
   drops a backup only when the log has confirmed a newer one. The pure logic
