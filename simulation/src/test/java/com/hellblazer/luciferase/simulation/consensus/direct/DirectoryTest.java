@@ -7,6 +7,7 @@
  */
 package com.hellblazer.luciferase.simulation.consensus.direct;
 
+import com.hellblazer.luciferase.simulation.consensus.direct.LogEntry.ComeBack;
 import com.hellblazer.luciferase.simulation.consensus.direct.LogEntry.Confirm;
 import com.hellblazer.luciferase.simulation.consensus.direct.LogEntry.GivenUp;
 import com.hellblazer.luciferase.simulation.consensus.direct.LogEntry.PutOut;
@@ -16,6 +17,8 @@ import org.junit.jupiter.api.Test;
 
 import java.util.Map;
 import java.util.Set;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -31,7 +34,12 @@ class DirectoryTest {
     private final Directory directory = new Directory(DirectWorld.WORLD, 2, Set.of(0, 1, 2, 3), Map.of(0, 0, 1, 1, 2, 2, 3, 3));
 
     private static Confirm confirm(int node, long number, long epoch, Integer... keepers) {
-        return new Confirm(new ImageName(node, number), Set.of(keepers), Map.of(node, epoch));
+        return new Confirm(new ImageName(node, 0, number), first(keepers), Map.of(node, epoch));
+    }
+
+    /** Each in its first run. */
+    private static Map<Integer, Long> first(Integer... keepers) {
+        return Stream.of(keepers).collect(Collectors.toMap(k -> k, k -> 0L));
     }
 
     @Test
@@ -40,7 +48,7 @@ class DirectoryTest {
         assertFalse(directory.apply(confirm(0, 1, 0, 1)), "only one");
         assertFalse(directory.apply(confirm(0, 1, 0, 1, 9)), "a node that there is not");
         assertTrue(directory.apply(confirm(0, 1, 0, 1, 2)));
-        assertEquals(new ImageName(0, 1), directory.base(0).image());
+        assertEquals(new ImageName(0, 0, 1), directory.base(0).image());
     }
 
     /** That a node does not hear from another is no reason to name fewer keepers. The log has to put it out first. */
@@ -55,18 +63,53 @@ class DirectoryTest {
         assertTrue(directory.apply(confirm(0, 2, 0, 1)));
     }
 
+    /** A node that starts again has nothing of what it kept, whatever it said before. */
+    @Test
+    void aConfirmationNamesTheRunsOfItsKeepers() {
+        assertTrue(directory.apply(confirm(0, 1, 0, 1, 2)));
+        assertFalse(directory.apply(new ComeBack(3, 1)), "it still has a region");
+        assertTrue(directory.apply(confirm(3, 1, 0, 1, 2)));
+        assertTrue(directory.apply(new TakeOver(3, Map.of(3, 2))));
+        assertTrue(directory.apply(new PutOut(3)));
+        assertFalse(directory.apply(new ComeBack(3, 2)), "not its next run");
+        assertTrue(directory.apply(new ComeBack(3, 1)));
+        assertFalse(directory.apply(new ComeBack(3, 1)), "the same entry again");
+
+        assertFalse(directory.apply(confirm(0, 2, 0, 1, 3)), "the earlier run of node 3 said that it has it");
+        assertEquals(new ImageName(0, 0, 1), directory.base(0).image());
+        assertTrue(directory.apply(new Confirm(new ImageName(0, 0, 2), Map.of(1, 0L, 3, 1L), Map.of(0, 0L))));
+        assertEquals(Map.of(1, 0L, 3, 1L), directory.base(0).keepers());
+    }
+
+    @Test
+    void aNewRunCountsItsBackupsFromOne() {
+        assertTrue(directory.apply(confirm(0, 7, 0, 1, 2)));
+        assertTrue(directory.apply(confirm(1, 7, 0, 2, 3)));
+        assertTrue(directory.apply(new TakeOver(0, Map.of(0, 1))));
+        assertTrue(directory.apply(new PutOut(0)));
+        assertTrue(directory.apply(new ComeBack(0, 1)));
+        assertTrue(directory.apply(new Confirm(new ImageName(1, 0, 8), Map.of(0, 1L, 2, 0L), Map.of(0, 1L, 1, 0L))));
+        assertTrue(directory.apply(new TakeOver(1, Map.of(0, 0, 1, 0))));
+
+        var late = new Confirm(new ImageName(0, 0, 8), first(1, 2), Map.of(0, 2L, 1, 1L));
+        assertFalse(directory.apply(late), "a backup of the run that is over");
+        assertTrue(directory.apply(new Confirm(new ImageName(0, 1, 1), first(2, 3), Map.of(0, 2L, 1, 1L))));
+        assertEquals(new ImageName(0, 1, 1), directory.base(0).image());
+        assertFalse(directory.apply(late));
+    }
+
     @Test
     void anOlderBackupDoesNotReplaceALaterOne() {
         assertTrue(directory.apply(confirm(0, 2, 0, 1, 2)));
         assertFalse(directory.apply(confirm(0, 1, 0, 1, 3)));
-        assertEquals(new ImageName(0, 2), directory.base(0).image());
+        assertEquals(new ImageName(0, 0, 2), directory.base(0).image());
     }
 
     @Test
     void aTakeoverNamesAllRegionsOfTheNode() {
         var two = new Directory(DirectWorld.WORLD, 2, Set.of(0, 1, 2, 3), Map.of(0, 0, 1, 0, 2, 2));
         assertFalse(two.apply(new TakeOver(0, Map.of(0, 1, 1, 2))), "there is no backup");
-        assertTrue(two.apply(new Confirm(new ImageName(0, 1), Set.of(1, 2), Map.of(0, 0L, 1, 0L))));
+        assertTrue(two.apply(new Confirm(new ImageName(0, 0, 1), first(1, 2), Map.of(0, 0L, 1, 0L))));
         assertFalse(two.apply(new TakeOver(0, Map.of(0, 1))), "region 1 is missing");
         assertFalse(two.apply(new TakeOver(0, Map.of(0, 0, 1, 2))), "the dead node itself");
         assertTrue(two.apply(new TakeOver(0, Map.of(0, 1, 1, 2))));
@@ -79,7 +122,7 @@ class DirectoryTest {
     @Test
     void onlyARegionWithoutAWorkingHostIsStopped() {
         var two = new Directory(DirectWorld.WORLD, 2, Set.of(0, 1, 2, 3), Map.of(0, 0, 1, 0, 2, 2));
-        assertTrue(two.apply(new Confirm(new ImageName(0, 1), Set.of(1, 2), Map.of(1, 0L))));
+        assertTrue(two.apply(new Confirm(new ImageName(0, 0, 1), first(1, 2), Map.of(1, 0L))));
         assertFalse(two.apply(new Stop(Map.of())), "none");
         assertFalse(two.apply(new Stop(Map.of(7, new GivenUp(0, null)))), "one that there is not");
         assertFalse(two.apply(two.stopping(Set.of(0))), "its host is not out");
@@ -91,7 +134,7 @@ class DirectoryTest {
         assertTrue(two.apply(new TakeOver(0, Map.of(1, 1))), "without the stopped one");
         assertFalse(two.recovering(0));
         assertTrue(two.apply(two.stopping(Set.of(1))), "its new host has not found the backup");
-        assertFalse(two.apply(new Confirm(new ImageName(1, 1), Set.of(2, 3), Map.of(1, 1L))), "it runs nowhere");
+        assertFalse(two.apply(new Confirm(new ImageName(1, 0, 1), first(2, 3), Map.of(1, 1L))), "it runs nowhere");
         assertEquals(Set.of(0, 1), two.stopped());
         assertEquals(Set.of(2), two.regionsOf(2));
     }
@@ -116,9 +159,9 @@ class DirectoryTest {
         assertTrue(directory.apply(confirm(0, 1, 0, 1, 2)));
         assertTrue(directory.apply(new TakeOver(0, Map.of(0, 1))));
         assertFalse(directory.apply(confirm(0, 2, 0, 1, 2)));
-        assertEquals(new ImageName(0, 1), directory.base(0).image());
-        assertTrue(directory.apply(new Confirm(new ImageName(1, 1), Set.of(2, 3), Map.of(0, 1L, 1, 0L))));
+        assertEquals(new ImageName(0, 0, 1), directory.base(0).image());
+        assertTrue(directory.apply(new Confirm(new ImageName(1, 0, 1), first(2, 3), Map.of(0, 1L, 1, 0L))));
         assertFalse(directory.recovering(0));
-        assertFalse(directory.inUse(new ImageName(0, 1)));
+        assertFalse(directory.inUse(new ImageName(0, 0, 1)));
     }
 }

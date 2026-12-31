@@ -63,7 +63,9 @@ final class DirectNode<S> {
         /** What others have, and no confirmed backup of theirs, is owed to them again. */
         OWES_WHAT_IS_REPORTED,
         /** A birth that others know of has happened. */
-        COUNTS_REPORTED_BIRTHS
+        COUNTS_REPORTED_BIRTHS,
+        /** A confirmation names the run in which a keeper said that it has the backup, not the one that it is in by now. */
+        NAMES_THE_RUN_THAT_ANSWERED
     }
 
     /** What became of a handover that came. Only the first changes anything that is visible. */
@@ -146,7 +148,8 @@ final class DirectNode<S> {
     }
 
     /**
-     * @param directory of this node alone. It is changed only through {@link #apply}
+     * @param directory of this node alone. It is changed only through {@link #apply}. For a node that comes back it has all
+     *                  entries up to the one that says so
      * @param leftOut   the rules that this node breaks, for a test
      */
     DirectNode(int self, Directory directory, Set<Rule> leftOut) {
@@ -357,7 +360,7 @@ final class DirectNode<S> {
         var base = directory.base(s.from());
         if (base != null && base.image().equals(s.image()) && directory.epoch(s.from()) == s.epoch()) {
             settle(regions.get(s.to()), s);
-        } else if (s.image().number() > directory.lastConfirmed(s.image().node())) {
+        } else if (directory.mayStillBeConfirmed(s.image())) {
             // under one epoch a region has one host, so that the numbers of its backups can be compared
             early.merge(List.of(s.from(), s.to()), s, (a, b) -> b.epoch() > a.epoch() || (b.epoch() == a.epoch() && b.image().number() > a.image().number()) ? b : a);
         }
@@ -407,7 +410,7 @@ final class DirectNode<S> {
                 of.put(id, r.image());
             }
         });
-        var image = new NodeImage<>(directory.world(), new ImageName(self, ++images), Set.copyOf(keepers), Collections.unmodifiableMap(of),
+        var image = new NodeImage<>(directory.world(), new ImageName(self, run(), ++images), Set.copyOf(keepers), Collections.unmodifiableMap(of),
                                     copy(directory.stopped()));
         kept.put(image.name(), image);
         return image;
@@ -416,11 +419,18 @@ final class DirectNode<S> {
     /**
      * The entry that confirms a backup, to be submitted once all keepers that it names have said that they have it. Neither
      * this class nor the log checks that: the caller keeps count.
+     *
+     * @param answers each keeper with the run that it was in when it said so
      */
-    static Confirm confirmation(NodeImage<?> image) {
+    static Confirm confirmation(NodeImage<?> image, Map<Integer, Long> answers) {
         var epochs = new TreeMap<Integer, Long>();
         image.regions().forEach((id, r) -> epochs.put(id, r.epoch()));
-        return new Confirm(image.name(), image.keepers(), epochs);
+        return new Confirm(image.name(), Map.copyOf(answers), epochs);
+    }
+
+    /** The run of this node. A keeper's answer says it. */
+    long run() {
+        return directory.run(self);
     }
 
     /** Keeps a backup of another node. The confirmed one stays beside a later one until that is confirmed. */
@@ -439,7 +449,7 @@ final class DirectNode<S> {
     }
 
     private boolean mayBeNeeded(ImageName name) {
-        return directory.inUse(name) || name.number() > directory.lastConfirmed(name.node());
+        return directory.inUse(name) || directory.mayStillBeConfirmed(name);
     }
 
     // The log
@@ -476,7 +486,7 @@ final class DirectNode<S> {
         for (var r : regions.values()) {
             if (r.base == null && !r.runs) {
                 var base = directory.base(r.id);
-                names.put(base.image(), base.keepers());
+                names.put(base.image(), base.keepers().keySet());
             }
         }
         return names;

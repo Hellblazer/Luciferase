@@ -41,6 +41,17 @@ a node only after a confirmed backup from after its border was closed
 (`DirectNode.mayLeave`, the check only). Without the wait inside a node both are needed.
 A closed border refuses nothing here: each crossing has a number and waits anyway.
 
+**A node that starts again keeps its number and has a new run.** It holds backups in memory,
+so it comes back with nothing. The log takes its return (`ComeBack`) once it has no
+regions any more. A backup is named by node, run and number, and each run counts from 1. A
+keeper's answer says its run, and the entry that confirms a backup names each keeper with
+that run. The log refuses the entry if one of these runs, or the run of the node that made
+the backup, is over. Then the earlier confirmed backup stays, and the sender goes on
+owing. **The log can refuse only what it knows:** if a keeper has failed and no entry says
+so yet, the confirmation is taken. If the node fails as well before its next backup is
+confirmed, what the sender owes no more is lost. The same happens if the keepers fail just
+after the confirmation.
+
 **A region with no backup left is stopped.** The log knows only that a region has a
 confirmed backup, not whether anybody still has it. So the takeover is accepted, and the
 new host looks for the backup. If there is none, an entry stops the region: it runs
@@ -75,7 +86,11 @@ are chosen, and they are not built in here:
 - what people can decide about a region that waits for the report of a stopped one, and
   the start of a stopped region by an operator. Here it stays stopped. What others owe
   to it is kept, but nobody sends it or takes it back
-- nodes that come in later. One that starts again counts as another node
+- nodes that come in later under a new number
+- what becomes of a confirmed backup whose keepers have started again. The log knows
+  their new runs, but nothing here makes the node send a new backup at once
+- that a node which comes back is named as a keeper only once it has answered again, and
+  that putting a node out names its run
 - seals of old streams and maps from old slots to new ones, a record of outcomes for
   each handover beside the closed slots, reports of buffered messages and of retired
   birth numbers, and the epoch in an entity's crossing number
@@ -121,6 +136,10 @@ without it.
 | The report of a stopped region is done without only if the backup was made after its node had read the stop (`EXCUSES_ONLY_THE_STOPPED_BEFORE_THE_BACKUP`) | `aBackupFromAfterTheStopDoesWithoutTheReport`, `aBackupFromBeforeTheStopNeedsTheReportOfTheStoppedRegion`, `aBackupThatWasOnlyConfirmedAfterTheStopIsNotEnough` |
 | A birth that others know of has happened, and its number is not given again (`COUNTS_REPORTED_BIRTHS`) | `aBirthThatOthersKnowOfDoesNotHappenAgain` |
 | A keeper has the confirmed backup until the next is confirmed | `aKeeperHasTheConfirmedBackupUntilTheNextIsConfirmed` |
+| It keeps every later one too, as long as the log may yet confirm it | `aKeeperKeepsEveryBackupThatMayStillBeConfirmed` |
+| A confirmation names each keeper with the run in which it answered (`NAMES_THE_RUN_THAT_ANSWERED`), and is refused if the log knows of a later one | `aConfirmationNamesTheRunsOfItsKeepers`, `aBackupIsNotConfirmedOnceItsKeepersHaveStartedAgain`, `aConfirmationIsTakenAsLongAsTheLogKnowsNothingOfAKeepersFailure` |
+| One that was confirmed before its keepers started again stays the one to start from until a newer one is confirmed | `aBackupThatWasConfirmedBeforeItsKeepersStartAgainStaysTheBase`, `aNewerBackupTakesThePlaceOfOneWhoseKeepersHaveStartedAgain` |
+| A new run counts its backups from 1, and a late confirmation from an earlier run of the node is refused | `aNewRunCountsItsBackupsFromOne`, `aLateConfirmationOfAnOwnersEarlierRunIsRefused` |
 | A backup names two other nodes that the log has not put out, or all of them if there are fewer | `fewerKeepersOnlyOnceTheLogHasPutNodesOut`, `aBackupNamesTwoOtherNodes` |
 | An older backup never replaces a later one, nor one from before a takeover | `anOlderBackupDoesNotReplaceALaterOne`, `aBackupFromBeforeATakeoverIsRefused` |
 | One entry takes all regions of a dead node over | `aTakeoverNamesAllRegionsOfTheNode` |
@@ -140,7 +159,15 @@ An entity that is born and lost before any backup has it is not counted as a los
 together with its keeper. Regions that stop, or wait for a stopped one, may lose what was
 ever in them or on the way to them. Nothing else is lost, and nothing runs twice.
 
-Once, outside the build, 39,291 more worlds with three to seven nodes ran for 4.7 million
+400 more have five nodes and one or two keepers. Up to six times a node crashes, and up to
+six times one that crashed or was put out comes back with nothing. The same holds as in
+the first ones, and a keeper that is in the run that the log names always has the
+confirmed backup.
+
+Once, outside the build, 42,002 worlds in which nodes come back, with three to seven nodes
+and one to three keepers, ran without a fault. Nodes came back 141,588 times.
+
+Before nodes could come back, 39,291 more worlds with three to seven nodes ran for 4.7 million
 crossings and 124,019 takeovers without a fault. In 15,713 of them a node and its keepers
 could crash together, and 11,979 regions were stopped.
 

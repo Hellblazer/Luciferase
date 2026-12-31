@@ -8,7 +8,6 @@
 package com.hellblazer.luciferase.simulation.consensus.direct;
 
 import java.util.Map;
-import java.util.Set;
 
 /**
  * What the log decides. No entry is written for a crossing.
@@ -20,9 +19,11 @@ sealed interface LogEntry {
     /**
      * All keepers that the backup names have it.
      *
+     * @param keepers each with its run when it said that it has the backup. The entry is refused if the log knows of a later
+     *                run of one of them, because a node that starts again has nothing
      * @param epochs the regions in it, each with the epoch that it was made under
      */
-    record Confirm(ImageName image, Set<Integer> keepers, Map<Integer, Long> epochs) implements LogEntry {
+    record Confirm(ImageName image, Map<Integer, Long> keepers, Map<Integer, Long> epochs) implements LogEntry {
     }
 
     /**
@@ -50,5 +51,14 @@ sealed interface LogEntry {
 
     /** The node is out. Only from here on may a backup name fewer keepers than usual because of it. */
     record PutOut(int node) implements LogEntry {
+    }
+
+    /**
+     * The node has started again under its old name, with nothing, and its earlier runs are over. It is refused as long as the
+     * node has regions by the log: they have to be taken over first.
+     *
+     * @param run the next one of this node, so that an entry that comes twice counts once
+     */
+    record ComeBack(int node, long run) implements LogEntry {
     }
 }

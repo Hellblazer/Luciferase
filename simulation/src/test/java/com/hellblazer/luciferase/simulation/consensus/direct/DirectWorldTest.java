@@ -14,6 +14,7 @@ import org.junit.jupiter.params.provider.EnumSource;
 
 import java.util.Set;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 
@@ -36,9 +37,18 @@ class DirectWorldTest {
         return run(new DirectWorld(6, 1, 1, seed, leftOut, true), 4);
     }
 
+    /** Five nodes, of which up to six fail one after the other, and those that failed come back with nothing. */
+    private static DirectWorld runWithReturns(long seed, int keep, Set<Rule> leftOut) {
+        return run(new DirectWorld(5, 2, keep, seed, leftOut), 6, 6);
+    }
+
     private static DirectWorld run(DirectWorld world, int crashes) {
+        return run(world, crashes, 0);
+    }
+
+    private static DirectWorld run(DirectWorld world, int crashes, int comeBacks) {
         world.populate(1);
-        world.run(1_500, crashes);
+        world.run(1_500, crashes, comeBacks);
         world.settle();
         world.checkSettled();
         return world;
@@ -85,6 +95,24 @@ class DirectWorldTest {
         assertTrue(excused > SEEDS / 20, "only " + excused + " regions ran again beside a stopped one");
     }
 
+    @Test
+    void nothingIsLostOrRunTwiceWhenNodesComeBack() {
+        int returns = 0;
+        int refused = 0;
+        for (long seed = 0; seed < SEEDS; seed++) {
+            try {
+                var world = runWithReturns(seed, 1 + (int) (seed % 2), Set.of());
+                returns += world.returns;
+                refused += world.refused;
+                assertEquals(0, world.stops, "seed " + seed);
+            } catch (AssertionError | RuntimeException e) {
+                throw new AssertionError("seed " + seed + ": " + e.getMessage(), e);
+            }
+        }
+        assertTrue(returns > SEEDS, "only " + returns + " nodes came back");
+        assertTrue(refused > SEEDS / 20, "only " + refused + " confirmations were refused");
+    }
+
     /** The same worlds find a fault as soon as any one of the rules is left out. */
     @ParameterizedTest
     @EnumSource(Rule.class)
@@ -93,6 +121,8 @@ class DirectWorldTest {
             try {
                 if (rule == Rule.EXCUSES_ONLY_THE_STOPPED_BEFORE_THE_BACKUP) {
                     runWithLosses(seed, Set.of(rule));
+                } else if (rule == Rule.NAMES_THE_RUN_THAT_ANSWERED) {
+                    runWithReturns(seed, 1, Set.of(rule));
                 } else {
                     run(seed, Set.of(rule));
                 }

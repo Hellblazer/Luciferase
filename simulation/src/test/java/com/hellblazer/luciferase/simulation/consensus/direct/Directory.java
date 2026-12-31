@@ -7,6 +7,7 @@
  */
 package com.hellblazer.luciferase.simulation.consensus.direct;
 
+import com.hellblazer.luciferase.simulation.consensus.direct.LogEntry.ComeBack;
 import com.hellblazer.luciferase.simulation.consensus.direct.LogEntry.Confirm;
 import com.hellblazer.luciferase.simulation.consensus.direct.LogEntry.GivenUp;
 import com.hellblazer.luciferase.simulation.consensus.direct.LogEntry.PutOut;
@@ -29,19 +30,20 @@ import java.util.UUID;
  */
 final class Directory {
 
-    /** The backup that a region is started from if its host fails, who keeps it, and the epoch that it was confirmed under. */
-    record Base(ImageName image, Set<Integer> keepers, long epoch) {
+    /** The backup that a region is started from if its host fails, who keeps it and in which run, and the epoch that it was confirmed under. */
+    record Base(ImageName image, Map<Integer, Long> keepers, long epoch) {
     }
 
     private record Region(int host, long epoch, Base base, boolean stopped) {
     }
 
-    private final UUID                 world;
-    private final int                  keep;
-    private final Set<Integer>         nodes;
-    private final Set<Integer>         out       = new HashSet<>();
-    private final Map<Integer, Region> regions   = new TreeMap<>();
-    private final Map<Integer, Long>   confirmed = new HashMap<>();
+    private final UUID                    world;
+    private final int                     keep;
+    private final Set<Integer>            nodes;
+    private final Set<Integer>            out       = new HashSet<>();
+    private final Map<Integer, Region>    regions   = new TreeMap<>();
+    private final Map<Integer, ImageName> confirmed = new HashMap<>();
+    private final Map<Integer, Long>      runs      = new HashMap<>();
 
     /**
      * @param keep  how many keepers a backup names, as long as there are that many
@@ -61,6 +63,7 @@ final class Directory {
             case TakeOver t -> takeOver(t);
             case Stop s -> stop(s);
             case PutOut p -> nodes.contains(p.node()) && out.add(p.node());
+            case ComeBack b -> comeBack(b);
         };
     }
 
@@ -75,9 +78,29 @@ final class Directory {
         return !keepers.isEmpty() && others.containsAll(keepers) && keepers.size() == Math.min(keep, others.size());
     }
 
+    /** The run of a node, as far as the log knows. The first is 0. */
+    long run(int node) {
+        return runs.getOrDefault(node, 0L);
+    }
+
+    private boolean comeBack(ComeBack b) {
+        if (!nodes.contains(b.node()) || b.run() != run(b.node()) + 1 || !regionsOf(b.node()).isEmpty()) {
+            return false;
+        }
+        runs.put(b.node(), b.run());
+        out.remove(b.node());
+        return true;
+    }
+
+    /** What a keeper had in an earlier run is gone. If the log has not heard of the new run yet, it can't tell. */
+    private boolean inTheseRuns(Map<Integer, Long> keepers) {
+        return keepers.entrySet().stream().allMatch(k -> k.getValue() == run(k.getKey()));
+    }
+
     private boolean confirm(Confirm c) {
         var node = c.image().node();
-        if (out.contains(node) || !mayKeep(node, c.keepers()) || c.image().number() <= lastConfirmed(node)) {
+        if (out.contains(node) || !mayKeep(node, c.keepers().keySet()) || !inTheseRuns(c.keepers())
+            || c.image().run() != run(node) || !mayStillBeConfirmed(c.image())) {
             return false;
         }
         var covered = new TreeSet<Integer>();
@@ -92,9 +115,9 @@ final class Directory {
         }
         for (var region : covered) {
             var r = regions.get(region);
-            regions.put(region, new Region(r.host, r.epoch, new Base(c.image(), Set.copyOf(c.keepers()), r.epoch), false));
+            regions.put(region, new Region(r.host, r.epoch, new Base(c.image(), Map.copyOf(c.keepers()), r.epoch), false));
         }
-        confirmed.put(node, c.image().number());
+        confirmed.put(node, c.image());
         return true;
     }
 
@@ -193,9 +216,13 @@ final class Directory {
         return regions.get(region).base;
     }
 
-    /** The number of the last confirmed backup of a node, or 0. */
-    long lastConfirmed(int node) {
-        return confirmed.getOrDefault(node, 0L);
+    /**
+     * Whether the log may yet confirm this backup, as far as this directory has come: its node has not begun a later run, nor
+     * was a backup with this number or a higher one confirmed in this run.
+     */
+    boolean mayStillBeConfirmed(ImageName image) {
+        var last = confirmed.get(image.node());
+        return image.run() >= run(image.node()) && (last == null || last.run() < image.run() || last.number() < image.number());
     }
 
     /** It was taken over, and its new host has no confirmed backup of it yet. */
