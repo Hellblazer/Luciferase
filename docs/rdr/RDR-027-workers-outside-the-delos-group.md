@@ -445,9 +445,10 @@ crossing delays or availability during a control-group failure.
    region is filled needs no reports, because nothing runs until then
    (RDR-025, "Loading a world").
 
-   A region owes no report to a takeover or operator restart whose log
-   entry precedes its first confirmation. A missing copy or incomplete
-   history proves none of this. Block and report uncertainty.
+   A region owes no report to a takeover or operator restart if, at that
+   entry's place in the log, the region has never had a confirmed or
+   inherited base. A missing copy or incomplete history proves none of
+   this. Block and report uncertainty.
 
    **Missing confirmed copy.** The new host searches for the exact base.
    Never infer permanent loss from a timeout. The host may request Stop
