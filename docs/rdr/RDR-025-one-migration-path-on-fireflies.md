@@ -5339,8 +5339,26 @@ The order is: the model, the pure logic, the acceptance of RDR-027 and of this
 amendment, and then the code of the node. RDR-027 is accepted (owner,
 2026-12-31). That answer covers neither this amendment nor the start of the code
 of the node, which also waits for the pure logic with the keepers' runs (pull
-request 559, open), for the open runs of the model, and for his approval of this
+request 559, reviewed and not merged), for the open runs of the model, and for his approval of this
 replan and of who writes the code. Increment 1 is not affected.
+
+What the first code of the node has, and what waits. The first code has fixed
+regions and direct handover between them, with the wait inside a node that the
+owner accepted for it. It has all the checks on runs: every entry that judges
+a node names its run, a confirmation names each keeper with its run, and a
+keeper keeps what it has answered for until a newer backup is confirmed ("What
+a keeper holds"). It has the takeover from the confirmed backup, the narrower
+rule for stopped regions, and the restart of a stopped region by an operator.
+It has no saves and no moves of regions, and it says so where it would
+otherwise do the wrong thing: the log refuses every save mark in such a world,
+and a node refuses to load a save into it, so after a full stop the world is
+not reloaded and a new one is started. Later work, each with its own model
+runs and review: moves of regions on direct handover, with the rule that a
+stop ends a move (rule 7 of `region-moves.md`, under the stop rule above);
+saves under direct handover ("How a save is published"), whose restart run is
+not complete in the model; splits and joins; strict regions. That a world of
+the first code cannot be reloaded after a full stop is a limit of the first
+code that the owner has not been asked about.
 
 | Increment | Before | With direct handover |
 |---|---|---|
