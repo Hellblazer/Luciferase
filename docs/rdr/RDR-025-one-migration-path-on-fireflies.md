@@ -3917,8 +3917,10 @@ counts as applying the entry: a node that takes a checkpoint of this load's log
 finds in its maps the last complete mark with its checksum, and the open one.
 The maps are the state of the log, so the node writes both proofs for the last
 complete mark from them, as the table of stops and the paragraph on checkpoints
-say, and as the model of publication does. Nothing else is read out of a
-checkpoint: that the maps do not name a mark says nothing about how it ended. A node writes both with `SafeFiles.replace` before it goes on in the
+say, and as the model of publication does. The maps also show a mark as refused that is newer than the
+last complete one, has opened and is not open, as the paragraph on checkpoints
+has it. For a mark older than the last complete one, and for one that the maps
+have not reached, they say nothing about how it ended. A node writes both with `SafeFiles.replace` before it goes on in the
 log. Where this section asks for a `result.pb` as proof, a complete entry
 counts the same, checked against the load, the mark and the checksum of the
 manifest. A save that is finished or loaded on the strength of an entry keeps
