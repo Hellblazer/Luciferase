@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>A ray through two trees · Luciferase</title>
+<meta name="description" content="For a single pixel, imagine a line from the camera through the image and on into the scene. The renderer follows this ray until it hits solid material. Even a short ray can pass through many empty cells first.">
+<link rel="stylesheet" href="site.css">
+<link rel="stylesheet" href="guide.css">
+
+<link rel="stylesheet" href="rendering.css">
+<script defer src="rendering.js"></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header>
+<a class="brand" href="index.html"><svg width="29" height="32" viewBox="0 0 30 32" aria-hidden="true"><path fill="#006c70" d="M1 9l13 7v15L1 24Z"/><path fill="#16424a" d="M16 16l13-7v15l-13 7Z"/><path fill="#ac431e" d="M2 7l13-7 13 7-13 7Z"/></svg>Luciferase</a>
+<nav aria-label="Chapters"><a href="index.html">Overview</a> <a href="framework.html">Spatial indexes</a> <a href="ghosts.html">Simulation</a> <a href="visibility.html" aria-current="true">Rendering</a> <a href="sources.html">Sources</a></nav>
+</header>
+<nav class="subnav" aria-label="Rendering"><a href="visibility.html">Visibility</a> <a href="rendering.html" aria-current="page">Ray traversal</a></nav>
+<main id="main">
+<h1>A ray through two trees</h1>
+<p class="lede">For a single pixel, imagine a line from the camera through the image and on into the scene. The renderer follows this ray until it hits solid material. Even a short ray can pass through many empty cells first.</p>
+<div class="row"><div>
+<p>Luciferase stores a volume as a tree. The whole volume is the root. Each division creates smaller cells called children. An occupied cell that needs no more subdivision is a solid leaf in this example. The tree is <em>sparse</em> because empty regions need no child records.</p>
+<p>The <code>render</code> module supports two cell shapes. An efficient sparse voxel octree (ESVO) divides a cube into eight smaller cubes. Efficient sparse voxel tetrahedra (ESVT) fill the cube with six tetrahedra, then divide each tetrahedron into eight.</p>
+</div><aside><p>The browser illustrates two fixed rays with JavaScript. The hit positions come from the Java CPU traversals. A solid leaf fills its entire cell. Both searches continue until they reach a leaf, even if a cell projects to less than one pixel.</p></aside></div>
+
+<section id="slice">
+<h2>Where the ray enters solid material</h2>
+<p>Take a cube one unit wide. The parent numbers its children starting at zero. Each possible position is a <em>slot</em>, including positions left empty. Cut the cube at <em>z</em> = ¼ and look down on the cut. Keep <em>y</em> = ¾ as the ray travels along <em>x</em>. The two drawings use different solid cells to illustrate the crossings. The hits differ because the two scenes contain different material.</p>
+<figure id="trace">
+<div class="flight-controls" hidden>
+<button type="button">Trace both rays</button>
+<label>Advance to x <input type="range" min="0" max="0.5" step="0.01" value="0.5"></label>
+</div>
+<p class="flight-key">The green plane cuts each volume at the same height. Each orange dot stops when it reaches solid material.</p>
+<div class="slices">
+<div data-limit="0.5"><strong>ESVO · octants</strong>
+<output>Hit at x = 0.50</output>
+<svg class="volume" viewBox="0 0 320 390" aria-hidden="true">
+<path class="rear" d="M28 300L124 196 292 268M124 196V20"/>
+<path class="floor" d="M28 300L196 372 292 268 124 196Z"/>
+<path class="grid" d="M70 318l96-104M112 336l96-104M154 354l96-104M52 274l168 72M76 248l168 72M100 222l168 72"/>
+<polygon class="wall" points="160,196 244,232 292,180 208,144"/>
+<polygon class="wall w1" points="160,196 244,232 244,320 160,284"/>
+<polygon class="wall" points="244,232 292,180 292,268 244,320"/>
+<polygon class="plane" points="28,256 196,328 292,224 124,152"/>
+<polygon class="active-plane" points="160,240 244,276 292,224 208,188"/>
+<path class="edges" d="M28 300L196 372 292 268V92L124 20 28 124ZM28 124L196 196 292 92M196 196V372"/>
+<path class="trail" d="M100 178l168 72"/>
+<path class="flown" d="M100 178L184 214"/>
+<circle class="hit" cx="184" cy="214" r="6"/>
+</svg>
+<svg viewBox="0 0 376 371" role="img" aria-labelledby="oct-title oct-desc" xmlns="http://www.w3.org/2000/svg">
+<title id="oct-title">Octree slice at z equal to one quarter</title>
+<desc id="oct-desc">The ray crosses empty octant 2 and hits solid octant 3 at x equal to one half. It misses the two lower squares.</desc>
+<text x="188" y="21">View from above</text>
+<path fill="#dcece9" d="M188 40H328V180H188Z"/>
+<path class="edges" d="M48 40H328V320H48Z M188 40V326 M48 180H328 M48 320v6 M328 320v6"/>
+<g><text x="118" y="81">2</text><text x="258" y="81">3</text>
+<text x="118" y="257">0</text><text x="258" y="257">1</text></g>
+<path class="ray" d="M48 110H360" stroke-dasharray="5 5"/>
+<path class="ray" d="M10 110H48 M350 104l10 6-10 6"/>
+<path class="ray flown" d="M48 110H188"/>
+<circle class="hit" cx="188" cy="110" r="7"/>
+<text x="48" y="349">0</text><text x="188" y="349">½</text><text x="328" y="349">1</text><text x="355" y="349" font-style="italic">x</text>
+</svg></div>
+<div data-limit="0.25"><strong>ESVT · tetrahedra</strong>
+<output>Hit at x = 0.25</output>
+<svg class="volume" viewBox="0 0 320 390" aria-hidden="true">
+<path class="rear" d="M28 300L124 196 292 268M124 196V20"/>
+<path class="floor" d="M28 300L196 372 292 268 124 196Z"/>
+<path class="grid" d="M70 318l96-104M112 336l96-104M154 354l96-104M52 274l168 72M76 248l168 72M100 222l168 72"/>
+<polygon class="wall" points="28,300 124,196 292,92"/>
+<polygon class="wall w1" points="28,300 196,372 292,92"/>
+<polygon class="wall" points="196,372 292,268 292,92"/>
+<polygon class="plane" points="28,256 196,328 292,224 124,152"/>
+<polygon class="active-plane" points="94,248 220,302 292,224 166,170"/>
+<path class="edges" d="M28 300L196 372 292 268V92L124 20 28 124ZM28 124L196 196 292 92M196 196V372"/>
+<path class="trail" d="M100 178l168 72"/>
+<path class="flown" d="M100 178L142 196"/>
+<circle class="hit" cx="142" cy="196" r="6"/>
+</svg>
+<svg viewBox="0 0 376 371" role="img" aria-labelledby="tet-title tet-desc" xmlns="http://www.w3.org/2000/svg">
+<title id="tet-title">Tetrahedral slice at z equal to one quarter</title>
+<desc id="tet-desc">The ray crosses empty tetrahedron 3, hits solid tetrahedron 2 at x equal to one quarter, then would reach solid tetrahedron 1 at three quarters.</desc>
+<text x="188" y="21">View from above</text>
+<path fill="#dcece9" d="M118 40H328V250H118Z"/>
+<path class="edges" d="M48 40H328V320H48Z M118 40V320 M48 250H328 M48 320L328 40 M48 320v6 M118 320v6 M258 320v6 M328 320v6"/>
+<g><text x="83" y="81">3</text><text x="186" y="81">2</text>
+<text x="274" y="196">1</text><text x="222" y="292">0</text>
+<text x="69" y="278">4</text><text x="98" y="305">5</text></g>
+<path class="ray" d="M48 110H360" stroke-dasharray="5 5"/>
+<path class="ray" d="M10 110H48 M350 104l10 6-10 6"/>
+<path class="ray flown" d="M48 110H118"/>
+<circle class="hit" cx="118" cy="110" r="7"/>
+<text x="48" y="349">0</text><text x="118" y="349">¼</text><text x="258" y="349">¾</text><text x="328" y="349">1</text><text x="355" y="349" font-style="italic">x</text>
+</svg></div>
+</div>
+<figcaption>Numbers inside the cells identify child slots. Shading marks solid leaves. The dashed line shows the rest of the ray. The octree slice misses all four upper <em>z</em> octants.</figcaption>
+</figure>
+
+<h3>The octree advances to the next face</h3>
+<p>A parent keeps two short strings of bits called masks. Each bit corresponds to a slot. The child mask tells us which slots contain material. The leaf mask tells us where the search can stop.</p>
+<p>In <a href="https://github.com/Hellblazer/Luciferase/blob/d05298e772da2fd84f46372b106a60ce0ff65b16/render/src/main/java/com/hellblazer/luciferase/esvo/core/ESVOTraversal.java">ESVOTraversal</a>, the high halves of the <em>x</em>, <em>y</em> and <em>z</em> axes contribute 1, 2 and 4 to the octant number. Only <em>y</em> starts high. The ray enters slot 2 and the parent's child mask says that slot is empty.</p>
+<p>The traversal computes where the ray would leave the cell along each axis and takes the earliest exit. Here only <em>x</em> changes. At ½ the ray enters slot 3. The child mask says the cell exists and the leaf mask says it is solid. The ray crosses the face at (½, ¾, ¼), where the traversal reports <code>t = 0.5</code>. The drawing marks that crossing. The Java method clamps the returned point just inside the voxel.</p>
+
+<h3>The tetrahedral tree orders the crossings</h3>
+<p>The six <a href="https://github.com/Hellblazer/Luciferase/blob/d05298e772da2fd84f46372b106a60ce0ff65b16/render/src/main/java/com/hellblazer/luciferase/esvt/traversal/ESVTChildGeometry.java">root tetrahedra</a> correspond to the six possible orderings of the coordinates. At first <em>y</em> &gt; <em>z</em> &gt; <em>x</em> (slot 3). At ¼, <em>x</em> passes <em>z</em> and the ray enters slot 2. At ¾, <em>x</em> passes <em>y</em> and the ray enters slot 1.</p>
+<div class="row"><div>
+<p><a href="https://github.com/Hellblazer/Luciferase/blob/d05298e772da2fd84f46372b106a60ce0ff65b16/render/src/main/java/com/hellblazer/luciferase/esvt/traversal/ESVTTraversal.java">ESVTTraversal</a> tests present children in slot order. It finds slot 1 first, with entry at ¾, then slot 2 at ¼. Sorting by entry distance puts slot 2 first. Its leaf gives a hit at (¼, ¾, ¼). The traversal can now discard slot 1 because even its nearest face is farther away.</p>
+</div><aside><p>If slot 2 had children and the ray missed all of them, the traversal would return to the saved order and try slot 1. A coarse cell can contain solid material away from this ray.</p></aside></div>
+</section>
+
+<section id="storage">
+<h2>Finding the child in memory</h2>
+<p>The tetrahedral tree in the drawing stores only slots 1 and 2. Suppose their records begin at array index 20. To find slot 2, count the occupied slots below it. Only slot 1 contributes, so slot 2 lives at index 21. Empty slot 0 costs no record.</p>
+<p>Both <a href="https://github.com/Hellblazer/Luciferase/blob/d05298e772da2fd84f46372b106a60ce0ff65b16/render/src/main/java/com/hellblazer/luciferase/esvo/core/ESVONodeUnified.java">octree nodes</a> and <a href="https://github.com/Hellblazer/Luciferase/blob/d05298e772da2fd84f46372b106a60ce0ff65b16/render/src/main/java/com/hellblazer/luciferase/esvt/core/ESVTNodeUnified.java">tetrahedral nodes</a> use this count. A relative offset from the parent locates the first record. For a distant group of children the parent can point into a separate table of offsets.</p>
+<p>To descend another level the reader also needs the shape of that child. The octree halves the side length. The tetrahedral reader uses the parent's type to translate the slot into a <a href="refinement.html">subdivision of its edges</a>, then reconstructs four vertices from parent corners and edge midpoints.</p>
+</section>
+
+<section id="checks">
+<h2>Checking the first hit</h2>
+<p><a href="https://github.com/Hellblazer/Luciferase/blob/d05298e772da2fd84f46372b106a60ce0ff65b16/render/src/test/java/com/hellblazer/luciferase/esvo/core/ESVOTraversalLeafHitTest.java">The octree leaf tests</a> include a ray that reaches a solid face a quarter of the way along its span and one that ends short of the cube. <a href="https://github.com/Hellblazer/Luciferase/blob/d05298e772da2fd84f46372b106a60ce0ff65b16/render/src/test/java/com/hellblazer/luciferase/esvt/traversal/ESVTTraversalSinkTest.java">The tetrahedral trace tests</a> account for all eight slots of each expanded node and compare the last recorded hit with the returned result.</p>
+<p>These tests concern one ray at a time. The <a href="visibility.html">visibility chapter</a> describes how the spatial index decides which entities to send on for drawing. The <a href="sources.html">source guide</a> lists the modules and their tests.</p>
+</section>
+
+<nav class="next" aria-label="Reading order"><a href="visibility.html">← Visibility</a><a href="sources.html">Sources →</a></nav>
+</main>
+<footer><a href="https://github.com/Hellblazer/Luciferase">Luciferase on GitHub</a> · Source snapshot <a href="https://github.com/Hellblazer/Luciferase/tree/d05298e772da2fd84f46372b106a60ce0ff65b16">d05298e77</a> · AGPL v3</footer>
+</body>
+</html>

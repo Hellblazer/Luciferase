@@ -1,0 +1,23 @@
+.spatial-pair,.spatial-query {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));align-items:center;gap:3%}
+.spatial-pair h3 {text-align:center;margin:0}
+.spatial-query {grid-template-columns:55% 42%}
+.spatial-tools {display:flex;flex-wrap:wrap;align-items:center;justify-content:center;gap:.8rem 2rem}
+.spatial-tools[hidden] {display:none}
+.spatial-tools label {display:flex;align-items:center;gap:.6em}
+.spatial-tools input {accent-color:var(--teal);width:min(13rem,37vw);cursor:pointer}
+.spatial-tools input[type=checkbox] {width:1.1em;height:1.1em}
+.spatial-tools output {font-family:var(--mono);color:var(--rust)}
+.spatial-query .spatial-tools {justify-content:start;flex-direction:column;align-items:start}
+.spatial-query label {display:grid;grid-template-columns:4em 1fr 1.6em}
+.spatial-query p {margin:.65rem 0}
+.spatial-query code {font-size:.77em}
+.spatial-query .matches {color:var(--teal);font-weight:700}
+.spatial-query text {font-size:20px;stroke:var(--paper);stroke-width:4;paint-order:stroke;text-anchor:middle}
+@media (max-width:48rem) {
+  .spatial-query {display:block}
+  .spatial-query svg {max-width:26rem;margin:auto}
+  .spatial-query .spatial-tools {flex-direction:row}
+  .spatial-pair h3 {font-size:1.1rem}
+  .spatial-tools {gap:.5rem}
+}
+@media print { .spatial-tools {display:none} }

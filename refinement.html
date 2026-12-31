@@ -1,0 +1,136 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Eight children of a tetrahedron · Luciferase</title>
+<meta name="description" content="When a region gets crowded, a spatial index can divide its cell into smaller cells and search just the ones that overlap a query. A cube splits into eight smaller cubes. Lucien can also split a tetrahedron into eight smaller tetrahedra.">
+<link rel="stylesheet" href="site.css">
+<link rel="stylesheet" href="refinement.css">
+<script defer src="refinement.js"></script>
+
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header>
+<a class="brand" href="index.html"><svg width="29" height="32" viewBox="0 0 30 32" aria-hidden="true"><path fill="#006c70" d="M1 9l13 7v15L1 24Z"/><path fill="#16424a" d="M16 16l13-7v15l-13 7Z"/><path fill="#ac431e" d="M2 7l13-7 13 7-13 7Z"/></svg>Luciferase</a>
+<nav aria-label="Chapters"><a href="index.html">Overview</a> <a href="framework.html" aria-current="true">Spatial indexes</a> <a href="ghosts.html">Simulation</a> <a href="visibility.html">Rendering</a> <a href="sources.html">Sources</a></nav>
+</header>
+<nav class="subnav" aria-label="Spatial indexes"><a href="framework.html">The common index</a> <a href="indexes.html">Cell addresses</a> <a href="refinement.html" aria-current="page">Subdivision</a></nav>
+<main id="main">
+<h1>Eight children of a tetrahedron</h1>
+<p class="lede">When a region gets crowded, a spatial index can divide its cell into smaller cells and search just the ones that overlap a query. A cube splits into eight smaller cubes. Lucien can also split a tetrahedron into eight smaller tetrahedra.</p>
+
+<figure id="tet-model" hidden>
+<div class="tet-stage">
+<svg viewBox="0 0 520 420" role="img" aria-label="Eight tetrahedra that fit together to make one larger tetrahedron"></svg>
+<div>
+<label for="tet-gap">Pull the pieces apart</label>
+<input id="tet-gap" type="range" min="0" max="100" value="100">
+<div class="tet-scale"><span>Together</span><span>Apart</span></div>
+<fieldset>
+<legend>Choose a child</legend>
+<div class="tet-options"></div>
+</fieldset>
+<div class="tet-readout" role="status" aria-atomic="true">
+<b></b>
+<p></p>
+<code></code>
+</div>
+</div>
+</div>
+<figcaption>The four outer pieces come from the corners. The other four fit between them. Choose a piece to see its three steps from the black dot. Each step runs four units along one axis. Slide left to fit the pieces back together.</figcaption>
+</figure>
+
+<section id="cut">
+<h2>Six midpoints and one diagonal</h2>
+<div class="row"><div>
+<p>A tetrahedron has four vertices and six edges. Start with one of the <a href="indexes.html#kuhn">six Kuhn tetrahedra in a cube</a>. From A at (0,0,0), walk eight units along x to B, eight along z to C and eight along y to D. The order x, z, y defines type 0. The four points are the vertices of our parent tetrahedron.</p>
+</div><aside><p>Six counts the ways to order the three axes. Eight counts the pieces that fill <em>one</em> tetrahedron after a subdivision. The <a href="indexes.html#root">single root node</a> covers the whole cube. Refining all six gives its 48 possible level-one cells.</p></aside></div>
+<p>Mark the midpoint of each edge. At each corner, join the marks on the three edges that meet there to cut off a small tetrahedron. The six marks bound the remaining solid, an octahedron with eight triangular faces. A diagonal through its middle lets us divide it into four more tetrahedra.</p>
+<figure class="subdivision">
+<div class="split-pair">
+<div><svg viewBox="0 14 300 260" role="img" aria-label="Four corner tetrahedra cut from ABCD. M and N are the midpoints of AC and BD."><polygon class="frame" points="30,165 270,245 270,45 90,65"/><polyline class="back" points="30,165 270,45"/><polyline class="frame" points="270,245 90,65"/><polygon class="side" points="150,205 150,105 60,115"/><polygon class="front" points="30,165 150,205 60,115"/><polygon class="side" points="270,245 270,145 180,155"/><polygon class="front" points="150,205 270,245 180,155"/><polygon class="side" points="270,145 270,45 180,55"/><polygon class="front" points="150,105 270,145 180,55"/><polygon class="side" points="180,155 180,55 90,65"/><polygon class="front" points="60,115 180,155 90,65"/><circle cx="60" cy="115" r="4"/><circle cx="150" cy="205" r="4"/><circle cx="270" cy="145" r="4"/><circle cx="180" cy="55" r="4"/><circle cx="150" cy="105" r="4"/><circle cx="180" cy="155" r="4"/><text x="16" y="171">A</text><text x="283" y="253">B</text><text x="284" y="48">C</text><text x="78" y="57">D</text><text x="144" y="93">M</text><text x="186" y="179">N</text></svg>
+Four corners, each at half scale</div>
+<div><svg viewBox="23 16 285 247" role="img" aria-label="The central octahedron. Diagonal MN joins the back vertex to the front vertex. Four edges form a ring around it."><polygon class="core" points="60,115 150,205 270,145 180,55 60,115"/><polyline class="back" points="150,105 60,115"/><polyline class="frame" points="180,155 60,115"/><polyline class="back" points="150,105 150,205"/><polyline class="frame" points="180,155 150,205"/><polyline class="back" points="150,105 270,145"/><polyline class="frame" points="180,155 270,145"/><polyline class="back" points="150,105 180,55"/><polyline class="frame" points="180,155 180,55"/><polyline class="cut" points="150,105 180,155"/><circle cx="60" cy="115" r="4"/><circle cx="150" cy="205" r="4"/><circle cx="270" cy="145" r="4"/><circle cx="180" cy="55" r="4"/><circle cx="150" cy="105" r="4"/><circle cx="180" cy="155" r="4"/><text x="141" y="99">M</text><text x="188" y="171">N</text><text x="43" y="119">AD</text><text x="150" y="224">AB</text><text x="287" y="149">BC</text><text x="180" y="46">CD</text></svg>
+The central octahedron on its own</div>
+</div>
+<figcaption>The six dots are the same points in both drawings. M lies halfway along AC, N halfway along BD. The other four dots take the names of their edges. The dashed lines run behind the visible faces.</figcaption>
+</figure>
+<p>Follow the ring around the red diagonal MN. Take the first edge, from the midpoint of AD to the midpoint of AB. Its two endpoints, together with M and N, give the four vertices of one tetrahedron. Do the same for the three remaining edges. The four tetrahedra meet along MN.</p>
+</section>
+<section id="children">
+<h2>The children in traversal order</h2>
+<p>The original cell is the parent. Lucien numbers its eight children in the order a tree walk visits them. A child’s number gives its place in that walk. Its type gives the order of the three steps along its edges. The same type can occur several times.</p>
+<p>Each drawing singles out one child inside the same parent. The dot marks its anchor, the low corner of its own cube. From the dot, follow the three axes printed below the drawing, moving four units each time, to visit its other vertices.</p>
+<figure class="subdivision">
+<div class="split-eight">
+<div><svg viewBox="15 25 270 240" aria-hidden="true"><polygon class="frame" points="30,165 270,245 270,45 90,65"/><polyline class="back" points="30,165 270,45"/><polyline class="frame" points="270,245 90,65"/><polygon class="side" points="150,205 150,105 60,115"/><polygon class="front" points="30,165 150,205 60,115"/><circle cx="30" cy="165" r="4"/></svg>
+<b>Child 0</b> · type 0<br><code>x → z → y</code></div>
+<div><svg viewBox="15 25 270 240" aria-hidden="true"><polygon class="frame" points="30,165 270,245 270,45 90,65"/><polyline class="back" points="30,165 270,45"/><polyline class="frame" points="270,245 90,65"/><polygon class="side" points="270,245 270,145 180,155"/><polygon class="front" points="150,205 270,245 180,155"/><circle cx="150" cy="205" r="4"/></svg>
+<b>Child 1</b> · type 0<br><code>x → z → y</code></div>
+<div><svg viewBox="15 25 270 240" aria-hidden="true"><polygon class="frame" points="30,165 270,245 270,45 90,65"/><polyline class="back" points="30,165 270,45"/><polyline class="frame" points="270,245 90,65"/><polygon class="side" points="150,105 60,115 180,155"/><polygon class="top" points="150,205 60,115 180,155"/><polyline class="cut" points="150,105 180,155"/><circle cx="150" cy="205" r="4"/></svg>
+<b>Child 2</b> · type 4<br><code>z → y → x</code></div>
+<div><svg viewBox="15 25 270 240" aria-hidden="true"><polygon class="frame" points="30,165 270,245 270,45 90,65"/><polyline class="back" points="30,165 270,45"/><polyline class="frame" points="270,245 90,65"/><polygon class="side" points="150,105 270,145 180,155"/><polygon class="top" points="150,205 270,145 180,155"/><polygon class="front" points="150,205 150,105 180,155"/><polyline class="cut" points="150,105 180,155"/><circle cx="150" cy="205" r="4"/></svg>
+<b>Child 3</b> · type 5<br><code>z → x → y</code></div>
+<div><svg viewBox="15 25 270 240" aria-hidden="true"><polygon class="frame" points="30,165 270,245 270,45 90,65"/><polyline class="back" points="30,165 270,45"/><polyline class="frame" points="270,245 90,65"/><polygon class="side" points="270,145 270,45 180,55"/><polygon class="front" points="150,105 270,145 180,55"/><circle cx="150" cy="105" r="4"/></svg>
+<b>Child 4</b> · type 0<br><code>x → z → y</code></div>
+<div><svg viewBox="15 25 270 240" aria-hidden="true"><polygon class="frame" points="30,165 270,245 270,45 90,65"/><polyline class="back" points="30,165 270,45"/><polyline class="frame" points="270,245 90,65"/><polygon class="side" points="270,145 180,155 180,55"/><polygon class="top" points="150,105 180,155 180,55"/><polyline class="cut" points="150,105 180,155"/><circle cx="150" cy="105" r="4"/></svg>
+<b>Child 5</b> · type 1<br><code>x → y → z</code></div>
+<div><svg viewBox="15 25 270 240" aria-hidden="true"><polygon class="frame" points="30,165 270,245 270,45 90,65"/><polyline class="back" points="30,165 270,45"/><polyline class="frame" points="270,245 90,65"/><polygon class="side" points="60,115 180,155 180,55"/><polyline class="cut" points="150,105 180,155"/><circle cx="150" cy="105" r="4"/></svg>
+<b>Child 6</b> · type 2<br><code>y → x → z</code></div>
+<div><svg viewBox="15 25 270 240" aria-hidden="true"><polygon class="frame" points="30,165 270,245 270,45 90,65"/><polyline class="back" points="30,165 270,45"/><polyline class="frame" points="270,245 90,65"/><polygon class="side" points="180,155 180,55 90,65"/><polygon class="front" points="60,115 180,155 90,65"/><circle cx="60" cy="115" r="4"/></svg>
+<b>Child 7</b> · type 0<br><code>x → z → y</code></div>
+</div>
+<figcaption>Children 0, 1, 4 and 7 keep the parent’s orientation. Look for the red diagonal in children 2, 3, 5 and 6. These four fill the octahedron. Each child has one eighth of the parent’s volume because the three perpendicular steps are all half as long.</figcaption>
+</figure>
+<div class="row"><div>
+<p>Children 1, 2 and 3 all start at <code>(4,0,0)</code>. Each ends at <code>(8,4,4)</code>. The two intermediate vertices distinguish them. Child 2 follows z, y, x through <code>(4,0,4)</code> and <code>(4,4,4)</code>. Child 3 follows z, x, y through <code>(4,0,4)</code> and <code>(8,0,4)</code>.</p>
+</div><aside><p>The three children lie in the same small cube. Its position gives only part of a tetrahedron’s address. At a given level Lucien also needs the type.</p></aside></div>
+</section>
+<section id="connectivity">
+<h2>From child number to orientation</h2>
+<p>The argument to <a href="https://github.com/Hellblazer/Luciferase/blob/d05298e772da2fd84f46372b106a60ce0ff65b16/lucien/src/main/java/com/hellblazer/luciferase/lucien/tetree/Tet.java"><code>Tet.child</code></a> is a position in the parent’s traversal order. The geometric construction uses a second numbering, called Bey order, with the four corners first. For our type 0 parent, positions 0 through 7 select Bey pieces <code>0 1 4 5 2 7 6 3</code>.</p>
+<p>For example, <code>child(2)</code> selects Bey piece 4. <a href="https://github.com/Hellblazer/Luciferase/blob/d05298e772da2fd84f46372b106a60ce0ff65b16/lucien/src/main/java/com/hellblazer/luciferase/lucien/tetree/BeySubdivision.java">BeySubdivision</a> puts its anchor halfway along AB. The <a href="https://github.com/Hellblazer/Luciferase/blob/d05298e772da2fd84f46372b106a60ce0ff65b16/lucien/src/main/java/com/hellblazer/luciferase/lucien/tetree/TetreeConnectivity.java">connectivity tables</a> give it type 4. The first row below shows the result of both lookups for each child of a type 0 parent. The other rows show how the result changes when the parent turns.</p>
+<div class="scroll">
+<table class="split-types">
+<caption>Child type by parent type (rows) and traversal position (columns)</caption>
+<thead><tr><th scope="col">Parent</th><th scope="col">0</th><th scope="col">1</th><th scope="col">2</th><th scope="col">3</th><th scope="col">4</th><th scope="col">5</th><th scope="col">6</th><th scope="col">7</th></tr></thead>
+<tbody>
+<tr><th scope="row">0 · xzy</th><td>0</td><td>0</td><td>4</td><td>5</td><td>0</td><td>1</td><td>2</td><td>0</td></tr>
+<tr><th scope="row">1 · xyz</th><td>1</td><td>1</td><td>2</td><td>3</td><td>0</td><td>1</td><td>5</td><td>1</td></tr>
+<tr><th scope="row">2 · yxz</th><td>2</td><td>0</td><td>1</td><td>2</td><td>2</td><td>3</td><td>4</td><td>2</td></tr>
+<tr><th scope="row">3 · yzx</th><td>3</td><td>3</td><td>4</td><td>5</td><td>1</td><td>2</td><td>3</td><td>3</td></tr>
+<tr><th scope="row">4 · zyx</th><td>4</td><td>2</td><td>3</td><td>4</td><td>0</td><td>4</td><td>5</td><td>4</td></tr>
+<tr><th scope="row">5 · zxy</th><td>5</td><td>0</td><td>1</td><td>5</td><td>3</td><td>4</td><td>5</td><td>5</td></tr>
+</tbody>
+</table>
+</div>
+<p>Read down column 2. A type 0 parent gives a type 4 child. Take child 2 again, this time from row 4, and the result is type 3. The next step depends on the orientation you just reached.</p>
+<h3 id="parent">Recovering the parent</h3>
+<p>Suppose the index has a child’s address and needs to move up one level. The table above needs the parent type as input, which is precisely what we’ve lost. Instead, use the child’s location and orientation. The table below is Lucien’s <a href="https://github.com/Hellblazer/Luciferase/blob/d05298e772da2fd84f46372b106a60ce0ff65b16/lucien/src/main/java/com/hellblazer/luciferase/lucien/tetree/TetreeConnectivity.java"><code>CID_TYPE_TO_PARENTTYPE</code></a>.</p>
+<p>Start with child 2 from the drawings. Its anchor is (4, 0, 0) and its type is 4. Each side of the parent cube is eight units long. To number the eight smaller cubes, add 1 for the upper half along x, 2 for the upper half along y and 4 for the upper half along z. Only x reaches the midpoint, so this is cube 1.</p>
+<div class="scroll"><table class="split-types reverse">
+<caption>Parent type by cube number (rows) and child type (columns)</caption>
+<thead><tr><th scope="col">Cube</th><th scope="col">0</th><th scope="col">1</th><th scope="col">2</th><th scope="col">3</th><th scope="col">4</th><th scope="col">5</th></tr></thead>
+<tbody>
+<tr><th scope="row">0</th><td>0</td><td>1</td><td>2</td><td>3</td><td>4</td><td>5</td></tr>
+<tr><th scope="row">1</th><td>0</td><td>1</td><td>1</td><td>1</td><td class="worked">0</td><td class="worked">0</td></tr>
+<tr><th scope="row">2</th><td>2</td><td>2</td><td>2</td><td>3</td><td>3</td><td>3</td></tr>
+<tr><th scope="row">3</th><td>1</td><td>1</td><td>2</td><td>2</td><td>2</td><td>1</td></tr>
+<tr><th scope="row">4</th><td>5</td><td>5</td><td>4</td><td>4</td><td>4</td><td>5</td></tr>
+<tr><th scope="row">5</th><td>0</td><td>0</td><td>0</td><td>5</td><td>5</td><td>5</td></tr>
+<tr><th scope="row">6</th><td>4</td><td>3</td><td>3</td><td>3</td><td>4</td><td>4</td></tr>
+<tr><th scope="row">7</th><td>0</td><td>1</td><td>2</td><td>3</td><td>4</td><td>5</td></tr>
+</tbody></table></div>
+<div class="row"><div>
+<p>In row 1, column 4 gives parent type 0. To recover the parent’s anchor, round each coordinate down to a multiple of eight. That takes (4, 0, 0) back to (0, 0, 0).</p>
+<p>Now take child 3. It shares the same anchor, so stay in row 1. Its type is 5, so read column 5. The result is again 0. The children differ in orientation, yet both belong to the same parent.</p>
+</div><aside><p><a href="https://github.com/Hellblazer/Luciferase/blob/d05298e772da2fd84f46372b106a60ce0ff65b16/lucien/src/test/java/com/hellblazer/luciferase/lucien/tetree/T8codeDtetOracleTest.java">T8codeDtetOracleTest</a> compares the vertices, child types and anchors with an independent implementation of t8code’s subdivision through five levels. It also checks the return trip from each child to its parent.</p></aside></div>
+<p>A cell address tells the index where to look for a neighbor. If another process holds the neighboring cell, the search also needs a way to read its contents. That is the job of a <a href="ghosts.html">ghost layer</a>.</p>
+</section>
+<nav class="next" aria-label="Reading order"><a href="indexes.html">← Cell addresses</a><a href="ghosts.html">Ghost layers →</a></nav>
+</main>
+<footer><a href="https://github.com/Hellblazer/Luciferase">Luciferase on GitHub</a> · Source snapshot <a href="https://github.com/Hellblazer/Luciferase/tree/d05298e772da2fd84f46372b106a60ce0ff65b16">d05298e77</a> · AGPL v3</footer>
+</body>
+</html>

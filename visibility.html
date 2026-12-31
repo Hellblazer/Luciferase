@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Occlusion culling · Luciferase</title>
+<meta name="description" content="A renderer can save work by leaving out objects hidden behind a wall. The spatial index has to decide which objects it can safely leave out, and the test itself takes time.">
+<link rel="stylesheet" href="site.css">
+<link rel="stylesheet" href="guide.css">
+
+<link rel="stylesheet" href="rendering.css">
+<script defer src="rendering.js"></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header>
+<a class="brand" href="index.html"><svg width="29" height="32" viewBox="0 0 30 32" aria-hidden="true"><path fill="#006c70" d="M1 9l13 7v15L1 24Z"/><path fill="#16424a" d="M16 16l13-7v15l-13 7Z"/><path fill="#ac431e" d="M2 7l13-7 13 7-13 7Z"/></svg>Luciferase</a>
+<nav aria-label="Chapters"><a href="index.html">Overview</a> <a href="framework.html">Spatial indexes</a> <a href="ghosts.html">Simulation</a> <a href="visibility.html" aria-current="true">Rendering</a> <a href="sources.html">Sources</a></nav>
+</header>
+<nav class="subnav" aria-label="Rendering"><a href="visibility.html" aria-current="page">Visibility</a> <a href="rendering.html">Ray traversal</a></nav>
+<main id="main">
+<h1>Occlusion culling</h1>
+<p class="lede">A renderer can save work by leaving out objects hidden behind a wall. The spatial index has to decide which objects it can safely leave out, and the test itself takes time.</p>
+<div class="row"><div>
+<p>Lucien first checks which objects fall inside the camera’s field of view. It encloses each object in a box and tests the box against a volume called the <em>frustum</em>. Imagine a pyramid with the camera at its tip. Two planes cut across it at the nearest and farthest distances the camera can see. The portion between these clipping planes is the frustum. A box can reach into this volume even if the cell that holds it lies outside.</p>
+<p>The wall and every object behind it can pass that first test. Rejecting a box because a nearer one hides it is called <em>occlusion culling</em>. Dynamic scene occlusion culling (DSOC) visits nearby cells first and records the depth of large boxes in a Z-buffer, a grid that records how far away a covering surface is at each pixel. To discard a more distant box, Lucien needs a closer surface at every pixel in the box’s projected rectangle.</p>
+</div><aside>One uncovered pixel is enough to keep the box. When the projection crosses the eye plane, the test also keeps it. Either choice can cost an extra draw. Dropping a visible object would leave a hole.</aside></div>
+<section id="blockers">
+<h2>What can block a sight line?</h2>
+<p>A box can play two different roles. To test whether a bird is hidden, draw a box around its outstretched wings. If a wall hides the whole box, it hides the bird too. The empty space inside the box makes that test harder to pass.</p>
+<p>Now put the bird in front. A distant object may be visible through the gap under a wing. Treating the bird’s box as a solid blocker would erase that object. The same problem occurs with a window.</p>
+<figure id="window">
+<div class="sight-controls" hidden>
+<label>Slide the orange square <input type="range" min="-80" max="80" value="0" step="1"></label>
+<button type="button">Center</button>
+</div>
+<output>Fully visible through the window</output>
+<svg viewBox="0 0 590 324" role="img" aria-label="Oblique view of four lines from the camera to the corners of a square. Their crossings halfway to the square determine which parts show through the window.">
+<path d="M30 189L320 12 560 132V302L320 182Z M30 189L560 132 M30 189L560 302 M30 189L320 182" fill="none" stroke="#85a19c" stroke-dasharray="5 5"/>
+<path d="M320 12L560 132V302L320 182Z" fill="#e4efea" fill-opacity=".65" stroke="#85a19c"/>
+<path d="M320 97L560 217" stroke="#85a19c" stroke-dasharray="4 4"/>
+<path class="corners" d="M30 189L425 131 M30 189L455 146 M30 189L455 183 M30 189L425 168" fill="none" stroke="#ac431e" stroke-width="1.5"/>
+<path class="target" d="M425 131L455 146V183L425 168Z" fill="#bd4615" stroke="#822d11"/>
+<path fill="#73afa6" fill-rule="evenodd" stroke="#204f51" stroke-width="1.6" d="M175 100.5L295 160.5V245.5L175 185.5Z M212.5 137.75L257.5 160.25V208.25L212.5 185.75Z"/>
+<path class="footprint" d="M227.5 160L242.5 167.5V186L227.5 178.5Z" fill="#ac431e" fill-opacity=".12" stroke="#ac431e" stroke-dasharray="3 2"/>
+<circle cx="30" cy="189" r="6" fill="#182e34"/>
+<g fill="#182e34" font-size="21">
+<text x="7" y="224">Camera</text>
+<text x="172" y="273">Wall halfway</text>
+<text x="172" y="296">to the square</text>
+</g>
+</svg>
+<div class="flip">
+<div><strong>What the camera sees</strong>
+<svg viewBox="0 0 300 174" role="img" aria-label="The wall masks any part of the orange square outside the opening.">
+<rect class="camera-target" x="135" y="72" width="30" height="30" fill="#bd4615"/>
+<path fill="#73afa6" stroke="#204f51" fill-rule="evenodd" d="M30 18H270V156H30Z M105 48H195V126H105Z"/>
+</svg></div>
+<div><strong>What the box covers</strong>
+<svg viewBox="0 0 300 174" role="img" aria-label="One solid bounding box spans the opening and conceals the orange object.">
+<path fill="#73afa6" stroke="#204f51" d="M30 18H270V156H30Z"/>
+<rect x="105" y="48" width="90" height="78" fill="none" stroke="#204f51" stroke-dasharray="4 4"/>
+</svg></div>
+</div>
+<figcaption>The orange outline shows where the four sight lines cross the wall. In the last view the dashed line marks the missing window. A single box spans the whole wall. Four solid boxes, one on each side of the opening and two fitting above and below it, would leave the window clear.</figcaption>
+</figure>
+<div class="row"><div>
+<p>Lucien has no silhouette or transparency test here. With entity occlusion enabled, the <a href="https://github.com/Hellblazer/Luciferase/blob/d05298e772da2fd84f46372b106a60ce0ff65b16/lucien/src/main/java/com/hellblazer/luciferase/lucien/occlusion/DsocController.java">controller</a> passes a visible entity’s explicit bounds to the <a href="https://github.com/Hellblazer/Luciferase/blob/d05298e772da2fd84f46372b106a60ce0ff65b16/lucien/src/main/java/com/hellblazer/luciferase/lucien/occlusion/HierarchicalOcclusionCuller.java">depth test</a>. A box above the minimum volume can block other objects. The threshold checks size alone.</p>
+<p>Use this path when the boxes that can block a view represent solid, opaque material. If a qualifying box can span a gap, leave DSOC off and use the frustum query. The figures below measure scenes of boxes. They cannot tell you whether a mesh fills its box.</p>
+</div><aside>The <a href="https://github.com/Hellblazer/Luciferase/blob/d05298e772da2fd84f46372b106a60ce0ff65b16/lucien/src/main/java/com/hellblazer/luciferase/lucien/occlusion/DSOCConfiguration.java">configuration</a> also allows <code>withRenderEntitiesAsOccluders(false)</code>. This turns off writing entity boxes to the depth buffer for the whole configuration. It cannot exempt just the bird.</aside></div>
+</section>
+<section id="scenes">
+<h2>Six camera setups</h2>
+<p>In the wall scene the octree removed 94% of the hidden objects. With the camera inside a cluster of boxes, it removed 39%. The table counts one hidden object in one frame as one observation. A box hidden for ten frames counts ten times. In each scene, switching <a href="indexes.html">indexes</a> changed the fraction removed by less than five percentage points.</p>
+<figure>
+<table class="chart">
+<caption>Hidden object-frames removed (%)</caption>
+<thead><tr><th>Scene</th><th>Octree</th><th>Tetree</th><th>Prism</th></tr></thead>
+<tbody>
+<tr><th scope="row">Walls, arc</th><td><span style="--share:94.4%">94.4</span></td><td><span style="--share:95.0%">95.0</span></td><td><span style="--share:93.9%">93.9</span></td></tr>
+<tr><th scope="row">Slabs, arc</th><td><span style="--share:70.0%">70.0</span></td><td><span style="--share:72.0%">72.0</span></td><td><span style="--share:68.9%">68.9</span></td></tr>
+<tr><th scope="row">Moving objects</th><td><span style="--share:67.4%">67.4</span></td><td><span style="--share:65.8%">65.8</span></td><td><span style="--share:63.5%">63.5</span></td></tr>
+<tr><th scope="row">Slabs, orbit</th><td><span style="--share:45.1%">45.1</span></td><td><span style="--share:47.0%">47.0</span></td><td><span style="--share:43.4%">43.4</span></td></tr>
+<tr><th scope="row">Camera inside</th><td><span style="--share:39.3%">39.3</span></td><td><span style="--share:39.0%">39.0</span></td><td><span style="--share:35.0%">35.0</span></td></tr>
+<tr><th scope="row">Near plane</th><td><span style="--share:25.6%">25.6</span></td><td><span style="--share:25.6%">25.6</span></td><td><span style="--share:26.9%">26.9</span></td></tr>
+
+</tbody></table>
+<figcaption><strong>Six scenes, seed 0.</strong> Each bar runs from zero toward 100%. The Octree removed 10,286 of 10,899 hidden appearances behind walls and 20 of 78 near the clipping plane. The <a href="https://github.com/Hellblazer/Luciferase/blob/d05298e772da2fd84f46372b106a60ce0ff65b16/lucien/doc/DSOC_CURRENT_STATUS.md">December 25 measurements</a> advance the scene clock by 16 ms per frame.</figcaption>
+</figure>
+<div class="row"><div>
+<p>A wall covers much of the depth buffer early in the traversal. The gaps between slabs change as the camera circles them. From inside the scene, some faces cross the near plane and Lucien can no longer rely on their projected depths.</p>
+<p>The three indexes visit cells in different orders. A box tested before the wall reaches the buffer survives. When the test authors sorted individual boxes by distance instead, all three indexes gave the same count in each scene. Sorting every box adds work of its own.</p>
+</div><aside>The <a href="https://github.com/Hellblazer/Luciferase/blob/d05298e772da2fd84f46372b106a60ce0ff65b16/lucien/src/test/java/com/hellblazer/luciferase/lucien/occlusion/DsocOcclusionCorrectnessTest.java">independent visibility test</a> samples faces and edges and checks sight lines to the eye. No sampled visible box disappeared. A sliver narrower than about 1/32 of a face can escape the sampler.</aside></div>
+</section>
+<section>
+<h2>The cost of removing 405 objects</h2>
+<p>The December 22 timing test used an Octree with 1,000 objects and 16 slabs. After warm-up it timed each method in five windows of 200 calls, rotating the order of the methods. The median time per call was 0.153 ms for the standard frustum query, which returned 1,016 objects. Calling the raw occlusion path directly took 0.381 ms and returned 611. Removing 405 objects cost 228 extra microseconds.</p>
+<pre><code>228 µs ÷ 405 objects ≈ 0.56 µs per object</code></pre>
+<p>That is the break-even point for this scene. If drawing each omitted object saves one microsecond, the frame saves about 177 microseconds overall. At a tenth of a microsecond per object, the frame gets slower.</p>
+<p>Lucien leaves DSOC off by default. Once enabled, it needs at least 50 indexed entities and three visible boxes above the configured volume threshold to activate on the next frame. Every sixteenth occlusion frame the controller also runs the standard query. Once it has at least ten paired samples, it can switch DSOC off if occlusion costs over 20% more on average.</p>
+<p>In the same scene the public query with DSOC enabled switched back to the standard query automatically. The median ratio of standard time to public query time was 1.02 across paired windows (range 0.99 to 1.06). For the raw path the corresponding ratio was 0.40 (0.39 to 0.42).</p>
+<p>See the <a href="https://github.com/Hellblazer/Luciferase/blob/d05298e772da2fd84f46372b106a60ce0ff65b16/lucien/src/test/java/com/hellblazer/luciferase/lucien/occlusion/DsocOcclusionTimingTest.java">paired timing test</a> before applying these numbers to a different renderer.</p>
+<p>The result so far is a list of objects that might contribute to the picture. A separate problem is to decide which surface a particular pixel sees. The <a href="rendering.html">volume renderer</a> does that by following a ray.</p>
+</section>
+
+<nav class="next" aria-label="Reading order"><a href="simulation.html">← Migration</a><a href="rendering.html">Ray traversal →</a></nav>
+</main>
+<footer><a href="https://github.com/Hellblazer/Luciferase">Luciferase on GitHub</a> · Source snapshot <a href="https://github.com/Hellblazer/Luciferase/tree/d05298e772da2fd84f46372b106a60ce0ff65b16">d05298e77</a> · AGPL v3</footer>
+</body>
+</html>

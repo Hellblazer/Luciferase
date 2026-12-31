@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Where to look in the code · Luciferase</title>
+<meta name="description" content="The guide follows a few operations across the codebase. This page maps them to Maven modules, the parts of Luciferase that build as separate Java libraries. The links point to the revision used for the examples.">
+<link rel="stylesheet" href="site.css">
+<link rel="stylesheet" href="guide.css">
+
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header>
+<a class="brand" href="index.html"><svg width="29" height="32" viewBox="0 0 30 32" aria-hidden="true"><path fill="#006c70" d="M1 9l13 7v15L1 24Z"/><path fill="#16424a" d="M16 16l13-7v15l-13 7Z"/><path fill="#ac431e" d="M2 7l13-7 13 7-13 7Z"/></svg>Luciferase</a>
+<nav aria-label="Chapters"><a href="index.html">Overview</a> <a href="framework.html">Spatial indexes</a> <a href="ghosts.html">Simulation</a> <a href="visibility.html">Rendering</a> <a href="sources.html" aria-current="page">Sources</a></nav>
+</header>
+<main id="main">
+<h1>Source guide</h1>
+<p class="lede">The guide follows a few operations across the codebase. This page maps them to Maven modules, the parts of Luciferase that build as separate Java libraries. The links point to the revision used for the examples.</p>
+<figure class="module-map">
+<div class="scroll">
+<table>
+<caption>Direct dependencies within Luciferase</caption>
+<thead><tr><th scope="col">Module</th><th scope="col">common</th><th scope="col">grpc</th><th scope="col">lucien</th><th scope="col">lucien-distributed</th><th scope="col">render</th><th scope="col">simulation</th><th scope="col">sentry</th><th scope="col">portal</th></tr></thead><tbody>
+<tr><th scope="row"><a href="https://github.com/Hellblazer/Luciferase/blob/d05298e772da2fd84f46372b106a60ce0ff65b16/common/pom.xml">common</a></th><td class="self" aria-label="same module">—</td><td></td><td></td><td></td><td></td><td></td><td></td><td></td></tr>
+<tr><th scope="row"><a href="https://github.com/Hellblazer/Luciferase/blob/d05298e772da2fd84f46372b106a60ce0ff65b16/grpc/pom.xml">grpc</a></th><td></td><td class="self" aria-label="same module">—</td><td></td><td></td><td></td><td></td><td></td><td></td></tr>
+<tr><th scope="row"><a href="https://github.com/Hellblazer/Luciferase/blob/d05298e772da2fd84f46372b106a60ce0ff65b16/lucien/pom.xml">lucien</a></th><td class="uses" aria-label="uses">●</td><td></td><td class="self" aria-label="same module">—</td><td></td><td></td><td></td><td></td><td></td></tr>
+<tr><th scope="row"><a href="https://github.com/Hellblazer/Luciferase/blob/d05298e772da2fd84f46372b106a60ce0ff65b16/lucien-distributed/pom.xml">lucien-distributed</a></th><td class="uses" aria-label="uses">●</td><td class="uses" aria-label="uses">●</td><td class="uses" aria-label="uses">●</td><td class="self" aria-label="same module">—</td><td></td><td></td><td></td><td></td></tr>
+<tr><th scope="row"><a href="https://github.com/Hellblazer/Luciferase/blob/d05298e772da2fd84f46372b106a60ce0ff65b16/render/pom.xml">render</a></th><td class="uses" aria-label="uses">●</td><td></td><td class="uses" aria-label="uses">●</td><td></td><td class="self" aria-label="same module">—</td><td></td><td></td><td></td></tr>
+<tr><th scope="row"><a href="https://github.com/Hellblazer/Luciferase/blob/d05298e772da2fd84f46372b106a60ce0ff65b16/simulation/pom.xml">simulation</a></th><td class="uses" aria-label="uses">●</td><td class="uses" aria-label="uses">●</td><td class="uses" aria-label="uses">●</td><td class="uses" aria-label="uses">●</td><td class="uses" aria-label="uses">●</td><td class="self" aria-label="same module">—</td><td></td><td></td></tr>
+<tr><th scope="row"><a href="https://github.com/Hellblazer/Luciferase/blob/d05298e772da2fd84f46372b106a60ce0ff65b16/sentry/pom.xml">sentry</a></th><td class="uses" aria-label="uses">●</td><td></td><td></td><td></td><td></td><td></td><td class="self" aria-label="same module">—</td><td></td></tr>
+<tr><th scope="row"><a href="https://github.com/Hellblazer/Luciferase/blob/d05298e772da2fd84f46372b106a60ce0ff65b16/portal/pom.xml">portal</a></th><td class="uses" aria-label="uses">●</td><td></td><td class="uses" aria-label="uses">●</td><td></td><td class="uses" aria-label="uses">●</td><td></td><td class="uses" aria-label="uses">●</td><td class="self" aria-label="same module">—</td></tr>
+</tbody></table></div>
+<figcaption>Read across a row to find the modules it uses directly. Read down a column to see who uses it. Each dot comes from a dependency in the linked Maven file, excluding test scope. The simulation uses Lucien directly and also through its distributed and rendering modules.</figcaption>
+</figure>
+<section>
+<div class="row"><div>
+<dl>
+<dt>Spatial queries</dt>
+<dd><a href="https://github.com/Hellblazer/Luciferase/blob/d05298e772da2fd84f46372b106a60ce0ff65b16/lucien/README.md">lucien</a> defines the five spatial indexes and their <a href="framework.html">common query interface</a>. <a href="https://github.com/Hellblazer/Luciferase/blob/d05298e772da2fd84f46372b106a60ce0ff65b16/common/README.md">common</a> supplies coordinate arithmetic, collections and a clock that tests can control. Start with the <a href="indexes.html#morton">Morton example</a>.</dd>
+<dt>Simulation time and ownership</dt>
+<dd><a href="https://github.com/Hellblazer/Luciferase/blob/d05298e772da2fd84f46372b106a60ce0ff65b16/simulation/README.md">simulation</a> schedules events and coordinates regions. Follow a <a href="simulation.html">boundary crossing</a> in one process, then compare the <a href="simulation.html#distributed-ownership">ordered log</a> with a <a href="simulation.html#processes">local timeout test</a>.</dd>
+<dt>Rendering and visualization</dt>
+<dd><a href="https://github.com/Hellblazer/Luciferase/blob/d05298e772da2fd84f46372b106a60ce0ff65b16/render/README.md">render</a> <a href="rendering.html">traces rays</a> through sparse voxel octrees and tetrahedral data. <a href="https://github.com/Hellblazer/Luciferase/blob/d05298e772da2fd84f46372b106a60ce0ff65b16/portal/README.md">portal</a> includes JavaFX viewers and mesh tools. To reduce the input to a renderer, see <a href="visibility.html">visibility queries</a> in Lucien.</dd>
+<dt>Groups of trees</dt>
+<dd>A <a href="https://github.com/Hellblazer/Luciferase/blob/d05298e772da2fd84f46372b106a60ce0ff65b16/lucien/src/main/java/com/hellblazer/luciferase/lucien/forest/Forest.java">forest</a> groups spatial indexes that cover different regions. Its <a href="https://github.com/Hellblazer/Luciferase/blob/d05298e772da2fd84f46372b106a60ce0ff65b16/lucien/src/main/java/com/hellblazer/luciferase/lucien/forest/StockForestIndexFactory.java">factory</a> can create another tree with the original index’s settings. For a Prism these include the size of the world. For an Octree they include the number of entities a cell can hold before it splits.</dd>
+<dt>Partition boundaries</dt>
+<dd><a href="https://github.com/Hellblazer/Luciferase/blob/d05298e772da2fd84f46372b106a60ce0ff65b16/grpc/README.md">grpc</a> defines the wire messages. <a href="https://github.com/Hellblazer/Luciferase/blob/d05298e772da2fd84f46372b106a60ce0ff65b16/lucien-distributed/README.md">lucien-distributed</a> supplies clients and servers for balancing trees and exchanging <a href="ghosts.html">copies of boundary data</a>.</dd>
+</dl>
+</div><aside>For a first build, read the <a href="https://github.com/Hellblazer/Luciferase/blob/d05298e772da2fd84f46372b106a60ce0ff65b16/README.md">project overview</a> and <a href="https://github.com/Hellblazer/Luciferase/blob/d05298e772da2fd84f46372b106a60ce0ff65b16/pom.xml">root POM</a>. Use Java 25 and the Maven wrapper. From the repository root, run <code>./mvnw install -DskipTests</code> once before testing an individual module. This puts the shared test classes in Maven’s local repository.</aside></div>
+</section>
+<section>
+<h2 id="evidence">Where the animation data comes from</h2>
+<p>Open the <a href="guide-data.js">saved results</a> to see what Java returned for the examples in this guide. The browser draws the frames offline. The clock on the page sets the reading pace.</p>
+<p>For example, look for <code>gap</code> 44 under <code>prey</code>. The hunter and prey give <code>seen</code> values of <code>[false,true]</code> in prey-first order. In the two-prey control both entries are false. You can switch between those runs in the <a href="ghosts.html#prey">sensing diagram</a>.</p>
+<p>The <a href="simulation.html#crossing">grid</a> rows give the position, the owner’s column and the copy’s column at the end of a tick. On the last row the columns swap. The two drawings inside that tick explain the order of operations between snapshots.</p>
+<h3 id="hunts">How do we know who caught whom?</h3>
+<p>The <a href="ghosts.html#run">two hunts</a> use a separate <a href="motion-data.js">480-tick recording</a>. At each tick, the recorder repeats the neighborhood query, lets the original behavior choose its move, then reads the hunter’s target and any strike it requested. <a href="https://github.com/Hellblazer/Luciferase/blob/d05298e772da2fd84f46372b106a60ce0ff65b16/simulation/src/main/java/com/hellblazer/luciferase/simulation/behavior/PackHuntingBehavior.java">PackHuntingBehavior</a> chooses a target. The <a href="https://github.com/Hellblazer/Luciferase/blob/d05298e772da2fd84f46372b106a60ce0ff65b16/simulation/src/main/java/com/hellblazer/luciferase/simulation/viz/PredatorPreyGridSimulation.java">simulation</a> resolves the strikes after every animal has decided.</p>
+<p>At tick 381 the last pair in the frame is <code>[12,16]</code>. Hunter 12 struck prey 16. The catch count increased by one, the hunter survived and prey 16 disappeared from the next snapshot. Both catches in this run had a single striker. The display numbers identify the same animals across all six cells.</p>
+<h2>Tests and models</h2>
+<dl>
+<dt>Tetrahedron numbering</dt>
+<dd>The <a href="https://github.com/Hellblazer/Luciferase/blob/d05298e772da2fd84f46372b106a60ce0ff65b16/lucien/src/test/java/com/hellblazer/luciferase/lucien/tetree/T8codeDtetOracleTest.java">independent reference implementation</a> checks the geometry and <a href="refinement.html">parent-child relationships</a>. The <a href="https://github.com/Hellblazer/Luciferase/blob/d05298e772da2fd84f46372b106a60ce0ff65b16/docs/rdr/RDR-010-pyramid-spatial-index.md">pyramid design record</a> explains why the numbering matters where cell shapes meet.</dd>
+<dt>Visibility tests</dt>
+<dd>Compare the <a href="https://github.com/Hellblazer/Luciferase/blob/d05298e772da2fd84f46372b106a60ce0ff65b16/lucien/doc/DSOC_CURRENT_STATUS.md">measured results</a> with the <a href="https://github.com/Hellblazer/Luciferase/blob/d05298e772da2fd84f46372b106a60ce0ff65b16/lucien/src/test/java/com/hellblazer/luciferase/lucien/occlusion/DsocOcclusionScene.java">scene generator</a>. The camera path, frame clock and choice of bounds all affect the experiment.</dd>
+<dt>Owner failure</dt>
+<dd>Read the <a href="https://github.com/Hellblazer/Luciferase/blob/d05298e772da2fd84f46372b106a60ce0ff65b16/docs/rdr/RDR-025-one-migration-path-on-fireflies.md">migration design</a> alongside the <a href="https://github.com/Hellblazer/Luciferase/blob/d05298e772da2fd84f46372b106a60ce0ff65b16/formal/ownership/README.md">TLA+ ownership models</a>. The models describe which changes of ownership are allowed. A model checker explores the possible sequences of those changes for small, bounded cases. The <a href="https://github.com/Hellblazer/Luciferase/blob/d05298e772da2fd84f46372b106a60ce0ff65b16/simulation/src/test/java/com/hellblazer/luciferase/simulation/consensus/choam/MultiNodeOwnershipTest.java">five-node test</a> exercises the Java implementation. A new entity that has never moved can still be lost with its creator.</dd>
+</dl>
+<h2 id="meshes">Related geometry</h2>
+<p><a href="https://github.com/Hellblazer/Luciferase/blob/d05298e772da2fd84f46372b106a60ce0ff65b16/sentry/README.md">sentry</a> uses tetrahedra for a different purpose. In Lucien they divide the space that holds the points. In Sentry the points form the corners of a mesh. The illustrated essay <a href="sentry.html">When the points are the mesh</a> follows a pair of points as they become neighbors.</p>
+<p>For more background, browse the <a href="https://github.com/Hellblazer/Luciferase/blob/d05298e772da2fd84f46372b106a60ce0ff65b16/docs/rdr/README.md">design records</a> and the <a href="https://github.com/Hellblazer/Luciferase/blob/d05298e772da2fd84f46372b106a60ce0ff65b16/TEST_FRAMEWORK_GUIDE.md">test guide</a>.</p>
+</section>
+
+<nav class="next" aria-label="Reading order"><a href="rendering.html">← Ray traversal</a><a href="index.html">Overview →</a></nav>
+</main>
+<footer><a href="https://github.com/Hellblazer/Luciferase">Luciferase on GitHub</a> · Source snapshot <a href="https://github.com/Hellblazer/Luciferase/tree/d05298e772da2fd84f46372b106a60ce0ff65b16">d05298e77</a> · AGPL v3</footer>
+</body>
+</html>

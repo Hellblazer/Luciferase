@@ -1,0 +1,107 @@
+.opening{display:grid;grid-template-columns:1fr 46%;align-items:center;gap:4%}
+.opening figure{margin:0}
+.opening svg{display:block;width:100%;max-height:29rem}
+.opening h1{font-size:clamp(3.6rem,7.7vw,6.6rem);margin:.18em 0 .27em}
+@media(max-width:48rem){
+  .opening{display:block}
+  .opening figure{max-width:26rem;margin:1em auto}
+}
+.opening figure{border:none;padding:0}
+.chart{table-layout:fixed}
+.chart caption{text-align:left;color:var(--rust);font-weight:700;margin-bottom:.7em}
+.chart th:first-child{width:33%}
+.chart td{font: .93rem var(--mono);padding:.65rem 0}
+.chart span{display:block;border-bottom:5px solid var(--teal);width:var(--share);white-space:nowrap;padding-bottom:.2rem}
+.chart th{padding-right:.2em}
+@media(max-width:35rem){.chart{font-size:1rem}.chart td{font-size:.8rem}header nav{column-gap:.7rem}}
+.kuhn{display:grid;grid-template-columns:repeat(auto-fit,minmax(9rem,1fr));font: .9rem var(--mono);text-align:center;gap:1rem .5rem}
+@media(min-width:54rem) and (max-width:65rem){.kuhn{grid-template-columns:repeat(3,1fr)}}
+.flip{display:grid;grid-template-columns:1fr 1fr;max-width:48rem;text-align:center}
+.flip text{font-family:var(--mono);fill:var(--ink)}
+@media(max-width:36rem){.flip{grid-template-columns:1fr;max-width:19rem;margin:auto}}
+.matrix{table-layout:fixed}
+.matrix th:first-child,.matrix th:nth-child(2){width:22%}
+.matrix td,.matrix th{overflow-wrap:anywhere}
+@media(max-width:37rem){.matrix{font-size:1rem}.matrix th:nth-child(2){width:31%}}
+.sphere-cut svg { max-width: 34rem; margin: auto; }
+
+/* The oblique section and the plan share one height control. */
+#slice .flight-controls, #slice label {
+  display:flex; align-items:center; flex-wrap:wrap; gap:.6em;
+}
+#slice .flight-controls { gap:1.2rem; margin-bottom:1rem }
+#slice button {
+  color:var(--paper); background:var(--teal); border:0; border-radius:3px;
+  font:500 1.15rem "Alegreya Sans",sans-serif; padding:.43em .9em; min-width:5rem; cursor:pointer;
+}
+#slice button:hover { background:var(--ink) }
+#slice input { width:min(19rem,48vw); accent-color:var(--teal); cursor:pointer }
+#slice output { font: .95rem var(--mono); color:var(--rust) }
+.flight-key { color:var(--muted); font-size:1.08rem; max-width:none }
+.sections { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:2%; text-align:center }
+.sections svg:last-child { width:56%; margin:.5rem auto }
+.volume path,.plate path { fill:none; stroke:#23565a; stroke-width:1.5; stroke-linejoin:round }
+.volume .rear,.plate .dash { stroke:#658987; stroke-width:1.15; stroke-dasharray:5 4 }
+.volume .grid { stroke:#92b5ad; stroke-width:.9 }
+.volume .floor { fill:#e4efea; stroke:none }
+.volume .wall { fill:#378e8c; fill-opacity:.22; stroke:#006c70; stroke-width:1.5 }
+.volume .w1 { fill-opacity:.33 }
+.volume .plane { fill:#cae7df; fill-opacity:.42; stroke:#338782 }
+.volume .active-plane { fill:#50aa9e; fill-opacity:.63; stroke:#005f61; stroke-width:1.6 }
+.volume .trail,.volume .flown { stroke:var(--rust); stroke-width:2.8 }
+.volume .trail { stroke-dasharray:4 5 }
+.volume .bird path { fill:#bd4615; stroke:var(--paper); stroke-width:1.4; paint-order:stroke }
+.volume .thresholds path { stroke:var(--rust); stroke-width:1 }
+.thresholds text { font:17px var(--mono); fill:var(--rust); text-anchor:end; paint-order:stroke; stroke:var(--paper); stroke-width:4 }
+.thresholds circle { fill:var(--paper); stroke:var(--rust); stroke-width:2 }
+
+/* Related drawings use the same colors for occupied cells and sight lines. */
+.reading { display:grid; grid-auto-flow:column; grid-auto-columns:minmax(0,1fr); gap:4%; max-width:none }
+.entry dt { font-size:1.24em }
+.entry dd { margin-top:.35em }
+.plate { display:block; width:100%; max-width:23rem; margin:0 auto .7rem }
+.plate text { font-size:17px; fill:var(--ink); paint-order:stroke; stroke:var(--paper); stroke-width:4px }
+.plate polygon { stroke:#23565a; stroke-width:1.4; stroke-linejoin:round }
+.plate .front { fill:#77b7af }
+.plate .top { fill:#c3e3db }
+.plate .side { fill:#378586 }
+.plate .ground { fill:#e4efea; stroke:#7c9f99 }
+.plate .glass { fill:#61ada6; fill-opacity:.38; stroke:#006c70 }
+.plate .boundary { fill:#d87443; fill-opacity:.2; stroke:var(--rust) }
+.plate .pin,.plate .ember { fill:var(--teal); stroke:var(--paper); stroke-width:1.5 }
+.plate .ember { fill:var(--rust) }
+.plate .hollow { fill:var(--paper); stroke:var(--teal); stroke-width:2 }
+.plate .warm { stroke:var(--rust); stroke-width:2.4 }
+@media(max-width:48rem) {
+  .reading { display:block }
+  .entry { display:flow-root; margin-bottom:1.25rem }
+  .plate { width:44%; float:left; margin-right:5% }
+  .sections { gap:0 }
+  .sections strong { font-size:1rem }
+  #slice .flight-controls { gap:.65rem }
+  .sections svg:last-child { width:78% }
+  .thresholds text { font-size:26px }
+}
+@media(max-width:32rem) {
+  .plate { width:100%; max-width:20rem; float:none; margin:.5rem auto }
+  .volume .bird path { transform:scale(1.35) }
+  .thresholds text { font-size:32px }
+  #slice input { width:38vw }
+}
+@media print {
+  #slice button, #slice input { display:none }
+  .entry { break-inside:avoid }
+}
+
+.module-map table { width:min(100%,49rem); margin:0 }
+.module-map caption { text-align:left; font-weight:700; color:var(--teal) }
+.module-map th:not(:first-child) { writing-mode:vertical-rl; vertical-align:bottom }
+.module-map td,.module-map th { text-align:center; padding:.22em; font-size:1rem }
+.module-map th:first-child { text-align:left; white-space:nowrap }
+.module-map .uses { color:var(--teal); background:#e0eeea }
+.module-map .self { color:var(--muted) }
+.module-map tbody tr:hover { background:#f5e2d7 }
+.mesh-control:not([hidden]) { display:flex; align-items:center; gap:1rem; flex-wrap:wrap; margin-bottom:1.4rem }
+.mesh-control input { vertical-align:middle; accent-color:var(--teal) }
+.mesh-control output { font:.9rem var(--mono); color:var(--rust) }
+.flip .mesh-active strong { color:var(--rust); text-decoration:underline; text-underline-offset:.3em }

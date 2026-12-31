@@ -1,0 +1,73 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+.slices {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1.5rem;
+  max-width: 58rem;
+}
+.slices svg {
+  max-width: 19rem;
+  margin-inline: auto;
+  fill: var(--ink);
+  font-size: 19px;
+  text-anchor: middle;
+  font-variant-numeric: lining-nums;
+}
+.slices .edges { fill: none; stroke: var(--muted); stroke-width: 1.25; }
+.slices .ray { fill: none; stroke: var(--rust); stroke-width: 2.5; }
+.slices .hit { fill: var(--rust); stroke: var(--paper); stroke-width: 2; }
+.slices { text-align: center; }
+.slices .volume { max-width: 17rem; margin-block: .75rem 1.5rem; }
+#trace .flight-controls, #trace label {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .5rem 1rem;
+}
+#trace button { width: 9em; }
+#trace input { width: min(17rem, 42vw); accent-color: var(--teal); cursor: pointer; }
+#trace .flight-key { margin-block: .75rem; }
+#trace .flight-controls[hidden], .sight-controls[hidden] { display: none; }
+#window { max-width: 48rem; }
+#window > svg { max-width: 40rem; margin: .75rem auto 1.25rem; }
+#window output, #trace output {
+  display: block;
+  text-align: center;
+  font: .95rem/1.6 var(--mono);
+  color: var(--rust);
+}
+.sight-controls, .sight-controls label {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .6rem 1.2rem;
+}
+.sight-controls { margin-bottom: .85rem; }
+.sight-controls input { width: min(18rem,50vw); accent-color: var(--teal); cursor: pointer; }
+.sight-controls button, #trace button {
+  padding: .4em .9em;
+  font: inherit;
+  border-radius: 3px;
+  border: 1px solid var(--teal);
+  color: var(--teal);
+  background: transparent;
+  cursor: pointer;
+}
+.sight-controls button:hover, #trace button:hover { color: var(--paper); background: var(--teal); }
+@media screen and (max-width: 46rem) {
+  .slices { gap: 0 .5rem; }
+  .slices [data-limit] {
+    display: grid;
+    grid-row: span 4;
+    grid-template-rows: subgrid;
+    font-size: 1rem;
+    line-height: 1.25;
+  }
+  #trace output { font-size: .85rem; }
+  .slices .volume { margin-block: .5rem; max-width: 12rem; }
+  .slices svg { font-size: 26px; }
+  #trace .flight-key { font-size: 1rem; }
+}
+@media print {
+  .sight-controls, #trace .flight-controls { display: none; }
+}

@@ -1,0 +1,90 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+.sequence .stage {
+  display:grid;
+  grid-template-columns:minmax(0, 2fr) minmax(15rem, 1fr);
+  gap:clamp(1rem, 3vw, 3rem);
+  margin:1rem 0;
+  align-items:center;
+}
+.sequence .transport:not([hidden]) {
+  display:flex;
+  gap:.45rem;
+  align-items:center;
+  flex-wrap:wrap;
+  max-width:42rem;
+}
+.sequence button, .sequence select {
+  border:1px solid var(--rule);
+  background:transparent;
+  color:var(--teal);
+  font:500 1.1rem "Alegreya Sans",sans-serif;
+  padding:.3em .6em;
+  min-height:2.5rem;
+  min-width:2.5rem;
+  border-radius:3px;
+  cursor:pointer;
+}
+.sequence button[data-play] { background:var(--teal);color:white;min-width:4.5rem }
+.sequence button:not(:disabled):hover { background:var(--ink); color:white }
+.sequence button:disabled { color:var(--muted); opacity:.55; cursor:default }
+.sequence input { accent-color:var(--teal); flex:1; min-width:4rem; margin:.4rem; cursor:pointer }
+.sequence .commentary { padding-left:1.2rem; border-left:1px solid var(--rule) }
+.sequence .phase { font:.83rem var(--mono); color:var(--rust) }
+.sequence h3 { margin:.25rem 0 .6rem; font-size:1.28em }
+.sequence .note { min-height:5.9em; margin:0; line-height:1.4 }
+.sequence .facts { display:grid; grid-template-columns:auto 1fr; gap:.25em .65em; font-size:1rem; margin:.6rem 0 0 }
+.sequence dd { margin:0; font-family:var(--mono); text-align:right; font-size:.91em }
+.sequence .radius:not([hidden]) { display:flex; align-items:center; gap:.5em; font-size:1rem; font-weight:bold }
+.sequence output { color:var(--rust); font:1rem var(--mono) }
+.sequence .radius input { width:5rem }
+.sequence svg { font:500 19px "Alegreya Sans",sans-serif; fill:var(--ink) }
+.sequence .labels,.sequence .ticks { text-anchor:middle }
+.sequence .heading { font-weight:bold }
+.sequence .fine,.sequence .dash,.sequence .axis { fill:none; stroke:#75928e; stroke-width:1.2 }
+.sequence .dash { stroke-dasharray:4 4 }
+.sequence .ground,.sequence .plain,.sequence .snapshot { stroke:#496864; fill:#dbeee9; stroke-linejoin:round }
+.sequence .snapshot { fill:#f4d4bc }
+.sequence .plain { fill:#eef0e9 }
+.sequence .boundary,.sequence .threshold { fill:#368a82; fill-opacity:.24; stroke:var(--teal); stroke-width:1.5 }
+.sequence .threshold { fill:#df845b; stroke:var(--rust); stroke-dasharray:5 3 }
+.sequence .beam { stroke:#56b5a6; stroke-width:23; stroke-opacity:.32; fill:none }
+.sequence .sensor,.sequence .ticks { fill:var(--ink) }
+.sequence .owned,.sequence .remote,.sequence .wing,.sequence .token {
+  stroke:var(--paper); stroke-width:2; fill:var(--teal)
+}
+.sequence .remote,.sequence .wing { fill:var(--rust) }
+.sequence .slot,.sequence .ghost { fill:var(--paper); stroke:var(--rust); stroke-width:2.5 }
+.sequence .slot { stroke:var(--muted); stroke-width:1.2 }
+.sequence .copy { opacity:0; transform:translateY(-152px) }
+.sequence .present { opacity:1; transform:none }
+.sequence .stale .ghost { stroke-dasharray:3 2 }
+.sequence .shadow { fill:#204647; opacity:.27 }
+.sequence .token.east { transform:translateX(288px); fill:var(--rust) }
+.reference summary { color:var(--teal); cursor:pointer; font-weight:500; margin-bottom:1rem }
+.reference svg { max-width:47rem; margin:auto }
+@media(prefers-reduced-motion:no-preference) {
+  .sequence .moving,.sequence .token { transition:transform .85s ease-in-out,fill .85s }
+  .sequence .copy { transition:opacity .35s }
+  .sequence .present { transition:opacity .2s,transform .8s ease-in-out }
+}
+@media(max-width:50rem) {
+  .sequence .stage { grid-template-columns:1fr; gap:.65rem }
+  .sequence .commentary { border-left:0; padding:0 }
+  .sequence .facts,.sequence .radius { max-width:25rem }
+  .sequence .note { min-height:4.3em }
+}
+@media(max-width:35rem) {
+  .sequence svg { font-size:22px }
+  .sequence .transport input { order:5; flex-basis:100% }
+  .sequence .note { min-height:5.6em }
+}
+@media print {
+  .sequence .transport,.sequence .radius { display:none!important }
+}
+.sequence .cross-lines { stroke:#496064; stroke-dasharray:3 4; opacity:.75 }
+.sequence .scenario:not([hidden]) { display:grid; gap:.4rem; margin-top:1rem; font-size:1rem }
+.sequence .transfer text { font-size:17px; paint-order:stroke; stroke:var(--paper); stroke-width:4px }
+.sequence .completed { fill:none; stroke:var(--teal); stroke-width:3 }
+.sequence .handoff-path { fill:none; stroke:var(--teal); stroke-width:3; stroke-dasharray:5 4 }
+.sequence .record { fill:var(--rust); stroke:var(--paper); stroke-width:2 }
+@media print { .sequence .scenario { display:none!important } }

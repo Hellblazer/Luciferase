@@ -1,0 +1,150 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cell addresses · Luciferase</title>
+<meta name="description" content="Lucien stores cells in an ordered map. A useful address, or key, puts cells from the same region close together in that map. Then a search can read a whole region in one pass.">
+<link rel="stylesheet" href="site.css">
+<link rel="stylesheet" href="guide.css">
+<link rel="stylesheet" href="morton.css"><script defer src="morton.js"></script>
+<link rel="stylesheet" href="spatial.css">
+<script defer src="spatial.js"></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header>
+<a class="brand" href="index.html"><svg width="29" height="32" viewBox="0 0 30 32" aria-hidden="true"><path fill="#006c70" d="M1 9l13 7v15L1 24Z"/><path fill="#16424a" d="M16 16l13-7v15l-13 7Z"/><path fill="#ac431e" d="M2 7l13-7 13 7-13 7Z"/></svg>Luciferase</a>
+<nav aria-label="Chapters"><a href="index.html">Overview</a> <a href="framework.html" aria-current="true">Spatial indexes</a> <a href="ghosts.html">Simulation</a> <a href="visibility.html">Rendering</a> <a href="sources.html">Sources</a></nav>
+</header>
+<nav class="subnav" aria-label="Spatial indexes"><a href="framework.html">The common index</a> <a href="indexes.html" aria-current="page">Cell addresses</a> <a href="refinement.html">Subdivision</a></nav>
+<main id="main">
+<h1>How a cell gets its address</h1>
+<p class="lede">Lucien stores cells in an ordered map. A useful address, or key, puts cells from the same region close together in that map. Then a search can read a whole region in one pass.</p>
+<div class="row"><div>
+<p>A cell is one piece of the space covered by the index. Each round of subdivision adds a level. At a chosen level, <code>lookup</code> returns the occupants of a cell that contains the query point. For the <a href="framework.html#neighbors">nearest three points</a> within five units, <code>kNearestNeighbors(p, 3, 5f)</code> searches across cell boundaries. For a box query, use <code>entitiesInRegion</code>.</p>
+<p>All five indexes implement <a href="https://github.com/Hellblazer/Luciferase/blob/d05298e772da2fd84f46372b106a60ce0ff65b16/lucien/src/main/java/com/hellblazer/luciferase/lucien/SpatialIndex.java">SpatialIndex</a>. The simplest address to work out by hand is the one for a cube.</p>
+</div><aside><p>An entity has an ID, a position and some content. If it also has bounds, a region query includes it when its box meets the region, even if its position falls outside.</p></aside></div>
+
+<section id="morton">
+<h2>Morton order in an octree</h2>
+<p>Cut a cube in half along each axis. Each of the eight pieces is a child of the original cube. One binary digit, or bit, per axis picks one of the eight smaller cubes. Repeat twice more and you have a grid eight cells wide on each side, with 512 possible addresses.</p>
+<p>Number the cells along each axis from 0 to 7. The sensor in the <a href="framework.html#neighbors">neighbor search</a> was at (5, 2, 6). In this unit grid its position is the low corner of cell <code>(5, 2, 6)</code>. In binary those coordinates are <code>101</code>, <code>010</code> and <code>110</code>. The octree gives x a weight of 1, y a weight of 2 and z a weight of 4. To write a child number in binary, read the leading bit of each in the order z, y, x. You get <code>101</code>, or child 5. The middle bits give child 6 and the last bits give child 1.</p>
+<figure id="morton-demo" aria-label="Three levels of an octree">
+  <div class="m-guide">A 0 selects the lower half of an axis and a 1 selects the upper half. The shaded cube at each of the first two levels fills the next drawing.</div>
+  <div class="m-controls" role="group" aria-label="Cell coordinates from 0 to 7">
+    <label><span>x = <b>5</b></span><input type="range" aria-label="x coordinate" min="0" max="7" value="5" hidden><samp>101</samp></label>
+    <label><span>y = <b>2</b></span><input type="range" aria-label="y coordinate" min="0" max="7" value="2" hidden><samp>010</samp></label>
+    <label><span>z = <b>6</b></span><input type="range" aria-label="z coordinate" min="0" max="7" value="6" hidden><samp>110</samp></label>
+  </div>
+  <div class="m-steps">
+    <div class="m-step">
+      <svg viewBox="0 0 300 262" aria-hidden="true">
+        <defs>
+          <g id="m-grid" fill="none" stroke="#8b9998" stroke-width="1.3">
+            <path d="M34 188 150 132 266 188 M150 132V4" stroke-dasharray="4 4"/>
+            <path d="M34 60 150 4 266 60V188L150 244 34 188Z M34 60 150 116 266 60 M150 116V244" stroke="#344f54" stroke-width="1.7"/>
+            <path d="M34 124 150 180 266 124 M92 216V88L208 32 M208 216V88L92 32"/>
+          </g>
+          <g id="m-child" stroke="#00494d" stroke-width="1.6" stroke-linejoin="round">
+            <path fill="#63b4b1" d="M150 180 92 152 150 124 208 152Z"/>
+            <path fill="#178387" d="M150 180 92 152V216L150 244Z"/>
+            <path fill="#006367" d="M150 180 208 152V216L150 244Z"/>
+          </g>
+          <g id="m-axes" text-anchor="middle" fill="#182e34">
+            <path fill="none" stroke="#182e34" stroke-width="1.5" d="M20 164V91m-5 8 5-8 5 8 M130 250 56 214l5 9m-5-9 10-1 M170 250 244 214l-5 9m5-9-10-1"/>
+            <text x="20" y="81">z</text><text x="43" y="215">y</text><text x="257" y="215">x</text>
+          </g>
+        </defs>
+        <use href="#m-grid"/>
+        <use href="#m-child" transform="translate(58 -92)"/>
+        <use href="#m-axes"/>
+      </svg>
+      <div>Level 1 <span>· child <b>5</b></span>
+        <samp><small>z y x</small><strong>1 0 1</strong></samp>
+      </div>
+    </div>
+    <div class="m-step">
+      <svg viewBox="0 0 300 262" aria-hidden="true">
+        <use href="#m-grid"/>
+        <use href="#m-child" transform="translate(-58 -92)"/>
+        <use href="#m-axes"/>
+      </svg>
+      <div>Level 2 <span>· child <b>6</b></span>
+        <samp><small>z y x</small><strong>1 1 0</strong></samp>
+      </div>
+    </div>
+    <div class="m-step">
+      <svg viewBox="0 0 300 262" aria-hidden="true">
+        <use href="#m-grid"/>
+        <use href="#m-child" transform="translate(58 -28)"/>
+        <use href="#m-axes"/>
+      </svg>
+      <div>Level 3 <span>· child <b>1</b></span>
+        <samp><small>z y x</small><strong>0 0 1</strong></samp>
+      </div>
+    </div>
+  </div>
+  <div class="m-result" role="status" aria-atomic="true">Morton code for (5, 2, 6) <samp>101 110 001</samp> = <b>369</b></div>
+  <figcaption>Each step halves the width of the selected cube. The last cube occupies 1/512 of the original volume. <span hidden>Move a slider with the arrow keys or drag it. <button type="button">Reset to (5, 2, 6)</button></span></figcaption>
+</figure>
+
+<div class="row"><div>
+<p>For the starting position, joining the three groups gives <code>101 110 001</code>, or 369 in decimal. This is the cell's place in <a href="https://github.com/Hellblazer/Luciferase/blob/d05298e772da2fd84f46372b106a60ce0ff65b16/common/src/main/java/com/hellblazer/luciferase/geometry/MortonCurve.java">Morton order</a>, starting at zero. Every cell in the same level 2 cube starts with <code>101 110</code>. Varying the last three bits gives the eight consecutive numbers 368 through 375.</p>
+</div><aside><p>The example numbers cells in a small grid. <a href="https://github.com/Hellblazer/Luciferase/blob/d05298e772da2fd84f46372b106a60ce0ff65b16/lucien/src/main/java/com/hellblazer/luciferase/lucien/octree/MortonKey.java">MortonKey</a> stores the level and encodes the cell's corner in world coordinates. At coarser levels the code has trailing zero bits.</p></aside></div>
+<h3>When a region needs several runs</h3>
+<p><a href="https://github.com/Hellblazer/Luciferase/blob/d05298e772da2fd84f46372b106a60ce0ff65b16/lucien/src/main/java/com/hellblazer/luciferase/lucien/sfc/SFCArrayIndex.java">SFCArrayIndex</a> keeps cells in Morton order in the ordered map it inherits from <code>AbstractSpatialIndex</code>. A run is a sequence of consecutive addresses. Its <code>cellsQ</code> method translates a box into runs of Morton codes. The eight cells numbered 368 through 375 form a two-by-two-by-two cube, so that cube takes one run. The last bit of each address is the last bit of x. Keep only the cells with even x and you have a one-cell-thick slab with codes 368, 370, 372 and 374. That takes four separate runs. Shifting the slab one cell along x gives the four odd codes instead.</p>
+<p><a href="https://github.com/Hellblazer/Luciferase/blob/d05298e772da2fd84f46372b106a60ce0ff65b16/lucien/src/main/java/com/hellblazer/luciferase/lucien/octree/Octree.java">Octree</a> can also use the parent and child relationships. In a line-of-sight search, it can follow a ray from the observer through the children of a crowded cube. With just a few occupied cells it can check those cells directly. This shortcut applies to point data. The index switches to the general traversal when entities may have bounds.</p>
+</section>
+
+<section id="kuhn">
+<h2>The six Kuhn tetrahedra</h2>
+<p>The cube address alone cannot tell the six tetrahedra in the <a href="index.html#sections">horizontal slice</a> apart. Each tetrahedron has four corners. The Kuhn construction picks them by walking along three edges of the cube.</p>
+<p>Walk from the low corner of a cube to the opposite corner, taking one full edge along each axis. There are six orders in which you can take those steps. Each walk visits four vertices. Join them to make a tetrahedron. Together the six tetrahedra fill the cube and share its long diagonal. Lucien numbers the six walks from 0 to 5. This number is the tetrahedron’s <em>type</em>. The inequalities below describe the points inside each type, measured from the low corner.</p>
+<figure><div class="kuhn"><div><svg viewBox="0 0 180 175" aria-hidden="true"><path d="M80 100l66 26 -44 32 -66 -26Z M80 18l66 26 -44 32 -66 -26Z M80 18v82 M146 44v82 M102 76v82 M36 50v82" stroke="#91aaa6" fill="none"/><polygon points="80,100 146,126 146,44 102,76" fill="#006c70" fill-opacity=".23" stroke="#006c70"/><path d="M80,100L146,44 M146,126L102,76" stroke="#006c70"/><polyline points="80,100 146,126 146,44 102,76" fill="none" stroke="#ac431e" stroke-width="3"/></svg>0 · x ≥ z ≥ y</div><div><svg viewBox="0 0 180 175" aria-hidden="true"><path d="M80 100l66 26 -44 32 -66 -26Z M80 18l66 26 -44 32 -66 -26Z M80 18v82 M146 44v82 M102 76v82 M36 50v82" stroke="#91aaa6" fill="none"/><polygon points="80,100 146,126 102,158 102,76" fill="#006c70" fill-opacity=".23" stroke="#006c70"/><path d="M80,100L102,158 M146,126L102,76" stroke="#006c70"/><polyline points="80,100 146,126 102,158 102,76" fill="none" stroke="#ac431e" stroke-width="3"/></svg>1 · x ≥ y ≥ z</div><div><svg viewBox="0 0 180 175" aria-hidden="true"><path d="M80 100l66 26 -44 32 -66 -26Z M80 18l66 26 -44 32 -66 -26Z M80 18v82 M146 44v82 M102 76v82 M36 50v82" stroke="#91aaa6" fill="none"/><polygon points="80,100 36,132 102,158 102,76" fill="#006c70" fill-opacity=".23" stroke="#006c70"/><path d="M80,100L102,158 M36,132L102,76" stroke="#006c70"/><polyline points="80,100 36,132 102,158 102,76" fill="none" stroke="#ac431e" stroke-width="3"/></svg>2 · y ≥ x ≥ z</div><div><svg viewBox="0 0 180 175" aria-hidden="true"><path d="M80 100l66 26 -44 32 -66 -26Z M80 18l66 26 -44 32 -66 -26Z M80 18v82 M146 44v82 M102 76v82 M36 50v82" stroke="#91aaa6" fill="none"/><polygon points="80,100 36,132 36,50 102,76" fill="#006c70" fill-opacity=".23" stroke="#006c70"/><path d="M80,100L36,50 M36,132L102,76" stroke="#006c70"/><polyline points="80,100 36,132 36,50 102,76" fill="none" stroke="#ac431e" stroke-width="3"/></svg>3 · y ≥ z ≥ x</div><div><svg viewBox="0 0 180 175" aria-hidden="true"><path d="M80 100l66 26 -44 32 -66 -26Z M80 18l66 26 -44 32 -66 -26Z M80 18v82 M146 44v82 M102 76v82 M36 50v82" stroke="#91aaa6" fill="none"/><polygon points="80,100 80,18 36,50 102,76" fill="#006c70" fill-opacity=".23" stroke="#006c70"/><path d="M80,100L36,50 M80,18L102,76" stroke="#006c70"/><polyline points="80,100 80,18 36,50 102,76" fill="none" stroke="#ac431e" stroke-width="3"/></svg>4 · z ≥ y ≥ x</div><div><svg viewBox="0 0 180 175" aria-hidden="true"><path d="M80 100l66 26 -44 32 -66 -26Z M80 18l66 26 -44 32 -66 -26Z M80 18v82 M146 44v82 M102 76v82 M36 50v82" stroke="#91aaa6" fill="none"/><polygon points="80,100 80,18 146,44 102,76" fill="#006c70" fill-opacity=".23" stroke="#006c70"/><path d="M80,100L146,44 M80,18L102,76" stroke="#006c70"/><polyline points="80,100 80,18 146,44 102,76" fill="none" stroke="#ac431e" stroke-width="3"/></svg>5 · z ≥ x ≥ y</div></div><figcaption>The orange edges trace the three steps in each walk. All six types share the diagonal from (0, 0, 0) to (8, 8, 8). Equal offsets put a point on a shared face or edge.</figcaption></figure>
+<p>In a cube of side 8, the walk x, z, y visits <code>(0,0,0)</code>, <code>(8,0,0)</code>, <code>(8,0,8)</code> and <code>(8,8,8)</code>. This is type 0 in the Kuhn subdivision. A point inside the cube belongs to this tetrahedron if its offsets from the low corner satisfy <code>x ≥ z ≥ y</code>.</p>
+<div class="row"><div>
+<p>Try <code>(6,2,4)</code>. The comparisons give <code>6 ≥ 4 ≥ 2</code>, so the point is inside. Swap y and z and you get <code>(6,4,2)</code>, now in type 1. Both points are in the same cube. A <a href="https://github.com/Hellblazer/Luciferase/blob/d05298e772da2fd84f46372b106a60ce0ff65b16/lucien/src/main/java/com/hellblazer/luciferase/lucien/tetree/Tetree.java">Tetree</a> uses their different types to tell them apart when the cube is part of a finer grid.</p>
+<p>The average of the four type 0 vertices is <code>(6,2,4)</code>. That makes the first point the tetrahedron’s center of mass, or centroid. The cube's center, <code>(4,4,4)</code>, lies on the diagonal shared by all six. Using it as the center of every tetrahedron would put six distinct markers on top of one another.</p>
+</div><aside><p>The comparisons in <a href="https://github.com/Hellblazer/Luciferase/blob/d05298e772da2fd84f46372b106a60ce0ff65b16/lucien/src/main/java/com/hellblazer/luciferase/lucien/tetree/Tet.java">Tet.contains12DOP</a> include equality. A point on a shared face can pass two containment tests. Below level zero, Tetree tries the types in numerical order and takes the first match.</p></aside></div>
+</section>
+
+<section id="root">
+<h3>One root, six walks, 48 first-level cells</h3>
+<p>At level zero Lucien gives both points exactly the same <a href="https://github.com/Hellblazer/Luciferase/blob/d05298e772da2fd84f46372b106a60ce0ff65b16/lucien/src/main/java/com/hellblazer/luciferase/lucien/tetree/TetreeKey.java">root key</a>, level 0 and index 0. That one node covers the entire cube. The six walks in the drawing describe the geometry inside it. They do not add a level to the index.</p>
+<p>At level one, <a href="https://github.com/Hellblazer/Luciferase/blob/d05298e772da2fd84f46372b106a60ce0ff65b16/lucien/src/main/java/com/hellblazer/luciferase/lucien/tetree/Tetree.java">Tetree.childCells</a> splits each of those six tetrahedra into eight. That gives 48 possible cells, each with its own address. You can count the same cells another way. Halve the cube along each axis and you get eight smaller cubes, each containing six tetrahedra.</p>
+<p>Once you’re inside a level-one tetrahedron, <a href="refinement.html">each further split</a> produces eight children.</p>
+</section>
+<section id="mixed">
+<h2>Prism and pyramid keys</h2>
+<p>Two more cell shapes illustrate what a key has to preserve. A prism extends a triangle vertically. Its base can be either half of a square, so two reflected triangles can have the same position in their respective traversal orders. Lucien calls this position the <em>consecutive index</em>.</p>
+<p>A square pyramid has a square base and four triangular sides. It can join a region of cubes to one of tetrahedra. Subdividing a pyramid produces both shapes of child listed below, and the index stops descending as soon as it reaches a tetrahedron.</p>
+<figure id="spatial-cells">
+<div class="spatial-pair">
+<div><h3>Eight prisms</h3>
+<svg viewBox="0 0 398 336" role="img" data-kind="prism" aria-label="One triangular prism split into two layers of four prisms each"><polygon points="157.14,175.57 216.32,160.04 179.34,135.18" fill="#c8e6dc" stroke="#23565a" stroke-linejoin="round" stroke-width="1.35"/><polygon points="157.14,238.91 216.32,223.38 216.32,160.04 157.14,175.57" fill="#9bcac1" stroke="#23565a" stroke-linejoin="round" stroke-width="1.35"/><polygon points="157.14,70.43 216.32,54.9 179.34,30.04" fill="#c8e6dc" stroke="#23565a" stroke-linejoin="round" stroke-width="1.35"/><polygon points="157.14,133.77 216.32,118.24 216.32,54.9 157.14,70.43" fill="#9bcac1" stroke="#23565a" stroke-linejoin="round" stroke-width="1.35"/><polygon points="197.37,214.79 160.39,189.93 219.58,174.39" fill="#c8e6dc" stroke="#23565a" stroke-linejoin="round" stroke-width="1.35"/><polygon points="197.37,278.12 160.39,253.26 160.39,189.93 197.37,214.79" fill="#378586" stroke="#23565a" stroke-linejoin="round" stroke-width="1.35"/><polygon points="197.37,278.12 219.58,237.73 219.58,174.39 197.37,214.79" fill="#c8e6dc" stroke="#23565a" stroke-linejoin="round" stroke-width="1.35"/><polygon points="218.53,216.84 277.72,201.3 240.73,176.45" fill="#c8e6dc" stroke="#23565a" stroke-linejoin="round" stroke-width="1.35"/><polygon points="218.53,280.17 277.72,264.64 277.72,201.3 218.53,216.84" fill="#9bcac1" stroke="#23565a" stroke-linejoin="round" stroke-width="1.35"/><polygon points="197.37,109.65 160.39,84.79 219.58,69.25" fill="#c8e6dc" stroke="#23565a" stroke-linejoin="round" stroke-width="1.35"/><polygon points="197.37,172.98 160.39,148.12 160.39,84.79 197.37,109.65" fill="#378586" stroke="#23565a" stroke-linejoin="round" stroke-width="1.35"/><polygon points="197.37,172.98 219.58,132.59 219.58,69.25 197.37,109.65" fill="#c8e6dc" stroke="#23565a" stroke-linejoin="round" stroke-width="1.35"/><polygon points="218.53,111.7 277.72,96.16 240.73,71.31" fill="#c8e6dc" stroke="#23565a" stroke-linejoin="round" stroke-width="1.35"/><polygon points="218.53,175.03 277.72,159.5 277.72,96.16 218.53,111.7" fill="#9bcac1" stroke="#23565a" stroke-linejoin="round" stroke-width="1.35"/><polygon points="120.28,242.62 179.47,227.09 142.48,202.23" fill="#c8e6dc" stroke="#23565a" stroke-linejoin="round" stroke-width="1.35"/><polygon points="120.28,305.96 179.47,290.43 179.47,227.09 120.28,242.62" fill="#9bcac1" stroke="#23565a" stroke-linejoin="round" stroke-width="1.35"/><polygon points="120.28,137.48 179.47,121.95 142.48,97.09" fill="#c8e6dc" stroke="#23565a" stroke-linejoin="round" stroke-width="1.35"/><polygon points="120.28,200.82 179.47,185.29 179.47,121.95 120.28,137.48" fill="#9bcac1" stroke="#23565a" stroke-linejoin="round" stroke-width="1.35"/></svg></div>
+<div><h3>Ten children of a pyramid</h3>
+<svg viewBox="0 0 398 336" role="img" data-kind="pyramid" aria-label="Six pyramids and four orange tetrahedra"><polygon points="206.33,238.91 265.51,223.38 228.53,135.18" fill="#c8e6dc" stroke="#23565a" stroke-linejoin="round" stroke-width="1.35"/><polygon points="169.34,214.05 206.33,238.91 228.53,135.18" fill="#9bcac1" stroke="#23565a" stroke-linejoin="round" stroke-width="1.35"/><polygon points="188.99,227.5 152.01,202.64 152.01,139.3" fill="#b95328" stroke="#8d3c18" stroke-linejoin="round" stroke-width="1.35"/><polygon points="188.99,227.5 152.01,139.3 211.2,123.77" fill="#f9d4af" stroke="#8d3c18" stroke-linejoin="round" stroke-width="1.35"/><polygon points="220.73,230.57 279.92,215.04 279.92,151.7" fill="#f5b385" stroke="#8d3c18" stroke-linejoin="round" stroke-width="1.35"/><polygon points="220.73,230.57 279.92,151.7 242.93,126.84" fill="#f5b385" stroke="#8d3c18" stroke-linejoin="round" stroke-width="1.35"/><polygon points="206.33,133.77 265.51,118.24 228.53,30.04" fill="#c8e6dc" stroke="#23565a" stroke-linejoin="round" stroke-width="1.35"/><polygon points="169.34,108.91 206.33,133.77 228.53,30.04" fill="#9bcac1" stroke="#23565a" stroke-linejoin="round" stroke-width="1.35"/><polygon points="108.08,264.69 167.26,249.16 130.28,160.97" fill="#c8e6dc" stroke="#23565a" stroke-linejoin="round" stroke-width="1.35"/><polygon points="71.09,239.84 108.08,264.69 130.28,160.97" fill="#9bcac1" stroke="#23565a" stroke-linejoin="round" stroke-width="1.35"/><polygon points="225.6,115.43 166.41,130.96 203.4,155.82 262.58,140.29" fill="#c8e6dc" stroke="#23565a" stroke-linejoin="round" stroke-width="1.35"/><polygon points="166.41,130.96 203.4,155.82 203.4,219.16" fill="#378586" stroke="#23565a" stroke-linejoin="round" stroke-width="1.35"/><polygon points="203.4,155.82 262.58,140.29 203.4,219.16" fill="#9bcac1" stroke="#23565a" stroke-linejoin="round" stroke-width="1.35"/><polygon points="267.72,280.17 326.91,264.64 289.92,176.45" fill="#c8e6dc" stroke="#23565a" stroke-linejoin="round" stroke-width="1.35"/><polygon points="230.74,255.32 267.72,280.17 289.92,176.45" fill="#9bcac1" stroke="#23565a" stroke-linejoin="round" stroke-width="1.35"/><polygon points="122.48,256.36 181.67,240.83 181.67,177.49" fill="#f5b385" stroke="#8d3c18" stroke-linejoin="round" stroke-width="1.35"/><polygon points="122.48,256.36 181.67,177.49 144.68,152.63" fill="#f5b385" stroke="#8d3c18" stroke-linejoin="round" stroke-width="1.35"/><polygon points="250.39,268.76 213.4,243.9 213.4,180.57" fill="#b95328" stroke="#8d3c18" stroke-linejoin="round" stroke-width="1.35"/><polygon points="250.39,268.76 213.4,180.57 272.59,165.03" fill="#f9d4af" stroke="#8d3c18" stroke-linejoin="round" stroke-width="1.35"/><polygon points="169.47,305.96 228.66,290.43 191.67,202.23" fill="#c8e6dc" stroke="#23565a" stroke-linejoin="round" stroke-width="1.35"/><polygon points="132.49,281.1 169.47,305.96 191.67,202.23" fill="#9bcac1" stroke="#23565a" stroke-linejoin="round" stroke-width="1.35"/></svg></div>
+</div>
+<div class="spatial-tools" hidden>
+<label>Turn <input type="range" min="0" max="360" value="32"></label>
+<label>Separate <input type="range" min="0" max="95" value="66"></label>
+<label><input type="checkbox"> Show only tetrahedra on the right</label>
+</div>
+<figcaption>On the left, each triangle in the lower layer has a partner directly above. On the right, the four orange tetrahedra fit between six smaller pyramids. Five pyramids point up and one points down. The <a href="https://github.com/Hellblazer/Luciferase/blob/d05298e772da2fd84f46372b106a60ce0ff65b16/lucien/src/main/java/com/hellblazer/luciferase/lucien/tetree/TetreeConnectivity.java">child tables</a> give the shape and location of each piece.</figcaption>
+</figure>
+<div class="scroll"><table>
+<thead><tr><th scope="col">Index</th><th scope="col">One subdivision</th><th scope="col">What to keep with the address</th></tr></thead>
+<tbody>
+<tr><th scope="row"><a href="https://github.com/Hellblazer/Luciferase/blob/d05298e772da2fd84f46372b106a60ce0ff65b16/lucien/src/main/java/com/hellblazer/luciferase/lucien/prism/PrismKey.java">Prism</a></th><td>Four smaller triangles in each of two height intervals.</td><td>The half of the square base. Mirror images across y = x can share a consecutive index at the same level.</td></tr>
+<tr><th scope="row"><a href="https://github.com/Hellblazer/Luciferase/blob/d05298e772da2fd84f46372b106a60ce0ff65b16/lucien/src/main/java/com/hellblazer/luciferase/lucien/pyramid/PyramidIndex.java">PyramidIndex</a></th><td>Six smaller pyramids and four tetrahedra per pyramid.</td><td>The actual level reached. A point search stops at the first tetrahedral child, even when the caller asked for a deeper level.</td></tr>
+</tbody></table></div>
+<p>For example, ask for level 5 in a pyramid and follow a point into a tetrahedron on the second split. The result is a level 2 key. Code that assumes five steps will look for descendants that insertion never used. <a href="https://github.com/Hellblazer/Luciferase/blob/d05298e772da2fd84f46372b106a60ce0ff65b16/lucien/src/test/java/com/hellblazer/luciferase/lucien/pyramid/PyramidBoundaryPinningTest.java">PyramidBoundaryPinningTest</a> checks where this descent ends.</p>
+<p>For the next subdivision, see <a href="refinement.html">the eight children of a tetrahedron</a>. For boxes that span several cells, see <a href="visibility.html">how the visibility tests handle a box that sticks out of its cell</a>.</p>
+</section>
+
+<nav class="next" aria-label="Reading order"><a href="framework.html">← The common index</a><a href="refinement.html">Subdivision →</a></nav>
+</main>
+<footer><a href="https://github.com/Hellblazer/Luciferase">Luciferase on GitHub</a> · Source snapshot <a href="https://github.com/Hellblazer/Luciferase/tree/d05298e772da2fd84f46372b106a60ce0ff65b16">d05298e77</a> · AGPL v3</footer>
+</body>
+</html>

@@ -1,0 +1,116 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+#morton-demo {
+  color: #182e34;
+  margin: 1.5rem 0 2.5rem;
+  padding-top: 1rem;
+  border-top: 1px solid #bcc9c6;
+}
+#morton-demo .m-guide, #morton-demo figcaption {
+  max-width: 75ch;
+  line-height: 1.5;
+}
+#morton-demo .m-controls, #morton-demo .m-steps {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: clamp(1rem, 4vw, 4rem);
+  font-size: 1.125rem;
+}
+#morton-demo .m-controls {
+  margin: 1.3rem 0;
+}
+#morton-demo label {
+  display: flex;
+  gap: 0.7em;
+  justify-content: center;
+  align-items: center;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+#morton-demo input {
+  accent-color: #006c70;
+  min-width: 0;
+  height: 2rem;
+  margin: 0;
+  flex: 1;
+  cursor: pointer;
+}
+#morton-demo input:focus-visible {
+  outline: 2px solid #ac431e;
+  outline-offset: 3px;
+}
+#morton-demo samp {
+  font-family: var(--mono, monospace);
+  color: #ac431e;
+  font-weight: 600;
+}
+#morton-demo .m-step {
+  text-align: center;
+}
+#morton-demo svg {
+  display: block;
+  width: 100%;
+  max-width: 17rem;
+  height: auto;
+  margin: 0 auto 0.5rem;
+}
+#morton-demo svg text {
+  font: italic 23px Georgia, serif;
+}
+#morton-demo .m-step span {
+  color: #006c70;
+}
+#morton-demo .m-step samp {
+  display: block;
+  font-size: 1.35rem;
+  line-height: 1.15;
+  margin-top: 0.5rem;
+}
+#morton-demo small, #morton-demo strong {
+  display: block;
+  font: inherit;
+}
+#morton-demo small {
+  color: #182e34;
+  font-weight: 400;
+}
+#morton-demo .m-result {
+  margin: 1.2rem 0 0.9rem;
+  padding: 0.8rem 0;
+  text-align: center;
+  border-block: 1px solid #bcc9c6;
+  font-variant-numeric: tabular-nums;
+}
+#morton-demo .m-result samp {
+  display: inline-block;
+  margin-inline: 0.6em;
+  white-space: nowrap;
+}
+@media (max-width: 43rem) {
+  #morton-demo .m-controls, #morton-demo .m-steps {
+    grid-template-columns: 1fr;
+    gap: 0.3rem;
+  }
+  #morton-demo .m-step {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    align-items: center;
+  }
+  #morton-demo svg {
+    max-width: 11rem;
+  }
+  #morton-demo .m-result samp { margin-inline: 0.2em; }
+}
+@media print {
+  #morton-demo { break-inside: avoid; }
+  #morton-demo input { display: none; }
+}
+#morton-demo button {
+  color: var(--teal);
+  background: transparent;
+  padding: 0.25em 0;
+  border: 0;
+  cursor: pointer;
+  font: inherit;
+  text-decoration: underline;
+  text-underline-offset: 0.17em;
+}

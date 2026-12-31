@@ -1,0 +1,11 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+#ownership [hidden] { display:none }
+#ownership [data-row] { fill:#dbeee9; stroke:var(--teal) }
+#ownership [data-row].waiting { fill:#f6e5d8; stroke:var(--rust) }
+#ownership .ownership-rows { paint-order:stroke; stroke:var(--paper); stroke-width:7px; stroke-linejoin:round }
+#ownership .ownership-mail { fill:var(--rust) }
+#ownership [data-runners] { fill:var(--teal); stroke:var(--paper); stroke-width:2px }
+#ownership .facts { grid-template-columns:1fr auto }
+@media(max-width:35rem) {
+  #ownership svg { font-size:23px }
+}

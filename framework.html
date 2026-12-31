@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Inside Lucien’s spatial index · Luciferase</title>
+<meta name="description" content="A bird can fly from one cell to another between two readings of a sensor. Its record needs a permanent identifier and a way to find it at its current position.">
+<link rel="stylesheet" href="site.css">
+<link rel="stylesheet" href="guide.css">
+
+<link rel="stylesheet" href="spatial.css">
+<script defer src="spatial.js"></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header>
+<a class="brand" href="index.html"><svg width="29" height="32" viewBox="0 0 30 32" aria-hidden="true"><path fill="#006c70" d="M1 9l13 7v15L1 24Z"/><path fill="#16424a" d="M16 16l13-7v15l-13 7Z"/><path fill="#ac431e" d="M2 7l13-7 13 7-13 7Z"/></svg>Luciferase</a>
+<nav aria-label="Chapters"><a href="index.html">Overview</a> <a href="framework.html" aria-current="true">Spatial indexes</a> <a href="ghosts.html">Simulation</a> <a href="visibility.html">Rendering</a> <a href="sources.html">Sources</a></nav>
+</header>
+<nav class="subnav" aria-label="Spatial indexes"><a href="framework.html" aria-current="page">The common index</a> <a href="indexes.html">Cell addresses</a> <a href="refinement.html">Subdivision</a></nav>
+<main id="main">
+<h1>Inside Lucien’s spatial index</h1>
+<p class="lede">A bird can fly from one cell to another between two readings of a sensor. Its record needs a permanent identifier and a way to find it at its current position.</p>
+<div class="row"><div>
+<p>Lucien calls any object it tracks an <em>entity</em>. For a bird, the entity ID might be a band number. Its position is a point in space, and the application can store further information, such as its velocity, as the entity’s content.</p>
+<p>The index divides space into cells and gives each cell a <em>key</em>. The key includes the level, which counts how many times the region has been subdivided. When the bird moves, the index can file the same ID under a different key.</p>
+</div><aside>Octree uses cubes, Prism uses triangular prisms and Tetree uses tetrahedra. The <a href="index.html#sections">climbing bird</a> crosses a different set of faces in each.</aside></div>
+<section>
+<h2 id="neighbors">Nearest neighbors</h2>
+<p>A sensor at (5, 2, 6) can track three birds within five units. Four birds, A through D, are flying at the sensor’s height. A call on any of the three indexes asks for their IDs in order of distance.</p>
+<figure>
+<div class="spatial-query">
+<svg viewBox="0 0 492 444" role="img" aria-label="A sphere around the sensor intersects the birds’ flight plane in a circle. Solid lines lead to the birds returned by the query."><g transform="translate(246 222)"><polygon points="0,139.44 240.42,0 0,-139.44 -240.42,0" fill="#e5efea" stroke="#8caea7"/><polyline points="-24.04,125.5 216.37,-13.94" stroke="#94b4af" opacity=".6"/><polyline points="24.04,125.5 -216.37,-13.94" stroke="#94b4af" opacity=".6"/><polyline points="-48.08,111.55 192.33,-27.89" stroke="#94b4af" opacity=".6"/><polyline points="48.08,111.55 -192.33,-27.89" stroke="#94b4af" opacity=".6"/><polyline points="-72.12,97.61 168.29,-41.83" stroke="#94b4af" opacity=".6"/><polyline points="72.12,97.61 -168.29,-41.83" stroke="#94b4af" opacity=".6"/><polyline points="-96.17,83.66 144.25,-55.78" stroke="#94b4af" opacity=".6"/><polyline points="96.17,83.66 -144.25,-55.78" stroke="#94b4af" opacity=".6"/><polyline points="-120.21,69.72 120.21,-69.72" stroke="#94b4af" opacity=".6"/><polyline points="120.21,69.72 -120.21,-69.72" stroke="#94b4af" opacity=".6"/><polyline points="-144.25,55.78 96.17,-83.66" stroke="#94b4af" opacity=".6"/><polyline points="144.25,55.78 -96.17,-83.66" stroke="#94b4af" opacity=".6"/><polyline points="-168.29,41.83 72.12,-97.61" stroke="#94b4af" opacity=".6"/><polyline points="168.29,41.83 -72.12,-97.61" stroke="#94b4af" opacity=".6"/><polyline points="-192.33,27.89 48.08,-111.55" stroke="#94b4af" opacity=".6"/><polyline points="192.33,27.89 -48.08,-111.55" stroke="#94b4af" opacity=".6"/><polyline points="-216.37,13.94 24.04,-125.5" stroke="#94b4af" opacity=".6"/><polyline points="216.37,13.94 -24.04,-125.5" stroke="#94b4af" opacity=".6"/><circle r="170" fill="#6eb9b0" fill-opacity=".12" stroke="#4e918e"/><polygon points="120.21,69.72 119.63,82.96 117.9,95.4 115.03,106.92 111.06,117.41 106.01,126.77 99.95,134.91 92.92,141.75 85,147.22 76.26,151.28 66.78,153.88 56.67,155 46,154.62 34.89,152.76 23.45,149.43 11.78,144.65 0,138.48 -11.78,130.98 -23.45,122.22 -34.89,112.28 -46,101.26 -56.67,89.27 -66.78,76.41 -76.26,62.82 -85,48.62 -92.92,33.96 -99.95,18.97 -106.01,3.79 -111.06,-11.42 -115.03,-26.52 -117.9,-41.36 -119.63,-55.81 -120.21,-69.72 -119.63,-82.96 -117.9,-95.4 -115.03,-106.92 -111.06,-117.41 -106.01,-126.77 -99.95,-134.91 -92.92,-141.75 -85,-147.22 -76.26,-151.28 -66.78,-153.88 -56.67,-155 -46,-154.62 -34.89,-152.76 -23.45,-149.43 -11.78,-144.65 0,-138.48 11.78,-130.98 23.45,-122.22 34.89,-112.28 46,-101.26 56.67,-89.27 66.78,-76.41 76.26,-62.82 85,-48.62 92.92,-33.96 99.95,-18.97 106.01,-3.79 111.06,11.42 115.03,26.52 117.9,41.36 119.63,55.81" fill="none" stroke="#538e89" stroke-dasharray="4 5" opacity=".6"/><polygon points="120.21,-69.72 119.63,-55.81 117.9,-41.36 115.03,-26.52 111.06,-11.42 106.01,3.79 99.95,18.97 92.92,33.96 85,48.62 76.26,62.82 66.78,76.41 56.67,89.27 46,101.26 34.89,112.28 23.45,122.22 11.78,130.98 0,138.48 -11.78,144.65 -23.45,149.43 -34.89,152.76 -46,154.62 -56.67,155 -66.78,153.88 -76.26,151.28 -85,147.22 -92.92,141.75 -99.95,134.91 -106.01,126.77 -111.06,117.41 -115.03,106.92 -117.9,95.4 -119.63,82.96 -120.21,69.72 -119.63,55.81 -117.9,41.36 -115.03,26.52 -111.06,11.42 -106.01,-3.79 -99.95,-18.97 -92.92,-33.96 -85,-48.62 -76.26,-62.82 -66.78,-76.41 -56.67,-89.27 -46,-101.26 -34.89,-112.28 -23.45,-122.22 -11.78,-130.98 0,-138.48 11.78,-144.65 23.45,-149.43 34.89,-152.76 46,-154.62 56.67,-155 66.78,-153.88 76.26,-151.28 85,-147.22 92.92,-141.75 99.95,-134.91 106.01,-126.77 111.06,-117.41 115.03,-106.92 117.9,-95.4 119.63,-82.96" fill="none" stroke="#538e89" stroke-dasharray="4 5" opacity=".6"/><ellipse rx="170" ry="98.6" fill="#5ea9a2" fill-opacity=".19" stroke="#006c70" stroke-width="1.6"/><path d="M0 0L-24.04 13.94" stroke="#ac431e" stroke-width="2.2"/><g transform="translate(-24.04 13.94)"><path d="M0 -9Q3 -9 4 -4Q13 -10 22 -7Q12 -5 6 2L3 3 5 9 0 7 -5 9 -3 3 -6 2Q-12 -5 -22 -7Q-13 -10 -4 -4Q-3 -9 0 -9Z" fill="#ac431e" stroke="#faf9f5" stroke-width="1.6"/><text x="-38" y="6" fill="#ac431e">A</text></g><path d="M0 0L-24.04 -13.94" stroke="#ac431e" stroke-width="2.2"/><g transform="translate(-24.04 -13.94)"><path d="M0 -9Q3 -9 4 -4Q13 -10 22 -7Q12 -5 6 2L3 3 5 9 0 7 -5 9 -3 3 -6 2Q-12 -5 -22 -7Q-13 -10 -4 -4Q-3 -9 0 -9Z" fill="#ac431e" stroke="#faf9f5" stroke-width="1.6"/><text x="-38" y="6" fill="#ac431e">B</text></g><path d="M0 0L-24.04 -97.61" stroke="#ac431e" stroke-width="2.2"/><g transform="translate(-24.04 -97.61)"><path d="M0 -9Q3 -9 4 -4Q13 -10 22 -7Q12 -5 6 2L3 3 5 9 0 7 -5 9 -3 3 -6 2Q-12 -5 -22 -7Q-13 -10 -4 -4Q-3 -9 0 -9Z" fill="#ac431e" stroke="#faf9f5" stroke-width="1.6"/><text x="-32" y="6" fill="#ac431e">C</text></g><path d="M0 0L24.04 -97.61" stroke="#006c70" stroke-dasharray="4 4"/><g transform="translate(24.04 -97.61)"><path d="M0 -9Q3 -9 4 -4Q13 -10 22 -7Q12 -5 6 2L3 3 5 9 0 7 -5 9 -3 3 -6 2Q-12 -5 -22 -7Q-13 -10 -4 -4Q-3 -9 0 -9Z" fill="#faf9f5" stroke="#006c70" stroke-width="1.6"/><text x="32" y="6" fill="#006c70">D</text></g><path d="M0 -9L9 0L0 9L-9 0Z" fill="#182e34" stroke="#faf9f5" stroke-width="2"/><text x="43" y="22" fill="#182e34">Sensor</text></g></svg>
+<div>
+<div class="spatial-tools" hidden>
+<label>Radius <input type="range" min="0" max="6" value="5"><output>5</output></label>
+<label>Limit <input type="range" min="1" max="4" value="3"><output>3</output></label>
+</div>
+<p><code>kNearestNeighbors(sensor, 3, 5f)</code></p>
+<p class="matches" aria-live="polite">4 in range · Returned A, B, C</p>
+<p>The orange birds fill the available places. At radius five, raising the limit to four brings D into the result. Reducing the radius to four leaves only A and B within reach.</p>
+</div></div>
+<figcaption>The shaded disk cuts through the sphere at the sensor’s height. A bird on its rim is exactly at the distance limit. The grid lines are one unit apart.</figcaption>
+</figure>
+<div class="row"><div>
+
+<h3>Worked example with radius 5 and limit 3</h3>
+<p>The code and table below show the initial settings. Moving the sliders updates only the figure above.</p>
+<pre><code>var sensor = new Point3f(5, 2, 6);
+var ids = index.kNearestNeighbors(sensor, 3, 5f);</code></pre>
+<table><thead><tr><th>ID</th><th>Position</th><th>Distance</th><th>Returned</th></tr></thead>
+<tbody><tr><th>A</th><td>(4, 2, 6)</td><td>1</td><td>First</td></tr>
+<tr><th>B</th><td>(5, 3, 6)</td><td>1</td><td>Second</td></tr>
+<tr><th>C</th><td>(8, 6, 6)</td><td>5</td><td>Third</td></tr>
+<tr><th>D</th><td>(9, 5, 6)</td><td>5</td><td>Outside top 3</td></tr></tbody></table>
+<p>Both C and D are five units away. The radius includes both, but there’s only one place left after A and B. Lucien breaks ties by ID, so C gets it.</p>
+</div><aside>The <a href="https://github.com/Hellblazer/Luciferase/blob/d05298e772da2fd84f46372b106a60ce0ff65b16/lucien/src/main/java/com/hellblazer/luciferase/lucien/SpatialIndex.java">SpatialIndex</a> query takes the count first and the radius second. With a radius of zero it finds only objects at the sensor’s position.</aside></div>
+</section>
+<section>
+<h2>What the three implementations share</h2>
+<p>The Java interface <a href="https://github.com/Hellblazer/Luciferase/blob/d05298e772da2fd84f46372b106a60ce0ff65b16/lucien/src/main/java/com/hellblazer/luciferase/lucien/SpatialIndex.java">SpatialIndex</a> has three type parameters for the cell key, the entity ID and the content, so a programmer can change the shape of a cell without changing the application’s ID or content types.</p>
+<p>Consider a point on the long diagonal of a cube, away from the ends. Measured from the low corner, its x, y and z coordinates are equal. A cut along that diagonal can leave the point on several cells at once. Each index needs a rule for choosing one.</p>
+<figure>
+<table class="matrix">
+<thead><tr><th>Index</th><th>Cell key</th><th>At equal local coordinates</th></tr></thead>
+<tbody>
+<tr><th><a href="https://github.com/Hellblazer/Luciferase/blob/d05298e772da2fd84f46372b106a60ce0ff65b16/lucien/src/main/java/com/hellblazer/luciferase/lucien/octree/Octree.java">Octree</a></th><td>MortonKey</td><td>The diagonal runs through the interior of the cube.</td></tr>
+<tr><th><a href="https://github.com/Hellblazer/Luciferase/blob/d05298e772da2fd84f46372b106a60ce0ff65b16/lucien/src/main/java/com/hellblazer/luciferase/lucien/tetree/Tetree.java">Tetree</a></th><td>TetreeKey</td><td>All six tetrahedra meet here. Below the root, the first one tested wins. It is called type 0.</td></tr>
+<tr><th><a href="https://github.com/Hellblazer/Luciferase/blob/d05298e772da2fd84f46372b106a60ce0ff65b16/lucien/src/main/java/com/hellblazer/luciferase/lucien/prism/Prism.java">Prism</a></th><td>PrismKey</td><td>Both triangles touch the diagonal y = x. The lower-right triangle gets the point.</td></tr>
+</tbody></table>
+<figcaption>The <a href="index.html#sections">horizontal sections</a> show how the interior faces differ. A bird represented by a point gets one address at a given level. Give it a box the size of its wingspan and the box may reach into several cells.</figcaption>
+</figure>
+<div class="row"><div>
+<p>Each of the three index classes extends <a href="https://github.com/Hellblazer/Luciferase/blob/d05298e772da2fd84f46372b106a60ce0ff65b16/lucien/src/main/java/com/hellblazer/luciferase/lucien/AbstractSpatialIndex.java">AbstractSpatialIndex</a>. Its <code>calculateSpatialIndex</code> method supplies the key for a position and level. Other methods answer geometric questions such as whether a ray meets a cell and how far away the intersection is.</p>
+<p>Behind that interface each instance has its own <a href="https://github.com/Hellblazer/Luciferase/blob/d05298e772da2fd84f46372b106a60ce0ff65b16/lucien/src/main/java/com/hellblazer/luciferase/lucien/SpatialIndexCore.java">SpatialIndexCore</a>. Its ordered map takes a cell key and returns a node, the list of IDs filed there. An entity manager keeps the records. This split lets an object appear in several nodes without giving it several identities.</p>
+</div><aside>There are five implementations in the <a href="https://github.com/Hellblazer/Luciferase/blob/d05298e772da2fd84f46372b106a60ce0ff65b16/lucien/doc/LUCIEN_ARCHITECTURE.md">class hierarchy</a>. SFCArrayIndex uses the same key type as Octree in a flat ordering. PyramidIndex has its own key for a partition that includes both pyramids and tetrahedra.</aside></div>
+</section>
+<section>
+<h2>Where the search paths diverge</h2>
+<p>Each implementation of <code>kNearestNeighbors</code> calls the same <a href="https://github.com/Hellblazer/Luciferase/blob/d05298e772da2fd84f46372b106a60ce0ff65b16/lucien/src/main/java/com/hellblazer/luciferase/lucien/cache/KnnSearcher.java">KnnSearcher</a>. When the answer is not already cached, the search can use the ordering of the map to avoid reading distant nodes. This depends on what a key can say about the search radius.</p>
+<dl>
+<dt>Intervals in key order</dt>
+<dd>For a limited radius, <a href="https://github.com/Hellblazer/Luciferase/blob/d05298e772da2fd84f46372b106a60ce0ff65b16/lucien/src/main/java/com/hellblazer/luciferase/lucien/octree/MortonKey.java">MortonKey</a> and <a href="https://github.com/Hellblazer/Luciferase/blob/d05298e772da2fd84f46372b106a60ce0ff65b16/lucien/src/main/java/com/hellblazer/luciferase/lucien/tetree/TetreeKey.java">TetreeKey</a> can supply ranges of candidate keys. The search reads a portion of the map for each range. Membership in a range makes an entity a candidate. Its distance decides whether it stays.</dd>
+<dt>Cells in order of distance</dt>
+<dd>PrismKey inherits the empty range list from <a href="https://github.com/Hellblazer/Luciferase/blob/d05298e772da2fd84f46372b106a60ce0ff65b16/lucien/src/main/java/com/hellblazer/luciferase/lucien/SpatialKey.java">SpatialKey</a>. The search visits the occupied nodes to compute the shortest distance to each cell’s enclosing box. No point inside the cell can be closer than its box. This distance is the cell’s <em>lower bound</em>. It queues cells within the radius, nearest first. With an unrestricted radius and fewer neighbors requested than entities stored, all three can use this path.</dd>
+</dl>
+
+<p>Suppose D turns up before C in the example above. D fills the third slot at distance five. The next cell in the queue also has a lower bound of five. Stopping here would lose C, whose ID wins the tie. The loop stops only when the next cell is <em>strictly farther</em> than the last candidate.</p>
+</section>
+<section>
+<h2>What the compatibility test checks</h2>
+<p>The repository’s <a href="https://github.com/Hellblazer/Luciferase/blob/d05298e772da2fd84f46372b106a60ce0ff65b16/lucien/src/test/java/com/hellblazer/luciferase/lucien/prism/PrismCrossIndexCompatibilityTest.java">PrismCrossIndexCompatibilityTest</a> puts one point at (30, 30, 30) in each index. It exercises the diagonal case from the table. A search from (31, 29, 30) and a box query both return one result. Removing the point leaves each index empty.</p>
+<p>The test requests one neighbor with an unlimited radius. Because the index contains exactly one point, the search can scan every node. The four birds above illustrate the harder case, where a search has to decide when it has seen enough.</p>
+<p>The first search path depends on putting nearby cells together in the map. The <a href="indexes.html#morton">octree example</a> shows how a cell key achieves that and where the ordering breaks down.</p>
+</section>
+<nav class="next" aria-label="Reading order"><a href="index.html">← Overview</a><a href="indexes.html">Cell addresses →</a></nav>
+</main>
+<footer><a href="https://github.com/Hellblazer/Luciferase">Luciferase on GitHub</a> · Source snapshot <a href="https://github.com/Hellblazer/Luciferase/tree/d05298e772da2fd84f46372b106a60ce0ff65b16">d05298e77</a> · AGPL v3</footer>
+</body>
+</html>

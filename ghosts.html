@@ -1,0 +1,247 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ghost layers · Luciferase</title>
+<meta name="description" content="A sensor at x = 103 detects particles up to two units away. A particle at 101 is on the same computer as the sensor. Another at 105 belongs to a different computer. Searching only the first computer’s index would miss half the answer.">
+<link rel="stylesheet" href="site.css">
+<link rel="stylesheet" href="guide.css">
+
+<link rel="stylesheet" href="sequence.css">
+<link rel="stylesheet" href="prey.css">
+<script defer src="guide-data.js"></script>
+<script defer src="sequence.js"></script>
+<script defer src="prey.js"></script>
+<script defer src="motion-data.js"></script>
+<script defer src="motion.js"></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header>
+<a class="brand" href="index.html"><svg width="29" height="32" viewBox="0 0 30 32" aria-hidden="true"><path fill="#006c70" d="M1 9l13 7v15L1 24Z"/><path fill="#16424a" d="M16 16l13-7v15l-13 7Z"/><path fill="#ac431e" d="M2 7l13-7 13 7-13 7Z"/></svg>Luciferase</a>
+<nav aria-label="Chapters"><a href="index.html">Overview</a> <a href="framework.html">Spatial indexes</a> <a href="ghosts.html" aria-current="true">Simulation</a> <a href="visibility.html">Rendering</a> <a href="sources.html">Sources</a></nav>
+</header>
+<nav class="subnav" aria-label="Simulation"><a href="ghosts.html" aria-current="page">Ghost layers</a> <a href="ghosts.html#prey">Predator and prey</a> <a href="simulation.html">Migration</a> <a href="simulation.html#distributed-ownership">Distributed ownership</a> <a href="simulation.html#processes">Late replies</a></nav>
+<main id="main">
+<h1>Ghost layers</h1>
+<p class="lede">A sensor at x = 103 detects particles up to two units away. A particle at 101 is on the same computer as the sensor. Another at 105 belongs to a different computer. Searching only the first computer’s index would miss half the answer.</p>
+<div class="row"><div>
+<p>Lucien can divide the work among processes, each responsible for a region. To make repeated readings cheap, the processes exchange copies of particles near their shared boundary. Each copy is a <em>ghost</em>. Together the copies form a ghost layer. Once the copies arrive, the sensor can find both particles in a single local search. The computer that owns each particle continues to update it.</p>
+</div><aside><p>Each process has a number called its <em>rank</em>. Here rank 0 owns the cells west of x = 104 and rank 1 owns the cells to the east. All the points have y = z = 100.</p></aside></div>
+
+<section id="selection">
+<h2>The cell decides what gets copied</h2>
+<p>Use an <a href="indexes.html">octree</a> with cells eight units wide. The two ranks meet at a shared face. The cell immediately east of that face holds two particles, B and C. Rank 1 publishes a snapshot of the particles in its boundary cells. B and C both appear in this snapshot, even though C lies well outside the sensor's range.</p>
+<figure class="sequence" id="exchange" aria-label="Ghost exchange">
+<div class="transport" hidden>
+<button type="button" data-play>Play</button>
+<button type="button" data-back aria-label="Previous step">←</button>
+<button type="button" data-next aria-label="Next step">→</button>
+<input type="range" min="0" max="6" value="0" aria-label="Ghost exchange step">
+<button type="button" data-reset>Reset</button>
+</div>
+<div class="stage">
+<svg viewBox="0 0 576 330" role="img" aria-label="Ghost exchange" aria-describedby="exchange-description">
+<g class="cells">
+<path class="ground" d="M36 175H180L228 139H84Z"/>
+<path class="snapshot" d="M180 175H324L372 139H228Z"/>
+<path class="plain" d="M324 175H468L516 139H372Z"/>
+<path class="fine" d="M36 175V77L84 41H516V139M36 77H468L516 41M468 77V175M180 77L228 41M324 77L372 41"/>
+<path class="dash" d="M84 41V139M324 175V77M372 139V41"/>
+<path class="boundary" d="M180 175V77L228 41V139Z"/>
+</g>
+<g class="labels">
+<text x="119" y="24">Rank 0</text><text x="365" y="24">Rank 1</text>
+<text x="36" y="198">96</text><text x="180" y="198">104</text><text x="324" y="198">112</text><text x="468" y="198">120</text>
+</g>
+<path class="beam" d="M150 126H222"/>
+<path class="sensor" d="M186 116l9 10-9 10-9-10Z"/>
+<path class="dash" d="M150 126V157M186 126V157M366 126V157"/>
+<g class="labels">
+<circle class="owned" cx="150" cy="126" r="8"/><text x="150" y="109">A</text>
+<g class="moving" data-particle="B" style="transform:translateX(222px)"><path class="dash" d="M0 126V157"/><circle class="remote" cy="126" r="8"/><text y="109">B</text></g>
+<g class="moving" data-particle="C" style="transform:translateX(330px)"><path class="dash" d="M0 126V157"/><circle class="remote" cy="126" r="8"/><text y="109">C</text></g>
+<circle class="remote" cx="366" cy="126" r="8"/><text x="366" y="109">D</text>
+</g>
+<path class="fine" d="M16 211H552"/>
+<text class="heading" x="18" y="237">Rank 0 · local search</text>
+<path class="axis" d="M60 278H492"/>
+<path class="beam" d="M150 278H222"/>
+<path class="sensor" d="M186 268l9 10-9 10-9-10Z"/>
+<circle class="owned" cx="150" cy="278" r="8"/>
+<g class="labels"><text x="150" y="308">A</text><text x="186" y="259">103</text>
+<g class="copy" data-copy="B"><circle class="ghost" cx="222" cy="278" r="8"/><text x="222" y="308">B</text></g>
+<g class="copy" data-copy="C"><circle class="ghost" cx="330" cy="278" r="8"/><text x="330" y="308">C</text></g>
+</g>
+</svg>
+<div class="commentary">
+<div role="status" aria-atomic="true">
+<span class="phase">Step 1 of 7</span>
+<h3>Before the first fetch</h3>
+<p class="note">The diamond marks the sensor at 103. Rank 0 has A. Its search reaches B, but it has no copy yet.</p>
+</div>
+<label class="radius" hidden>Search radius <output>2</output><input aria-label="Search radius" type="range" min="1" max="10" value="2"></label>
+<dl class="facts"><dt>Published</dt><dd data-offer>v1 · B, C</dd><dt>Held</dt><dd data-held>None</dd><dt>In range</dt><dd data-truth>A, B</dd><dt>Found locally</dt><dd data-found>A</dd></dl>
+</div>
+</div>
+<figcaption id="exchange-description">The diamond marks the sensor at 103. Above, filled circles are records on the two owners. Below, hollow circles are copies held by rank 0 at their original coordinates. The shaded search interval changes with the radius. The ranks and motion are scripted. Lucien supplies the local search results. At radius 10 compare the names after the timeout. B takes D’s place and the count stays at three.</figcaption>
+</figure>
+<details class="reference" open>
+<summary>Particle coordinates and the copied cell</summary>
+<figure>
+<svg viewBox="0 0 576 258" role="img" aria-labelledby="line-title line-desc" xmlns="http://www.w3.org/2000/svg">
+<title id="line-title">A sensor close to the edge of its partition</title>
+<desc id="line-desc">Rank 0 holds A at 101. The neighboring cell on rank 1 holds B at 105 and C at 111. The next cell holds D at 113. From 103 a radius of two reaches A and B. A radius of ten reaches all four, but rank 0 has no copy of D.</desc>
+<rect x="48" y="54" width="160" height="105" fill="#dcece9"/>
+<rect x="208" y="54" width="160" height="105" fill="#f6e5d8"/>
+<rect x="368" y="54" width="160" height="105" fill="#ededeb"/>
+<path d="M48 48V166 M368 48V166 M528 48V166 M48 107H528" fill="none" stroke="#496064" stroke-width="1.5"/>
+<path d="M208 38V166" stroke="#182e34" stroke-width="2.5"/>
+<path d="M148 132V145H228V132" fill="none" stroke="#182e34" stroke-width="2"/>
+<g text-anchor="middle" fill="#182e34" font-size="21">
+<text x="128" y="29">Rank 0</text><text x="368" y="29">Rank 1</text>
+<text x="148" y="85">A</text><text x="228" y="85">B</text><text x="348" y="85">C</text><text x="388" y="85">D</text>
+<circle cx="148" cy="107" r="8" fill="#006c70"/><circle cx="228" cy="107" r="8" fill="#ac431e"/><circle cx="348" cy="107" r="8" fill="#ac431e"/><circle cx="388" cy="107" r="8" fill="#496064"/>
+<path d="M188 95L198 107L188 119L178 107Z"/>
+<text x="48" y="188">96</text><text x="208" y="188">104</text><text x="368" y="188">112</text><text x="528" y="188">120</text>
+<path d="M53 224L61 234L53 244L45 234Z"/>
+<text x="130" y="241">Sensor</text><circle cx="236" cy="234" r="8" fill="#ac431e"/><text x="383" y="241">Copied to rank 0</text>
+</g>
+</svg>
+<figcaption>The bracket runs from x = 101 to 105. The sensor sits at 103. Rank 0 gets both orange points in the adjacent cell. D sits in the next cell, beyond the layer of copies.</figcaption>
+</figure>
+</details>
+<p>A key identifies a cell. For each occupied cell, <a href="https://github.com/Hellblazer/Luciferase/blob/d05298e772da2fd84f46372b106a60ce0ff65b16/lucien/src/main/java/com/hellblazer/luciferase/lucien/forest/ghost/GhostBoundaryDetector.java">GhostBoundaryDetector</a> looks across each face. It skips neighbors already in the local index. An absent neighbor assigned to a different rank puts the occupied cell on the partition boundary. In this example all the other neighbors of D's cell also belong to rank 1.</p>
+<p>To decide whether a missing neighbor belongs to another process, the detector needs a map from keys to ranks. Register the owners before publishing. An unregistered key defaults to rank 0. Rank 0 with no owners registered withholds its publication, but the code cannot tell a partial map from a complete one. <a href="https://github.com/Hellblazer/Luciferase/blob/d05298e772da2fd84f46372b106a60ce0ff65b16/lucien/src/test/java/com/hellblazer/luciferase/lucien/forest/ghost/GhostBoundaryDetectorPartitionSeamTest.java">The boundary test</a> starts with three occupied cells and assigns a single outside neighbor to another rank. Only the cell across that face qualifies.</p>
+</section>
+
+<section id="search">
+<h2>A wider search can still miss D</h2>
+<p>On rank 0, <a href="https://github.com/Hellblazer/Luciferase/blob/d05298e772da2fd84f46372b106a60ce0ff65b16/lucien/src/main/java/com/hellblazer/luciferase/lucien/forest/ghost/GhostCoordinator.java">findNeighborsIncludingGhosts</a> first asks the local index for neighbors within the radius. It then scans the ghost layer and appends each copy whose position is at most that distance away. Increasing the radius changes the distance test. It sends no request to rank 1.</p>
+<div class="scroll"><table>
+<caption>After the first fetch, before B moves (step 2)</caption>
+<thead><tr><th scope="col">Radius from 103</th><th scope="col">Within range</th><th scope="col">Found on rank 0</th></tr></thead>
+<tbody>
+<tr><th scope="row">2</th><td>A and B, both 2 units away</td><td>A locally and B from the layer</td></tr>
+<tr><th scope="row">8</th><td>A, B and C at the far limit</td><td>A locally, B and C from the layer</td></tr>
+<tr><th scope="row">10</th><td>All four, including D at 113</td><td>Still A, B and C</td></tr>
+</tbody></table></div>
+<p>A calculation that needs every particle within ten units must also cover the cell starting at 112. One option is to ask rank 1 to search its own index. Sorting the combined results is a separate step if the caller needs the nearest particle first.</p>
+</section>
+
+<section id="publication">
+<h2>When B leaves the boundary</h2>
+<div class="row"><div>
+<p>Suppose B moves east from 105 to 115. It stays on rank 1, but now shares D's cell. Rank 0 must discard the old copy or its sensor will keep reporting B at 105.</p>
+<p>With a <a href="https://github.com/Hellblazer/Luciferase/blob/d05298e772da2fd84f46372b106a60ce0ff65b16/lucien/src/main/java/com/hellblazer/luciferase/lucien/forest/ghost/PublishingGhostChannel.java">publishing channel</a>, each rank makes its current boundary available for others to fetch. <a href="https://github.com/Hellblazer/Luciferase/blob/d05298e772da2fd84f46372b106a60ce0ff65b16/lucien/src/main/java/com/hellblazer/luciferase/lucien/forest/ghost/DistributedGhostManager.java">DistributedGhostManager</a> reads each entity's position and content together. It publishes one <a href="https://github.com/Hellblazer/Luciferase/blob/d05298e772da2fd84f46372b106a60ce0ff65b16/lucien/src/main/java/com/hellblazer/luciferase/lucien/forest/ghost/GhostElement.java">GhostElement</a> per entity at each boundary key, including the key, entity ID, owner rank and tree ID.</p>
+</div><aside><p>A plain <a href="https://github.com/Hellblazer/Luciferase/blob/d05298e772da2fd84f46372b106a60ce0ff65b16/lucien/src/main/java/com/hellblazer/luciferase/lucien/forest/ghost/GhostChannel.java">GhostChannel</a> queues and flushes outgoing ghosts to peers. The versioned replacement rules here apply to the publishing channel.</p></aside></div>
+<p>Rank 1's next publication contains only C in this example. Once rank 0 fetches and accepts that version, it replaces all of rank 1's entries in its <a href="https://github.com/Hellblazer/Luciferase/blob/d05298e772da2fd84f46372b106a60ce0ff65b16/lucien/src/main/java/com/hellblazer/luciferase/lucien/forest/ghost/GhostLayer.java">GhostLayer</a>. B disappears. If C follows B, a successful fetch of an empty publication clears the last entry.</p>
+<p>A timeout has a different effect. Rank 0 keeps its previous copies and reports an incomplete synchronization. If that timeout came just after B moved, the sensor could still find B. A successful fetch from another rank can take effect in the same round. <a href="https://github.com/Hellblazer/Luciferase/blob/d05298e772da2fd84f46372b106a60ce0ff65b16/lucien/src/test/java/com/hellblazer/luciferase/lucien/forest/ghost/GhostPublicationTest.java">GhostPublicationTest</a> checks replacement, empty replies and the case where only one rank fails.</p>
+<p>Each publication carries a version. If rank 0 already holds version 10 when it asks for an update and gets 9, it reports a failure. If it held 8 when it asked and a parallel fetch installed 10 while 9 was in flight, the late 9 is harmless. Both paths keep 10.</p>
+</section>
+<p>In the octree example, C gets copied because it shares B’s boundary cell. The sensor applies its distance test later. What if the sender knew how far the receiver could see?</p>
+<section id="prey">
+<h2>Who sees whom across a face?</h2>
+<p>In the <a href="https://github.com/Hellblazer/Luciferase/blob/d05298e772da2fd84f46372b106a60ce0ff65b16/simulation/src/test/java/com/hellblazer/luciferase/simulation/viz/PredatorPreyGridGhostScenarioTest.java">predator–prey simulation</a>, each tetrahedron has an owner called a bubble. By default the bubbles share a single index and send nothing. This experiment selects <a href="https://github.com/Hellblazer/Luciferase/blob/d05298e772da2fd84f46372b106a60ce0ff65b16/simulation/src/main/java/com/hellblazer/luciferase/simulation/viz/PredatorPreyGridSimulation.java"><code>EXCHANGED</code> sensing</a>. The bubbles exchange ghosts in memory for one tick.</p>
+<p>A bubble advertises the box around its animals and the largest distance any of them can sense. Neighbors send copies of animals close enough to that box to fall within the advertised range. With just one animal per bubble, the box shrinks to a point. Each animal gets a copy of the other only if it can sense it.</p>
+<p>Put one animal on each side of a shared face. In this run the prey senses 42 units and the hunter senses 45. At 44 units, only the hunter can detect its neighbor. Switch to two stationary prey at the same distance and neither sees the other.</p>
+<figure class="sequence" id="prey-view" aria-label="Cross-face sensing">
+<div class="transport" hidden>
+<button type="button" data-play>Play</button>
+<button type="button" data-back aria-label="Previous distance">←</button>
+<button type="button" data-next aria-label="Next distance">→</button>
+<input type="range" min="0" max="3" value="0" aria-label="Distance between animals">
+<button type="button" data-reset>Reset</button>
+</div>
+<div class="stage" hidden>
+<div>
+<svg viewBox="0 -38 576 433" role="img" aria-label="Two sensing spheres span a shared face. The ruler below compares their radii with the gap." aria-describedby="prey-description">
+<defs>
+<radialGradient id="prey-light" cx=".32" cy=".25" r=".8"><stop stop-color="#b5e5d8" stop-opacity=".08"/><stop offset="1" stop-color="#007472" stop-opacity=".24"/></radialGradient>
+<radialGradient id="hunter-light" cx=".32" cy=".25" r=".8"><stop stop-color="#ffdab4" stop-opacity=".08"/><stop offset="1" stop-color="#ca501f" stop-opacity=".24"/></radialGradient>
+</defs>
+<g data-scene></g>
+</svg>
+<label class="radius">Turn the view<input type="range" min="-50" max="50" value="24" data-turn aria-label="View angle in degrees"></label>
+</div>
+<div class="commentary">
+<label class="scenario">Pair<select><option value="hunt">Prey and hunter</option><option value="control">Two stationary prey</option></select></label>
+<div role="status" aria-atomic="true">
+<span class="phase"></span>
+<h3></h3>
+<p class="note"></p>
+<dl class="facts">
+<dt>A sees B</dt><dd data-ab></dd>
+<dt>B sees A</dt><dd data-ba></dd>
+<dt>Ghosts held by A</dt><dd data-ga></dd>
+<dt>Ghosts held by B</dt><dd data-gb></dd>
+</dl>
+</div>
+</div>
+</div>
+<p data-static>With gaps of 5 or 40 units, both animals detect each other in either setup. At 60 units neither does. Each bubble holds one ghost when its animal detects the other and zero otherwise.</p>
+<figcaption id="prey-description">Each distance starts a <a href="sources.html#evidence">separate Java run</a>. Motion between distances is illustrative. A and B label the animals and their respective bubbles. The diagram shows a patch of the shared face. The spheres can overlap even when neither reaches the other animal’s center. The ruler shows the true distances along the line through both centers.</figcaption>
+</figure>
+</section>
+<section id="hunts">
+<h2>Can a hunter catch prey in another cell?</h2>
+<p>Four hunters and 17 prey share a cube divided into six tetrahedra. A hollow mark is a ghost. It lets a hunter track prey across a face while the neighboring cell still moves that prey.</p>
+<div id="run">
+<figure class="sequence" id="run-view" hidden>
+<div class="run-heading"><strong>Two hunts across six cells</strong> <span>Hollow marks let animals sense neighbors across a boundary.</span></div>
+<div class="controls toolbar">
+<button type="button" data-play>Play</button>
+<button type="button" data-prev aria-label="Previous tick">←</button>
+<button type="button" data-next aria-label="Next tick">→</button>
+<label class="event-menu"><span>Event</span> <select data-events aria-label="Animal events"></select></label>
+<button type="button" data-first>First pursuit</button>
+<button type="button" data-second>Second pursuit</button>
+<button type="button" data-detail>Tick 290, then →</button>
+</div>
+<div class="controls scrub">
+<label>Tick <output data-tick>1</output></label>
+<input type="range" min="1" max="480" value="1" data-time aria-label="Simulation tick">
+<label>Speed <select data-speed><option value="auto">Guided</option><option value=".25">¼×</option><option value=".5">½×</option><option value="1">1×</option></select></label>
+<label><input type="checkbox" data-local> Hide ghosts</label>
+</div>
+<div class="controls chapters">
+<label>Follow <select data-animal></select></label>
+<label>Inspect <select data-cell><option value="auto">Automatic</option><option value="0">T0</option><option value="1">T1</option><option value="2">T2</option><option value="3">T3</option><option value="4">T4</option><option value="5">T5</option></select></label>
+<button type="button" data-cross>Next crossing</button>
+<label>Rotate <input type="range" min="-180" max="180" value="-68" data-angle></label>
+</div>
+<div class="small-key"><strong data-caption></strong><br>▲ Hunter &nbsp; ● Prey &nbsp; △ ○ Ghosts</div>
+<canvas role="img" aria-label="World and local records"></canvas>
+<p data-reading></p>
+<details class="senses"><summary data-senses>Which animals are in range?</summary>
+<dl><dt>In the same cell</dt><dd data-nearby></dd><dt>Across a boundary</dt><dd data-far></dd></dl>
+</details>
+<figcaption>Tap an animal in either view or choose it under Follow. Blue edges mark its owner. Green edges mark the cell under inspection. The blue lines below the scene mark the selected animal’s crossings. The orange diamonds mark both catches. Guided playback slows at key events.</figcaption>
+</figure>
+</div>
+<h3>Two hunts, two endings at the boundary</h3>
+<p><strong>Hunter 18 and prey 2.</strong> On tick 154 the gap is 44.8 units. The hunter can see 45 units and the prey can see 42. One tick later both see each other and the hunter picks its target. Try hiding ghosts. Prey 2 vanishes from T1’s records while it’s still in T0. The prey crosses into T1 just before the catch on tick 163.</p>
+<p><strong>Hunter 12 and prey 16.</strong> Choose Second pursuit. The hunter senses prey 16 on tick 370. On tick 376 the hunter picks prey 16 in T3. The hunter changes cells on tick 379. Its new owner T4 receives a copy of the same prey. At tick 381 the gap closes to 12 units, inside the 13.5-unit strike distance. The prey is still in T3. On the next tick its record and copies are gone. The population falls to 19.</p>
+<h3>Watch ownership change</h3>
+<p>Choose tick 290 and step forward once. Hunter 12 crosses the face where <em>x = z</em>. T5 takes over and T0 holds a ghost. Three ticks later the hunter returns. At tick 331 it leaves T0 again. This time T0 has no animals left to request a copy.</p>
+<p>Choose an event beside the arrows to jump to the sighting, chase or catch. The crossing button follows the selected animal and can skip a catch. Automatic inspection follows the selected animal’s owner. For hunter 12 it stays on T0 from tick 249 through 338 so you can watch the return crossing. Choose any cell to keep it in view. Hiding ghosts filters the records shown here. Decisions still come from the original run.</p>
+<p>The dashed circle projects the sensing sphere onto the page. A point can look close in projection and still be far away in depth. The black tick on the distance bar shows the gap in three dimensions. Orange marks strike range. Bright animals in the world view are in the selected animal’s query, which limits a prey’s schoolmates to its nearest seven. The orange line connects hunter and target.</p>
+<p>Each frame shows the records at the start of a 50 ms tick, including the copies exchanged for that tick. A move changes the owner in the next snapshot. In this simulation the new position determines ownership directly. The <a href="simulation.html#crossing">square grid</a> uses a different rule and waits until a bird has flown farther past the edge.</p>
+<p>The <a href="sources.html#hunts">480 snapshots and both catches</a> come from one Java run with seed 42. The <a href="predator-prey.mp4">captioned film</a> slows down around the return crossing.</p>
+<details><summary>Watch the film here</summary>
+<video controls playsinline preload="none" src="predator-prey.mp4" aria-label="Two hunts across six cells, showing ghost copies and both catches" style="display:block;width:100%;aspect-ratio:7/4;margin-top:1rem"></video>
+</details>
+</section>
+<section id="halo">
+<h2>How the square grid handles copies</h2>
+<p>The <a href="simulation.html">flock example</a> uses a third rule. It sends a copy when a bird enters a strip beside an edge. Each bubble updates the birds it owns over its square of ground. The <a href="https://github.com/Hellblazer/Luciferase/blob/d05298e772da2fd84f46372b106a60ce0ff65b16/simulation/src/main/java/com/hellblazer/luciferase/simulation/distributed/grid/GridBoundaryDetector.java">boundary detector</a> uses a strip 20 units wide by default. Near a corner it includes the diagonal neighbor. Sending the copy leaves the original bubble in charge, even while the <a href="simulation.html#crossing">bird crosses the boundary</a>. Its <a href="https://github.com/Hellblazer/Luciferase/blob/d05298e772da2fd84f46372b106a60ce0ff65b16/simulation/src/main/java/com/hellblazer/luciferase/simulation/distributed/grid/GridGhostSyncAdapter.java">adapter</a> makes a <a href="https://github.com/Hellblazer/Luciferase/blob/d05298e772da2fd84f46372b106a60ce0ff65b16/lucien/src/main/java/com/hellblazer/luciferase/lucien/forest/ghost/GhostEntityHalo.java">GhostEntityHalo</a> with the bubble ID as its source tree and a timestamp from the simulation clock. It passes velocity separately when it queues the copy for a neighbor.</p>
+<p>Two observations of the same bird from the same source compare equal as halos, even if their positions and times differ. Change the source bubble and they compare unequal. The timestamp tells you when the source observed the bird. The migration protocol decides which bubble owns it.</p>
+<p>The receiver stores one copy per entity ID. It accepts an observation from the same or a newer time bucket and expires the copy after five buckets without a refresh. The grid includes these copies in its snapshots. Its <a href="https://github.com/Hellblazer/Luciferase/blob/d05298e772da2fd84f46372b106a60ce0ff65b16/simulation/src/main/java/com/hellblazer/luciferase/simulation/behavior/FlockingBehavior.java">flocking rule</a> uses only the bird’s own bubble on this call path. The <a href="#prey">predator–prey example</a> shows a rule that uses the ghosts.</p>
+</section>
+
+<nav class="next" aria-label="Reading order"><a href="refinement.html">← Subdivision</a><a href="simulation.html">Migration →</a></nav>
+</main>
+<footer><a href="https://github.com/Hellblazer/Luciferase">Luciferase on GitHub</a> · Source snapshot <a href="https://github.com/Hellblazer/Luciferase/tree/d05298e772da2fd84f46372b106a60ce0ff65b16">d05298e77</a> · AGPL v3</footer>
+</body>
+</html>

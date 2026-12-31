@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>When the points are the mesh · Luciferase</title>
+<meta name="description" content="Suppose you have a set of moving points and want to know which pairs are neighbors. One way to define a neighborhood is to join the points into a mesh and follow the edges that meet at each point.">
+<link rel="stylesheet" href="site.css">
+<link rel="stylesheet" href="guide.css">
+
+<script defer src="mesh.js"></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header>
+<a class="brand" href="index.html"><svg width="29" height="32" viewBox="0 0 30 32" aria-hidden="true"><path fill="#006c70" d="M1 9l13 7v15L1 24Z"/><path fill="#16424a" d="M16 16l13-7v15l-13 7Z"/><path fill="#ac431e" d="M2 7l13-7 13 7-13 7Z"/></svg>Luciferase</a>
+<nav aria-label="Chapters"><a href="index.html">Overview</a> <a href="framework.html">Spatial indexes</a> <a href="ghosts.html">Simulation</a> <a href="visibility.html">Rendering</a> <a href="sources.html" aria-current="true">Sources</a></nav>
+</header>
+<main id="main">
+<p><a href="sources.html#meshes">Source guide</a> / Sentry</p>
+<h1>When the points are the mesh</h1>
+<p class="lede">Suppose you have a set of moving points and want to know which pairs are neighbors. One way to define a neighborhood is to join the points into a mesh and follow the edges that meet at each point.</p>
+<div class="row"><div>
+<p>Sentry fills the space between points with tetrahedra, solids with four triangular faces. Each point becomes a corner, or <em>vertex</em>, of the mesh. Two points are neighbors here if an edge joins them. A point can have many such neighbors, at different distances.</p>
+<p>This differs from a <a href="refinement.html">Tetree</a>, where the cells divide space independently of the objects stored in them. In Sentry, the same five points can fit together in two ways. The choice determines whether two of those points are neighbors.</p>
+<p>Sentry chooses the connections by the <em>empty-sphere rule</em>. Each tetrahedron has a sphere through its four vertices. No other sample may lie strictly inside that sphere. A mesh satisfying this condition is called a Delaunay tetrahedralization.</p>
+</div><aside>Five points on one sphere can admit more than one valid triangulation. The <a href="https://github.com/Hellblazer/Luciferase/blob/d05298e772da2fd84f46372b106a60ce0ff65b16/sentry/src/test/java/com/hellblazer/sentry/DelaunayValidationTest.java">Delaunay tests</a> include points on a common sphere and points on a regular grid.</aside></div>
+<section>
+<h2>Replacing a face with an edge</h2>
+<p>Start with the shaded triangle ABC in the left drawing. Join D to its three corners from above, and E from below. The two tetrahedra share ABC. D and E have three common neighbors, but no edge joins them.</p>
+<p>Now move E toward ABC. If E enters the sphere through A, B, C and D, the upper tetrahedron breaks the empty-sphere rule. In this example we can repair the mesh by replacing the shared triangle with the edge DE. This local change is a <em>flip</em>.</p>
+<figure>
+<div class="flip">
+<div><strong>Two cells share ABC</strong>
+<svg viewBox="0 0 300 255" role="img" aria-label="Two tetrahedra meet on the shaded internal triangle ABC.">
+<path fill="#a6d5ca" stroke="#006c70" stroke-width="3" d="M35 112L265 112 134 165Z"/>
+<path fill="none" stroke="#204f51" stroke-width="1.6" d="M35 112L171 32 265 112 171 229Z M171 32L134 165 171 229"/>
+<text x="14" y="117" font-size="17">A</text><text x="273" y="117" font-size="17">B</text><text x="111" y="182" font-size="17">C</text><text x="165" y="23" font-size="17">D</text><text x="165" y="250" font-size="17">E</text></svg></div>
+<div><strong>Three cells share DE</strong>
+<svg viewBox="0 0 300 255" role="img" aria-label="A new internal edge DE joins the two tips. The tetrahedra now have outer edges AB, BC and CA.">
+<path fill="#dcebe6" stroke="#204f51" stroke-width="1.6" d="M35 112L171 32 265 112 171 229Z"/>
+<path fill="none" stroke="#204f51" stroke-width="1.6" d="M171 32L134 165 171 229M35 112L134 165 265 112"/>
+<path stroke="#204f51" stroke-dasharray="5 4" d="M35 112H265"/>
+<path stroke="#ac431e" stroke-width="4" d="M171 32V229"/>
+<text x="14" y="117" font-size="17">A</text><text x="273" y="117" font-size="17">B</text><text x="111" y="182" font-size="17">C</text><text x="165" y="23" font-size="17">D</text><text x="165" y="250" font-size="17">E</text></svg></div>
+</div>
+<figcaption>The flip replaces two tetrahedra with three. D and E are now neighbors. The six outer faces stay in place. The replacement cells ABDE, BCDE and CADE meet on the orange edge. The drawing shows connectivity, with the heights exaggerated.</figcaption>
+</figure>
+<h3>How far can E move before the flip?</h3>
+
+
+<p>Put A, B and C equally spaced on a circle of radius one in the plane z = 0. Its center is the origin. D is two units directly above the center. By symmetry the sphere through ABCD has its center on the vertical axis, at some height h.</p>
+<figure class="sphere-cut">
+<div class="mesh-control" hidden>
+<label>Height of E <input type="range" value="-12" min="-12" max="-2" step="1" aria-label="Height of E in twelfths"></label>
+<output></output>
+</div>
+<svg viewBox="0 0 510 322" role="img" aria-label="Vertical section through the sphere. E moves up from height minus one to minus one third, crossing the sphere at minus one half.">
+<circle cx="167" cy="134" r="110" fill="#e1eeea" stroke="#006c70" stroke-width="1.6"/>
+<path d="M167 12V302 M50 200H284" stroke="#496064" stroke-dasharray="4 4" fill="none"/>
+<path d="M167 24V200H255L167 134" fill="none" stroke="#006c70" stroke-width="2"/>
+<path d="M167 288V232m-5 7 5-7 5 7" fill="none" stroke="#ac431e" stroke-width="2.5"/>
+<g fill="#006c70"><circle cx="167" cy="24" r="4"/><circle cx="167" cy="134" r="4"/><circle cx="255" cy="200" r="4"/></g>
+<g fill="#ac431e"><circle cx="167" cy="288" r="4"/><circle cx="167" cy="229.33" r="4"/><circle id="mesh-point" cx="167" cy="288" r="8" fill="none" stroke="#ac431e" stroke-width="2" visibility="hidden"/></g>
+<path d="M172 24H300 M172 134H300 M260 200H300 M172 288H300 M172 229L300 222 M172 244L300 255" stroke="#78918e" fill="none"/>
+<g fill="#182e34" font-size="17"><text x="310" y="30">D at 2</text><text x="310" y="140">Center at ¾</text><text x="310" y="205">A at 0</text><text x="310" y="228" fill="#ac431e">E at −⅓</text><text x="310" y="261">Crossing at −½</text><text x="310" y="294" fill="#ac431e">E at −1</text><text x="144" y="172">h</text><text x="207" y="191">1</text></g>
+</svg>
+<figcaption>A vertical slice through A, D and the path of E. B and C lie outside this plane. The circle is the outline of the sphere through the four vertices of the upper tetrahedron.</figcaption>
+</figure>
+<div class="row"><div>
+<p>The distance from that center to D is 2 − h. The segment to A forms the hypotenuse of a right triangle with sides 1 and h. Both distances are radii of the same sphere, so (2 − h)² = 1 + h².</p>
+<p>The h² terms cancel, leaving 4 − 4h = 1. The center is at height 3/4 and the radius is 5/4. Subtracting gives −1/2 for the lowest point of the sphere. E starts on the axis at −1. By the time it reaches −1/3 it is inside, and the edge DE belongs in the mesh.</p>
+</div><aside>We computed the center to see where the crossing happens. Sentry uses an <a href="https://github.com/Hellblazer/Luciferase/blob/d05298e772da2fd84f46372b106a60ce0ff65b16/sentry/src/main/java/com/hellblazer/sentry/Vertex.java">in-sphere predicate</a> to make this decision without constructing the sphere.</aside></div>
+
+</section>
+<section>
+<h2>Insertion and motion</h2>
+<p><a href="https://github.com/Hellblazer/Luciferase/blob/d05298e772da2fd84f46372b106a60ce0ff65b16/sentry/src/main/java/com/hellblazer/sentry/MutableGrid.java">MutableGrid.track</a> adds a new sample by finding the tetrahedron that contains it. For an interior point the initial split joins the new vertex to the four faces, giving four tetrahedra. The resulting faces go on a work list. A <a href="https://github.com/Hellblazer/Luciferase/blob/d05298e772da2fd84f46372b106a60ce0ff65b16/sentry/src/main/java/com/hellblazer/sentry/FlipOptimizer.java">flip</a> can put more faces on the list as the affected region grows.</p>
+<p>Moving E in memory changes its coordinates. The old list of neighbors persists until the mesh is updated. <code>rebuild</code> takes a snapshot of the vertices, releases the old tetrahedra and builds a mesh from the current positions. A caller holding a tetrahedron across a rebuild can end up looking at an object the pool has reused.</p>
+<p>See the <a href="https://github.com/Hellblazer/Luciferase/blob/d05298e772da2fd84f46372b106a60ce0ff65b16/sentry/README.md">Sentry implementation notes</a> for point location and allocation, and <a href="https://github.com/Hellblazer/Luciferase/blob/d05298e772da2fd84f46372b106a60ce0ff65b16/portal/README.md">Portal</a> for the JavaFX mesh tools.</p>
+</section>
+<nav class="next" aria-label="Reading order"><a href="sources.html#meshes">← Source guide</a><a href="refinement.html">Tetree subdivision →</a></nav>
+</main>
+<footer><a href="https://github.com/Hellblazer/Luciferase">Luciferase on GitHub</a> · Source snapshot <a href="https://github.com/Hellblazer/Luciferase/tree/d05298e772da2fd84f46372b106a60ce0ff65b16">d05298e77</a> · AGPL v3</footer>
+</body>
+</html>
