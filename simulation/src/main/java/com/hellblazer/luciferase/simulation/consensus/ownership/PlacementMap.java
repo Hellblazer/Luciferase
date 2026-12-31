@@ -10,7 +10,9 @@ import java.util.*;
 
 /**
  * The placement map (RDR-025, "The placement map"): for each bubble its identifier, its cell and the node that hosts
- * it. It is computed from the log, not from the Fireflies view. Read-only outside this package. Not thread-safe.
+ * it. It is computed from the log, not from the Fireflies view. A stopped region of a direct world has no host: its
+ * entry still names the last one, and {@link #placedOn}, {@link #hostedBy} and {@link #awaitedFrom} leave it out.
+ * Read-only outside this package. Not thread-safe.
  */
 public final class PlacementMap {
 
@@ -108,8 +110,9 @@ public final class PlacementMap {
     }
 
     /**
-     * The regions whose host the seed placed and that never opened a run, in identifier order. Such a node has no run
-     * that could be ended, so no takeover can name these regions, and they stand until it opens one.
+     * The regions whose host the seed placed and that never opened a run, in identifier order. A {@link Takeover} names a
+     * closed run and such a node has none, so these regions stand until it opens one. RDR-027 lets an operator have them
+     * taken over; the maps have no entry for that yet.
      */
     public List<UUID> unopened() {
         return hosting.entrySet()

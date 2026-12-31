@@ -801,8 +801,8 @@ class DirectTakeoverRulesTest {
     // A node that never began.
 
     /**
-     * A node that the seed places and that never opens a run cannot be put out, so nobody may take over its regions. The
-     * maps say which those are.
+     * A node that the seed places and that never opens a run cannot be put out, and a takeover of a closed run cannot
+     * name its regions. The maps say which those are. The operator's takeover that RDR-027 has for them is not built.
      */
     @Test
     void theRegionsOfANodeThatNeverOpenedAreSaidAndTakenOverByNobody() {
@@ -889,11 +889,19 @@ class DirectTakeoverRulesTest {
                                                                                  WorldKind.DIRECT), e.getKey())));
     }
 
+    @Test
+    void aStoppedRegionHasABackup() {
+        var none = new Hosting.Wait(A, RUN_A, 1, 1, true, null);
+        assertThrows(IllegalArgumentException.class, () -> new Hosting(SourceRun.none(), 2, null, none));
+    }
+
     /** A world whose entities go through the log stops no region, and its waits name nobody that owes no report. */
     @Test
     void aLoggedCheckpointWithAStoppedRegionOrSuchAListIsRefused() throws InvalidProtocolBufferException {
         var logged = new OwnershipMaps();
         logged.apply(new Batch(Batch.FORMAT, new BatchId(A, RUN_A, 0), false, regions(), null, 0, List.of(), List.of(),
+                               0), 1);
+        logged.apply(new Batch(Batch.FORMAT, new BatchId(B, RUN_B, 0), false, List.of(), null, 0, List.of(), List.of(),
                                0), 1);
         var good = Checkpoint.parseFrom(logged.checkpoint());
         var base = RegionWaitRecord.newBuilder()
@@ -905,6 +913,10 @@ class DirectTakeoverRulesTest {
                                    .setBackup(BackupRecord.newBuilder().setTick(1).setHeight(1));
         var stopped = with(good, A1, hostingIn(good, A1).clearRun().setEpoch(2).setStopped(base));
         assertThrows(IllegalArgumentException.class, () -> OwnershipMaps.restore(stopped.toByteArray(), 1));
+        // With a keeper it is a record that a direct world could write; only the kind of the world refuses it.
+        var kept = base.clone().addKeepers(keeper(B, RUN_B));
+        var whole = with(good, A1, hostingIn(good, A1).clearRun().setEpoch(2).setStopped(kept));
+        assertThrows(IllegalArgumentException.class, () -> OwnershipMaps.restore(whole.toByteArray(), 1));
         var named = with(good, A1, hostingIn(good, A1).setEpoch(2).setAwaited(base.addWithout(bubble(B1))));
         assertThrows(IllegalArgumentException.class, () -> OwnershipMaps.restore(named.toByteArray(), 1));
     }
