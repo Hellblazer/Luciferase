@@ -178,7 +178,7 @@ Amended on 2026-12-31 (D4): in the rows for RDR-020, ADR_001 and the two
 documents under `simulation/doc`, what D4 takes from CHOAM is now the order of
 the changes of a region's host, and no longer that of entity transfers. No vote
 comes back for an entity transfer. RDR-027 joins the list. The owner accepted it
-on 2026-12-31; it is not on main yet. It has the rules by which an entity is
+on 2026-12-31, and it is on main since `0d3876488`. It has the rules by which an entity is
 handed over, and this document points to it.
 
 ## Context
@@ -634,11 +634,10 @@ erratum on what a keeper holds at `309721332`, and RDR-026 at `cd082e5c3`. Both
 were reworded after that to name their sources by file and role (`6cca92060`),
 with no rule changed. The last entry on the text in the revision history of
 RDR-027 is "Align proof sources and ordinary reload", and after it comes the
-record of its second gate round. None of these commits is on main or on this
-branch yet, so the file that the link opens here is an older version without
-these rules. What RDR-027 still marks as proposed, or as a proposal for review,
-stays a proposal. The owner accepted this amendment on the same day. It is not
-merged yet, and lands together with RDR-027 (pull request 561) or after it. What
+record of its second gate round. All of these are on main since the merge of
+pull request 561 (`0d3876488`). What RDR-027 still marks as proposed, or as a proposal for review,
+stays a proposal. The owner accepted this amendment on the same day, and it
+lands after RDR-027. What
 the owner has decided is marked as decided.
 
 The log goes on deciding which node hosts each region and the region's epoch
@@ -778,8 +777,7 @@ complete runs. In the classes here they change the following:
   crashes. The takeover uses the confirmed backup only, and nobody has it. The
   test for it is that course, and n+1 must be there. RDR-027 ("B. Reconcile on
   takeover") has the same rule since its erratum of 2026-12-31, which the owner
-  approved (commit `309721332`, on the branch of pull request 561 and not on
-  main): a keeper's run keeps the last
+  approved (commit `309721332`): a keeper's run keeps the last
   confirmed backup and every later one that it has answered for, and drops one
   only when the log confirms a newer one. Before the erratum it named the last
   confirmed backup only. Other tests from the review of RDR-027: a keeper that
@@ -6961,9 +6959,9 @@ on direct handover.
 
 A sixteenth accepted this amendment: "accept with rewords". The question was
 whether he accepts it and lets it be merged, and whether it should first name
-its sources by role and by page. By the option that he chose it is
-merged after its confirmation round, with its sources named in that way. It lands with
-RDR-027 (pull request 561) or after it.
+its sources by role and by page. By the option that he chose it is merged
+after its confirmation round, with its sources named in that way. It lands
+after RDR-027, which was merged as `0d3876488`.
 
 Everything in this document on direct handover beyond D4's two sentences and
 these sixteen decisions is this document's or agreed among the authors. He
