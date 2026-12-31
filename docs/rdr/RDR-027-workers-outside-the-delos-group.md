@@ -2,7 +2,8 @@
 title: "Workers Outside the Delos Group"
 id: RDR-027
 type: Architecture
-status: draft
+status: accepted
+accepted_date: 2026-12-31
 priority: medium
 author: self
 reviewed-by: self
@@ -1475,3 +1476,4 @@ in place before extending the deployment.
   scope with b040a4e6d. Update restart and late receipt evidence.
 - 2026-12-31 UTC. Align proof sources and ordinary reload with
   35eb2bb18. Require root scans when lists omit marks.
+- 2026-12-31: Gate round 2 — PASSED (0 Critical, 0 Significant, 0 ship-blocker(s)); blob `e7e27ad83910`; critique `Luciferase_rdr/027-gate-critique-2026-12-31-r2`.
