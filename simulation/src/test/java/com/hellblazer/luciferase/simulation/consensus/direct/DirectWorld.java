@@ -287,9 +287,9 @@ final class DirectWorld {
 
     void takeOver(int dead, Map<Integer, Integer> to) {
         if (!to.isEmpty()) {
-            submit(new TakeOver(dead, to));
+            submit(new TakeOver(dead, head.run(dead), to));
         }
-        submit(new PutOut(dead));
+        submit(new PutOut(dead, head.run(dead)));
     }
 
     /**
@@ -418,6 +418,12 @@ final class DirectWorld {
                     }
                     all.stream().filter(d -> !nodes.containsKey(d) && !out.contains(d)).findFirst().ifPresent(this::takeOver);
                     stopLost();
+                    if (returns > 0 && random.nextInt(4) == 0) {
+                        // Somebody submits an entry a second time, or late.
+                        var before = refused;
+                        submit(log.get(random.nextInt(log.size())));
+                        refused = before;
+                    }
                     if (comeBacks > 0 && random.nextInt(4) == 0) {
                         var back = out.stream().filter(d -> !nodes.containsKey(d) || spared(d)).findFirst();
                         if (back.isPresent()) {

@@ -62,7 +62,7 @@ final class Directory {
             case Confirm c -> confirm(c);
             case TakeOver t -> takeOver(t);
             case Stop s -> stop(s);
-            case PutOut p -> nodes.contains(p.node()) && out.add(p.node());
+            case PutOut p -> nodes.contains(p.node()) && p.run() == run(p.node()) && out.add(p.node());
             case ComeBack b -> comeBack(b);
         };
     }
@@ -127,7 +127,7 @@ final class Directory {
      */
     private boolean takeOver(TakeOver t) {
         var lost = regionsOf(t.dead());
-        if (lost.isEmpty() || !lost.equals(t.hosts().keySet())) {
+        if (t.run() != run(t.dead()) || lost.isEmpty() || !lost.equals(t.hosts().keySet())) {
             return false;
         }
         for (var e : t.hosts().entrySet()) {

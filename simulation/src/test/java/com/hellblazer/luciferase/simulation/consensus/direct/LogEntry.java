@@ -29,8 +29,10 @@ sealed interface LogEntry {
     /**
      * The lease of a node has ended, and its regions go to others. One entry names all of them, so that everybody refuses
      * all late messages from the dead node from the same entry on.
+     *
+     * @param run the one that has ended, so that a late entry does nothing to a node that has come back
      */
-    record TakeOver(int dead, Map<Integer, Integer> hosts) implements LogEntry {
+    record TakeOver(int dead, long run, Map<Integer, Integer> hosts) implements LogEntry {
     }
 
     /**
@@ -49,8 +51,8 @@ sealed interface LogEntry {
     record GivenUp(long epoch, ImageName base) {
     }
 
-    /** The node is out. Only from here on may a backup name fewer keepers than usual because of it. */
-    record PutOut(int node) implements LogEntry {
+    /** The node is out. Only from here on may a backup name fewer keepers than usual because of it. It names the run, as a takeover does. */
+    record PutOut(int node, long run) implements LogEntry {
     }
 
     /**

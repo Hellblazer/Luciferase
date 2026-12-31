@@ -50,7 +50,8 @@ the backup, is over. Then the earlier confirmed backup stays, and the sender goe
 owing. **The log can refuse only what it knows:** if a keeper has failed and no entry says
 so yet, the confirmation is taken. If the node fails as well before its next backup is
 confirmed, what the sender owes no more is lost. The same happens if the keepers fail just
-after the confirmation.
+after the confirmation. The entries that take a node's regions over and put it out name
+the run that has ended, so that late ones do nothing to a node that is back.
 
 **A region with no backup left is stopped.** The log knows only that a region has a
 confirmed backup, not whether anybody still has it. So the takeover is accepted, and the
@@ -89,8 +90,7 @@ are chosen, and they are not built in here:
 - nodes that come in later under a new number
 - what becomes of a confirmed backup whose keepers have started again. The log knows
   their new runs, but nothing here makes the node send a new backup at once
-- that a node which comes back is named as a keeper only once it has answered again, and
-  that putting a node out names its run
+- that a node which comes back is named as a keeper only once it has answered again
 - seals of old streams and maps from old slots to new ones, a record of outcomes for
   each handover beside the closed slots, reports of buffered messages and of retired
   birth numbers, and the epoch in an entity's crossing number
@@ -143,6 +143,7 @@ without it.
 | A backup names two other nodes that the log has not put out, or all of them if there are fewer | `fewerKeepersOnlyOnceTheLogHasPutNodesOut`, `aBackupNamesTwoOtherNodes` |
 | An older backup never replaces a later one, nor one from before a takeover | `anOlderBackupDoesNotReplaceALaterOne`, `aBackupFromBeforeATakeoverIsRefused` |
 | One entry takes all regions of a dead node over | `aTakeoverNamesAllRegionsOfTheNode` |
+| It names the run that has ended, and so does the entry that puts the node out. Both are refused once the node has a later run | `lateEntriesAgainstAnEarlierRunAreRefused` |
 | Messages and backups of another load of the world are refused | `messagesOfAnotherLoadAreRefused`, `summariesReportsAndBackupsOfAnotherLoadAreRefusedToo` |
 
 ## What the random worlds show
@@ -160,12 +161,13 @@ together with its keeper. Regions that stop, or wait for a stopped one, may lose
 ever in them or on the way to them. Nothing else is lost, and nothing runs twice.
 
 400 more have five nodes and one or two keepers. Up to six times a node crashes, and up to
-six times one that crashed or was put out comes back with nothing. The same holds as in
+six times one that crashed or was put out comes back with nothing. Entries are submitted
+again, also late. The same holds as in
 the first ones, and a keeper that is in the run that the log names always has the
 confirmed backup.
 
-Once, outside the build, 42,002 worlds in which nodes come back, with three to seven nodes
-and one to three keepers, ran without a fault. Nodes came back 141,588 times.
+Once, outside the build, 42,627 worlds in which nodes come back, with three to seven nodes
+and one to three keepers, ran without a fault. Nodes came back 143,531 times.
 
 Before nodes could come back, 39,291 more worlds with three to seven nodes ran for 4.7 million
 crossings and 124,019 takeovers without a fault. In 15,713 of them a node and its keepers
