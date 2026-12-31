@@ -13,11 +13,16 @@ import java.util.Objects;
  * <p>
  * The controller answers this itself ({@link Controller#isCalledFromEvent()}), for every event of it, also one that was
  * running or blocked before this was made, and whatever controller the thread has bound. An event of another controller
- * counts only while an event of this one waits for it. A thread that an event started does not count.
+ * counts while an event of this one waits for it: while that event runs the other controller, and, for a blocked event
+ * of the other, while it closes it. A thread that an event started does not count. A blocked event that ends because its
+ * controller was closed, or that was interrupted while it was blocked, counts, although other events can run beside it.
  * <p>
- * Two cases are answered no although the controller is held, both on an event of another controller that runs on a
- * thread of its own: the one running while an event of this controller closes that controller, and the one running
- * while an event of this controller calls that controller's {@code eventLoop()} and waits for its turn.
+ * No does not promise that no event of the controller is waiting for the caller. There are two exceptions, both the
+ * running event of a controller that something else started: while an event of this controller closes that controller,
+ * and while an event of this controller waits to run it again, in its {@code eventLoop()}. A wait for this controller
+ * made there is not refused. Every wait in this module that asks has a bound ({@link EventChain#awaitEnd}), so it gives
+ * up at its bound, and both controllers are held until then. Prime-Mover's own waits differ: {@code close()} waits at
+ * most five seconds for the running event, and {@code eventLoop()} waits for its turn without a bound.
  */
 public final class ControllerThreads {
 

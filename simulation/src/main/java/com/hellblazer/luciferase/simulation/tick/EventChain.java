@@ -93,6 +93,10 @@ public final class EventChain {
     /**
      * Wait for a stopped chain to end, which takes until its next event falls due. An interrupt does not cut the wait
      * short; the caller finds itself interrupted afterwards.
+     * <p>
+     * A caller that is not on one of the controller's threads may hold the controller all the same: the running event of
+     * a controller that something else started, while an event of this controller closes that controller or waits to run
+     * it again ({@link ControllerThreads}). The wait is made there, and holds both controllers for up to {@code bound}.
      *
      * @param bound how long to wait at most
      * @return {@link #hasEnded()}: false if the chain has not ended after {@code bound}, or, at once, if the caller is
@@ -100,7 +104,7 @@ public final class EventChain {
      */
     public boolean awaitEnd(Duration bound) {
         var deadline = clock.nanoTime() + bound.toNanos();
-        // Asked once: finding out may walk the stack, and only the calling thread, which waits here, changes the answer
+        // Asked once: a caller that runs one of the controller's events goes on running it for as long as it waits here
         if (!hasEnded() && onControllerThread.getAsBoolean()) {
             return false;
         }

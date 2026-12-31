@@ -914,8 +914,8 @@ class BucketSchedulerEventDrivenTest {
     }
 
     /**
-     * An event of another controller that has bound this one to build a scheduler is not taken for an event of this one
-     * once it has returned: shutdown() in a later event of the other controller waits for the queued poll.
+     * An event of another controller that has bound this one to build a scheduler does not make a later event of that
+     * controller, on the same thread, an event of this one: shutdown() made in the later one waits for the queued poll.
      */
     @Test
     void shutdownInALaterEventOfAnotherControllerWaitsForTheQueuedPoll() throws Exception {

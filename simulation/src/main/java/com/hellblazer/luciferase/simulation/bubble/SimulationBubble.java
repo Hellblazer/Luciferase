@@ -331,7 +331,8 @@ public class SimulationBubble {
      * at once if one of the two holds already, and leaves it to a thread of its own otherwise. Within an event the
      * second cannot hold, that event being evaluated; in a listener's ended, failed or blocked callback it can. A
      * listener callback made on another thread, as posted and cancelled are when that thread posts or cancels, waits as
-     * any other caller does.
+     * any other caller does. So do two kinds of event of another controller which hold this one without being on one of
+     * its threads, for up to the two seconds above ({@link ControllerThreads}).
      * <p>
      * Releases the EnhancedBubble's ghost coordinator and owned controller via bubble.close().
      * EnhancedBubble.close() is idempotent; safe to call even if caller also closes the bubble.
