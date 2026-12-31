@@ -222,7 +222,14 @@ public final class OwnershipMap {
         return confirmation(node, run).map(Confirmation::name);
     }
 
-    /** That backup with who keeps it. */
+    /**
+     * That backup with who keeps it.
+     * <p>
+     * That a new host's backup is confirmed does not yet let a sender forget what that host has accepted in a region
+     * taken over: the confirmation and the arrival can be in different batches, and if the host fails while the region
+     * still waits, the region starts from the old base again. A sender may forget an entity only once
+     * {@link OwnershipMaps#base} of the region is the new host's own backup.
+     */
     public Optional<Confirmation> confirmation(Digest node, long run) {
         return Optional.ofNullable(confirmed.getOrDefault(node, Collections.emptyNavigableMap()).get(run));
     }

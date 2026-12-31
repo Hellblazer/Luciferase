@@ -47,8 +47,10 @@ public record Hosting(SourceRun run, long epoch, Wait awaited) {
 
         /**
          * The wait of a region of a direct world that was seeded and that no confirmed backup has yet. It waits for no
-         * node: nothing runs, is born or is accepted there until its host's arrival ends it, and there is nothing to
-         * start it from.
+         * node, and there is nothing to start it from. Until its host's arrival ends it nothing is to run, be born or be
+         * accepted there. Only running is gated so far ({@link RegionStates#has}). Acceptance comes with the crossing
+         * logic and births with the node of a direct world (increments 4 and 6 of the node code), which have to apply the
+         * same condition.
          */
         public static Wait noBackupYet() {
             return new Wait(null, 0, 0, 0, false, null, Keepers.NONE);

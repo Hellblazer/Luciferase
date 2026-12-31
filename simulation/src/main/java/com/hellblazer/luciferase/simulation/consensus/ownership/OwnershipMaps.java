@@ -73,8 +73,9 @@ public final class OwnershipMaps {
     }
 
     /**
-     * The name of a direct world: the random UUID that its seeding batch carried, by which a message of another load is
-     * told apart. Empty before the seed, and in a world whose entities go through the log.
+     * The name of a direct world: the random UUID that its seeding batch carried. It is kept so that a message of another
+     * load can be told apart; no message carries it yet, and the messages of a direct world will from the increment of
+     * the node code that sends them. Empty before the seed, and in a world whose entities go through the log.
      */
     public Optional<UUID> world() {
         return Optional.ofNullable(world);
@@ -469,7 +470,9 @@ public final class OwnershipMaps {
 
     /**
      * How many keepers a backup of {@code node} has to name: {@link Backups#KEEPERS}, or all the other nodes that have
-     * an open run and are no padding members, if those are fewer. A node counts until the log has ended its run.
+     * an open run and are no padding members, if those are fewer. A node counts until the log has ended its run. What
+     * is counted is open runs: a node that the seed places and that has not opened a run is not counted, else a world
+     * one of whose nodes never starts would confirm no backup, since a node without a run cannot be put out.
      */
     private long keepersWanted(Digest node) {
         return Math.min(Backups.KEEPERS, ownership.nodes()
@@ -823,7 +826,9 @@ public final class OwnershipMaps {
      * @param height the height of the block that names it: the last one it covers
      * @param kind   that of the world
      * @throws UnknownBatchFormatException the checkpoint is of another format than the world's
-     * @throws IllegalArgumentException    the bytes are not a checkpoint that {@link #checkpoint()} could have written
+     * @throws IllegalArgumentException    the bytes are not a checkpoint, or they hold something that the checks here
+     *                                     find no maps could have written. That the maps could have written what passes
+     *                                     is not proven by them.
      */
     public static OwnershipMaps restore(byte[] bytes, long height, WorldKind kind) {
         Checkpoint checkpoint;
