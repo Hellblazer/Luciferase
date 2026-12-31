@@ -704,47 +704,48 @@ following:
   counts. To be tested in both orders with a keeper that starts again empty
   while the number of members stays the same, with one keeper and with two,
   following what is retired and which base is chosen, and not only which copies
-  are left. Proposed here and in RDR-027. The pure logic that is merged does not
-  have it; pull request 559 adds it (at `12488d8a`, open and under review). A
-  small model of its own supports it (luciferase.net, `keepers.md` of
-  2026-12-31, sha256 begins 59bedefa, not in this repository): without the rule
-  an entity is lost although the log knew of the restart before the
-  confirmation; with it two complete runs found no fault, 321,660 states with
-  one keeper and 46,080 with two, and both orders are reached. That model has
-  one region and no takeover or change in the number of members, and checks
-  which backup is the base, not which one a takeover picks.
+  are left. Proposed here and in RDR-027. The pure logic has it since pull
+  request 559 (merged on 2026-12-31, `ffe80dc99`), with limits that are named
+  under "Replan of phase 3 for the owner". A small model of its own supports it
+  (luciferase.net, `keepers.md` of 2026-12-31, sha256 begins 59bedefa, not in
+  this repository): without the rule an entity is lost although the log knew of
+  the restart before the confirmation; with it two complete runs found no fault,
+  321,660 states with one keeper and 46,080 with two, and both orders are
+  reached. That model has one region and no takeover or change in the number of
+  members, and checks which backup is the base, not which one a takeover picks.
 - *The name of a backup.* `BackupName` is a tick and a height, and a node that
   starts again counts from the beginning. So a backup is named by the node, its
   run and that name together, wherever the log, a keeper or a takeover refers to
-  one, for the node that made it and for each keeper. The merged pure logic gets
-  by with the assumption that a node which starts again is another node with a
-  new number, and has no way for one to come back. Pull request 559 gives it the
-  run beside the number, as the node will have it, and an entry with which a
-  node comes back. The same holds for the node that made the backup: a
-  confirmation that names a run of its node which has ended is refused, also
-  when the node is back in a new run. The epoch of a region catches that only
-  where the region has moved on.
+  one, for the node that made it and for each keeper. The first form of the pure
+  logic took a node that starts again for another node with a new number, and
+  had no way for one to come back. Since pull request 559 it has the run beside
+  the number, as the node will have it, and an entry with which a node comes
+  back. The same holds for the node that made the backup: a confirmation that
+  names a run of its node which has ended is refused, also when the node is back
+  in a new run. The epoch of a region catches that only where the region has
+  moved on.
 - *Every entry that judges a node names its run.* Agreed by message between the
   three projects on 2026-12-31, during the review of pull request 559. It is in
-  no model, and that pull request is not merged. An entry judges a node if what
-  it says holds for one run only: a confirmation (the keepers and the node that
-  made the backup), an entry that calls a node silent or puts it out, and a
-  takeover. Each names the run that it means and does nothing to a later one; a
-  confirmation and a putting out are refused once that run is over. Without this
-  an entry that comes late hits a node that has come back. Two courses show it,
-  found by reading the pure logic at `12488d8a`, where putting out and taking
-  over name only the node. First: node k is put out, comes back in run 1, and a
-  repeated entry puts the live node out again. Second: region r of k goes to h,
-  k is put out and comes back in run 1, h fails and r goes to k, and then a late
-  entry of the first takeover gives r to x and takes it from the live k. The
-  first costs time: in the worlds of the pure logic no entity is lost or doubled
-  by it, but the log refuses the backups of the live node, so its entities stop
-  going on, and what it owes stays owed until its regions are taken over. The
-  second is worse on real machines, and it is the reason why the entry of a
-  takeover must name the run: a takeover counts on the lease of the dead run
-  being over, and no lease of k's new run has ended. So x starts r while k still
-  runs it, and two nodes run one region. The pure logic checks only who the host
-  is by the log and cannot show that.
+  no model. The pure logic has it as merged (`ffe80dc99`). An entry judges a
+  node if what it says holds for one run only: a confirmation (the keepers and
+  the node that made the backup), an entry that calls a node silent or puts it
+  out, and a takeover. Each names the run that it means and does nothing to a
+  later one; a confirmation and a putting out are refused once that run is over.
+  Without this an entry that comes late hits a node that has come back. Two
+  courses show it. They were found in the review of that pull request, in its
+  state at `12488d8a`, where putting out and taking over named only the node.
+  The merged logic refuses the late entry in both. First: node k is put out,
+  comes back in run 1, and a repeated entry puts the live node out again.
+  Second: region r of k goes to h, k is put out and comes back in run 1, h fails
+  and r goes to k, and then a late entry of the first takeover gives r to x and
+  takes it from the live k. The first cost time: in the worlds of the pure logic
+  no entity was lost or doubled by it, but the log refused the backups of the
+  live node, so its entities stopped going on, and what it owed stayed owed
+  until its regions were taken over. The second is worse on real machines, and
+  it is the reason why the entry of a takeover must name the run: a takeover
+  counts on the lease of the dead run being over, and no lease of k's new run
+  has ended. So x starts r while k still runs it, and two nodes run one region.
+  The pure logic checks only who the host is by the log and cannot show that.
 - *What the node does already* (read at `d05298e77`). An entry that calls a node
   silent names its run and the number of its beats, and `OwnershipMap.silent`
   refuses it for any other run, also when an operator sent it. A confirmation is
@@ -760,24 +761,23 @@ following:
   run, for regions that the old one still has ("When a machine dies", *The right
   run*). There the rule means that a takeover takes nothing that the named run
   does not have. In the pure logic a node cannot come back while it has regions,
-  so once the entry of a takeover names the run, one for an earlier run has
-  nothing left to do and can be refused. At `12488d8a` it names no run and is
-  applied, as the second course shows.
+  so the entry of a takeover for an earlier run has nothing left to do, and is
+  refused.
 - *What a keeper holds.* A keeper keeps the confirmed backup, and beside it
   every later one that it has answered for, until a later one is confirmed; it
   drops a backup only when the log has confirmed a newer one. The pure logic
-  does this already (`DirectNode.keep`), though its random worlds have one
-  backup under way per node and never reach the course below. In the node as
-  built a member keeps only the newest backup of an open run ("Taking over a
-  dead node's entities"), and that is not enough: with backup n confirmed a
-  keeper answers for n+1, receives n+2 and drops n+1, then n+1 alone is
-  confirmed and the node crashes. The takeover uses the confirmed backup only,
-  and nobody has it. The test for it is that course, and n+1 must be there.
-  RDR-027 ("B. Reconcile on takeover") has the same rule since its erratum of
-  2026-12-31, which the owner approved (local commit `309721332`, not pushed): a
-  keeper's run keeps the last confirmed backup and every later one that it has
-  answered for, and drops one only when the log confirms a newer one. Before
-  the erratum it named the last confirmed backup only. Other tests from the review of RDR-027: a keeper that
+  does this already (`DirectNode.keep`), and has a test for the course below
+  (`aKeeperKeepsEveryBackupThatMayStillBeConfirmed`). In the node as built a
+  member keeps only the newest backup of an open run ("Taking over a dead node's
+  entities"), and that is not enough: with backup n confirmed a keeper answers
+  for n+1, receives n+2 and drops n+1, then n+1 alone is confirmed and the node
+  crashes. The takeover uses the confirmed backup only, and nobody has it. The
+  test for it is that course, and n+1 must be there. RDR-027 ("B. Reconcile on
+  takeover") has the same rule since its erratum of 2026-12-31, which the owner
+  approved (local commit `309721332`, not pushed): a keeper's run keeps the last
+  confirmed backup and every later one that it has answered for, and drops one
+  only when the log confirms a newer one. Before the erratum it named the last
+  confirmed backup only. Other tests from the review of RDR-027: a keeper that
   comes back is asked at once and is named again only after a fresh answer; when
   a keeper's run ends before the confirmation, the earlier base is unchanged.
 - *How much a keeper holds* is open. While the log confirms nothing, a node goes
@@ -942,16 +942,19 @@ after a takeover. Not in it are splits and joins, strict regions, strikes and
 other effects, and how long anything takes. Saves have runs of their own
 ("Saving a world"). It says little about whether the world always goes on.
 
-The rules are also written as code without a network or a clock, in pull request
-557, merged on 2026-12-31 (`d05298e77`). It is called *the pure logic* below. It
-is in the test sources and no node uses it. It covers a world with fixed
-regions, and has no saves, strict regions or moves of regions. For stopped
-regions it has an older rule than the one the owner chose, and no way to start
-one again ("A node and both its keepers dying together"). Its random worlds,
-four hundred with four nodes and two keepers and four hundred with six nodes and
-one keeper, run no entity twice. They say nothing about time, load or real
-machines. What the code of the node must do besides is under "Replan of phase 3
-for the owner".
+The rules are also written as code without a network or a clock, in pull
+requests 557 and 559, both merged on 2026-12-31 (`d05298e77`, `ffe80dc99`). It
+is called *the pure logic* below, and `simulation/doc/DIRECT_HANDOVER_LOGIC.md`
+describes it. It is in the test sources and no node uses it. It covers a world
+with fixed regions, and has no saves, strict regions or moves of regions. For
+stopped regions it has an older rule than the one the owner chose, and no way to
+start one again ("A node and both its keepers dying together"). Its random
+worlds run no entity twice: four hundred with four nodes and two keepers, four
+hundred with six nodes and one keeper, and twice four hundred with five nodes
+and one or two keepers, in which nodes come back with nothing. In the second of
+these two sets the last copy of a backup may be lost too, and confirmations may
+come late. They say nothing about time, load or real machines. What the code of
+the node must do besides is under "Replan of phase 3 for the owner".
 
 A *strict* region never runs further ahead of its slowest neighbour than a fixed
 amount (RDR-026). For such regions the owner took a rule as a proposal only:
@@ -1023,7 +1026,7 @@ region, is a question for him ("Replan of phase 3 for the owner").
 
 The evidence for the narrower rule is seven complete runs of the TLA+ model
 without a fault (luciferase.net, `stopped-regions.md` of 2026-12-31, sha256
-begins 8ec8812a, not in this repository). All have three regions, one entity,
+begins 7015e5cb, not in this repository). All have three regions, one entity,
 one keeper, numbered handovers and the wait inside a node. Three with two nodes
 lost, one takeover and one further backup had 168,566, 229,869 and 161,126
 states. Two regions on one node had 85,120, two takeovers 401,222, a node up to
@@ -1036,18 +1039,19 @@ to go or be checked again.
 
 The evidence for the restart is smaller: three complete runs on the same page,
 `Op0A`, `Op0C` and `Op0H`, of 584,590, 770,890 and 504,452 states, with one
-entity, three regions on three nodes, one keeper, nodes at most one entry
-behind and no further backup. The owner was told two of them by the counts of
-an earlier form of the model, 930,571 and 707,614, and those limits; the final
-form leaves out entries that the log refuses. If the log does not check the
-restart entry, an old or repeated one runs an entity twice (`OpAny1`).
-Two complete runs add a further backup, the entity starting in region 2 and
-making one step of its own: `Op2C`, 6,522,285 states, with receipts in the
-confirming entry, and `OpRecC`, 6,917,718, with receipts that come at any
-later time. With a move of a region the restart is complete
-too, under one more rule that is given below. The run of the restart with a
-save was not completed and proves nothing. Not covered by any complete run
-are a stop together with a save, strict regions, and two entities.
+entity, three regions on three nodes, one keeper, nodes at most one entry behind
+and no further backup. The owner was told two of them by the counts of an
+earlier form of the model, 930,571 and 707,614, and those limits; the final form
+leaves out entries that the log refuses. If the log does not check the restart
+entry, an old or repeated one runs an entity twice (`OpAny1`). Four complete
+runs add a further backup, the entity making one step of its own. With receipts
+in the confirming entry they are `Op2A`, 3,680,033 states, the entity starting
+in region 1, and `Op2C`, 6,522,285, in region 2. With receipts that come at any
+later time they are `OpRecA`, 3,876,199, in region 1, and `OpRecC`, 6,917,718,
+in region 2. With a move of a region the restart is complete too, under one more
+rule that is given below. The run of the restart with a save was not completed
+and proves nothing. Not covered by any complete run are a stop together with a
+save, strict regions, and two entities.
 
 A stop while the region is moving needs one more rule, which holds in the
 model and is not built. Without it the model ran an entity twice (luciferase.net, run `OpMove2C`, fault after 8,636,817 states;
@@ -2563,13 +2567,14 @@ reasoning given with the rule it does not matter which host made the base, since
 what came to q later was not confirmed. That is this document's argument. The
 model compares in the same way, by the base itself for q and for r. It covers
 the case in part: a stopped q with only an earlier host's backup, next to which
-r starts without its report, occurs in the run with two takeovers, and an r
-with an earlier host's backup next to such a q in a complete run with four
-nodes, three crashes and three takeovers (`EarC`, 412,880 states, no fault).
-That run has no backup after the first ones, so r never has to wait there
-because of a later backup of q. With one further backup the same course is
-complete without a fault as well (`Ear2C`, 10,111,786 states: four nodes, three
-regions, one entity, one keeper, three crashes).
+r starts without its report, occurs in the run with two takeovers, and an r with
+an earlier host's backup next to such a q in a complete run with four nodes,
+three crashes and three takeovers (`EarC`, 412,880 states, no fault). That run
+has no backup after the first ones, so r never has to wait there because of a
+later backup of q. With one further backup the same course is complete without a
+fault as well (`Ear2C`, 10,111,786 states, the entity starting in region 2, and
+`Ear2A`, 6,403,467, in region 1; both with four nodes, three regions, one
+entity, one keeper, three crashes).
 
 The model has no blocks: a backup can fall between any two entries, and it
 notes entry by entry what its node had read. So it supports the rule and not
@@ -4066,20 +4071,20 @@ behind, where the fault cannot arise, so they show nothing about the mark: one
 with a takeover and a move of a region, 3,579,764 states, and one with two
 takeovers, 1,030,562. They show only that receipts as such did no harm there. A
 move of a region with nodes two entries behind is complete without a fault
-(`RcMSinE2`, 7,286,931 states; `receipts.md`, sha256 begins 8f95f6bc). Of the second rule
-the sender's epoch is shown to be needed: without it an entity is lost in a run
-with two entities, because the sender's stream numbers begin again after a
-takeover and an old receipt then fits another entity (`R2_anySender`). With
-both epochs a complete run with two regions and two entities found no fault
+(`RcMSinE2`, 7,286,931 states; `receipts.md`, sha256 begins 8f95f6bc). Of the
+second rule the sender's epoch is shown to be needed: without it an entity is
+lost in a run with two entities, because the sender's stream numbers begin again
+after a takeover and an old receipt then fits another entity (`R2_anySender`).
+With both epochs a complete run with two regions and two entities found no fault
 (`R2_sent`, 1,517,143 states). Nothing shows that the receiver's epoch is
 needed, and nothing that it can go. Receipts that come late hold with a save
 mark and two entries of lag (`LateSave`, 248,886 states) and with a move of a
 region (`LateMove`, 267,352), each complete with three regions, one entity and
 one backup; without the mark on a late receipt a save lacks an entity
-(`LateNoMark`). With a stop they are covered only in the one run of the
-operator's restart named with the stop rule (`OpRecC`). Not covered: late
-receipts with a save and a stop at once, two entities with a save, and direct
-receipts with a move of a region and two entries of lag.
+(`LateNoMark`). With a stop they are covered only in the two runs of the
+operator's restart named with the stop rule (`OpRecA`, `OpRecC`). Not covered:
+late receipts with a save and a stop at once, two entities with a save, and
+direct receipts with a move of a region and two entries of lag.
 
 *Loading.* `prepare from=SAVE` reads the save, copies it beside the plan with
 its proof, and puts its checksum into the plan, as today. The number of the load
@@ -5337,10 +5342,11 @@ the log.
 
 The order is: the model, the pure logic, the acceptance of RDR-027 and of this
 amendment, and then the code of the node. RDR-027 is accepted (owner,
-2026-12-31). That answer covers neither this amendment nor the start of the code
-of the node, which also waits for the pure logic with the keepers' runs (pull
-request 559, reviewed and not merged), for the open runs of the model, and for his approval of this
-replan and of who writes the code. Increment 1 is not affected.
+2026-12-31). The pure logic with the keepers' runs is merged (pull request 559,
+`ffe80dc99`), and no run of the model is open that the first code of the node
+waits for. What it waits for is the acceptance of this amendment, and the
+owner's approval of this replan and of who writes the code. His answer on
+RDR-027 covers none of these. Increment 1 is not affected.
 
 What the first code of the node has, and what waits. The first code has fixed
 regions and direct handover between them, with the wait inside a node that the
@@ -5363,7 +5369,7 @@ code that the owner has not been asked about.
 | Increment | Before | With direct handover |
 |---|---|---|
 | 1. The log and the member process | `ChoamOwnershipLog`, `NetworkNode`, start modes, rejoin | Unchanged. Nothing in it depends on how an entity moves |
-| 2. The node, on the scripted log | One tick over a set of bubbles, batches with crossings, arrivals, releases, withdrawals and removals | First the model and the pure logic (RDR-027, "Phase 1"). The logic is merged in the test sources (pull request 557, `d05298e77`), with random worlds of its own, and has no saves and no moves of regions yet. The keepers' runs are in pull request 559, which is open. The narrower rule for stopped regions and the restart by an operator are in neither. What the code of the node must carry from its review is below. After that the node: the tick, the bubbles from the placement map, the distance limit L, the inbox and the counters stay, and `OwnershipNode` stops putting entities into batches, `AnimalNode` with it. In their place come what a region has handed over and accepted, the numbers for each ordered pair, the checks at the target, the wait at the boundary, the bound in bytes, the reports after a takeover, the entries that stop a region and start it again, what goes along with a region that moves, and which node's ghost of an entity counts during a handover |
+| 2. The node, on the scripted log | One tick over a set of bubbles, batches with crossings, arrivals, releases, withdrawals and removals | First the model and the pure logic (RDR-027, "Phase 1"). The logic is merged in the test sources (pull requests 557 and 559, `d05298e77` and `ffe80dc99`), with the keepers' runs and random worlds of its own, and has no saves and no moves of regions yet. The narrower rule for stopped regions and the restart by an operator are not in it. What the code of the node must carry from its review is below. After that the node: the tick, the bubbles from the placement map, the distance limit L, the inbox and the counters stay, and `OwnershipNode` stops putting entities into batches, `AnimalNode` with it. In their place come what a region has handed over and accepted, the numbers for each ordered pair, the checks at the target, the wait at the boundary, the bound in bytes, the reports after a takeover, the entries that stop a region and start it again, what goes along with a region that moves, and which node's ghost of an entity counts during a handover |
 | 3. The node on real CHOAM, and the operator | Five nodes that stop, restart and are reassigned; the entry point | The same. The operator acts on regions. Added: the clean cut (RDR-027, "Saves and recovery"), the start from the last complete save after a stop of all nodes with its refusal, and the slowest report and a repeated takeover, measured. A crossing measured between two machines is a condition for merging the code of increments 2 and 3 |
 | 4. The callers move | The examples and the multi-process tests | The same callers. A running world is carried over only by a save |
 | 5. The old path leaves | R1 to R9 and R11, and R10 if approved | R2 to R9 and R11. R1 and R10 stay (owner, 2026-12-30). When no node uses them any more, the classes of the path through the log leave too: `Move`, `Arrival`, `Release`, `Removal`, `Correction`, `HandoverStates`, most of `OwnershipMap`, and their tests. `CreatedEntities` stays, since it makes the identifiers |
@@ -5383,7 +5389,8 @@ What changes in the classes that are built, checked in the code on 2026-12-31:
 | `CreatedEntities` | Makes identifiers. It asks the ownership map before it makes one, and the map and the outbox before it forgets one | Stays. These questions go, and what it holds follows what the regions hold. After a takeover see RDR-027, "Deferred creation" |
 
 What the review of the pure logic found that the code of the node must carry
-(2026-12-31, on pull request 557, merged as `d05298e77`):
+(2026-12-31, on pull requests 557 and 559, merged as `d05298e77` and
+`ffe80dc99`; what the node does as built was read at the second):
 
 - *The wait is built on in more than one place.* `DirectNode.mayHandOver` holds
   the entity, but the start of a region after a takeover, the reports, the
@@ -5408,11 +5415,40 @@ What the review of the pure logic found that the code of the node must carry
 - *The directory.* `Directory` holds again what `OwnershipMaps` holds: hosts,
   epochs, closed runs and confirmed backups. In the node the logic has to read
   these from the maps.
-- *Runs* (from the review of pull request 559, open). Every entry that judges a
-  node names its run ("Direct handover"). The entries that put a node out and
-  take its regions over name only the node in the pure logic at `12488d8a`. In
-  the node both name the run already, and the confirmation has to name those of
-  the keepers.
+- *Runs.* Every entry that judges a node names its run ("Direct handover"). In
+  the merged logic the entries that put a node out and take its regions over do
+  so too, and each is refused unless the run is the node's present one. A
+  takeover there also ends the run: the node is no keeper and gets no region
+  until it has come back, and until it is put out it still counts towards how
+  many keepers a backup has to name. A region may leave a node only after a
+  confirmed backup of the node's present run (`DirectNode.mayLeave`). In the
+  node as built both entries name the run already, and the confirmation has to
+  name those of the keepers.
+- *The end of a run.* The pure logic takes the return of a node (`ComeBack`)
+  only when the node has no regions. So a keeper that has regions of its own and
+  starts again still counts with its old answers until it is put out or its
+  regions are taken over. The code of the node has to record the end of a run by
+  itself, before the return. In the maps as built the opening batch of a new run
+  closes the earlier one, also when the node still has regions
+  (`OwnershipMap.open`), and so does the eviction of a silent node. The check of
+  the keepers has to go by that.
+- *A node that comes back* has to have applied the log up to the entry of its
+  own return before it acts for any region. It also has to know that this entry
+  is its own: a process that starts again and lags behind the log can take the
+  entry of an earlier process for its own. So the run has to be unique to the
+  process, or the process has to read past its own start first. It has to be
+  ordered as well, since the pure logic takes only the run after the last one.
+  As built a run is a random number (`OwnershipNode`, `Outbox.start`). It has no
+  order, and how the node gets one, or does without, is open.
+- *A live node that was taken over* cannot see in the pure logic that its run
+  has ended. It has to learn of it and start again, and something has to know
+  that the entry that puts it out is still owed. As built a takeover is skipped
+  while the run is open (`OwnershipMaps.applyTakeover`), so the entry that
+  closes the run comes first.
+- *A takeover that was refused* has to be submitted again, also for a node that
+  is out already and still has regions. The random worlds do that only for nodes
+  that are not out. Until a takeover is taken the log would take a stop of these
+  regions.
 
 What a model has to cover before the logic is trusted: moves of regions between
 living nodes, deaths, several entities, the replacement of a keeper, that the
@@ -5425,10 +5461,9 @@ Still to be covered: two keepers for each backup when regions move, which no
 complete run has; the closed border; the loading of a save, the list of saves
 and the folders that are kept aside ("How a save is published"); late entries
 that name a run that is over; a bound on what a keeper holds; a stop together
-with a move of a region or with a save; a stopped region whose base is an
-earlier host's; the restart by an operator with further backups, two entities or
-a second failure; and splits and joins. RDR-027 takes fixed regions first, so
-the moves come last.
+with a save; the restart by an operator with a save, more than one further
+backup, two entities or a second crash; and splits and joins. RDR-027 takes
+fixed regions first, so the moves come last.
 
 What the owner is still asked:
 
@@ -7246,13 +7281,13 @@ because the owner decides on them.
   confirmed backup. Both questions had been open in earlier states of this
   amendment. The heights that the log and the backups need for that, and the
   steps of the restart, are proposed here. The pure logic is merged (pull
-  request 557) with the older rule. RDR-026 and RDR-027 were accepted on the
-  same day; this amendment is not. The later loss of a node and all its keepers
-  counts under his decision on that, and there is no limit on the age of a
-  confirmed backup for now. From the critique of this amendment: one definition
-  of what proves a complete save, no deletion of a folder whose mark nobody has
-  decided, what a keeper holds, the keepers' runs in the plan and the tests, and
-  what a stopped region means for all saves, which is a question for the owner.
-  Every entry that judges a node names its run, as the three projects agreed by
-  message. This amendment lands with RDR-027, or after it. No code changes with
-  it.
+  requests 557 and 559) with the keepers' runs and with the older rule for
+  stopped regions. RDR-026 and RDR-027 were accepted on the same day; this
+  amendment is not. The later loss of a node and all its keepers counts under
+  his decision on that, and there is no limit on the age of a confirmed backup
+  for now. From the critique of this amendment: one definition of what proves a
+  complete save, no deletion of a folder whose mark nobody has decided, what a
+  keeper holds, the keepers' runs in the plan and the tests, and what a stopped
+  region means for all saves, which is a question for the owner. Every entry
+  that judges a node names its run, as the three projects agreed by message.
+  This amendment lands with RDR-027, or after it. No code changes with it.
