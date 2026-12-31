@@ -105,7 +105,7 @@ public class BucketScheduler<ID extends EntityID, Content> {
     private final LongConsumer checkpointCallback;
     private final LongConsumer physicsCallback;
     private final com.hellblazer.primeMover.controllers.RealTimeController controller;
-    private final ControllerThreads controllerThreads; // listens until shutdown(); null on the legacy scheduler
+    private final ControllerThreads controllerThreads; // null on the legacy scheduler
     private final BucketSchedulerEntity entity;
     private volatile boolean    running  = false;
     private boolean             shutDown;    // shutdown() was called: the controller is not started again
@@ -190,7 +190,7 @@ public class BucketScheduler<ID extends EntityID, Content> {
     /**
      * Start the event-driven bucket advancement.
      * Triggers the initial advanceBucket() event and starts the Prime-Mover controller. Does nothing if the scheduler
-     * is already running.
+     * is already running; a run whose poll threw is not running, and this begins another.
      * <p>
      * A start after a {@link #stop()} takes up the bucket the scheduler was on. A wait for neighbors that the stop
      * cut short begins again in full. The controller's time is moved up over the time it stood still, never back, so the
@@ -204,7 +204,10 @@ public class BucketScheduler<ID extends EntityID, Content> {
             throw new IllegalStateException("BucketScheduler has been shut down");
         }
         if (running) {
-            return;
+            if (!chain.hasFailed()) {
+                return;
+            }
+            log.warn("A poll of the last run threw: starting a new run");
         }
         running = true;
         var run = new EventChain(controller::getTotalEvents, controllerThreads::isCurrent, wallClock);
@@ -255,15 +258,15 @@ public class BucketScheduler<ID extends EntityID, Content> {
      * Stop the scheduler for good: {@link #start()} throws from here on. The controller was given to the scheduler and
      * is left running, for its maker to stop. On return none of this scheduler's polls is queued or being evaluated, so
      * the controller may be stopped as far as this scheduler goes ({@link EventChain}); a sharer's polls are not waited
-     * for. A poll that takes over two seconds is not waited for, nor is any poll by a call made on a thread the
-     * controller's events run on, from one of its events or a listener callback made there.
+     * for. The call waits twice, each time up to two seconds: for a poll in flight, as {@link #stop()} does, and then
+     * for the run to end. So it gives up on a poll after about four seconds. A call made on a thread the controller's
+     * events run on, from one of its events or a listener callback made there, does not wait for a poll. An event of
+     * another controller can hold this one without being on such a thread
+     * ({@link ControllerThreads} has the cases), and waits as any other caller does: up to two seconds, or about four
+     * where the event of this controller that waits for it is itself a poll of this scheduler.
      * <p>
      * The constructor leaves the controller bound to the calling thread, which does not make an event of another
-     * controller that builds the scheduler one of this controller's: a call made in it waits. Events that were running
-     * or blocked when the scheduler was built can be told wrongly ({@link ControllerThreads}): one of this controller
-     * that does not, or did not when it built a scheduler, have this controller bound may hold the controller for the
-     * two seconds the call waits and return with the poll queued, and one of another controller that has bound this one
-     * itself may be taken for this controller's, so that the call does not wait.
+     * controller that builds the scheduler one of this controller's: a call made in it waits.
      */
     public void shutdown() {
         synchronized (this) {
@@ -274,19 +277,17 @@ public class BucketScheduler<ID extends EntityID, Content> {
         if (ending != null) {
             ending.awaitEnd(stopWait);
         }
-        if (controllerThreads != null) {
-            controller.removeEventListener(controllerThreads); // the controller is not this scheduler's, and runs on
-        }
     }
 
     /**
      * Check if the scheduler is running.
      *
-     * @return true if running
+     * @return true if started, not stopped, and no poll of the run has thrown
      */
     @NonEvent
     public boolean isRunning() {
-        return running;
+        var run = chain;
+        return running && run != null && !run.hasFailed();
     }
 
     /**
@@ -535,7 +536,7 @@ public class BucketScheduler<ID extends EntityID, Content> {
                 }
                 poll(run);
             } catch (RuntimeException | Error e) {
-                run.end();
+                run.fail();
                 throw e;
             } finally {
                 pollLock.unlock();

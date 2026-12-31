@@ -13,6 +13,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -102,6 +103,23 @@ class PositionExtentTest {
         extent.wrote();
 
         assertEquals(1_000f, extent.bounds(entities).getMaxX());
+    }
+
+    /** An entity is out of the box once removed, though a listener told of its removal throws. */
+    @Test
+    void aRemovalWhoseListenerThrowsStillLeavesTheBox() {
+        var manager = new EntityManager<MortonKey, LongEntityID, String>(new SequentialLongIDGenerator());
+        manager.createOrUpdateEntity(new LongEntityID(0), "near", new Point3f(1, 1, 1), null);
+        var far = new LongEntityID(1);
+        manager.createOrUpdateEntity(far, "far", new Point3f(1_000, 1_000, 1_000), null);
+        manager.addEntityLocation(far, new MortonKey(0L, (byte) 1));
+        manager.addForgottenLocationListener((id, key) -> {
+            throw new IllegalStateException("forced");
+        });
+
+        assertThrows(IllegalStateException.class, () -> manager.removeEntity(far));
+
+        assertEquals(1f, manager.positionExtent().getMaxX());
     }
 
     /** A caller may write its storage map directly, so the box is all of space; direct writes are still recorded. */

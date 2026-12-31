@@ -517,7 +517,7 @@ Limits: reflection, `Class.forName`, ServiceLoader file names, string-built clas
 
 ### Summary of Recent Changes
 
-Changes made when the project took PrimeMover 1.0.6, and during the test framework consolidation. The thresholds were not re-measured on PrimeMover 1.1.0 or 1.2.0. Commit hashes were checked against git history on 2026-12-16. Each entry describes the commit at the time it was made.
+Changes made when the project took PrimeMover 1.0.6, and during the test framework consolidation. The thresholds were not re-measured on PrimeMover 1.1.0, 1.2.0 or 1.3.0. Commit hashes were checked against git history on 2026-12-16. Each entry describes the commit at the time it was made.
 
 **Commit: d61f26e2** "Adjust performance test thresholds for full test suite execution"
 - Updated MultiBubbleLoadTest thresholds

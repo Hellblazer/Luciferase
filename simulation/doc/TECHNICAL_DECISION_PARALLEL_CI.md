@@ -92,7 +92,7 @@ The `-pl` arguments take Maven module names (directories with a `pom.xml`). The 
 ### 4. Workflow structure
 
 - `needs: compile` on every test job, and `compile` needs `changes`, which skips both on a documentation-only change.
-- `timeout-minutes` set per job (15 for batches 1 to 4, 20 for `test-batch-5` and for the other modules).
+- `timeout-minutes` set per job (15 for batches 1 to 4, 30 for `test-batch-5` and for the other modules).
 - `if: always()` on the aggregator, so it reports even when a test job fails.
 - `xvfb-run -a` on the test commands, for the JavaFX and portal tests, except `test-batch-5`.
 - Test commands: `./mvnw -batch-mode surefire:test -pl simulation -Pci-batch-N`. The other-modules job runs `-pl grpc,common,lucien,lucien-distributed,sentry,render,portal`, with the excluded groups passed as `-Drender.excludedGroups` and `-Dportal.excludedGroups`.

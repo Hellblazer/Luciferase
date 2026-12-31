@@ -31,6 +31,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
 /**
@@ -157,8 +158,7 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
     public void addEntityLocation(ID entityId, Key spatialIndex) {
         var entity = entities.get(entityId);
         if (entity != null) {
-            entity.addLocation(spatialIndex);
-            changed(entityId);
+            counted(entityId, () -> entity.addLocation(spatialIndex));
         }
     }
 
@@ -188,16 +188,21 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
      * Clear all entities
      */
     public void clear() {
-        if (!forgottenLocationListeners.isEmpty()) {
-            entities.forEach((entityId, entity) -> forgot(entityId, entity.getLocations()));
-        }
-        if (positionExtent == null) {
-            empty();
-        } else {
-            positionExtent.emptying(this::empty);
-        }
-        entityDynamics.clear();
-        changed(null);
+        counted(null, () -> {
+            try {
+                if (!forgottenLocationListeners.isEmpty()) {
+                    entities.forEach((entityId, entity) -> forgot(entityId, entity.getLocations()));
+                }
+            } finally {
+                // Whatever a listener throws: an index has dropped its nodes by now
+                if (positionExtent == null) {
+                    empty();
+                } else {
+                    positionExtent.emptying(this::empty);
+                }
+                entityDynamics.clear();
+            }
+        });
     }
 
     private void empty() {
@@ -438,6 +443,45 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
         }
     }
 
+    /** The bounds of a held entity have been written: tell of it. */
+    private void boundsWritten(ID entityId) {
+        counted(entityId, () -> {
+            rebox(entityId);
+            boundsChanged(entityId);
+        });
+    }
+
+    /**
+     * Make a write of an entity that tells listeners as it goes. The write stands whatever they throw, so it is counted
+     * and the change listeners are told of it whatever they throw. The first failure is the one thrown; what a change
+     * listener throws after it is suppressed in it.
+     */
+    private <T> T countedReturning(ID entityId, Supplier<T> write) {
+        T result;
+        try {
+            result = write.get();
+        } catch (RuntimeException | Error thrown) {
+            try {
+                changed(entityId);
+            } catch (RuntimeException | Error later) {
+                if (later != thrown) {
+                    thrown.addSuppressed(later);
+                }
+            }
+            throw thrown;
+        }
+        changed(entityId);
+        return result;
+    }
+
+    /** {@link #countedReturning} for a write that answers nothing. */
+    private void counted(ID entityId, Runnable write) {
+        countedReturning(entityId, () -> {
+            write.run();
+            return null;
+        });
+    }
+
     /**
      * Hold back what change listeners throw on this thread until the returned hold is closed, which then throws the
      * first {@code Error} among the failures, or failing that the first failure, with the others suppressed in it. For a write that changes the entities and the nodes of an
@@ -523,8 +567,7 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
     public void clearEntityLocations(ID entityId) {
         var entity = entities.get(entityId);
         if (entity != null) {
-            entity.clearLocations();
-            changed(entityId);
+            counted(entityId, entity::clearLocations);
         }
     }
 
@@ -609,12 +652,12 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
                     entity.setBounds(bounds); // with the position: the two are one write to a reader of the monitor
                 }
             }
-            if (bounds != null) {
-                rebox(entityId);
-                boundsChanged(entityId);
-            }
         }
-        changed(entityId);
+        if (!isNew && bounds != null) {
+            boundsWritten(entityId);
+        } else {
+            changed(entityId);
+        }
 
         // Update dynamics if they exist (for existing entities) and auto-dynamics is enabled.
         // Always use wall-clock ms: EntityDynamics.calculateVelocity divides deltaTime by 1000 to
@@ -814,16 +857,16 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
      * @return the removed entity, or null if not found
      */
     public Entity<Key, Content> removeEntity(ID entityId) {
-        var removed = drop(entityId);
-        try {
+        // Refused before anything is counted: a change told of a null id says that every entity was cleared
+        Objects.requireNonNull(entityId, "entityId cannot be null");
+        return countedReturning(entityId, () -> {
+            var removed = drop(entityId);
             var listener = entityResetListener;
             if (listener != null) {
                 listener.accept(entityId);
             }
-        } finally {
-            changed(entityId);
-        }
-        return removed;
+            return removed;
+        });
     }
 
     /**
@@ -836,7 +879,11 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
         if (reset != null) {
             tellDiscarded(reset, entityId);
         }
-        drop(entityId);
+        try {
+            drop(entityId);
+        } catch (Throwable t) { // a forgotten-location listener: the entity is out of the records by now
+            log.warn("A listener failed while {} of a failed batch was removed: {}", entityId, t.toString());
+        }
         modifications.incrementAndGet();
         for (var listener : changeListeners) {
             tellDiscarded(listener, entityId);
@@ -855,10 +902,13 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
             asked.remove(entityId);
         }
         if (removed != null) {
-            forgot(entityId, removed.getLocations());
-        }
-        if (positionExtent != null && removed != null) {
-            positionExtent.left(removed.getPosition());
+            try {
+                forgot(entityId, removed.getLocations());
+            } finally {
+                if (positionExtent != null) {
+                    positionExtent.left(removed.getPosition());
+                }
+            }
         }
         return removed;
     }
@@ -902,7 +952,13 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
         // Quietly: the index has listed the entity in the nodes of records.locations() and no others, so no node is left
         // to hear of a location forgotten
         entity.leftNodes();
-        records.locations().forEach(entity::addLocation);
+        for (var location : records.locations()) {
+            try {
+                entity.addLocation(location);
+            } catch (Throwable t) { // a recorded-location listener: the location is recorded by now
+                log.warn("A listener failed while {} of a failed batch was restored: {}", entityId, t.toString());
+            }
+        }
         synchronized (awayFromNodes) {
             if (entities.containsKey(entityId)) {
                 if (records.away()) {
@@ -949,8 +1005,7 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
     public void removeEntityLocation(ID entityId, Key spatialIndex) {
         var entity = entities.get(entityId);
         if (entity != null) {
-            entity.removeLocation(spatialIndex);
-            changed(entityId);
+            counted(entityId, () -> entity.removeLocation(spatialIndex));
         }
     }
 
@@ -1034,9 +1089,7 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
                 givenBounds.add(entityId);
             }
             entity.setBounds(bounds);
-            rebox(entityId);
-            boundsChanged(entityId);
-            changed(entityId);
+            boundsWritten(entityId);
         }
     }
 
@@ -1053,9 +1106,7 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
                 givenBounds.add(entityId);
             }
             entity.setCollisionShape(shape);
-            rebox(entityId);
-            boundsChanged(entityId);
-            changed(entityId);
+            boundsWritten(entityId);
         }
     }
 
