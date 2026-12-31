@@ -204,6 +204,10 @@ public final class OwnershipMaps {
         if (ownership.isApplied(id)) {
             return ApplyResult.ignored(ApplyResult.Status.ALREADY_APPLIED);
         }
+        if (kind == WorldKind.DIRECT && batch.loads() != null) {
+            // It has no saves. To seed it empty where a save was asked for would lose the save's entities unsaid.
+            return ApplyResult.refused(batch.loads(), ApplyResult.RegionSkipReason.NO_SAVE);
+        }
         if (batch.opens()) {
             ownership.open(id.node(), id.run(), batch.padding(), batch.seen());
             // A region that a seed gave to a node before it had a run belongs to the first that it opens.
@@ -292,24 +296,18 @@ public final class OwnershipMaps {
             if (placement.isSeeded() || batch.placement().isEmpty()) {
                 return false;
             }
-            var direct = kind == WorldKind.DIRECT;
-            var loads = direct ? null : batch.loads();
-            if (direct) {
+            if (kind == WorldKind.DIRECT) {
                 world = batch.world();
-                if (batch.loads() != null) {
-                    // It has no saves: the seed is taken and the save is not.
-                    effects.skip(batch.loads(), ApplyResult.RegionSkipReason.NO_SAVE);
-                }
             }
             batch.placement().forEach(e -> {
                 var seeded = Hosting.seeded(currentRun(e.node()));
                 placement.place(e, kind == WorldKind.DIRECT ? seeded.waitingFor(Hosting.Wait.noBackupYet()) : seeded);
                 effects.placed.add(e);
-                if (loads != null) {
+                if (batch.loads() != null) {
                     loading.put(e.bubble(), height);
                 }
             });
-            loaded = loads;
+            loaded = batch.loads();
             return true;
         }
         return false;

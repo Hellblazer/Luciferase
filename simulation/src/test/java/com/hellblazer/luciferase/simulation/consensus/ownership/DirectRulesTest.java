@@ -304,14 +304,25 @@ class DirectRulesTest {
         assertFalse(OwnershipMaps.restore(maps.checkpoint(), height, WorldKind.DIRECT).isStanding());
     }
 
+    /**
+     * A load is what the empty start does not cover: a world seeded empty where a save was asked for would lose the
+     * save's entities without a word. So the whole batch is refused, and nothing of it stays.
+     */
     @Test
-    void aSaveToLoadIsRefusedAndTheSeedIsTaken() {
+    void aSeedThatNamesASaveIsRefusedWholeAndALaterCleanSeedIsTaken() {
         var save = World.digest("save");
+        var before = maps.checkpoint();
         var result = apply(opening(A, RUN_A, false, regions(), save, WORLD));
-        assertSaveRefused(result, save);
+        assertEquals(ApplyResult.Status.REFUSED, result.status());
+        assertEquals(List.of(new ApplyResult.RegionSkipped(save, ApplyResult.RegionSkipReason.NO_SAVE)),
+                     result.regionsSkipped());
+        assertEquals(List.of(), result.placed());
+        assertFalse(maps.placement().isSeeded());
+        assertArrayEquals(before, maps.checkpoint(), "no seed, no name for the world and no open run");
+
+        assertTaken(open(A, RUN_A + 1, false, regions()));
         assertTrue(maps.placement().isSeeded());
-        assertEquals(java.util.Optional.empty(), maps.loaded());
-        assertFalse(maps.isLoading());
+        assertEquals(java.util.Optional.of(WORLD), maps.world());
     }
 
     // Confirmations.
