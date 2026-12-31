@@ -1,0 +1,575 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+package com.hellblazer.luciferase.lucien.collision;
+
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Comparator;
+import java.util.Map;
+import java.util.TreeMap;
+import java.util.function.IntConsumer;
+
+/**
+ * Triangles joined to one another, and the regions they divide space into: which is outside, which have depth, and which
+ * are solid. Its triangles are cut where they meet one another unless it is closed by itself or is one surface that ends
+ * somewhere.
+ * <p>
+ * Everything the body's regions are asked of goes to the triangles that bound the region in question, held by region, or
+ * to a search over the body's surface, never over every triangle for every region.
+ */
+final class Body {
+
+    private final Cells cells;
+    /** The triangles the body was made of, before cutting. */
+    final int[]         from;
+    /** Its triangles. */
+    final int[]         set;
+    int                 regions;
+    int                 outer;
+    /** By place in the set: the region the triangle's front faces, and the one behind it. */
+    int[]               front;
+    int[]               back;
+    private double[]    volume;
+    /** By region: the area of the triangles about it. */
+    private double[]    faced;
+    /** By region: how far off its triangles may be for the rounding of their corners. */
+    private double[]    last;
+    /** A region with no depth. */
+    boolean[]           thin;
+    boolean[]           solid;
+    /** What stands against the outside from within: solid whether this is a solid or a hollow in one. */
+    boolean[]           flush;
+    final double[]      low  = { Double.POSITIVE_INFINITY, Double.POSITIVE_INFINITY, Double.POSITIVE_INFINITY };
+    final double[]      high = { Double.NEGATIVE_INFINITY, Double.NEGATIVE_INFINITY, Double.NEGATIVE_INFINITY };
+
+    /** The surface: the triangles that fill each ring, nine doubles each. */
+    private final double[][] surface;
+    /** By surface triangle: its place in the set. */
+    private final int[]      owner;
+    /** By place in the set: its first surface triangle; one more at the end. */
+    private final int[]      first;
+    private Boxes            boxes;
+    /** By region: the places in the set that have it on one side and another region on the other. */
+    private int[][]          bounding;
+
+    /** Triangles {@code from}; {@code shut} says that they are closed by themselves and turned one way. */
+    Body(Cells cells, int[] from, boolean shut) {
+        this.cells = cells;
+        this.from = from;
+        var sides = new Sides(from, cells.ring);
+        var patches = cells.patches(from, sides);
+        // one surface that ends somewhere has one region about it
+        var sheet = !shut && patches.groups().size() == 1 && ends(sides);
+        var cut = from;
+        ExactPlaces places = null;
+        if (!shut && !sheet) {
+            var result = cells.cut(from);
+            cut = result.set();
+            places = result.places();
+            if (!Arrays.equals(cut, from)) {
+                sides = new Sides(cut, cells.ring);
+                patches = cells.patches(cut, sides);
+            }
+        }
+        set = cut;
+        var lies = new byte[set.length];
+        for (var x = 0; x < set.length; x++) {
+            lies[x] = patches.lie()[set[x]];
+        }
+
+        first = new int[set.length + 1];
+        var fans = new int[set.length][][];
+        for (var x = 0; x < set.length; x++) {
+            fans[x] = cells.fan(set[x]);
+            first[x + 1] = first[x] + fans[x].length;
+        }
+        surface = new double[first[set.length]][];
+        owner = new int[surface.length];
+        var local = cells.localIndex();
+        var volumes = new double[set.length];
+        var areas = new double[set.length];
+        var origin = cells.corners.at(cells.ring[set[0]][0]);
+        for (var x = 0; x < set.length; x++) {
+            var i = set[x];
+            local[i] = x;
+            var j = first[x];
+            for (var q : fans[x]) {
+                var nine = cells.nine(q);
+                surface[j] = nine;
+                owner[j++] = x;
+                volumes[x] += sixth(origin, nine);
+            }
+            areas[x] = cells.area(i);
+            for (var q : cells.ring[i]) {
+                var p = cells.corners.at(q);
+                for (var k = 0; k < 3; k++) {
+                    low[k] = Math.min(low[k], p[k]);
+                    high[k] = Math.max(high[k], p[k]);
+                }
+            }
+        }
+        var orders = new TreeMap<Integer, int[]>(); // round each side that more than two have: places in sides
+        if (!shut && !sheet) {
+            for (var e = 0; e < sides.count(); e++) {
+                if (sides.many(e) > 2) {
+                    orders.put(e, round(sides, e, places));
+                }
+            }
+        }
+        join(sides, orders, shut, sheet, lies, volumes, areas);
+        bound();
+        thinness();
+        label(sides, orders, areas);
+    }
+
+    private static boolean ends(Sides sides) {
+        for (var e = 0; e < sides.count(); e++) {
+            if (sides.many(e) == 1) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** The volume between the origin and a triangle, positive when it faces away. */
+    private static double sixth(double[] o, double[] t) {
+        double ax = t[0] - o[0], ay = t[1] - o[1], az = t[2] - o[2];
+        double bx = t[3] - o[0], by = t[4] - o[1], bz = t[5] - o[2];
+        double cx = t[6] - o[0], cy = t[7] - o[1], cz = t[8] - o[2];
+        return (ax * (by * cz - bz * cy) + ay * (bz * cx - bx * cz) + az * (bx * cy - by * cx)) / 6;
+    }
+
+    /** Whether no region but the outer one has depth. */
+    boolean hollow() {
+        for (var r = 0; r < regions; r++) {
+            if (r != outer && !thin[r]) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    // ---- the triangles round a side, in turn
+
+    /** The places of side e, going round it. Too near to tell so by angles, they are told exactly. */
+    private int[] round(Sides sides, int e, ExactPlaces places) {
+        var k = sides.many(e);
+        int a = Sides.low(sides.keyOf(e)), b = Sides.high(sides.keyOf(e));
+        double[] p = cells.corners.at(a), q = cells.corners.at(b);
+        var u = Tris.minus(q, p);
+        var length = Tris.length(u);
+        Tris.unit(u);
+        var b1 = Tris.unit(Math.abs(u[0]) < .6 ? new double[] { 0, u[2], -u[1] } : new double[] { -u[2], 0, u[0] });
+        var b2 = Tris.cross(u, b1);
+        var big = 0.0;
+        for (var x = 0; x < 3; x++) {
+            big = Math.max(big, Math.max(Math.abs(p[x]), Math.abs(q[x])));
+        }
+        var order = new Integer[k];
+        var angle = new double[k];
+        for (var x = 0; x < k; x++) {
+            order[x] = x;
+            var n = cells.normal(sides.ring(sides.from(e) + x));
+            var t = Tris.cross(n, u);
+            var way = sides.way(sides.from(e) + x);
+            angle[x] = Math.atan2(way * Tris.dot(t, b2), way * Tris.dot(t, b1));
+        }
+        cells.budget.steps(k);
+        Arrays.sort(order, Comparator.comparingDouble(x -> angle[x]));
+        var least = Double.POSITIVE_INFINITY;
+        for (var x = 0; x < k; x++) {
+            var gap = angle[order[x]] - angle[order[(x + k - 1) % k]];
+            if (x == 0) {
+                gap += 2 * Math.PI;
+            }
+            least = Math.min(least, gap);
+        }
+        if (!(least > 1e-8 + 0x1p-45 * big / length)) {
+            var far = new int[k];
+            for (var x = 0; x < k; x++) {
+                for (var z : cells.ring[sides.ring(sides.from(e) + x)]) {
+                    if (z != a && z != b) {
+                        far[x] = z;
+                    }
+                }
+            }
+            // 0: with the first; 1: before the half turn; 2: opposite; 3: after it
+            var half = new int[k];
+            for (var x = 1; x < k; x++) {
+                var z = places.side(a, b, far[0], far[x]);
+                half[x] = z > 0 ? 1 : z < 0 ? 3 : places.sameSide(a, b, far[0], far[x]) ? 0 : 2;
+            }
+            Arrays.sort(order, (x, y) -> {
+                if (half[x] != half[y]) {
+                    return Integer.compare(half[x], half[y]);
+                }
+                if (x.equals(y)) {
+                    return 0;
+                }
+                return half[x] % 2 == 0 ? Integer.compare(x, y) : -places.side(a, b, far[x], far[y]);
+            });
+        }
+        var out = new int[k];
+        for (var x = 0; x < k; x++) {
+            out[x] = sides.from(e) + order[x];
+        }
+        return out;
+    }
+
+    // ---- regions
+
+    /** Join the sides of triangles that face one another, and take the joined for regions. */
+    private void join(Sides sides, Map<Integer, int[]> orders, boolean shut, boolean sheet, byte[] lies,
+                      double[] volumes, double[] areas) {
+        var local = cells.localIndex();
+        var up = new int[2 * set.length]; // of the triangle at place x: 2x is its front, 2x + 1 its back
+        for (var i = 0; i < up.length; i++) {
+            up[i] = i;
+        }
+        if (sheet) {
+            for (var x = 1; x < up.length; x++) {
+                union(up, 0, x);
+            }
+        } else if (shut) {
+            for (var x = 0; x < set.length; x++) {
+                var t = lies[x] == lies[0] ? 0 : 1;
+                union(up, t, 2 * x);
+                union(up, 1 - t, 2 * x + 1);
+            }
+        } else {
+            for (var e = 0; e < sides.count(); e++) {
+                var x = sides.from(e);
+                var many = sides.many(e);
+                if (many == 1) {
+                    var i = local[sides.ring(x)];
+                    union(up, 2 * i, 2 * i + 1);
+                } else if (many == 2) {
+                    int i = 2 * local[sides.ring(x)], j = 2 * local[sides.ring(x + 1)];
+                    var t = sides.way(x) == sides.way(x + 1) ? 1 : 0;
+                    union(up, i, j + t);
+                    union(up, i + 1, j + 1 - t);
+                }
+            }
+        }
+        for (var order : orders.values()) {
+            for (var x = 0; x < order.length; x++) {
+                int a = order[x], b = order[(x + 1) % order.length];
+                union(up, 2 * local[sides.ring(a)] + (sides.way(a) > 0 ? 0 : 1),
+                      2 * local[sides.ring(b)] + (sides.way(b) > 0 ? 1 : 0));
+            }
+        }
+        var name = new int[up.length];
+        Arrays.fill(name, -1);
+        regions = 0;
+        for (var i = 0; i < up.length; i++) {
+            var r = Cells.find(up, i);
+            if (name[r] < 0) {
+                name[r] = regions++;
+            }
+        }
+        front = new int[set.length];
+        back = new int[set.length];
+        volume = new double[regions];
+        faced = new double[regions];
+        last = new double[regions];
+        var extent = Math.max(high[0] - low[0], Math.max(high[1] - low[1], high[2] - low[2]));
+        for (var x = 0; x < set.length; x++) {
+            var i = set[x];
+            var f = front[x] = name[Cells.find(up, 2 * x)];
+            var b = back[x] = name[Cells.find(up, 2 * x + 1)];
+            volume[f] -= volumes[x];
+            volume[b] += volumes[x];
+            faced[f] += areas[x];
+            faced[b] += areas[x];
+            var n = cells.normal(i);
+            var w = 0.0;
+            for (var q : cells.tri[i]) {
+                var z = 0.0;
+                var p = cells.corners.at(q);
+                for (var k = 0; k < 3; k++) {
+                    z += Math.abs(n[k]) * Cells.ulp(p[k]);
+                }
+                w = Math.max(w, z);
+            }
+            w += 1e-12 * extent;
+            last[f] = Math.max(last[f], w);
+            last[b] = Math.max(last[b], w);
+        }
+        outer = 0;
+        for (var r = 1; r < regions; r++) {
+            if (volume[r] < volume[outer]) {
+                outer = r;
+            }
+        }
+        if (regions > 1) {
+            var all = 0.0;
+            var most = 0.0;
+            for (var r = 0; r < regions; r++) {
+                all += faced[r] / 2;
+                most = Math.max(most, last[r]);
+            }
+            if (volume[outer] >= -most * all) {
+                outer = beyond(areas);
+            }
+        }
+    }
+
+    private static void union(int[] up, int a, int b) {
+        a = Cells.find(up, a);
+        b = Cells.find(up, b);
+        if (a != b) {
+            up[Math.max(a, b)] = Math.min(a, b);
+        }
+    }
+
+    /**
+     * Where there is too little volume to tell the outside by: what is past the last of the triangles on the line through
+     * the largest one, along its front.
+     */
+    private int beyond(double[] areas) {
+        var largest = 0;
+        for (var y = 1; y < set.length; y++) {
+            if (areas[y] > areas[largest]) {
+                largest = y;
+            }
+        }
+        var p = sampleOf(set[largest]);
+        var n = cells.normal(set[largest]);
+        var most = Double.NEGATIVE_INFINITY;
+        var found = front[largest];
+        cells.budget.steps(surface.length);
+        for (var j = 0; j < surface.length; j++) {
+            var crossing = Tris.crossing(surface[j], p, n);
+            if (crossing != null && crossing.depth() > most) {
+                most = crossing.depth();
+                found = crossing.sign() > 0 ? front[owner[j]] : back[owner[j]];
+            }
+        }
+        return found;
+    }
+
+    private double[] sampleOf(int i) {
+        var c = cells.tri[i];
+        return Tris.sample(cells.corners.at(c[0]), cells.corners.at(c[1]), cells.corners.at(c[2]));
+    }
+
+    /** Hold, for each region, the triangles that bound it. */
+    private void bound() {
+        var many = new int[regions];
+        for (var x = 0; x < set.length; x++) {
+            if (front[x] != back[x]) {
+                many[front[x]]++;
+                many[back[x]]++;
+            }
+        }
+        bounding = new int[regions][];
+        for (var r = 0; r < regions; r++) {
+            bounding[r] = new int[many[r]];
+        }
+        Arrays.fill(many, 0);
+        for (var x = 0; x < set.length; x++) {
+            if (front[x] != back[x]) {
+                bounding[front[x]][many[front[x]]++] = x;
+                bounding[back[x]][many[back[x]]++] = x;
+            }
+        }
+    }
+
+    // ---- which regions hold something
+
+    private void thinness() {
+        thin = new boolean[regions];
+        for (var r = 0; r < regions; r++) {
+            if (r == outer) {
+                continue;
+            }
+            var w = 1.5 * last[r];
+            if (Math.abs(volume[r]) * 2 <= w * faced[r]) {
+                thin[r] = !holds(r, w);
+            }
+        }
+    }
+
+    /** Whether somewhere on a line from a face of the region there is more of it than the rounding. */
+    private boolean holds(int r, double w) {
+        for (var x : bounding[r]) {
+            var p = sampleOf(set[x]);
+            var n = cells.normal(set[x]);
+            if (Tris.length(n) == 0) {
+                continue;
+            }
+            var hits = new ArrayList<double[]>();
+            for (var y : bounding[r]) {
+                cells.budget.steps(first[y + 1] - first[y]);
+                for (var j = first[y]; j < first[y + 1]; j++) {
+                    var crossing = Tris.crossing(surface[j], p, n);
+                    if (crossing == null) {
+                        continue;
+                    }
+                    var into = (front[y] == r ? crossing.sign() : 0) - (back[y] == r ? crossing.sign() : 0);
+                    if (into != 0) {
+                        hits.add(new double[] { crossing.depth(), into });
+                    }
+                }
+            }
+            hits.sort(Comparator.comparingDouble(h -> h[0]));
+            var sum = 0.0;
+            for (var h = 0; h + 1 < hits.size(); h++) {
+                sum += hits.get(h)[1];
+                if (sum != 0 && hits.get(h + 1)[0] - hits.get(h)[0] > w) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    // ---- which are solid
+
+    private void label(Sides sides, Map<Integer, int[]> orders, double[] areas) {
+        flush = new boolean[regions];
+        solid = new boolean[regions];
+        for (var r = 0; r < regions; r++) {
+            solid[r] = r != outer && !thin[r];
+        }
+        if (regions <= 2) {
+            return;
+        }
+        new Covering(cells, this, sides, orders, areas).label();
+    }
+
+    /**
+     * Whether the outside is no more than the rounding away beyond some triangle about this region: faces meant to be in
+     * one plane need not be.
+     */
+    boolean against(int r) {
+        var w = 2 * last[r];
+        for (var x : bounding[r]) {
+            cells.budget.step();
+            var i = set[x];
+            var q = cells.ring[i];
+            if (q.length != 3) {
+                continue;
+            }
+            double[] a = cells.corners.at(q[0]), b = cells.corners.at(q[1]), c = cells.corners.at(q[2]);
+            var longest = Math.max(Tris.distance2(a, b), Math.max(Tris.distance2(b, c), Tris.distance2(c, a)));
+            if (2 * cells.area(i) < 8 * w * Math.sqrt(longest)) {
+                continue;
+            }
+            var p = Tris.sample(a, b, c);
+            var n = cells.normal(i);
+            var way = back[x] == r ? 1 : -1;
+            var from = new double[3];
+            var to = new double[3];
+            for (var k = 0; k < 3; k++) {
+                var end = p[k] + way * w * n[k];
+                from[k] = Math.min(p[k], end) - w;
+                to[k] = Math.max(p[k], end) + w;
+            }
+            var near = new IntList();
+            boxes().meeting(from, to, near::add);
+            near.sort();
+            cells.budget.steps(near.size());
+            var far = 0.0;
+            var beyond = -1;
+            for (var z = 0; z < near.size(); z++) {
+                var j = near.get(z);
+                var crossing = Tris.crossing(surface[j], p, n);
+                if (crossing == null) {
+                    continue;
+                }
+                var d = way * crossing.depth();
+                if (d <= far || d > w) {
+                    continue;
+                }
+                far = d;
+                beyond = crossing.sign() * way > 0 ? front[owner[j]] : back[owner[j]];
+            }
+            if (beyond == outer) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // ---- what is asked of the surface
+
+    private Boxes boxes() {
+        if (boxes == null) {
+            var from = new double[surface.length][3];
+            var to = new double[surface.length][3];
+            for (var j = 0; j < surface.length; j++) {
+                Tris.box(surface[j], from[j], to[j]);
+            }
+            boxes = new Boxes(from, to);
+        }
+        return boxes;
+    }
+
+    /** Make ready to be asked from many threads. */
+    void ready() {
+        boxes();
+    }
+
+    int surfaces() {
+        return surface.length;
+    }
+
+    double[] surface(int j) {
+        return surface[j];
+    }
+
+    /** Whether the surface triangle parts two regions. */
+    boolean parts(int j) {
+        return front[owner[j]] != back[owner[j]];
+    }
+
+    /** Give the surface triangles whose boxes meet this box. */
+    void meeting(double[] from, double[] to, IntConsumer each) {
+        boxes().meeting(from, to, each);
+    }
+
+    /** Whether the surface comes within {@code reach} of p. */
+    boolean within(double[] p, double reach) {
+        var q = new double[3];
+        return boxes().nearest(p, reach, j -> {
+            Tris.closest(p, surface[j], q);
+            return Math.sqrt(Tris.distance2(p, q));
+        }) >= 0;
+    }
+
+    /** The region a point off the surface is in. */
+    int region(double[] p) {
+        return region(p, null);
+    }
+
+    /** The region a point off the surface is in; while building, {@code budget} is charged for what was looked at. */
+    int region(double[] p, Budget budget) {
+        for (var k = 0; k < 3; k++) {
+            if (p[k] <= low[k] || p[k] >= high[k]) {
+                return outer;
+            }
+        }
+        var sum = new TreeMap<Integer, Integer>();
+        boxes().meeting(p, new double[] { high[0], p[1], p[2] }, j -> {
+            if (budget != null) {
+                budget.step();
+            }
+            var x = owner[j];
+            if (front[x] == back[x]) {
+                return;
+            }
+            var sign = Tris.crossingAlongX(surface[j], p);
+            if (sign != 0) {
+                sum.merge(front[x], sign, Integer::sum);
+                sum.merge(back[x], -sign, Integer::sum);
+            }
+        });
+        var best = outer;
+        for (var e : sum.entrySet()) {
+            if (e.getKey() != outer && e.getValue() != 0 && (best == outer || !thin[e.getKey()])) {
+                best = e.getKey();
+            }
+        }
+        return best;
+    }
+}

@@ -1,0 +1,299 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+package com.hellblazer.luciferase.lucien.collision;
+
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
+import com.hellblazer.luciferase.lucien.collision.SolidFixtures.Case;
+import com.hellblazer.luciferase.lucien.collision.SolidFixtures.Mesh;
+import org.junit.jupiter.api.Tag;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.slf4j.LoggerFactory;
+
+import javax.vecmath.Point3d;
+import javax.vecmath.Point3f;
+import java.util.List;
+import java.util.Random;
+import java.util.stream.Stream;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+/**
+ * {@link MeshSolids} against what each mesh is known to enclose, on fixed seeds, with the probes of the design's third
+ * review: garbage (M1), lattice strips (H1), buildings (K4), further kinds (K1) and damaged buildings (G4).
+ */
+@Timeout(60)
+class MeshSolidsTest {
+
+    /** How many of the places asked about are read wrongly. */
+    private static int wrong(Case c, MeshSolids solids) {
+        var wrong = 0;
+        var asked = 0;
+        for (var p : c.ask()) {
+            if (solids.distance(p) <= c.clear()) {
+                continue;
+            }
+            asked++;
+            if (solids.inside(p) != c.solid().test(p)) {
+                wrong++;
+            }
+        }
+        assertThat(asked).as("places asked about in %s", c.name()).isGreaterThan(c.ask().size() / 2);
+        return wrong;
+    }
+
+    private static int wrong(Case c) {
+        var solids = MeshSolids.of(c.mesh());
+        assertThat(solids.fallback()).as(c.name()).isEqualTo(MeshSolids.Fallback.NONE);
+        return wrong(c, solids);
+    }
+
+    static Stream<Case> named() {
+        return SolidFixtures.named().stream();
+    }
+
+    @ParameterizedTest
+    @MethodSource("named")
+    void namedShapeReadsAsBuilt(Case c) {
+        assertThat(wrong(c)).as("places read wrongly in %s", c.name()).isZero();
+    }
+
+    @Test
+    void randomBoxesReadAsTheirUnion() {
+        for (var seed = 0; seed < 150; seed++) {
+            var c = SolidFixtures.randomBoxes(seed);
+            assertThat(wrong(c)).as("places read wrongly in %s", c.name()).isZero();
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({ "house, 100, 20", "thick, 100, 30", "tall, 100, 30", "beams, 100, 30", "tables, 100, 30" })
+    void buildingReadsAsItsPieces(String kind, int from, int count) {
+        var total = 0;
+        for (var seed = from; seed < from + count; seed++) {
+            total += wrong(SolidFixtures.building(kind, seed));
+        }
+        // house 113 is read wrongly in 5 places, as by the design's own harness
+        assertThat(total).as("places read wrongly over %s", kind).isLessThanOrEqualTo(kind.equals("house") ? 5 : 0);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = { "once-row", "hinge", "prism-end", "prism-sunk", "prism-narrow", "tets", "tets-mixed",
+                             "minus-zero" })
+    void furtherKindReadsAsBuilt(String kind) {
+        for (var seed = 1; seed <= 20; seed++) {
+            assertThat(wrong(SolidFixtures.further(kind, seed))).as("places read wrongly in %s %d", kind, seed).isZero();
+        }
+    }
+
+    /**
+     * The kinds the design still reads wrongly in places (T2 record of revision 3): the ceilings are what was measured on
+     * these seeds, equal to the design's own harness but for the fins, where it is worse. A higher count is a
+     * regression.
+     */
+    @ParameterizedTest
+    @CsvSource({ "once-3, 163", "once-4, 287", "once-blob, 74", "tets-once, 84", "walls-turned, 62",
+                 "walls-turned-1e4, 62", "walls-turned-1e5, 62", "fins-5, 37", "fins-12, 107", "fins-30, 123" })
+    void furtherKindIsReadNoWorseThanMeasured(String kind, int ceiling) {
+        var total = 0;
+        for (var seed = 1; seed <= 40; seed++) {
+            total += wrong(SolidFixtures.further(kind, seed));
+        }
+        assertThat(total).as("places read wrongly over %s", kind).isLessThanOrEqualTo(ceiling);
+    }
+
+    @Test
+    void distanceIsToTheNearestTriangleOfTheMeshAsGiven() {
+        var r = new Random(17);
+        var cases = List.of(SolidFixtures.randomBoxes(3), SolidFixtures.further("fins-12", 2),
+                            SolidFixtures.further("walls-turned-1e4", 3), SolidFixtures.building("tables", 4));
+        for (var c : cases) {
+            var solids = MeshSolids.of(c.mesh());
+            var mesh = c.mesh();
+            for (var p : c.ask().subList(0, 100)) {
+                var far = new Point3d(p.x + 20 * r.nextGaussian(), p.y + 20 * r.nextGaussian(),
+                                      p.z + 20 * r.nextGaussian());
+                for (var q : List.of(p, far)) {
+                    assertThat(solids.distance(q)).as("distance from %s in %s", q, c.name())
+                                                  .isCloseTo(byEveryTriangle(mesh, q),
+                                                             org.assertj.core.data.Offset.offset(1e-6));
+                }
+            }
+        }
+    }
+
+    private static double byEveryTriangle(TriangleMeshData mesh, Point3d p) {
+        var best = Double.POSITIVE_INFINITY;
+        var at = new double[] { p.x, p.y, p.z };
+        var nearest = new double[3];
+        for (var t : mesh.getTriangles()) {
+            var nine = new double[9];
+            var k = 0;
+            for (var v : new int[] { t.v0, t.v1, t.v2 }) {
+                var corner = mesh.getVertex(v);
+                nine[k++] = corner.x;
+                nine[k++] = corner.y;
+                nine[k++] = corner.z;
+            }
+            Tris.closest(at, nine, nearest);
+            best = Math.min(best, Math.sqrt(Tris.distance2(at, nearest)));
+        }
+        return best;
+    }
+
+    @Test
+    void cornerThatIsNotFiniteIsRefused() {
+        for (var bad : new float[] { Float.NaN, Float.POSITIVE_INFINITY, Float.NEGATIVE_INFINITY }) {
+            var data = new TriangleMeshData();
+            data.addVertex(new Point3f(0, 0, 0));
+            data.addVertex(new Point3f(1, bad, 0));
+            data.addVertex(new Point3f(0, 1, 0));
+            data.addTriangle(0, 1, 2);
+            assertThatThrownBy(() -> MeshSolids.of(data)).isInstanceOf(IllegalArgumentException.class);
+        }
+        var solids = MeshSolids.of(new Mesh().box(0, 0, 0, 1, 1, 1).data());
+        assertThatThrownBy(() -> solids.inside(new Point3d(Double.NaN, 0, 0)))
+            .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> solids.distance(new Point3d(0, Double.POSITIVE_INFINITY, 0)))
+            .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    void meshWithNothingInItEnclosesNothing() {
+        var empty = MeshSolids.of(new TriangleMeshData());
+        assertThat(empty.fallback()).isEqualTo(MeshSolids.Fallback.NONE);
+        assertThat(empty.inside(new Point3d())).isFalse();
+        assertThat(empty.distance(new Point3d())).isInfinite();
+
+        var flat = new Mesh();
+        flat.triangle(flat.corner(0, 0, 0), flat.corner(1, 0, 0), flat.corner(2, 0, 0));
+        var line = MeshSolids.of(flat.data());
+        assertThat(line.fallback()).isEqualTo(MeshSolids.Fallback.NONE);
+        assertThat(line.solids()).isZero();
+        assertThat(line.inside(new Point3d(1, 0, 0))).isFalse();
+        assertThat(line.distance(new Point3d(1, 1, 0))).isEqualTo(1.0);
+    }
+
+    // ---- the budget
+
+    @Test
+    void meshOverItsBudgetIsTakenAsOpenSheetsAndThatIsLogged() {
+        var mesh = new Mesh().box(0, 0, 0, 2, 2, 2).data();
+        var logger = (ch.qos.logback.classic.Logger) LoggerFactory.getLogger(MeshSolids.class);
+        var seen = new ListAppender<ILoggingEvent>();
+        seen.start();
+        logger.addAppender(seen);
+        try {
+            for (var budget : List.of(new Budget(1_000, 1), new Budget(0, 0))) {
+                seen.list.clear();
+                var solids = MeshSolids.of(mesh, budget);
+                assertThat(solids.fallback()).isEqualTo(MeshSolids.Fallback.OVER_BUDGET);
+                assertThat(solids.solids()).isZero();
+                assertThat(solids.inside(new Point3d(1, 1, 1))).isFalse();
+                assertThat(solids.distance(new Point3d(1, 1, 1))).isEqualTo(1.0);
+                assertThat(seen.list).singleElement()
+                                     .satisfies(e -> assertThat(e.getLevel()).isEqualTo(Level.WARN));
+            }
+        } finally {
+            logger.detachAppender(seen);
+        }
+        assertThat(MeshSolids.of(mesh).inside(new Point3d(1, 1, 1))).isTrue();
+    }
+
+    @Test
+    void stripThatCrossesItselfAllOverIsAnsweredAsOpenSheets() {
+        var mesh = SolidFixtures.latticeStrip(500, 77);
+        var budget = Budget.forTriangles(mesh.getTriangleCount());
+        var solids = MeshSolids.of(mesh, budget);
+        assertThat(solids.fallback()).isEqualTo(MeshSolids.Fallback.OVER_BUDGET);
+        assertThat(budget.pieces()).isGreaterThan(Budget.PIECE_FLOOR);
+        var r = new Random(5);
+        for (var i = 0; i < 200; i++) {
+            var p = new Point3d(7 * r.nextDouble(), 7 * r.nextDouble(), 7 * r.nextDouble());
+            assertThat(solids.inside(p)).isFalse();
+            assertThat(solids.distance(p)).isLessThan(2);
+        }
+    }
+
+    @Test
+    @Tag("performance")
+    void stripThatCrossesItselfAllOverIsBuiltInTime() {
+        for (var triangles : new int[] { 500, 10_000 }) {
+            var mesh = SolidFixtures.latticeStrip(triangles, 77);
+            var start = System.nanoTime();
+            var solids = MeshSolids.of(mesh);
+            var seconds = (System.nanoTime() - start) / 1e9;
+            assertThat(solids.fallback()).isEqualTo(MeshSolids.Fallback.OVER_BUDGET);
+            assertThat(seconds).as("seconds for %d triangles", triangles).isLessThan(triangles == 500 ? 2 : 20);
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({ "bricks, 8", "loose, 8", "jumbled, 8" })
+    void damagedBuildingIsWorkedOutWithinItsBudget(String kind, int n) {
+        var mesh = SolidFixtures.damaged(kind, n, 5);
+        var budget = Budget.forTriangles(mesh.getTriangleCount());
+        var solids = MeshSolids.of(mesh, budget);
+        assertThat(solids.fallback()).as("%s: %s", kind, budget).isEqualTo(MeshSolids.Fallback.NONE);
+        assertThat(solids.solids()).isPositive();
+    }
+
+    @Test
+    void sameMeshIsTheSameWorkAndTheSameAnswers() {
+        var c = SolidFixtures.further("fins-30", 7);
+        var first = Budget.forTriangles(c.mesh().getTriangleCount());
+        var second = Budget.forTriangles(c.mesh().getTriangleCount());
+        var a = MeshSolids.of(c.mesh(), first);
+        var b = MeshSolids.of(c.mesh(), second);
+        assertThat(second.pieces()).isEqualTo(first.pieces()).isPositive();
+        assertThat(second.steps()).isEqualTo(first.steps()).isPositive();
+        for (var p : c.ask()) {
+            assertThat(b.inside(p)).isEqualTo(a.inside(p));
+        }
+    }
+
+    // ---- no mesh makes the build throw or go on for ever
+
+    static List<String> garbage() {
+        return SolidFixtures.GARBAGE;
+    }
+
+    @ParameterizedTest
+    @MethodSource("garbage")
+    void garbageIsAnsweredWithoutAFault(String kind) {
+        for (var seed = 1; seed <= 300; seed++) {
+            var solids = MeshSolids.of(SolidFixtures.garbage(kind, seed));
+            assertThat(solids.fallback()).as("%s seed %d", kind, seed).isNotEqualTo(MeshSolids.Fallback.FAULT);
+            assertThat(solids.distance(new Point3d(1, 1, 1))).as("%s seed %d", kind, seed).isFinite();
+            solids.inside(new Point3d(1, 1, 1));
+        }
+    }
+
+    /**
+     * A corner that cuts two sides of a triangle enters both: the ring folds there and the fold is taken out. Kept to
+     * one side only, the triangle's ring differs from its neighbours' and the box is left open.
+     */
+    @Test
+    void cornerCutsBothSidesOfAFold() {
+        var far = 16_777_216f; // the floats after it are two apart
+        var solids = MeshSolids.of(SolidFixtures.shaken(new Random(4), far));
+        assertThat(solids.inside(new Point3d(far + 8, far + 8, far + 8))).isTrue();
+    }
+
+    /**
+     * Seed 1000802 of the critic's probe M1: corners a few last places apart, where a side's cuts name one another. With
+     * a corner let into a cut side more than once the build does not end.
+     */
+    @Test
+    void cornerEntersACutSideOnce() {
+        var solids = Watchdog.within(20, "seed 1000802",
+                                     () -> MeshSolids.of(SolidFixtures.garbage("tiny", 1_000_802)));
+        assertThat(solids.fallback()).isEqualTo(MeshSolids.Fallback.NONE);
+    }
+}
