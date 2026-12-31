@@ -3664,7 +3664,7 @@ Where a store fails:
 | The disk of a holder, before it has said *prepared* | It refuses the mark. If it cannot, the time runs out |
 | The disk of a holder, after the mark is complete | The other one has the save. The node reports that there is one copy only. The next save has two again |
 | The disks of both holders, after the mark is complete | If the holders host no regions, the hosts still have their parts of the last complete mark, with `result.pb`, and `animal-node complete` makes the save again from them and publishes it only if the checksum is the one in the result. A holder that hosts regions loses its own parts with its disk, and a save needs all parts, so that save is lost and an older one is used (model run `A1l2`). A copy of each part on a third node would change that; it is not proposed here |
-| The disk of the first holder just after it has published, and all nodes stop before another node has written `result.pb` | The second holder has the whole file, but nothing on a disk says that it is complete. It is no save, and an older one is used. One interval is lost, as after a stop of all nodes, and this can happen to a save that could be read before (model run `A1hl`) |
+| The disk of the first holder just after it has published, and all nodes stop before another node has written `result.pb` | The second holder has the whole file, but nothing on a disk says that it is complete. It is no save, and an older one is used. One interval is lost, as after a stop of all nodes, and this can happen to a save that could be read before (model run `A1hl`). With the list of saves proposed below, any node that applied the entry has the proof, and the save is lost only if none had applied it; the model has no such list |
 | The block store of one node | It gets the log or a checkpoint from the others, with the last complete mark in it |
 | The log decides nothing any more | The mark stays open and nobody publishes. The last complete save stands |
 | A file is damaged | Its checksum shows it, the folder is no save, and the copy of the other holder is used |
@@ -3911,9 +3911,14 @@ without a result proves nothing. This makes the case smaller in which all nodes
 stop after the log has decided and no proof is on a disk: any node that applied
 the entry has it, and no longer only a node with a folder for that mark. Both forms of the proof come only from applying the entry that ends the mark,
 in the log of this load. No tool of the operator writes either, none is copied
-into place as a node's own, and none is made from a checkpoint, from the files
-that are found, or from the other form: a `result.pb` is never made up from an
-entry. A node writes both with `SafeFiles.replace` before it goes on in the
+into place as a node's own, and none is made from the files that are found or
+from the other form: a `result.pb` is never made up from an entry. One case
+counts as applying the entry: a node that takes a checkpoint of this load's log
+finds in its maps the last complete mark with its checksum, and the open one.
+The maps are the state of the log, so the node writes both proofs for the last
+complete mark from them, as the table of stops and the paragraph on checkpoints
+say, and as the model of publication does. Nothing else is read out of a
+checkpoint: that the maps do not name a mark says nothing about how it ended. A node writes both with `SafeFiles.replace` before it goes on in the
 log. Where this section asks for a `result.pb` as proof, a complete entry
 counts the same, checked against the load, the mark and the checksum of the
 manifest. A save that is finished or loaded on the strength of an entry keeps
