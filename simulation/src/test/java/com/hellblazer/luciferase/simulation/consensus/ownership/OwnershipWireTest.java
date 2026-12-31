@@ -3,6 +3,7 @@
  */
 package com.hellblazer.luciferase.simulation.consensus.ownership;
 
+import com.google.protobuf.InvalidProtocolBufferException;
 import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.luciferase.lucien.ownership.proto.AppliedAbove;
 import com.hellblazer.luciferase.lucien.ownership.proto.BatchRecord;
@@ -10,6 +11,7 @@ import com.hellblazer.luciferase.lucien.ownership.proto.Checkpoint;
 import com.hellblazer.luciferase.lucien.ownership.proto.ContentKind;
 import com.hellblazer.luciferase.lucien.ownership.proto.EntityStateRecord;
 import com.hellblazer.luciferase.lucien.ownership.proto.HandoverStateRecord;
+import com.hellblazer.luciferase.lucien.ownership.proto.NodeMessageRecord;
 import com.hellblazer.luciferase.simulation.behavior.BehaviourMemory;
 import com.hellblazer.luciferase.simulation.entity.EntityType;
 import org.junit.jupiter.api.Test;
@@ -517,6 +519,18 @@ class OwnershipWireTest {
         var bare = new Backup(A, 1, new BackupName(4, 9), List.of(), List.of(), List.of());
         assertEquals(Map.of(), bare.bases());
         assertEquals(bare, OwnershipCodec.decodeMessage(OwnershipCodec.encodeMessage(bare)));
+    }
+
+    @Test
+    void aBackupThatNamesTwoBasesOfOneRegionDoesNotDecode() throws InvalidProtocolBufferException {
+        var backup = new Backup(A, 1, new BackupName(4, 9), List.of(), List.of(), List.of(),
+                                Map.of(BUBBLE_A, new BaseName(A, 1, new BackupName(3, 8))));
+        var message = NodeMessageRecord.parseFrom(OwnershipCodec.encodeMessage(backup));
+        var twice = message.toBuilder()
+                           .setBackup(message.getBackup().toBuilder().addBases(message.getBackup().getBases(0)))
+                           .build()
+                           .toByteArray();
+        assertThrows(IllegalArgumentException.class, () -> OwnershipCodec.decodeMessage(twice));
     }
 
     @Test

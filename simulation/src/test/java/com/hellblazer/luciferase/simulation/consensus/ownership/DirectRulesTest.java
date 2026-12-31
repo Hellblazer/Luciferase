@@ -10,11 +10,14 @@ import com.hellblazer.luciferase.lucien.ownership.proto.BackupRecord;
 import com.hellblazer.luciferase.lucien.ownership.proto.Checkpoint;
 import com.hellblazer.luciferase.lucien.ownership.proto.HostingRecord;
 import com.hellblazer.luciferase.lucien.ownership.proto.KeeperRecord;
+import com.hellblazer.luciferase.lucien.ownership.proto.OwnedRecord;
 import com.hellblazer.luciferase.lucien.ownership.proto.PlacementRecord;
 import com.hellblazer.luciferase.lucien.ownership.proto.RegionWaitRecord;
+import com.hellblazer.luciferase.lucien.ownership.proto.TombstoneRecord;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
+import javax.vecmath.Point3d;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -357,15 +360,22 @@ class DirectRulesTest {
         assertTaken(confirm(A, RUN_A, 1, keptBy(B, RUN_B)));
         open(C, RUN_C, false, List.of());
         assertSkipped(confirm(A, RUN_A, 2, keptBy(B, RUN_B)), KEEPERS);
+        // As many as are wanted, each in its open run, and one of them is the padding member.
+        assertSkipped(confirm(A, RUN_A, 2, keptBy(B, RUN_B, P, RUN_P)), KEEPERS);
         assertTaken(confirm(A, RUN_A, 2, keptBy(B, RUN_B, C, RUN_C)));
     }
 
     /**
      * A node that is silent counts until the log has put it out. Putting it out and ending its run are one entry here.
+     * One that the seed places and that has not opened is not counted yet.
      */
     @Test
-    void fewerKeepersOnlyOnceTheLogHasPutNodesOut() {
-        start(B, C);
+    void aNodeCountsAmongTheKeepersFromItsOpeningUntilTheLogPutsItOut() {
+        start(B);
+        assertEquals(C, maps.placement().get(C1).orElseThrow().node());
+        assertTaken(confirm(B, RUN_B, 1, keptBy(A, RUN_A)));
+        open(C, RUN_C, false, List.of());
+        assertSkipped(confirm(B, RUN_B, 2, keptBy(A, RUN_A)), KEEPERS);
         var silent = new Silent(C, RUN_C, maps.ownership().node(C).orElseThrow().beats());
         apply(batch(A, RUN_A, RegionItems.NONE, silent));
         assertFalse(maps.ownership().isEvicted(C));
@@ -561,6 +571,29 @@ class DirectRulesTest {
      * present host, which may not have it. The wait is as a takeover will leave it; takeovers are the next increment, so
      * it is written into a checkpoint here.
      */
+    /** What an earlier run of the host had confirmed says nothing about what its current run holds. */
+    @Test
+    void anArrivalCountsOnlyAgainstTheRunsOwnConfirmedBackup() throws InvalidProtocolBufferException {
+        start(B, C);
+        assertTaken(confirm(B, RUN_B, 7, keptBy(A, RUN_A, C, RUN_C)));
+        arrive(B, RUN_B, B1, 7);
+        long again = RUN_B + 1;
+        open(B, again, false, List.of());
+        assertConfirmed(B, RUN_B, 7, keptBy(A, RUN_A, C, RUN_C));
+
+        var taken = OwnershipMaps.restore(takenByB(Checkpoint.parseFrom(maps.checkpoint()), again).toByteArray(), height,
+                                          WorldKind.DIRECT);
+        var arrival = new Batch(Batch.DIRECT_FORMAT, new BatchId(B, again, 1), false, List.of(), null, 0, List.of(),
+                                List.of(), List.of(), List.of(), List.of(), arriving(new RegionArrival(A1, 2, 7)), 0);
+        assertSkipped(taken.apply(arrival, height + 1), NOT_CONFIRMED);
+
+        var own = new Batch(Batch.DIRECT_FORMAT, new BatchId(B, again, 2), false, List.of(), null, 0, List.of(),
+                            List.of(), List.of(), List.of(), List.of(),
+                            confirming(1, keptBy(A, RUN_A, C, RUN_C), new RegionArrival(A1, 2, 1)), 0);
+        assertTaken(taken.apply(own, height + 2));
+        assertNull(taken.placement().hosting(A1).orElseThrow().awaited());
+    }
+
     @Test
     void aRegionThatWaitsIsEnteredWithTheBackupThatItWaitsFor() throws InvalidProtocolBufferException {
         start(B, C);
@@ -573,8 +606,9 @@ class DirectRulesTest {
         assertEquals(Map.of(A1, new BaseName(A, RUN_A, new BackupName(1, 1)), B1,
                             new BaseName(B, RUN_B, new BackupName(7, 1))), maps.bases());
 
-        var taken = OwnershipMaps.restore(takenByB(Checkpoint.parseFrom(maps.checkpoint())).toByteArray(), height,
-                                          WorldKind.DIRECT);
+        var written = takenByB(Checkpoint.parseFrom(maps.checkpoint())).toByteArray();
+        var taken = OwnershipMaps.restore(written, height, WorldKind.DIRECT);
+        assertArrayEquals(written, taken.checkpoint(), "the wait is written again as it was read");
         assertEquals(B, taken.placement().get(A1).orElseThrow().node());
         assertEquals(base(A, RUN_A, 1, 1, ofA), taken.base(A1).orElse(null));
         assertEquals(base(B, RUN_B, 7, 1, ofB), taken.base(B1).orElse(null));
@@ -589,6 +623,10 @@ class DirectRulesTest {
 
     /** A1 given to B at epoch 2, which waits for A's confirmed backup of tick 1. */
     private static Checkpoint takenByB(Checkpoint checkpoint) {
+        return takenByB(checkpoint, RUN_B);
+    }
+
+    private static Checkpoint takenByB(Checkpoint checkpoint, long run) {
         var at = indexOf(checkpoint, A1);
         var entry = checkpoint.getPlacement(at);
         var wait = RegionWaitRecord.newBuilder()
@@ -602,7 +640,7 @@ class DirectRulesTest {
                                    .addKeepers(keeper(C, RUN_C));
         var hosting = HostingRecord.newBuilder()
                                    .setRun(com.hellblazer.luciferase.lucien.ownership.proto.SourceRun.newBuilder()
-                                                                                                     .setRun(RUN_B))
+                                                                                                     .setRun(run))
                                    .setEpoch(2)
                                    .setAwaited(wait);
         return checkpoint.toBuilder()
@@ -659,11 +697,22 @@ class DirectRulesTest {
         assertSkipped(confirm(B, RUN_B, 1, keptBy(A, newer, C, RUN_C)), KEEPER_RUN);
     }
 
+    /** The mark is that of a run, and the backup names the run in which its keeper had none. */
+    @Test
+    void aKeeperWhoseNodeStartsAgainAsAPaddingMemberStaysNamed() {
+        start(B, C);
+        var keepers = keptBy(B, RUN_B, C, RUN_C);
+        assertTaken(confirm(A, RUN_A, 1, keepers));
+        open(B, RUN_B + 1, true, List.of()); // apply restores from the checkpoint after every batch
+        assertConfirmed(A, RUN_A, 1, keepers);
+        assertSkipped(confirm(A, RUN_A, 2, keptBy(B, RUN_B + 1, C, RUN_C)), KEEPERS);
+    }
+
     // The checkpoint of a direct world.
 
     @Test
     void aDirectCheckpointThatNoMapsCouldHaveWrittenIsRefused() throws InvalidProtocolBufferException {
-        start(B, C);
+        start(B, C, D, P);
         assertTaken(confirm(A, RUN_A, 1, keptBy(B, RUN_B, C, RUN_C)));
         arrive(A, RUN_A, A1, 1);
         var good = Checkpoint.parseFrom(maps.checkpoint());
@@ -719,14 +768,76 @@ class DirectRulesTest {
                    held.toBuilder()
                        .setPlacement(taken, withWait(held.getPlacement(taken), w -> w.clearKeepers()))
                        .build());
+        // The wait's own rule refuses this one, in a world of either kind.
+        broken.put("a wait that is not held and names a backup",
+                   held.toBuilder()
+                       .setPlacement(taken, withWait(held.getPlacement(taken), w -> w.setHeld(false)))
+                       .build());
+        broken.put("a wait whose backup is kept by the node that it is for",
+                   held.toBuilder()
+                       .setPlacement(taken, withWait(held.getPlacement(taken),
+                                                     w -> w.clearKeepers()
+                                                           .addKeepers(keeper(A, RUN_A))
+                                                           .addKeepers(keeper(C, RUN_C))))
+                       .build());
+        var stranger = World.digest("stranger");
+        var keptBadly = new LinkedHashMap<String, List<KeeperRecord.Builder>>();
+        keptBadly.put("by its own node", List.of(keeper(A, RUN_A), keeper(B, RUN_B)));
+        keptBadly.put("by more than a backup names", List.of(keeper(B, RUN_B), keeper(C, RUN_C), keeper(D, RUN_D)));
+        keptBadly.put("by a node that the maps do not know", List.of(keeper(B, RUN_B), keeper(stranger, 1)));
+        keptBadly.put("in a run that its node never had", List.of(keeper(B, RUN_B), keeper(C, RUN_C + 1)));
+        keptBadly.put("by a padding member", List.of(keeper(B, RUN_B), keeper(P, RUN_P)));
+        keptBadly.forEach((what, keepers) -> {
+            var backup = confirmed.toBuilder().clearKeepers();
+            keepers.forEach(backup::addKeepers);
+            broken.put("a confirmed backup kept " + what,
+                       good.toBuilder().setNodes(nodeAt, node.toBuilder().setConfirmed(0, backup)).build());
+            if (!what.equals("by its own node")) { // B waits for A's backup: the case above
+                broken.put("a wait for a backup kept " + what,
+                           held.toBuilder()
+                               .setPlacement(taken, withWait(held.getPlacement(taken), w -> {
+                                   w.clearKeepers();
+                                   keepers.forEach(w::addKeepers);
+                                   return w;
+                               }))
+                               .build());
+            }
+        });
+        var entity = OwnedRecord.newBuilder()
+                                .setEntityId("e")
+                                .setOwner(OwnershipCodec.digest(A))
+                                .setBubble(OwnershipCodec.bubble(A1))
+                                .setVersion(1)
+                                .setCreator(OwnershipCodec.digest(A))
+                                .setState(OwnershipCodec.state(new EntityState(new Point3d(1, 2, 3), null, null, 0f, 0L,
+                                                                               null, null, null)));
+        broken.put("an entity", good.toBuilder().addOwned(entity).build());
+        broken.put("a tombstone", good.toBuilder()
+                                      .addTombstones(TombstoneRecord.newBuilder()
+                                                                    .setEntityId("gone")
+                                                                    .setVersion(2)
+                                                                    .setCreator(OwnershipCodec.digest(A))
+                                                                    .setHeight(1))
+                                      .build());
+        broken.put("a name without a seed",
+                   Checkpoint.parseFrom(new OwnershipMaps(WorldKind.DIRECT).checkpoint())
+                             .toBuilder()
+                             .setWorld(good.getWorld())
+                             .build());
         assertNotNull(OwnershipMaps.restore(held.toByteArray(), height, WorldKind.DIRECT));
-        broken.forEach((what, bytes) -> assertThrows(IllegalArgumentException.class, () -> OwnershipMaps.restore(
-        bytes.toByteArray(), height, WorldKind.DIRECT), what));
+        assertAll(broken.entrySet()
+                        .stream()
+                        .map(e -> () -> assertThrows(IllegalArgumentException.class, () -> OwnershipMaps.restore(
+                        e.getValue().toByteArray(), height, WorldKind.DIRECT), e.getKey())));
 
         // And a logged world holds nothing of a direct one.
         var logged = new OwnershipMaps();
         logged.apply(new Batch(Batch.FORMAT, new BatchId(A, RUN_A, 0), false, regions(), null, 0, List.of(), List.of(),
                                0), 1);
+        logged.apply(new Batch(Batch.FORMAT, new BatchId(B, RUN_B, 0), false, List.of(), null, 0, List.of(), List.of(),
+                               0), 1);
+        logged.apply(new Batch(Batch.FORMAT, new BatchId(A, RUN_A, 1), false, List.of(), null, 0, List.of(), List.of(),
+                               List.of(), List.of(), List.of(), confirming(1, Keepers.NONE), 0), 1);
         var plain = Checkpoint.parseFrom(logged.checkpoint());
         assertFalse(plain.hasWorld());
         var mixed = new ArrayList<Checkpoint>();
@@ -736,8 +847,29 @@ class DirectRulesTest {
                                                    .toBuilder()
                                                    .setHosting(good.getPlacement(waiting).getHosting()))
                        .build());
-        mixed.forEach(bytes -> assertThrows(IllegalArgumentException.class,
-                                            () -> OwnershipMaps.restore(bytes.toByteArray(), 1), bytes::toString));
+        var loggedAt = plain.getNodesList()
+                            .stream()
+                            .map(n -> OwnershipCodec.digest(n.getNode()))
+                            .toList()
+                            .indexOf(A);
+        var loggedNode = plain.getNodes(loggedAt);
+        mixed.add(plain.toBuilder()
+                       .setNodes(loggedAt, loggedNode.toBuilder()
+                                                     .setConfirmed(0, loggedNode.getConfirmed(0)
+                                                                                .toBuilder()
+                                                                                .addKeepers(keeper(B, RUN_B))))
+                       .build());
+        // The same held wait, which a logged world has without keepers.
+        var heldThere = takenByB(plain);
+        var bareWait = heldThere.toBuilder()
+                                .setPlacement(taken, withWait(heldThere.getPlacement(taken), w -> w.clearKeepers()))
+                                .build();
+        assertNotNull(OwnershipMaps.restore(bareWait.toByteArray(), 1));
+        mixed.add(heldThere);
+        assertAll(mixed.stream()
+                       .map(bytes -> () -> assertThrows(IllegalArgumentException.class,
+                                                        () -> OwnershipMaps.restore(bytes.toByteArray(), 1),
+                                                        bytes::toString)));
     }
 
     private static PlacementRecord.Builder withWait(PlacementRecord entry,
@@ -774,6 +906,33 @@ class DirectRulesTest {
         var reported = beat.outbox().report(beat.newBatch().id(), ApplyResult.ignored(ApplyResult.Status.APPLIED));
         assertThrows(IllegalArgumentException.class,
                      () -> decide(reported, List.of(), true, List.of(takeover), SubmitRule.Confirmed.NOTHING));
+    }
+
+    /**
+     * B has taken up A1 from A's backup, so its region states have an arrival to report. In a direct world it is not
+     * said yet: an arrival names the backup that it rests on, which the node does not know here.
+     */
+    @Test
+    void aNodeOfADirectWorldSaysNoArrivalYet() throws InvalidProtocolBufferException {
+        start(B, C);
+        assertTaken(confirm(B, RUN_B, 7, keptBy(A, RUN_A, C, RUN_C)));
+        arrive(B, RUN_B, B1, 7);
+        var taken = OwnershipMaps.restore(takenByB(Checkpoint.parseFrom(maps.checkpoint())).toByteArray(), height,
+                                          WorldKind.DIRECT);
+        var states = new RegionStates(B);
+        states.receive(new Backup(A, RUN_A, new BackupName(1, 1), List.of(), List.of(), List.of()));
+        assertEquals(List.of(new RegionState(A1, 2, List.of())), states.takeUp(taken, RUN_B));
+        assertEquals(List.of(new RegionArrival(A1, 2)), states.arrived(taken, RUN_B));
+
+        var view = new RunRule.NodeView(true, B, taken, Outbox.start(RUN_B), new HandoverStates(B), states, Set.of(),
+                                        true);
+        var members = Set.of(A, B, C, D);
+        var decision = SubmitRule.decide(
+        new SubmitRule.Inputs(view, new CreatedEntities(new TestClock(1000L)).snapshot(), Map.of(), false, List.of(),
+                              null, RUN_B, null, 1, List.of(), List.of(), List.of(), null, RegionsToGive.Now.NOTHING,
+                              true, Batch.Mark.NONE, List.of(), Set.of(), members, members, 4, 1 << 16, null));
+        assertNotNull(decision.newBatch());
+        assertEquals(RegionItems.NONE, decision.newBatch().regions());
     }
 
     @Test

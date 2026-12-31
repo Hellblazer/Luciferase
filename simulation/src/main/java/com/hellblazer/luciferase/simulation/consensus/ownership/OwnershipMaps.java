@@ -949,13 +949,32 @@ public final class OwnershipMaps {
                 require(wait.isNoBackupYet() || wait.held() && wait.backup() != null && !wait.keepers().isEmpty()
                                                 && !wait.keepers().runs().containsKey(wait.from()),
                         "a wait that a direct world does not have");
+                requireKeepers(wait.keepers());
             }
         }
+        ownership.confirmed()
+                 .values()
+                 .forEach(runs -> runs.values().forEach(confirmation -> requireKeepers(confirmation.keepers())));
         if (kind == WorldKind.DIRECT) {
             require(ownership.entities().isEmpty() && ownership.tombstones().isEmpty() && loaded == null,
                     "an entity or a loaded save in a direct world");
             require(world != null == placement.isSeeded(), "a world with a seed and no name, or a name and no seed");
         }
+    }
+
+    /**
+     * What a confirmation could have named: no more members than a backup has keepers, each a node in a run that it has
+     * had. The padding mark is that of a run, and the maps hold the current run's only, so only a keeper named in that
+     * run is checked against it.
+     */
+    private void requireKeepers(Keepers keepers) {
+        require(keepers.runs().size() <= Backups.KEEPERS, "more keepers than a backup names");
+        keepers.runs().forEach((keeper, run) -> {
+            var state = ownership.node(keeper).orElse(null);
+            require(state != null && (state.run() == run || state.closed().contains(run)),
+                    "a keeper in a run that its node never had");
+            require(state.run() != run || !state.padding(), "a padding member as a keeper");
+        });
     }
 
     private static void require(boolean holds, String otherwise) {
