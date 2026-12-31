@@ -529,6 +529,46 @@ class BucketSchedulerEventDrivenTest {
         assertThat(processed).containsExactly(1L);
     }
 
+    /** A poll that throws schedules no next one: the next start() begins a new run instead of doing nothing. */
+    @Test
+    void startAfterAPollThrewPollsAgain() throws Exception {
+        var ends = startWithAThrowingPoll();
+
+        scheduler.start();
+
+        await().atMost(HANG_GUARD).until(() -> !processed.isEmpty());
+        assertThat(ends.failures()).as("only the first poll threw").hasSize(1);
+    }
+
+    /** A poll that throws ends the run: the scheduler says it is not running until start() begins another. */
+    @Test
+    void aSchedulerWhosePollThrewIsNotRunning() throws Exception {
+        startWithAThrowingPoll();
+
+        assertThat(scheduler.isRunning()).as("no poll follows the one that threw").isFalse();
+
+        scheduler.start();
+        assertThat(scheduler.isRunning()).isTrue();
+    }
+
+    /** Start a scheduler whose first poll throws out of its physics, and wait for that poll to be over. */
+    private EventEnds startWithAThrowingPoll() throws InterruptedException {
+        var thrown = new AtomicBoolean();
+        scheduler.shutdown();
+        scheduler = newScheduler(bucket -> {
+            if (thrown.compareAndSet(false, true)) {
+                throw new IllegalStateException("the poll fails");
+            }
+            processed.add(bucket);
+        });
+        bothReadyThrough(1L);
+        var ends = EventEnds.of(controller);
+        scheduler.start();
+        ends.await();
+        assertThat(ends.failures()).as("the premise: the poll threw").hasSize(1);
+        return ends;
+    }
+
     /** stop() returns only once the poll in flight has run to its end. */
     @Test
     void stopWaitsForThePollInFlight() throws Exception {

@@ -190,7 +190,7 @@ public class BucketScheduler<ID extends EntityID, Content> {
     /**
      * Start the event-driven bucket advancement.
      * Triggers the initial advanceBucket() event and starts the Prime-Mover controller. Does nothing if the scheduler
-     * is already running.
+     * is already running; a run whose poll threw is not running, and this begins another.
      * <p>
      * A start after a {@link #stop()} takes up the bucket the scheduler was on. A wait for neighbors that the stop
      * cut short begins again in full. The controller's time is moved up over the time it stood still, never back, so the
@@ -204,7 +204,10 @@ public class BucketScheduler<ID extends EntityID, Content> {
             throw new IllegalStateException("BucketScheduler has been shut down");
         }
         if (running) {
-            return;
+            if (!chain.hasFailed()) {
+                return;
+            }
+            log.warn("A poll of the last run threw: starting a new run");
         }
         running = true;
         var run = new EventChain(controller::getTotalEvents, controllerThreads::isCurrent, wallClock);
@@ -279,11 +282,12 @@ public class BucketScheduler<ID extends EntityID, Content> {
     /**
      * Check if the scheduler is running.
      *
-     * @return true if running
+     * @return true if started, not stopped, and no poll of the run has thrown
      */
     @NonEvent
     public boolean isRunning() {
-        return running;
+        var run = chain;
+        return running && run != null && !run.hasFailed();
     }
 
     /**
@@ -532,7 +536,7 @@ public class BucketScheduler<ID extends EntityID, Content> {
                 }
                 poll(run);
             } catch (RuntimeException | Error e) {
-                run.end();
+                run.fail();
                 throw e;
             } finally {
                 pollLock.unlock();
