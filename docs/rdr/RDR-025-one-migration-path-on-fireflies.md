@@ -3776,6 +3776,27 @@ repeat old ones: they are drawn at random as today, or contain the number of the
 load. The manifest gets `format` 2 with a record of where it comes from: the
 load, the mark, its height, and whether the world was stopped with it.
 
+*Scope: the world of ticks only.* `format` 2 as described here is for the world
+as it is built, in which an entity has a region and a state and nothing else is
+pending. It is not a save of the event-driven world of RDR-026's draft. There a
+creation that is reserved can outlive the death or the handover of its parent,
+and events, timers and effects are pending with their identifiers, delays and
+order (its D7). Resolving what is owed into the target's state and leaving out a
+reserved identifier would lose or reorder those. Such a world needs a format of
+its own, with a record for each pending event and each reserved birth, written
+in a fixed order, and the rule for what is owed has to carry the pending records
+of an entity with it. Until that format exists, a mark is refused before any
+part is made if the world runs events (proposed here with the author of
+RDR-026's draft; not decided, and not modelled).
+
+Both holders get the same file because nothing in the putting together reads the
+running world. A part is fixed when the mark is applied. An entity that is owed
+goes in with the state in the part of the region that owes it, and not with what
+the target has or makes of it later. `WorldSaveFiles` writes regions by cell and
+entities by identifier. A format with pending events needs the same: every
+record from a part fixed at the mark, and an order that does not depend on the
+holder.
+
 *Messages at the mark.* Every message between regions says the number of the
 load and of the last mark that opened in its sender's log: handovers, reports,
 the state of a region that moves, the news of a confirmed backup, and receipts.
