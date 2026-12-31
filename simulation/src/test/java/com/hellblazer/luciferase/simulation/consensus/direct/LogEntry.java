@@ -8,7 +8,6 @@
 package com.hellblazer.luciferase.simulation.consensus.direct;
 
 import java.util.Map;
-import java.util.Set;
 
 /**
  * What the log decides. No entry is written for a crossing.
@@ -20,16 +19,21 @@ sealed interface LogEntry {
     /**
      * All keepers that the backup names have it.
      *
+     * @param keepers each with its run when it said that it has the backup. The entry is refused if the log knows of a later
+     *                run of one of them, because a node that starts again has nothing
      * @param epochs the regions in it, each with the epoch that it was made under
      */
-    record Confirm(ImageName image, Set<Integer> keepers, Map<Integer, Long> epochs) implements LogEntry {
+    record Confirm(ImageName image, Map<Integer, Long> keepers, Map<Integer, Long> epochs) implements LogEntry {
     }
 
     /**
      * The lease of a node has ended, and its regions go to others. One entry names all of them, so that everybody refuses
-     * all late messages from the dead node from the same entry on.
+     * all late messages from the dead node from the same entry on. It ends the run: from here on nothing counts that the node says
+     * it keeps.
+     *
+     * @param run the one that has ended, so that a late entry does nothing to a node that has come back
      */
-    record TakeOver(int dead, Map<Integer, Integer> hosts) implements LogEntry {
+    record TakeOver(int dead, long run, Map<Integer, Integer> hosts) implements LogEntry {
     }
 
     /**
@@ -48,7 +52,16 @@ sealed interface LogEntry {
     record GivenUp(long epoch, ImageName base) {
     }
 
-    /** The node is out. Only from here on may a backup name fewer keepers than usual because of it. */
-    record PutOut(int node) implements LogEntry {
+    /** The node is out. Only from here on may a backup name fewer keepers than usual because of it. It names the run, as a takeover does. */
+    record PutOut(int node, long run) implements LogEntry {
+    }
+
+    /**
+     * The node has started again under its old name, with nothing, and its earlier runs are over. It is refused as long as the
+     * node has regions by the log: they have to be taken over first.
+     *
+     * @param run the next one of this node, so that an entry that comes twice counts once
+     */
+    record ComeBack(int node, long run) implements LogEntry {
     }
 }

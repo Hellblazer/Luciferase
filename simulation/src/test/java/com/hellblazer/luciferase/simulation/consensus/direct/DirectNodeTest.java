@@ -14,6 +14,8 @@ import com.hellblazer.luciferase.simulation.consensus.direct.Message.Report;
 import com.hellblazer.luciferase.simulation.consensus.direct.Message.Summary;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.List;
 import java.util.Map;
@@ -227,7 +229,7 @@ class DirectNodeTest {
         var confirmed = world.head.base(0).image();
         world.backup(0);
         world.deliverBackup(0);
-        var later = new ImageName(0, confirmed.number() + 1);
+        var later = new ImageName(0, 0, confirmed.number() + 1);
         var image = world.nodes.values().stream().filter(n -> n != node(0)).flatMap(n -> n.kept(later).stream()).findFirst().orElseThrow();
         fail(0, Map.of(0, 3, 1, 3));
         node(3).restore(image);
@@ -273,6 +275,260 @@ class DirectNodeTest {
         assertTrue(node(3).start(1).isEmpty());
     }
 
+    // Keepers that start again
+
+    /**
+     * Node n has region n alone. The entity goes from node 0 to node 1, whose next backup names the nodes 2 and 3, or only 2.
+     * Both say that they have it. Its confirmed backup, without the entity, is with nodes that don't fail.
+     */
+    private ImageName crossAndOfferABackup(int keep) {
+        world = new DirectWorld(5, 1, keep, 1, Set.of());
+        world.populate(1);
+        backup(2, firstOf(keep, 0, 4));
+        backup(3, firstOf(keep, 0, 4));
+        backup(1, firstOf(keep, 0, 4));
+        var before = world.head.base(1).image();
+        cross(0, 1);
+        world.backup(1, firstOf(keep, 2, 3));
+        world.deliverBackup(1);
+        return before;
+    }
+
+    private static Set<Integer> firstOf(int keep, int one, int other) {
+        return keep == 1 ? Set.of(one) : Set.of(one, other);
+    }
+
+    /** One after the other the keepers fail and come back with nothing, so that there are as many nodes as before. */
+    private void keepersStartAgain(int keep) {
+        for (int keeper : List.of(2, 3).subList(0, keep)) {
+            fail(keeper, Map.of(keeper, 4));
+            recover();
+            assertTrue(node(4).runs(keeper));
+            world.comeBack(keeper);
+            world.readAll();
+        }
+        assertEquals(5, world.nodes.size());
+        assertTrue(node(0).mayName(firstOf(keep, 2, 3)));
+    }
+
+    /** The log knows that the keepers have started again, so what they said before counts no more. */
+    @ParameterizedTest
+    @ValueSource(ints = { 1, 2 })
+    void aBackupIsNotConfirmedOnceItsKeepersHaveStartedAgain(int keep) {
+        var before = crossAndOfferABackup(keep);
+        keepersStartAgain(keep);
+        world.confirm(1);
+        world.readAll();
+        assertEquals(1, world.refused);
+        assertEquals(before, world.head.base(1).image());
+        summaries(1, 0);
+        assertEquals(List.of(E), node(0).owed().stream().map(h -> h.crossing().entity()).toList(), "the source still owes it");
+
+        fail(1, Map.of(1, 4));
+        assertEquals(Set.of(before), node(4).wanted().keySet());
+        recover();
+        assertFalse(runs(1, E));
+        node(0).owed().forEach(this::take);
+        assertTrue(runs(1, E));
+        settle();
+    }
+
+    /** The confirmation was in order, and the source owes nothing any more. Then all who have the backup fail before a newer one is confirmed. */
+    @ParameterizedTest
+    @ValueSource(ints = { 1, 2 })
+    void aBackupThatWasConfirmedBeforeItsKeepersStartAgainStaysTheBase(int keep) {
+        crossAndOfferABackup(keep);
+        world.confirm(1);
+        world.readAll();
+        assertEquals(0, world.refused);
+        var with = world.head.base(1).image();
+        summaries(1, 0);
+        assertTrue(node(0).owed().isEmpty());
+
+        keepersStartAgain(keep);
+        assertEquals(with, world.head.base(1).image());
+        fail(1, Map.of(1, 4));
+        assertEquals(Set.of(with), node(4).wanted().keySet());
+        recover();
+        assertFalse(node(4).has(1), "nobody has the backup");
+        world.stopLost();
+        world.readAll();
+        assertEquals(Set.of(1), world.head.stopped());
+    }
+
+    /** The same, but the node makes a newer backup in time. */
+    @ParameterizedTest
+    @ValueSource(ints = { 1, 2 })
+    void aNewerBackupTakesThePlaceOfOneWhoseKeepersHaveStartedAgain(int keep) {
+        crossAndOfferABackup(keep);
+        world.confirm(1);
+        world.readAll();
+        summaries(1, 0);
+        keepersStartAgain(keep);
+        backup(1, firstOf(keep, 2, 3));
+        var newer = world.head.base(1).image();
+        fail(1, Map.of(1, 4));
+        assertEquals(Set.of(newer), node(4).wanted().keySet());
+        recover();
+        assertTrue(runs(1, E));
+        settle();
+    }
+
+    /** Node 1 submits the confirmation, but the log has it only once node 1 has failed and come back. */
+    @ParameterizedTest
+    @ValueSource(ints = { 1, 2 })
+    void aLateConfirmationOfAnOwnersEarlierRunIsRefused(int keep) {
+        var before = crossAndOfferABackup(keep);
+        var answers = firstOf(keep, 2, 3).stream().collect(Collectors.toMap(k -> k, k -> 0L));
+        var late = DirectNode.confirmation(node(2).kept(new ImageName(1, 0, before.number() + 1)).orElseThrow(), answers);
+        fail(1, Map.of(1, 4));
+        assertEquals(Set.of(before), node(4).wanted().keySet());
+        recover();
+        world.comeBack(1);
+        world.submit(late);
+        world.readAll();
+        assertEquals(1, world.refused);
+        assertEquals(before, world.head.base(1).image());
+        node(0).owed().forEach(this::take);
+        assertTrue(runs(1, E));
+
+        // It gets the region back. Its backups count from 1 again, and the log and the keepers tell them from the earlier ones.
+        backup(4, firstOf(keep, 0, 2));
+        fail(4, Map.of(1, 1, 4, 0));
+        recover();
+        assertTrue(node(1).runs(1));
+        backup(1, firstOf(keep, 2, 3));
+        assertEquals(new ImageName(1, 1, 1), world.head.base(1).image());
+        world.submit(late);
+        world.readAll();
+        assertEquals(2, world.refused);
+        fail(1, Map.of(1, 0));
+        assertEquals(Set.of(new ImageName(1, 1, 1)), node(0).wanted().keySet());
+        recover();
+        assertTrue(runs(1, E));
+        settle();
+    }
+
+    /** A keeper holds the confirmed backup and two later ones. The log confirms the one in the middle, and the node fails. */
+    @Test
+    void aKeeperKeepsEveryBackupThatMayStillBeConfirmed() {
+        crossAndOfferABackup(1);
+        world.confirm(1);
+        world.readAll();
+        var keeper = node(2);
+        var confirmed = world.head.base(1).image();
+        var next = world.image(1, Set.of(2));
+        var last = world.image(1, Set.of(2));
+        assertTrue(keeper.keep(next));
+        assertTrue(keeper.keep(last));
+        assertTrue(keeper.kept(confirmed).isPresent());
+        assertTrue(keeper.kept(next.name()).isPresent());
+
+        world.submit(DirectNode.confirmation(next, Map.of(2, 0L)));
+        world.readAll();
+        assertTrue(keeper.kept(confirmed).isEmpty());
+        assertTrue(keeper.kept(last.name()).isPresent());
+        fail(1, Map.of(1, 4));
+        assertEquals(Set.of(next.name()), node(4).wanted().keySet());
+        recover();
+        assertTrue(runs(1, E));
+        settle();
+    }
+
+    /** The log refuses only what it knows. Here the keepers have failed, and no entry says so yet. Then the node fails as well. */
+    @ParameterizedTest
+    @ValueSource(ints = { 1, 2 })
+    void aConfirmationIsTakenAsLongAsTheLogKnowsNothingOfItsKeepersFailure(int keep) {
+        crossAndOfferABackup(keep);
+        firstOf(keep, 2, 3).forEach(world::crash);
+        world.confirm(1);
+        world.readAll();
+        assertEquals(0, world.refused);
+        assertEquals(firstOf(keep, 2, 3), world.head.base(1).keepers().keySet());
+        summaries(1, 0);
+        assertTrue(node(0).owed().isEmpty());
+
+        fail(1, Map.of(1, 4));
+        recover();
+        assertFalse(node(4).has(1), "nobody has the backup");
+        world.stopLost();
+        assertEquals(Set.of(1), world.head.stopped());
+    }
+
+    /** One of the two keepers is enough. */
+    @Test
+    void theOtherKeeperHasTheWholeBackup() {
+        crossAndOfferABackup(2);
+        world.crash(2);
+        world.confirm(1);
+        world.readAll();
+        summaries(1, 0);
+        assertTrue(node(0).owed().isEmpty());
+        world.takeOver(2, Map.of(2, 4));
+        fail(1, Map.of(1, 4));
+        recover();
+        assertTrue(runs(1, E));
+        settle();
+    }
+
+    /** Node 0 is back and has its region again, on a backup of its earlier run. It has made one with the same number that is not confirmed. */
+    @ParameterizedTest
+    @ValueSource(ints = { 1, 2 })
+    void aTakeoverTakesNoBackupOfAnotherRun(int keep) {
+        world = new DirectWorld(5, 1, keep, 1, Set.of());
+        world.populate(1);
+        for (int n : List.of(1, 0)) {
+            backup(n, firstOf(keep, 3, 2));
+        }
+        var base = world.head.base(0).image();
+        fail(0, Map.of(0, 1));
+        recover();
+        world.comeBack(0);
+        world.readAll();
+        fail(1, Map.of(0, 0, 1, 2));
+        recover();
+        NodeImage<String> other = null;
+        for (long i = 0; i < base.number(); i++) {
+            other = world.image(0, firstOf(keep, 3, 2));
+        }
+        assertEquals(new ImageName(0, 1, base.number()), other.name());
+        fail(0, Map.of(0, 4));
+        assertEquals(Set.of(base), node(4).wanted().keySet());
+        node(4).restore(other);
+        assertFalse(node(4).has(0), "that is another backup");
+        recover();
+        assertTrue(node(4).runs(0));
+    }
+
+    /** The confirmed backup has a higher number than the node has come to, but it is from its earlier run. */
+    @Test
+    void aRegionDoesNotLeaveWithABackupOfAnEarlierRun() {
+        world = new DirectWorld(5, 1, 1, 1, Set.of());
+        world.populate(1);
+        backup(1, 3);
+        for (int i = 0; i < 3; i++) {
+            backup(0, 3);
+        }
+        fail(0, Map.of(0, 1));
+        recover();
+        world.comeBack(0);
+        world.readAll();
+        fail(1, Map.of(0, 0, 1, 2));
+        recover();
+        assertEquals(0, world.head.base(0).image().run());
+        node(0).closeBorder(0);
+        assertFalse(node(0).mayLeave(0));
+        backup(0, 3);
+        assertTrue(node(0).mayLeave(0));
+    }
+
+    @Test
+    void aConfirmationHasTheAnswersOfAllKeepersThatTheBackupNames() {
+        var image = node(0).image(Set.of(1, 2));
+        assertThrows(IllegalArgumentException.class, () -> DirectNode.confirmation(image, Map.of(1, 0L)));
+        assertThrows(IllegalArgumentException.class, () -> DirectNode.confirmation(image, Map.of(1, 0L, 3, 0L)));
+    }
+
     // Regions without a backup
 
     /** Node n has region n alone, and one keeper. Node 0 and its keeper fail together. */
@@ -294,7 +550,11 @@ class DirectNodeTest {
     }
 
     private void backup(int n, int keeper) {
-        world.backup(n, Set.of(keeper));
+        backup(n, Set.of(keeper));
+    }
+
+    private void backup(int n, Set<Integer> keepers) {
+        world.backup(n, keepers);
         world.deliverBackup(n);
         world.confirm(n);
         world.readAll();
@@ -550,7 +810,7 @@ class DirectNodeTest {
         assertEquals(1, node(1).remembered(2));
         world.backup(0);
         world.deliverBackup(0);
-        var image = node(0).kept(new ImageName(0, world.head.base(0).image().number() + 1)).orElseThrow();
+        var image = node(0).kept(new ImageName(0, 0, world.head.base(0).image().number() + 1)).orElseThrow();
         assertTrue(node(1).keep(image));
         assertFalse(node(1).keep(of(world8, image)));
         world.confirm(0);
@@ -584,7 +844,7 @@ class DirectNodeTest {
         var first = world.head.base(0);
         world.backup(0);
         world.deliverBackup(0);
-        for (int keeper : first.keepers()) {
+        for (int keeper : first.keepers().keySet()) {
             assertTrue(node(keeper).kept(first.image()).isPresent());
         }
         world.confirm(0);
