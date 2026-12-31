@@ -76,7 +76,17 @@ public final class LocalWorld implements AutoCloseable {
         this.reaction = reaction;
         time = start;
         index = MotionIndex.octree(grid);
-        agenda = new Agenda<>(seed,start,this::resolve);
+        agenda = new Agenda<>(seed,start,this::resolve,LocalWorld::logicalKey);
+    }
+
+    // A duplicate's envelope must not give a competing strike another place in the draw.
+    private static Key logicalKey(Item<Action> item) {
+        var action = item.payload();
+        if (action.attempt()!=null)
+            return new Key(action.attempt().hunter(),item.phase(),action.attempt().ordinal());
+        if (action.birth()!=null)
+            return new Key(action.birth().parent(),item.phase(),action.birth().ordinal());
+        return item.key();
     }
 
     /** First decision delay 0 selects input-only rest. */
@@ -164,6 +174,8 @@ public final class LocalWorld implements AutoCloseable {
     }
 
     private void deadline(Agent a) {
+        // The check for an exhausted balance is already in this batch, even after a zero-credit meal.
+        if (a.energy.balance()==0) return;
         cancel(a,Type.STARVE);
         var due = a.energy.exhaustion();
         if (due!=Long.MAX_VALUE) timer(a,Type.STARVE,due,0);
@@ -240,7 +252,11 @@ public final class LocalWorld implements AutoCloseable {
         var others = index.radius(position,time,REACH).stream()
             .filter(h -> h.id().getValue()!=a.id)
             .map(h -> new Seen(h.id().getValue(),agents.get(h.id().getValue()).kind,h.position())).toList();
-        return new View(seed,a.decisions,time,new Seen(a.id,a.kind,position),leg(a.id).velocity(),others,grid);
+        return new View(seed,a.decisions,time,new Seen(a.id,a.kind,position),leg(a.id).velocity(),others,grid,satiated(a));
+    }
+
+    private boolean satiated(Agent a) {
+        return a.energy!=null && a.energy.balance() >= rules.satiatedEnergy()*Energy.SCALE;
     }
 
     private void decide(Agent a, Decision d) {
@@ -249,7 +265,7 @@ public final class LocalWorld implements AutoCloseable {
         cancel(a,Type.DECIDE);
         if (d.nextDelay()>0) timer(a,Type.DECIDE,time+d.nextDelay(),0);
         var prey = agents.get(d.track());
-        long track = a.kind==Kind.HUNTER && prey!=null && prey.kind==Kind.PREY ? d.track() : 0;
+        long track = a.kind==Kind.HUNTER && !satiated(a) && prey!=null && prey.kind==Kind.PREY ? d.track() : 0;
         if (track != a.track) {
             untrack(a);
             a.track = track;
@@ -268,6 +284,7 @@ public final class LocalWorld implements AutoCloseable {
     }
 
     private void replace(Agent a, Vec3 velocity, long duration) {
+        if (velocity.x()==0 && velocity.y()==0 && velocity.z()==0) velocity = STILL;
         var old = leg(a.id);
         var next = grid.clip(new Leg(at(a.id),velocity,time,Math.addExact(time,duration),
                                       Math.incrementExact(old.version()),old.frame()));
@@ -336,6 +353,7 @@ public final class LocalWorld implements AutoCloseable {
         meals++;
         a.energy = a.energy.meal(rules);
         deadline(a);
+        if (satiated(a)) untrack(a);
         fed.add(a.id);
         return "fed";
     }
@@ -353,8 +371,7 @@ public final class LocalWorld implements AutoCloseable {
         if (a.energy!=null ? !a.energy.eligible(rules,nearby) : !Energy.preyBirth(seed,a.id,ordinal,rules,nearby))
             return;
         long child = childId(a.id,++a.nextBirth);
-        if (agents.containsKey(child) || retired.contains(child) ||
-            reserved.values().stream().anyMatch(b -> b.child()==child)) throw new IllegalStateException("Child ID collision");
+        while (occupied(child)) child = child==Long.MAX_VALUE ? 1L<<62 : child+1;
         long share = a.energy==null ? 0 : a.energy.share();
         var birth = new Birth(a.id,a.nextBirth,child,a.kind,point,share,time+reaction);
         if (a.energy!=null) {
@@ -365,7 +382,12 @@ public final class LocalWorld implements AutoCloseable {
         schedule(a,child,birth.due(),new Action(Type.BORN,0,null,null,null,false,birth),false);
     }
 
-    private static long childId(long parent,long ordinal) {
+    private boolean occupied(long id) {
+        return agents.containsKey(id) || retired.contains(id)
+               || reserved.values().stream().anyMatch(b -> b.child()==id);
+    }
+
+    static long childId(long parent,long ordinal) {
         long x = parent + 0x9e3779b97f4a7c15L*ordinal;
         x = (x ^ (x >>> 30))*0xbf58476d1ce4e5b9L;
         x = (x ^ (x >>> 27))*0x94d049bb133111ebL;

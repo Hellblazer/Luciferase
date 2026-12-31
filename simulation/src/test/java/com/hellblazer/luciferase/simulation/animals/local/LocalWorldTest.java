@@ -80,10 +80,15 @@ class LocalWorldTest {
             w.add(2,Kind.PREY,new Vec3(16,10,10),0);
             w.runThrough(51);
             assertEquals(1,w.count(LocalWorld.Type.CONTACT));
+            var strike = w.pending().stream().filter(i -> i.payload().type()==LocalWorld.Type.STRIKE)
+                          .findFirst().orElseThrow().payload().attempt();
+            assertEquals(new Vec3(15,10,10),strike.point());
             w.push(1,52,2,new Vec3(100,0,0),200);
             w.runThrough(151);
             assertTrue(w.alive(2));
             assertEquals(0,w.meals());
+            assertEquals(Boolean.FALSE,w.results.get(strike));
+            assertTrue(w.settled.contains(strike));
         }
     }
 
@@ -102,6 +107,18 @@ class LocalWorldTest {
             assertTrue(w.alive(birth.child()));
             assertEquals(1,w.births());
             assertEquals(birth.share(),w.energy(birth.child()).balance());
+        }
+    }
+
+    @Test void zeroCreditCannotCancelDueStarvation() throws Exception {
+        var rules = new Ecology(150,.5f,0,1500000,2000000,1700000,0,0,45);
+        try (var w = new LocalWorld(GRID,42,rules,v -> new Decision(null,0,0,2))) {
+            w.add(1,Kind.HUNTER,P,1);
+            w.add(2,Kind.PREY,P,0);
+            w.energy(1,new Energy(101,1,0));
+            w.runThrough(101);
+            assertFalse(w.alive(1));
+            assertEquals(1,w.count(LocalWorld.Type.STARVE));
         }
     }
 
@@ -183,5 +200,63 @@ class LocalWorldTest {
 
     private static void add(LocalWorld w,int i) {
         w.add(i,i%5==0 ? Kind.HUNTER : Kind.PREY,new Vec3(10+3*i,12+i%3,8),1);
+    }
+
+    @Test void occupiedChildIdUsesFreshStableIdentity() throws Exception {
+        var rules = new Ecology(150,.5f,1,100,200,150,0,1,45);
+        try (var w = new LocalWorld(GRID,42,rules,v -> WAIT)) {
+            long occupied = LocalWorld.childId(1,1);
+            w.add(1,Kind.PREY,P,0);
+            w.add(occupied,Kind.OTHER,P,0);
+            w.runThrough(50);
+            long child = w.reservations().getFirst().child();
+            assertNotEquals(occupied,child);
+            w.runThrough(100);
+            assertTrue(w.alive(child));
+            assertTrue(w.alive(occupied));
+        }
+    }
+
+    @Test void satiatedHunterDoesNotCapture() throws Exception {
+        try (var w = world(Behaviour.demo())) {
+            w.add(1,Kind.HUNTER,P,1);
+            w.energy(1,Energy.hunter(1600000,Ecology.DEFAULT,0,true));
+            w.add(2,Kind.PREY,P,0);
+            w.runThrough(55);
+            assertTrue(w.alive(2));
+            assertEquals(0,w.count(LocalWorld.Type.STRIKE));
+        }
+    }
+
+    @Test void retryCannotReorderTheWinner() throws Exception {
+        Behaviour hunt = v -> new Decision(null,0,0,3);
+        try (var a = new LocalWorld(GRID,1,Ecology.DEFAULT,hunt);
+             var b = new LocalWorld(GRID,1,Ecology.DEFAULT,hunt)) {
+            for (var w : List.of(a,b)) {
+                w.add(1,Kind.HUNTER,P,1);
+                w.add(2,Kind.HUNTER,P,1);
+                w.add(3,Kind.PREY,P,0);
+                w.runThrough(2);
+            }
+            for (var item : b.pending()) {
+                if (item.payload().type()==LocalWorld.Type.STRIKE && item.payload().attempt().hunter()==1) {
+                    b.agenda.post(new Agenda.Item<>(item.time(),item.phase(),item.target(),
+                        new Agenda.Key(-1,item.phase(),1),item.payload()));
+                }
+            }
+            a.runThrough(101);
+            b.runThrough(101);
+            assertEquals(a.results,b.results);
+            assertEquals(a.energy(1),b.energy(1));
+        }
+    }
+
+    @Test void signedZeroIsStationary() throws Exception {
+        try (var w = world(v -> new Decision(new Vec3(-0.0,0,0),50,0,0))) {
+            w.add(1,Kind.HUNTER,P,1);
+            long resting = w.energy(1).rate();
+            w.runThrough(5);
+            assertEquals(resting,w.energy(1).rate());
+        }
     }
 }

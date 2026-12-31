@@ -14,6 +14,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.function.Consumer;
+import java.util.function.Function;
 
 /**
  * Local D8 admission and resolution. Prime-Mover owns the queue. The key index holds cancellation
@@ -84,13 +85,20 @@ public final class Agenda<T> implements AutoCloseable {
     private boolean closed;
 
     public Agenda(long seed, long start, Consumer<List<Item<T>>> resolve) {
+        this(seed,start,resolve,Item::key);
+    }
+
+    Agenda(long seed, long start, Consumer<List<Item<T>>> resolve, Function<Item<T>,Key> logical) {
         this.resolve = Objects.requireNonNull(resolve);
         controller.setStartTime(start);
         now = start;
         order = Comparator.comparingLong(Item<T>::time)
                           .thenComparingInt(Item::phase)
                           .thenComparingLong(Item::target)
-                          .thenComparingLong(item -> tie(seed, item.key()))
+                          .thenComparingLong(item -> tie(seed, logical.apply(item)))
+                          .thenComparingLong(item -> logical.apply(item).origin())
+                          .thenComparingInt(item -> logical.apply(item).purpose())
+                          .thenComparingLong(item -> logical.apply(item).occurrence())
                           .thenComparingLong(item -> item.key().origin())
                           .thenComparingInt(item -> item.key().purpose())
                           .thenComparingLong(item -> item.key().occurrence());

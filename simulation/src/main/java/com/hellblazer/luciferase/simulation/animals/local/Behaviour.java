@@ -14,7 +14,11 @@ public interface Behaviour {
     record Seen(long id, Kind kind, Vec3 position) {}
 
     /** Ordinal counts this animal's decisions. Time is in simulation milliseconds. */
-    record View(long seed, long ordinal, long time, Seen self, Vec3 velocity, List<Seen> neighbours, Grid grid) {
+    record View(long seed, long ordinal, long time, Seen self, Vec3 velocity, List<Seen> neighbours, Grid grid,
+                boolean satiated) {
+        public View(long seed,long ordinal,long time,Seen self,Vec3 velocity,List<Seen> neighbours,Grid grid) {
+            this(seed,ordinal,time,self,velocity,neighbours,grid,false);
+        }
         public View {
             neighbours = List.copyOf(neighbours);
         }
@@ -68,7 +72,7 @@ public interface Behaviour {
 
     private static Seen nearest(View view) {
         Kind kind = view.self().kind();
-        if (kind == Kind.OTHER) {
+        if (kind == Kind.OTHER || view.satiated()) {
             return null;
         }
         Kind opponent = kind == Kind.HUNTER ? Kind.PREY : Kind.HUNTER;
