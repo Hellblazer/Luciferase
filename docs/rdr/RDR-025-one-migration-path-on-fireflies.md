@@ -627,7 +627,7 @@ neither do its repeats and its answers.
 direct handover, and its rules are not repeated here. This document says what
 changes in its own parts and points to RDR-027 by heading. Every such pointer
 means the draft of 2026-12-31 that records the owner's decisions of that day, as
-it stands with the entry "Round five" in its revision history. It is called
+it stands with the entry "Round six" in its revision history. It is called
 "RDR-027's draft" below. It is not accepted, and it is not on main or on this
 branch: the file that the link opens there is an older version without these
 rules. This amendment lands together with the draft or after it. Until
@@ -2214,8 +2214,8 @@ The rules for a wait are those of an operator's command: a takeover keeps it. If
 the leader is evicted, whoever leads that takeover finishes the first as well.
 The refusal below four members (D9) does not apply to a takeover: the log
 decides it or does not. Note of 2026-12-31: the log needs its committee for
-that, as for every entry. Workers outside the group are never counted for it. A
-check of its own before a takeover is only proposed ("Fewer than four nodes").
+that, as for every entry. Workers outside the group are never counted for it. No
+further count is asked for ("Fewer than four nodes").
 
 Amended on 2026-12-31 (D4): the lease, the silent entries, the eviction, the
 leader and the entry that takes the regions over stand. No entity is reassigned
@@ -2256,7 +2256,8 @@ As built any backup will do if the run had called none confirmed. That goes. A
 region that still waits for the state of an earlier run ("When a machine dies")
 starts from the confirmed backup of that run, and needs the reports as well. A
 region for which no run has a confirmed backup is stopped, except during a load,
-when it is filled from the save ("Loading a world"). Which node hosts a stopped
+when it is filled from the save ("Loading a world"). RDR-027's draft has the
+same rule ("B. Reconcile on takeover", point 3). Which node hosts a stopped
 region meanwhile is not designed yet.
 
 Only the confirmed backup is usable, and the takeover entry names it (RDR-027's
@@ -2298,24 +2299,22 @@ tick is not below the confirmed one, also by one that is not confirmed. The
 arrival ends the wait without a check that the log has taken the confirmation
 ("Direct handover"). And the reports have to be matched by entity and handover
 number across all regions of the dead node and all the backups that they start
-from, because an entity can have gone from one region to another inside the node
-before it left. Today each region is filled by itself (`RegionStates.takeUp`),
-and the entry in the map of owners says which copy counts.
+from, as the draft and the pure logic of pull request 557 do, because an entity
+can have been in another region of the same node. Today each region is filled by
+itself (`RegionStates.takeUp`), and the entry in the map of owners says which
+copy counts.
 
-*What is kept from a dead run.* Required for direct handover (RDR-027's draft,
-"B. Reconcile on takeover"): the receivers keep what they have accepted from the
-dead run, and each new host keeps which copies it must not run and passes that
-on to its own successor, until every region that the takeover restored has a new
-confirmed backup. One region alone is not enough. An entity can be in the old
-backup of region X, have moved to Y inside the node and from there to Z. If Y's
-new host is confirmed first and Z forgets the entity, a second takeover of X
-would run it again. The usual conditions for forgetting hold beside this one. As
-built the maps already tell when the last region has stopped waiting for a run
-(`OwnershipMaps.names`), and `Backups.applied` keeps the old backup until then.
-The lists of the receivers and of the new hosts have to go by the same test,
-once an arrival rests on a confirmation that the maps have applied. A stopped
-region can hold all of this up without a limit, so what is kept is counted and
-the region that delays it is reported.
+*What is kept from a dead run.* The first form of the rules gives a number and
+the wait to every change of region, also inside a node ("Moving a region"). For
+it the two rules on forgetting under *Backups* below are enough, and nothing is
+kept for a dead run as such. RDR-027's draft ("B. Reconcile on takeover") asks
+for more only if entities one day go from region to region inside a node without
+a number. An entity can then be in the old backup of region X, have moved to Y
+inside the node and from there to Z. If Y's new host is confirmed first and Z
+forgets the entity, a second takeover of X would run it again. For that form the
+receivers would keep what they have accepted from the dead run, and the new
+hosts which copies they must not run, until every region that the takeover
+restored has a new confirmed backup.
 
 *Backups.* Once a second a node sends the state of all its entities, taken at
 one tick, to two other members, which keep the newest complete one in memory and
@@ -2338,8 +2337,7 @@ sending, with their handover versions. The leader uses it by these rules:
 Replaced on 2026-12-31 (D4). A backup then also holds, for each region, what it
 has handed over and not settled, what it has accepted, and for each ordered pair
 of regions the numbers sent and received. By RDR-027's draft ("B. Reconcile on
-takeover", point 2) two rules say how long, and after a takeover "What is kept
-from a dead run" above comes on top:
+takeover", point 2) two rules say how long:
 
 - An accepted entry stays until a confirmed backup of the sender was taken after
   the departure and no longer owes the entity. No backup from which the sender's
@@ -2747,8 +2745,8 @@ is accepted. That a move needs four members stays (owner, 2026-12-31; "Fewer
 than four nodes"). For the steps above it means:
 
 - *Step 1.* While a border is closed, each crossing of it is a handover, also
-  between two regions of one machine. What a crossing inside a machine needs at
-  other times is open (below).
+  between two regions of one machine. What a crossing inside a machine needs
+  at other times is under "Open" below.
 - *Step 2.* The machine waits until a backup taken after step 1 is confirmed. It
   waits for no single entity, because what is not settled goes with the region
   (rule 3). So a busy border does not hold the move up. The same is meant for a
@@ -2805,19 +2803,23 @@ has no number, no entry in the log and no wait (`RunRule.java:143`,
 `OwnershipNode.java:825`). Agreed between the three projects on 2026-12-31 by
 message: the pure logic starts with every change of region as a numbered
 handover with the wait for a confirmed backup, also inside a node, because that
-form needs no further rule in the model. To exempt moves inside a node from the
+form needs no further rule in the model. RDR-027's draft has it so for its first
+trial, and so has the pure logic of pull request 557, a draft whose code is in
+the test sources and is used by no node. To exempt moves inside a node from the
 wait is a separate, later step. By the messages of the model's authors it needs
 two rules: a region leaves its node only after a confirmed backup that was taken
 after its border had closed, and one entry in the log fences all regions of a
-dead node. The pages of the model that were kept have neither form. As built one
-takeover entry already takes all regions of a dead run.
+dead node. The pages of the model that were kept have neither form. Moves
+without a number are a further form, which also needs "What is kept from a dead
+run" ("Taking over a dead node's entities"). As built one takeover entry already
+takes all regions of a dead run.
 
 This differs from today's code and has a cost. An entity that has gone from one
 region of a node to the next could not go on to a third before the next
 confirmed backup, up to about 2 seconds, and would stand still at L. The owner
 has not been asked about that, and no code of the node is to ship with it before
-he is. RDR-027's draft leaves these moves out of its first trial and compares
-two forms without the wait ("Failure comparison and shared rules").
+he is. RDR-027's draft says the same, and names the two forms without the wait
+as later comparisons ("Failure comparison and shared rules").
 
 As built (`RegionsToGive`, `OwnershipNode`), with what the steps leave open:
 
@@ -3083,9 +3085,8 @@ recovery") has the rules for the cut. For this document they mean:
   given out ("Deferred creation"). For strict regions it holds both phase
   boundaries, the original slot of each promise with its mapping to a new stream
   and slot, the evidence of what has been put in, the phase commits, and the
-  effects and promises ("Strict execution"). What is kept from a dead run
-  ("Taking over a dead node's entities") is in the part too. Evidence that an
-  unfinished save still needs stays in the part after it has been acknowledged.
+  effects and promises ("Strict execution"). Evidence that an unfinished save
+  still needs stays in the part after it has been acknowledged.
 - *Putting it together.* The epochs are checked. An entity counts from the part
   that has it under the highest number. One that has left a part and is in no
   other is taken from what its source owes. A save that does not match is
@@ -3105,17 +3106,135 @@ comes before the mark, and a receiver writes its part and sends its report with
 the new mark. The new host holds the report until it has written its own part,
 and cannot write that without the report.
 
-The draft has a candidate for a rule, not checked yet. A save is given up if a
-takeover is still being reconciled at the mark, or if a part that it needs is
-lost. Nobody writes a part later in place of a dead node. What was held for that
-mark only is released, reports that come later among it, and nothing that is
-owed is cleared by this. The save before it stays the last complete one, and a
-new mark is taken after the recovery. For the classes: `WorldCut` as built
-already calls a cut incomplete if a node that hosts a region at the mark has
-written no part, or if the region still waits for a backup. What is missing is
-an end for each mark, whole or given up, that all nodes learn of without waiting
-for a held message. As built a node hands on its part and hears no more of the
-save (`OwnershipNode`, `saved`).
+There is a candidate for a rule, a first cut agreed between the three projects
+on 2026-12-31 by message. No complete run of a model has checked it, and it
+stays open. RDR-027's draft carries it in "Saves and recovery". A mark is
+refused if it finds a takeover that is not reconciled yet, if a part that it
+needs is lost, or if seals do not match. It then has one result, which nothing
+changes and which all nodes learn. The refusal goes its own way and waits for no
+part. After it no report is held for that mark any more, a part that comes late
+cannot take the place of the last good save, and a new mark is taken after the
+recovery. Nothing that is owed is cleared by a refusal.
+
+What there is today, read in the code on 2026-12-31:
+
+- *How a save begins.* With a batch in the log whose `mark` is SAVE or STOP
+  (`Batch.Mark`, `Batch.java:43`). The mark has the name of that batch and its
+  height. `OwnershipMaps.applyMark` (`:185-196`) gives it no effect while a
+  world is being loaded. Each node whose run is open at that place makes its
+  part while it applies the batch, and hands it to its program
+  (`OwnershipNode.marked`, `:1278-1298`), which writes it to its own disk
+  (`AnimalSaves.write`, `:68-86`).
+- *Who puts it together.* No node. The operator copies the parts of all nodes
+  into one folder and runs `animal-node complete`
+  (`AnimalNodeMain.java:220-243`), which calls `ClusterSaveFiles.complete`
+  (`:99-134`) and through it `WorldCut.of`. The save is complete when the
+  manifest `world.pb` is written, as the last file
+  (`WorldSaveFiles.java:60-76`).
+- *How a mark fails.* Nothing records it. `complete` returns what is missing or
+  throws, the program prints that and exits with 1, and the next call tries
+  again. The maps, their checkpoint and the log have no record of the result of
+  a mark, good or bad. `Batch.Mark.GO_ON` ends the standstill and says nothing
+  of a save. The file `stopped` says that one node has written its part. A node
+  forgets that it asked for a mark when the mark is applied (`:1282`), and
+  `SaveTimer` counts from there, so the next mark comes after the interval
+  whatever became of this one.
+- *A node that was away.* It learns of the marks and of no result, since there
+  is none. One that was only cut off reads the blocks that it missed. At a mark
+  that lies before the entry that ended its run it still writes its part, late.
+  One that starts again reads the old blocks before its new run is open, and
+  writes no part for the marks in them. One that gets a checkpoint in place of
+  blocks (`OwnershipNode.restore`, `:1327-1348`) does not even learn that there
+  was a mark.
+- *A late part.* It cannot harm a complete save. Each mark has a folder of its
+  own, named by height and batch (`ClusterSaveFiles.write`, `:65-91`), files are
+  replaced whole (`SafeFiles.replace`), and a save is read from its manifest
+  without the nodes' parts. But a late part can make an old mark whole, at any
+  later time. Today that is right, as the part is what the node had at the mark.
+  With the candidate the mark may have been refused by then, and nothing would
+  keep `complete` from making a save of it, nor `newest`, which only tests call
+  so far, from taking it for the last one if no higher mark is whole. The
+  operator names the save that a new world starts from, and nothing would warn
+  him.
+- *What is held at a mark.* Nothing. The part is made in the same step in which
+  the mark is applied, under the lock of the log, and no message carries a mark.
+  What the node keeps back is a state that comes before its own log has the
+  move. It is kept by its version or epoch until the maps show that move
+  (`HandoverStates.receive`, `:245`; `RegionStates.receive`, `:165`). That is
+  enough as long as the log orders every crossing.
+
+So the end that a mark lacks is this: neither the log nor the maps nor the
+folder has a place for "refused", and "complete" stands only in the folder where
+someone put the parts together. No node learns either.
+
+Two of the three reasons for a refusal can be found from what a part holds
+today. A lost part shows as `WorldCut.Missing`: the maps at the mark, equal in
+all parts, are the fixed list of regions, hosts and epochs that the draft asks
+for. The course above in which the sender's node dies without a part is refused
+by that already. But it only stays incomplete, and nobody can tell a lost part
+from a late one. For that the draft allows a time limit. A takeover before the
+mark shows in the maps as a region that waits for a backup
+(`Hosting.Wait.held`). `WorldCut` does not refuse it by that: once the new host
+has the backup, its part has the region, reconciled or not, and the cut counts
+as whole. Since all nodes have the same maps at the mark, each could refuse
+there by itself, without a message. The wait in the maps ends only with a
+confirmed backup of the new host, later than the reconciliation, so this would
+refuse some marks that could have been good. The third reason, seals and lists
+that do not match, has nothing in the part to go by.
+
+The lock-up above comes from a part that waits. If a node makes its part or
+refuses while it applies the mark, as it makes the part today, a message that is
+held for the mark is free as soon as the receiver's own log is there. The save
+is refused, and the reports go on. Two things have to hold: a node never stops
+applying its log for a mark, and a refusal that a node learns of before its log
+is there frees what it holds, with what comes later under the same mark.
+
+What the candidate needs, class by class. The candidate requires all of it, and
+none of it is designed in detail:
+
+- `Batch`, `ownership.proto`, `OwnershipMaps`: an entry with the result of a
+  mark, named by the mark, complete or refused. The first one counts and later
+  ones have no effect. The maps and their checkpoint keep the open mark and the
+  last results, so that a node that comes back, or a worker that connects again,
+  reads them with the log. That the result stands in the log is this document's
+  proposal; the draft leaves the place open. This is a new `format`.
+- `OwnershipNode`: the check for a takeover at the mark, no part for a refused
+  mark, the hold of messages by mark and what ends it, and a word to the program
+  about the result. Today `saved` is all it hears.
+- The messages between regions: the latest mark that the sender has recorded, on
+  receipts and reports too. A refusal goes to the peers beside these messages,
+  never behind a held one.
+- `SaveTimer`, `SubmitRule`: one open mark at a time, as the draft wants at
+  first. Today a node waits only for its own undecided mark
+  (`SubmitRule.java:694`), and marks of two nodes may stand side by side. The
+  next mark waits for the result of the last and for the end of the recovery.
+- `Backup`, `RegionState`, `SavePart` and the file format of a part: the
+  numbers, both lists, the creations and, where they are used, the seals. Also
+  the number of the load, by which a part of another load is known.
+- `WorldCut`: a finding for parts that disagree, beside `Missing`; the check of
+  the lists; no snapshot from the map.
+- `ClusterSaveFiles`, `WorldSaveFiles`: the result beside the parts, because the
+  log is left behind when a new world starts from the save. `complete` and
+  `newest` pass over a refused mark. A program that puts parts together outside
+  the nodes, as today, needs a way to get its result into the log. What counts
+  if folder and log differ after a crash is open. A saved world has regions and
+  entities only (`world.proto`), so what is owed has to be resolved when the
+  parts are put together, or the format needs a place for it.
+- `SaveRetention`: `clear` never deletes the newest twelve whole saves, and
+  deletes a mark that did not become one only when a whole save is more than 24
+  hours newer. That stands. `clearOwn` has to learn which mark was the last
+  complete one, and may drop the part of a refused mark.
+
+The draft also has a table of cases that a check of saves has to pass ("Saves
+and recovery"). Against `WorldCut` as built: the first, a sender that dies
+without a part, is refused, but without a final result. The second, a takeover
+before the mark, is refused only while the new host has not taken the backup up.
+The third, a receipt or a summary that crosses the mark, and the fifth, a retry
+under a new number, cannot be seen at all, since a part has no lists and no
+numbers. The fourth, a refusal against late parts, a node that comes back or a
+new start of the assembler, fails: there is no refusal. A new start of the
+assembler alone does no harm today, because it makes the same save from the same
+parts.
 
 What stands is how a save is loaded: what is owed is matched by the entity and
 the number of its handover, and never by its number in the stream.
@@ -3123,13 +3242,13 @@ the number of its handover, and never by its number in the stream.
 The draft names the values that `WorldCut` has to check. Where slots are
 recorded one by one, a slot is buffered, put in, carried over to a new number,
 or closed without use; the first trial with fixed regions does without such
-records and without seals. A creation is reserved, delivered or retired
-("Reconciling a failed sender"). Parts that contradict each other in these are
-refused, and so is a save in which only one end has recorded the seal of a
-stream. For a promise an original slot counts as done only with the evidence
-that this input was put in, directly or through the mapping, and all others are
-still open after a load. `WorldCut.Missing` can name only a state that is not
-there. Parts that disagree need a finding of their own.
+records and without seals, and has no saves. A creation is reserved, delivered
+or retired ("Reconciling a failed sender"). Parts that contradict each other in
+these are refused, and so is a save in which only one end has recorded the seal
+of a stream. For a promise an original slot counts as done only with the
+evidence that this input was put in, directly or through the mapping, and all
+others are still open after a load. `WorldCut.Missing` can name only a state
+that is not there. Parts that disagree need a finding of their own.
 
 `WorldCut` as built does not see such a fault. `isComplete` looks only at
 missing states, and no main code reads `repeated`. An entity that crossed
@@ -3297,14 +3416,14 @@ As built `SubmitRule` asks for four in CHOAM's membership and in the view before
 it proposes a move, of an entity as of a region. For entities that check goes
 with the move. For regions it stays. RDR-027's draft ("Workers outside the
 group") proposes both counts, four seated in the committee and four present in
-the control group's own view, for moves of regions, for takeovers and for fewer
-keepers. The second count is there because a committee can stay seated after a
-member is lost. That was measured on Delos 0.5.1 (E3) and not again since. It is
-proposed and not designed: a worker outside the group has no such view, and who
-gives it to the worker is open. The gate is a candidate. For takeovers the
-proposal needs care. Where the nodes are members themselves, as today, a group
-of four that loses one has a view of three, and the check would hold up the
-takeover of that node. As built no takeover is refused for that.
+the control group's own view, for the planned move of a region and for a
+confirmation with fewer keepers. The second count is there because a committee
+can stay seated after a member is lost. That was measured on Delos 0.5.1 (E3)
+and not again since. It is proposed and not designed: a worker outside the group
+has no such view, and who gives it to the worker is open. The gate is a
+candidate. A takeover is left out: a group of four that loses one has a view of
+three, and the check would hold up the takeover of that very node. As built no
+takeover is refused for that either.
 
 A world without a log is not affected: it has no placement map to hand over by,
 and no transfers. The text above and below on refused transfers of entities
@@ -4247,13 +4366,13 @@ What changes in the classes that are built, checked in the code on 2026-12-31:
 | Class | As built | With direct handover |
 |---|---|---|
 | `OwnershipNode.decide` | Collects the entities that have crossed and those that are to be removed, and gives them to `SubmitRule` | Crossings and removals no longer pass through it. It goes on submitting takeovers, the confirmed backup, moves of regions, marks, silent entries and batches that renew the lease |
-| `RunRule`, `SubmitRule` | The limit L holds only while a move is undecided. A move of an entity or a region needs four members and a target in the view | L holds without a move, also at a boundary without a live host. The rules for single entities go, those for regions stay. For the move of a region the check counts members of the log's committee and no worker. RDR-027's draft proposes a second count in the control group's view, and both also for takeovers and for fewer keepers ("Fewer than four nodes") |
-| `Takeovers.of`, `OwnershipMaps` | A takeover without a usable backup is made and applied | It is neither made nor applied. An entry stops the regions. Only the confirmed backup is taken, where a tick at or above it is enough today. The maps check the keepers of a confirmation, and take the arrival of a region only on a confirmation that they have applied. With a usable backup the new host first settles what the dead node had open, and a second takeover does so again, for each region from the backup that its own wait names. What is kept from a dead run stays until no region waits for that run any more (RDR-027's draft, "B. Reconcile on takeover", "Reconciling a failed sender") |
+| `RunRule`, `SubmitRule` | The limit L holds only while a move is undecided. A move of an entity or a region needs four members and a target in the view | L holds without a move, also at a boundary without a live host. The rules for single entities go, those for regions stay. For the move of a region the check counts members of the log's committee and no worker. RDR-027's draft proposes a second count in the control group's view, and both also for fewer keepers. A takeover needs neither count ("Fewer than four nodes") |
+| `Takeovers.of`, `OwnershipMaps` | A takeover without a usable backup is made and applied | It is neither made nor applied. An entry stops the regions. Only the confirmed backup is taken, where a tick at or above it is enough today. The maps check the keepers of a confirmation, and take the arrival of a region only on a confirmation that they have applied. With a usable backup the new host first settles what the dead node had open, and a second takeover does so again, for each region from the backup that its own wait names. (RDR-027's draft, "B. Reconcile on takeover", "Reconciling a failed sender") |
 | `Backups.forTakeover` | The search ends when all members of the view have answered, or after one to five seconds, and its result stays. It asks all members of the leader's view, since nothing names the keepers | The search goes on until the confirmed backup is found or the regions are given up. It asks the keepers that the confirmed entry names, for that backup by its name, and for a region that has moved also its old node ("Taking over a dead node's entities") |
 | `Backups`, `Backup` | One backup for a node and run. `Backups.keepers(node, view)` takes up to two other members of the node's own view for each one. It is confirmed when all of these have answered, and `SubmitRule.Confirmed.of(backup)` goes into the next batch with the backup's tick and height, without the keepers | The same, with the number of keepers as a setting. The confirmation names the keepers, the log checks them, a node may replace a silent one for new backups, and a keeper holds the confirmed backup until the log confirms the next ("Direct handover"). Each region adds its two lists, numbers and gaps, with the count of the numbers given and those still owed, and what RDR-027's draft names under "Reconciling a failed sender" and "Deferred creation" |
-| `WorldCut` | Puts regions together, and takes one that no part has from the snapshot in the map. It calls a cut whole although an entity that crossed directly is missing or there twice | Reads epochs, numbers, seals, mappings, both lists, the records of creations and, for strict regions, the promise slots (RDR-027's draft, "Saves and recovery"), takes nothing from a map of entities, and refuses parts that do not match, a seal that only one end has among them. When a save is given up is open, and each mark needs an end that all nodes learn of ("Saving a world") |
+| `WorldCut` | Puts regions together, and takes one that no part has from the snapshot in the map. It calls a cut whole although an entity that crossed directly is missing or there twice | Reads epochs, numbers, seals, mappings, both lists, the records of creations and, for strict regions, the promise slots (RDR-027's draft, "Saves and recovery"), takes nothing from a map of entities, and refuses parts that do not match, a seal that only one end has among them. It says apart what is missing and what disagrees, and refuses a mark that finds a takeover not reconciled. The result of each mark, complete or refused, has to be recorded where all nodes read it. All of this is a candidate and open ("Saving a world") |
 | `StartMode.RESUME`, `OwnershipNode.attach` | After a stop of all nodes the nodes resume the old log. Nothing asks for a save | The mode stays for a node that comes back while others run. After a stop of all nodes a new log starts from the last complete save, with a new load number |
-| `SaveRetention` | `clear` counts only whole saves. `clearOwn` deletes a node's own parts by age, without knowing which saves became whole | A part of the last complete save stays until a newer one has been put together and checked |
+| `SaveRetention` | `clear` counts only whole saves. `clearOwn` deletes a node's own parts by age, without knowing which saves became whole | `clear` stands. `clearOwn` keeps the part of the last complete save until a newer one has been put together and checked, for which it needs the result of each mark ("Saving a world") |
 | `CreatedEntities` | Makes identifiers. It asks the ownership map before it makes one, and the map and the outbox before it forgets one | Stays. These questions go, and what it holds follows what the regions hold. After a takeover see RDR-027's draft, "Deferred creation" |
 
 What a model has to cover before the logic is trusted: moves of regions between
@@ -4264,10 +4383,10 @@ the limits given under "How a handover survives a crash". How far it supports
 the rules for a region that moves is under "Moving a region".
 
 Still to be covered: two keepers for each backup when regions move, with the new
-stream at one and reports from all regions; moves between regions of one node
-and the closed border; saves, which are open again ("Saving a world"); and
-splits and joins. RDR-027's draft takes fixed regions first, so the moves come
-last.
+stream at one and reports from all regions; moves between regions of one node,
+with the wait and without, and the closed border; saves, which are open again
+("Saving a world"); and splits and joins. RDR-027's draft takes fixed regions
+first, so the moves come last.
 
 What the owner is still asked:
 
