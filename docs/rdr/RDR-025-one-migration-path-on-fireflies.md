@@ -1067,7 +1067,9 @@ run. As built the node installs a moved state only for a region that the maps
 give to it in its present run, with a wait that names that sender, run and
 epoch (`RegionStates.takeUp` and `useful`, read at `d05298e77`), so the entry
 that stops a region has to take the region and its wait out of the maps, and
-then a state on its way matches nothing. The stop entry is not built, moves of
+then a state on its way matches nothing. A stop that leaves host and epoch
+in the maps and only marks the region is not enough: the state would still
+match. The stop entry is not built, moves of
 regions are not built on direct handover, and the model's run with the rule is
 not finished. The owner's decision on the stop rule is not touched by this; it
 concerns later work on moves, not the first code with fixed regions.
