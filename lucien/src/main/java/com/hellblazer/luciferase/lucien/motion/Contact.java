@@ -54,7 +54,7 @@ public record Contact(long interactionId, Leg observer, Leg target, double time,
                         due++;
                     }
                     return Optional.of(new Contact(interactionId, observer, target, time, due,
-                                                   observer.at(time), target.at(time)));
+                                                   position(observer, instant), position(target, instant)));
                 }
             }
             lo = hi;
@@ -71,13 +71,19 @@ public record Contact(long interactionId, Leg observer, Leg target, double time,
         if (leg.stop() == null) {
             return end;
         }
-        var stop = new BigDecimal(leg.stop().time());
+        var stop = leg.stopInstant();
         return stop.compareTo(lo) > 0 ? stop.min(end) : end;
     }
 
     private static boolean stopped(Leg leg, BigDecimal time) {
         return time.compareTo(BigDecimal.valueOf(leg.end())) >= 0
-            || (leg.stop() != null && time.compareTo(new BigDecimal(leg.stop().time())) >= 0);
+            || (leg.stop() != null && time.compareTo(leg.stopInstant()) >= 0);
+    }
+
+    private static Vec3 position(Leg leg, BigDecimal time) {
+        return new Vec3(scaledPosition(leg, 0, time).movePointLeft(3).doubleValue(),
+                        scaledPosition(leg, 1, time).movePointLeft(3).doubleValue(),
+                        scaledPosition(leg, 2, time).movePointLeft(3).doubleValue());
     }
 
     // Keep positions scaled by 1000. Rounding a non-integral restart position can move

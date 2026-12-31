@@ -88,7 +88,7 @@ class MotionIndexTest {
         input.keySet().removeIf(key -> {
             if (key.getValue()%2 != 0) return false;
             index.remove(key);
-            assertFalse(index.filedAt(key,0));
+            assertFalse(index.contains(key));
             return true;
         });
         assertQueries(index,input,1000);

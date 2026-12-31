@@ -115,122 +115,100 @@ public record Grid(Vec3 min, double side, int depth) {
         return OptionalLong.of(hi);
     }
 
-    /** Stop at the first world face. Retain the actual hit for sweeps before the rounded deadline. */
+    /** Stop at the first outward face, including a hit hidden by rounding the endpoint. */
     public Leg clip(Leg leg) {
-        key(leg.origin());
-        var endpoint = leg.at(leg.end());
-        if (leg.stop() != null) {
-            key(endpoint);
-            for (int i = 0; i < 3; i++) {
-                double v = leg.velocity().axis(i);
-                if ((v > 0 && endpoint.axis(i) == max().axis(i)) ||
-                    (v < 0 && endpoint.axis(i) == min.axis(i))) {
-                    return leg;
-                }
-            }
-            throw new IllegalArgumentException("wall stop is not on an outward world face");
-        }
-        double elapsed = Double.POSITIVE_INFINITY;
-        int hit = -1;
-        double boundary = 0;
-        for (int axis = 0; axis < 3; axis++) {
-            double limit = Math.clamp(endpoint.axis(axis), min.axis(axis), max().axis(axis));
-            if (endpoint.axis(axis) != limit) {
-                double dt = (limit - leg.origin().axis(axis)) * 1000 / leg.velocity().axis(axis);
-                if (dt < elapsed) {
-                    elapsed = dt;
-                    hit = axis;
-                    boundary = limit;
-                }
-            }
-        }
-        if (hit < 0) {
+        var hit = firstWall(leg);
+        if (hit == null) {
             return leg;
         }
-        double time = leg.start() + elapsed;
-        var point = leg.at(time);
-        double[] p = new double[3];
-        for (int axis = 0; axis < 3; axis++) {
-            p[axis] = Math.clamp(point.axis(axis), min.axis(axis), max().axis(axis));
-        }
-        p[hit] = boundary;
-        var stop = new Leg.Stop(time, new Vec3(p[0], p[1], p[2]));
-        return new Leg(leg.origin(), leg.velocity(), leg.start(), (long) Math.ceil(time), leg.version(), leg.frame(), stop);
+        var stop = hit.stop(leg.origin(), leg.velocity(), leg.start());
+        return new Leg(leg.origin(), leg.velocity(), leg.start(), leg.start() + hit.ceil(), leg.version(),
+                       leg.frame(), stop);
     }
 
-    /** Reject any intermediate owner that would be invisible at millisecond resolution. */
-    public void checkRoute(Leg leg, LongUnaryOperator owner) {
-        if (leg.stop() != null) {
-            clip(leg);
-        }
-        long t = leg.start();
-        while (true) {
-            var next = firstExit(leg, t);
-            if (next.isEmpty()) {
-                return;
+    private Leg.Crossing firstWall(Leg leg) {
+        key(leg.origin());
+        var duration = Leg.Crossing.duration(leg.end() - leg.start());
+        Leg.Crossing first = null;
+        for (int i = 0; i < 3; i++) {
+            double speed = leg.velocity().axis(i);
+            if (speed == 0) {
+                continue;
             }
-            t = next.getAsLong();
-            checkQuantum(leg, t, owner);
+            double face = speed > 0 ? max().axis(i) : min.axis(i);
+            var hit = new Leg.Crossing(leg.origin().axis(i), face, speed);
+            if (hit.compareTo(duration) <= 0 && (first == null || hit.compareTo(first) < 0)) {
+                first = hit;
+            }
         }
+        if (leg.stop() != null && (first == null || first.ceil() != leg.end() - leg.start() ||
+            !first.stop(leg.origin(), leg.velocity(), leg.start()).equals(leg.stop()))) {
+            throw new IllegalArgumentException("stop does not match first outward world face");
+        }
+        return first;
     }
 
-    // The segment moves monotonically on each axis. At a simultaneous crossing, decreasing
-    // axes change cell on the face itself, increasing axes immediately afterwards.
-    private void checkQuantum(Leg leg, long t, LongUnaryOperator owner) {
-        long first = key(leg.at(t - 1));
-        long last = key(leg.at(t));
-        int[] current = indices(first);
-        int[] goal = indices(last);
-        long initial = owner.applyAsLong(first);
-        long destination = owner.applyAsLong(last);
-        boolean departed = false;
+    /** Walk the physical segment face by face and check that each owner is visible on the simulation clock. */
+    public void checkRoute(Leg leg, LongUnaryOperator owner) {
+        var duration = Leg.Crossing.duration(leg.end() - leg.start());
+        var wall = firstWall(leg);
+        if (leg.stop() == null && wall != null && wall.compareTo(duration) < 0) {
+            throw new IllegalArgumentException("clip leg before checking route");
+        }
+        var limit = wall == null ? duration : wall;
+        long initial = key(leg.origin());
+        int[] cell = indices(initial);
+        long region = owner.applyAsLong(initial);
+        long visible = leg.start();
         while (true) {
-            Fraction earliest = null;
+            Leg.Crossing earliest = null;
             int axes = 0;
             for (int i = 0; i < 3; i++) {
-                if (current[i] == goal[i]) {
+                double speed = leg.velocity().axis(i);
+                if (speed == 0) {
                     continue;
                 }
-                double plane = face(i, current[i] < goal[i] ? current[i] + 1 : current[i]);
-                // The sampled endpoints bound which faces to visit. Their rounded
-                // difference loses the crossing order, especially after a wall clip.
-                var crossing = new Fraction(leg.origin().axis(i), plane, leg.velocity().axis(i));
-                int order = earliest == null ? -1 : crossing.compareTo(earliest);
-                if (order < 0) {
+                int next = speed > 0 ? cell[i] + 1 : cell[i];
+                if (next == 0 || next == (1 << depth)) {
+                    continue;
+                }
+                var crossing = new Leg.Crossing(leg.origin().axis(i), face(i, next), speed);
+                int order = crossing.compareTo(limit);
+                // Lower coordinates own the face. A positive step needs travel beyond it.
+                if (order > 0 || (order == 0 && speed > 0)) {
+                    continue;
+                }
+                int rank = earliest == null ? -1 : crossing.compareTo(earliest);
+                if (rank < 0) {
                     earliest = crossing;
                     axes = 1 << i;
-                } else if (order == 0) {
+                } else if (rank == 0) {
                     axes |= 1 << i;
                 }
             }
-            if (axes == 0) {
+            if (earliest == null) {
+                if (owner.applyAsLong(key(leg.at(leg.end()))) != region) {
+                    throw new IllegalArgumentException("rounded endpoint changes owner");
+                }
                 return;
             }
+            // Resolve all axes entering on the face together, then all entering just after.
             for (int direction = -1; direction <= 1; direction += 2) {
                 for (int i = 0; i < 3; i++) {
-                    if ((axes & (1 << i)) != 0 && Integer.compare(goal[i], current[i]) == direction) {
-                        current[i] += direction;
+                    if ((axes & (1 << i)) != 0 && Math.signum(leg.velocity().axis(i)) == direction) {
+                        cell[i] += direction;
                     }
                 }
-                long region = owner.applyAsLong(MortonCurve.encode(current[0], current[1], current[2]));
-                departed |= region != initial;
-                if (departed && region != destination) {
-                    throw new IllegalArgumentException("one millisecond skips an intermediate owner");
+                long next = owner.applyAsLong(MortonCurve.encode(cell[0], cell[1], cell[2]));
+                if (next != region) {
+                    long due = leg.start() + (direction < 0 ? earliest.ceil() : earliest.floor() + 1);
+                    if (due <= visible || owner.applyAsLong(key(leg.at(due))) != next) {
+                        throw new IllegalArgumentException("one millisecond skips an intermediate owner");
+                    }
+                    region = next;
+                    visible = due;
                 }
             }
-        }
-    }
-
-    // Exact products distinguish arbitrarily thin corner transits from coincident faces.
-    private record Fraction(BigDecimal numerator, BigDecimal denominator) implements Comparable<Fraction> {
-        Fraction(double start, double plane, double velocity) {
-            this(new BigDecimal(plane).subtract(new BigDecimal(start)).abs(),
-                 new BigDecimal(velocity).abs());
-        }
-
-        @Override
-        public int compareTo(Fraction other) {
-            return numerator.multiply(other.denominator).compareTo(other.numerator.multiply(denominator));
         }
     }
 }

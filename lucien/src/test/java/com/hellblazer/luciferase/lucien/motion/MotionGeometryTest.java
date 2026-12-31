@@ -86,6 +86,59 @@ class MotionGeometryTest {
     }
 
     @Test
+    void translatedGridFindsOwnersMissingFromRoundedSamples() {
+        double m = 0x1p50;
+        var grid = new Grid(new Vec3(m, m, m), 8, 3);
+        var route = leg(new Vec3(m + .75, m, m), new Vec3(350, 1200, 0), 2);
+        assertEquals(2, grid.key(route.at(1)));
+        assertThrows(IllegalArgumentException.class, () -> grid.checkRoute(route, key -> key == 1 ? 1 : 0));
+        // Even when no sample leaves the initial cell, the last fraction of the path may do so.
+        var shortRoute = leg(route.origin(), new Vec3(350, 0, 0), 1);
+        assertEquals(0, grid.key(shortRoute.at(1)));
+        assertThrows(IllegalArgumentException.class, () -> grid.checkRoute(shortRoute, key -> key));
+        grid.checkRoute(route, key -> 1);
+    }
+
+    @Test
+    void roundedWallCoordinateIsNotProofOfImpact() {
+        double m = 0x1p50;
+        var grid = new Grid(new Vec3(m, m, m), 8, 3);
+        var origin = new Vec3(m + 7.75, m, m);
+        var velocity = new Vec3(150, 0, 0);
+        var stop = new Leg.Stop(1, grid.max().minus(new Vec3(0, 8, 8)));
+        assertThrows(IllegalArgumentException.class,
+                     () -> grid.clip(new Leg(origin, velocity, 0, 1, 1, List.of(), stop)));
+        assertNull(grid.clip(leg(origin, velocity, 1)).stop());
+        var real = grid.clip(leg(origin, velocity, 2));
+        assertEquals(2, real.end());
+        assertEquals(5d / 3, real.stop().time());
+        assertEquals(real, grid.clip(real));
+    }
+
+    @Test
+    void wallStopUsesRelativeElapsedEvenWhenAbsoluteTimeLosesTheFraction() {
+        long start = 1_000_000_000_000L;
+        var wall = new Vec3(8, 0, 0);
+        var velocity = new Vec3(1, 1e8, 0);
+        assertThrows(IllegalArgumentException.class,
+                     () -> new Leg(wall, velocity, start, start, 1, List.of(),
+                                   new Leg.Stop(start, new Vec3(8, 4, 0))));
+        var atWall = GRID.clip(new Leg(wall, velocity, start, start + 1, 1, List.of()));
+        assertEquals(start, atWall.end());
+        assertEquals(wall, atWall.at(start));
+        var origin = new Vec3(7, 0, 0);
+        var hit = GRID.clip(new Leg(origin, new Vec3(1e8, 4e8, 0), start, start + 1, 1, List.of()));
+        assertEquals(start + 1, hit.end());
+        assertEquals(origin, hit.at((double) start));
+        assertEquals(new Vec3(8, 4, 0), hit.at(start + 1));
+        assertEquals(hit, GRID.clip(hit));
+        var target = new Leg(new Vec3(7.5, 2, 0), ZERO, start, start + 1, 1, List.of());
+        var contact = Contact.predict(1, hit, target, start, 0, true).orElseThrow();
+        assertEquals(start + 1, contact.due());
+        assertEquals(target.origin(), contact.point());
+    }
+
+    @Test
     void wallStopMustBeContinuousAndOnAnOutwardFace() {
         var velocity = new Vec3(1000, 0, 0);
         assertThrows(IllegalArgumentException.class,

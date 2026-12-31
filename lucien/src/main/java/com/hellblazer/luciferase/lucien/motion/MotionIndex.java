@@ -81,6 +81,10 @@ public final class MotionIndex<ID extends EntityID> {
         return address(key).equals(storage.getEntityPosition(id));
     }
 
+    public synchronized boolean contains(ID id) {
+        return storage.containsEntity(id);
+    }
+
     public synchronized State state(ID id) {
         var record = storage.getEntity(id);
         if (record == null) throw new IllegalArgumentException("No such entity " + id);

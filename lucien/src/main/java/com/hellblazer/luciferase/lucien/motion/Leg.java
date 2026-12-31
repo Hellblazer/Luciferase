@@ -1,5 +1,8 @@
 package com.hellblazer.luciferase.lucien.motion;
 
+import java.math.BigDecimal;
+import java.math.MathContext;
+import java.math.RoundingMode;
 import java.util.List;
 import java.util.Objects;
 
@@ -26,19 +29,69 @@ public record Leg(Vec3 origin, Vec3 velocity, long start, long end, long version
             throw new IllegalArgumentException("invalid leg interval");
         }
         if (stop != null) {
-            if (!(stop.time >= start) || Math.ceil(stop.time) != end) {
-                throw new IllegalArgumentException("wall stop must be in the last quantum");
+            validateStop(origin, velocity, start, end, stop);
+        }
+    }
+
+    // A stop must be the projection onto a plane through one of its coordinates.
+    // Grid.clip additionally checks that plane against the first outward world face.
+    private static Crossing validateStop(Vec3 origin, Vec3 velocity, long start, long end, Stop stop) {
+        for (int i = 0; i < 3; i++) {
+            double v = velocity.axis(i);
+            double plane = stop.point.axis(i);
+            if (v == 0 || (v > 0 ? plane < origin.axis(i) : plane > origin.axis(i))) {
+                continue;
             }
-            var projected = origin.plus(velocity.times((stop.time - start) / 1000));
+            var hit = new Crossing(origin.axis(i), plane, v);
+            if (hit.compareTo(Crossing.duration(end - start)) <= 0 && hit.ceil() == end - start
+                && hit.stop(origin, velocity, start).equals(stop)) {
+                return hit;
+            }
+        }
+        throw new IllegalArgumentException("wall stop off trajectory");
+    }
+
+    BigDecimal stopInstant() {
+        return validateStop(origin, velocity, start, end, stop).instant(start);
+    }
+
+    /** Non-negative elapsed milliseconds as a ratio. Delay division until materializing a coordinate or time. */
+    record Crossing(BigDecimal numerator, BigDecimal denominator) implements Comparable<Crossing> {
+        Crossing(double origin, double plane, double velocity) {
+            this(new BigDecimal(plane).subtract(new BigDecimal(origin)).abs().movePointRight(3),
+                 new BigDecimal(velocity).abs());
+        }
+
+        static Crossing duration(long millis) {
+            return new Crossing(BigDecimal.valueOf(millis), BigDecimal.ONE);
+        }
+
+        @Override
+        public int compareTo(Crossing other) {
+            return numerator.multiply(other.denominator).compareTo(other.numerator.multiply(denominator));
+        }
+
+        long ceil() {
+            return numerator.divide(denominator, 0, RoundingMode.CEILING).longValueExact();
+        }
+
+        long floor() {
+            return numerator.divide(denominator, 0, RoundingMode.FLOOR).longValueExact();
+        }
+
+        BigDecimal instant(long start) {
+            return BigDecimal.valueOf(start).add(numerator.divide(denominator, MathContext.DECIMAL128));
+        }
+
+        Stop stop(Vec3 origin, Vec3 velocity, long start) {
+            var divisor = denominator.movePointRight(3);
+            var point = new double[3];
             for (int i = 0; i < 3; i++) {
-                double coordinate = stop.point.axis(i);
-                // Grid.clip pins the struck face exactly. The inverse calculation must
-                // reproduce the stop time when forward evaluation rounds off that face.
-                if (coordinate != projected.axis(i) && (velocity.axis(i) == 0 ||
-                    start + (coordinate - origin.axis(i)) * 1000 / velocity.axis(i) != stop.time)) {
-                    throw new IllegalArgumentException("wall stop off trajectory");
-                }
+                var position = new BigDecimal(origin.axis(i)).multiply(divisor)
+                        .add(new BigDecimal(velocity.axis(i)).multiply(numerator));
+                point[i] = position.divide(divisor, MathContext.DECIMAL128).doubleValue();
             }
+            return new Stop(instant(start).doubleValue(), new Vec3(point[0], point[1], point[2]));
         }
     }
 
@@ -50,7 +103,8 @@ public record Leg(Vec3 origin, Vec3 velocity, long start, long end, long version
     }
 
     public Vec3 at(double millis) {
-        if (stop != null && millis >= stop.time) {
+        if (stop != null && (millis > stop.time || (millis == stop.time &&
+            new BigDecimal(millis).compareTo(stopInstant()) >= 0))) {
             return stop.point;
         }
         return position(Math.clamp(millis, start, end) - start);
