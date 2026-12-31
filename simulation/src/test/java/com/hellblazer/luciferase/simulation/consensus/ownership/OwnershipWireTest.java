@@ -3,6 +3,7 @@
  */
 package com.hellblazer.luciferase.simulation.consensus.ownership;
 
+import com.google.protobuf.InvalidProtocolBufferException;
 import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.luciferase.lucien.ownership.proto.AppliedAbove;
 import com.hellblazer.luciferase.lucien.ownership.proto.BatchRecord;
@@ -10,6 +11,7 @@ import com.hellblazer.luciferase.lucien.ownership.proto.Checkpoint;
 import com.hellblazer.luciferase.lucien.ownership.proto.ContentKind;
 import com.hellblazer.luciferase.lucien.ownership.proto.EntityStateRecord;
 import com.hellblazer.luciferase.lucien.ownership.proto.HandoverStateRecord;
+import com.hellblazer.luciferase.lucien.ownership.proto.NodeMessageRecord;
 import com.hellblazer.luciferase.simulation.behavior.BehaviourMemory;
 import com.hellblazer.luciferase.simulation.entity.EntityType;
 import org.junit.jupiter.api.Test;
@@ -21,6 +23,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.function.Function;
 
@@ -402,6 +405,132 @@ class OwnershipWireTest {
                                    .toByteArray();
         assertThrows(UnknownBatchFormatException.class, () -> OwnershipMaps.restore(checkpoint, 0));
         assertThrows(IllegalArgumentException.class, () -> OwnershipCodec.decode(new byte[] { 1, 2, 3 }));
+    }
+
+    // A direct world (format 7).
+
+    private static Batch direct(RegionItems items) {
+        return new Batch(Batch.DIRECT_FORMAT, new BatchId(A, 1, 1), false, List.of(), C, 42, List.of(), List.of(),
+                         List.of(), List.of(), List.of(new Silent(B, 6, 7)), items, 17);
+    }
+
+    @Test
+    void aDirectBatchComesBackFromItsBytesWithItsKeepersAndTicks() {
+        var items = new RegionItems(new BackupName(4, 9), new Keepers(Map.of(B, Long.MIN_VALUE, C, 8L)),
+                                    List.of(new RegionArrival(BUBBLE_A, 3, 4), new RegionArrival(BUBBLE_B, 1, 2)), null,
+                                    List.of());
+        var batch = direct(items);
+        assertEquals(batch, OwnershipCodec.decode(OwnershipCodec.encode(batch), WorldKind.DIRECT));
+        var opening = seeding(Batch.DIRECT_FORMAT, null, new UUID(-1, 2));
+        assertEquals(opening, OwnershipCodec.decode(OwnershipCodec.encode(opening), WorldKind.DIRECT));
+    }
+
+    @Test
+    void aDirectBatchComesBackWithItsMarkOrTheSaveItWouldLoad() {
+        for (var mark : List.of(Batch.Mark.SAVE, Batch.Mark.STOP, Batch.Mark.GO_ON)) {
+            var batch = directly(List.of(), List.of(), List.of(), List.of(), RegionItems.NONE, mark);
+            assertEquals(batch, OwnershipCodec.decode(OwnershipCodec.encode(batch), WorldKind.DIRECT));
+        }
+        var loading = seeding(Batch.DIRECT_FORMAT, World.digest("save"), new UUID(3, 4));
+        assertEquals(loading, OwnershipCodec.decode(OwnershipCodec.encode(loading), WorldKind.DIRECT));
+    }
+
+    @Test
+    void onlyASeedOfADirectWorldNamesAWorldAndItAlwaysDoes() {
+        var nameless = seeding(Batch.DIRECT_FORMAT, null, null);
+        assertThrows(IllegalArgumentException.class,
+                     () -> OwnershipCodec.decode(OwnershipCodec.encode(nameless), WorldKind.DIRECT));
+        assertThrows(IllegalArgumentException.class,
+                     () -> new OwnershipMaps(WorldKind.DIRECT).apply(nameless, 1));
+        var named = seeding(Batch.FORMAT, null, new UUID(3, 4));
+        assertThrows(IllegalArgumentException.class, () -> OwnershipCodec.decode(OwnershipCodec.encode(named)));
+        assertThrows(IllegalArgumentException.class, () -> new OwnershipMaps().apply(named, 1));
+        assertThrows(IllegalArgumentException.class,
+                     () -> new Batch(Batch.DIRECT_FORMAT, new BatchId(B, 1, 0), false, List.of(), null, null, 0,
+                                     List.of(), List.of(), List.of(), List.of(), List.of(), RegionItems.NONE,
+                                     Batch.Mark.NONE, 0, new UUID(3, 4)), "a name and no regions");
+    }
+
+    private static Batch seeding(int format, Digest loads, UUID world) {
+        return new Batch(format, new BatchId(B, 1, 0), false, seed(), loads, null, 0, List.of(), List.of(), List.of(),
+                         List.of(), List.of(), RegionItems.NONE, Batch.Mark.NONE, 0, world);
+    }
+
+    @Test
+    void aDirectBatchWithAnythingOfTheLoggedWayDoesNotDecode() {
+        var broken = new LinkedHashMap<String, Batch>();
+        var none = RegionItems.NONE;
+        var move = new Move("e", 0, BUBBLE_A, 1, BUBBLE_B, BARE);
+        broken.put("a move", directly(List.of(move), List.of(), List.of(), List.of(), none, Batch.Mark.NONE));
+        broken.put("a removal", directly(List.of(), List.of(new Removal("e", 2, BUBBLE_A, 1)), List.of(), List.of(),
+                                         none, Batch.Mark.NONE));
+        broken.put("an arrival", directly(List.of(), List.of(), List.of(new Arrival("e", 1)), List.of(), none,
+                                          Batch.Mark.NONE));
+        broken.put("a release", directly(List.of(), List.of(), List.of(), List.of(new Release("e", 1)), none,
+                                         Batch.Mark.NONE));
+        broken.put("a region move", direct(new RegionItems(null, List.of(), new RegionMove(B, List.of(
+        new RegionMove.Given(BUBBLE_A, 1)), List.of()), List.of())));
+        broken.put("a takeover", direct(new RegionItems(null, List.of(), null, List.of(
+        new Takeover(B, 1, new BackupName(1, 1), List.of(new Takeover.Taken(BUBBLE_B, A, false)), List.of(),
+                     List.of())))));
+        broken.put("an arrival that names no backup",
+                   direct(new RegionItems(null, List.of(new RegionArrival(BUBBLE_A, 1)), null, List.of())));
+        broken.forEach((what, batch) -> {
+            var bytes = OwnershipCodec.encode(batch);
+            assertThrows(IllegalArgumentException.class, () -> OwnershipCodec.decode(bytes, WorldKind.DIRECT), what);
+            var maps = new OwnershipMaps(WorldKind.DIRECT);
+            var before = maps.checkpoint();
+            assertThrows(IllegalArgumentException.class, () -> maps.apply(batch, 1), what);
+            assertArrayEquals(before, maps.checkpoint(), what);
+        });
+    }
+
+    private static Batch directly(List<Move> moves, List<Removal> removals, List<Arrival> arrivals,
+                                  List<Release> releases, RegionItems regions, Batch.Mark mark) {
+        return new Batch(Batch.DIRECT_FORMAT, new BatchId(A, 1, 1), false, List.of(), null, null, 0, moves, removals,
+                         arrivals, releases, List.of(), regions, mark, 0);
+    }
+
+    @Test
+    void aLoggedBatchWithAnythingOfTheDirectWayDoesNotDecode() {
+        var broken = new LinkedHashMap<String, RegionItems>();
+        broken.put("keepers", new RegionItems(new BackupName(1, 1), new Keepers(Map.of(B, 1L)), List.of(), null,
+                                              List.of()));
+        broken.put("an arrival that names a backup",
+                   new RegionItems(null, List.of(new RegionArrival(BUBBLE_A, 1, 1)), null, List.of()));
+        broken.forEach((what, items) -> {
+            var batch = new Batch(Batch.FORMAT, new BatchId(A, 1, 1), false, List.of(), null, 0, List.of(), List.of(),
+                                  List.of(), List.of(), List.of(), items, 0);
+            var bytes = OwnershipCodec.encode(batch);
+            assertThrows(IllegalArgumentException.class, () -> OwnershipCodec.decode(bytes), what);
+            assertThrows(IllegalArgumentException.class, () -> new OwnershipMaps().apply(batch, 1), what);
+        });
+        assertThrows(IllegalArgumentException.class,
+                     () -> new RegionItems(null, new Keepers(Map.of(B, 1L)), List.of(), null, List.of()),
+                     "keepers of no backup");
+    }
+
+    @Test
+    void aBackupComesBackWithTheBasesItKnew() {
+        var backup = new Backup(A, 1, new BackupName(4, 9), List.of(), List.of(), List.of(),
+                                Map.of(BUBBLE_A, new BaseName(A, 1, new BackupName(3, 8)), BUBBLE_B,
+                                       new BaseName(B, -5, new BackupName(7, 2))));
+        assertEquals(backup, OwnershipCodec.decodeMessage(OwnershipCodec.encodeMessage(backup)));
+        var bare = new Backup(A, 1, new BackupName(4, 9), List.of(), List.of(), List.of());
+        assertEquals(Map.of(), bare.bases());
+        assertEquals(bare, OwnershipCodec.decodeMessage(OwnershipCodec.encodeMessage(bare)));
+    }
+
+    @Test
+    void aBackupThatNamesTwoBasesOfOneRegionDoesNotDecode() throws InvalidProtocolBufferException {
+        var backup = new Backup(A, 1, new BackupName(4, 9), List.of(), List.of(), List.of(),
+                                Map.of(BUBBLE_A, new BaseName(A, 1, new BackupName(3, 8))));
+        var message = NodeMessageRecord.parseFrom(OwnershipCodec.encodeMessage(backup));
+        var twice = message.toBuilder()
+                           .setBackup(message.getBackup().toBuilder().addBases(message.getBackup().getBases(0)))
+                           .build()
+                           .toByteArray();
+        assertThrows(IllegalArgumentException.class, () -> OwnershipCodec.decodeMessage(twice));
     }
 
     @Test
