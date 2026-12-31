@@ -1108,6 +1108,8 @@ public final class OwnershipMaps {
             var wait = hosting.awaited();
             if (hosting.isStopped()) {
                 require(kind == WorldKind.DIRECT, "a stopped region in a world that stops none");
+                require(ownership.node(entry.node()).isPresent(),
+                        "a stopped region of a node that the maps do not have");
                 requireStopped(hosting.stopped(), hosting.epoch());
             } else if (wait == null) {
                 require(kind == WorldKind.LOGGED || ofTheHost(entry.bubble(), hosting).isPresent(),
@@ -1135,25 +1137,23 @@ public final class OwnershipMaps {
 
     /**
      * What a region of a direct world that was taken over, or is stopped, can be started from: a kept backup of a run
-     * that its node has had and that had the region at an earlier epoch.
+     * that is over and that had the region at an earlier epoch. The log gives no wait and no stop a backup of a run
+     * that is still open.
      */
     private void requireBase(Hosting.Wait base, long epoch) {
         require(base.held() && base.backup() != null && !base.keepers().isEmpty()
                 && !base.keepers().runs().containsKey(base.from()), "a wait that a direct world does not have");
         require(base.epoch() < epoch, "a backup of the region from no earlier epoch");
-        var from = ownership.node(base.from()).orElse(null);
-        require(from != null && (from.run() == base.run() || from.closed().contains(base.run())),
-                "a backup of a run that its node never had");
+        require(ownership.isClosed(base.from(), base.run()), "a backup of a run that its node never closed");
         requireKeepers(base.keepers());
     }
 
     /**
-     * What is left of a stopped region. The log gave it a base when the run of that backup was over, and stopped it when
-     * the run of every keeper of the backup was over too; no run that is over is open again.
+     * What is left of a stopped region. The log stopped it when the run of every keeper of its base was over, and no
+     * run that is over is open again.
      */
     private void requireStopped(Hosting.Wait base, long epoch) {
         requireBase(base, epoch);
-        require(ownership.isClosed(base.from(), base.run()), "stopped on a backup of a run that is open");
         require(base.keepers().runs().entrySet().stream()
                     .noneMatch(k -> ownership.isCurrent(k.getKey(), k.getValue())),
                 "stopped beside a keeper that has the backup");

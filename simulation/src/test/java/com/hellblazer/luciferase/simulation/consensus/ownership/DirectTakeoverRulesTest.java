@@ -1302,6 +1302,11 @@ class DirectTakeoverRulesTest {
         broken.put("no backup, it says", withStopped(good, A1, w -> w.setNoBackup(true)));
         broken.put("a held wait of a run that its node never had", withWait(good, A2, w -> w.setRun(RUN_A + 99)));
         broken.put("a held wait of a node that the maps do not have", withWait(good, A2, w -> w.setFrom(stranger)));
+        broken.put("a held wait on a run that is still open",
+                   withWait(good, A2, w -> w.setFrom(OwnershipCodec.digest(D)).setRun(run(D))));
+        var at = good.getPlacementList().stream().map(e -> OwnershipCodec.bubble(e.getBubble())).toList().indexOf(A1);
+        broken.put("a stopped region of a node that the maps do not have",
+                   good.toBuilder().setPlacement(at, good.getPlacement(at).toBuilder().setNode(stranger)).build());
         assertNotNull(OwnershipMaps.restore(good.toByteArray(), height, WorldKind.DIRECT));
         assertAll(broken.entrySet()
                         .stream()

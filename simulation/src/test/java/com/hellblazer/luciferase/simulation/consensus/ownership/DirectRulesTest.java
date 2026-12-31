@@ -576,6 +576,7 @@ class DirectRulesTest {
         open(B, again, false, List.of());
         assertConfirmed(B, RUN_B, 7, keptBy(A, RUN_A, C, RUN_C));
 
+        open(A, RUN_A + 1, false, List.of()); // the source run is over, as after a takeover
         var taken = OwnershipMaps.restore(takenByB(Checkpoint.parseFrom(maps.checkpoint()), again).toByteArray(), height,
                                           WorldKind.DIRECT);
         var arrival = new Batch(Batch.DIRECT_FORMAT, new BatchId(B, again, 1), false, List.of(), null, 0, List.of(),
@@ -584,15 +585,14 @@ class DirectRulesTest {
 
         var own = new Batch(Batch.DIRECT_FORMAT, new BatchId(B, again, 2), false, List.of(), null, 0, List.of(),
                             List.of(), List.of(), List.of(), List.of(),
-                            confirming(1, keptBy(A, RUN_A, C, RUN_C), new RegionArrival(A1, 2, 1)), 0);
+                            confirming(1, keptBy(A, RUN_A + 1, C, RUN_C), new RegionArrival(A1, 2, 1)), 0);
         assertTaken(taken.apply(own, height + 2));
         assertNull(taken.placement().hosting(A1).orElseThrow().awaited());
     }
 
     /**
      * A region that waits for an earlier host's backup is entered with that backup, never with the last one of its
-     * present host, which may not have it. The wait is written into a checkpoint here. It is like one that a takeover
-     * leaves, but for its source run, which is open here and is closed after a takeover.
+     * present host, which may not have it. The wait is written into a checkpoint here, like one that a takeover leaves.
      */
     @Test
     void aRegionThatWaitsIsEnteredWithTheBackupThatItWaitsFor() throws InvalidProtocolBufferException {
@@ -606,6 +606,7 @@ class DirectRulesTest {
         assertEquals(Map.of(A1, new BaseName(A, RUN_A, new BackupName(1, 1)), B1,
                             new BaseName(B, RUN_B, new BackupName(7, 1))), maps.bases());
 
+        open(A, RUN_A + 1, false, List.of()); // the source run is over, as after a takeover
         var written = takenByB(Checkpoint.parseFrom(maps.checkpoint())).toByteArray();
         var taken = OwnershipMaps.restore(written, height, WorldKind.DIRECT);
         assertArrayEquals(written, taken.checkpoint(), "the wait is written again as it was read");
@@ -715,6 +716,7 @@ class DirectRulesTest {
         start(B, C, D, P);
         assertTaken(confirm(A, RUN_A, 1, keptBy(B, RUN_B, C, RUN_C)));
         arrive(A, RUN_A, A1, 1);
+        open(A, RUN_A + 1, false, List.of()); // the source run is over, as after a takeover
         var good = Checkpoint.parseFrom(maps.checkpoint());
         var waiting = indexOf(good, A2);
         var held = takenByB(good);
@@ -972,6 +974,7 @@ class DirectRulesTest {
         start(B, C);
         assertTaken(confirm(B, RUN_B, 7, keptBy(A, RUN_A, C, RUN_C)));
         arrive(B, RUN_B, B1, 7);
+        open(A, RUN_A + 1, false, List.of()); // the source run is over, as after a takeover
         var taken = OwnershipMaps.restore(takenByB(Checkpoint.parseFrom(maps.checkpoint())).toByteArray(), height,
                                           WorldKind.DIRECT);
         var states = new RegionStates(B);
