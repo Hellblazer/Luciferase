@@ -407,10 +407,9 @@ crossing delays or availability during a control-group failure.
 **Proposed takeover procedure.** The following steps require model checks.
 
 1. On applying the takeover, fence the failed run before reporting.
-   **All regions report**, including empty reports, until a narrower rule
-   is proved. Fix the roster at the takeover log entry. Reconcile all
-   inherited bases together as described below. Apply the stopped-region
-   exception in step 3.
+   Fix the roster at the takeover log entry. Every region reports, even
+   if its report is empty, subject to the two exceptions in step 3.
+   Reconcile all inherited bases together as described below.
    Bind each report to the takeover, reporter epoch and image used. Include
    accepted handovers, full original payloads for unconfirmed arrivals,
    creation IDs, stream prefixes and gaps. Include surviving buffers if
@@ -432,11 +431,35 @@ crossing delays or availability during a control-group failure.
    in strike IDs. Fence old traffic, reconcile streams as below and
    recheck authority before activation. If interrupted, repeat using
    the retained evidence under the current takeover decision.
-3. Outside initial loading, stop and report a region with no confirmed
-   or inherited base. If the named copy cannot be found, never infer
-   permanent loss from a timeout. Refuse sends to a stopped region and
-   retain outstanding deliveries. Apply the exception below separately
-   for every stopped reporter and every recovery base.
+3. **Before the first confirmation.** Nothing runs, is created or is
+   accepted in a region until its host has applied the log confirmation
+   of a backup containing that region. If the directory at takeover proves
+   that the region has never had a confirmed or inherited base and has
+   never been active, its new host initializes it empty without reports.
+   The same first-confirmation rule still applies. Such a region owes no
+   report to another takeover whose log entry precedes its first
+   confirmation. A missing copy or incomplete history proves none of this.
+   Block and report uncertainty.
+
+   **Missing confirmed copy.** The new host searches for the exact base.
+   Never infer permanent loss from a timeout. The host may request Stop
+   only after all keeper runs named in the confirmation have ended and
+   every node with an open run has answered in that run that it has no
+   copy. Include the responding runs in the request. At application the
+   log checks that the requesting host still awaits that base in its open
+   run, the epoch and base still match, all named keeper runs have ended
+   and every currently open run is listed. Refuse the request on any
+   mismatch.
+
+   Allow at most one undecided Stop per region. Retry only the same
+   batch. The log decides each request once, including a refusal. Reject
+   any opening batch that carries a Stop. From
+   submission the host must not start the region unless it has read the
+   refusal and still meets all activation conditions. Finding a copy
+   while the request is pending changes nothing. If Stop takes effect,
+   report it, refuse sends and retain outstanding deliveries. A copy
+   found later can serve only an operator-controlled restart. Apply the
+   stopped-reporter exception below separately to each recovery base.
 
 **Narrower Stop rule, decided 2026-12-31.** Let Q be stopped and R be
 recovering. R may proceed without Q's report only if the host that took
@@ -449,15 +472,20 @@ is itself confirmed, is too late.
 | --- | --- |
 | Q's last confirmation was applied and no newer confirmation supersedes it before Stop | Omit only Q's report. Collect all other required evidence. |
 | Q confirmed another image after capture, or R had not applied Q's last confirmation | Wait for Q's evidence and report the dependency. |
-| No confirmed Q base or no verifiable capture position | Do not infer permission. Keep R blocked and identify what is missing. |
+| Q is stopped and its base or the captured evidence cannot be verified | Keep R blocked and identify what is missing. |
 
-**Proposed implementation for RDR-025.** Stop binds Q's assignment epoch,
-source run, exact confirmed image and the log position of its confirmation.
-Each recovery image preserves the applied log position at capture in the
-same incarnation. For an ordered log, compare the capture position with
-that confirmation position, including order within a batch if necessary.
-Verify the referenced run and image against the directory. Never compare
-local ticks across hosts or use the successor's current log position.
+**Comparison by confirmed backup.** Stop binds Q's assignment epoch,
+source run and exact confirmed image. In the same critical section as
+state capture, record for each region the confirmed base in the directory
+at that instant, identified by node, run and backup name within the same
+world and log incarnation. For a region awaiting an inherited base,
+record that base even if the current host has a newer backup of its own.
+Keep separate region entries even when several share one image.
+
+R may omit stopped Q's report only if the entry for Q in R's selected
+base names exactly the base bound to Q's Stop. A missing or different
+entry means wait. Neither block height nor the successor's current
+directory can establish what R's host knew at capture.
 Preserve this evidence through inherited bases and checkpoints. If one
 node restores several bases, a passing comparison for one cannot excuse
 a report for another. Continue to enforce the joint reconciliation rule.
@@ -503,11 +531,22 @@ EarC checked 412,880 states with inherited bases for both regions,
 but no later Q confirmation that could force R to wait. Test that
 branch explicitly. Ear1C allowed a later unconfirmed restart image
 and duplicated an entity. The confirmed-only inherited case with a
-further backup remains open. The model applies entries individually. A block
-height comparison is equivalent only for an image containing all
-entries through that block. Record an intra-block position for partial
-application or prohibit capture at that point. Check save parts and
-relayed batches separately.
+further backup remains open.
+
+**Stop requests and first backups.** The bounded checks in
+`stop-and-first-backup.md` (ecf8642b) found duplicate execution when
+a host started while Stop was undecided or the log accepted a replay
+of a previously refused Stop. Both faults occurred even without restart.
+Allowing execution before first confirmation also produced a duplicate.
+
+With the safeguards, StImg completed without a fault in 3,283,613
+distinct states with a further backup during the Stop scenario. Fr2C
+and FrCut completed without a fault in 5,149,210 and 5,016,994 states
+respectively, with two further backups or a crash and a partition.
+These checks used one entity and one keeper. They did not combine
+the two rules, model leases, saves or moves, cover more than two node
+failures, or partition a node during a Stop request. Test multiple
+entities and two keepers together with both rules in the node.
 
 **Recovery bases.** The directory must preserve, per region, its source
 run, confirmed image, placement predecessor and holder identities and runs across
@@ -716,7 +755,7 @@ The following loss and topology rules apply to both modes.
 | --- | --- | --- | --- |
 | Ordinary crossing | Log decision | Backup writes at both ends | Direct send, confirmation before next crossing |
 | One backup silent | Log still records crossings | External work waits with two backups | Next crossing can wait for confirmation |
-| Owner fails | Log map and backup recovery | Log takeover and fenced copy | Log takeover and reports from every region |
+| Owner fails | Log map and backup recovery | Log takeover and fenced copy | Log takeover and reports subject to step 3 |
 | Owner and one backup fail | Log retains earlier crossing snapshots | One complete holder may remain | Must demonstrate what the reports recover |
 | All copies lost | Log snapshots may be stale | No complete copy guaranteed | Reports alone may lack state |
 
@@ -1147,7 +1186,7 @@ Existing code and tests still implement the logged path.
 | D3 and D6 | Preserve one executor, no loss by transfer, stale-message rejection and resolution or operator reporting. State the failure envelope and quantify loss of motion or effects against confirmed base age. |
 | D4 and D7 | Replace per-entity transactions, state messages following a log decision, wait rows, move batches, submission retries and the interval awaiting a decision. Retain the world-wide distance limit and account for waiting at a border. |
 | Entity map, run rule and D16 | Keep run and batch identities and entity ID generation. Replace per-entity log versions and removal tombstones with domain state, handover numbers and saved removals. Rewrite the execution rule around domain epoch and lease. |
-| D10 and recovery | Keep eviction and takeover in the log. Use confirmed bases only. Exclude unnumbered moves. Compare the capture position to the stopped base's confirmation. Require operator restart from that exact image. Validate keeper membership and count at confirmation. Preserve strict history through keeper changes. |
+| D10 and recovery | Keep eviction and takeover in the log. Use confirmed bases only. Exclude unnumbered moves. Match the captured base for each stopped region to the exact base in its Stop. Require operator restart from that exact image. Validate keeper membership and count at confirmation. Preserve strict history through keeper changes. |
 | Saving a world | Capture or refuse at the mark, release messages at local mark application and match logical handovers. Review the two-holder proposal and verify publication through actual load. Give each new log a unique incarnation. |
 | Phase 3 | Retain member startup, rejoin, placement, region operations and operator recovery. Replan increments 2–5, including `OwnershipNode`, callers, ghost visibility, back-pressure and retirement. Replace the log-only model for transfer invariants and rerun the failure scenarios. |
 
@@ -1351,8 +1390,19 @@ No new external library is proposed.
   the proposed presence check separately for planned moves and keeper
   reductions. Test valid leases, lease expiry and view repair. Separately
   lose a worker with the control group intact.
-- With no confirmed or inherited image outside load, require a reported
-  stop. An available unconfirmed copy must not activate the region.
+- Take over a never-active region before its first confirmation. Require
+  empty initialization with no execution, creation or acceptance. Confirm
+  just after another takeover and check that its roster stays fixed.
+  Lose a previously confirmed image and verify that the same shortcut
+  is refused. An unconfirmed copy cannot activate the region.
+- Find a copy between Stop submission and decision. Require no start
+  until refusal is read. Replay that batch after activation and require
+  no effect. Reject a second pending Stop, an opening batch carrying
+  Stop and a request that omits a newly opened run. After an accepted
+  Stop require operator restart even if a previous negative reply is stale.
+- Share a backup among regions, take over only some and repeat with two
+  inherited bases where only one matches. Exercise both orders in one
+  block and on a relay. Missing evidence must block the affected recovery.
 - Take B's part before arrival, lose A's part, then confirm receipt.
   Reject that save. Repeat with a second takeover and a one-sided seal.
 - In the first real-time trial omit explicit seals and buffer reports.
@@ -1417,8 +1467,9 @@ the last complete save after a full stop, retained the four-member
 minimum for region moves and accepted the two real-time keeper costs
 above. The local confirmation wait is accepted for the first node code.
 The owner selected the narrower Stop rule and operator-controlled
-restart from the exact last confirmed image bound to the Stop. The RDR-025
-amendment requires separate review.
+restart from the exact last confirmed image bound to the Stop. The
+first-confirmation exception, single pending Stop and comparison by
+per-region backup identity apply to the first node implementation.
 
 ## Finalization Gate
 
@@ -1428,13 +1479,14 @@ consensus submissions. Model runs support bounded cases only. The
 relayed-log experiment measures a different path and cannot establish
 the direct crossing latency or the cost of real signatures.
 
-Start with fixed regions and retain the local confirmation wait. With
-no confirmed base, stop and report the region and block dependent
-recovery. No destructive remedy is authorized. Resolve permanent loss
-policy before implementing any such remedy. Keep the operator choice
+Start with fixed regions and retain the local confirmation wait. Require
+proof of the never-active exception before initializing a region empty.
+If a required base is missing, block dependent recovery and follow the
+search and Stop procedure in step 3. No destructive remedy is authorized.
+Resolve permanent loss policy before implementing any such remedy. Keep the operator choice
 on older saves open until the owner rules on it.
 
-Node integration still requires the RDR-025 amendment. The separate
+Node integration requires the matching recovery rules in RDR-025. The separate
 machine crossing test remains a merge requirement. Enable distributed
 saves only after testing publication, proof recovery and ordinary
 reload together. Leave the worker comparison and keeper failure tests
@@ -1480,3 +1532,6 @@ in place before extending the deployment.
 - 2026-12-31 UTC. Align proof sources and ordinary reload with
   35eb2bb18. Require root scans when lists omit marks.
 - 2026-12-31: Gate round 2 — PASSED (0 Critical, 0 Significant, 0 ship-blocker(s)); blob `e7e27ad83910`; critique `Luciferase_rdr/027-gate-critique-2026-12-31-r2`.
+- 2026-12-31 UTC. Amend takeover step 3 for first confirmation and
+  pending Stop requests. Match captured backup identities per region
+  and record the bounded checks and required regressions.
