@@ -1,0 +1,171 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>How time advances · Luciferase</title>
+<meta name="description" content="Follow a bird through a Prime-Mover event chain, then model a worker waiting for its neighbors in DEVS.">
+<link rel="stylesheet" href="site.css">
+<link rel="stylesheet" href="sequence.css?v=seam1">
+<link rel="stylesheet" href="time.css">
+<script defer src="sequence.js?v=seam1"></script>
+<script defer src="time.js"></script>
+</head>
+<body id="time">
+<a class="skip" href="#main">Skip to content</a>
+<header>
+<a class="brand" href="index.html"><svg width="29" height="32" viewBox="0 0 30 32" aria-hidden="true"><path fill="#006c70" d="M1 9l13 7v15L1 24Z"/><path fill="#16424a" d="M16 16l13-7v15l-13 7Z"/><path fill="#ac431e" d="M2 7l13-7 13 7-13 7Z"/></svg>Luciferase</a>
+<nav aria-label="Chapters"><a href="index.html">Overview</a> <a href="framework.html">Spatial indexes</a> <a href="time.html" aria-current="true">Simulation</a> <a href="visibility.html">Rendering</a> <a href="sources.html">Sources</a></nav>
+</header>
+<nav class="subnav" aria-label="Simulation"><a href="time.html" aria-current="page">Event time</a> <a href="time.html#devs">DEVS</a> <a href="ghosts.html">Ghost layers</a> <a href="ghosts.html#prey">Predator and prey</a> <a href="simulation.html">Migration</a> <a href="simulation.html#distributed-ownership">Distributed ownership</a> <a href="simulation.html#processes">Late replies</a></nav>
+<main id="main">
+<h1>How time advances</h1>
+<p class="lede">A bird flies east at 25 units per second. Who tells it to move again?</p>
+<p>A <em>bubble</em> is the part of the simulation responsible for a region of space. In the <a href="https://github.com/Hellblazer/Luciferase/blob/d05298e772da2fd84f46372b106a60ce0ff65b16/simulation/src/main/java/com/hellblazer/luciferase/simulation/viz/EntityVisualizationServer.java#L550">single-bubble demo</a>, a single event moves the flock and schedules the next update. <strong>Prime-Mover</strong> is the discrete-event simulator that runs these calls in time order.</p>
+<figure class="sequence" id="ticks" aria-label="When the controller moves a bird">
+<div class="transport" hidden>
+<button type="button" data-play>Play</button>
+<button type="button" data-back aria-label="Previous operation">←</button>
+<button type="button" data-next aria-label="Next operation">→</button>
+<input type="range" min="0" max="7" value="0" aria-label="Operation in the tick chain">
+<button type="button" data-reset>Reset</button>
+</div>
+<div class="stage">
+<svg viewBox="0 0 560 308" role="img" aria-label="Each completed update increases x by 0.4. The controller releases ticks at 0, 16, 32 and 48 milliseconds.">
+<g class="grid"><path d="M86 44H520M86 90H520M86 136H520M86 182H520M86 228H520M86 44V250M222 44V250M358 44V250M494 44V250"/></g>
+<text x="8" y="20">Position after each update</text>
+<g text-anchor="end"><text x="69" y="50">11.60</text><text x="69" y="96">11.20</text><text x="69" y="142">10.80</text><text x="69" y="188">10.40</text><text x="69" y="234">10.00</text></g>
+<path class="plan" d="M86 228V182H222V136H358V90H494V44"/>
+<path class="travel" d="M86 228V182"/>
+<g class="marks" fill="var(--teal)" stroke="var(--paper)" stroke-width="2"><circle cx="86" cy="182" r="6"/><circle cx="222" cy="136" r="6" display="none"/><circle cx="358" cy="90" r="6" display="none"/><circle cx="494" cy="44" r="6" display="none"/></g>
+<g class="bird" transform="translate(86 182)"><path d="M-21 -17L15 -4L28 0L12 5L-18 18L-7 4L-22 0L-7 -4Z" fill="var(--teal)" stroke="var(--paper)" stroke-width="2"/></g>
+<path class="baseline" d="M86 250H520"/>
+<g class="due" transform="translate(222 250)"><path d="M0 -10L9 0L0 10L-9 0Z" fill="var(--paper)" stroke="var(--rust)" stroke-width="3"/></g>
+<g text-anchor="middle"><text x="86" y="281">0</text><text x="222" y="281">16</text><text x="358" y="281">32</text><text x="494" y="281">48</text><text x="290" y="305">Event time (ms)</text></g>
+</svg>
+<div class="commentary">
+<div role="status" aria-atomic="true">
+<span class="phase">After the first tick</span>
+<h3>One move, one appointment</h3>
+<p class="note">At time zero the bird moves from 10.00 to 10.40. The next tick is due at 16 ms.</p>
+<dl class="facts"><dt>Position x</dt><dd data-x>10.40</dd><dt>Updates made</dt><dd data-count>1</dd><dt>Queued tick</dt><dd data-due>16 ms</dd></dl>
+</div>
+<label class="interrupt" hidden><input type="checkbox"> Stop between 16 and 32 ms</label>
+</div>
+</div>
+<figcaption>This worked example starts at x = 10 with a constant velocity. The solid line follows the stored position. The dashed steps show the uninterrupted flight. The orange diamond marks a queued call. Step through the operations, then try stopping with a call still in the queue.</figcaption>
+</figure>
+
+<section id="event">
+<h2>Where the next tick comes from</h2>
+<div class="row"><div>
+<p><a href="https://github.com/Hellblazer/Luciferase/blob/d05298e772da2fd84f46372b106a60ce0ff65b16/simulation/src/main/java/com/hellblazer/luciferase/simulation/bubble/SimulationBubble.java#L262"><code>SimulationBubble.start()</code></a> gives this run an <em>event chain</em>, a shared record of whether its ticks may still do work. It briefly binds the bubble’s Prime-Mover controller to the calling thread, calls <code>entity.physicsTick(run)</code>, restores the previous binding and starts the controller.</p>
+<p>The <a href="https://github.com/Hellblazer/Luciferase/blob/d05298e772da2fd84f46372b106a60ce0ff65b16/simulation/pom.xml">build</a> transforms an inner Java class marked <code>@Entity</code>. Its ordinary-looking <code>void physicsTick</code> call posts an event to the controller. The bird is a record in the spatial index. The object receiving the event is the driver for the whole bubble.</p>
+</div><aside><p>The <a href="https://hellblazer.github.io/Prime-Mover/architecture/#transform-class">Prime-Mover guide</a> follows a class through the transformation and shows <a href="https://hellblazer.github.io/Prime-Mover/architecture/#call-void">what happens to a void call</a>. This example uses the <a href="https://github.com/Hellblazer/Luciferase/blob/d05298e772da2fd84f46372b106a60ce0ff65b16/pom.xml">1.3.0 dependency</a> in the linked Luciferase revision.</p></aside></div>
+<p>Here are the lines that move time forward in <a href="https://github.com/Hellblazer/Luciferase/blob/d05298e772da2fd84f46372b106a60ce0ff65b16/simulation/src/main/java/com/hellblazer/luciferase/simulation/bubble/SimulationBubble.java#L674">the tick body</a>. The excerpt leaves out counters and maintenance.</p>
+<pre><code>float deltaTime = frameRateNs / 1_000_000_000.0f;
+performPhysicsTick(deltaTime);
+
+if (run.isStopped()) {
+    run.end();
+    return;
+}
+
+Kronos.sleep(frameRateNs);
+nextTickAt = controller.getCurrentTime();
+this.physicsTick(run);</code></pre>
+<div class="row"><div>
+<p><strong>Move once.</strong> The default interval is 16,000,000 nanoseconds. <a href="https://github.com/Hellblazer/Luciferase/blob/d05298e772da2fd84f46372b106a60ce0ff65b16/simulation/src/main/java/com/hellblazer/luciferase/simulation/bubble/SimulationBubble.java#L542">The physics loop</a> swaps velocity buffers for behaviors that use them, asks the behavior for each new velocity and integrates with that velocity. For our bird, Δx = 25 × 0.016 = 0.40. It clamps the position to the world bounds and writes the position and velocity back to the bubble.</p>
+<p><strong>Post once.</strong> <code>Kronos.sleep</code> advances the time used for posting by 16 ms. Execution continues to the next line. The final call queues a new event at that time and the current method returns. Each tick returns before the next one runs, so the Java call stack stays shallow. Prime-Mover’s real-time controller paces delivery against elapsed time.</p>
+</div><aside><p>The graph starts at the first event. That event immediately applies a full 16 ms step. At event time 16 ms the bird has already had two updates. A slow computer may deliver a tick late. The physics calculation still uses the configured interval.</p></aside></div>
+<h3>Can a queued tick move a stopped bird?</h3>
+<p>Suppose the second tick has posted the third. Calling <code>stop()</code> marks the run stopped. At 32 ms the queued call still reaches <a href="https://github.com/Hellblazer/Luciferase/blob/d05298e772da2fd84f46372b106a60ce0ff65b16/simulation/src/main/java/com/hellblazer/luciferase/simulation/bubble/SimulationBubble.java#L649"><code>physicsTick</code></a>. Its first check, <a href="https://github.com/Hellblazer/Luciferase/blob/d05298e772da2fd84f46372b106a60ce0ff65b16/simulation/src/main/java/com/hellblazer/luciferase/simulation/tick/EventChain.java"><code>run.enter()</code></a>, ends the chain before any physics. The bird stays at 10.80. A stop during an update instead lets that update finish. The check after physics prevents a further post if it sees the stop.</p>
+<p>The controller can stay alive while the bubble rests. On restart <a href="https://github.com/Hellblazer/Luciferase/blob/d05298e772da2fd84f46372b106a60ce0ff65b16/simulation/src/main/java/com/hellblazer/luciferase/simulation/tick/ControllerTime.java"><code>ControllerTime.resume</code></a> uses the smallest observed gap between wall and controller time to bring the controller forward. In the <a href="https://github.com/Hellblazer/Luciferase/blob/d05298e772da2fd84f46372b106a60ce0ff65b16/simulation/src/test/java/com/hellblazer/luciferase/simulation/tick/ControllerTimeTest.java">one-hour pause test</a>, a controller at 1 second resumes at 3,601 seconds. The bird owes no hour of catch-up moves.</p>
+</section>
+<section id="barrier">
+<h2>An event can leave the world still</h2>
+<p>Consider a different driver, <a href="https://github.com/Hellblazer/Luciferase/blob/d05298e772da2fd84f46372b106a60ce0ff65b16/simulation/src/main/java/com/hellblazer/luciferase/simulation/scheduling/BucketScheduler.java#L546"><code>BucketScheduler</code></a>. It groups work into numbered intervals called <em>buckets</em>. Before advancing from bucket 0 to bucket 1, a worker checks whether each expected neighbor has reached at least 0. This check is a <em>barrier</em>. The worker can keep checking while the birds stay put.</p>
+<p>The worker expects two neighbors, North and East. North has reported 0. East is silent. What should happen when the wait reaches exactly 200 milliseconds?</p>
+<figure class="sequence" id="barrier-trace" aria-label="Two neighbors at the bucket barrier">
+<div class="transport" hidden>
+<button type="button" data-play>Play</button>
+<button type="button" data-back aria-label="Previous observation">←</button>
+<button type="button" data-next aria-label="Next observation">→</button>
+<input type="range" min="0" max="3" value="0" aria-label="Barrier observation">
+<button type="button" data-reset>Reset</button>
+</div>
+<div class="stage">
+<svg viewBox="0 0 520 254" role="img" aria-label="The worker saves bucket zero once, waits at 200 milliseconds and advances after 201 milliseconds.">
+<g class="grid"><path d="M143 28V234M277 28V234M411 28V234M8 71H505M8 124H505M8 177H505"/></g>
+<g text-anchor="middle"><text x="143" y="20">Start</text><text x="277" y="20">200 ms</text><text x="411" y="20">201 ms</text></g>
+<g font-weight="700"><text x="4" y="58">North</text><text x="4" y="111">East</text><text x="4" y="164">Worker</text><text x="4" y="217">Physics</text></g>
+<rect class="highlight" x="82" y="28" width="122" height="208" fill="#006c7014"/>
+<g text-anchor="middle">
+<g class="reading-col"><text x="143" y="58">0</text><text x="143" y="111">—</text><text x="143" y="164">Save 0</text><text x="143" y="217">—</text></g>
+<g class="reading-col"><text x="277" y="58">0</text><text x="277" y="111">—</text><text x="277" y="164">Wait</text><text x="277" y="217">—</text></g>
+<g class="reading-col"><text x="411" y="58">0</text><text x="411" y="111" data-east>—</text><text x="411" y="164" data-decision>Timeout</text><text x="411" y="217">Run 1</text></g>
+</g>
+</svg>
+<div class="commentary">
+<div role="status" aria-atomic="true">
+<span class="phase">The timeout case</span>
+<h3>200 ms is still in time</h3>
+<p class="note">The test advances its clock by one more millisecond. Only then can a poll take the timeout branch and run physics for bucket 1.</p>
+</div>
+<label class="interrupt" hidden><input type="checkbox"> East reports before the 201 ms poll</label>
+</div>
+</div>
+<figcaption>Columns are observations on the wait clock, with the last millisecond expanded. A dash means no report or no physics call. Compare the two endings at 201 ms. Only one logs a missing neighbor.</figcaption>
+</figure>
+<div class="row"><div>
+<p>The first poll calls the checkpoint callback for bucket 0 and records the start of the wait. A later poll reuses that checkpoint. <a href="https://github.com/Hellblazer/Luciferase/blob/d05298e772da2fd84f46372b106a60ce0ff65b16/simulation/src/main/java/com/hellblazer/luciferase/simulation/scheduling/BucketBarrier.java#L101"><code>recordNeighborReady</code></a> stores a report. The report itself never invokes the physics callback.</p>
+<p>Each poll checks readiness first. If a neighbor is missing, the timeout rule is <code>elapsed &gt; 200</code>. Either a ready barrier or a timeout advances the counter and calls <code>physicsCallback.accept(1)</code>. The timeout path also logs the missing neighbors. On the next poll the worker saves bucket 1 and starts a fresh wait.</p>
+</div><aside><p><strong>Two clocks.</strong> The <a href="https://github.com/Hellblazer/Luciferase/blob/d05298e772da2fd84f46372b106a60ce0ff65b16/simulation/src/main/java/com/hellblazer/luciferase/simulation/scheduling/BucketScheduler.java#L607">poll posts its successor</a> 1,000,000 ns later in controller time. The timeout reads a separate millisecond clock. The <a href="https://github.com/Hellblazer/Luciferase/blob/d05298e772da2fd84f46372b106a60ce0ff65b16/simulation/src/test/java/com/hellblazer/luciferase/simulation/scheduling/BucketSchedulerEventDrivenTest.java#L324">test</a> can hold that clock at 200 ms through several polls. You cannot count polls to measure the wait.</p></aside></div>
+</section>
+<section id="devs">
+<h2>Reading the barrier as a DEVS model</h2>
+<p>The <a href="https://www.fceia.unr.edu.ar/~kofman/files/lsd0205.pdf#page=3">Discrete Event System Specification</a> (DEVS) gives us a way to describe a component by its state, the events it accepts and the time until it acts on its own. We can use it to ask a precise question about the barrier. If East reports halfway between polls, does physics run immediately?</p>
+<figure class="sequence" id="arrival" aria-label="When a report becomes visible to a poll">
+<div class="stage">
+<svg viewBox="0 0 540 240" role="img" aria-label="A report arriving at 0.5 ms waits another 0.5 ms for the next poll.">
+<path class="grid" d="M100 40V199M300 40V199M500 40V199"/>
+<g text-anchor="middle"><text x="100" y="227">0</text><text x="300" y="227">1 ms</text><text x="500" y="227">2 ms</text></g>
+<path class="baseline" d="M100 66H500M100 127H500M100 187H500"/>
+<text x="5" y="72">Report</text><text x="5" y="133">Poll</text><text x="5" y="193">Physics</text>
+<g stroke="var(--ink)" fill="var(--paper)" stroke-width="2"><circle cx="100" cy="127" r="7"/><circle cx="300" cy="127" r="7"/><circle cx="500" cy="127" r="7"/></g>
+<path class="travel" d="M200 66V94H300V187"/>
+<g data-message transform="translate(200 66)" text-anchor="middle">
+<path d="M0 -10L10 0L0 10L-10 0Z" fill="var(--rust)"/>
+<text y="-21" fill="var(--rust)">0.5 ms</text></g>
+<g data-accept transform="translate(300 127)" fill="var(--teal)"><circle r="7"/><path d="M-9 49H9L0 63Z"/></g>
+</svg>
+<div class="commentary">
+<label hidden>East’s report <input aria-label="East’s report time in milliseconds" type="range" min="1" max="19" step="1" value="5"></label>
+<label hidden class="interrupt"><input type="checkbox"> At 1 ms, read East before the report</label>
+<p role="status">A report at 0.5 ms waits 0.5 ms. The poll at 1 ms calls physics for bucket 1.</p>
+</div>
+</div>
+<figcaption>North is ready throughout. The wait stays below the timeout. Move East’s report across the 1 ms mark. At exactly 1 ms, try both orders for the report and the read.</figcaption>
+</figure>
+<p>Model one waiting worker. Its state remembers bucket <em>b</em>, the latest report from each neighbor, when the wait began and how much controller time remains until the next poll. Treat the wait clock as a separate input to the model. The following is a model of the decision in <code>poll</code>. Luciferase implements it with Java methods and a shared barrier.</p>
+<div class="scroll"><table>
+<caption>One polling cycle, in DEVS terms</caption>
+<thead><tr><th scope="col">Part of the model</th><th scope="col">What changes in this worker</th></tr></thead>
+<tbody>
+<tr><th scope="row">Time advance <code>ta</code></th><td>After a poll the next internal event is due in 1 ms of controller time. Halfway through, 0.5 ms remains.</td></tr>
+<tr><th scope="row">External transition <code>δext</code></th><td>East reports bucket <em>b</em>. Store its report and subtract elapsed controller time from the remaining delay. Keep the same poll deadline.</td></tr>
+<tr><th scope="row">Output <code>λ</code></th><td>At the poll, use the state just before the transition to decide whether to request physics for <em>b</em> + 1. An incomplete barrier within the wait limit produces no such request.</td></tr>
+<tr><th scope="row">Internal transition <code>δint</code></th><td>On success or timeout, advance to <em>b</em> + 1 and clear the waiting flag. Otherwise retain <em>b</em> and its checkpoint. Schedule the next poll.</td></tr>
+</tbody></table></div>
+<p>In a coupled model, one component’s output can become another’s input. Here East’s progress report feeds the worker’s barrier. In the model the output describes the requested work. In Java the scheduler increments the bucket first and then calls the callback with its new value. A DEVS model needs an explicit rule for simultaneous events. In this Java path the result depends on whether the <a href="https://github.com/Hellblazer/Luciferase/blob/d05298e772da2fd84f46372b106a60ce0ff65b16/simulation/src/main/java/com/hellblazer/luciferase/simulation/scheduling/BucketScheduler.java#L620">readiness check</a> sees East’s write. The diagram lets you choose either order.</p>
+</section>
+<section id="drivers">
+<h2>Which clock drives the hunts?</h2>
+<p>The <a href="ghosts.html#run">two recorded hunts</a> use a third path. The recorder calls <a href="https://github.com/Hellblazer/Luciferase/blob/d05298e772da2fd84f46372b106a60ce0ff65b16/simulation/src/main/java/com/hellblazer/luciferase/simulation/viz/PredatorPreyGridSimulation.java"><code>PredatorPreyGridSimulation.tick()</code></a> directly, once per 50 ms step. Moving the playback slider reads a saved snapshot. It never starts a real-time controller. For a single bubble, <a href="https://github.com/Hellblazer/Luciferase/blob/d05298e772da2fd84f46372b106a60ce0ff65b16/simulation/src/main/java/com/hellblazer/luciferase/simulation/bubble/SimulationBubble.java#L522"><code>step(deltaTime)</code></a> likewise lets a caller run the physics body directly.</p>
+<p>Timing tells us when to compute a new velocity. The next question is what the bird can see at that instant. If its nearest neighbor belongs to another process, <a href="ghosts.html">what will a local search miss?</a></p>
+</section>
+<nav class="next" aria-label="Reading order"><a href="refinement.html">← Subdivision</a><a href="ghosts.html">Ghost layers →</a></nav>
+</main>
+<footer><a href="https://github.com/Hellblazer/Luciferase">Luciferase on GitHub</a> · Source snapshot <a href="https://github.com/Hellblazer/Luciferase/tree/d05298e772da2fd84f46372b106a60ce0ff65b16">d05298e77</a> · AGPL v3</footer>
+</body>
+</html>

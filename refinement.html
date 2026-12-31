@@ -14,7 +14,7 @@
 <a class="skip" href="#main">Skip to content</a>
 <header>
 <a class="brand" href="index.html"><svg width="29" height="32" viewBox="0 0 30 32" aria-hidden="true"><path fill="#006c70" d="M1 9l13 7v15L1 24Z"/><path fill="#16424a" d="M16 16l13-7v15l-13 7Z"/><path fill="#ac431e" d="M2 7l13-7 13 7-13 7Z"/></svg>Luciferase</a>
-<nav aria-label="Chapters"><a href="index.html">Overview</a> <a href="framework.html" aria-current="true">Spatial indexes</a> <a href="ghosts.html">Simulation</a> <a href="visibility.html">Rendering</a> <a href="sources.html">Sources</a></nav>
+<nav aria-label="Chapters"><a href="index.html">Overview</a> <a href="framework.html" aria-current="true">Spatial indexes</a> <a href="time.html">Simulation</a> <a href="visibility.html">Rendering</a> <a href="sources.html">Sources</a></nav>
 </header>
 <nav class="subnav" aria-label="Spatial indexes"><a href="framework.html">The common index</a> <a href="indexes.html">Cell addresses</a> <a href="refinement.html" aria-current="page">Subdivision</a></nav>
 <main id="main">
@@ -129,7 +129,7 @@ The central octahedron on its own</div>
 </div><aside><p><a href="https://github.com/Hellblazer/Luciferase/blob/d05298e772da2fd84f46372b106a60ce0ff65b16/lucien/src/test/java/com/hellblazer/luciferase/lucien/tetree/T8codeDtetOracleTest.java">T8codeDtetOracleTest</a> compares the vertices, child types and anchors with an independent implementation of t8code’s subdivision through five levels. It also checks the return trip from each child to its parent.</p></aside></div>
 <p>A cell address tells the index where to look for a neighbor. If another process holds the neighboring cell, the search also needs a way to read its contents. That is the job of a <a href="ghosts.html">ghost layer</a>.</p>
 </section>
-<nav class="next" aria-label="Reading order"><a href="indexes.html">← Cell addresses</a><a href="ghosts.html">Ghost layers →</a></nav>
+<nav class="next" aria-label="Reading order"><a href="indexes.html">← Cell addresses</a><a href="time.html">Event time →</a></nav>
 </main>
 <footer><a href="https://github.com/Hellblazer/Luciferase">Luciferase on GitHub</a> · Source snapshot <a href="https://github.com/Hellblazer/Luciferase/tree/d05298e772da2fd84f46372b106a60ce0ff65b16">d05298e77</a> · AGPL v3</footer>
 </body>

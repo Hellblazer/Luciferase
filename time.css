@@ -1,0 +1,38 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+#time .stage { grid-template-columns:minmax(0,1.5fr) minmax(17rem,1fr) }
+#time .sequence svg { font-size:21px }
+#time .grid, #time .plan, #time .travel, #time .baseline { fill:none; stroke:var(--rule); stroke-width:1.2 }
+#time .plan { stroke:var(--muted); stroke-dasharray:6 5; stroke-width:2 }
+#time .travel { stroke:var(--teal); stroke-width:4 }
+#time .baseline { stroke:var(--ink) }
+#time .transport { max-width:none }
+#time .interrupt:not([hidden]) { display:flex; align-items:center; gap:.5rem; min-height:44px; margin-top:.6rem; color:var(--teal); cursor:pointer; line-height:1.2 }
+#time .interrupt input { flex:none; min-width:0; width:1.25rem; height:1.25rem; margin:0 }
+#time .sequence .note { min-height:4.4em }
+#time .sequence button { min-height:44px; min-width:44px }
+#time pre { font-size:clamp(.78rem,1.55vw,1rem); white-space:pre-wrap; overflow-wrap:anywhere }
+#time table { table-layout:fixed }
+#time th:first-child { width:29% }
+#time .sequence { padding-block:1rem; margin-block:1.25rem }
+@media(max-width:52rem) {
+  #time .stage { grid-template-columns:1fr; gap:1rem }
+  #time .stage svg { max-width:32rem; margin:auto }
+  #time .commentary { border:0; padding:0 }
+  #time .sequence .note { min-height:0 }
+  #time .sequence .facts { display:flex; gap:.2rem .75rem; flex-wrap:wrap; max-width:none }
+  #time .sequence dd { text-align:left; font-size:.95rem; color:var(--rust) }
+}
+@media(max-width:35rem) {
+  #time .sequence svg { font-size:24px }
+  #time .sequence .facts { display:grid }
+  #time th:first-child { width:35% }
+}
+#arrival label:not([hidden]) { display:flex; align-items:center }
+#arrival [role=status] { margin:.65rem 0 0 }
+#arrival label:has(:disabled) { color:var(--muted) }
+#time .reading-col text { paint-order:stroke; stroke:var(--paper); stroke-width:4px }
+@media (orientation:landscape) and (max-height:850px) {
+  #time #ticks svg { max-height:40dvh }
+  #time .stage { margin-block:.45rem }
+  #time .sequence { margin-block:.8rem; padding-block:.75rem }
+}

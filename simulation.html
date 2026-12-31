@@ -18,9 +18,9 @@
 <a class="skip" href="#main">Skip to content</a>
 <header>
 <a class="brand" href="index.html"><svg width="29" height="32" viewBox="0 0 30 32" aria-hidden="true"><path fill="#006c70" d="M1 9l13 7v15L1 24Z"/><path fill="#16424a" d="M16 16l13-7v15l-13 7Z"/><path fill="#ac431e" d="M2 7l13-7 13 7-13 7Z"/></svg>Luciferase</a>
-<nav aria-label="Chapters"><a href="index.html">Overview</a> <a href="framework.html">Spatial indexes</a> <a href="ghosts.html" aria-current="true">Simulation</a> <a href="visibility.html">Rendering</a> <a href="sources.html">Sources</a></nav>
+<nav aria-label="Chapters"><a href="index.html">Overview</a> <a href="framework.html">Spatial indexes</a> <a href="time.html" aria-current="true">Simulation</a> <a href="visibility.html">Rendering</a> <a href="sources.html">Sources</a></nav>
 </header>
-<nav class="subnav" aria-label="Simulation"><a href="ghosts.html">Ghost layers</a> <a href="ghosts.html#prey">Predator and prey</a> <a href="simulation.html" aria-current="page">Migration</a> <a href="simulation.html#distributed-ownership">Distributed ownership</a> <a href="simulation.html#processes">Late replies</a></nav>
+<nav class="subnav" aria-label="Simulation"><a href="time.html">Event time</a> <a href="time.html#devs">DEVS</a> <a href="ghosts.html">Ghost layers</a> <a href="ghosts.html#prey">Predator and prey</a> <a href="simulation.html" aria-current="page">Migration</a> <a href="simulation.html#distributed-ownership">Distributed ownership</a> <a href="simulation.html#processes">Late replies</a></nav>
 <main id="main">
 <h1>Simulating a flock across regions</h1>
 <p class="lede">Divide a flock among workers and each bird needs exactly one worker to update its position. A bird near a boundary may turn around several times. Transferring it on every crossing would keep both workers busy copying the same record back and forth.</p>
@@ -36,7 +36,7 @@
 <p>The grid keeps two kinds of records. The bird’s owner advances its position. Nearby bubbles hold copies that appear in a snapshot. This bird flies at a fixed speed. To see how a neighbor can affect an animal’s decisions, try the <a href="ghosts.html#prey">hunter and prey</a>. Counting every record as a live bird would inflate the flock wherever regions meet.</p>
 <p>The <a href="ghosts.html#halo">ghost exchange</a> supplies those copies. A migration changes who makes the next update. In the example below the bird moves on every tick, yet its record changes hands just once.</p>
 <h3 id="crossing">Four ticks east</h3>
-<p>The first two squares meet at x = 100. The western bubble keeps the bird until it flies past 102. Start the bird at x = 99.68, halfway up the first row. Give the bird a steady eastward speed of 40 units per second. The simulation updates positions once per tick. At 16 milliseconds of simulated time per tick the bird advances 0.64 units each time. Assume it has no recent migration and the next bubble can accept it.</p>
+<p>The first two squares meet at x = 100. The western bubble keeps the bird until it flies past 102. Start the bird at x = 99.68, halfway up the first row. Give the bird a steady eastward speed of 40 units per second. The grid updates positions once per tick. For the difference between a tick and a scheduled event, see <a href="time.html">How time advances</a>. At 16 milliseconds of simulated time per tick the bird advances 0.64 units each time. Assume it has no recent migration and the next bubble can accept it.</p>
 <figure class="sequence" id="migration" aria-label="Migration">
 <div class="transport" hidden>
 <button type="button" data-play>Play</button>

@@ -20,9 +20,9 @@
 <a class="skip" href="#main">Skip to content</a>
 <header>
 <a class="brand" href="index.html"><svg width="29" height="32" viewBox="0 0 30 32" aria-hidden="true"><path fill="#006c70" d="M1 9l13 7v15L1 24Z"/><path fill="#16424a" d="M16 16l13-7v15l-13 7Z"/><path fill="#ac431e" d="M2 7l13-7 13 7-13 7Z"/></svg>Luciferase</a>
-<nav aria-label="Chapters"><a href="index.html">Overview</a> <a href="framework.html">Spatial indexes</a> <a href="ghosts.html" aria-current="true">Simulation</a> <a href="visibility.html">Rendering</a> <a href="sources.html">Sources</a></nav>
+<nav aria-label="Chapters"><a href="index.html">Overview</a> <a href="framework.html">Spatial indexes</a> <a href="time.html" aria-current="true">Simulation</a> <a href="visibility.html">Rendering</a> <a href="sources.html">Sources</a></nav>
 </header>
-<nav class="subnav" aria-label="Simulation"><a href="ghosts.html" aria-current="page">Ghost layers</a> <a href="ghosts.html#prey">Predator and prey</a> <a href="simulation.html">Migration</a> <a href="simulation.html#distributed-ownership">Distributed ownership</a> <a href="simulation.html#processes">Late replies</a></nav>
+<nav class="subnav" aria-label="Simulation"><a href="time.html">Event time</a> <a href="time.html#devs">DEVS</a> <a href="ghosts.html" aria-current="page">Ghost layers</a> <a href="ghosts.html#prey">Predator and prey</a> <a href="simulation.html">Migration</a> <a href="simulation.html#distributed-ownership">Distributed ownership</a> <a href="simulation.html#processes">Late replies</a></nav>
 <main id="main">
 <div id="first-search">
 <div class="premise">
@@ -294,7 +294,7 @@
 <p>Choose tick 290 and step forward once. Hunter 12 crosses the face where <em>x = z</em>. T5 takes over and T0 holds a ghost. Three ticks later the hunter returns. At tick 331 it leaves T0 again. This time T0 has no animals left to request a copy.</p>
 <p>Tap Full screen to keep the controls and both views together. Choose an event beside the arrows to jump to the sighting, chase or catch. The crossing button follows the selected animal and can skip a catch. Automatic inspection follows the selected animal’s owner. For hunter 12 it stays on T0 from tick 249 through 338 so you can watch the return crossing. Choose any cell to keep it in view. Hiding ghosts filters the records shown here. Decisions still come from the original run.</p>
 <p>The dashed circle projects the sensing sphere onto the page. A point can look close in projection and still be far away in depth. The black tick on the distance bar shows the gap in three dimensions. Orange marks strike range. Bright animals in the world view are in the selected animal’s query, which limits a prey’s schoolmates to its nearest seven. The orange line connects hunter and target.</p>
-<p>Each frame shows the records at the start of a 50 ms tick, including the copies exchanged for that tick. A move changes the owner in the next snapshot. In this simulation the new position determines ownership directly. The <a href="simulation.html#crossing">square grid</a> uses a different rule and waits until a bird has flown farther past the edge.</p>
+<p>Each frame shows the records at the start of a <a href="time.html#drivers">50 ms tick</a>, including the copies exchanged for that tick. A move changes the owner in the next snapshot. In this simulation the new position determines ownership directly. The <a href="simulation.html#crossing">square grid</a> uses a different rule and waits until a bird has flown farther past the edge.</p>
 <p>The <a href="sources.html#hunts">480 snapshots and both catches</a> come from one Java run with seed 42. The <a href="predator-prey.mp4">captioned film</a> slows down around the return crossing.</p>
 <details><summary>Watch the film here</summary>
 <video controls playsinline preload="none" src="predator-prey.mp4" aria-label="Two hunts across six cells, showing ghost copies and both catches" style="display:block;width:100%;aspect-ratio:7/4;margin-top:1rem"></video>
@@ -307,7 +307,7 @@
 <p>The receiver stores one copy per entity ID. It accepts an observation from the same or a newer time bucket and expires the copy after five buckets without a refresh. The grid includes these copies in its snapshots. Its <a href="https://github.com/Hellblazer/Luciferase/blob/d05298e772da2fd84f46372b106a60ce0ff65b16/simulation/src/main/java/com/hellblazer/luciferase/simulation/behavior/FlockingBehavior.java">flocking rule</a> uses only the bird’s own bubble on this call path. The <a href="#prey">predator–prey example</a> shows a rule that uses the ghosts.</p>
 </section>
 
-<nav class="next" aria-label="Reading order"><a href="refinement.html">← Subdivision</a><a href="simulation.html">Migration →</a></nav>
+<nav class="next" aria-label="Reading order"><a href="time.html">← Event time</a><a href="simulation.html">Migration →</a></nav>
 </main>
 <footer><a href="https://github.com/Hellblazer/Luciferase">Luciferase on GitHub</a> · Source snapshot <a href="https://github.com/Hellblazer/Luciferase/tree/d05298e772da2fd84f46372b106a60ce0ff65b16">d05298e77</a> · AGPL v3</footer>
 </body>
