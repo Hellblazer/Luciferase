@@ -183,7 +183,7 @@ Dynamic Scene Occlusion Culling is disabled by default (`DSOCConfiguration`, `en
 
 ### Simulation Module Architecture
 
-The `simulation` module runs on the PrimeMover discrete event simulation framework (1.2.0). Its classes are of two kinds. Some are constructed by the running bubble. Others are library classes that have tests but no construction site in `src/main`. `simulation/doc/ARCHITECTURE_DISTRIBUTED.md` has the full status table.
+The `simulation` module runs on the PrimeMover discrete event simulation framework (1.3.0). Its classes are of two kinds. Some are constructed by the running bubble. Others are library classes that have tests but no construction site in `src/main`. `simulation/doc/ARCHITECTURE_DISTRIBUTED.md` has the full status table.
 
 #### Constructed by the running bubble
 

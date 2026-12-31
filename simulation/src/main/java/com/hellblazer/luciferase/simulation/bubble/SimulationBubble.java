@@ -251,7 +251,8 @@ public class SimulationBubble {
     /**
      * Start the simulation bubble.
      * Triggers the initial physicsTick() event, and starts the Prime-Mover controller on the first call. Does nothing
-     * if the simulation is already running.
+     * if the simulation is already running. A tick that threw schedules no next one, so a start() after it begins a new
+     * run.
      * <p>
      * A restart within one tick interval of the last tick runs its first tick only when the stopped run's next one
      * would have fallen due: up to one interval late.
@@ -263,7 +264,10 @@ public class SimulationBubble {
             throw new IllegalStateException("SimulationBubble has been shut down");
         }
         if (running) {
-            return;
+            if (!chain.hasFailed()) {
+                return;
+            }
+            log.warn("A tick of the last run threw: starting a new run");
         }
         running = true;
         var run = new EventChain(controller::getTotalEvents, controllerThreads::isCurrent, wallClock);
@@ -331,7 +335,9 @@ public class SimulationBubble {
      * at once if one of the two holds already, and leaves it to a thread of its own otherwise. Within an event the
      * second cannot hold, that event being evaluated; in a listener's ended, failed or blocked callback it can. A
      * listener callback made on another thread, as posted and cancelled are when that thread posts or cancels, waits as
-     * any other caller does.
+     * any other caller does. So does an event of another controller which holds this one without being on one of its
+     * threads ({@link ControllerThreads} has the cases): up to two seconds, or about four where the event of this
+     * controller that waits for it is itself a tick of this bubble, which both waits above then run out on.
      * <p>
      * Releases the EnhancedBubble's ghost coordinator and owned controller via bubble.close().
      * EnhancedBubble.close() is idempotent; safe to call even if caller also closes the bubble.
@@ -374,13 +380,15 @@ public class SimulationBubble {
     }
 
     /**
-     * Check if the simulation is running.
+     * Whether the simulation is running: true from {@link #start()} until {@link #stop()} or {@link #shutdown()}. A tick
+     * that throws ends the run, so this is false from then on, until {@link #start()} begins another.
      *
      * @return true if running
      */
     @NonEvent
     public boolean isRunning() {
-        return running;
+        var run = chain;
+        return running && run != null && !run.hasFailed();
     }
 
     /**
@@ -656,7 +664,7 @@ public class SimulationBubble {
                 }
                 tick(run);
             } catch (RuntimeException | Error e) {
-                run.end();
+                run.fail();
                 throw e;
             } finally {
                 tickLock.unlock();

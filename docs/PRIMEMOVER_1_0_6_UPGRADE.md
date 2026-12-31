@@ -1,6 +1,6 @@
 # PrimeMover 1.0.6 Upgrade Guide
 
-The project is on Prime-Mover 1.2.0 now. This page is the record of the move to 1.0.6; current notes are in the Prime-Mover section of `CLAUDE.md`.
+The project is on Prime-Mover 1.3.0 now. This page is the record of the move to 1.0.6; current notes are in the Prime-Mover section of `CLAUDE.md`.
 
 **Last Updated**: 2026-12-16
 **Status**: Active

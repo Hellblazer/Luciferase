@@ -1,0 +1,252 @@
+floor	all	body first	0	300	240	168	0	0	5	67	0	0	0	814	62.733	294	0	588	0	554	588	0.000	0	0	0	0	5
+floor	all	body first	1000	300	240	182	0	0	2	56	0	0	0	709	53.508	298	0	596	0	560	596	0.000	0	0	0	0	3
+floor	all	body first	2000	300	240	179	0	0	3	58	0	0	0	717	56.426	293	0	586	0	558	586	0.000	0	0	0	0	4
+floor	all	obstacle first	0	300	240	67	0	0	36	97	0	40	52	1017	619.324	294	64	588	0	554	588	0.000	32	0	0	0	67
+floor	all	obstacle first	1000	300	240	59	0	0	39	109	1	32	54	1084	710.078	298	58	596	0	560	596	0.000	31	0	0	0	59
+floor	all	obstacle first	2000	300	240	65	0	0	37	95	0	43	51	1002	583.361	293	68	586	0	558	586	0.000	28	0	0	0	65
+floor and solids	crate beside	body first	0	60	60	23	0	0	0	37	0	0	0	349	53.711	60	0	120	0	115	120	0.000	0	0	0	0	21
+floor and solids	crate in a closed room	body first	0	60	60	26	0	0	0	34	0	0	0	336	61.442	60	0	120	0	118	120	0.000	0	0	0	0	25
+floor and solids	crate under	body first	0	60	60	33	0	0	0	27	0	0	0	139	22.314	60	0	120	0	119	120	0.000	0	0	0	0	33
+floor and solids	on a crate	body first	0	60	60	41	0	0	0	19	0	0	0	218	12.034	60	0	120	0	108	120	0.000	0	0	0	0	0
+floor and solids	slab and crate	body first	0	60	60	35	0	0	0	25	0	0	0	278	41.032	60	0	120	0	115	120	0.000	0	0	0	0	35
+floor and solids	thin wall	body first	0	60	60	56	0	0	0	4	0	0	0	159	4.850	60	0	120	0	114	120	0.000	0	0	0	0	56
+floor and solids	welded crate	body first	0	60	60	32	0	0	0	28	0	0	0	296	56.269	60	0	120	0	115	120	0.000	0	0	0	0	32
+floor and solids	crate beside	body first	1000	60	60	35	0	0	0	25	0	0	0	285	33.674	60	0	120	0	114	120	0.000	0	0	0	0	34
+floor and solids	crate in a closed room	body first	1000	60	60	37	0	0	0	23	0	0	0	277	47.570	60	0	120	0	115	120	0.000	0	0	0	0	35
+floor and solids	crate under	body first	1000	60	60	47	0	0	0	13	0	0	0	178	31.384	60	0	120	0	118	120	0.000	0	0	0	0	47
+floor and solids	on a crate	body first	1000	60	60	40	0	0	0	20	0	0	0	216	16.169	60	0	120	0	97	120	0.000	0	0	0	0	0
+floor and solids	slab and crate	body first	1000	60	60	23	0	0	0	37	0	0	0	348	47.975	60	0	120	0	114	120	0.000	0	0	0	0	23
+floor and solids	thin wall	body first	1000	60	60	58	0	0	0	2	0	0	0	147	4.633	60	0	120	0	113	120	0.000	0	0	0	0	58
+floor and solids	welded crate	body first	1000	60	60	22	0	0	0	38	0	0	0	352	49.707	60	0	120	0	113	120	0.000	0	0	0	0	22
+floor and solids	crate beside	body first	2000	60	60	30	0	0	0	30	0	0	0	314	58.966	60	0	120	0	105	120	0.000	0	0	0	0	30
+floor and solids	crate in a closed room	body first	2000	60	60	24	0	0	0	36	0	0	0	349	59.018	60	0	120	0	117	120	0.000	0	0	0	0	23
+floor and solids	crate under	body first	2000	60	60	41	0	0	0	19	0	0	0	160	28.400	60	0	120	0	120	120	0.000	0	0	0	0	41
+floor and solids	on a crate	body first	2000	60	60	49	0	0	0	11	0	0	0	169	13.187	60	0	120	0	107	120	0.000	0	0	0	0	2
+floor and solids	slab and crate	body first	2000	60	60	31	0	0	0	29	0	0	0	300	49.695	60	0	120	0	118	120	0.000	0	0	0	0	31
+floor and solids	thin wall	body first	2000	60	60	54	0	0	0	6	0	0	0	171	5.092	60	0	120	0	116	120	0.000	0	0	0	0	54
+floor and solids	welded crate	body first	2000	60	60	26	0	0	0	34	0	0	0	334	45.489	57	0	120	0	107	120	0.000	0	0	0	0	26
+floor and solids	crate beside	obstacle first	0	60	60	10	0	0	5	28	12	5	0	284	205.436	60	6	120	0	115	120	0.000	0	0	0	0	10
+floor and solids	crate in a closed room	obstacle first	0	60	60	3	0	0	45	1	3	8	0	148	430.745	60	10	120	0	118	120	0.000	0	0	0	0	3
+floor and solids	crate under	obstacle first	0	60	60	0	0	0	0	44	0	16	0	384	239.119	60	0	120	0	119	120	0.000	0	0	0	0	0
+floor and solids	on a crate	obstacle first	0	60	60	30	0	0	7	20	0	3	0	252	107.843	60	10	120	0	108	120	0.000	1	0	0	0	30
+floor and solids	slab and crate	obstacle first	0	60	60	3	0	0	6	6	25	20	0	146	316.308	60	12	120	0	115	120	0.000	0	0	0	0	3
+floor and solids	thin wall	obstacle first	0	60	60	8	0	0	20	29	0	3	0	298	195.390	60	6	120	0	114	120	0.000	0	0	0	0	8
+floor and solids	welded crate	obstacle first	0	60	60	7	0	0	0	53	0	0	0	454	71.863	60	1	120	0	115	120	0.000	0	0	0	0	7
+floor and solids	crate beside	obstacle first	1000	60	60	7	0	0	8	34	4	7	0	320	156.808	60	12	120	0	114	120	0.000	0	0	0	0	7
+floor and solids	crate in a closed room	obstacle first	1000	60	60	5	0	0	39	2	4	10	0	140	380.549	60	15	120	0	115	120	0.000	0	0	0	0	5
+floor and solids	crate under	obstacle first	1000	60	60	0	0	0	0	41	0	19	0	367	222.341	60	0	120	0	118	120	0.000	0	0	0	0	0
+floor and solids	on a crate	obstacle first	1000	60	60	22	0	0	8	29	1	0	0	315	127.555	60	7	120	0	97	120	0.000	0	0	0	0	22
+floor and solids	slab and crate	obstacle first	1000	60	60	2	0	0	10	2	28	18	0	108	281.284	60	10	120	0	114	120	0.000	0	0	0	0	2
+floor and solids	thin wall	obstacle first	1000	60	60	7	0	0	20	29	0	4	0	312	232.767	60	7	120	0	113	120	0.000	0	0	0	0	7
+floor and solids	welded crate	obstacle first	1000	60	60	3	0	0	0	57	0	0	0	464	50.937	60	0	120	0	113	120	0.000	0	0	0	0	3
+floor and solids	crate beside	obstacle first	2000	60	60	7	0	0	4	32	11	6	0	317	186.727	60	3	120	0	105	120	0.000	0	0	0	0	7
+floor and solids	crate in a closed room	obstacle first	2000	60	60	4	0	0	49	4	0	3	0	151	387.609	60	8	120	0	117	120	0.000	0	0	0	0	4
+floor and solids	crate under	obstacle first	2000	60	60	0	0	0	0	34	0	26	0	325	233.884	60	0	120	0	120	120	0.000	0	0	0	0	0
+floor and solids	on a crate	obstacle first	2000	60	60	29	0	0	3	27	1	0	0	287	95.858	60	8	120	0	107	120	0.000	0	0	0	0	29
+floor and solids	slab and crate	obstacle first	2000	60	60	9	0	0	6	4	19	22	0	127	284.335	60	10	120	0	118	120	0.000	0	0	0	0	9
+floor and solids	thin wall	obstacle first	2000	60	60	6	0	0	17	27	0	10	0	275	176.726	60	5	120	0	116	120	0.000	0	0	0	0	6
+floor and solids	welded crate	obstacle first	2000	60	60	11	0	0	0	49	0	0	0	419	54.047	57	0	120	0	107	120	0.000	0	0	0	0	11
+open mesh	all	body first	0	300	300	235	0	0	0	65	0	0	0	989	53.321	300	0	600	0	577	600	0.000	0	0	0	0	46
+open mesh	all	body first	1000	300	300	231	0	0	2	67	0	0	0	961	48.957	300	0	600	0	566	600	0.000	0	0	0	0	38
+open mesh	all	body first	2000	300	300	227	0	0	0	73	0	0	0	996	54.798	300	0	600	0	581	600	0.000	0	0	0	0	42
+open mesh	all	obstacle first	0	300	300	74	0	0	72	152	1	1	0	1518	396.818	300	18	600	0	577	600	0.000	0	0	0	0	7
+open mesh	all	obstacle first	1000	300	300	84	0	0	61	154	0	1	0	1545	389.826	300	29	600	0	566	600	0.000	0	0	0	0	15
+open mesh	all	obstacle first	2000	300	300	95	0	0	61	141	1	2	0	1452	393.066	300	26	600	0	581	600	0.000	0	0	0	0	11
+solids shallow	all	body first	0	300	292	248	0	0	0	44	0	0	0	706	27.023	295	5	589	0	545	589	0.000	0	0	0	0	41
+solids shallow	all	body first	1000	300	296	247	0	0	0	49	0	0	0	719	26.980	296	6	592	0	559	592	0.000	0	0	0	0	35
+solids shallow	all	body first	2000	300	290	244	0	0	2	44	0	0	0	681	25.406	293	5	586	0	541	586	0.000	0	0	0	0	25
+solids shallow	all	obstacle first	0	300	292	167	0	0	8	71	23	23	2	1024	467.979	295	97	589	0	545	589	0.000	0	0	0	0	162
+solids shallow	all	obstacle first	1000	300	296	174	0	0	5	68	28	21	0	995	460.830	296	100	592	0	559	592	0.000	0	0	0	0	172
+solids shallow	all	obstacle first	2000	300	290	165	0	0	4	78	24	19	3	1067	493.091	293	93	586	0	541	586	0.000	0	0	0	0	163
+ring	all	body first	0	300	277	187	0	0	0	89	1	0	0	1096	45.913	277	21	554	0	450	554	0.000	1	0	0	0	0
+ring	all	body first	1000	300	277	181	0	0	0	96	0	0	0	1109	50.174	277	20	554	0	462	554	0.000	0	0	0	0	0
+ring	all	body first	2000	300	266	168	0	0	0	98	0	0	0	1125	44.320	266	13	532	0	463	532	0.000	1	0	0	0	0
+ring	all	obstacle first	0	300	277	127	0	0	0	150	0	0	0	1444	80.588	277	31	554	0	450	554	0.000	0	0	0	0	0
+ring	all	obstacle first	1000	300	277	112	0	0	0	165	0	0	0	1540	81.117	277	30	554	0	462	554	0.000	0	0	0	0	0
+ring	all	obstacle first	2000	300	266	120	0	0	0	146	0	0	0	1405	77.246	266	15	532	0	463	532	0.000	0	0	0	0	0
+solids deep	all	body first	0	300	252	64	0	0	47	141	0	0	1	1292	139.328	229	0	471	0	326	471	0.000	0	0	0	0	0
+solids deep	all	body first	1000	300	256	55	0	0	63	138	0	0	0	1282	161.354	222	1	455	0	331	455	0.000	1	0	0	0	0
+solids deep	all	body first	2000	300	261	62	0	0	51	148	0	0	0	1339	173.159	238	0	489	0	350	489	0.000	0	0	0	0	0
+solids deep	all	obstacle first	0	300	252	99	0	0	20	133	0	0	0	1302	300.036	229	7	471	0	326	471	0.000	0	0	0	0	0
+solids deep	all	obstacle first	1000	300	256	87	0	0	35	134	0	0	0	1278	322.483	222	1	455	0	331	455	0.000	0	0	0	0	0
+solids deep	all	obstacle first	2000	300	261	99	0	0	22	140	0	0	1	1368	375.137	238	6	489	0	350	489	0.000	0	0	0	0	1
+flat	all	body first	0	300	300	272	0	0	2	26	0	0	0	535	59.277	300	0	600	0	586	600	0.000	0	0	0	0	5
+flat	all	body first	1000	300	300	280	0	0	1	19	0	0	0	470	47.929	300	0	600	0	595	600	0.000	0	0	0	0	2
+flat	all	body first	2000	300	300	272	0	0	1	27	0	0	0	529	54.604	300	0	600	0	595	600	0.000	0	0	0	0	3
+flat	all	obstacle first	0	300	300	69	0	0	33	96	4	98	0	1045	742.758	300	73	600	0	586	600	0.000	7	17	0	0	69
+flat	all	obstacle first	1000	300	300	72	0	0	39	84	12	93	0	951	747.048	300	84	600	0	595	600	0.000	6	15	0	0	72
+flat	all	obstacle first	2000	300	300	90	0	0	39	86	6	79	0	993	796.353	300	87	600	0	595	600	0.000	14	9	0	0	90
+collapsing	all	body first	0	300	300	197	0	0	0	103	0	0	0	1021	52.906	300	0	600	0	390	600	0.000	0	0	0	0	0
+collapsing	all	body first	1000	300	300	198	0	0	0	102	0	0	0	1014	55.783	300	0	600	0	389	600	0.000	0	0	0	0	0
+collapsing	all	body first	2000	300	300	193	0	0	0	107	0	0	0	1049	54.410	300	0	600	0	403	600	0.000	0	0	0	0	0
+collapsing	all	obstacle first	0	300	300	0	0	0	0	298	0	2	0	2375	228.152	300	0	600	0	390	600	0.000	4	0	0	0	0
+collapsing	all	obstacle first	1000	300	300	0	0	0	0	299	0	1	0	2347	250.747	300	0	600	0	389	600	0.000	4	0	0	0	0
+collapsing	all	obstacle first	2000	300	300	0	0	0	0	297	1	2	0	2356	222.924	300	0	600	0	403	600	0.000	5	0	0	0	0
+several pieces	all	body first	0	300	300	249	0	0	4	47	0	0	0	832	87.052	228	0	600	0	583	600	0.000	0	0	0	0	130
+several pieces	all	body first	1000	300	300	252	0	0	4	44	0	0	0	838	78.857	226	0	600	0	582	600	0.000	0	0	0	0	127
+several pieces	all	body first	2000	300	300	253	0	0	6	41	0	0	0	806	85.440	226	0	600	0	590	600	0.000	0	0	0	0	123
+several pieces	all	obstacle first	0	300	300	110	0	0	34	107	27	22	0	1214	765.875	228	28	600	0	583	600	0.000	0	0	0	0	40
+several pieces	all	obstacle first	1000	300	300	107	0	0	27	117	28	21	0	1305	757.558	226	24	600	0	582	600	0.000	0	0	0	0	35
+several pieces	all	obstacle first	2000	300	300	118	0	0	33	102	28	19	0	1222	720.510	226	32	600	0	590	600	0.000	0	0	0	0	46
+touching	all	body first	0	300	0	0	0	0	0	0	0	0	1	0	0.000	56	0	186	0	172	186	0.000	1	0	0	0	0
+touching	all	body first	1000	300	0	0	0	0	0	0	0	0	0	0	0.000	51	0	176	0	163	176	0.000	0	0	0	0	0
+touching	all	body first	2000	300	0	0	0	0	0	0	0	0	0	0	0.000	62	0	184	0	170	184	0.000	0	0	0	0	0
+touching	all	obstacle first	0	300	0	0	0	0	0	0	0	0	51	0	0.000	56	0	186	0	172	186	0.000	48	0	0	0	0
+touching	all	obstacle first	1000	300	0	0	0	0	0	0	0	0	47	0	0.000	51	0	176	0	163	176	0.000	48	0	0	0	0
+touching	all	obstacle first	2000	300	0	0	0	0	0	0	0	0	56	0	0.000	62	0	184	0	170	184	0.000	37	0	0	0	0
+leaning wall	all	body first	0	200	200	130	0	0	0	70	0	0	0	1001	32.462	200	0	400	0	376	400	0.000	0	0	0	0	118
+leaning wall	all	body first	1000	200	200	127	0	0	0	73	0	0	0	1070	33.993	200	0	400	0	371	400	0.000	0	0	0	0	107
+leaning wall	all	body first	2000	200	200	126	0	0	0	74	0	0	0	1052	33.259	200	0	400	0	387	400	0.000	0	0	0	0	117
+leaning wall	all	obstacle first	0	200	200	0	0	0	40	140	5	15	0	1260	788.019	200	0	400	0	376	400	0.000	0	0	0	0	0
+leaning wall	all	obstacle first	1000	200	200	0	0	0	35	135	9	21	0	1229	861.886	200	0	400	0	371	400	0.000	0	0	0	0	0
+leaning wall	all	obstacle first	2000	200	200	0	0	0	51	126	4	19	0	1184	816.881	200	0	400	0	387	400	0.000	0	0	0	0	0
+ball on a floor	all	body first	0	200	160	47	0	0	0	113	0	0	0	1048	27.896	197	0	392	0	366	392	0.000	0	0	0	0	0
+ball on a floor	all	body first	1000	200	160	65	0	0	0	95	0	0	0	980	26.354	196	0	392	0	362	392	0.000	0	0	0	0	0
+ball on a floor	all	body first	2000	200	160	45	0	0	0	115	0	0	0	1052	27.327	195	0	390	0	359	390	0.000	0	0	0	0	0
+ball on a floor	all	obstacle first	0	200	160	64	0	0	31	42	0	23	27	509	293.146	197	64	392	0	366	392	0.000	20	0	0	0	64
+ball on a floor	all	obstacle first	1000	200	160	71	0	0	21	46	0	22	29	555	277.177	196	64	392	0	362	392	0.000	15	0	0	0	71
+ball on a floor	all	obstacle first	2000	200	160	65	0	0	26	59	0	10	29	621	258.612	195	52	390	0	359	390	0.000	14	0	0	0	65
+concave body	all	body first	0	200	200	149	0	0	1	50	0	0	0	610	17.897	200	0	400	0	388	400	0.000	0	0	0	0	1
+concave body	all	body first	1000	200	200	156	0	0	0	44	0	0	0	570	17.013	200	0	400	0	384	400	0.000	0	0	0	0	0
+concave body	all	body first	2000	200	200	145	0	0	0	55	0	0	0	648	21.045	200	0	400	0	389	400	0.000	0	0	0	0	3
+concave body	all	obstacle first	0	200	200	51	0	0	58	24	8	59	0	491	702.733	200	74	400	0	388	400	0.000	0	0	0	0	51
+concave body	all	obstacle first	1000	200	200	53	0	0	53	27	5	62	0	500	652.162	200	91	400	0	384	400	0.000	0	0	0	0	53
+concave body	all	obstacle first	2000	200	200	58	0	0	52	25	6	59	0	467	629.359	200	92	400	0	389	400	0.000	0	0	0	0	58
+great extent	all	body first	0	200	200	200	0	0	0	0	0	0	0	267	18.676	200	0	400	0	400	400	0.000	0	0	0	0	67
+great extent	all	body first	1000	200	200	200	0	0	0	0	0	0	0	267	19.293	200	0	400	0	400	400	0.000	0	0	0	0	67
+great extent	all	body first	2000	200	200	200	0	0	0	0	0	0	0	267	18.124	200	0	400	0	400	400	0.000	0	0	0	0	67
+great extent	all	obstacle first	0	200	200	0	0	0	67	0	0	133	0	215	24566474.680	200	0	400	0	400	400	0.000	0	0	0	0	0
+great extent	all	obstacle first	1000	200	200	0	0	0	67	0	0	133	0	219	26090550.446	200	0	400	0	400	400	0.000	2	0	0	0	0
+great extent	all	obstacle first	2000	200	200	0	0	0	67	0	0	133	0	218	24048814.988	200	0	400	0	400	400	0.000	3	0	0	0	0
+long thin	all	body first	0	80	80	53	0	0	3	24	0	0	0	271	24.650	80	0	160	0	154	160	0.000	0	0	0	0	2
+long thin	all	body first	1000	80	80	56	0	0	2	22	0	0	0	251	23.318	80	0	160	0	155	160	0.000	0	0	0	0	1
+long thin	all	body first	2000	80	80	57	0	0	2	21	0	0	0	262	20.285	80	0	160	0	156	160	0.000	0	0	0	0	2
+long thin	all	obstacle first	0	80	80	17	0	0	21	18	0	24	0	236	256.727	80	30	160	0	154	160	0.000	0	0	0	0	17
+long thin	all	obstacle first	1000	80	80	20	0	0	19	13	0	28	0	222	213.458	80	35	160	0	155	160	0.000	1	0	0	0	20
+long thin	all	obstacle first	2000	80	80	18	0	0	22	13	0	27	0	215	201.973	80	34	160	0	156	160	0.000	0	0	0	0	18
+floor with a hole	all	body first	0	150	109	74	0	0	0	34	1	0	0	363	29.938	109	12	218	0	205	218	0.000	0	0	0	0	3
+floor with a hole	all	body first	1000	150	112	70	0	0	3	38	1	0	0	411	33.608	112	11	224	0	205	224	0.000	0	0	0	0	1
+floor with a hole	all	body first	2000	150	106	74	0	0	0	30	2	0	1	344	36.150	107	14	213	0	198	213	0.000	0	0	0	0	1
+floor with a hole	all	obstacle first	0	150	109	44	0	0	0	64	1	0	0	581	106.213	109	16	218	0	205	218	0.000	0	0	0	0	30
+floor with a hole	all	obstacle first	1000	150	112	65	0	0	0	43	4	0	0	481	104.770	112	17	224	0	205	224	0.000	0	0	0	0	52
+floor with a hole	all	obstacle first	2000	150	106	60	0	0	0	39	7	0	0	440	76.708	107	20	213	0	198	213	0.000	0	0	0	0	47
+shared faces	all	body first	0	200	200	139	0	0	0	61	0	0	0	701	71.613	200	0	400	0	368	400	0.000	0	0	0	0	12
+shared faces	all	body first	1000	200	200	141	0	0	1	58	0	0	0	688	64.230	200	0	400	0	372	400	0.000	0	0	0	0	14
+shared faces	all	body first	2000	200	200	148	0	0	0	52	0	0	0	628	54.541	200	0	400	0	364	400	0.000	0	0	0	0	13
+shared faces	all	obstacle first	0	200	200	93	0	0	1	106	0	0	0	1070	188.312	200	16	400	0	368	400	0.000	0	0	0	0	93
+shared faces	all	obstacle first	1000	200	200	84	0	0	0	116	0	0	0	1087	200.803	200	16	400	0	372	400	0.000	1	0	0	0	84
+shared faces	all	obstacle first	2000	200	200	81	0	0	2	117	0	0	0	1114	208.462	200	15	400	0	364	400	0.000	0	0	0	0	81
+past its middle	past its middle into a slab	body first	0	100	100	6	0	0	64	30	0	0	0	352	31.060	100	0	200	0	187	200	0.000	0	0	0	0	0
+past its middle	past its middle through a floor	body first	0	100	100	8	0	0	59	33	0	0	0	364	31.366	100	0	200	0	154	200	0.000	0	0	0	0	0
+past its middle	right past its middle through a floor	body first	0	64,70,76,104,138,172,192,194
+past its middle	right past its middle into a slab	body first	0	21,25,53,59,81,129
+past its middle	past its middle into a slab	body first	1000	100	100	4	0	0	62	34	0	0	0	365	30.602	100	0	200	0	179	200	0.000	0	0	0	0	0
+past its middle	past its middle through a floor	body first	1000	100	100	2	0	0	65	33	0	0	0	367	34.590	100	0	200	0	161	200	0.000	0	0	0	0	0
+past its middle	right past its middle through a floor	body first	1000	28,36
+past its middle	right past its middle into a slab	body first	1000	7,99,113,183
+past its middle	past its middle into a slab	body first	2000	100	100	3	0	0	62	35	0	0	0	372	32.114	100	0	200	0	188	200	0.000	0	0	0	0	0
+past its middle	past its middle through a floor	body first	2000	100	100	3	0	0	65	32	0	0	0	342	32.506	100	0	200	0	160	200	0.000	0	0	0	0	0
+past its middle	right past its middle through a floor	body first	2000	50,86,100
+past its middle	right past its middle into a slab	body first	2000	23,49,67
+past its middle	past its middle into a slab	obstacle first	0	100	100	3	0	0	46	8	9	34	0	205	503.683	100	14	200	0	187	200	0.000	0	0	0	0	3
+past its middle	past its middle through a floor	obstacle first	0	100	100	5	0	0	32	46	1	16	0	446	277.963	100	23	200	0	154	200	0.000	0	0	0	0	5
+past its middle	right past its middle through a floor	obstacle first	0	6,16,22,130,188
+past its middle	right past its middle into a slab	obstacle first	0	49,57,179
+past its middle	past its middle into a slab	obstacle first	1000	100	100	4	0	0	35	6	10	45	0	183	439.676	100	23	200	0	179	200	0.000	0	0	0	0	4
+past its middle	past its middle through a floor	obstacle first	1000	100	100	3	0	0	43	41	0	13	0	418	275.621	100	27	200	0	161	200	0.000	0	0	0	0	3
+past its middle	right past its middle through a floor	obstacle first	1000	36,66,136
+past its middle	right past its middle into a slab	obstacle first	1000	13,37,103,137
+past its middle	past its middle into a slab	obstacle first	2000	100	100	4	0	0	39	8	14	35	0	218	575.283	100	16	200	0	188	200	0.000	0	0	0	0	4
+past its middle	past its middle through a floor	obstacle first	2000	100	100	1	0	0	37	45	1	16	0	462	313.071	100	24	200	0	160	200	0.000	0	0	0	0	1
+past its middle	right past its middle through a floor	obstacle first	2000	178
+past its middle	right past its middle into a slab	obstacle first	2000	3,61,139,179
+scaled copies	all	body first	0	200	181	132	0	0	1	48	0	0	0	594	47.824	196	1	392	0	372	392	0.000	0	0	0	0	31
+scaled copies	all	body first	1000	200	181	127	0	0	0	54	0	0	1	662	62.927	199	1	398	0	380	398	0.000	0	0	0	0	33
+scaled copies	all	body first	2000	200	188	134	0	0	0	54	0	0	0	708	54.713	197	2	394	0	374	394	0.000	0	0	0	0	40
+scaled copies	all	obstacle first	0	200	181	70	0	0	13	55	13	30	15	672	398.548	196	49	392	0	372	392	0.000	7	0	0	0	70
+scaled copies	all	obstacle first	1000	200	181	56	0	0	19	76	8	22	18	799	531.353	199	49	398	0	380	398	0.000	3	0	0	0	54
+scaled copies	all	obstacle first	2000	200	188	60	0	0	19	73	13	23	9	821	461.658	197	43	394	0	374	394	0.000	4	0	0	0	60
+thin wall	all	body first	0	200	200	171	0	0	0	29	0	0	0	473	25.114	200	0	400	0	379	400	0.000	0	0	0	0	6
+thin wall	all	body first	1000	200	200	155	0	0	1	44	0	0	0	558	25.947	200	0	400	0	376	400	0.000	1	0	0	0	3
+thin wall	all	body first	2000	200	200	166	0	0	0	34	0	0	0	506	24.374	200	0	400	0	392	400	0.000	0	0	0	0	3
+thin wall	all	obstacle first	0	200	200	82	0	0	34	47	0	37	0	683	431.585	200	70	400	0	379	400	0.000	0	0	0	0	82
+thin wall	all	obstacle first	1000	200	200	81	0	0	36	46	0	37	0	675	404.780	200	57	400	0	376	400	0.000	0	0	0	0	81
+thin wall	all	obstacle first	2000	200	200	88	0	0	37	50	0	25	0	689	413.302	200	61	400	0	392	400	0.000	0	0	0	0	88
+room outside	all	body first	0	200	200	163	0	0	0	37	0	0	0	504	23.274	200	0	400	0	378	400	0.000	0	0	0	0	2
+room outside	all	body first	1000	200	200	161	0	0	0	39	0	0	0	540	23.936	200	0	400	0	380	400	0.000	0	0	0	0	3
+room outside	all	body first	2000	200	200	163	0	0	1	36	0	0	0	503	22.407	200	0	400	0	383	400	0.000	0	0	0	0	2
+room outside	all	obstacle first	0	200	200	86	0	0	25	50	3	36	0	680	411.963	200	63	400	0	378	400	0.000	0	0	0	0	86
+room outside	all	obstacle first	1000	200	200	95	0	0	23	53	5	24	0	697	391.506	200	70	400	0	380	400	0.000	0	0	0	0	95
+room outside	all	obstacle first	2000	200	200	87	0	0	25	45	7	36	0	664	381.851	200	59	400	0	383	400	0.000	0	0	0	0	87
+damaged solids	a corner on an edge of a triangle	body first	0	20	20	16	0	0	0	4	0	0	0	55	1.590	20	0	40	0	38	40	0.000	0	0	0	0	0
+damaged solids	a corner on an edge of the contacted triangle	body first	0	20	17	16	0	0	0	1	0	0	0	31	1.337	17	0	34	0	32	34	0.000	0	0	0	0	2
+damaged solids	a triangle gone	body first	0	20	19	17	0	0	0	2	0	0	0	37	1.440	20	1	39	0	35	39	0.000	0	0	0	0	2
+damaged solids	a triangle twice	body first	0	20	19	19	0	0	0	0	0	0	0	20	1.302	19	0	38	0	38	38	0.000	0	0	0	0	1
+damaged solids	corners not welded	body first	0	40	38	34	0	0	0	4	0	0	0	81	2.423	39	0	78	0	75	78	0.000	0	0	0	0	4
+damaged solids	half wound backwards	body first	0	40	39	35	0	0	0	4	0	0	0	73	3.473	39	3	78	0	74	78	0.000	0	0	0	0	4
+damaged solids	the contacted triangle gone	body first	0	20	20	4	0	0	0	16	0	0	0	30	0.603	8	1	15	0	13	15	0.000	0	0	0	0	3
+damaged solids	the contacted triangle twice	body first	0	20	19	17	0	0	0	2	0	0	0	40	1.657	19	2	38	0	37	38	0.000	0	0	0	0	2
+damaged solids	a corner on an edge of a triangle	body first	1000	20	20	18	0	0	0	2	0	0	0	43	1.457	20	0	40	0	36	40	0.000	0	0	0	0	1
+damaged solids	a corner on an edge of the contacted triangle	body first	1000	20	20	16	0	0	0	4	0	0	0	56	2.012	20	2	40	0	39	40	0.000	0	0	0	0	2
+damaged solids	a triangle gone	body first	1000	20	18	15	0	0	0	3	0	0	0	40	1.138	18	0	36	0	30	36	0.000	0	0	0	0	1
+damaged solids	a triangle twice	body first	1000	20	20	16	0	0	0	4	0	0	0	54	1.803	20	0	40	0	38	40	0.000	0	0	0	0	0
+damaged solids	corners not welded	body first	1000	40	37	29	0	0	0	8	0	0	0	115	3.594	38	3	76	0	65	76	0.000	0	0	0	0	4
+damaged solids	half wound backwards	body first	1000	40	39	34	0	0	0	5	0	0	0	90	3.376	39	1	78	0	70	78	0.000	0	0	0	0	3
+damaged solids	the contacted triangle gone	body first	1000	20	20	5	0	0	0	15	0	0	0	5	0.477	5	2	10	0	10	10	0.000	0	0	0	0	1
+damaged solids	the contacted triangle twice	body first	1000	20	19	18	0	0	0	1	0	0	0	33	0.947	20	1	39	0	35	39	0.000	0	0	0	0	3
+damaged solids	a corner on an edge of a triangle	body first	2000	20	19	16	0	0	0	3	0	0	0	42	1.704	19	1	38	0	35	38	0.000	0	0	0	0	1
+damaged solids	a corner on an edge of the contacted triangle	body first	2000	20	19	14	0	0	0	5	0	0	0	56	1.578	19	0	38	0	38	38	0.000	0	0	0	0	0
+damaged solids	a triangle gone	body first	2000	20	18	16	0	0	0	2	0	0	0	34	2.053	18	0	36	0	31	36	0.000	0	0	0	0	2
+damaged solids	a triangle twice	body first	2000	20	20	17	0	0	0	3	0	0	0	47	1.831	20	0	40	0	34	40	0.000	0	0	0	0	2
+damaged solids	corners not welded	body first	2000	40	39	32	0	0	0	7	0	0	0	103	3.095	40	0	79	0	74	79	0.000	0	0	0	0	1
+damaged solids	half wound backwards	body first	2000	40	40	35	0	0	0	5	0	0	0	85	3.396	40	2	80	0	75	80	0.000	0	0	0	0	3
+damaged solids	the contacted triangle gone	body first	2000	20	19	2	0	0	0	17	0	0	0	26	1.160	5	1	10	0	9	10	0.000	0	0	0	0	2
+damaged solids	the contacted triangle twice	body first	2000	20	19	15	0	0	0	4	0	0	0	52	1.627	19	0	38	0	35	38	0.000	0	0	0	0	1
+damaged solids	a corner on an edge of a triangle	obstacle first	0	20	20	9	0	0	1	5	4	1	0	75	37.378	20	2	40	0	38	40	0.000	0	0	0	0	8
+damaged solids	a corner on an edge of the contacted triangle	obstacle first	0	20	17	11	0	0	1	4	0	1	0	54	14.803	17	6	34	0	32	34	0.000	0	0	0	0	11
+damaged solids	a triangle gone	obstacle first	0	20	19	11	0	0	0	6	1	1	1	68	26.417	20	6	39	0	35	39	0.000	0	0	0	0	11
+damaged solids	a triangle twice	obstacle first	0	20	19	14	0	0	0	4	1	0	0	58	29.294	19	8	38	0	38	38	0.000	0	0	0	0	14
+damaged solids	corners not welded	obstacle first	0	40	38	21	0	0	0	10	4	3	1	132	52.984	39	13	78	0	75	78	0.000	0	0	0	0	21
+damaged solids	half wound backwards	obstacle first	0	40	39	25	0	0	1	11	1	1	0	135	53.692	39	13	78	0	74	78	0.000	0	0	0	0	24
+damaged solids	the contacted triangle gone	obstacle first	0	20	20	5	0	0	0	15	0	0	0	29	1.582	8	0	15	0	13	15	0.000	0	0	0	0	5
+damaged solids	the contacted triangle twice	obstacle first	0	20	19	12	0	0	1	4	2	0	0	54	32.642	19	7	38	0	37	38	0.000	0	0	0	0	12
+damaged solids	a corner on an edge of a triangle	obstacle first	1000	20	20	11	0	0	0	7	0	2	0	79	28.026	20	5	40	0	36	40	0.000	0	0	0	0	11
+damaged solids	a corner on an edge of the contacted triangle	obstacle first	1000	20	20	15	0	0	0	4	0	1	0	61	18.323	20	8	40	0	39	40	0.000	0	0	0	0	15
+damaged solids	a triangle gone	obstacle first	1000	20	18	14	0	0	0	3	1	0	0	49	16.734	18	8	36	0	30	36	0.000	0	0	0	0	14
+damaged solids	a triangle twice	obstacle first	1000	20	20	12	0	0	0	7	1	0	0	74	38.197	20	9	40	0	38	40	0.000	0	0	0	0	12
+damaged solids	corners not welded	obstacle first	1000	40	37	16	0	0	0	9	9	3	1	132	60.045	38	8	76	0	65	76	0.000	0	0	0	0	16
+damaged solids	half wound backwards	obstacle first	1000	40	39	24	0	0	0	7	6	2	0	134	56.396	39	11	78	0	70	78	0.000	0	0	0	0	23
+damaged solids	the contacted triangle gone	obstacle first	1000	20	20	4	0	0	0	16	0	0	0	22	2.592	5	2	10	0	10	10	0.000	0	0	0	0	3
+damaged solids	the contacted triangle twice	obstacle first	1000	20	19	11	0	0	0	6	2	0	1	67	23.325	20	7	39	0	35	39	0.000	0	0	0	0	10
+damaged solids	a corner on an edge of a triangle	obstacle first	2000	20	19	10	0	0	0	8	1	0	0	77	23.367	19	9	38	0	35	38	0.000	0	0	0	0	10
+damaged solids	a corner on an edge of the contacted triangle	obstacle first	2000	20	19	13	0	0	0	3	2	1	0	55	27.912	19	10	38	0	38	38	0.000	0	0	0	0	13
+damaged solids	a triangle gone	obstacle first	2000	20	18	7	0	0	0	4	3	4	0	66	34.201	18	4	36	0	31	36	0.000	0	0	0	0	7
+damaged solids	a triangle twice	obstacle first	2000	20	20	12	0	0	0	6	0	2	0	84	27.504	20	3	40	0	34	40	0.000	0	0	0	0	12
+damaged solids	corners not welded	obstacle first	2000	40	39	29	0	0	1	6	1	2	1	111	51.381	40	11	79	0	74	79	0.000	0	0	0	0	28
+damaged solids	half wound backwards	obstacle first	2000	40	40	28	0	0	0	6	5	1	0	115	47.368	40	15	80	0	75	80	0.000	0	0	0	0	28
+damaged solids	the contacted triangle gone	obstacle first	2000	20	19	1	0	0	0	18	0	0	0	33	2.874	5	1	10	0	9	10	0.000	0	0	0	0	1
+damaged solids	the contacted triangle twice	obstacle first	2000	20	19	12	0	0	0	7	0	0	0	76	28.286	19	6	38	0	35	38	0.000	0	0	0	0	12
+bad vertex: body used NaN	0	0	0	36	0	4	1
+bad vertex: body used NaN	1000	0	0	36	0	4	3
+bad vertex: body used NaN	2000	0	0	36	0	4	0
+bad vertex: floor used NaN	0	0	0	28	0	12	7
+bad vertex: floor used NaN	1000	0	0	31	0	9	7
+bad vertex: floor used NaN	2000	0	0	30	0	10	7
+bad vertex: body unused NaN	0	0	0	38	0	2	0
+bad vertex: body unused NaN	1000	0	0	40	0	0	0
+bad vertex: body unused NaN	2000	0	0	38	0	2	0
+bad vertex: floor unused NaN	0	0	0	38	0	2	0
+bad vertex: floor unused NaN	1000	0	0	40	0	0	0
+bad vertex: floor unused NaN	2000	0	0	38	0	2	0
+bad vertex: body used infinite	0	0	0	36	0	4	2
+bad vertex: body used infinite	1000	0	0	36	0	4	4
+bad vertex: body used infinite	2000	0	0	35	0	5	3
+bad vertex: floor used infinite	0	0	0	29	0	11	7
+bad vertex: floor used infinite	1000	0	0	29	0	11	10
+bad vertex: floor used infinite	2000	0	0	30	0	10	6
+bad vertex: body unused infinite	0	0	0	38	0	2	0
+bad vertex: body unused infinite	1000	0	0	40	0	0	0
+bad vertex: body unused infinite	2000	0	0	38	0	2	0
+bad vertex: floor unused infinite	0	0	0	38	0	2	0
+bad vertex: floor unused infinite	1000	0	0	40	0	0	0
+bad vertex: floor unused infinite	2000	0	0	38	0	2	0
