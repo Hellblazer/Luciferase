@@ -2,6 +2,8 @@
 package com.hellblazer.luciferase.lucien.motion;
 
 import com.hellblazer.luciferase.lucien.entity.LongEntityID;
+import com.hellblazer.luciferase.lucien.Frustum3D;
+import com.hellblazer.luciferase.lucien.Plane3D;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
@@ -53,24 +55,65 @@ class MotionIndexTest {
         var index = new MotionIndex<LongEntityID>(grid,backend);
         var random = new Random(42);
         var input = new TreeMap<LongEntityID,Leg>();
-        for(int i=1;i<=100;i++){
+        for (int i = 1; i <= 100; i++) {
             var key = new LongEntityID(i);
-            var leg = leg(2+random.nextDouble()*119,random.nextDouble()*4,0,1);
+            var origin = new Vec3(3 + random.nextDouble()*87, 6 + random.nextDouble()*113, 8 + random.nextDouble()*107);
+            var leg = new Leg(origin, new Vec3(26, -2, 3), 0, 1000, 1, List.of(7L,4L));
             index.put(key,leg);
             input.put(key,leg);
         }
-        var eye = new Vec3(48,5,5);
-        for(long time : new long[]{0,100,800,1000}){
-            var expected = input.keySet().stream().sorted(Comparator
-                .comparingDouble((LongEntityID k)->input.get(k).at(time).distanceSquared(eye))
-                .thenComparing(Comparator.naturalOrder())).limit(10).toList();
-            assertEquals(expected,index.nearest(eye,time,10,1000).stream().map(TimedWalk.Hit::id).toList());
+        assertQueries(index,input,0);
+        assertQueries(index,input,250);
+        for (var entry : input.entrySet()) {
+            var key = entry.getKey();
+            var old = entry.getValue();
+            var point = old.at(750);
+            var original = grid.key(old.origin());
+            if (key.equals(id)) {
+                index.waitAt(key,750,20);
+                assertEquals(original,index.state(key).holding());
+                entry.setValue(new Leg(point,new Vec3(0,0,0),750,750,2,old.frame()));
+            } else {
+                index.advance(key,750,k -> true,0);
+                assertNotEquals(original,grid.key(point));
+                assertEquals(grid.key(point),index.state(key).holding());
+                var turn = new Leg(point,new Vec3(-3,4,1),750,1000,2,old.frame());
+                index.turn(key,turn);
+                entry.setValue(turn);
+            }
+            assertTrue(index.filedAt(key, index.state(key).holding()), "Native filing " + key);
         }
-        for(var key : input.keySet()){
-            index.advance(key,1000,k->true,0);
-            assertEquals(grid.key(input.get(key).at(1000)),index.state(key).holding());
+        assertQueries(index,input,750);
+        assertQueries(index,input,900);
+        input.keySet().removeIf(key -> {
+            if (key.getValue()%2 != 0) return false;
             index.remove(key);
-        }
-        assertTrue(index.radius(eye,1000,1000).isEmpty());
+            assertFalse(index.filedAt(key,0));
+            return true;
+        });
+        assertQueries(index,input,1000);
+        input.keySet().forEach(index::remove);
+        assertTrue(index.radius(new Vec3(48,5,5),1000,1000).isEmpty());
+    }
+
+    private void assertQueries(MotionIndex<LongEntityID> index, Map<LongEntityID,Leg> input, long time) {
+        var eye = new Vec3(48,60,54);
+        var camera = new Frustum3D(new Plane3D(0,0,-1,10),new Plane3D(0,0,1,-95),
+                                  new Plane3D(-1,0,0,25),new Plane3D(1,0,0,-85),
+                                  new Plane3D(0,1,0,-75),new Plane3D(0,-1,0,5));
+        var sorted = input.entrySet().stream().map(e -> {
+            var p = e.getValue().at(time);
+            return new TimedWalk.Hit<>(e.getKey(),p,p.distanceSquared(eye));
+        }).sorted(Comparator.comparingDouble(TimedWalk.Hit<LongEntityID>::distanceSquared)
+                            .thenComparing(TimedWalk.Hit::id)).toList();
+        assertEquals(sorted.subList(0,10),index.nearest(eye,time,10,1000));
+        var nearby = sorted.stream().filter(h -> h.distanceSquared() <= 2500).toList();
+        assertEquals(nearby,index.radius(eye,time,50));
+        assertEquals(nearby.stream().filter(h -> h.position().x()-eye.x() >= Math.sqrt(h.distanceSquared()/2)).toList(),
+                     index.sector(eye,time,new Vec3(1,0,0),Math.PI/4,50));
+        assertEquals(sorted.stream().filter(h -> {
+            var v = h.position();
+            return v.x() >= 25 && v.x() <= 85 && v.y() >= 5 && v.y() <= 75 && v.z() >= 10 && v.z() <= 95;
+        }).toList(),index.frustum(eye,time,camera));
     }
 }

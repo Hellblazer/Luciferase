@@ -14,7 +14,7 @@ class MotionGeometryTest {
     private static final Grid GRID = new Grid(ZERO, 8, 3);
 
     private static Leg leg(Vec3 origin, Vec3 velocity, long end) {
-        return new Leg(origin, velocity, 0, end, 1, List.of(8L));
+        return new Leg(origin, velocity, 0, end, 1, List.of(8L, 4L));
     }
 
     @Test
@@ -76,6 +76,27 @@ class MotionGeometryTest {
     }
 
     @Test
+    void roundedEndpointsCannotHideAnIntermediateOwner() {
+        var first = leg(new Vec3(.75, .75, 0), new Vec3(500, Math.nextUp(500d), 0), 1);
+        var second = leg(new Vec3(.5, .5, 0), new Vec3(750, Math.nextUp(750d), 0), 1);
+        var clipped = GRID.clip(leg(new Vec3(.75, .75, 0), new Vec3(1000, Math.nextUp(1000d), 0), 10));
+        for (var route : List.of(first, second, clipped)) {
+            assertThrows(IllegalArgumentException.class, () -> GRID.checkRoute(route, key -> key == 2 ? 1 : 0));
+        }
+    }
+
+    @Test
+    void wallStopMustBeContinuousAndOnAnOutwardFace() {
+        var velocity = new Vec3(1000, 0, 0);
+        assertThrows(IllegalArgumentException.class,
+                     () -> new Leg(ZERO, velocity, 0, 10, 1, List.of(), new Leg.Stop(9.5, ZERO)));
+        assertThrows(IllegalArgumentException.class,
+                     () -> GRID.clip(new Leg(ZERO, velocity, 0, 4, 1, List.of(), new Leg.Stop(3.5, new Vec3(3.5, 0, 0)))));
+        var valid = GRID.clip(leg(new Vec3(7, 1, 1), new Vec3(3000, 3, 3), 10));
+        assertEquals(valid, GRID.clip(valid));
+    }
+
+    @Test
     void marginUsesEuclideanDistanceAndIncludesEquality() {
         assertEquals(new Vec3(.5, .5, .5), GRID.center(0));
         assertEquals(5, GRID.distance(new Vec3(4, 5, .25), 0));
@@ -100,7 +121,7 @@ class MotionGeometryTest {
     @Test
     void contactRetainsEndingEvidenceEvenWhenAlreadyPastAtDelivery() {
         var fast = leg(ZERO, new Vec3(2000, 0, 0), 1);
-        var target = new Leg(new Vec3(1, 0, 0), ZERO, 0, 1, 3, List.of(5L));
+        var target = new Leg(new Vec3(1, 0, 0), ZERO, 0, 1, 3, fast.frame());
         var hit = Contact.predict(16, fast, target, 0, .125, true).orElseThrow();
         assertEquals(16, hit.interactionId());
         assertEquals(.4375, hit.time());
@@ -108,8 +129,29 @@ class MotionGeometryTest {
         assertEquals(new Vec3(.875, 0, 0), hit.point());
         assertEquals(target.origin(), hit.targetPoint());
         assertEquals(3, hit.target().version());
-        assertEquals(List.of(8L), hit.observer().frame());
+        assertEquals(List.of(8L, 4L), hit.observer().frame());
+        assertEquals(hit.observer().frame(), hit.target().frame());
         assertTrue(Contact.separated(fast, target, 1, .125));
+    }
+
+    @Test
+    void contactsRequireTheSameFramePath() {
+        var a = leg(ZERO, ZERO, 10);
+        var b = new Leg(ZERO, ZERO, 0, 10, 1, List.of(7L, 4L));
+        assertThrows(IllegalArgumentException.class, () -> Contact.predict(1, a, b, 0, 0, true));
+        assertThrows(IllegalArgumentException.class, () -> Contact.separated(a, b, 0, 0));
+        assertThrows(IllegalArgumentException.class, () -> new Contact(1, a, b, 0, 0, ZERO, ZERO));
+    }
+
+    @Test
+    void restartingPredictionDoesNotRoundTheRelativeDisplacement() {
+        var fast = leg(ZERO, new Vec3(300, 0, 0), 10);
+        var target = leg(new Vec3(3.5, 0, 0), ZERO, 10);
+        assertEquals(10, Contact.predict(1, fast, target, 1, .5, true).orElseThrow().due());
+        var slow = leg(ZERO, new Vec3(1, 0, 0), 1000);
+        var near = leg(new Vec3(1.5, 0, 0), ZERO, 1000);
+        assertEquals(1000, Contact.predict(1, slow, near, 9, .5, true).orElseThrow().due());
+        assertTrue(Contact.separated(slow, leg(slow.at(9), ZERO, 1000), 9, 0));
     }
 
     @Test
@@ -130,7 +172,7 @@ class MotionGeometryTest {
         assertEquals(0, Contact.predict(1, moving, fixed, 0, 1, true).orElseThrow().due());
         assertFalse(Contact.separated(moving, fixed, 1, 1));
         assertTrue(Contact.predict(1, moving, fixed, 1, 1, false).isEmpty());
-        var returning = new Leg(moving.at(2), new Vec3(-1000, 0, 0), 2, 4, 2, List.of());
+        var returning = new Leg(moving.at(2), new Vec3(-1000, 0, 0), 2, 4, 2, moving.frame());
         assertEquals(3, Contact.predict(1, returning, fixed, 2, 1, false).orElseThrow().due());
     }
 }

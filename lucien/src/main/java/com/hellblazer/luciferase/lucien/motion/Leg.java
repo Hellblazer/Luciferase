@@ -25,8 +25,20 @@ public record Leg(Vec3 origin, Vec3 velocity, long start, long end, long version
         if (start < 0 || start > end) {
             throw new IllegalArgumentException("invalid leg interval");
         }
-        if (stop != null && (!(stop.time >= start) || Math.ceil(stop.time) != end)) {
-            throw new IllegalArgumentException("wall stop must be in the last quantum");
+        if (stop != null) {
+            if (!(stop.time >= start) || Math.ceil(stop.time) != end) {
+                throw new IllegalArgumentException("wall stop must be in the last quantum");
+            }
+            var projected = origin.plus(velocity.times((stop.time - start) / 1000));
+            for (int i = 0; i < 3; i++) {
+                double coordinate = stop.point.axis(i);
+                // Grid.clip pins the struck face exactly. The inverse calculation must
+                // reproduce the stop time when forward evaluation rounds off that face.
+                if (coordinate != projected.axis(i) && (velocity.axis(i) == 0 ||
+                    start + (coordinate - origin.axis(i)) * 1000 / velocity.axis(i) != stop.time)) {
+                    throw new IllegalArgumentException("wall stop off trajectory");
+                }
+            }
         }
     }
 

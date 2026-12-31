@@ -76,6 +76,11 @@ public final class MotionIndex<ID extends EntityID> {
         return new Point3f((float)p.x(), (float)p.y(), (float)p.z());
     }
 
+    // Read the native filing address independently of the timed traversal.
+    synchronized boolean filedAt(ID id, long key) {
+        return address(key).equals(storage.getEntityPosition(id));
+    }
+
     public synchronized State state(ID id) {
         var record = storage.getEntity(id);
         if (record == null) throw new IllegalArgumentException("No such entity " + id);
@@ -87,7 +92,7 @@ public final class MotionIndex<ID extends EntityID> {
         Objects.requireNonNull(id);
         if (frame != null && !frame.equals(leg.frame())) throw new IllegalArgumentException("Frame mismatch");
         long key = grid.key(leg.origin());
-        grid.key(leg.at(leg.end()));
+        validateLeg(leg);
         if (region != null) {
             if (region.owner.applyAsLong(key) != region.id) throw new IllegalArgumentException("Foreign owner");
             grid.checkRoute(leg, region.owner);
@@ -106,6 +111,14 @@ public final class MotionIndex<ID extends EntityID> {
         walk.put(id, key, leg);
     }
 
+    private void validateLeg(Leg leg) {
+        grid.key(leg.at(leg.end()));
+        if (leg.stop() != null) {
+            grid.clip(leg); // validate the stop against this grid
+            if (leg.end() > leg.start()) grid.key(leg.at(leg.end()-1));
+        }
+    }
+
     private static void checkReplacement(Leg old, Leg replacement) {
         if (replacement.version() <= old.version() || replacement.start() < old.start()
             || !replacement.frame().equals(old.frame())) throw new IllegalArgumentException("Stale or foreign leg");
@@ -117,7 +130,7 @@ public final class MotionIndex<ID extends EntityID> {
         checkReplacement(current.leg(), next);
         if (!current.leg().at(next.start()).equals(next.origin())
             || grid.key(next.origin()) != current.geometric()) throw new IllegalArgumentException("Discontinuous turn");
-        grid.key(next.at(next.end()));
+        validateLeg(next);
         if (region != null) grid.checkRoute(next, region.owner);
         storage.getEntity(id).state = new State(next,current.geometric(),current.holding());
         walk.put(id,current.holding(),next);
@@ -137,9 +150,10 @@ public final class MotionIndex<ID extends EntityID> {
         var point = old.leg().at(time);
         long key = grid.key(point);
         if (time < old.leg().start()) throw new IllegalArgumentException("Time before leg");
-        if (region != null && (margin > region.margin || owns.test(key) != (region.owner.applyAsLong(key) == region.id)))
+        boolean local = owns.test(key);
+        if (region != null && (margin > region.margin || local != (region.owner.applyAsLong(key) == region.id)))
             throw new IllegalArgumentException("Inconsistent region");
-        long holding = owns.test(key) ? key : old.holding();
+        long holding = local ? key : old.holding();
         if (!Double.isFinite(margin) || margin < 0 || grid.distance(point,holding) > margin)
             throw new IllegalArgumentException("Outside the holding margin");
         file(id,record,new State(old.leg(),key,holding));

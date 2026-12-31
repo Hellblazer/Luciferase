@@ -119,6 +119,17 @@ public record Grid(Vec3 min, double side, int depth) {
     public Leg clip(Leg leg) {
         key(leg.origin());
         var endpoint = leg.at(leg.end());
+        if (leg.stop() != null) {
+            key(endpoint);
+            for (int i = 0; i < 3; i++) {
+                double v = leg.velocity().axis(i);
+                if ((v > 0 && endpoint.axis(i) == max().axis(i)) ||
+                    (v < 0 && endpoint.axis(i) == min.axis(i))) {
+                    return leg;
+                }
+            }
+            throw new IllegalArgumentException("wall stop is not on an outward world face");
+        }
         double elapsed = Double.POSITIVE_INFINITY;
         int hit = -1;
         double boundary = 0;
@@ -149,6 +160,9 @@ public record Grid(Vec3 min, double side, int depth) {
 
     /** Reject any intermediate owner that would be invisible at millisecond resolution. */
     public void checkRoute(Leg leg, LongUnaryOperator owner) {
+        if (leg.stop() != null) {
+            clip(leg);
+        }
         long t = leg.start();
         while (true) {
             var next = firstExit(leg, t);
@@ -156,17 +170,19 @@ public record Grid(Vec3 min, double side, int depth) {
                 return;
             }
             t = next.getAsLong();
-            checkQuantum(leg.at(t - 1), leg.at(t), owner);
+            checkQuantum(leg, t, owner);
         }
     }
 
     // The segment moves monotonically on each axis. At a simultaneous crossing, decreasing
     // axes change cell on the face itself, increasing axes immediately afterwards.
-    private void checkQuantum(Vec3 a, Vec3 b, LongUnaryOperator owner) {
-        int[] current = indices(key(a));
-        int[] goal = indices(key(b));
-        long initial = owner.applyAsLong(key(a));
-        long destination = owner.applyAsLong(key(b));
+    private void checkQuantum(Leg leg, long t, LongUnaryOperator owner) {
+        long first = key(leg.at(t - 1));
+        long last = key(leg.at(t));
+        int[] current = indices(first);
+        int[] goal = indices(last);
+        long initial = owner.applyAsLong(first);
+        long destination = owner.applyAsLong(last);
         boolean departed = false;
         while (true) {
             Fraction earliest = null;
@@ -176,7 +192,9 @@ public record Grid(Vec3 min, double side, int depth) {
                     continue;
                 }
                 double plane = face(i, current[i] < goal[i] ? current[i] + 1 : current[i]);
-                var crossing = new Fraction(a.axis(i), plane, b.axis(i));
+                // The sampled endpoints bound which faces to visit. Their rounded
+                // difference loses the crossing order, especially after a wall clip.
+                var crossing = new Fraction(leg.origin().axis(i), plane, leg.velocity().axis(i));
                 int order = earliest == null ? -1 : crossing.compareTo(earliest);
                 if (order < 0) {
                     earliest = crossing;
@@ -205,9 +223,9 @@ public record Grid(Vec3 min, double side, int depth) {
 
     // Exact products distinguish arbitrarily thin corner transits from coincident faces.
     private record Fraction(BigDecimal numerator, BigDecimal denominator) implements Comparable<Fraction> {
-        Fraction(double start, double plane, double end) {
+        Fraction(double start, double plane, double velocity) {
             this(new BigDecimal(plane).subtract(new BigDecimal(start)).abs(),
-                 new BigDecimal(end).subtract(new BigDecimal(start)).abs());
+                 new BigDecimal(velocity).abs());
         }
 
         @Override
