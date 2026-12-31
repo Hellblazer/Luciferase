@@ -27,7 +27,10 @@ import java.util.TreeMap;
  */
 public final class Backups {
 
-    /** So many other members keep a node's backup. */
+    /**
+     * So many other members keep a node's backup. The log of a direct world asks a confirmation for as many
+     * ({@link OwnershipMaps}), so it is a rule of the world and not a setting of a node.
+     */
     static final int KEEPERS = 2;
 
     /** So many backups that are not confirmed are remembered, the newest. */

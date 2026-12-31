@@ -1,0 +1,681 @@
+/*
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ */
+package com.hellblazer.luciferase.simulation.consensus.ownership;
+
+import com.google.protobuf.InvalidProtocolBufferException;
+import com.hellblazer.delos.cryptography.Digest;
+import com.hellblazer.luciferase.common.time.TestClock;
+import com.hellblazer.luciferase.lucien.ownership.proto.BackupRecord;
+import com.hellblazer.luciferase.lucien.ownership.proto.Checkpoint;
+import com.hellblazer.luciferase.lucien.ownership.proto.HostingRecord;
+import com.hellblazer.luciferase.lucien.ownership.proto.KeeperRecord;
+import com.hellblazer.luciferase.lucien.ownership.proto.PlacementRecord;
+import com.hellblazer.luciferase.lucien.ownership.proto.RegionWaitRecord;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+
+import static com.hellblazer.luciferase.simulation.consensus.ownership.ApplyResult.RegionSkipReason.*;
+import static com.hellblazer.luciferase.simulation.consensus.ownership.World.*;
+import static org.junit.jupiter.api.Assertions.*;
+
+/**
+ * The rules of the log of a direct world (RDR-027, "Direct handover"): which confirmation of a backup the maps take,
+ * when a region's wait ends, and what a region can be started from. No takeover and no stop: those are the next
+ * increment. A hosts regions A1 and A2, B hosts B1, C hosts C1; D joins where a test needs a fourth member; P is a
+ * padding member. Every batch goes through its bytes, and after each the maps are restored from a checkpoint and
+ * copied, and both have to hold all of them.
+ */
+@Timeout(60)
+class DirectRulesTest {
+
+    private static final long   RUN_A = 10, RUN_B = 20, RUN_C = 30, RUN_D = 50, RUN_P = 40;
+    private static final Digest D = World.digest("D");
+    private static final UUID   A1 = new UUID(0, 1), A2 = new UUID(0, 2), B1 = new UUID(0, 3), C1 = new UUID(0, 4);
+
+    private final OwnershipMaps maps = new OwnershipMaps(WorldKind.DIRECT);
+    private       long          height;
+    private       long          sequence;
+
+    // The world.
+
+    private static List<PlacementEntry> regions() {
+        return List.of(new PlacementEntry(A1, cell(1), A), new PlacementEntry(A2, cell(2), A),
+                       new PlacementEntry(B1, cell(3), B), new PlacementEntry(C1, cell(4), C));
+    }
+
+    /** A seeds and opens first, then the others that are named, each in its first run. */
+    private void start(Digest... others) {
+        open(A, RUN_A, false, regions());
+        for (var node : others) {
+            open(node, firstRun(node), node.equals(P), List.of());
+        }
+    }
+
+    private static long firstRun(Digest node) {
+        return node.equals(B) ? RUN_B : node.equals(C) ? RUN_C : node.equals(D) ? RUN_D : RUN_P;
+    }
+
+    private static Batch opening(Digest node, long run, boolean padding, List<PlacementEntry> seed) {
+        return new Batch(Batch.DIRECT_FORMAT, new BatchId(node, run, 0), padding, seed, null, 0, List.of(), List.of(),
+                         0);
+    }
+
+    private ApplyResult open(Digest node, long run, boolean padding, List<PlacementEntry> seed) {
+        return apply(opening(node, run, padding, seed));
+    }
+
+    private ApplyResult apply(Batch batch) {
+        var result = maps.apply(OwnershipCodec.decode(OwnershipCodec.encode(batch), WorldKind.DIRECT), ++height);
+        var restored = OwnershipMaps.restore(maps.checkpoint(), height, WorldKind.DIRECT);
+        assertArrayEquals(maps.checkpoint(), restored.checkpoint(), "a checkpoint holds all of the maps");
+        assertArrayEquals(maps.checkpoint(), maps.copy().checkpoint(), "and so does a copy");
+        assertEquals(maps.bases(), restored.bases());
+        assertEquals(maps.world(), restored.world());
+        return result;
+    }
+
+    private Batch batch(Digest node, long run, RegionItems items, Silent... silent) {
+        return new Batch(Batch.DIRECT_FORMAT, new BatchId(node, run, ++sequence), false, List.of(), null, 0, List.of(),
+                         List.of(), List.of(), List.of(), List.of(silent), items, 0);
+    }
+
+    private ApplyResult say(Digest node, long run, RegionItems items) {
+        return apply(batch(node, run, items));
+    }
+
+    private static Keepers keptBy(Digest keeper, long run) {
+        return new Keepers(Map.of(keeper, run));
+    }
+
+    private static Keepers keptBy(Digest one, long runOfOne, Digest other, long runOfOther) {
+        return new Keepers(Map.of(one, runOfOne, other, runOfOther));
+    }
+
+    private static RegionItems confirming(long tick, Keepers keepers, RegionArrival... arrivals) {
+        return new RegionItems(new BackupName(tick, 1), keepers, List.of(arrivals), null, List.of());
+    }
+
+    private static RegionItems arriving(RegionArrival... arrivals) {
+        return new RegionItems(null, Keepers.NONE, List.of(arrivals), null, List.of());
+    }
+
+    private ApplyResult confirm(Digest node, long run, long tick, Keepers keepers) {
+        return say(node, run, confirming(tick, keepers));
+    }
+
+    private ApplyResult arrive(Digest node, long run, UUID region, long tick) {
+        return say(node, run, arriving(new RegionArrival(region, hosting(region).epoch(), tick)));
+    }
+
+    /** A beat of the node, from which on its silent entry counts. */
+    private void evict(Digest node, long run, Digest first, long firstRun, Digest second, long secondRun) {
+        var silent = new Silent(node, run, maps.ownership().node(node).orElseThrow().beats());
+        apply(batch(first, firstRun, RegionItems.NONE, silent));
+        apply(batch(second, secondRun, RegionItems.NONE, silent));
+        assertTrue(maps.ownership().isEvicted(node));
+    }
+
+    private Hosting hosting(UUID region) {
+        return maps.placement().hosting(region).orElseThrow();
+    }
+
+    private static Base base(Digest node, long run, long tick, long epoch, Keepers keepers) {
+        return new Base(new BaseName(node, run, new BackupName(tick, 1)), epoch, keepers);
+    }
+
+    private static void assertTaken(ApplyResult result) {
+        assertEquals(ApplyResult.Status.APPLIED, result.status());
+        assertEquals(List.of(), result.regionsSkipped());
+    }
+
+    private static void assertSkipped(ApplyResult result, ApplyResult.RegionSkipReason... reasons) {
+        assertEquals(ApplyResult.Status.APPLIED, result.status(), "a refused item does not refuse the batch");
+        assertEquals(List.of(reasons), result.regionsSkipped().stream().map(ApplyResult.RegionSkipped::reason).toList());
+    }
+
+    private void assertConfirmed(Digest node, long run, long tick, Keepers keepers) {
+        var confirmation = maps.ownership().confirmation(node, run);
+        assertEquals(new Confirmation(new BackupName(tick, 1), keepers), confirmation.orElse(null));
+    }
+
+    private void assertNothingConfirmed(Digest node, long run) {
+        assertEquals(java.util.Optional.empty(), maps.ownership().confirmation(node, run));
+    }
+
+    // One world, one way.
+
+    @Test
+    void aMapOfOneKindRefusesABatchAndACheckpointOfTheOther() {
+        var logged = new OwnershipMaps();
+        assertEquals(WorldKind.LOGGED, logged.kind());
+        assertEquals(WorldKind.DIRECT, maps.kind());
+
+        var directOpening = opening(A, RUN_A, false, regions());
+        var refused = assertThrows(UnknownBatchFormatException.class, () -> logged.apply(directOpening, 1));
+        assertEquals(Batch.DIRECT_FORMAT, refused.format());
+        var loggedOpening = new Batch(Batch.FORMAT, new BatchId(A, RUN_A, 0), false, regions(), null, 0, List.of(),
+                                      List.of(), 0);
+        refused = assertThrows(UnknownBatchFormatException.class, () -> maps.apply(loggedOpening, 1));
+        assertEquals(Batch.FORMAT, refused.format());
+        assertFalse(maps.placement().isSeeded());
+        assertFalse(logged.placement().isSeeded());
+
+        start(B, C);
+        logged.apply(loggedOpening, 1);
+        assertThrows(UnknownBatchFormatException.class, () -> OwnershipMaps.restore(maps.checkpoint(), height));
+        assertThrows(UnknownBatchFormatException.class,
+                     () -> OwnershipMaps.restore(logged.checkpoint(), 1, WorldKind.DIRECT));
+        assertThrows(UnknownBatchFormatException.class,
+                     () -> OwnershipCodec.decode(OwnershipCodec.encode(directOpening)));
+        assertThrows(UnknownBatchFormatException.class,
+                     () -> OwnershipCodec.decode(OwnershipCodec.encode(loggedOpening), WorldKind.DIRECT));
+        assertNotEquals(new OwnershipMaps(), new OwnershipMaps(WorldKind.DIRECT));
+    }
+
+    // The seed.
+
+    @Test
+    void aSeededRegionWaitsForItsFirstBackupAndHasNoBase() {
+        start(B, C);
+        for (var region : List.of(A1, A2, B1, C1)) {
+            assertTrue(hosting(region).awaited().isNoBackupYet(), region.toString());
+        }
+        assertEquals(SourceRun.of(RUN_B), hosting(B1).run(), "B opened after the seed and got its region");
+        assertTrue(hosting(B1).awaited().isNoBackupYet());
+        assertEquals(Map.of(), maps.bases());
+        assertEquals(List.of(), maps.placement().awaitedFrom(A, RUN_A), "such a wait is for nobody");
+
+        // A confirmation alone is no arrival: the wait goes on, and there is still nothing to start a region from.
+        assertTaken(confirm(A, RUN_A, 1, keptBy(B, RUN_B, C, RUN_C)));
+        assertTrue(hosting(A1).awaited().isNoBackupYet());
+        assertEquals(java.util.Optional.empty(), maps.base(A1));
+        assertEquals(Map.of(), maps.bases());
+    }
+
+    /**
+     * The name by which a message of another load is to be refused. It is a field of the maps and the checkpoint: it
+     * cannot be worked out later, since the applied batches of a closed run are forgotten.
+     */
+    @Test
+    void theWorldIsNamedByTheBatchThatSeededIt() {
+        assertEquals(java.util.Optional.empty(), maps.world());
+        start(B, C);
+        var world = java.util.Optional.of(new BatchId(A, RUN_A, 0));
+        assertEquals(world, maps.world());
+        open(B, RUN_B + 1, false, regions());
+        assertEquals(world, maps.world(), "a later seed names no other world");
+        open(A, RUN_A + 1, false, regions());
+        assertEquals(world, maps.world(), "nor does a later run of the node that seeded it");
+        assertEquals(world, OwnershipMaps.restore(maps.checkpoint(), height, WorldKind.DIRECT).world());
+        assertEquals(java.util.Optional.empty(), new OwnershipMaps().world());
+    }
+
+    // Confirmations.
+
+    @Test
+    void aConfirmationNamesTheRunsOfItsKeepers() {
+        start(B, C);
+        assertSkipped(confirm(A, RUN_A, 1, keptBy(B, RUN_B + 1, C, RUN_C)), KEEPER_RUN);
+        assertSkipped(confirm(A, RUN_A, 1, keptBy(B, RUN_B, D, RUN_D)), KEEPER_RUN);
+        assertNothingConfirmed(A, RUN_A);
+        assertTaken(confirm(A, RUN_A, 1, keptBy(B, RUN_B, C, RUN_C)));
+        assertConfirmed(A, RUN_A, 1, keptBy(B, RUN_B, C, RUN_C));
+        assertEquals(java.util.Optional.of(new BackupName(1, 1)), maps.ownership().confirmed(A, RUN_A));
+    }
+
+    @Test
+    void aBackupNamesTwoOtherNodes() {
+        start(B, C, D);
+        assertSkipped(confirm(A, RUN_A, 1, keptBy(B, RUN_B)), KEEPERS);
+        assertSkipped(confirm(A, RUN_A, 1, new Keepers(Map.of(B, RUN_B, C, RUN_C, D, RUN_D))), KEEPERS);
+        assertSkipped(confirm(A, RUN_A, 1, keptBy(A, RUN_A, B, RUN_B)), KEEPERS);
+        assertSkipped(confirm(A, RUN_A, 1, Keepers.NONE), KEEPERS);
+        assertNothingConfirmed(A, RUN_A);
+        assertTaken(confirm(A, RUN_A, 1, keptBy(C, RUN_C, D, RUN_D)));
+        assertConfirmed(A, RUN_A, 1, keptBy(C, RUN_C, D, RUN_D));
+    }
+
+    @Test
+    void aPaddingMemberIsNeitherAKeeperNorCounted() {
+        start(B, P);
+        assertSkipped(confirm(A, RUN_A, 1, keptBy(B, RUN_B, P, RUN_P)), KEEPERS);
+        assertTaken(confirm(A, RUN_A, 1, keptBy(B, RUN_B)));
+        open(C, RUN_C, false, List.of());
+        assertSkipped(confirm(A, RUN_A, 2, keptBy(B, RUN_B)), KEEPERS);
+        assertTaken(confirm(A, RUN_A, 2, keptBy(B, RUN_B, C, RUN_C)));
+    }
+
+    /**
+     * A node that is silent counts until the log has put it out. Putting it out and ending its run are one entry here.
+     */
+    @Test
+    void fewerKeepersOnlyOnceTheLogHasPutNodesOut() {
+        start(B, C);
+        var silent = new Silent(C, RUN_C, maps.ownership().node(C).orElseThrow().beats());
+        apply(batch(A, RUN_A, RegionItems.NONE, silent));
+        assertFalse(maps.ownership().isEvicted(C));
+        assertSkipped(confirm(A, RUN_A, 1, keptBy(B, RUN_B)), KEEPERS);
+        apply(batch(B, RUN_B, RegionItems.NONE, silent));
+        assertTrue(maps.ownership().isEvicted(C));
+        assertTaken(confirm(A, RUN_A, 1, keptBy(B, RUN_B)));
+        assertSkipped(confirm(A, RUN_A, 2, keptBy(B, RUN_B, C, RUN_C)), KEEPER_RUN);
+
+        // With no other node left, nothing confirms.
+        apply(batch(A, RUN_A, RegionItems.NONE, new Silent(B, RUN_B, maps.ownership().node(B).orElseThrow().beats(),
+                                                           true)));
+        assertTrue(maps.ownership().isEvicted(B));
+        assertSkipped(confirm(A, RUN_A, 2, Keepers.NONE), KEEPERS);
+        assertConfirmed(A, RUN_A, 1, keptBy(B, RUN_B));
+    }
+
+    @Test
+    void anOlderBackupDoesNotReplaceALaterOne() {
+        start(B, C, D);
+        var later = batch(A, RUN_A, confirming(5, keptBy(C, RUN_C, D, RUN_D)));
+        var older = batch(A, RUN_A, confirming(4, keptBy(B, RUN_B, C, RUN_C)));
+        assertTaken(apply(later));
+        assertTaken(apply(older));
+        assertConfirmed(A, RUN_A, 5, keptBy(C, RUN_C, D, RUN_D));
+    }
+
+    @Test
+    void theLogConfirmsOnlyBackupsOfTheRunThatItKnows() {
+        start(B, C);
+        var result = confirm(A, RUN_A + 1, 1, keptBy(B, RUN_B, C, RUN_C));
+        assertEquals(ApplyResult.Status.NOT_CURRENT_RUN, result.status());
+        assertNothingConfirmed(A, RUN_A + 1);
+        open(A, RUN_A + 1, false, List.of());
+        result = confirm(A, RUN_A, 1, keptBy(B, RUN_B, C, RUN_C));
+        assertEquals(ApplyResult.Status.CLOSED_RUN, result.status());
+        assertNothingConfirmed(A, RUN_A);
+    }
+
+    @Test
+    void aNewRunCountsItsBackupsFromOne() {
+        start(B, C);
+        var keepers = keptBy(B, RUN_B, C, RUN_C);
+        assertTaken(confirm(A, RUN_A, 9, keepers));
+        arrive(A, RUN_A, A1, 9);
+        open(A, RUN_A + 1, false, List.of());
+        assertTaken(confirm(A, RUN_A + 1, 1, keepers));
+        assertConfirmed(A, RUN_A + 1, 1, keepers);
+        // A1 is still of the run before: what it can be started from is that run's backup.
+        assertConfirmed(A, RUN_A, 9, keepers);
+        assertEquals(base(A, RUN_A, 9, 1, keepers), maps.base(A1).orElse(null));
+    }
+
+    // Keepers that start again.
+
+    @Test
+    void aKeeperThatStartsAgainBeforeTheConfirmationMakesItRefused() {
+        start(B);
+        open(B, RUN_B + 1, false, List.of());
+        assertSkipped(confirm(A, RUN_A, 1, keptBy(B, RUN_B)), KEEPER_RUN);
+        assertNothingConfirmed(A, RUN_A);
+        assertTaken(confirm(A, RUN_A, 1, keptBy(B, RUN_B + 1)));
+    }
+
+    @Test
+    void aKeeperThatStartsAgainAfterTheConfirmationLeavesItStanding() {
+        start(B);
+        assertTaken(confirm(A, RUN_A, 1, keptBy(B, RUN_B)));
+        arrive(A, RUN_A, A1, 1);
+        open(B, RUN_B + 1, false, List.of());
+        assertConfirmed(A, RUN_A, 1, keptBy(B, RUN_B));
+        assertEquals(base(A, RUN_A, 1, 1, keptBy(B, RUN_B)), maps.base(A1).orElse(null));
+        assertSkipped(confirm(A, RUN_A, 2, keptBy(B, RUN_B)), KEEPER_RUN);
+        assertConfirmed(A, RUN_A, 1, keptBy(B, RUN_B));
+        assertTaken(confirm(A, RUN_A, 2, keptBy(B, RUN_B + 1)));
+        assertEquals(base(A, RUN_A, 2, 1, keptBy(B, RUN_B + 1)), maps.base(A1).orElse(null));
+    }
+
+    @Test
+    void oneOfTwoKeepersThatStartsAgainRefusesTheNextConfirmationAndNotAnEarlierOne() {
+        start(B, C);
+        var before = keptBy(B, RUN_B, C, RUN_C);
+        assertTaken(confirm(A, RUN_A, 1, before));
+        open(B, RUN_B + 1, false, List.of());
+        assertSkipped(confirm(A, RUN_A, 2, before), KEEPER_RUN);
+        assertConfirmed(A, RUN_A, 1, before);
+        assertTaken(confirm(A, RUN_A, 2, keptBy(B, RUN_B + 1, C, RUN_C)));
+        assertConfirmed(A, RUN_A, 2, keptBy(B, RUN_B + 1, C, RUN_C));
+    }
+
+    @Test
+    void bothKeepersThatStartAgainRefuseTheConfirmationThatNamesTheirEarlierRuns() {
+        start(B, C);
+        var before = keptBy(B, RUN_B, C, RUN_C);
+        assertTaken(confirm(A, RUN_A, 1, before));
+        open(B, RUN_B + 1, false, List.of());
+        open(C, RUN_C + 1, false, List.of());
+        assertSkipped(confirm(A, RUN_A, 2, before), KEEPER_RUN);
+        assertConfirmed(A, RUN_A, 1, before);
+    }
+
+    /** The keeper still has C1 by the log, so only the opening of its new run says that its backups are gone. */
+    @Test
+    void aKeeperThatStartsAgainWhileItHostsRegionsRefusesByItsOpeningAlone() {
+        start(B, C);
+        open(C, RUN_C + 1, false, List.of());
+        assertEquals(List.of(C1), maps.placement().hostedBy(C, RUN_C));
+        assertTrue(maps.ownership().isClosed(C, RUN_C));
+        assertSkipped(confirm(A, RUN_A, 1, keptBy(B, RUN_B, C, RUN_C)), KEEPER_RUN);
+        assertNothingConfirmed(A, RUN_A);
+    }
+
+    @Test
+    void theSameConfirmationAgainChangesNothingAlsoAfterAKeeperHasStartedAgain() {
+        start(B, C);
+        var keepers = keptBy(B, RUN_B, C, RUN_C);
+        assertTaken(confirm(A, RUN_A, 1, keepers));
+        arrive(A, RUN_A, A1, 1);
+        assertTaken(confirm(A, RUN_A, 1, keepers));
+        open(C, RUN_C + 1, false, List.of());
+        var bases = maps.bases();
+        assertTaken(confirm(A, RUN_A, 1, keepers));
+        assertEquals(bases, maps.bases());
+        assertConfirmed(A, RUN_A, 1, keepers);
+    }
+
+    // Arrivals.
+
+    @Test
+    void anArrivalEndsTheWaitOnlyForAConfirmedBackup() {
+        start(B, C);
+        assertSkipped(arrive(A, RUN_A, A1, 1), NOT_CONFIRMED);
+        assertTrue(hosting(A1).awaited().isNoBackupYet());
+        var keepers = keptBy(B, RUN_B, C, RUN_C);
+        assertTaken(confirm(A, RUN_A, 1, keepers));
+        var result = arrive(A, RUN_A, A1, 1);
+        assertTaken(result);
+        assertEquals(A1, result.regions().getFirst().region());
+        assertNull(hosting(A1).awaited());
+        assertEquals(base(A, RUN_A, 1, 1, keepers), maps.base(A1).orElse(null));
+        assertEquals(java.util.Optional.empty(), maps.base(A2), "A2 has not arrived");
+        assertSkipped(arrive(A, RUN_A, A1, 1), NOT_AWAITED);
+    }
+
+    @Test
+    void anArrivalOfAnotherHostOrEpochDoesNotCount() {
+        start(B, C);
+        assertTaken(confirm(B, RUN_B, 1, keptBy(A, RUN_A, C, RUN_C)));
+        assertSkipped(say(B, RUN_B, arriving(new RegionArrival(A1, 1, 1))), NOT_HOST);
+        assertSkipped(say(B, RUN_B, arriving(new RegionArrival(B1, 2, 1))), NOT_HOST);
+        assertTrue(hosting(B1).awaited().isNoBackupYet());
+    }
+
+    /**
+     * The confirmation and the arrival that rests on it go into one batch; the keeper has started again, so the log
+     * refuses the confirmation, and the arrival must not end the wait without it.
+     */
+    @Test
+    void anArrivalInABatchWhoseConfirmationWasRefusedDoesNotEndTheWait() {
+        start(B);
+        open(B, RUN_B + 1, false, List.of());
+        var result = say(A, RUN_A, confirming(1, keptBy(B, RUN_B), new RegionArrival(A1, 1, 1)));
+        assertSkipped(result, KEEPER_RUN, NOT_CONFIRMED);
+        assertTrue(hosting(A1).awaited().isNoBackupYet());
+    }
+
+    /** Batches of one run can be applied out of order. The arrival names its backup, so the maps can tell. */
+    @Test
+    void anArrivalAppliedBeforeTheBatchWithItsConfirmationDoesNotCount() {
+        start(B, C);
+        var confirmation = batch(A, RUN_A, confirming(3, keptBy(B, RUN_B, C, RUN_C)));
+        var arrival = batch(A, RUN_A, arriving(new RegionArrival(A1, 1, 3)));
+        assertSkipped(apply(arrival), NOT_CONFIRMED);
+        assertTaken(apply(confirmation));
+        assertTrue(hosting(A1).awaited().isNoBackupYet(), "a skipped arrival is not remembered");
+        assertTaken(arrive(A, RUN_A, A1, 3));
+        assertNull(hosting(A1).awaited());
+    }
+
+    @Test
+    void anArrivalRestsOnItsBackupOrALaterOne() {
+        start(B, C);
+        assertTaken(confirm(A, RUN_A, 5, keptBy(B, RUN_B, C, RUN_C)));
+        assertSkipped(arrive(A, RUN_A, A1, 6), NOT_CONFIRMED);
+        assertTaken(arrive(A, RUN_A, A1, 3));
+        assertTaken(arrive(A, RUN_A, A2, 5));
+    }
+
+    // What a region can be started from.
+
+    /**
+     * A region that waits for an earlier host's backup is entered with that backup, never with the last one of its
+     * present host, which may not have it. The wait is as a takeover will leave it; takeovers are the next increment, so
+     * it is written into a checkpoint here.
+     */
+    @Test
+    void aRegionThatWaitsIsEnteredWithTheBackupThatItWaitsFor() throws InvalidProtocolBufferException {
+        start(B, C);
+        var ofA = keptBy(B, RUN_B, C, RUN_C);
+        var ofB = keptBy(A, RUN_A, C, RUN_C);
+        assertTaken(confirm(A, RUN_A, 1, ofA));
+        arrive(A, RUN_A, A1, 1);
+        assertTaken(confirm(B, RUN_B, 7, ofB));
+        arrive(B, RUN_B, B1, 7);
+        assertEquals(Map.of(A1, new BaseName(A, RUN_A, new BackupName(1, 1)), B1,
+                            new BaseName(B, RUN_B, new BackupName(7, 1))), maps.bases());
+
+        var taken = OwnershipMaps.restore(takenByB(Checkpoint.parseFrom(maps.checkpoint())).toByteArray(), height,
+                                          WorldKind.DIRECT);
+        assertEquals(B, taken.placement().get(A1).orElseThrow().node());
+        assertEquals(base(A, RUN_A, 1, 1, ofA), taken.base(A1).orElse(null));
+        assertEquals(base(B, RUN_B, 7, 1, ofB), taken.base(B1).orElse(null));
+        assertEquals(new BaseName(A, RUN_A, new BackupName(1, 1)), taken.bases().get(A1));
+
+        // B's arrival ends it, and from then on B's backup is what A1 can be started from.
+        var arrival = new Batch(Batch.DIRECT_FORMAT, new BatchId(B, RUN_B, 99), false, List.of(), null, 0, List.of(),
+                                List.of(), List.of(), List.of(), List.of(), arriving(new RegionArrival(A1, 2, 7)), 0);
+        assertEquals(List.of(), taken.apply(arrival, height + 1).regionsSkipped());
+        assertEquals(base(B, RUN_B, 7, 2, ofB), taken.base(A1).orElse(null));
+    }
+
+    /** A1 given to B at epoch 2, which waits for A's confirmed backup of tick 1. */
+    private static Checkpoint takenByB(Checkpoint checkpoint) {
+        var at = indexOf(checkpoint, A1);
+        var entry = checkpoint.getPlacement(at);
+        var wait = RegionWaitRecord.newBuilder()
+                                   .setFrom(OwnershipCodec.digest(A))
+                                   .setRun(RUN_A)
+                                   .setEpoch(1)
+                                   .setHeight(1)
+                                   .setHeld(true)
+                                   .setBackup(BackupRecord.newBuilder().setTick(1).setHeight(1))
+                                   .addKeepers(keeper(B, RUN_B))
+                                   .addKeepers(keeper(C, RUN_C));
+        var hosting = HostingRecord.newBuilder()
+                                   .setRun(com.hellblazer.luciferase.lucien.ownership.proto.SourceRun.newBuilder()
+                                                                                                     .setRun(RUN_B))
+                                   .setEpoch(2)
+                                   .setAwaited(wait);
+        return checkpoint.toBuilder()
+                         .setPlacement(at, entry.toBuilder().setNode(OwnershipCodec.digest(B)).setHosting(hosting))
+                         .build();
+    }
+
+    private static int indexOf(Checkpoint checkpoint, UUID region) {
+        return checkpoint.getPlacementList()
+                         .stream()
+                         .map(e -> OwnershipCodec.bubble(e.getBubble()))
+                         .toList()
+                         .indexOf(region);
+    }
+
+    private static KeeperRecord.Builder keeper(Digest node, long run) {
+        return KeeperRecord.newBuilder().setNode(OwnershipCodec.digest(node)).setRun(run);
+    }
+
+    // What the log does with a run that is over.
+
+    @Test
+    void aLateSilentEntryAgainstANodeThatIsBackDoesNothing() {
+        start(B, C);
+        long beats = maps.ownership().node(C).orElseThrow().beats();
+        open(C, RUN_C + 1, false, List.of());
+        for (var silent : List.of(new Silent(C, RUN_C, beats), new Silent(C, RUN_C, beats, true))) {
+            apply(batch(A, RUN_A, RegionItems.NONE, silent));
+            apply(batch(B, RUN_B, RegionItems.NONE, silent));
+        }
+        assertTrue(maps.ownership().isCurrent(C, RUN_C + 1));
+        assertNull(maps.ownership().node(C).orElseThrow().silentBy());
+    }
+
+    /**
+     * A process of A that was started earlier and lags: its opening comes after that of the newer one and closes the
+     * newer run. Nothing of the newer run counts any more, and what A confirmed before stays.
+     */
+    @Test
+    void theOpeningOfAnOlderProcessClosesTheNewerRun() {
+        start(B, C);
+        var keepers = keptBy(B, RUN_B, C, RUN_C);
+        assertTaken(confirm(A, RUN_A, 1, keepers));
+        arrive(A, RUN_A, A1, 1);
+        long older = RUN_A + 1, newer = RUN_A + 2;
+        open(A, newer, false, List.of());
+        open(A, older, false, List.of());
+        assertTrue(maps.ownership().isCurrent(A, older));
+        assertTrue(maps.ownership().isClosed(A, newer));
+        assertEquals(ApplyResult.Status.CLOSED_RUN, confirm(A, newer, 1, keepers).status());
+        assertNothingConfirmed(A, newer);
+        assertEquals(base(A, RUN_A, 1, 1, keepers), maps.base(A1).orElse(null));
+        // The newer run cannot be named as a keeper either.
+        assertSkipped(confirm(B, RUN_B, 1, keptBy(A, newer, C, RUN_C)), KEEPER_RUN);
+    }
+
+    // The checkpoint of a direct world.
+
+    @Test
+    void aDirectCheckpointThatNoMapsCouldHaveWrittenIsRefused() throws InvalidProtocolBufferException {
+        start(B, C);
+        assertTaken(confirm(A, RUN_A, 1, keptBy(B, RUN_B, C, RUN_C)));
+        arrive(A, RUN_A, A1, 1);
+        var good = Checkpoint.parseFrom(maps.checkpoint());
+        var waiting = indexOf(good, A2);
+        var held = takenByB(good);
+        var taken = indexOf(held, A1);
+        var nodeAt = good.getNodesList()
+                         .stream()
+                         .map(n -> OwnershipCodec.digest(n.getNode()))
+                         .toList()
+                         .indexOf(A);
+        var node = good.getNodes(nodeAt);
+        var confirmed = node.getConfirmed(0);
+
+        var broken = new LinkedHashMap<String, Checkpoint>();
+        broken.put("a world without a name", good.toBuilder().clearWorld().build());
+        broken.put("a confirmation without keepers",
+                   good.toBuilder()
+                       .setNodes(nodeAt, node.toBuilder().setConfirmed(0, confirmed.toBuilder().clearKeepers()))
+                       .build());
+        broken.put("a keeper twice",
+                   good.toBuilder()
+                       .setNodes(nodeAt, node.toBuilder()
+                                             .setConfirmed(0, confirmed.toBuilder().addKeepers(confirmed.getKeepers(0))))
+                       .build());
+        broken.put("a stop mark", good.toBuilder().setStanding(true).build());
+        broken.put("no backup yet and a node",
+                   good.toBuilder()
+                       .setPlacement(waiting, withWait(good.getPlacement(waiting),
+                                                       w -> w.setFrom(OwnershipCodec.digest(A))))
+                       .build());
+        broken.put("no backup yet and held",
+                   good.toBuilder()
+                       .setPlacement(waiting, withWait(good.getPlacement(waiting), w -> w.setHeld(true)))
+                       .build());
+        // B has confirmed nothing, so its region cannot be one that runs.
+        var bare = indexOf(good, B1);
+        var running = good.getPlacement(bare);
+        broken.put("a region that runs without a confirmed backup",
+                   good.toBuilder()
+                       .setPlacement(bare, running.toBuilder()
+                                                  .setHosting(running.getHosting().toBuilder().clearAwaited()))
+                       .build());
+        broken.put("a wait for a node that is not held",
+                   held.toBuilder()
+                       .setPlacement(taken, withWait(held.getPlacement(taken), w -> w.setHeld(false).clearBackup()))
+                       .build());
+        broken.put("a wait without a backup",
+                   held.toBuilder()
+                       .setPlacement(taken, withWait(held.getPlacement(taken), w -> w.clearBackup()))
+                       .build());
+        broken.put("a wait without keepers",
+                   held.toBuilder()
+                       .setPlacement(taken, withWait(held.getPlacement(taken), w -> w.clearKeepers()))
+                       .build());
+        assertNotNull(OwnershipMaps.restore(held.toByteArray(), height, WorldKind.DIRECT));
+        broken.forEach((what, bytes) -> assertThrows(IllegalArgumentException.class, () -> OwnershipMaps.restore(
+        bytes.toByteArray(), height, WorldKind.DIRECT), what));
+
+        // And a logged world holds nothing of a direct one.
+        var logged = new OwnershipMaps();
+        logged.apply(new Batch(Batch.FORMAT, new BatchId(A, RUN_A, 0), false, regions(), null, 0, List.of(), List.of(),
+                               0), 1);
+        var plain = Checkpoint.parseFrom(logged.checkpoint());
+        assertFalse(plain.hasWorld());
+        var mixed = new ArrayList<Checkpoint>();
+        mixed.add(plain.toBuilder().setWorld(good.getWorld()).build());
+        mixed.add(plain.toBuilder()
+                       .setPlacement(waiting, plain.getPlacement(waiting)
+                                                   .toBuilder()
+                                                   .setHosting(good.getPlacement(waiting).getHosting()))
+                       .build());
+        mixed.forEach(bytes -> assertThrows(IllegalArgumentException.class,
+                                            () -> OwnershipMaps.restore(bytes.toByteArray(), 1), bytes::toString));
+    }
+
+    private static PlacementRecord.Builder withWait(PlacementRecord entry,
+                                                    java.util.function.UnaryOperator<RegionWaitRecord.Builder> change) {
+        var hosting = entry.getHosting();
+        return entry.toBuilder()
+                    .setHosting(hosting.toBuilder().setAwaited(change.apply(hosting.getAwaited().toBuilder())));
+    }
+
+    // What a node of a direct world writes.
+
+    /**
+     * It names no confirmation yet: what it is told of its backups has no keepers, and the log of a direct world would
+     * refuse one without them. What a world of this kind does not hold it refuses itself, before it submits.
+     */
+    @Test
+    void aNodeOfADirectWorldWritesItsBatchesInItsFormat() {
+        var opening = decide(Outbox.start(RUN_A), regions(), false, List.of(), SubmitRule.Confirmed.NOTHING);
+        var first = opening.submit().getFirst();
+        assertEquals(Batch.DIRECT_FORMAT, first.format());
+        assertEquals(0, first.id().sequence());
+        var outbox = opening.outbox().report(first.id(), apply(first));
+        assertEquals(java.util.Optional.of(first.id()), maps.world());
+
+        var confirmed = new SubmitRule.Confirmed(new BackupName(1, 0), Map.of(A1, 1L));
+        var beat = decide(outbox, List.of(), true, List.of(), confirmed);
+        assertNotNull(beat.newBatch());
+        assertEquals(Batch.DIRECT_FORMAT, beat.newBatch().format());
+        assertEquals(RegionItems.NONE, beat.newBatch().regions());
+        assertTaken(apply(beat.newBatch()));
+
+        var takeover = new Takeover(B, RUN_B, null, List.of(new Takeover.Taken(B1, A, false)), List.of(), List.of());
+        var reported = beat.outbox().report(beat.newBatch().id(), ApplyResult.ignored(ApplyResult.Status.APPLIED));
+        assertThrows(IllegalArgumentException.class,
+                     () -> decide(reported, List.of(), true, List.of(takeover), SubmitRule.Confirmed.NOTHING));
+    }
+
+    private SubmitRule.Decision decide(Outbox outbox, List<PlacementEntry> seed, boolean beatDue,
+                                       List<Takeover> takeovers, SubmitRule.Confirmed confirmed) {
+        var view = new RunRule.NodeView(true, A, maps, outbox, new HandoverStates(A), new RegionStates(A), Set.of(),
+                                        true);
+        var members = Set.of(A, B, C, D);
+        return SubmitRule.decide(
+        new SubmitRule.Inputs(view, new CreatedEntities(new TestClock(1000L)).snapshot(), Map.of(), false, seed, RUN_A,
+                              null, 1, List.of(), List.of(), takeovers, confirmed, beatDue, List.of(), Set.of(),
+                              members, members, 4, 1 << 16));
+    }
+}

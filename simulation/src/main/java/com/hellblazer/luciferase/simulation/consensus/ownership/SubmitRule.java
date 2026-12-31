@@ -26,6 +26,10 @@ import java.util.stream.Collectors;
  * the move is withdrawn, and if the move is applied {@link HandoverStates} tells the new owner. An entity in no map and
  * in no batch needs no log to leave the world, and is named in {@link Decision#departed}.
  * <p>
+ * A batch is of the format of the world whose maps the node has ({@link OwnershipMaps#kind}). In a direct world the node
+ * submits no entity item, no region move, no mark and no takeover: a batch that would hold one is refused here, before it
+ * is submitted. Nor does it name a confirmed backup or a region's arrival yet, since {@link Confirmed} names no keepers.
+ * <p>
  * What the map waits for is read from the map on every call. An owner that has taken up the state says so, an owner
  * whose source says "removed" submits the removal instead, and a node that owes a state it does not have, after a
  * checkpoint, releases the entity. An owner proposes no move of an entity while the map waits for its state.
@@ -361,9 +365,10 @@ public final class SubmitRule {
             }
             if (sequence == 0 && !ownership.isCurrent(self, run)) {
                 var seed = in.padding() ? List.<PlacementEntry>of() : in.seed();
-                var batch = new Batch(Batch.FORMAT, new BatchId(self, run, 0), in.padding(), seed,
+                var batch = new Batch(maps.kind().format(), new BatchId(self, run, 0), in.padding(), seed,
                                       seed.isEmpty() ? null : in.loads(), in.viewId(), in.tick(), List.of(), List.of(),
                                       List.of(), List.of(), List.of(), RegionItems.NONE, Batch.Mark.NONE, seen());
+                batch.requireOfItsFormat();
                 undecided.add(batch);
                 submit.add(batch);
                 sequence = 1;
@@ -493,6 +498,9 @@ public final class SubmitRule {
 
         /** The regions whose state this node has, and a confirmed backup of its own: no undecided batch says so yet. */
         private List<RegionArrival> regionArrivals() {
+            if (direct()) {
+                return List.of(); // one names the backup that it rests on, which Confirmed does not give yet
+            }
             var said = undecided.stream().flatMap(b -> b.regions().arrivals().stream()).collect(Collectors.toSet());
             return in.node()
                      .regions()
@@ -511,6 +519,10 @@ public final class SubmitRule {
                                 .map(t -> new BatchId(t.node(), t.run(), 0))
                                 .collect(Collectors.toSet());
             return in.takeovers().stream().filter(t -> !said.contains(new BatchId(t.node(), t.run(), 0))).toList();
+        }
+
+        private boolean direct() {
+            return maps.kind() == WorldKind.DIRECT;
         }
 
         private boolean runs(String entityId) {
@@ -704,7 +716,8 @@ public final class SubmitRule {
                 && given == null && !in.beatDue() && mark == Batch.Mark.NONE && !tombstoneWaits()) {
                 return null;
             }
-            var name = in.confirmed() == null ? null : in.confirmed().name();
+            // The log of a direct world takes a confirmation only with its keepers.
+            var name = in.confirmed() == null || direct() ? null : in.confirmed().name();
             return add(takenMoves, takenRemovals, takenArrivals, takenReleases, silent,
                        new RegionItems(name, regionArrivals, given, takeovers), mark);
         }
@@ -754,8 +767,10 @@ public final class SubmitRule {
 
         private Batch add(List<Move> moves, List<Removal> removals, List<Arrival> arrivals, List<Release> releases,
                           List<Silent> silent, RegionItems regions, Batch.Mark mark) {
-            var batch = new Batch(Batch.FORMAT, new BatchId(self, run, sequence), false, List.of(), null, in.viewId(),
-                                  in.tick(), moves, removals, arrivals, releases, silent, regions, mark, seen());
+            var batch = new Batch(maps.kind().format(), new BatchId(self, run, sequence), false, List.of(), null,
+                                  in.viewId(), in.tick(), moves, removals, arrivals, releases, silent, regions, mark,
+                                  seen());
+            batch.requireOfItsFormat();
             sequence++;
             undecided.add(batch);
             submit.add(batch);

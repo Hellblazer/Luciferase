@@ -124,11 +124,23 @@ public record ApplyResult(Status status, List<Moved> moved, List<Removed> remove
         OTHER_REGIONS,
         /** The run called a newer backup confirmed. */
         OLD_BACKUP,
+        /**
+         * A confirmation of a direct world that does not name the keepers that the maps ask for: two other nodes with an
+         * open run that are no padding members, or all there are if that is fewer, and none at all confirms nothing.
+         */
+        KEEPERS,
+        /** A confirmation of a direct world that names a keeper in a run that is not the keeper's open one. */
+        KEEPER_RUN,
+        /** An arrival of a direct world whose backup, or a later one of the run, the log has not confirmed. */
+        NOT_CONFIRMED,
         /** The world is being loaded: until it is, a region changes hands by a takeover only. */
         LOADING
     }
 
-    /** @param what the item, a {@link RegionMove}, a {@link RegionArrival}, a {@link Takeover} or a {@link Correction} */
+    /**
+     * @param what the item, a {@link RegionMove}, a {@link RegionArrival}, a {@link Takeover}, a {@link Correction} or
+     *             the {@link Confirmation} of a direct world
+     */
     public record RegionSkipped(Object what, RegionSkipReason reason) {
     }
 

@@ -95,8 +95,10 @@ public final class OwnershipMap {
     /** The owned entities whose entry has a wait: what a node asks for every tick. */
     private final TreeSet<String>                   waiting    = new TreeSet<>();
     private final TreeMap<Digest, NodeRun>          nodes      = new TreeMap<>(NODE_ORDER);
-    /** Per node and run the newest backup that the run called confirmed, while the maps name the run. */
-    private final TreeMap<Digest, NavigableMap<Long, BackupName>> confirmed = new TreeMap<>(NODE_ORDER);
+    /**
+     * Per node and run the newest backup that the run called confirmed, with who keeps it, while the maps name the run.
+     */
+    private final TreeMap<Digest, NavigableMap<Long, Confirmation>> confirmed = new TreeMap<>(NODE_ORDER);
 
     OwnershipMap() {
     }
@@ -217,19 +219,24 @@ public final class OwnershipMap {
 
     /** The newest backup that the run called confirmed: a takeover names no older one. */
     public Optional<BackupName> confirmed(Digest node, long run) {
+        return confirmation(node, run).map(Confirmation::name);
+    }
+
+    /** That backup with who keeps it. */
+    public Optional<Confirmation> confirmation(Digest node, long run) {
         return Optional.ofNullable(confirmed.getOrDefault(node, Collections.emptyNavigableMap()).get(run));
     }
 
-    SortedMap<Digest, NavigableMap<Long, BackupName>> confirmed() {
+    SortedMap<Digest, NavigableMap<Long, Confirmation>> confirmed() {
         return Collections.unmodifiableSortedMap(confirmed);
     }
 
     // Changes, made by OwnershipMaps only.
 
     /** Batches of one run can be applied out of order, so the newest counts and not the last. */
-    void confirm(Digest node, long run, BackupName backup) {
+    void confirm(Digest node, long run, Confirmation confirmation) {
         confirmed.computeIfAbsent(node, n -> new TreeMap<>())
-                 .merge(run, backup, (was, is) -> is.tick() >= was.tick() ? is : was);
+                 .merge(run, confirmation, (was, is) -> is.name().tick() >= was.name().tick() ? is : was);
     }
 
     /** Forgets the backups of closed runs that {@code named} does not want any more. */
