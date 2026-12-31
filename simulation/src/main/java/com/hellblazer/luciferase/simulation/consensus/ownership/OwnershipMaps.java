@@ -969,8 +969,9 @@ public final class OwnershipMaps {
 
     /**
      * What a confirmation could have named: no more members than a backup has keepers, each a node in a run that it has
-     * had. The padding mark is that of a run, and the maps hold the current run's only, so only a keeper named in that
-     * run is checked against it.
+     * had. The maps never forget a closed run of a node, so a keeper named long ago is still found. The padding mark is
+     * that of a run, and the maps hold the current run's only, so only a keeper named in that run is checked against
+     * it.
      */
     private void requireKeepers(Keepers keepers) {
         require(keepers.runs().size() <= Backups.KEEPERS, "more keepers than a backup names");
