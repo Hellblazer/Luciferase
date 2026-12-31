@@ -896,7 +896,7 @@ The owner was not asked about that.
 
 The evidence for the narrower rule is seven complete runs of the TLA+ model
 without a fault (luciferase.net, `stopped-regions.md` of 2026-12-31, sha256
-begins d899a3ca, not in this repository). All have three regions, one entity,
+begins 58ce53e3, not in this repository). All have three regions, one entity,
 one keeper, numbered handovers and the wait inside a node. Three with two nodes
 lost, one takeover and one further backup had 168,566, 229,869 and 161,126
 states. Two regions on one node had 85,120, two takeovers 401,222, a node up to
@@ -907,11 +907,17 @@ and entities wait for a confirmed backup inside a node too. If that wait is
 taken away after the first code of the node ("Moving a region"), this rule has
 to go or be checked again.
 
-The evidence for the restart is smaller: two complete runs of 930,571 and
-707,614 states, with one entity, three nodes and no further backup. The owner
-was told these figures and those limits. The page named above does not list the
-two runs. Not covered by any complete run are a stop together with a move of a
-region or with a save, strict regions, and two entities.
+The evidence for the restart is smaller: three complete runs on the same page,
+`Op0A`, `Op0C` and `Op0H`, of 584,590, 770,890 and 504,452 states, with one
+entity, three regions on three nodes, one keeper, nodes at most one entry
+behind and no further backup. The owner was told two of them by the counts of
+an earlier form of the model, 930,571 and 707,614, and those limits; the final
+form leaves out entries that the log refuses. If the log does not check the
+restart entry, an old or repeated one runs an entity twice (`OpAny1`). Runs of
+the restart with a further backup, a save or a move of a region were stopped
+unfinished without a fault and prove nothing. Not covered by any complete run
+are a stop together with a move of a region or with a save, strict regions, and
+two entities.
 
 What the log and the backups must hold for both, and what the operator does, is
 under "Taking over a dead node's entities".
@@ -2390,9 +2396,20 @@ present host: that backup may lack the region, and its confirmation can be older
 than that of the base, and then r would start although it must wait. By the
 reasoning given with the rule it does not matter which host made the base, since
 what came to q later was not confirmed. That is this document's argument. The
-page of the model has a run with two takeovers, and does not say whether a
-region was stopped there that had only an earlier host's backup. This has to be
-asked or checked before the code relies on it.
+model compares in the same way, by the base itself for q and for r. It covers
+the case in part: a stopped q with only an earlier host's backup, next to which
+r starts without its report, occurs in the run with two takeovers, and an r
+with an earlier host's backup next to such a q in a complete run with four
+nodes, three crashes and three takeovers (`EarC`, 412,880 states, no fault).
+That run has no backup after the first ones, so r never has to wait there
+because of a later backup of q. The case with a later backup is open, and has
+to be run before the code relies on it.
+
+The model has no blocks: a backup can fall between any two entries, and it
+notes entry by entry what its node had read. So it supports the rule and not
+the comparison of heights. Heights give the same rule only if a backup of
+height h always has every entry of block h; the two exceptions named above
+rest on reasoning and on no run.
 
 *An operator starts a stopped region again.* Decided by the owner are the
 operator, the confirmed base, and that nothing else starts the region. The steps
@@ -3776,15 +3793,22 @@ mark. Without the first rule a save can lack an entity: the source, two entries
 behind, hands it over, the target has made its part already, the receipt comes
 back, and the source clears the entity and only then makes its part. The model
 shows that course. With the rule the model found no fault (luciferase.net,
-`receipts.md` of 2026-12-31, sha256 begins 8cb55078, not in this repository), in
+`receipts.md` of 2026-12-31, sha256 begins c7a1b45e, not in this repository), in
 complete runs with one entity, three regions on three nodes, one keeper and one
-mark. There are two of them, with one crash and nodes up to two entries behind:
-235,869 states if reports are made at the takeover entry, and 630,496 if at any
-time. Two others had nodes one entry behind, where the fault cannot arise, so
-they show nothing about the mark: one with a takeover and a move of a region,
-3,579,764 states, and one with two takeovers, 1,030,562. They show only that
-receipts as such did no harm there. The second rule is assumed there and was not
-tried, and neither were two entities or stopped regions.
+mark. There are three of them with nodes up to two entries behind: with one
+crash, 235,869 states if reports are made at the takeover entry and 630,496 if
+at any time, and with two takeovers, 1,834,697. Two others had nodes one entry
+behind, where the fault cannot arise, so they show nothing about the mark: one
+with a takeover and a move of a region, 3,579,764 states, and one with two
+takeovers, 1,030,562. They show only that receipts as such did no harm there. A
+move of a region with two entries of lag is still to run. Of the second rule
+the sender's epoch is shown to be needed: without it an entity is lost in a run
+with two entities, because the sender's stream numbers begin again after a
+takeover and an old receipt then fits another entity (`R2_anySender`). With
+both epochs a complete run with two regions and two entities found no fault
+(`R2_sent`, 1,517,143 states). Nothing shows that the receiver's epoch is
+needed, and nothing that it can go. Late receipts together with a save, a stop
+or a move of a region are not covered.
 
 *Loading.* `prepare from=SAVE` reads the save, copies it beside the plan with
 its `result.pb`, and puts its checksum into the plan, as today. The number of
