@@ -55,6 +55,7 @@ import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.function.BiConsumer;
 import java.util.function.BiPredicate;
 import java.util.function.Predicate;
+import java.util.function.ToDoubleBiFunction;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import com.hellblazer.luciferase.common.time.Clock;
@@ -112,6 +113,9 @@ implements SpatialIndex<Key, ID, Content>,
      */
     public record NeighborResult<ID extends EntityID, Content>(ID entityId, Content content, float distance) {}
 
+    /** The answer of {@link #nearestEntity}: the entity and the distance the caller's function gave for it. */
+    public record NearestEntity<ID extends EntityID, Content>(ID entityId, Content content, double distance) {}
+
     private static final Logger log = LoggerFactory.getLogger(AbstractSpatialIndex.class);
 
     // Common fields
@@ -160,6 +164,10 @@ implements SpatialIndex<Key, ID, Content>,
     // RDR-008 P1: Dynamic Scene Occlusion Culling cluster, encapsulated in DsocController (null until enableDSOC).
     // volatile: enableDSOC may run concurrently with frustumCullVisible/isDSOCEnabled; publish the reference safely.
     private volatile DsocController<Key, ID, Content>                        dsoc;
+    // The tree over the entities' boxes that nearestEntity and visitEntitiesIn search: null until one of them asks, and
+    // again after any change to the entities.
+    private volatile EntityBoxTree<ID, Content>                              boxTree;
+    private final   Object                                                   boxTreeBuild             = new Object();
     // RDR-008 P2: distributed-ghost cluster, encapsulated in GhostCoordinator (always present; eager init in ctor).
     protected final GhostCoordinator<Key, ID, Content>                       ghost;
     // RDR-008 P3: k-NN cluster, encapsulated in KnnSearcher (always present; eager init in ctor). KnnSearcher
@@ -238,6 +246,7 @@ implements SpatialIndex<Key, ID, Content>,
                 positions.remove(id);
             }
             answers.invalidateAll();
+            boxTree = null;
         });
         // A node keeps the union of the bounds of its entities: forget it where an entity's bounds change in place
         this.entityManager.addBoundsListener(id -> {
@@ -1302,6 +1311,112 @@ implements SpatialIndex<Key, ID, Content>,
             return knn.kNearestNeighbors(queryPoint, k, maxDistance);
         } finally {
             lock.readLock().unlock();
+        }
+    }
+
+    /**
+     * The entity nearest a point by the caller's own distance, such as the distance to the triangle an entity stands
+     * for. Unlike {@link #kNearestNeighbors}, which measures to positions, it prunes by boxes: an entity's box is its
+     * bounds, or with none its position, and the distance is asked only of entities whose box is no farther than the
+     * nearest found so far.
+     * <p>
+     * <b>The distance.</b> It must be at least the distance from the query point to the entity's box, short of it by no
+     * more than the rounding of float arithmetic at these coordinates; a distance to anything inside the box is. This is
+     * not checked: an entity whose distance is farther below may be pruned unasked, and the query then answers with a
+     * farther one, or with none, without any error. A negative distance throws; an entity whose distance is no number is
+     * passed over. The distance is called holding this index's read lock: it may read the index, and must not write to
+     * it (the write would wait for this thread's own read lock, for ever) or wait on a thread that does.
+     * <p>
+     * A move that DSOC has deferred is not yet written: the query sees the entity's stored position and box, as
+     * {@link #entitiesInRegion} does.
+     * <p>
+     * Of entities at the same distance the one with the least id is the answer ({@link EntityID#compareTo}). An entity
+     * whose box has a coordinate that is no number is not searched.
+     * <p>
+     * <b>Cost.</b> The first call, or first call of {@link #visitEntitiesIn}, after any change to an entity builds a
+     * tree over every entity's box, in n log n; the calls that follow search it until the next change. It suits entities
+     * that are queried far more often than they are written.
+     *
+     * @param query       any point with finite coordinates that the index accepts in a query, inside its domain or out
+     * @param maxDistance the farthest an answer may be, itself included; infinite for no limit
+     * @param distance    the distance from the query point to an entity, given its id and content
+     * @return the nearest entity no farther than {@code maxDistance}, or empty when there is none
+     * @throws IllegalArgumentException for a point that is not finite, a {@code maxDistance} that is negative or no
+     *                                  number, a point the index refuses (a Tetree takes no negative coordinates) or a
+     *                                  negative distance
+     */
+    public Optional<NearestEntity<ID, Content>> nearestEntity(Point3f query, double maxDistance,
+                                                             ToDoubleBiFunction<? super ID, ? super Content> distance) {
+        Objects.requireNonNull(distance, "distance cannot be null");
+        if (!Float.isFinite(query.x) || !Float.isFinite(query.y) || !Float.isFinite(query.z)) {
+            throw new IllegalArgumentException("query point is not finite: " + query);
+        }
+        if (!(maxDistance >= 0)) {
+            throw new IllegalArgumentException("maxDistance must be at least zero: " + maxDistance);
+        }
+        validateSpatialConstraints(query);
+        lock.readLock().lock();
+        try {
+            return Optional.ofNullable(currentBoxTree().nearest(query, maxDistance, distance));
+        } finally {
+            lock.readLock().unlock();
+        }
+    }
+
+    /**
+     * Call the visitor with every entity whose box meets or touches the region, each once, in no particular order, and
+     * without making a list of them. An entity's box is its bounds, or with none its position, as for
+     * {@link #entitiesInRegion}; an entity whose box has a coordinate that is no number meets nothing.
+     * <p>
+     * The visitor is called holding this index's read lock: it may read the index, and must not write to it (the write
+     * would wait for this thread's own read lock, for ever) or wait on a thread that does. A move that DSOC has deferred
+     * is not yet written: the visitor is called for the entity's stored box, as {@link #entitiesInRegion} finds it. The
+     * cost is that of {@link #nearestEntity}.
+     *
+     * @param region  the closed box to search, its low corner at most its high corner in each axis; its sides may be
+     *                infinite
+     * @param visitor given the id and content of each entity; answers whether to go on
+     * @return false when the visitor stopped the search
+     * @throws IllegalArgumentException for a region with a side that is no number or ends before it starts, or one the
+     *                                  index refuses (a Tetree takes no negative coordinates)
+     */
+    public boolean visitEntitiesIn(VolumeBounds region, BiPredicate<? super ID, ? super Content> visitor) {
+        Objects.requireNonNull(visitor, "visitor cannot be null");
+        if (!(region.minX() <= region.maxX() && region.minY() <= region.maxY() && region.minZ() <= region.maxZ())) {
+            throw new IllegalArgumentException("region has no extent: " + region);
+        }
+        validateSpatialConstraints(new Point3f(region.minX(), region.minY(), region.minZ()));
+        lock.readLock().lock();
+        try {
+            return currentBoxTree().visit(region, visitor);
+        } finally {
+            lock.readLock().unlock();
+        }
+    }
+
+    /**
+     * The tree over the entities as they now are. The caller holds the read lock, so no other thread changes them through
+     * the index meanwhile. A query made by the thread that holds the write lock runs in the middle of a mutation: it
+     * builds a tree of its own and keeps none, as for k-NN.
+     */
+    private EntityBoxTree<ID, Content> currentBoxTree() {
+        var count = entityManager.modificationCount();
+        if (lock instanceof ReentrantReadWriteLock rw && rw.isWriteLockedByCurrentThread()) {
+            return EntityBoxTree.of(entityManager, count);
+        }
+        var held = boxTree;
+        if (held != null && held.version() == count) {
+            return held;
+        }
+        // one thread builds it; the others that found it out of date wait here and take what it built
+        synchronized (boxTreeBuild) {
+            count = entityManager.modificationCount();
+            held = boxTree;
+            if (held == null || held.version() != count) {
+                held = EntityBoxTree.of(entityManager, count);
+                boxTree = held;
+            }
+            return held;
         }
     }
 
