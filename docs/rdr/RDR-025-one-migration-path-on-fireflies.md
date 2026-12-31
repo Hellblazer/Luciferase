@@ -3917,7 +3917,13 @@ counts as applying the entry: a node that takes a checkpoint of this load's log
 finds in its maps the last complete mark with its checksum, and the open one.
 The maps are the state of the log, so the node writes both proofs for the last
 complete mark from them, as the table of stops and the paragraph on checkpoints
-say, and as the model of publication does. The maps also show a mark as refused that is newer than the
+say, and as the model of publication does. The author of RDR-027's draft holds the stricter rule, that a
+checkpoint gives no proof and such a node replays the deciding entry, gets the
+original proof from another node, or keeps the folder aside. That is not taken
+here, and is open between the two documents: the checkpoint is checked against
+the chain like the entry, the stricter rule needs a request between nodes that
+this design does without, and the model has the rule as it stands here. The
+maps also show a mark as refused that is newer than the
 last complete one, has opened and is not open, as the paragraph on checkpoints
 has it. For a mark older than the last complete one, and for one that the maps
 have not reached, they say nothing about how it ended. A node writes both with `SafeFiles.replace` before it goes on in the
@@ -3935,13 +3941,17 @@ a gap there and says so.
 After a stop of all nodes `prepare` does not take the newest folder of the node
 it runs on. It is given the nodes of the world, reads the list of each that it
 reaches, and looks on the holders named there, the earlier ones too, for whole
-files, prepared files, results and parts. A candidate counts if a result says
+files, prepared files, results and parts. It also looks through the save roots
+of every node it reaches for folders that no list names, because all lists can
+have a gap at the same mark: nodes that started again from a checkpoint skipped
+it. A candidate counts if a result says
 *complete* and a file has that checksum. Candidates are ranked by the number of
 the mark within one load; numbers of loads have no order. It reports the nodes
 it did not reach, gaps in the lists, results that contradict each other, and
 every mark that a list calls complete and for which no whole file was found.
-If a node was not reached, or such a newer mark exists, it does not go back to
-an older save by itself: the operator names the older save, and the plan
+If a node was not reached, a list has a gap after the newest candidate, a
+folder is found that no list names, or such a newer mark exists, then a newer
+mark cannot be ruled out, and it does not go back to an older save by itself: the operator names the older save, and the plan
 records that an older one was chosen. A save chosen on purpose from the past
 is the same request. The restart stays the operator's.
 
