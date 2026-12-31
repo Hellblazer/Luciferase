@@ -139,13 +139,14 @@ final class MeshContactScenes {
      * maker knows where it put the body before it pushed it in: {@code way} is the move that takes the body back to a
      * placement clear of the obstacle, {@code side} holds of the centre of a piece of the body that is where the maker
      * put it, and the {@code barriers} are what the body was not put across. None of the three is worked out from where
-     * the body is now. A body moved farther than {@code reach} has not been answered. Both meshes are moved by
+     * the body is now. Where the maker knows only which way is out, {@code searched} holds and {@code way} is the least
+     * clear move that way, found by looking. A body moved farther than {@code reach} has not been answered. Both meshes are moved by
      * {@code offset} after their first test. {@code tolerance} is how far pieces may be in one another and still count
      * as touching, and {@code unit} the length the body is measured in.
      */
     record Scene(String kind, Model body, Model obstacle, List<Model> bodyPieces, List<Model> obstaclePieces,
-                 List<Barrier> barriers, Predicate<Vector3d> side, Supplier<Vector3d> way, double reach,
-                 double tolerance, double unit, Vector3f offset) {
+                 List<Barrier> barriers, Predicate<Vector3d> side, Supplier<Vector3d> way, boolean searched,
+                 double reach, double tolerance, double unit, Vector3f offset) {
     }
 
     /** A rigid placing of a scene in the world, so that faces do not lie along the axes. */
@@ -467,8 +468,8 @@ final class MeshContactScenes {
         var placedStill = obstaclePieces.stream().map(frame::place).toList();
         var placedBarriers = barriers.stream().map(b -> new Barrier(frame.place(b.surface()), b.sheet())).toList();
         return new Scene(kind, frame.place(body), frame.place(obstacle), placedPieces, placedStill, placedBarriers,
-                         c -> side.test(frame.back(c)), () -> way.in(frame, placedPieces, placedStill), reach, 1e-4, 1,
-                         new Vector3f());
+                         c -> side.test(frame.back(c)), () -> way.in(frame, placedPieces, placedStill), way.searched(),
+                         reach, 1e-4, 1, new Vector3f());
     }
 
     private static Scene scene(String kind, List<Model> bodies, Model obstacle, List<Model> obstaclePieces,
@@ -1206,7 +1207,9 @@ final class MeshContactScenes {
 
     private static Scene collapsed(String kind, Model mesh, Model obstacle, Model body, List<Model> obstaclePieces,
                                    List<Barrier> barriers, Predicate<Vector3d> side, Vector3d back, Vector3f offset) {
-        return new Scene(kind, mesh, obstacle, List.of(body), obstaclePieces, barriers, side, () -> back,
+        // 0.03 is two steps of the last place at 131072, where these are met: of a push of 0.125 as much as 0.029 may
+        // be left and count as clear
+        return new Scene(kind, mesh, obstacle, List.of(body), obstaclePieces, barriers, side, () -> back, false,
                          body.diagonal(), 0.03, 1, offset);
     }
 
@@ -1549,7 +1552,7 @@ final class MeshContactScenes {
             var way = new Vector3d(original.way().get());
             way.scale(factor);
             return way;
-        }, original.reach() * factor, tolerance, factor, offset);
+        }, original.searched(), original.reach() * factor, tolerance, factor, offset);
     }
 
     // A thin wall with a body on each side

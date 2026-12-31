@@ -14,15 +14,20 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import javax.vecmath.Point3f;
 import javax.vecmath.Vector3d;
 import javax.vecmath.Vector3f;
+import java.lang.reflect.Modifier;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.EnumSet;
 import java.util.List;
+import java.util.Set;
 import java.util.function.BiFunction;
+import java.util.function.Function;
+import java.util.function.IntPredicate;
 import java.util.function.UnaryOperator;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -115,21 +120,86 @@ class MeshContactGraderTest {
             var odd = (Float.floatToIntBits(at.x) ^ Float.floatToIntBits(at.y) ^ Float.floatToIntBits(at.z)) & 1;
             return r.collides && odd == 1 ? contact(r, r.normalFromFirst(), r.penetrationDepth + 0.1f,
                                                     r.contactManifold) : r;
-        }, Check.JUMPS);
+        }, Check.JUMPS),
+        NAN_POINT(MeshContactGraderTest.changed(MeshContactGraderTest::nowhere), Check.NON_FINITE),
+        NAN_NORMAL_WHEN_SECOND(atAsking(MAIN_RULE, asking -> false, true,
+                                        r -> contact(r, new Vector3f(Float.NaN, 0, 0), r.penetrationDepth,
+                                                     r.contactManifold)), Check.NON_FINITE),
+        NAN_DEPTH_ON_THE_NUDGE(atAsking(MAIN_RULE, asking -> asking == 1, false,
+                                        r -> contact(r, r.normalFromFirst(), Float.NaN, r.contactManifold)),
+                               Check.NON_FINITE),
+        NAN_POINT_ON_A_LATER_MOVE(atAsking(MAIN_RULE, asking -> asking >= 2, false, MeshContactGraderTest::nowhere),
+                                  Check.NON_FINITE),
+        LONG_NORMAL(MeshContactGraderTest.changed(r -> {
+            var twice = new Vector3f(r.normalFromFirst());
+            twice.scale(2);
+            return contact(r, twice, r.penetrationDepth / 2, r.contactManifold);
+        }), Check.BAD_NORMAL),
+        NEGATIVE_DEPTH(MeshContactGraderTest.changed(r -> contact(r, negated(r.normalFromFirst()),
+                                                                  -r.penetrationDepth, r.contactManifold)),
+                       Check.NEGATIVE_DEPTH),
+        MOVED_POINT_WHEN_SECOND(true, atAsking((first, second) -> AGREEING.apply(first, second), asking -> false, true,
+                                               r -> {
+            var moved = r.contactManifold.stream().map(p -> new Point3f(p.x + 3, p.y + 3, p.z + 3)).toList();
+            return contact(r, r.normalFromFirst(), r.penetrationDepth, moved);
+        }), Check.OFF_SURFACE),
+        OVERSHOOT(MeshContactGraderTest.changed(r -> contact(r, r.normalFromFirst(), 1.8f * r.penetrationDepth,
+                                                             r.contactManifold)), Check.LONGER_THAN_MAKER);
 
         private final boolean     onAgreeing;
-        private final Rule        rule;
+        private final Made        rules;
         private final List<Check> caughtBy;
 
         Fault(Rule rule, Check... caughtBy) {
-            this(false, rule, caughtBy);
+            this(false, scene -> rule, caughtBy);
         }
 
         Fault(boolean onAgreeing, Rule rule, Check... caughtBy) {
+            this(onAgreeing, scene -> rule, caughtBy);
+        }
+
+        Fault(Made rules, Check... caughtBy) {
+            this(false, rules, caughtBy);
+        }
+
+        Fault(boolean onAgreeing, Made rules, Check... caughtBy) {
             this.onAgreeing = onAgreeing;
-            this.rule = rule;
+            this.rules = rules;
             this.caughtBy = List.of(caughtBy);
         }
+    }
+
+    /** A rule made anew for each scene. */
+    interface Made extends Function<Scene, Rule> {
+    }
+
+    private static final Rule MAIN_RULE = MainMeshContact::meshVsMesh;
+
+    /**
+     * A rule that answers as {@code base} does but at some of the grader's askings about a scene: those with the body
+     * named first that {@code bodyFirst} takes, counted from nought (the first answer, then the nudged one, then one for
+     * each later move), and, where {@code bodySecond}, those with the obstacle named first.
+     */
+    private static Made atAsking(Rule base, IntPredicate bodyFirst, boolean bodySecond,
+                                 UnaryOperator<CollisionResult> change) {
+        return scene -> {
+            var body = new MeshShape[1];
+            var asked = new int[] { scene.offset().lengthSquared() > 0 ? -1 : 0 }; // met once before it is moved away
+            return (first, second) -> {
+                if (body[0] == null) {
+                    body[0] = first;
+                }
+                var result = base.apply(first, second);
+                var here = first == body[0] ? bodyFirst.test(asked[0]++) : bodySecond;
+                return here && result.collides ? change.apply(result) : result;
+            };
+        };
+    }
+
+    /** The answer with a contact point and a manifold that are no numbers. */
+    private static CollisionResult nowhere(CollisionResult r) {
+        var none = new Point3f(Float.NaN, Float.NaN, Float.NaN);
+        return CollisionResult.collision(none, r.normalFromFirst(), r.penetrationDepth, List.of(none));
     }
 
     private static Rule changed(UnaryOperator<CollisionResult> change) {
@@ -198,8 +268,8 @@ class MeshContactGraderTest {
 
     @BeforeAll
     static void gradeTheUnfaulted() {
-        main = sum(MAIN);
-        agreeing = sum(AGREEING);
+        main = sum(scene -> MAIN);
+        agreeing = sum(scene -> AGREEING);
     }
 
     private static List<Kind> kinds() {
@@ -207,11 +277,12 @@ class MeshContactGraderTest {
     }
 
     /** The counts of a rule over the kinds the faults are tried on, together. */
-    private static Score sum(Rule rule) {
+    private static Score sum(Made rules) {
         var sum = new Score();
         for (var kind : kinds()) {
             for (var index = 0; index < 120; index++) {
-                MeshContactGrader.grade(kind.scene(0, index), kind.seed(0, index), rule, sum);
+                var scene = kind.scene(0, index);
+                MeshContactGrader.grade(scene, kind.seed(0, index), rules.apply(scene), sum);
             }
         }
         return sum;
@@ -220,7 +291,7 @@ class MeshContactGraderTest {
     @ParameterizedTest
     @EnumSource(Fault.class)
     void aPlantedFaultIsCaught(Fault fault) {
-        var faulted = sum(fault.rule);
+        var faulted = sum(fault.rules);
         var unfaulted = fault.onAgreeing ? agreeing : main;
 
         System.out.println(fault + "\n    without " + unfaulted + "\n    with    " + faulted);
@@ -249,14 +320,49 @@ class MeshContactGraderTest {
         assertTrue(agreeing.contacts > 500 && agreeing.offSurface * 50 < agreeing.contacts, agreeing.toString());
     }
 
-    @Test
-    void everyCountThatCanFaultARuleHasAPlantedFault() {
+    private static EnumSet<Check> caught() {
         var caught = EnumSet.noneOf(Check.class);
         for (var fault : Fault.values()) {
             caught.addAll(fault.caughtBy);
         }
+        return caught;
+    }
 
-        assertEquals(EnumSet.allOf(Check.class), caught);
+    @Test
+    void everyCountThatCanFaultARuleHasAPlantedFault() {
+        assertEquals(EnumSet.allOf(Check.class), caught());
+    }
+
+    /**
+     * Every number a score keeps is a count a rule can be faulted on, read by a check that a planted fault raises, or is
+     * named here as one that is not. A new number with no check fails.
+     */
+    @Test
+    void everyNumberOfAScoreIsCheckedOrAllowed() throws IllegalAccessException {
+        var allowed = Set.of("scenes", "overlapping", "right", "contacts", "points", "ties");
+        var unchecked = new ArrayList<String>();
+        var numbers = 0;
+        for (var field : Score.class.getDeclaredFields()) {
+            if (Modifier.isStatic(field.getModifiers())) {
+                continue;
+            }
+            numbers++;
+            if (allowed.contains(field.getName())) {
+                continue;
+            }
+            var score = new Score();
+            if (field.getType() == int.class) {
+                field.setInt(score, 1);
+            } else {
+                field.setDouble(score, 1);
+            }
+            if (caught().stream().noneMatch(check -> check.of(score) > 0)) {
+                unchecked.add(field.getName());
+            }
+        }
+
+        assertEquals(List.of(), unchecked);
+        assertEquals(numbers, Score.COLUMNS.split(" ").length, "a number that no row records");
     }
 
     /**
@@ -272,7 +378,8 @@ class MeshContactGraderTest {
             var score = MeshContactGrader.grade(kind, 0, MeshContactGraderTest::makers);
             overlapping += score.overlapping;
             if (score.right != score.overlapping || score.falseContact > 0 || score.orderDisagrees > 0
-            || score.threw > 0 || score.jumps > 0) {
+            || score.threw > 0 || score.jumps > 0 || score.longerThanMaker > 0 || score.badNormal > 0
+            || score.negativeDepth > 0) {
                 wrong.add(kind.name() + ": " + score);
             }
         }
@@ -322,7 +429,7 @@ class MeshContactGraderTest {
 
     private static Scene onFloor(Model body) {
         return new Scene("hand", body, FLOOR, List.of(body), FLOOR.triangles(), List.of(new Barrier(FLOOR, true)),
-                         c -> c.y > 0, () -> new Vector3d(0, 2, 0), 5, 1e-4, 1, new Vector3f());
+                         c -> c.y > 0, () -> new Vector3d(0, 2, 0), false, 5, 1e-4, 1, new Vector3f());
     }
 
     private static Model unitBox(float x, float y, float z) {
@@ -365,7 +472,7 @@ class MeshContactGraderTest {
         var solid = MeshContactScenes.box(-3, -3, -3, 3, 0, 3);
         var body = unitBox(0, -2, 0);
         var scene = new Scene("hand", body, solid, List.of(body), List.of(solid), List.of(), c -> c.y > 0,
-                              () -> new Vector3d(0, 3, 0), 5, 1e-4, 1, new Vector3f());
+                              () -> new Vector3d(0, 3, 0), false, 5, 1e-4, 1, new Vector3f());
         var score = new Score();
 
         MeshContactGrader.grade(scene, 1, (first, second) -> CollisionResult.noCollision(), score);
@@ -378,7 +485,7 @@ class MeshContactGraderTest {
         var scene = onFloor(unitBox(0, -0.2f, 0));
         var expected = new float[][] { { 0.5f, 0, 0 }, { 0.5f, -0.1f, 0.5f }, { 1, -0.2f, 1 }, { 0.5f, 0.3f, 0.5f },
                                        { 1.5f, 0, 0.5f }, { 0.5f, -0.5f, 0.5f } };
-        var off = new int[] { 0, 0, 0, 1, 1, 1 }; // the last three: over the floor, beside the box, under the box
+        var off = new int[] { 0, 0, 0, 2, 2, 2 }; // the last three: over the floor, beside the box, under the box
         for (var i = 0; i < expected.length; i++) {
             var at = new Point3f(expected[i]);
             var score = new Score();
@@ -392,6 +499,40 @@ class MeshContactGraderTest {
         }
     }
 
+    /** Depth, normal, contact point or manifold: any part that is no number, or no finite one, is counted. */
+    @ParameterizedTest
+    @ValueSource(strings = { "nothing", "depth NaN", "depth infinite", "normal", "point", "manifold", "far point" })
+    void anAnswerWithAPartThatIsNoNumberIsCounted(String spoiled) {
+        var score = new Score();
+        var fine = new Point3f(0.5f, 0, 0.5f);
+        var none = new Point3f(0.5f, Float.NaN, 0.5f);
+
+        MeshContactGrader.grade(onFloor(unitBox(0, -0.2f, 0)), 1, (first, second) -> {
+            var up = first.getMeshData().getTriangleCount() == 2 ? 1f : -1f;
+            var normal = new Vector3f(spoiled.equals("normal") ? Float.NaN : 0, up, 0);
+            var depth = spoiled.equals("depth NaN") ? Float.NaN
+                                                    : spoiled.equals("depth infinite") ? Float.POSITIVE_INFINITY : 0.2f;
+            var point = spoiled.equals("point") ? none : fine;
+            var other = spoiled.equals("manifold") ? none
+                                                   : spoiled.equals("far point") ? new Point3f(
+                                                   Float.NEGATIVE_INFINITY, 0, 0) : fine;
+            return CollisionResult.collision(point, normal, depth, List.of(fine, other));
+        }, score);
+
+        assertEquals(spoiled.equals("nothing") ? 0 : 1, score.nonFinite, spoiled + ": " + score);
+    }
+
+    @Test
+    void theOracleHasNoPointThatIsNoNumberInASolid() {
+        var box = unitBox(0, 0, 0);
+        var part = MeshContactOracle.Part.of(box.corners(), box.faces(), new Vector3f());
+        var none = new double[] { Double.NaN, 0.5, 0.5 };
+
+        assertTrue(part.contains(new double[] { 0.5, 0.5, 0.5 }, 0), "the middle is in");
+        assertFalse(part.contains(none, 0));
+        assertFalse(part.distance(none) <= 0);
+    }
+
     /** A box as far into a wall from one side as from the other: a nudge may choose between the two ways out. */
     @Test
     void anotherWayOutOfTheSameLengthIsNotAJump() {
@@ -399,7 +540,7 @@ class MeshContactGraderTest {
                                     new Point3f(0, -2, 2)), new int[][] { { 0, 1, 2 }, { 0, 2, 3 } });
         var body = MeshContactScenes.box(-0.5f, -0.5f, -0.5f, 0.5f, 0.5f, 0.5f);
         var scene = new Scene("hand", body, wall, List.of(body), wall.triangles(), List.of(), c -> true,
-                              () -> new Vector3d(1, 0, 0), 5, 1e-4, 1, new Vector3f());
+                              () -> new Vector3d(1, 0, 0), false, 5, 1e-4, 1, new Vector3f());
         var asked = new int[1];
         for (var depth : new float[] { 0.501f, 0.8f }) {
             var score = new Score();

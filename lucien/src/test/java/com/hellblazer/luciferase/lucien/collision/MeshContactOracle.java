@@ -188,7 +188,8 @@ final class MeshContactOracle {
                 var n = cross(minus(t[1], t[0]), minus(t[2], t[0]));
                 var length = Math.sqrt(dot(n, n));
                 var inward = Math.signum(dot(n, minus(centre, t[0])));
-                if (inward * dot(n, minus(p, t[0])) / length < tolerance) {
+                // written so that a point that is no number is in nothing
+                if (!(inward * dot(n, minus(p, t[0])) / length >= tolerance)) {
                     return false;
                 }
             }
