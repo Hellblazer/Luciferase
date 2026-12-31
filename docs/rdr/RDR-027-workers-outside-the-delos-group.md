@@ -435,11 +435,20 @@ crossing delays or availability during a control-group failure.
    accepted in a region until its host has applied the log confirmation
    of a backup containing that region. If the directory at takeover
    proves that the region has never had a confirmed or inherited base,
-   the rule guarantees it has never been active. Its new host
-   then initializes it empty without reports, under the same rule.
-   It owes no report to another takeover or operator restart whose log
-   entry precedes its first confirmation. A missing copy or incomplete
-   history proves none of this. Block and report uncertainty.
+   the rule guarantees it has never been active.
+
+   Outside a load from a save, the new host then initializes the region
+   empty without reports, under the same rule. During a load, a region
+   awaiting its first confirmation can already hold saved entities. If
+   its host fails, the new host fills it again from the same save, never
+   from an empty state. A takeover whose log entry comes before every
+   region is filled needs no reports, because nothing runs until then
+   (RDR-025, "Loading a world").
+
+   A region owes no report to a takeover or operator restart if, at that
+   entry's place in the log, the region has never had a confirmed or
+   inherited base. A missing copy or incomplete history proves none of
+   this. Block and report uncertainty.
 
    **Missing confirmed copy.** The new host searches for the exact base.
    Never infer permanent loss from a timeout. The host may request Stop
@@ -1392,9 +1401,10 @@ No new external library is proposed.
   the proposed presence check separately for planned moves and keeper
   reductions. Test valid leases, lease expiry and view repair. Separately
   lose a worker with the control group intact.
-- Take over a never-active region before its first confirmation. Require
-  empty initialization with no execution, creation or acceptance. Confirm
-  just after another takeover and check that its roster stays fixed.
+- In a world started without a save, take over a never-active region
+  before its first confirmation. Require empty initialization with no
+  execution, creation or acceptance. Confirm just after another takeover
+  and check that its roster stays fixed.
   Lose a previously confirmed image and verify that the same shortcut
   is refused. An unconfirmed copy cannot activate the region.
 - Find a copy between Stop submission and decision. Require no start
@@ -1420,6 +1430,14 @@ No new external library is proposed.
 - Crash between strict exchanges while an input follows its target.
   Deliver the final promise before the forward. Verify one resolution
   after full coverage or a reported stop if protected state is missing.
+- Once loads are supported, fail a host after it has restored saved
+  entities but before its first confirmation. Take over the region,
+  refill it from the same save and verify each saved entity appears
+  exactly once. Count the region as filled only when the new host
+  reports arrival with a confirmed backup made after the seed. In
+  separate trials, order a takeover just before and just after the last
+  region is filled. Delay the new host's view of completion. Only the
+  earlier takeover may skip reports on account of loading.
 - Load the same save twice and inject receipts from the first load.
   Fail assembly of a newer save and verify the older save remains usable.
 - Take a save mark on each side of receipt and across a second crossing.
@@ -1481,8 +1499,11 @@ consensus submissions. Model runs support bounded cases only. The
 relayed-log experiment measures a different path and cannot establish
 the direct crossing latency or the cost of real signatures.
 
-Start with fixed regions and retain the local confirmation wait. Require
-proof of the never-active exception before initializing a region empty.
+Start with fixed regions and retain the local confirmation wait. The
+first direct node refuses loads. Initialize a region empty only outside
+a load and with proof of the never-active exception. Before enabling
+loads, verify that takeover during filling restores the saved state
+and that the log order determines which reports are required.
 If a required base is missing, block dependent recovery and follow the
 search and Stop procedure in step 3. No destructive remedy is authorized.
 Resolve permanent loss policy before implementing any such remedy. Keep the operator choice
@@ -1537,3 +1558,5 @@ in place before extending the deployment.
 - 2026-12-31 UTC. Amend takeover step 3 for first confirmation and
   pending Stop requests. Match captured backup identities per region
   and record the bounded checks and required regressions.
+- 2026-12-31 UTC. Restore the load exception in takeover step 3 and
+  require tests on both sides of the last region's fill.
