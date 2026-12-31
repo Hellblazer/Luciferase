@@ -896,7 +896,7 @@ The owner was not asked about that.
 
 The evidence for the narrower rule is seven complete runs of the TLA+ model
 without a fault (luciferase.net, `stopped-regions.md` of 2026-12-31, sha256
-begins 58ce53e3, not in this repository). All have three regions, one entity,
+begins 4cccade9, not in this repository). All have three regions, one entity,
 one keeper, numbered handovers and the wait inside a node. Three with two nodes
 lost, one takeover and one further backup had 168,566, 229,869 and 161,126
 states. Two regions on one node had 85,120, two takeovers 401,222, a node up to
@@ -913,9 +913,11 @@ entity, three regions on three nodes, one keeper, nodes at most one entry
 behind and no further backup. The owner was told two of them by the counts of
 an earlier form of the model, 930,571 and 707,614, and those limits; the final
 form leaves out entries that the log refuses. If the log does not check the
-restart entry, an old or repeated one runs an entity twice (`OpAny1`). Runs of
-the restart with a further backup, a save or a move of a region were stopped
-unfinished without a fault and prove nothing. Not covered by any complete run
+restart entry, an old or repeated one runs an entity twice (`OpAny1`). One
+complete run adds a further backup and receipts that come at any later time
+(`OpRecC`, 6,917,718 states, the entity starting in region 2 and making one
+step of its own). Runs of the restart with a save or a move of a region are
+not finished and prove nothing. Not covered by any complete run
 are a stop together with a move of a region or with a save, strict regions, and
 two entities.
 
@@ -3698,7 +3700,7 @@ in which the first mark is refused at once or because its holder ended, and
 `E_replay`, 2,413,658 states, which adds a node's own refusal. Without this
 limit a holder that starts again and reads the log from an older checkpoint calls a complete save refused, writes
 that in `result.pb` and deletes the files (model run `Bad_readsAhead`,
-`publish.md` 318e62bd). A node with a checkpoint from after a mark counts as
+`publish.md` 4252f5e9). A node with a checkpoint from after a mark counts as
 having reached it, so messages with the number of that mark are free.
 
 *A late part* cannot revive a refused mark. A holder takes a part only while the
@@ -3826,7 +3828,7 @@ mark. Without the first rule a save can lack an entity: the source, two entries
 behind, hands it over, the target has made its part already, the receipt comes
 back, and the source clears the entity and only then makes its part. The model
 shows that course. With the rule the model found no fault (luciferase.net,
-`receipts.md` of 2026-12-31, sha256 begins c7a1b45e, not in this repository), in
+`receipts.md` of 2026-12-31, sha256 begins 4053e5a5, not in this repository), in
 complete runs with one entity, three regions on three nodes, one keeper and one
 mark. There are three of them with nodes up to two entries behind: with one
 crash, 235,869 states if reports are made at the takeover entry and 630,496 if
@@ -3840,8 +3842,14 @@ with two entities, because the sender's stream numbers begin again after a
 takeover and an old receipt then fits another entity (`R2_anySender`). With
 both epochs a complete run with two regions and two entities found no fault
 (`R2_sent`, 1,517,143 states). Nothing shows that the receiver's epoch is
-needed, and nothing that it can go. Late receipts together with a save, a stop
-or a move of a region are not covered.
+needed, and nothing that it can go. Receipts that come late hold with a save
+mark and two entries of lag (`LateSave`, 248,886 states) and with a move of a
+region (`LateMove`, 267,352), each complete with three regions, one entity and
+one backup; without the mark on a late receipt a save lacks an entity
+(`LateNoMark`). With a stop they are covered only in the one run of the
+operator's restart named with the stop rule (`OpRecC`). Not covered: late
+receipts with a save and a stop at once, two entities with a save, and direct
+receipts with a move of a region and two entries of lag.
 
 *Loading.* `prepare from=SAVE` reads the save, copies it beside the plan with
 its `result.pb`, and puts its checksum into the plan, as today. The number of
@@ -3942,7 +3950,7 @@ a complete save once, unless it was dead; and no node of the running world waits
 for a save.
 
 Modelled on its own on 2026-12-31 (`PublishSave.tla`, page `publish.md`
-318e62bd, three nodes, a save being a checksum only): cases 1 to 6 hold for the
+4252f5e9, three nodes, a save being a checksum only): cases 1 to 6 hold for the
 result and the files in complete runs of up to 5,799,334 states, except a part
 copied into a folder by hand. Four larger runs were stopped unfinished at 11.1
 to 23.5 million states without a fault. Not covered: what a load makes of the
