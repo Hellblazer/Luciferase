@@ -13,13 +13,15 @@ import java.util.ArrayList;
 import java.util.EnumMap;
 import java.util.List;
 import java.util.Map;
-import java.util.function.Function;
 
 /**
  * One rule against another, scene by scene. {@code main}'s rule is the one another is held to. A scene is <em>lost</em>
- * where {@code main} does what it asks and the other does not, and <em>worse</em> where both put the body right and the
- * other takes both more moves and more distance in all to do it, or where the other reports a contact with depth that is
- * none and {@code main} does not.
+ * where {@code main} does what it asks and the other does not. It is <em>worse</em> where the other does one of these and
+ * {@code main} does not: reports a contact with depth where there is none; gives a malformed answer (a normal not of unit
+ * length, or a depth below none); throws or answers with no number. The last two count also in a scene that
+ * {@code main} fails. It is worse too where both put the body right and the other takes both more moves and more
+ * distance in all to do it. The scenes a rule jumps in, and those it answers differently by the order of the names, are
+ * listed as well.
  */
 final class MeshContactComparison {
 
@@ -32,8 +34,17 @@ final class MeshContactComparison {
         SAME_ORDER, BETTER_ORDER
     }
 
-    /** The scenes lost and worse, each named with its kind, seed, order and both outcomes. */
-    record Found(List<String> lost, List<String> worse) {
+    /**
+     * The scenes lost and worse, each named with its kind, seed, order and both outcomes, and the scenes the other rule
+     * jumps in and answers differently by the order of the names, each named with its kind, seed and order.
+     */
+    record Found(List<String> lost, List<String> worse, List<String> jumps, List<String> disagreements) {
+    }
+
+    /** The rule for one scene; {@code order} and {@code index} say which. The names are put in order by the caller. */
+    @FunctionalInterface
+    interface Rules {
+        Rule of(Scene scene, Order order, int index);
     }
 
     /** How far apart two distances are before one is the greater: the last places of two sums. */
@@ -46,18 +57,23 @@ final class MeshContactComparison {
      * What becomes of every scene of a kind and shift under a rule, in each order of the names. Each scene is made anew
      * for each order, so that nothing one rule or order does to a mesh is met by another.
      */
-    static Map<Order, List<Outcome>> outcomes(Kind kind, int shift, Function<Scene, Rule> rules) {
+    static Map<Order, List<Outcome>> outcomes(Kind kind, int shift, Rules rules) {
         var all = new EnumMap<Order, List<Outcome>>(Order.class);
         for (var order : Order.values()) {
             var each = new ArrayList<Outcome>(kind.count());
             for (var index = 0; index < kind.count(); index++) {
-                var scene = kind.scene(shift, index);
-                each.add(MeshContactGrader.grade(scene, kind.seed(shift, index), order.of(rules.apply(scene)),
-                                                 new Score()));
+                each.add(outcome(kind, shift, order, index, rules));
             }
             all.put(order, each);
         }
         return all;
+    }
+
+    /** What becomes of one scene, made anew, under a rule in one order of the names. */
+    static Outcome outcome(Kind kind, int shift, Order order, int index, Rules rules) {
+        var scene = kind.scene(shift, index);
+        return MeshContactGrader.grade(scene, kind.seed(shift, index), order.of(rules.of(scene, order, index)),
+                                       new Score());
     }
 
     /**
@@ -69,6 +85,8 @@ final class MeshContactComparison {
                          Bar bar, boolean everyFailureLoses) {
         var lost = new ArrayList<String>();
         var worse = new ArrayList<String>();
+        var jumps = new ArrayList<String>();
+        var disagreements = new ArrayList<String>();
         for (var order : Order.values()) {
             for (var index = 0; index < kind.count(); index++) {
                 var held = bar == Bar.SAME_ORDER ? main.get(order).get(index)
@@ -83,9 +101,16 @@ final class MeshContactComparison {
                 if (worse(held, other)) {
                     worse.add(at);
                 }
+                var scene = kind.name() + " seed " + kind.seed(shift, index) + " " + order;
+                if (other.jumps()) {
+                    jumps.add(scene);
+                }
+                if (other.orderDisagrees()) {
+                    disagreements.add(scene);
+                }
             }
         }
-        return new Found(lost, worse);
+        return new Found(lost, worse, jumps, disagreements);
     }
 
     static boolean lost(Outcome main, Outcome other, boolean everyFailureLoses) {
@@ -97,11 +122,16 @@ final class MeshContactComparison {
     }
 
     static boolean worse(Outcome main, Outcome other) {
-        if (other.falseContact() && !main.falseContact()) {
+        if (other.falseContact() && !main.falseContact() || other.malformed() && !main.malformed()
+        || noAnswer(other) && !noAnswer(main)) {
             return true;
         }
         return main.fate() == Fate.RIGHT && other.fate() == Fate.RIGHT && other.moves() > main.moves()
                && other.distance() > main.distance() * (1 + SAME) + SAME;
+    }
+
+    private static boolean noAnswer(Outcome outcome) {
+        return outcome.fate() == Fate.THREW || outcome.fate() == Fate.NON_FINITE;
     }
 
     static Outcome better(Outcome one, Outcome two) {

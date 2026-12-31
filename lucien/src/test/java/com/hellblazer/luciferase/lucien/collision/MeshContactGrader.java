@@ -60,10 +60,13 @@ final class MeshContactGrader {
     }
 
     /**
-     * What became of one scene under one rule: the moves made, how far in all (in the length of the scene's body), and
-     * whether a contact with depth was reported where there was none.
+     * What became of one scene under one rule: the moves made, how far in all (in the length of the scene's body),
+     * whether a contact with depth was reported where there was none, whether some answer was {@code malformed} (a
+     * normal not of unit length, or a depth below none), whether a nudge made the answer jump, and whether the two orders
+     * of the names were answered differently.
      */
-    record Outcome(Fate fate, int moves, double distance, boolean falseContact) {
+    record Outcome(Fate fate, int moves, double distance, boolean falseContact, boolean malformed, boolean jumps,
+                   boolean orderDisagrees) {
 
         /** Whether the rule did what the scene asks. */
         boolean handled() {
@@ -214,7 +217,8 @@ final class MeshContactGrader {
         if (tally.negativeDepth) {
             score.negativeDepth++;
         }
-        return new Outcome(fate, tally.moves, tally.distance, tally.falseContact);
+        return new Outcome(fate, tally.moves, tally.distance, tally.falseContact,
+                           tally.badNormal || tally.negativeDepth, tally.jumps, tally.orderDisagrees);
     }
 
     /** What is kept of one scene while it is judged. */
@@ -222,6 +226,8 @@ final class MeshContactGrader {
         private boolean badNormal;
         private boolean negativeDepth;
         private boolean falseContact;
+        private boolean jumps;
+        private boolean orderDisagrees;
         private int     moves;
         private double  distance;
     }
@@ -283,6 +289,7 @@ final class MeshContactGrader {
         var swapped = answer(rule, obstacle, body, tally);
         if (disagrees(first, swapped, scene)) {
             score.orderDisagrees++;
+            tally.orderDisagrees = true;
         }
         if (first.collides) {
             score.contacts++;
@@ -458,6 +465,7 @@ final class MeshContactGrader {
             score.ties++;
         } else {
             score.jumps++;
+            tally.jumps = true;
         }
     }
 
