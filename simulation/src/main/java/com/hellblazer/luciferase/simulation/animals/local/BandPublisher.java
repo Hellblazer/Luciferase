@@ -24,7 +24,18 @@ final class BandPublisher {
         if (latency <= 0) throw new IllegalArgumentException("nonpositive observation latency");
         this.grid = grid;
         this.maxSpeed = maxSpeed;
-        radius = reach >= 0 && slack >= 0 ? reach + slack + maxSpeed * (latency / 1000.0) : Double.NaN;
+        // Subtracting a cell face from a rounded position can lose many ulps of the
+        // small difference. Round out at the coordinate scale before pruning or testing
+        // membership. Both endpoint evaluations, three axes, the norm and the travel
+        // bound contribute error. This expansion only adds readers. Exact filtering
+        // still uses the requested reach at the observer.
+        double scale = grid.side();
+        for (var point : List.of(grid.min(),grid.max())) {
+            scale = Math.max(scale,Math.max(Math.abs(point.x()),Math.max(Math.abs(point.y()),Math.abs(point.z()))));
+        }
+        double expanded = reach + slack + maxSpeed * (latency / 1000.0);
+        radius = reach >= 0 && slack >= 0
+                 ? Math.nextUp(expanded + 64 * Math.ulp(Math.max(scale,expanded))) : Double.NaN;
         readerCells.forEach((id, cells) -> readers.put(id, new Reader(List.copyOf(cells))));
     }
 

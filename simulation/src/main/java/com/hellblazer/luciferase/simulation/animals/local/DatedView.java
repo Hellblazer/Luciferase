@@ -12,6 +12,7 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
 
@@ -63,6 +64,15 @@ final class DatedView {
         }
         copies.put(key, copy);
         history.put(copy.date(), key);
+    }
+
+    /** Bind the next prediction only after resolving evidence from the ending interval. */
+    Optional<Copy> visible(long id, long time) {
+        var history = histories.get(id);
+        if (history == null) return Optional.empty();
+        var entry = history.floorEntry(Math.max(0,time-latency));
+        if (entry == null) return Optional.empty();
+        return Optional.of(copies.get(entry.getValue())).filter(copy -> copy.leg()!=null);
     }
 
     List<Sighting> observe(long time, Vec3 eye, double radius, Set<Long> localIds) {

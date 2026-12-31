@@ -26,6 +26,27 @@ class BandPublisherTest {
     }
 
     @Test
+    void inclusiveObservationSurvivesRoundingAtPublication() {
+        checkBoundary(grid,new Vec3(10,5,5),1,1,11.05,-1,50);
+        checkBoundary(new Grid(new Vec3(0,0,0),512,4),new Vec3(256,5,5),
+                      2,330,213.07999999999998,330,124);
+    }
+
+    private static void checkBoundary(Grid world, Vec3 eye, double reach, double speed,
+                                      double start, double velocity, long time) {
+        // Second case uses the cell on the right with a reader on its closed face.
+        long key = world.key(new Vec3(velocity>0 ? Math.nextUp(eye.x()) : eye.x(),5,5));
+        var sender = new BandPublisher(world,Map.of(2L,List.of(key)),reach,0,speed,50);
+        var copy = change(0,1,leg(start,velocity,0,200,1));
+        sender.replace(copy);
+        var receiver = new DatedView(world,50);
+        sender.drain(2,time-50).forEach(receiver::admit);
+        var expected = PartitionReference.read(List.of(copy),time,50,eye,reach,java.util.Set.of());
+        assertEquals(1,expected.size());
+        assertEquals(expected,receiver.observe(time,eye,reach,java.util.Set.of()));
+    }
+
+    @Test
     void unchangedLegEntersAtExpandedFaceAndWithdrawsJustOutside() {
         var motion = leg(0, 1000, 0, 70, 1);
         publisher.replace(change(0, 1, motion));
