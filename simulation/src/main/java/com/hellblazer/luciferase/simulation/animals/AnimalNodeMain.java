@@ -15,7 +15,9 @@ import com.hellblazer.luciferase.simulation.viz.camera.CameraFeed;
 import com.hellblazer.luciferase.simulation.viz.camera.CameraFrame;
 import com.hellblazer.luciferase.simulation.consensus.choam.ChoamOwnershipLog;
 import com.hellblazer.luciferase.simulation.consensus.choam.GroupMember;
+import com.hellblazer.luciferase.simulation.consensus.choam.MemberReports;
 import com.hellblazer.luciferase.simulation.consensus.choam.NetworkNode;
+import com.hellblazer.luciferase.simulation.consensus.choam.NodeStart;
 import com.hellblazer.luciferase.simulation.consensus.choam.OwnershipNode;
 import com.hellblazer.luciferase.simulation.consensus.choam.StateMail;
 import com.hellblazer.luciferase.simulation.consensus.ownership.EntityState;
@@ -52,6 +54,7 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BooleanSupplier;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
 /**
@@ -59,14 +62,20 @@ import java.util.stream.Collectors;
  *
  * <pre>
  * prepare DIR nodes=HOST:PORT,HOST:PORT,... [from=SAVE] [setting=value ...]   makes the plan and the nodes' identities
- * run DIR INDEX [bind=HOST:PORT] [starts=SECONDS] [camera=FILE]   is one node, until it is stopped
+ * run DIR INDEX mode=form|join|resume [others-stopped=INDEX] [bind=HOST:PORT] [starts=SECONDS] [camera=FILE]
+ *                                                                 is one node, until it is stopped
  * check DIR [absent=INDEX,...]                                    whether an animal was lost or doubled
  * complete SAVES [mark=NAME]                                      makes saves of the parts of all nodes
  * clear SAVES                                                     deletes the old ones there ({@link SaveRetention})
  * </pre>
  *
- * A node may be stopped and run again. If the first start fails on some nodes after they have all seen each other, or if all
- * nodes stop, the group does not form again: prepare a new world, from a save if there is one.
+ * A node may be stopped and run again, and each start says which it is ({@link NodeStart}). {@code mode=form} is the first
+ * start of a world, and of a node whose first start ended before it had joined the others. {@code mode=resume} is a node
+ * that kept its directory. {@code mode=join} is a node whose block store has been set aside ({@code blocks} and
+ * {@code blocks.consensus}): it gets the log from the others. When all the nodes have stopped, each is run with
+ * {@code others-stopped=INDEX} as well, that once, naming the same node on all of them, one that kept its store: it starts
+ * the view again. A node that was stopped after it had joined the others and before it had made its animals cannot be run
+ * again: prepare a new world, from a save if there is one.
  * {@code camera} is a socket file, at which a camera server on the same machine can follow the animals of this node.
  * A machine needs the plan and the directory of its own node only. The animals stand still from when a file
  * {@value #REST} is in the node's directory: with that on all nodes, and some seconds later, their records can be checked.
@@ -89,6 +98,9 @@ public final class AnimalNodeMain {
     private static final float    DISTANCE_LIMIT = 74;
     private static final Duration TICK      = Duration.ofMillis(PredatorPreyGridSimulation.TICK_MS);
 
+    /** What a TERM waits for the node to end: for {@link NetworkNode#close}, for its ticks and its saves, with room. */
+    private static final Duration ENDS      = NetworkNode.CLOSE_WAITS.plusSeconds(20);
+
     /** A tick that is so late is left out. */
     private static final Duration MISSED    = TICK.multipliedBy(2);
 
@@ -103,6 +115,7 @@ public final class AnimalNodeMain {
     private final String                   bind;
     private final Duration                 starts;
     private final Path                     camera;
+    private final NodeStart                told;
     private final boolean                  again;
     private final AnimalRecords            records;
     /** What the world begins from, or null. */
@@ -131,6 +144,7 @@ public final class AnimalNodeMain {
     private          Long                  asked;
     /** The world stood still after a last save when this was last looked at. */
     private          boolean               stood;
+    private volatile MemberReports         reports;
     /** The regions that were in this node's part of the newest save. */
     private volatile Set<UUID>             inPart = Set.of();
     private volatile boolean               moving;
@@ -144,14 +158,20 @@ public final class AnimalNodeMain {
         this.index = index;
         this.directory = world;
         this.self = plan.members().get(index);
+        this.told = NodeStart.from(options, plan.members().size());
         this.bind = options.remove("bind");
         this.starts = Duration.ofSeconds(Long.parseLong(options.getOrDefault("starts", "120")));
         options.remove("starts");
         var file = options.remove("camera");
         this.camera = file == null ? null : Path.of(file);
         refuse(options);
-        this.records = new AnimalRecords(AnimalPlan.node(world, index), clock);
-        this.again = records.again();
+        var home = AnimalPlan.node(world, index);
+        // read before anything there is made, deleted or opened, so that a start that is refused leaves it as it was
+        this.again = AnimalRecords.again(home);
+        if (again && told.mode() == NetworkNode.StartMode.FORM) {
+            throw new IllegalStateException("Told to form a new world, and node " + index + " has been in this one");
+        }
+        this.records = new AnimalRecords(home, clock);
         this.save = plan.save(world).orElse(null);
         this.config = plan.config(Optional.ofNullable(save), world);
         this.saves = new AnimalSaves(AnimalPlan.node(world, index),
@@ -223,7 +243,8 @@ public final class AnimalNodeMain {
     }
 
     private static void usage() {
-        System.err.println("usage: prepare DIR nodes=HOST:PORT,... [from=SAVE] [setting=value...] | run DIR INDEX [bind=HOST:PORT]"
+        System.err.println("usage: prepare DIR nodes=HOST:PORT,... [from=SAVE] [setting=value...]"
+                           + " | run DIR INDEX mode=form|join|resume [others-stopped=INDEX] [bind=HOST:PORT]"
                            + " [starts=SECONDS] [camera=FILE] | check DIR [absent=INDEX,...] | complete SAVES [mark=NAME]"
                            + " | clear SAVES");
         System.exit(64);
@@ -267,7 +288,7 @@ public final class AnimalNodeMain {
     private void stopNow() {
         stop.countDown();
         try {
-            ended.await(10, TimeUnit.SECONDS);
+            ended.await(ENDS.toSeconds(), TimeUnit.SECONDS);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         }
@@ -275,6 +296,8 @@ public final class AnimalNodeMain {
 
     private void live() throws InterruptedException {
         var home = AnimalPlan.node(directory, index);
+        // CHOAM's Session keeps what it knows of its transactions in the user's home
+        System.setProperty("user.home", home.toAbsolutePath().toString());
         Path blocks;
         try {
             blocks = Files.createDirectories(home.resolve("executor-" + records.start()));
@@ -309,10 +332,15 @@ public final class AnimalNodeMain {
                     throw new UncheckedIOException("No camera feed at " + camera, e);
                 }
             }
-            member = new NetworkNode(plan.group(), index, AnimalPlan.identity(directory, index).member(), home, bind, log,
+            // the identity first: it holds the directory against a second process of this node
+            var identity = AnimalPlan.identity(directory, index);
+            told.prepare(home);
+            member = new NetworkNode(plan.group(), index, identity.member(), home, bind, told.mode(),
+                                     NetworkNode.Rejoin.STANDARD, log,
                                      this::viewed, (from, message) -> sound(() -> node.receive(from, message)),
                                      () -> records.note("votedOut", ""), clock);
             network = member;
+            reports = new MemberReports(member::behindTheStores, member::halted, records::note);
             mail = member.open(ANIMALS, (from, message) -> sound(() -> animals.receive(from, message)));
             if (begin(log, node, animals, member)) {
                 stop.await();
@@ -363,14 +391,17 @@ public final class AnimalNodeMain {
     /** @return false if the process has been told to stop */
     private boolean begin(ChoamOwnershipLog log, OwnershipNode node, AnimalNode animals, NetworkNode member) {
         var all = Set.copyOf(plan.members());
-        member.startView(again);
-        if (!reach("view", () -> again ? member.members().contains(self) : member.members().equals(all))) {
+        told.startView(member);
+        BooleanSupplier there = () -> (again ? member.members().contains(self) : member.members().equals(all))
+                                      && told.goesOnFrom(member.members().size(), all.size());
+        if (!reach("view", there, () -> told.noViewBecause(member.members().size(), all.size()))) {
             return false;
         }
         if (save != null) {
             records.peopled(); // the others would take them from the save in its stead
         }
         records.joined();
+        told.choamStarts(AnimalPlan.node(directory, index));
         member.choam().start();
         if (!reach("active", () -> member.choam().active())) {
             return false;
@@ -402,11 +433,18 @@ public final class AnimalNodeMain {
     }
 
     private boolean reach(String phase, BooleanSupplier condition) {
+        return reach(phase, condition, () -> "");
+    }
+
+    /** @param why what to add to the failure if the node never gets there */
+    private boolean reach(String phase, BooleanSupplier condition, Supplier<String> why) {
         var deadline = clock.nanoTime() + starts.toNanos();
+        // a node that is behind the others' stores, or has halted, may never get there, and says so meanwhile
+        var reached = reports.watching(condition);
         try {
-            while (!condition.getAsBoolean()) {
+            while (!reached.getAsBoolean()) {
                 if (clock.nanoTime() > deadline) {
-                    throw new IllegalStateException("Not " + phase + " after " + starts);
+                    throw new IllegalStateException("Not " + phase + " after " + starts + why.get());
                 }
                 if (stop.await(20, TimeUnit.MILLISECONDS)) {
                     return false;
@@ -550,6 +588,7 @@ public final class AnimalNodeMain {
         if (node.failure() != null) {
             throw new IllegalStateException("a block could not be applied: " + node.failure());
         }
+        reports.look();
         boolean stands = node.standing();
         if (stands != stood) {
             stood = stands;

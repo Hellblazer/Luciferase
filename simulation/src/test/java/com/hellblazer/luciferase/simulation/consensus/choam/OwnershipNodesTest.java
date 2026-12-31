@@ -30,7 +30,9 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
 import java.util.function.Predicate;
 import java.util.regex.Pattern;
@@ -40,6 +42,8 @@ import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -94,27 +98,39 @@ class OwnershipNodesTest {
     }
 
     /**
-     * The node is told that it was voted out, and what it does first to come back throws. The check that a running node
-     * makes then ends it, and says why.
+     * The node is voted out and cannot join again, since nobody answers it. It tries as often as its settings say, and
+     * then the check that a running node makes ends it, and says why. The report of the vote throws here, which the node
+     * gets past.
      */
     @Test
     @Timeout(60)
-    void aNodeThatCannotJoinAgainFailsAndSaysWhy() throws IOException {
-        var home = System.getProperty("user.home"); // a NetworkNode makes its directory the home
+    void aNodeThatCannotJoinAgainFailsAfterItsAttemptsAndSaysWhy() throws Exception {
+        var home = System.getProperty("user.home");
+        System.setProperty("user.home", world.resolve("home").toString());
         var endpoints = IntStream.range(0, 4).mapToObj(i -> EndpointProvider.allocatePort())
                                  .collect(Collectors.joining(","));
         OwnershipNodeMain.prepare(world, new HashMap<>(Map.of("nodes", endpoints)));
+        var reported = new AtomicInteger();
         Runnable votedOut = () -> {
+            reported.incrementAndGet();
             throw new IllegalStateException("it cannot be written down");
         };
-        try (var node = new NetworkNode(WorldPlan.read(world).group(), 0,
-                                        DiskIdentity.load(WorldPlan.keys(directory(0)), new SecureRandom(),
-                                                          WatchedIdentity.PASSWORD).member(), directory(0), null, new LedgerExecutor(directory(0)),
-                                        members -> { }, (from, message) -> { }, votedOut, Clock.system())) {
+        try (var disk = DiskIdentity.load(WorldPlan.keys(directory(0)), new SecureRandom(), WatchedIdentity.PASSWORD);
+             var node = new NetworkNode(WorldPlan.read(world).group(), 0, disk.member(), directory(0), null,
+                                        NetworkNode.StartMode.JOIN,
+                                        new NetworkNode.Rejoin(2, Duration.ofSeconds(2)),
+                                        new LedgerExecutor(directory(0)), members -> {
+             }, (from, message) -> {
+             }, votedOut, Clock.system())) {
+            node.startView();
             assertDoesNotThrow(() -> OwnershipNodeMain.requireUp(node));
-            node.comeBack();
+            node.comeBack(); // as its view does when the others have told it
+            assertThrows(ExecutionException.class, () -> node.failure().get(30, TimeUnit.SECONDS));
+
             var ended = assertThrows(IllegalStateException.class, () -> OwnershipNodeMain.requireUp(node));
-            assertTrue(ended.getMessage().contains("it cannot be written down"), ended.getMessage());
+            assertTrue(ended.getMessage().contains("in 2 attempts"), ended.getMessage());
+            assertEquals(1, node.votedOutCount(), "voted out once");
+            assertEquals(1, reported.get(), "and reported once");
         } finally {
             System.setProperty("user.home", home);
         }
@@ -151,9 +167,11 @@ class OwnershipNodesTest {
                                                               "10000")));
         // the last one first: the others wait for the one that starts the group
         for (int i = NODES - 1; i >= 0; i--) {
-            start(i);
+            start(i, "form");
         }
         await("the nodes to begin", () -> all(i -> records(i).stream().anyMatch(l -> l.contains("\"moving\""))));
+        // a mark that stayed would have the next start that is told to join or to form remove the store
+        assertTrue(all(i -> !Files.exists(directory(i).resolve("blocks.unstarted"))), "a started store is marked unstarted");
         await("entities to cross to every node", () -> all(i -> handedOver(records(i)) > 2));
 
         var killed = NODES - 2;
@@ -162,7 +180,7 @@ class OwnershipNodesTest {
         var before = handedOver(records(0));
         await("entities to go on crossing without it", () -> handedOver(records(0)) > before);
 
-        start(killed);
+        start(killed, "resume");
         await("the others to take it back", () -> all(i -> lastView(i).contains(killed)));
         await("it to begin again", () -> records(killed, 1).stream().anyMatch(l -> l.contains("\"moving\"")));
         var back = newestCommittee();
@@ -221,6 +239,20 @@ class OwnershipNodesTest {
         assertEquals(Set.of(0, 1, 2, 3), outcome.finals(), outcome.report());
         assertEquals(100, outcome.running(), outcome.report());
         assertTrue(outcome.handovers() > 10, outcome.report());
+
+        // a node that has been in the world is not started to form one: with its store set aside it would make its
+        // entities a second time
+        var aside = Files.createDirectory(directory(0).resolve("set-aside"));
+        for (var name : List.of("blocks", "blocks.consensus")) {
+            Files.move(directory(0).resolve(name), aside.resolve(name));
+        }
+        start(0, "form", "starts=10");
+        assertTrue(processes.get(0).waitFor(WITHIN.toSeconds(), TimeUnit.SECONDS), () -> output(0));
+        assertNotEquals(0, processes.get(0).exitValue(), () -> output(0));
+        assertFalse(Files.exists(directory(0).resolve("records-1.jsonl")), () -> output(0));
+        assertFalse(Files.exists(directory(0).resolve("blocks")), () -> output(0));
+        assertTrue(Files.readString(directory(0).resolve("output.log")).contains("has been in this world"),
+                   () -> output(0));
     }
 
     /**
@@ -295,15 +327,16 @@ class OwnershipNodesTest {
         assertEquals(0, kill.waitFor(), "kill -" + name);
     }
 
-    private void start(int index) throws IOException {
+    private void start(int index, String mode, String... more) throws IOException {
         var log = directory(index).resolve("output.log").toFile();
-        processes.put(index, new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin", "java").toString(),
-                                                "-Xmx384m", "-cp", System.getProperty("java.class.path"),
-                                                OwnershipNodeMain.class.getName(), "run", world.toString(),
-                                                Integer.toString(index), "settle=45").redirectErrorStream(true)
-                                                                                    .redirectOutput(
-                                                                                    ProcessBuilder.Redirect.appendTo(log))
-                                                                                    .start());
+        var command = new ArrayList<>(List.of(Path.of(System.getProperty("java.home"), "bin", "java").toString(),
+                                              "-Xmx384m", "-cp", System.getProperty("java.class.path"),
+                                              OwnershipNodeMain.class.getName(), "run", world.toString(),
+                                              Integer.toString(index), "mode=" + mode, "settle=45"));
+        command.addAll(List.of(more));
+        processes.put(index, new ProcessBuilder(command).redirectErrorStream(true)
+                                                        .redirectOutput(ProcessBuilder.Redirect.appendTo(log))
+                                                        .start());
     }
 
     private Path directory(int index) {

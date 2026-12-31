@@ -75,8 +75,9 @@ import java.util.stream.Collectors;
  * outbox belongs to the thread that decides, and phase 3 has to hand the reports over to it under one lock with the
  * maps. CHOAM's thread takes the lock at a block's first batch, holds it through them all, queuing each report, and
  * releases it at {@code endBlock} if it took it: {@code CHOAM.execute} does not say which batch of a block is the last.
- * If processing the block throws, the lock stays held, and the node has to exit, as RDR-025 ("Failures") has a node that
- * cannot apply a batch do. The tick holds the lock to copy the maps and take what is queued, then passes that to the
+ * If processing the block throws, the lock stays held until CHOAM's next {@code beginBlock}, which has to report the
+ * failure and let the lock go, and the node has to exit, as RDR-025 ("Failures") has a node that cannot apply a batch do.
+ * With no next block the lock stays held. The tick holds the lock to copy the maps and take what is queued, then passes that to the
  * outbox, in order, and decides on the copy without the lock. The copy's count then matches, and its height, which a new
  * batch states as {@code seen}, is that of a block that is wholly in it.
  * <p>
@@ -86,7 +87,7 @@ import java.util.stream.Collectors;
  * before a restore and passed after {@link Outbox#restored} is counted against the new maps, which count only what they
  * apply themselves, whether or not the checkpoint covers its batch, and {@link #decide} throws until another restore.
  * <p>
- * {@link Outbox#restored} assumes that the checkpoint is newer than the node's maps. In Delos v0.5.5
+ * {@link Outbox#restored} assumes that the checkpoint is newer than the node's maps. In Delos v0.5.6
  * {@code CheckpointManagerImpl.restoreFromCheckpoint} refuses a checkpoint that is not newer than the last checkpoint
  * the node processed, and {@code StateRestorer.restore}, which {@code CHOAM} calls after a checkpoint restore, records
  * the block just restored as that checkpoint. So by the source the same checkpoint is not accepted twice. No test here
@@ -106,7 +107,7 @@ import java.util.stream.Collectors;
  * Phase 3 must not queue a report without its effects or a restore without both maps, or pass an old removal request to
  * a later tick.
  * <p>
- * Two things in Delos v0.5.5 bear on this. {@code BlockDispatcher} does not call {@code beginBlock} and
+ * Two things in Delos v0.5.6 bear on this. {@code BlockDispatcher} does not call {@code beginBlock} and
  * {@code endBlock} in pairs: the genesis block gets {@code endBlock} alone, and {@code processBlock} has no
  * {@code try}/{@code finally}, so a block whose processing throws gets no {@code endBlock}. A {@code beginBlock} or
  * {@code endBlock} that itself throws fails the member. And {@code CHOAM.execute} catches whatever a transaction's

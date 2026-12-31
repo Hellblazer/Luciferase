@@ -56,7 +56,7 @@ record WorldPlan(List<Site> sites, int entities, double speed, int tick, int tim
     /** The settings of {@link OwnershipSimulation}, so that the two can be compared. */
     static WorldPlan of(List<Site> sites, int entities) {
         var choam = ChoamSettings.standard();
-        return new WorldPlan(sites, entities, 0.1, 50, 5_000, (int) ChoamCluster.DEFAULT_VIEWS.toMillis(),
+        return new WorldPlan(sites, entities, 0.1, 50, 5_000, (int) ChoamSettings.DEFAULT_VIEWS.toMillis(),
                              (int) choam.gossip().toMillis(), (int) choam.broadcast().toMillis(),
                              (int) choam.batch().toMillis(), choam.epochLength(), choam.numberOfEpochs(),
                              (int) choam.unitTimeout().toMillis(), choam.checkpointDelta(),

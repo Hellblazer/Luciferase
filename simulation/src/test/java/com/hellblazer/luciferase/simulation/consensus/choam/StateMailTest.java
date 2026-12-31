@@ -8,8 +8,10 @@
 package com.hellblazer.luciferase.simulation.consensus.choam;
 
 import com.google.protobuf.ByteString;
+import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import org.junit.jupiter.api.Test;
 
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 
@@ -43,5 +45,18 @@ class StateMailTest {
         assertEquals(List.of(), opened(new byte[] { 1, 2 }));
         assertEquals(List.of(), opened(new byte[] { -1, -1, -1, -1, 0 }));
         assertEquals(List.of(), opened(new byte[] { 127, -1, -1, -1, 0 }));
+    }
+
+    /** A receiver that throws on one message is told of the ones after it. */
+    @Test
+    void aReceiverThatThrowsIsToldOfTheMessagesAfter() {
+        var told = new ArrayList<ByteString>();
+        StateMail.hand((from, message) -> {
+            told.add(ByteString.copyFrom(message));
+            if (told.size() == 1) {
+                throw new IllegalArgumentException("not a message that can be read");
+            }
+        }, DigestAlgorithm.DEFAULT.getOrigin(), StateMail.enclose(MESSAGES));
+        assertEquals(MESSAGES, told);
     }
 }

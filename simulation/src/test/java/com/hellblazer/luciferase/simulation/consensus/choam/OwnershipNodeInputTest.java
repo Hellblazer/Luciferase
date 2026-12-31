@@ -20,6 +20,7 @@ import com.hellblazer.luciferase.simulation.consensus.ownership.EntityState;
 import com.hellblazer.luciferase.simulation.consensus.ownership.HandoverState;
 import com.hellblazer.luciferase.simulation.consensus.ownership.Move;
 import com.hellblazer.luciferase.simulation.consensus.ownership.OwnershipCodec;
+import com.hellblazer.luciferase.simulation.consensus.ownership.Removal;
 import com.hellblazer.luciferase.simulation.entity.EntityType;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -35,6 +36,12 @@ import java.util.List;
 import java.util.Random;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.Function;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
@@ -68,13 +75,20 @@ class OwnershipNodeInputTest {
     /** The entities whose states the node has sent, in order. */
     private final List<String> sent = new ArrayList<>();
 
+    /** What the node of {@link #capturing} has submitted. */
+    private final BlockingQueue<Batch> submitted = new LinkedBlockingQueue<>();
+
     private PointNode node() {
         return node(directory);
     }
 
     private PointNode node(Path files) {
+        return node(files, behind -> behind);
+    }
+
+    private PointNode node(Path files, Function<ChoamOwnershipLog, NodeLog> as) {
         log = new ChoamOwnershipLog(files, Duration.ofSeconds(1));
-        return new PointNode(new EntityHistory(), new Incarnation(SELF, 0), log, 1L, PointNode.Fault.NONE,
+        return new PointNode(new EntityHistory(), new Incarnation(SELF, 0), as.apply(log), 1L, PointNode.Fault.NONE,
                                  (from, target, message) -> sent.add(((HandoverState) OwnershipCodec.decodeMessage(message)).entityId()));
     }
 
@@ -102,17 +116,70 @@ class OwnershipNodeInputTest {
         return NodeMessageRecord.newBuilder().setFormat(state.getFormat()).setState(state).build().toByteArray();
     }
 
+    /** An entity whose source says it is gone is not said to have arrived: its removal is what the node submits. */
     @Test
-    void aStateThatSaysRemovedIsTakenUpAndNothingRunsIt() {
-        var node = attached();
-        applyMoves(node, List.of("left", "came"));
+    void aStateThatSaysRemovedIsTakenUpAndNothingRunsIt() throws InterruptedException {
+        var node = node(directory, this::capturing);
+        space = new OwnershipSpace(List.of(SELF, SENDER));
+        node.attach(() -> Set.of(SELF, SENDER), space, null);
+        // the node opens its run itself, so that what it submits later is its next batch
+        node.tick(() -> 0);
+        node.decided(nextSubmitted(), 1);
+        node.decided(new Batch(Batch.FORMAT, new BatchId(SENDER, 5, 0), false, List.of(), null, 0, List.of(),
+                               List.of(), 0), 2);
+        move(node, List.of("left", "came"), 3);
         assertEquals(Set.of(), node.glance().running(), "both are waited for");
 
         assertDoesNotThrow(() -> node.receive(SENDER, OwnershipCodec.encodeMessage(new HandoverState("left", 1, null))));
         node.receive(SENDER, state("came"));
         assertNull(node.failure());
         assertEquals(Set.of("came"), node.glance().running());
-        assertNotNull(node.glance().owned().get("left").awaited(), "no arrival is applied for it");
+        node.tick(() -> 0);
+        var batch = nextSubmitted();
+        assertEquals(List.of(new Arrival("came", 1)), batch.arrivals(), "no arrival for the one that is gone");
+        assertEquals(List.of("left"), batch.removals().stream().map(Removal::entityId).toList());
+    }
+
+    private Batch nextSubmitted() throws InterruptedException {
+        var batch = submitted.poll(10, TimeUnit.SECONDS);
+        assertNotNull(batch, "the node submits a batch");
+        return batch;
+    }
+
+    /** A log that keeps what is submitted to it, with all of the group in it. */
+    private NodeLog capturing(ChoamOwnershipLog behind) {
+        return new NodeLog() {
+            @Override
+            public ReentrantLock lock() {
+                return behind.lock();
+            }
+
+            @Override
+            public void checkpointed(Checkpointed state) {
+                behind.checkpointed(state);
+            }
+
+            @Override
+            public CompletableFuture<Void> submit(Batch batch) {
+                submitted.add(batch);
+                return new CompletableFuture<>();
+            }
+
+            @Override
+            public void subscribe(Subscriber subscriber) {
+                behind.subscribe(subscriber);
+            }
+
+            @Override
+            public Set<Digest> members() {
+                return Set.of(SELF, SENDER);
+            }
+
+            @Override
+            public long height() {
+                return behind.height();
+            }
+        };
     }
 
     /**
@@ -273,15 +340,20 @@ class OwnershipNodeInputTest {
      */
     private long applyMoves(PointNode node, List<String> entities) {
         var run = new Random(1L).nextLong(); // the node's, from its seed
-        var bubble = bubbleOf(SELF);
         node.decided(new Batch(Batch.FORMAT, new BatchId(SENDER, 5, 0), false, space.placement(), null, 0, List.of(),
                                List.of(), 0), 1);
         node.decided(new Batch(Batch.FORMAT, new BatchId(SELF, run, 0), false, List.of(), null, 0, List.of(),
                                List.of(), 0), 2);
+        move(node, entities, 3);
+        return run;
+    }
+
+    /** The other node, whose run is open, moves these entities to this one. */
+    private void move(PointNode node, List<String> entities, long height) {
+        var bubble = bubbleOf(SELF);
         var moves = entities.stream().map(id -> new Move(id, 0, bubbleOf(SENDER), 1, bubble, STATE)).toList();
         node.decided(new Batch(Batch.FORMAT, new BatchId(SENDER, 5, 1), false, List.of(), null, 0, moves, List.of(),
-                               0), 3);
-        return run;
+                               0), height);
     }
 
     @Test

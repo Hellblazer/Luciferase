@@ -69,6 +69,7 @@ final class AnimalPlan {
     Map.entry("gossip", "250"), // between two rounds of the producers of the log, which only repair
     Map.entry("broadcast", "100"), // between two rounds in which blocks are passed on
     Map.entry("batch", "60"),
+    Map.entry("slowestPace", "0"), // how long a producer of the log with nothing to order rests; 0 for not at all
     Map.entry("saves", "300000"), // between two saves of the running world
     Map.entry("timeout", "5000")); // after which something is given to the log again
 
@@ -144,7 +145,7 @@ final class AnimalPlan {
     private static long checked(String setting, long value) {
         long least = switch (setting) {
             case "seed" -> Long.MIN_VALUE;
-            case "prey", "scattered", "hunters", "lag" -> 0;
+            case "prey", "scattered", "hunters", "lag", "slowestPace" -> 0;
             case "lease", "saves" -> 1_000;
             default -> 1;
         };
@@ -237,7 +238,8 @@ final class AnimalPlan {
         var choam = ChoamSettings.standard()
                                  .withGossip(time("gossip"))
                                  .withBroadcast(time("broadcast"))
-                                 .withBatch(time("batch"));
+                                 .withBatch(time("batch"))
+                                 .withSlowestPace(time("slowestPace"));
         return new GroupPlan(sites, choam, time("viewGossip"), DigestAlgorithm.DEFAULT.digest(values.getProperty("name")));
     }
 
