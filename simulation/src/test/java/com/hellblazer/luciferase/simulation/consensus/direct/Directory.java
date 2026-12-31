@@ -8,6 +8,7 @@
 package com.hellblazer.luciferase.simulation.consensus.direct;
 
 import com.hellblazer.luciferase.simulation.consensus.direct.LogEntry.Confirm;
+import com.hellblazer.luciferase.simulation.consensus.direct.LogEntry.GivenUp;
 import com.hellblazer.luciferase.simulation.consensus.direct.LogEntry.PutOut;
 import com.hellblazer.luciferase.simulation.consensus.direct.LogEntry.Stop;
 import com.hellblazer.luciferase.simulation.consensus.direct.LogEntry.TakeOver;
@@ -116,18 +117,32 @@ final class Directory {
         return true;
     }
 
-    /** A region can be stopped if its host is out, or has taken it over and has no confirmed backup of it yet. */
+    /** The entry that stops these regions as they stand here. */
+    Stop stopping(Set<Integer> these) {
+        var of = new TreeMap<Integer, GivenUp>();
+        these.forEach(region -> of.put(region, givenUp(regions.get(region))));
+        return new Stop(of);
+    }
+
+    private static GivenUp givenUp(Region r) {
+        return new GivenUp(r.epoch, r.base == null ? null : r.base.image);
+    }
+
+    /**
+     * A region can be stopped if its host is out, or has taken it over and has no confirmed backup of it yet, and if the entry
+     * names it as it still stands.
+     */
     private boolean stop(Stop s) {
-        if (s.regions().isEmpty() || !regions.keySet().containsAll(s.regions())) {
+        if (s.regions().isEmpty() || !regions.keySet().containsAll(s.regions().keySet())) {
             return false;
         }
-        for (var region : s.regions()) {
+        for (var region : s.regions().keySet()) {
             var r = regions.get(region);
-            if (r.stopped || !(out.contains(r.host) || recovering(region))) {
+            if (r.stopped || !s.regions().get(region).equals(givenUp(r)) || !(out.contains(r.host) || recovering(region))) {
                 return false;
             }
         }
-        s.regions().forEach(region -> regions.compute(region, (k, r) -> new Region(r.host, r.epoch, r.base, true)));
+        s.regions().keySet().forEach(region -> regions.compute(region, (k, r) -> new Region(r.host, r.epoch, r.base, true)));
         return true;
     }
 

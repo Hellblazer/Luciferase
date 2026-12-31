@@ -44,12 +44,18 @@ A closed border refuses nothing here: each crossing has a number and waits anywa
 **A region with no backup left is stopped.** The log knows only that a region has a
 confirmed backup, not whether anybody still has it. So the takeover is accepted, and the
 new host looks for the backup. If there is none, an entry stops the region: it runs
-nowhere, and nobody sends to it. A later takeover of another region does without its
+nowhere, and nobody sends to it. The entry names the epoch and the backup that it gives
+up, and is refused if either has changed in the meantime. The log cannot tell that a new
+host runs the region already but has no confirmed backup yet. **So only the host that
+did not find the backup may submit the entry for its region, or an operator who knows
+that the region runs nowhere.** A later takeover of another region does without its
 report only if that region's backup was made after its node had read the stop. If the
 backup is older, the region waits for people to decide, because its backup may bring
-back an entity that has gone on by way of the stopped region. **With a node and its
-only keeper lost at once, this happens to the keeper's own regions too.** They wait, but they
-report to others.
+back an entity that has gone on by way of the stopped region. **With a node and its only
+keeper lost at once, this happens to the keeper's own regions too, and then to every
+region whose node fails before its next backup is confirmed.** They wait, but they
+report to others. A region that waits is in no new backup, so its old keepers are not
+replaced: if they fail one after the other and then its host does, it is lost as well.
 
 **Not here:**
 
@@ -57,7 +63,8 @@ report to others.
   the wait or without a number
 - a later backup than the confirmed one at a takeover
 - what people can decide about a region that waits for the report of a stopped one, and
-  the start of a stopped region whose backup turns up after all. What others owe to it is
+  the start of a stopped region whose backup turns up after all. The common position has
+  it start by itself then, and here it stays stopped. What others owe to it is
   kept, but nobody sends it or takes it back
 - nodes that come in later. One that starts again counts as another node
 - seals of old streams and maps from old slots to new ones, a record of outcomes for
@@ -101,7 +108,7 @@ without it.
 | What a receiver has, but no confirmed backup of it, is owed again with its state, or with its death (`OWES_WHAT_IS_REPORTED`) | `theNewHostOwesWhatAReporterLosesLater`, `aDeathThatIsOwedAgainStaysADeath` |
 | A region does not start if a report says that an entity went on unconfirmed. The result names the crossing and the reporter, and nothing has changed | `aRegionDoesNotStartOnAContradiction` |
 | Only the confirmed backup is used, never a later one | `onlyTheConfirmedBackupIsUsed` |
-| A region without a backup can be stopped if its host is out or has not confirmed one of its own. It runs nowhere, and nobody sends to it | `onlyARegionWithoutAWorkingHostIsStopped`, `aStoppedRegionRunsNowhere`, `nobodySendsToAStoppedRegion` |
+| A region without a backup can be stopped if its host is out or has not confirmed one of its own. It runs nowhere, and nobody sends to it | `onlyARegionWithoutAWorkingHostIsStopped`, `aStopCountsOnlyForWhatItGivesUp`, `aStoppedRegionRunsNowhere`, `nobodySendsToAStoppedRegion` |
 | The report of a stopped region is done without only if the backup was made after its node had read the stop (`EXCUSES_ONLY_THE_STOPPED_BEFORE_THE_BACKUP`) | `aBackupFromAfterTheStopDoesWithoutTheReport`, `aBackupFromBeforeTheStopNeedsTheReportOfTheStoppedRegion`, `aBackupThatWasOnlyConfirmedAfterTheStopIsNotEnough` |
 | A birth that others know of has happened, and its number is not given again (`COUNTS_REPORTED_BIRTHS`) | `aBirthThatOthersKnowOfDoesNotHappenAgain` |
 | A keeper has the confirmed backup until the next is confirmed | `aKeeperHasTheConfirmedBackupUntilTheNextIsConfirmed` |

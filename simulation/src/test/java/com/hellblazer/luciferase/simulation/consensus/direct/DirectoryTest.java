@@ -8,6 +8,7 @@
 package com.hellblazer.luciferase.simulation.consensus.direct;
 
 import com.hellblazer.luciferase.simulation.consensus.direct.LogEntry.Confirm;
+import com.hellblazer.luciferase.simulation.consensus.direct.LogEntry.GivenUp;
 import com.hellblazer.luciferase.simulation.consensus.direct.LogEntry.PutOut;
 import com.hellblazer.luciferase.simulation.consensus.direct.LogEntry.Stop;
 import com.hellblazer.luciferase.simulation.consensus.direct.LogEntry.TakeOver;
@@ -79,20 +80,35 @@ class DirectoryTest {
     void onlyARegionWithoutAWorkingHostIsStopped() {
         var two = new Directory(DirectWorld.WORLD, 2, Set.of(0, 1, 2, 3), Map.of(0, 0, 1, 0, 2, 2));
         assertTrue(two.apply(new Confirm(new ImageName(0, 1), Set.of(1, 2), Map.of(1, 0L))));
-        assertFalse(two.apply(new Stop(Set.of())), "none");
-        assertFalse(two.apply(new Stop(Set.of(7))), "one that there is not");
-        assertFalse(two.apply(new Stop(Set.of(0))), "its host is not out");
+        assertFalse(two.apply(new Stop(Map.of())), "none");
+        assertFalse(two.apply(new Stop(Map.of(7, new GivenUp(0, null)))), "one that there is not");
+        assertFalse(two.apply(two.stopping(Set.of(0))), "its host is not out");
         assertTrue(two.apply(new PutOut(0)));
-        assertFalse(two.apply(new Stop(Set.of(0, 2))), "the host of region 2 is not out");
+        assertFalse(two.apply(two.stopping(Set.of(0, 2))), "the host of region 2 is not out");
         assertFalse(two.apply(new TakeOver(0, Map.of(0, 1, 1, 1))), "region 0 has no backup");
-        assertTrue(two.apply(new Stop(Set.of(0))));
-        assertFalse(two.apply(new Stop(Set.of(0))), "it is stopped");
+        assertTrue(two.apply(two.stopping(Set.of(0))));
+        assertFalse(two.apply(two.stopping(Set.of(0))), "it is stopped");
         assertTrue(two.apply(new TakeOver(0, Map.of(1, 1))), "without the stopped one");
         assertFalse(two.recovering(0));
-        assertTrue(two.apply(new Stop(Set.of(1))), "its new host has not found the backup");
+        assertTrue(two.apply(two.stopping(Set.of(1))), "its new host has not found the backup");
         assertFalse(two.apply(new Confirm(new ImageName(1, 1), Set.of(2, 3), Map.of(1, 1L))), "it runs nowhere");
         assertEquals(Set.of(0, 1), two.stopped());
         assertEquals(Set.of(2), two.regionsOf(2));
+    }
+
+    /** The backup seems lost. Before the entry has its place in the log, a later backup is confirmed or the region taken over. */
+    @Test
+    void aStopCountsOnlyForWhatItGivesUp() {
+        assertTrue(directory.apply(confirm(0, 1, 0, 1, 2)));
+        var first = directory.stopping(Set.of(0));
+        assertTrue(directory.apply(confirm(0, 2, 0, 1, 2)));
+        var second = directory.stopping(Set.of(0));
+        assertTrue(directory.apply(new PutOut(0)));
+        assertFalse(directory.apply(first), "there is a later backup");
+        assertTrue(directory.apply(new TakeOver(0, Map.of(0, 1))));
+        assertFalse(directory.apply(second), "there is a new host");
+        assertFalse(directory.stopped(0));
+        assertTrue(directory.apply(directory.stopping(Set.of(0))));
     }
 
     @Test

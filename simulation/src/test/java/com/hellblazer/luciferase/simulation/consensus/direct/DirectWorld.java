@@ -289,7 +289,7 @@ final class DirectWorld {
             }
         }
         if (!lost.isEmpty()) {
-            submit(new Stop(lost));
+            submit(head.stopping(lost));
         }
     }
 

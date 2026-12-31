@@ -8,7 +8,6 @@
 package com.hellblazer.luciferase.simulation.consensus.direct;
 
 import com.hellblazer.luciferase.simulation.consensus.direct.DirectNode.Outcome;
-import com.hellblazer.luciferase.simulation.consensus.direct.LogEntry.Stop;
 import com.hellblazer.luciferase.simulation.consensus.direct.Message.Arrival;
 import com.hellblazer.luciferase.simulation.consensus.direct.Message.Handover;
 import com.hellblazer.luciferase.simulation.consensus.direct.Message.Report;
@@ -20,6 +19,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -317,16 +317,17 @@ class DirectNodeTest {
         assertFalse(node(2).has(0));
         assertFalse(node(3).mayHandOver(3, new EntityKey(3, 1), 0));
         assertTrue(node(2).owed().isEmpty(), "it is kept, but not sent");
+        assertEquals(Set.of(1, 3, 4), node(2).summaries().stream().map(Summary::to).collect(Collectors.toSet()));
         assertTrue(node(2).image(Set.of(3)).regions().get(2).owed().containsKey(new Crossing(other, 2)));
     }
 
-    /** Whoever submits the entry has to know better. If a node runs the region all the same, it ends there. */
+    /** The log can't know that the new host runs it, so whoever submits the entry has to. If a node runs the region all the same, it ends there. */
     @Test
     void aStoppedRegionRunsNowhere() {
         fail(0, Map.of(0, 3, 1, 3));
         recover();
         assertTrue(node(3).runs(0));
-        world.submit(new Stop(Set.of(0)));
+        world.submit(world.head.stopping(Set.of(0)));
         world.readAll();
         assertFalse(node(3).has(0));
         assertTrue(node(3).runs(1));
