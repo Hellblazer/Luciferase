@@ -417,8 +417,8 @@ class ESVTShaderSourcePinTest {
     /**
      * Pin 14b: the kernel reads the visit order from the stack at its two pops and nowhere else.
      *
-     * <p>Kernels that read it in the RESUME branch or at the top of the loop answered some rays wrongly on an Apple M5
-     * Pro (Luciferase-8znoq.73). CI has no such device, so the place of the read is held here.
+     * <p>Most kernels tried that read it in the RESUME branch or at the top of the loop answered some rays wrongly on
+     * an Apple M5 Pro (Luciferase-8znoq.73). CI has no such device, so the place of the read is held here.
      */
     @Test
     void cl_sortedOrder_isReadAtThePopsOnly() {

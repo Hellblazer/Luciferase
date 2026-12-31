@@ -213,8 +213,8 @@ class InspectionParityDeviceTest {
     /**
      * One dispatch after another: an Apple M5 Pro (macOS 27.0.1) answered some rays wrongly in some dispatches only,
      * clustered in blocks of 32 consecutive work items (Luciferase-8znoq.73). The kernel that read the visit order late
-     * showed it most with seeded rays. One that also took the parent type from the node in hand showed it with edge-on
-     * rays, in about 1 dispatch of 200. The two sets take turns, so a dispatch that does not run leaves the answers to
+     * showed it more with seeded rays than with edge-on ones. One that also took the parent type from the node in hand
+     * showed it with edge-on rays, in about 1 dispatch of 200. The two sets take turns, so a dispatch that does not run leaves the answers to
      * the other set.
      */
     @Test
