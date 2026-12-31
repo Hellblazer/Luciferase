@@ -1068,6 +1068,7 @@ class BucketSchedulerEventDrivenTest {
                 var built = newScheduler(processed::add);
                 built.setStopWaitForTesting(HANG_GUARD.multipliedBy(2));
                 built.start(); // queues the first poll, which runs only once this event has returned
+                Kairos.setController(other); // newScheduler() bound the scheduler's controller again
                 built.shutdown();
                 returned.countDown();
             });
