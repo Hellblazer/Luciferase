@@ -433,30 +433,31 @@ crossing delays or availability during a control-group failure.
    the retained evidence under the current takeover decision.
 3. **Before the first confirmation.** Nothing runs, is created or is
    accepted in a region until its host has applied the log confirmation
-   of a backup containing that region. If the directory at takeover proves
-   that the region has never had a confirmed or inherited base and has
-   never been active, its new host initializes it empty without reports.
-   The same first-confirmation rule still applies. Such a region owes no
-   report to another takeover whose log entry precedes its first
-   confirmation. A missing copy or incomplete history proves none of this.
-   Block and report uncertainty.
+   of a backup containing that region. If the directory at takeover
+   proves that the region has never had a confirmed or inherited base,
+   the rule guarantees it has never been active. Its new host
+   then initializes it empty without reports, under the same rule.
+   It owes no report to another takeover or operator restart whose log
+   entry precedes its first confirmation. A missing copy or incomplete
+   history proves none of this. Block and report uncertainty.
 
    **Missing confirmed copy.** The new host searches for the exact base.
    Never infer permanent loss from a timeout. The host may request Stop
    only after all keeper runs named in the confirmation have ended and
-   every node with an open run has answered in that run that it has no
-   copy. Include the responding runs in the request. At application the
+   the host has found no local copy. Every other node with an open run
+   must have answered in that run that it has no copy. The request names
+   the host's own run separately from those replies. At application the
    log checks that the requesting host still awaits that base in its open
    run, the epoch and base still match, all named keeper runs have ended
-   and every currently open run is listed. Refuse the request on any
-   mismatch.
+   and the replies cover every other currently open run. Refuse the
+   request on any mismatch.
 
    Allow at most one undecided Stop per region. Retry only the same
    batch. The log decides each request once, including a refusal. Reject
-   any opening batch that carries a Stop. From
-   submission the host must not start the region unless it has read the
-   refusal and still meets all activation conditions. Finding a copy
-   while the request is pending changes nothing. If Stop takes effect,
+   any opening batch that carries a Stop. After submission the host must
+   not start the region unless it has read the refusal and still meets
+   all activation conditions. Finding a copy while the request is pending
+   changes nothing. If Stop takes effect,
    report it, refuse sends and retain outstanding deliveries. A copy
    found later can serve only an operator-controlled restart. Apply the
    stopped-reporter exception below separately to each recovery base.
@@ -475,10 +476,11 @@ is itself confirmed, is too late.
 | Q is stopped and its base or the captured evidence cannot be verified | Keep R blocked and identify what is missing. |
 
 **Comparison by confirmed backup.** Stop binds Q's assignment epoch,
-source run and exact confirmed image. In the same critical section as
-state capture, record for each region the confirmed base in the directory
+source run and exact confirmed image. Retain the base's original region
+epoch, keepers and keeper runs for restart. In the same critical section
+as state capture, record for each region the confirmed base in the directory
 at that instant, identified by node, run and backup name within the same
-world and log incarnation. For a region awaiting an inherited base,
+incarnation of the world. For a region awaiting an inherited base,
 record that base even if the current host has a newer backup of its own.
 Keep separate region entries even when several share one image.
 
