@@ -139,11 +139,18 @@ public record Batch(int format, BatchId id, boolean padding, List<PlacementEntry
      */
     void requireOfItsFormat() {
         if (format == DIRECT_FORMAT) {
-            // Takeovers wait for their rules in a direct world: the next increment takes them.
             // A save is not refused here but by the maps, which take the rest of the batch.
             if (!(moves.isEmpty() && removals.isEmpty() && arrivals.isEmpty() && releases.isEmpty()
-                  && regions.move() == null && regions.takeovers().isEmpty())) {
+                  && regions.move() == null)) {
                 throw new IllegalArgumentException("not in the log of a direct world: " + id);
+            }
+            // A takeover of a direct world names regions, their new hosts and the backup that the maps confirm. Its new
+            // hosts have nothing of the regions yet, and there are no entities in the maps to correct or to settle.
+            if (regions.takeovers()
+                       .stream()
+                       .anyMatch(t -> !t.corrections().isEmpty() || !t.states().isEmpty()
+                                      || t.regions().stream().anyMatch(Takeover.Taken::arrived))) {
+                throw new IllegalArgumentException("a takeover of a direct world with what its log does not hold: " + id);
             }
             if (regions.arrivals().stream().anyMatch(a -> a.tick() < 1)) {
                 throw new IllegalArgumentException("an arrival of a direct world that names no backup: " + id);
@@ -152,8 +159,11 @@ public record Batch(int format, BatchId id, boolean padding, List<PlacementEntry
                 throw new IllegalArgumentException("a seed of a direct world without the world's name: " + id);
             }
         } else if (!regions.keepers().isEmpty() || regions.arrivals().stream().anyMatch(a -> a.tick() != 0)
-                   || world != null) {
-            throw new IllegalArgumentException("only the log of a direct world names keepers, backups and worlds: " + id);
+                   || world != null || !regions.stops().isEmpty() || !regions.restarts().isEmpty()
+                   || !regions.unopened().isEmpty()) {
+            throw new IllegalArgumentException(
+            "only the log of a direct world names keepers, backups, worlds, stops, restarts and nodes that never opened: "
+            + id);
         }
     }
 

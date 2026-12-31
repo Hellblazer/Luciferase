@@ -202,6 +202,12 @@ public final class SubmitRule {
      * @param maxBatchBytes        a new batch is cut here; it always takes at least one item
      * @param freshWorld           the name that a seed of a direct world carries: a random UUID from a source of the
      *                             caller's own, not from the node's seed. Null on a node that seeds no direct world
+     * @param stops                in a direct world, the regions that this node asks to have stopped
+     * @param restarts             in a direct world, the stopped regions that the operator wants started
+     * @param absent               in a direct world, the nodes that never opened a run and whose regions the operator
+     *                             wants given to others, on the tick on which he says so or on several. None unless he
+     *                             does. The rule remembers no command: one given while the node is at its limit of
+     *                             undecided batches is dropped, and has to be given again
      */
     public record Inputs(RunRule.NodeView node, CreatedEntities.Snapshot created, Map<String, TetreeKey<?>> cells,
                          boolean padding,
@@ -211,7 +217,7 @@ public final class SubmitRule {
                          List<Silent> silent,
                          Set<BatchId> ended,
                          Set<Digest> view, Set<Digest> choamMembers, int maxUndecided, int maxBatchBytes,
-                         UUID freshWorld) {
+                         UUID freshWorld, List<RegionStop> stops, List<RegionRestart> restarts, List<Digest> absent) {
         public Inputs {
             Objects.requireNonNull(node, "node");
             Objects.requireNonNull(created, "created");
@@ -226,6 +232,33 @@ public final class SubmitRule {
             Objects.requireNonNull(ended, "ended");
             Objects.requireNonNull(view, "view");
             Objects.requireNonNull(choamMembers, "choamMembers");
+            Objects.requireNonNull(stops, "stops");
+            Objects.requireNonNull(restarts, "restarts");
+            Objects.requireNonNull(absent, "absent");
+        }
+
+        /** Of a node that has no command about nodes that never opened a run. */
+        public Inputs(RunRule.NodeView node, CreatedEntities.Snapshot created, Map<String, TetreeKey<?>> cells,
+                      boolean padding, List<PlacementEntry> seed, Digest loads, long freshRun, Digest viewId, long tick,
+                      List<Crossing> crossings, List<String> removals, List<Takeover> takeovers, Confirmed confirmed,
+                      RegionsToGive.Now giving, boolean beatDue, Batch.Mark markDue, List<Silent> silent,
+                      Set<BatchId> ended, Set<Digest> view, Set<Digest> choamMembers, int maxUndecided,
+                      int maxBatchBytes, UUID freshWorld, List<RegionStop> stops, List<RegionRestart> restarts) {
+            this(node, created, cells, padding, seed, loads, freshRun, viewId, tick, crossings, removals, takeovers,
+                 confirmed, giving, beatDue, markDue, silent, ended, view, choamMembers, maxUndecided, maxBatchBytes,
+                 freshWorld, stops, restarts, List.of());
+        }
+
+        /** Of a node that asks for no stop and no restart. */
+        public Inputs(RunRule.NodeView node, CreatedEntities.Snapshot created, Map<String, TetreeKey<?>> cells,
+                      boolean padding, List<PlacementEntry> seed, Digest loads, long freshRun, Digest viewId, long tick,
+                      List<Crossing> crossings, List<String> removals, List<Takeover> takeovers, Confirmed confirmed,
+                      RegionsToGive.Now giving, boolean beatDue, Batch.Mark markDue, List<Silent> silent,
+                      Set<BatchId> ended, Set<Digest> view, Set<Digest> choamMembers, int maxUndecided,
+                      int maxBatchBytes, UUID freshWorld) {
+            this(node, created, cells, padding, seed, loads, freshRun, viewId, tick, crossings, removals, takeovers,
+                 confirmed, giving, beatDue, markDue, silent, ended, view, choamMembers, maxUndecided, maxBatchBytes,
+                 freshWorld, List.of(), List.of());
         }
 
         /** Of a node that seeds no direct world. */
@@ -543,6 +576,54 @@ public final class SubmitRule {
             return in.takeovers().stream().filter(t -> !said.contains(new BatchId(t.node(), t.run(), 0))).toList();
         }
 
+        /** The stops asked for, one for a region, of regions for which no undecided batch asks. */
+        private List<RegionStop> stops() {
+            var said = undecided.stream()
+                                .flatMap(b -> b.regions().stops().stream())
+                                .map(RegionStop::region)
+                                .collect(Collectors.toSet());
+            return in.stops().stream().filter(s -> said.add(s.region())).toList();
+        }
+
+        /** The operator's restarts, one for a region, of regions for which no undecided batch holds one. */
+        private List<RegionRestart> restarts() {
+            var said = undecided.stream()
+                                .flatMap(b -> b.regions().restarts().stream())
+                                .map(RegionRestart::region)
+                                .collect(Collectors.toSet());
+            return in.restarts().stream().filter(r -> said.add(r.region())).toList();
+        }
+
+        /**
+         * On the operator's command, one item for each region that is still placed on a node that he names and that has
+         * never opened a run, but for the regions of which an undecided batch holds an item. The new hosts are shared out
+         * as in a takeover, among the nodes in the view that can get regions; with none there, there is nothing to say.
+         */
+        private List<UnopenedTakeover> unopened() {
+            if (in.absent().isEmpty()) {
+                return List.of();
+            }
+            var placement = maps.placement();
+            var said = undecided.stream()
+                                .flatMap(b -> b.regions().unopened().stream())
+                                .map(UnopenedTakeover::region)
+                                .collect(Collectors.toSet());
+            var regions = placement.unopened()
+                                   .stream()
+                                   .filter(r -> in.absent().contains(placement.get(r).orElseThrow().node())
+                                                && !said.contains(r))
+                                   .toList();
+            var receivers = Takeovers.receivers(maps, in.view());
+            if (regions.isEmpty() || receivers.isEmpty()) {
+                return List.of();
+            }
+            var shares = Takeovers.share(regions, maps, receivers);
+            return regions.stream()
+                          .map(r -> new UnopenedTakeover(r, placement.get(r).orElseThrow().node(), epoch(r),
+                                                         shares.get(r)))
+                          .toList();
+        }
+
         private boolean direct() {
             return maps.kind() == WorldKind.DIRECT;
         }
@@ -673,6 +754,9 @@ public final class SubmitRule {
             var releases = releases();
             var regionArrivals = regionArrivals();
             var takeovers = takeovers();
+            var stops = stops();
+            var restarts = restarts();
+            var unopened = unopened();
             var given = in.giving().move() != null && proposable(in.giving().move().target()) ? in.giving().move() : null;
 
             var moves = new ArrayList<Move>();
@@ -691,13 +775,14 @@ public final class SubmitRule {
 
             if (limited) {
                 atLimit += removals.size() + arrivals.size() + releases.size() + regionArrivals.size()
-                           + takeovers.size() + (given == null ? 0 : 1) + moves.size();
+                           + takeovers.size() + stops.size() + restarts.size() + unopened.size()
+                           + (given == null ? 0 : 1) + moves.size();
                 heldRemovals.addAll(removals);
                 return null;
             }
 
-            // Cut at the size limit, which regions do not count against: a takeover names all of a run's at once. Arrivals
-            // and releases that are left out are found in the map again.
+            // Cut at the size limit, which regions do not count against: a takeover names all of a run's at once, and so do
+            // the items of a node that never opened. Arrivals and releases that are left out are found in the map again.
             var silent = silent();
             var bytes = silent.stream().mapToInt(OwnershipCodec::sizeOf).sum();
             var takenRemovals = new ArrayList<Removal>();
@@ -735,13 +820,15 @@ public final class SubmitRule {
                 }
             }
             if (!settling && takenMoves.isEmpty() && silent.isEmpty() && regionArrivals.isEmpty() && takeovers.isEmpty()
-                && given == null && !in.beatDue() && mark == Batch.Mark.NONE && !tombstoneWaits()) {
+                && stops.isEmpty() && restarts.isEmpty() && unopened.isEmpty() && given == null && !in.beatDue()
+                && mark == Batch.Mark.NONE && !tombstoneWaits()) {
                 return null;
             }
             // The log of a direct world takes a confirmation only with its keepers.
             var name = in.confirmed() == null || direct() ? null : in.confirmed().name();
             return add(takenMoves, takenRemovals, takenArrivals, takenReleases, silent,
-                       new RegionItems(name, regionArrivals, given, takeovers), mark);
+                       new RegionItems(name, Keepers.NONE, regionArrivals, given, takeovers, stops, restarts, unopened),
+                       mark);
         }
 
         private Optional<Move> crossingMove(Crossing crossing) {
