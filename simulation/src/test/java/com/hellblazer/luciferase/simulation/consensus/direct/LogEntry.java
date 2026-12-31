@@ -37,19 +37,29 @@ sealed interface LogEntry {
     }
 
     /**
-     * Nobody has a usable backup of these regions any more. They run nowhere, nobody sends to them, and a later takeover of
-     * another region can do without their reports, see {@link DirectNode#mayStart}. There is no way back yet.
+     * The new host of a region has not found its confirmed backup and asks for the region to be stopped. It then runs nowhere,
+     * nobody sends to it, and another region can do without its report, see {@link DirectNode#mayStart}.
      * <p>
-     * Each region comes with the epoch and the backup that are given up. If either has changed before the entry has its place in
-     * the log, it is refused. The log can't know who still has a backup, nor that a new host has started a region that it has
-     * not confirmed a backup of yet. So only the host that has looked for the backup and not found it may submit this for its
-     * region, or an operator who knows that the region runs nowhere.
+     * The log takes it only from the host, in its present run, while the region has just this epoch and this backup and the
+     * host has confirmed none of its own. And it refuses it unless each run is over in which a keeper confirmed the backup,
+     * and each other node whose run is open has said in that run that it has no copy. That is no proof that there is none: a
+     * node can get one after it has answered, and one that is put out may still have one. No safety rests on it. It is there so
+     * that no region is stopped without need.
+     *
+     * @param host     who asks
+     * @param run      its run
+     * @param request  the number of the request in this run. The log decides each once, and what it has refused stays refused
+     * @param answered the nodes that have no copy, each with the run in which it said so
      */
-    record Stop(Map<Integer, GivenUp> regions) implements LogEntry {
+    record Stop(int region, long epoch, ImageName base, int host, long run, long request, Map<Integer, Long> answered) implements LogEntry {
     }
 
-    /** {@code base}: null if the region never had a confirmed backup. */
-    record GivenUp(long epoch, ImageName base) {
+    /**
+     * An operator has decided that a stopped region starts again. It gets a new epoch and this host, which looks for the
+     * backup and waits for reports as after a takeover. Refused unless the region is stopped with just this epoch and this
+     * backup, so that an entry that comes twice or late does nothing.
+     */
+    record StartAgain(int region, long epoch, ImageName base, int host) implements LogEntry {
     }
 
     /** The node is out. Only from here on may a backup name fewer keepers than usual because of it. It names the run, as a takeover does. */

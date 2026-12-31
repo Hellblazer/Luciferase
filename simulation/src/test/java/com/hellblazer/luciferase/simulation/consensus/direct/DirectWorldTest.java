@@ -42,6 +42,24 @@ class DirectWorldTest {
         return run(new DirectWorld(5, 2, keep, seed, leftOut), 6, 6);
     }
 
+    /**
+     * Six nodes with one or two keepers, whose last copy may be lost. An operator starts stopped regions again as far as somebody
+     * has the backup: a node that was put out and still acts, or one that got it for another region.
+     */
+    private static DirectWorld runWithAnOperator(long seed, int keep, Set<Rule> leftOut) {
+        return run(new DirectWorld(6, 1, keep, seed, leftOut, true, true), 3);
+    }
+
+    /** Some nodes fail before the first backup of their regions is confirmed. */
+    private static DirectWorld runFromTheStart(long seed, Set<Rule> leftOut) {
+        var world = new DirectWorld(5, 2, 1 + (int) (seed % 2), seed, leftOut);
+        world.beginWithSomeBackups();
+        world.run(1_500, 2);
+        world.settle();
+        world.checkSettled();
+        return world;
+    }
+
     private static DirectWorld run(DirectWorld world, int crashes) {
         return run(world, crashes, 0);
     }
@@ -138,14 +156,61 @@ class DirectWorldTest {
         assertTrue(refused > SEEDS / 20, "only " + refused + " confirmations came from an earlier run of their node");
     }
 
+    @Test
+    void whatNeverWentToAStoppedRegionIsNotLostWithAnOperator() {
+        int stops = 0;
+        int withACopy = 0;
+        int refused = 0;
+        int again = 0;
+        int whole = 0;
+        for (long seed = 0; seed < SEEDS; seed++) {
+            try {
+                var world = runWithAnOperator(seed, 1 + (int) (seed % 2), Set.of());
+                stops += world.stops;
+                withACopy += world.stopsWithACopy;
+                refused += world.stopsRefused;
+                again += world.startedAgain;
+                whole += world.startedAgain > 0 && world.head.stopped().isEmpty() ? 1 : 0;
+            } catch (DirectWorld.Fault | IllegalStateException e) {
+                throw new AssertionError("seed " + seed + ": " + e.getMessage(), e);
+            }
+        }
+        assertTrue(stops > SEEDS / 4, "only " + stops + " regions stopped");
+        assertTrue(withACopy > SEEDS / 20, "only " + withACopy + " of them although somebody had the backup");
+        assertTrue(refused > SEEDS / 100, "only " + refused + " stops refused when they first came");
+        assertTrue(again > SEEDS / 20, "only " + again + " regions started again");
+        assertTrue(whole > SEEDS / 40, "only " + whole + " worlds in which all regions ran in the end");
+    }
+
+    @Test
+    void nothingIsLostOrRunTwiceFromTheStart() {
+        int withoutBackup = 0;
+        int crossings = 0;
+        for (long seed = 0; seed < SEEDS; seed++) {
+            try {
+                var world = runFromTheStart(seed, Set.of());
+                withoutBackup += world.withoutBackup;
+                crossings += world.crossings;
+            } catch (DirectWorld.Fault | IllegalStateException e) {
+                throw new AssertionError("seed " + seed + ": " + e.getMessage(), e);
+            }
+        }
+        assertTrue(withoutBackup > SEEDS / 10, "only " + withoutBackup + " regions taken over before they had a backup");
+        assertTrue(crossings > SEEDS, "only " + crossings + " crossings");
+    }
+
     /** The same worlds find a fault as soon as any one of the rules is left out. */
     @ParameterizedTest
     @EnumSource(Rule.class)
     void eachRuleIsNeeded(Rule rule) {
         for (long seed = 0; seed < 10 * SEEDS; seed++) {
             try {
-                if (rule == Rule.EXCUSES_ONLY_THE_STOPPED_BEFORE_THE_BACKUP) {
+                if (rule == Rule.EXCUSES_ONLY_WHOSE_LAST_BACKUP_WAS_KNOWN) {
                     runWithLosses(seed, Set.of(rule));
+                } else if (rule == Rule.WAITS_FOR_THE_ANSWER_TO_A_STOP) {
+                    runWithAnOperator(seed, 1, Set.of(rule));
+                } else if (rule == Rule.RUNS_ONLY_WITH_A_BACKUP) {
+                    runFromTheStart(seed, Set.of(rule));
                 } else if (rule == Rule.NAMES_THE_RUN_THAT_ANSWERED) {
                     runWithReturns(seed, 1, Set.of(rule));
                 } else {
