@@ -2657,8 +2657,12 @@ The rules, as proposals:
 The evidence is the TLA+ model of 2026-12-31 by the luciferase.net project ("How
 a handover survives a crash"). The old node sends the whole state of the region
 once it has applied the move. The search was complete for one move, one crash
-and one takeover (796,022 states). Larger runs with a move found no fault and
-were not complete: two crashes, two takeovers and one move (11 million states),
+and one takeover (796,022 states). By its authors' first reading, to be
+confirmed, that run had three nodes, three regions, one entity and one keeper
+for each backup, so it is no evidence for two keepers. In the model a keeper
+keeps the confirmed backup when a later one arrives, which the code does not do
+today, so the results hold only with that change. Larger runs with a move found
+no fault and were not complete: two crashes, two takeovers and one move (11 million states),
 and random courses with two entities, four nodes and one or two moves. Leaving
 out any of rules 1 to 3 gives a fault. For rule 4 only the course with it was
 run. That the new host takes no handover before it holds the region is built
