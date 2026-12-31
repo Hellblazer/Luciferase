@@ -56,15 +56,30 @@
 
   window.guideSequence = sequence;
   const data = window.guideData;
+  const opening = document.getElementById("first-search");
+  if (opening && data?.exchange) {
+    const button = one(opening, "button");
+    // Same radius-two Java queries as the first two frames below.
+    function showSearch(fetched) {
+      const found = data.exchange[Number(fetched)][1];
+      opening.classList.toggle("fetched", found.includes("B"));
+      button.textContent = fetched ? "Reset search" : "Get a copy";
+      text(opening, "[role=status]", "West finds " + [...found].join(" and ") +
+        (fetched ? ". The hollow ring marks B’s ghost." : ". East can send a copy of B."));
+    }
+    button.onclick = () => showSearch(!opening.classList.contains("fetched"));
+    showSearch(false);
+    button.hidden = false;
+  }
   const exchange = document.getElementById("exchange");
   if (exchange) {
     const frames = [
-      ["Before the first fetch", "The diamond marks the sensor at 103. Rank 0 has A. It has no eastern copies yet."],
-      ["B and C arrive", "Rank 0 takes both records from the orange cell. Try radius 10. The search reaches D, but rank 0 has no copy of D."],
-      ["B moves to 115", "B leaves the boundary cell. Rank 1 publishes C alone. The dashed ring at 105 marks the old copy on rank 0."],
-      ["The fetch times out", "No replacement arrived. Rank 0 reports an incomplete exchange and keeps both copies. The old copy of B is still at 105."],
-      ["A retry succeeds", "Rank 0 replaces the entire layer from rank 1 with C. B disappears even though there was no individual removal message."],
-      ["C moves to 117", "All three eastern particles now lie beyond the boundary cell. Rank 1 publishes an empty snapshot. Rank 0 still holds C."],
+      ["Before the first fetch", "The diamond marks the sensor at 103. West has A. It has no eastern copies yet."],
+      ["B and C arrive", "West takes both records from the orange cell. Try radius 10. The search reaches D, but West has no copy of D."],
+      ["B moves to 115", "B leaves the boundary cell. East publishes C alone. The dashed ring at 105 marks West’s old copy."],
+      ["The fetch times out", "No replacement arrived. West reports an incomplete exchange and keeps both copies. The old copy of B is still at 105."],
+      ["A retry succeeds", "West replaces the entire layer from East with C. B disappears even though there was no individual removal message."],
+      ["C moves to 117", "All three eastern particles now lie beyond the boundary cell. East publishes an empty snapshot. West still holds C."],
       ["An empty reply arrives", "This fetch succeeded. Replacing the previous layer with an empty one clears C. Only A remains in the local index."]
     ];
     const radius = one(exchange, ".radius input");
@@ -95,10 +110,10 @@
       text(exchange, "[data-found]", [...data.exchange[step][radius.valueAsNumber-1]].join(", ") || "None");
       if (step === 0 || step === 3) {
         const note = radius.valueAsNumber < 2 ? "At radius 1 even A is out of range." :
-          step === 0 ? "The sensor reaches B, but rank 0 hasn’t fetched it." :
+          step === 0 ? "The sensor reaches B, but West hasn’t fetched it." :
           radius.valueAsNumber === 10 ? "Both lists have three names. The old B masks the missing D." :
           "The sensor still reports B at its old position.";
-        text(exchange, ".note", (step === 0 ? "Rank 0 owns A. " : "Rank 0 keeps its previous copies. ") + note);
+        text(exchange, ".note", (step === 0 ? "West owns A. " : "West keeps its previous copies. ") + note);
       }
     });
     radius.oninput = () => refresh();
