@@ -68,6 +68,7 @@ class DirectoryTest {
     void aConfirmationNamesTheRunsOfItsKeepers() {
         assertTrue(directory.apply(confirm(0, 1, 0, 1, 2)));
         assertFalse(directory.apply(new ComeBack(3, 1)), "it still has a region");
+        assertFalse(directory.apply(new ComeBack(9, 1)), "a node that there is not");
         assertTrue(directory.apply(confirm(3, 1, 0, 1, 2)));
         assertTrue(directory.apply(new TakeOver(3, 0, Map.of(3, 2))));
         assertTrue(directory.apply(new PutOut(3, 0)));
@@ -108,12 +109,42 @@ class DirectoryTest {
         assertTrue(directory.apply(new ComeBack(0, 1)));
         assertTrue(directory.apply(new TakeOver(1, 0, Map.of(0, 0, 1, 2))));
 
-        assertFalse(directory.apply(new TakeOver(0, 0, Map.of(0, 1))));
+        assertFalse(directory.apply(new TakeOver(0, 0, Map.of(0, 3))));
         assertFalse(directory.apply(new PutOut(0, 0)));
         assertEquals(Set.of(0), directory.regionsOf(0));
         assertTrue(directory.mayKeep(2, Set.of(0, 3)));
-        assertTrue(directory.apply(new TakeOver(0, 1, Map.of(0, 1))));
+        assertTrue(directory.apply(new TakeOver(0, 1, Map.of(0, 3))));
         assertTrue(directory.apply(new PutOut(0, 1)));
+    }
+
+    /** The entry that puts it out comes later, or not at all. */
+    @Test
+    void aTakeoverEndsTheRun() {
+        assertTrue(directory.apply(confirm(3, 1, 0, 1, 2)));
+        assertTrue(directory.apply(confirm(1, 1, 0, 0, 2)));
+        assertTrue(directory.apply(new TakeOver(3, 0, Map.of(3, 2))));
+        assertFalse(directory.mayKeep(0, Set.of(1, 3)));
+        assertFalse(directory.apply(confirm(0, 1, 0, 1, 3)), "node 3 may have started again");
+        assertFalse(directory.apply(new TakeOver(1, 0, Map.of(1, 3))), "it gets no region in the run that is over");
+        assertTrue(directory.apply(confirm(0, 1, 0, 1, 2)));
+
+        assertTrue(directory.apply(new ComeBack(3, 1)), "it was not put out");
+        assertFalse(directory.apply(confirm(0, 2, 0, 1, 3)), "the earlier run said so");
+        assertTrue(directory.apply(new Confirm(new ImageName(0, 0, 2), Map.of(1, 0L, 3, 1L), Map.of(0, 0L))));
+        assertTrue(directory.apply(new TakeOver(1, 0, Map.of(1, 3))));
+    }
+
+    /** A keeper still takes a backup from a run that its own log has not come to. The log confirms none from it. */
+    @Test
+    void theLogConfirmsOnlyBackupsOfTheRunThatItKnows() {
+        var zero = new Directory(DirectWorld.WORLD, 2, Set.of(0, 1, 2, 3), Map.of(1, 1, 2, 2, 3, 3));
+        var next = new ImageName(1, 1, 1);
+        assertTrue(zero.mayStillBeConfirmed(next));
+        assertFalse(zero.apply(new Confirm(next, first(2, 3), Map.of(1, 0L))));
+
+        assertTrue(zero.mayStillBeConfirmed(new ImageName(0, 0, 1)));
+        assertTrue(zero.apply(new ComeBack(0, 1)));
+        assertFalse(zero.mayStillBeConfirmed(new ImageName(0, 0, 1)), "none was ever confirmed, but its run is over");
     }
 
     @Test

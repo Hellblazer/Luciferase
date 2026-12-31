@@ -14,6 +14,7 @@ import com.hellblazer.luciferase.simulation.consensus.direct.LogEntry.PutOut;
 import com.hellblazer.luciferase.simulation.consensus.direct.LogEntry.Stop;
 import com.hellblazer.luciferase.simulation.consensus.direct.LogEntry.TakeOver;
 
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
@@ -44,6 +45,8 @@ final class Directory {
     private final Map<Integer, Region>    regions   = new TreeMap<>();
     private final Map<Integer, ImageName> confirmed = new HashMap<>();
     private final Map<Integer, Long>      runs      = new HashMap<>();
+    /** Nodes whose run was ended by a takeover, and that have not begun another. */
+    private final Set<Integer>            ended     = new HashSet<>();
 
     /**
      * @param keep  how many keepers a backup names, as long as there are that many
@@ -69,13 +72,15 @@ final class Directory {
 
     /**
      * The keepers are other nodes that are not put out, as many as usual, or all there are if that is fewer. A node's own
-     * view of who is there does not count.
+     * view of who is there does not count. A node whose regions were taken over is no keeper, but only once it is put out may
+     * there be fewer because of it.
      */
     boolean mayKeep(int node, Set<Integer> keepers) {
         var others = new HashSet<>(nodes);
         others.removeAll(out);
         others.remove(node);
-        return !keepers.isEmpty() && others.containsAll(keepers) && keepers.size() == Math.min(keep, others.size());
+        return !keepers.isEmpty() && others.containsAll(keepers) && Collections.disjoint(ended, keepers)
+               && keepers.size() == Math.min(keep, others.size());
     }
 
     /** The run of a node, as far as the log knows. The first is 0. */
@@ -89,6 +94,7 @@ final class Directory {
         }
         runs.put(b.node(), b.run());
         out.remove(b.node());
+        ended.remove(b.node());
         return true;
     }
 
@@ -97,11 +103,12 @@ final class Directory {
         return keepers.entrySet().stream().allMatch(k -> k.getValue() == run(k.getKey()));
     }
 
-    private boolean confirm(Confirm c) {
+    /** The regions whose backup the entry would confirm as the log stands. None if it is refused. */
+    Set<Integer> covers(Confirm c) {
         var node = c.image().node();
         if (out.contains(node) || !mayKeep(node, c.keepers().keySet()) || !inTheseRuns(c.keepers())
             || c.image().run() != run(node) || !mayStillBeConfirmed(c.image())) {
-            return false;
+            return Set.of();
         }
         var covered = new TreeSet<Integer>();
         c.epochs().forEach((region, epoch) -> {
@@ -110,6 +117,11 @@ final class Directory {
                 covered.add(region);
             }
         });
+        return covered;
+    }
+
+    private boolean confirm(Confirm c) {
+        var covered = covers(c);
         if (covered.isEmpty()) {
             return false;
         }
@@ -117,7 +129,7 @@ final class Directory {
             var r = regions.get(region);
             regions.put(region, new Region(r.host, r.epoch, new Base(c.image(), Map.copyOf(c.keepers()), r.epoch), false));
         }
-        confirmed.put(node, c.image());
+        confirmed.put(c.image().node(), c.image());
         return true;
     }
 
@@ -132,11 +144,12 @@ final class Directory {
         }
         for (var e : t.hosts().entrySet()) {
             var host = e.getValue();
-            if (!nodes.contains(host) || out.contains(host) || host == t.dead() || regions.get(e.getKey()).base == null) {
+            if (!nodes.contains(host) || out.contains(host) || ended.contains(host) || host == t.dead() || regions.get(e.getKey()).base == null) {
                 return false;
             }
         }
         t.hosts().forEach((region, host) -> regions.compute(region, (k, r) -> new Region(host, r.epoch + 1, r.base, false)));
+        ended.add(t.dead());
         return true;
     }
 

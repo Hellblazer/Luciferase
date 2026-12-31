@@ -35,7 +35,8 @@ import java.util.TreeSet;
  * <p>
  * It does one thing for a region of its own node and for one elsewhere. A state is taken to be immutable.
  * <p>
- * A node belongs to one thread. One that starts again is another node with another number.
+ * A node belongs to one thread. One that starts again is a new object with the same number and the next run. Its directory has
+ * to have come to its own return in the log: a region that the log gives it is taken to run here already, and to be empty.
  *
  * @param <S> the state of an entity
  * @author hal.hildebrand
@@ -423,6 +424,9 @@ final class DirectNode<S> {
      * @param answers each keeper with the run that it was in when it said so
      */
     static Confirm confirmation(NodeImage<?> image, Map<Integer, Long> answers) {
+        if (!answers.keySet().equals(image.keepers())) {
+            throw new IllegalArgumentException(image.name() + " names the keepers " + image.keepers() + ", and not " + answers.keySet());
+        }
         var epochs = new TreeMap<Integer, Long>();
         image.regions().forEach((id, r) -> epochs.put(id, r.epoch()));
         return new Confirm(image.name(), Map.copyOf(answers), epochs);
@@ -644,7 +648,8 @@ final class DirectNode<S> {
             return false;
         }
         var base = directory.base(region);
-        return base != null && base.image().node() == self && base.image().number() >= regions.get(region).closedSince;
+        return base != null && base.image().node() == self && base.image().run() == run()
+               && base.image().number() >= regions.get(region).closedSince;
     }
 
     private boolean closed(int region) {

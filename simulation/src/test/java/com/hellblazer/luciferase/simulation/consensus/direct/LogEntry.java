@@ -28,7 +28,8 @@ sealed interface LogEntry {
 
     /**
      * The lease of a node has ended, and its regions go to others. One entry names all of them, so that everybody refuses
-     * all late messages from the dead node from the same entry on.
+     * all late messages from the dead node from the same entry on. It ends the run: from here on nothing counts that the node says
+     * it keeps.
      *
      * @param run the one that has ended, so that a late entry does nothing to a node that has come back
      */

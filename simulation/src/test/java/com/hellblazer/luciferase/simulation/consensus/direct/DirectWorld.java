@@ -23,6 +23,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Random;
 import java.util.Set;
 import java.util.TreeMap;
@@ -78,6 +79,8 @@ final class DirectWorld {
     private final Map<Integer, Integer>     read    = new HashMap<>();
     private final List<Post>                net     = new ArrayList<>();
     private final Map<Integer, Offered>     offered = new HashMap<>();
+    /** Confirmations that were submitted and that the log does not have yet. */
+    private final List<Confirm>             late    = new ArrayList<>();
     private final Set<EntityKey>            first   = new TreeSet<>();
     private final Set<EntityKey>            killed  = new HashSet<>();
     private final Set<Integer>              out     = new TreeSet<>();
@@ -99,8 +102,16 @@ final class DirectWorld {
     int deadSent;
     int stops;
     int returns;
+    /** Returns of a node that was taken over but not put out. */
+    int returnsWithoutPutOut;
+    /** Returns while a region was stopped. */
+    int returnsBesideStopped;
     /** Confirmations that the log refused although all keepers had answered. */
     int refused;
+    /** Those that it refused only because a keeper has begun another run since it answered. */
+    int refusedForAKeepersRun;
+    /** Those that came for the first time only once their own node had begun another run. */
+    int refusedForTheOwnersRun;
     /** Regions that ran again after a takeover while another one was stopped. */
     int excused;
 
@@ -194,6 +205,11 @@ final class DirectWorld {
     }
 
     void confirm(int n) {
+        confirmation(n).ifPresent(this::submit);
+    }
+
+    /** The entry for the last backup of the node, once, if all keepers have answered. */
+    private Optional<Confirm> confirmation(int n) {
         var o = offered.get(n);
         if (o != null && !o.submitted && o.has.keySet().equals(o.image.keepers())) {
             o.submitted = true;
@@ -201,12 +217,15 @@ final class DirectWorld {
             if (leftOut.contains(Rule.NAMES_THE_RUN_THAT_ANSWERED)) {
                 answers.replaceAll((keeper, run) -> head.run(keeper));
             }
-            submit(DirectNode.confirmation(o.image, answers));
+            return Optional.of(DirectNode.confirmation(o.image, answers));
         }
+        return Optional.empty();
     }
 
-    void submit(LogEntry entry) {
-        if (head.apply(entry)) {
+    /** False if the log refuses it. */
+    boolean submit(LogEntry entry) {
+        var taken = head.apply(entry);
+        if (taken) {
             switch (entry) {
                 case Confirm c -> note(c);
                 case PutOut p -> out.add(p.node());
@@ -217,10 +236,19 @@ final class DirectWorld {
                 case Stop s -> stops += s.regions().size();
                 case TakeOver t -> takeovers++;
             }
-        } else if (entry instanceof Confirm) {
+        } else if (entry instanceof Confirm c) {
             refused++;
+            if (c.image().run() < head.run(c.image().node()) && !log.contains(c)) {
+                refusedForTheOwnersRun++;
+            }
+            var present = new TreeMap<>(c.keepers());
+            present.replaceAll((keeper, run) -> head.run(keeper));
+            if (!head.covers(new Confirm(c.image(), present, c.epochs())).isEmpty()) {
+                refusedForAKeepersRun++;
+            }
         }
         log.add(entry);
+        return taken;
     }
 
     /** What the confirmed backup has may not get lost, nor come back if it is dead there. */
@@ -267,7 +295,12 @@ final class DirectWorld {
 
     /** A node that has failed, and has no regions any more, starts again with nothing. It has read the log up to its return. */
     void comeBack(int n) {
-        submit(new ComeBack(n, head.run(n) + 1));
+        var putOut = out.contains(n);
+        if (!submit(new ComeBack(n, head.run(n) + 1))) {
+            throw new IllegalStateException("node " + n + " may not come back yet");
+        }
+        returnsWithoutPutOut += putOut ? 0 : 1;
+        returnsBesideStopped += head.stopped().isEmpty() ? 0 : 1;
         var directory = new Directory(WORLD, keep, all, hosts);
         log.forEach(directory::apply);
         nodes.put(n, new DirectNode<>(n, directory, leftOut));
@@ -276,20 +309,31 @@ final class DirectWorld {
 
     /** The regions of a dead node go to nodes drawn at random. */
     void takeOver(int dead) {
+        takeOver(dead, true);
+    }
+
+    /** @param putOut whether the entry that puts it out follows at once */
+    private void takeOver(int dead, boolean putOut) {
         var others = nodes.keySet().stream().filter(n -> n != dead && !out.contains(n)).toList();
         if (others.isEmpty()) {
             return;
         }
         var to = new TreeMap<Integer, Integer>();
         head.regionsOf(dead).forEach(region -> to.put(region, others.get(random.nextInt(others.size()))));
-        takeOver(dead, to);
+        takeOver(dead, to, putOut);
     }
 
     void takeOver(int dead, Map<Integer, Integer> to) {
+        takeOver(dead, to, true);
+    }
+
+    private void takeOver(int dead, Map<Integer, Integer> to, boolean putOut) {
         if (!to.isEmpty()) {
             submit(new TakeOver(dead, head.run(dead), to));
         }
-        submit(new PutOut(dead, head.run(dead)));
+        if (putOut) {
+            submit(new PutOut(dead, head.run(dead)));
+        }
     }
 
     /**
@@ -387,6 +431,7 @@ final class DirectWorld {
 
     /** The same, and nodes that failed or were put out come back, at most {@code comeBacks} times. */
     void run(int steps, int crashes, int comeBacks) {
+        var returning = comeBacks > 0;
         for (int i = 0; i < steps; i++) {
             var alive = List.copyOf(nodes.keySet());
             var n = alive.get(random.nextInt(alive.size()));
@@ -400,7 +445,14 @@ final class DirectWorld {
                         new TreeSet<>(o.image.keepers()).stream().filter(k -> random.nextBoolean()).forEach(k -> deliverBackup(o, k));
                     }
                 }
-                case 9 -> confirm(n);
+                case 9 -> {
+                    // Late only where the last copy may be lost: the log can't know that a keeper has failed since it answered.
+                    if (returning && losesAll && random.nextInt(4) == 0) {
+                        confirmation(n).ifPresent(late::add);
+                    } else {
+                        confirm(n);
+                    }
+                }
                 case 10, 11 -> read(n);
                 case 12 -> send(n);
                 case 13 -> restore(n);
@@ -416,16 +468,20 @@ final class DirectWorld {
                         cutOff++;
                         takeOver(n);
                     }
-                    all.stream().filter(d -> !nodes.containsKey(d) && !out.contains(d)).findFirst().ifPresent(this::takeOver);
+                    all.stream().filter(d -> !nodes.containsKey(d) && !out.contains(d)).findFirst()
+                       .ifPresent(d -> takeOver(d, !returning || random.nextBoolean()));
                     stopLost();
                     if (returns > 0 && random.nextInt(4) == 0) {
                         // Somebody submits an entry a second time, or late.
-                        var before = refused;
                         submit(log.get(random.nextInt(log.size())));
-                        refused = before;
+                    }
+                    if (!late.isEmpty() && random.nextInt(4) == 0) {
+                        submit(late.remove(random.nextInt(late.size())));
                     }
                     if (comeBacks > 0 && random.nextInt(4) == 0) {
-                        var back = out.stream().filter(d -> !nodes.containsKey(d) || spared(d)).findFirst();
+                        var back = all.stream()
+                                      .filter(d -> nodes.containsKey(d) ? out.contains(d) && spared(d) : head.regionsOf(d).isEmpty())
+                                      .findFirst();
                         if (back.isPresent()) {
                             comeBacks--;
                             crash(back.get());

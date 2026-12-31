@@ -435,15 +435,98 @@ class DirectNodeTest {
         settle();
     }
 
-    /** The log refuses only what it knows. Here the keepers have failed, and no entry says so yet. */
-    @Test
-    void aConfirmationIsTakenAsLongAsTheLogKnowsNothingOfAKeepersFailure() {
-        crossAndOfferABackup(1);
-        world.crash(2);
+    /** The log refuses only what it knows. Here the keepers have failed, and no entry says so yet. Then the node fails as well. */
+    @ParameterizedTest
+    @ValueSource(ints = { 1, 2 })
+    void aConfirmationIsTakenAsLongAsTheLogKnowsNothingOfItsKeepersFailure(int keep) {
+        crossAndOfferABackup(keep);
+        firstOf(keep, 2, 3).forEach(world::crash);
         world.confirm(1);
         world.readAll();
         assertEquals(0, world.refused);
-        assertTrue(world.head.base(1).keepers().containsKey(2));
+        assertEquals(firstOf(keep, 2, 3), world.head.base(1).keepers().keySet());
+        summaries(1, 0);
+        assertTrue(node(0).owed().isEmpty());
+
+        fail(1, Map.of(1, 4));
+        recover();
+        assertFalse(node(4).has(1), "nobody has the backup");
+        world.stopLost();
+        assertEquals(Set.of(1), world.head.stopped());
+    }
+
+    /** One of the two keepers is enough. */
+    @Test
+    void theOtherKeeperHasTheWholeBackup() {
+        crossAndOfferABackup(2);
+        world.crash(2);
+        world.confirm(1);
+        world.readAll();
+        summaries(1, 0);
+        assertTrue(node(0).owed().isEmpty());
+        world.takeOver(2, Map.of(2, 4));
+        fail(1, Map.of(1, 4));
+        recover();
+        assertTrue(runs(1, E));
+        settle();
+    }
+
+    /** Node 0 is back and has its region again, on a backup of its earlier run. It has made one with the same number that is not confirmed. */
+    @ParameterizedTest
+    @ValueSource(ints = { 1, 2 })
+    void aTakeoverTakesNoBackupOfAnotherRun(int keep) {
+        world = new DirectWorld(5, 1, keep, 1, Set.of());
+        world.populate(1);
+        for (int n : List.of(1, 0)) {
+            backup(n, firstOf(keep, 3, 2));
+        }
+        var base = world.head.base(0).image();
+        fail(0, Map.of(0, 1));
+        recover();
+        world.comeBack(0);
+        world.readAll();
+        fail(1, Map.of(0, 0, 1, 2));
+        recover();
+        NodeImage<String> other = null;
+        for (long i = 0; i < base.number(); i++) {
+            other = world.image(0, firstOf(keep, 3, 2));
+        }
+        assertEquals(new ImageName(0, 1, base.number()), other.name());
+        fail(0, Map.of(0, 4));
+        assertEquals(Set.of(base), node(4).wanted().keySet());
+        node(4).restore(other);
+        assertFalse(node(4).has(0), "that is another backup");
+        recover();
+        assertTrue(node(4).runs(0));
+    }
+
+    /** The confirmed backup has a higher number than the node has come to, but it is from its earlier run. */
+    @Test
+    void aRegionDoesNotLeaveWithABackupOfAnEarlierRun() {
+        world = new DirectWorld(5, 1, 1, 1, Set.of());
+        world.populate(1);
+        backup(1, 3);
+        for (int i = 0; i < 3; i++) {
+            backup(0, 3);
+        }
+        fail(0, Map.of(0, 1));
+        recover();
+        world.comeBack(0);
+        world.readAll();
+        fail(1, Map.of(0, 0, 1, 2));
+        recover();
+        assertEquals(0, world.head.base(0).image().run());
+        node(0).closeBorder(0);
+        assertFalse(node(0).mayLeave(0));
+        backup(0, 3);
+        assertTrue(node(0).mayLeave(0));
+    }
+
+    @Test
+    void aConfirmationHasTheAnswersOfAllKeepersThatTheBackupNames() {
+        var image = node(0).image(Set.of(1, 2));
+        assertThrows(IllegalArgumentException.class, () -> DirectNode.confirmation(image, Map.of(1, 0L)));
+        assertThrows(IllegalArgumentException.class, () -> DirectNode.confirmation(image, Map.of(1, 0L, 3, 0L)));
     }
 
     // Regions without a backup
