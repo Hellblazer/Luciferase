@@ -71,7 +71,10 @@ public final class OwnershipMap {
      * @param appliedThrough     every batch of the run up to this sequence has been applied
      * @param appliedThroughSeen the highest {@code seen} of those batches
      * @param above              applied batches beyond a gap: sequence to {@code seen}
-     * @param closed             earlier runs, all closed
+     * @param closed             earlier runs, all closed. None is forgotten. If closed runs are ever limited, some have
+     *                           to stay: those that a confirmation names, as its own run or a keeper's, and in a direct
+     *                           world those that a region's wait or a stopped region names in either way. The maps refuse
+     *                           a checkpoint that names, in one of these places, a run that its node never had
      * @param silentBy           the member whose entry stands against the node since its last beat, or null
      * @param evictedBy          null, or the member whose entry evicted the node and who leads the takeover: then the
      *                           current run is closed too, until the node opens another

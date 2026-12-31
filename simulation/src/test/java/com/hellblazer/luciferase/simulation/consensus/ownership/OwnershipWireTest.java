@@ -470,8 +470,8 @@ class OwnershipWireTest {
                                          Batch.Mark.NONE));
         broken.put("a region move", direct(new RegionItems(null, List.of(), new RegionMove(B, List.of(
         new RegionMove.Given(BUBBLE_A, 1)), List.of()), List.of())));
-        broken.put("a takeover", direct(new RegionItems(null, List.of(), null, List.of(
-        new Takeover(B, 1, new BackupName(1, 1), List.of(new Takeover.Taken(BUBBLE_B, A, false)), List.of(),
+        broken.put("a takeover with an arrived region", direct(new RegionItems(null, List.of(), null, List.of(
+        new Takeover(B, 1, new BackupName(1, 1), List.of(new Takeover.Taken(BUBBLE_B, A, true)), List.of(),
                      List.of())))));
         broken.put("an arrival that names no backup",
                    direct(new RegionItems(null, List.of(new RegionArrival(BUBBLE_A, 1)), null, List.of())));

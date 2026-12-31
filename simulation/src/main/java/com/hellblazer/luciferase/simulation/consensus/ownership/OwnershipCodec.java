@@ -17,6 +17,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.OptionalLong;
 import java.util.UUID;
+import java.util.stream.Collectors;
 
 /**
  * The wire form of {@code ownership.proto}. The same values give the same bytes: no message holds a protobuf map, and
@@ -356,19 +357,38 @@ public final class OwnershipCodec {
         if (wait != null && wait.isNoBackupYet()) {
             record.setAwaited(RegionWaitRecord.newBuilder().setNoBackup(true));
         } else if (wait != null) {
-            var awaited = RegionWaitRecord.newBuilder()
-                                          .setFrom(digest(wait.from()))
-                                          .setRun(wait.run())
-                                          .setEpoch(wait.epoch())
-                                          .setHeight(wait.height())
-                                          .setHeld(wait.held())
-                                          .addAllKeepers(keepers(wait.keepers()));
-            if (wait.backup() != null) {
-                awaited.setBackup(backup(wait.backup()));
-            }
-            record.setAwaited(awaited);
+            record.setAwaited(wait(wait));
+        }
+        if (hosting.stopped() != null) {
+            record.setStopped(wait(hosting.stopped()));
         }
         return record.build();
+    }
+
+    private static RegionWaitRecord wait(Hosting.Wait wait) {
+        var record = RegionWaitRecord.newBuilder()
+                                     .setFrom(digest(wait.from()))
+                                     .setRun(wait.run())
+                                     .setEpoch(wait.epoch())
+                                     .setHeight(wait.height())
+                                     .setHeld(wait.held())
+                                     .addAllKeepers(keepers(wait.keepers()));
+        if (wait.backup() != null) {
+            record.setBackup(backup(wait.backup()));
+        }
+        wait.without().forEach(region -> record.addWithout(bubble(region)));
+        return record.build();
+    }
+
+    private static Hosting.Wait wait(RegionWaitRecord record) {
+        require(record.hasFrom(), "a region that waits for no node");
+        // An awaited wait for a first backup is read before this; what a stopped region has is a backup.
+        require(!record.getNoBackup(), "a stopped region that waits for a first backup");
+        var without = record.getWithoutList().stream().map(OwnershipCodec::bubble).collect(Collectors.toSet());
+        require(without.size() == record.getWithoutCount(), "a region named twice as owing no report");
+        return new Hosting.Wait(digest(record.getFrom()), record.getRun(), record.getEpoch(), record.getHeight(),
+                                record.getHeld(), record.hasBackup() ? backup(record.getBackup()) : null,
+                                keepers(record.getKeepersList()), without);
     }
 
     static Hosting hosting(HostingRecord record) {
@@ -376,19 +396,16 @@ public final class OwnershipCodec {
         if (record.hasAwaited()) {
             var awaited = record.getAwaited();
             if (awaited.getNoBackup()) {
-                require(!awaited.hasFrom() && !awaited.hasBackup() && awaited.getKeepersCount() == 0,
-                        "a wait for the first backup that names one");
+                require(!awaited.hasFrom() && !awaited.hasBackup() && awaited.getKeepersCount() == 0
+                        && awaited.getWithoutCount() == 0, "a wait for the first backup that names one");
                 wait = new Hosting.Wait(null, awaited.getRun(), awaited.getEpoch(), awaited.getHeight(),
                                         awaited.getHeld(), null, Keepers.NONE);
             } else {
-                require(awaited.hasFrom(), "a region that waits for no node");
-                wait = new Hosting.Wait(digest(awaited.getFrom()), awaited.getRun(), awaited.getEpoch(),
-                                        awaited.getHeight(), awaited.getHeld(),
-                                        awaited.hasBackup() ? backup(awaited.getBackup()) : null,
-                                        keepers(awaited.getKeepersList()));
+                wait = wait(awaited);
             }
         }
-        return new Hosting(sourceRun(record.getRun()), record.getEpoch(), wait);
+        return new Hosting(sourceRun(record.getRun()), record.getEpoch(), wait,
+                           record.hasStopped() ? wait(record.getStopped()) : null);
     }
 
     private static CorrectionRecord correction(Correction correction) {
@@ -428,6 +445,19 @@ public final class OwnershipCodec {
             record.setMove(move);
         }
         items.takeovers().forEach(t -> record.addTakeovers(takeover(t)));
+        items.stops().forEach(s -> record.addStops(stop(s)));
+        items.restarts()
+             .forEach(r -> record.addRestarts(RegionRestartRecord.newBuilder()
+                                                                 .setRegion(bubble(r.region()))
+                                                                 .setEpoch(r.epoch())
+                                                                 .setBase(baseName(r.base()))
+                                                                 .setTarget(digest(r.target()))));
+        items.unopened()
+             .forEach(u -> record.addUnopened(UnopenedTakeoverRecord.newBuilder()
+                                                                    .setRegion(bubble(u.region()))
+                                                                    .setAbsent(digest(u.absent()))
+                                                                    .setEpoch(u.epoch())
+                                                                    .setTarget(digest(u.target()))));
         return record.build();
     }
 
@@ -446,7 +476,53 @@ public final class OwnershipCodec {
                                    require(a.hasRegion(), "an arrival of no region");
                                    return new RegionArrival(bubble(a.getRegion()), a.getEpoch(), a.getTick());
                                }).toList(), move,
-                               record.getTakeoversList().stream().map(OwnershipCodec::takeover).toList());
+                               record.getTakeoversList().stream().map(OwnershipCodec::takeover).toList(),
+                               record.getStopsList().stream().map(OwnershipCodec::stop).toList(),
+                               record.getRestartsList().stream().map(r -> {
+                                   require(r.hasRegion() && r.hasBase() && r.hasTarget(),
+                                           "a restart with a part missing");
+                                   return new RegionRestart(bubble(r.getRegion()), r.getEpoch(), baseName(r.getBase()),
+                                                            digest(r.getTarget()));
+                               }).toList(),
+                               record.getUnopenedList().stream().map(u -> {
+                                   require(u.hasRegion() && u.hasAbsent() && u.hasTarget(),
+                                           "an item of a node that never opened with a part missing");
+                                   return new UnopenedTakeover(bubble(u.getRegion()), digest(u.getAbsent()),
+                                                               u.getEpoch(), digest(u.getTarget()));
+                               }).toList());
+    }
+
+    private static BaseNameRecord baseName(BaseName base) {
+        return BaseNameRecord.newBuilder()
+                             .setNode(digest(base.node()))
+                             .setRun(base.run())
+                             .setBackup(backup(base.name()))
+                             .build();
+    }
+
+    private static BaseName baseName(BaseNameRecord record) {
+        require(record.hasNode() && record.hasBackup(), "a backup that is not named in full");
+        return new BaseName(digest(record.getNode()), record.getRun(), backup(record.getBackup()));
+    }
+
+    private static RegionStopRecord stop(RegionStop stop) {
+        var record = RegionStopRecord.newBuilder()
+                                     .setRegion(bubble(stop.region()))
+                                     .setEpoch(stop.epoch())
+                                     .setBase(baseName(stop.base()));
+        stop.answered()
+            .forEach((node, run) -> record.addAnswered(AnswerRecord.newBuilder().setNode(digest(node)).setRun(run)));
+        return record.build();
+    }
+
+    private static RegionStop stop(RegionStopRecord record) {
+        require(record.hasRegion() && record.hasBase(), "a stop with a part missing");
+        var answered = new HashMap<Digest, Long>();
+        for (var answer : record.getAnsweredList()) {
+            require(answer.hasNode(), "an answer of no node");
+            require(answered.put(digest(answer.getNode()), answer.getRun()) == null, "a node that answered twice");
+        }
+        return new RegionStop(bubble(record.getRegion()), record.getEpoch(), baseName(record.getBase()), answered);
     }
 
     private static TakeoverRecord takeover(Takeover takeover) {
