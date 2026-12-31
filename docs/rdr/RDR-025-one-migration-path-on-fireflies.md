@@ -5345,8 +5345,8 @@ The order is: the model, the pure logic, the acceptance of RDR-027 and of this
 amendment, and then the code of the node. RDR-027 is accepted (owner,
 2026-12-31). The pure logic with the keepers' runs is merged (pull request 559,
 `ffe80dc99`), and no run of the model is open that the first code of the node
-waits for. On 2026-12-31 the owner named who writes it: the session that wrote
-this amendment, with the author of the model and of the pure logic as its
+waits for. On 2026-12-31 the owner named who writes it: the author of this
+amendment, with the author of the model and of the pure logic as its
 reviewer. He was asked for that together with this replan and the limit below,
 and answered "yes, you write the node code". This amendment itself is not
 accepted or merged yet, and that is his word too. Increment 1 is not affected.
