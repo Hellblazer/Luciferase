@@ -773,15 +773,11 @@ following:
   keeper answers for n+1, receives n+2 and drops n+1, then n+1 alone is
   confirmed and the node crashes. The takeover uses the confirmed backup only,
   and nobody has it. The test for it is that course, and n+1 must be there.
-  RDR-027 ("B. Reconcile on takeover") asks for less in words: a keeper's run
-  keeps the last confirmed backup until the log confirms its successor, and a
-  newer one that it receives or answers for does not end that. It does not say
-  what becomes of later ones that the keeper has answered for. A keeper built
-  from that sentence alone could drop n+1. The two texts do not contradict each
-  other. RDR-027 is accepted, and its text changes only by an erratum that the
-  owner approves. He approved one for the longer rule on 2026-12-31; until
-  RDR-027's author has written it, the rule stands here and in the plan for
-  the node. Other tests from the review of RDR-027: a keeper that
+  RDR-027 ("B. Reconcile on takeover") has the same rule since its erratum of
+  2026-12-31, which the owner approved (local commit `309721332`, not pushed): a
+  keeper's run keeps the last confirmed backup and every later one that it has
+  answered for, and drops one only when the log confirms a newer one. Before
+  the erratum it named the last confirmed backup only. Other tests from the review of RDR-027: a keeper that
   comes back is asked at once and is named again only after a fresh answer; when
   a keeper's run ends before the confirmation, the earlier base is unchanged.
 - *How much a keeper holds* is open. While the log confirms nothing, a node goes
