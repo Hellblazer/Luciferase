@@ -3513,7 +3513,11 @@ own without `result.pb` it does what the maps say: the open mark is left alone,
 the last complete one gets its `result.pb`, and what is newer than that, not
 open, and not newer than the last mark that has opened in its maps is deleted as
 refused. A folder of a mark that its maps have not reached is left alone until
-they reach it. Without this limit a holder that starts again and reads the log
+they reach it. A folder without `result.pb` of a mark older than the last
+complete one is cleared and gets no result, since the maps no longer say how
+that mark ended (as the model has it). A refused mark followed by another mark,
+with a holder that starts again and still has the folder, is in no finished
+model run yet. Without this limit a holder that starts again and reads the log
 from an older checkpoint calls a complete save refused, writes that in
 `result.pb` and deletes the files (model run `Bad_readsAhead`, `publish.md`
 70deb108). A node with a checkpoint from after a mark counts as
