@@ -278,7 +278,7 @@ A resting animal keeps a decision pending unless it elects to wait for input.
 | Event | Who schedules it | Transition |
 | --- | --- | --- |
 | `decide` | The living animal or an admitted player command | Read the senses once. Choose a leg or keep the current one, and choose when to look again. A resting animal can wait for external input alone. |
-| `cellCrossing` | The leg setter and each crossing | If the leg version matches, file the animal in its new cell. D5 handles a change of region. |
+| `cellCrossing` | The leg setter and each crossing | If the leg version matches, update the geometric cell. D2 governs storage in the border band and D5 governs transfer. |
 | `contact` | The owner of a declared interaction | Check both versions in the observation that produced the encounter (D2). Strike at the computed point, push, or respond to a wall. |
 | `legEnd` | The leg setter | If the leg is still current, replace it with a stationary leg at its endpoint. |
 | `struck`, `pushed` | The actor at time t | The target's owner resolves the attempt at t + R. A push may change the target's leg. |
@@ -298,7 +298,7 @@ is an attempt based on that observation. Only the target can confirm it.
 A wall constrains the leg at contact. Any later behavioural response must
 respect that constraint.
 
-#### One prey, one meal
+#### One prey, one meal within a retained history
 
 **Proposed**. A strike carries a unique attempt ID, both animal IDs, the strike point in
 a named frame, the radius and the due time. In D8 order the target's owner
@@ -308,9 +308,22 @@ marks the prey captured and records the winner **in the same transition**.
 Subsequent attempts miss, including those at the same time. Cleanup cannot
 cancel the reply. Death leaves a record that answers late attempts with a
 miss. A change of owner forwards the attempt with its original ID and time.
-Retries return the recorded answer. The hunter credits a meal at most once.
+Retries return the recorded answer. The hunter credits an attempt at most once
+within the retained history.
 Keep results and death records until all possible senders have closed the
 relevant input intervals and acknowledged settlement.
+
+**Recovery scope (research-18).** In strict mode protect the winner,
+death record and pending reply before releasing success under D6.
+Protect consumption with the hunter's settlement before publishing its
+effects. Recover that history or block. In real time, a surviving hunter
+can retain credit while the prey's region rolls back before the strike.
+A new attempt can then win in the restored history. Attempt IDs prevent
+retries within a history, not this divergence. Report the affected
+interval and exclude such runs from claims of exact settlement.
+Apply the same limit to bounded execution after a real-time fallback.
+This example illustrates the existing rollback exposure. It grants no
+additional loss allowance.
 
 #### The demo's timers
 
@@ -370,13 +383,23 @@ birth draw. The demo is judged by D9.
 coordinate precision. Choose q before the run and represent deadlines as
 integer multiples of q. R and the strict window W are positive multiples of q.
 
-Store the leg in lucien's entity record. At representable time t file the
-entity in the cell containing its evaluated position at t. Use one deterministic rule for points on shared faces, edges
+Store the leg in lucien's entity record. At representable time t
+compute the geometric cell from the evaluated position. File the entity
+there while that cell belongs to its executor's region. Use one deterministic rule for points on shared faces, edges
 and vertices, including the outer world boundary. Choose the least incident
 cell key in a common frame on exact ties. Use the same rule for lookup,
 crossing and transfer. A leg change in the same cell writes in place.
 
-Compute the first later representable instant when the cell differs.
+**Storage at a border (research-17).** Distinguish the geometric cell
+from the cell holding the record. Between the face and the transfer
+margin, keep the record in the last cell owned by the source. Track the
+geometric key separately for predicting crossings. Extend the holding
+cell's search bounds and its ancestors to enclose the leg through the
+next update, including a wait at the margin. Refresh those bounds on a
+turn, stop or refiling before queries. On re-entry, file in the current
+local cell and cancel the pending departure. No neighbour cell is written.
+
+Compute the first later representable instant when the geometric cell differs.
 Evaluate the destination directly, even if several faces were crossed.
 Compute contacts separately along the swept segment, including tangencies
 and endpoints. Round first contact up to the next representable instant
@@ -413,6 +436,11 @@ the order of its results.
 - lucien gains one search that walks the index by space, nearest cells first,
   and stops when no unvisited cell can hold a better answer. It serves three
   queries: everything within a radius, the k nearest, and everything in a view.
+- Use the extended bounds from D2 for traversal and termination, then
+  test the leg at the observation time. Include dated copies under D6
+  and suppress duplicates before counting neighbours. Bypass the
+  mutation-based result cache for these queries. Time alone can change
+  the ranking (research-19).
 - A view is a new shape: an apex, a heading, a half-angle and a reach (a sector
   of a sphere). The frustum stays for cameras and gets the same walk.
 - Results are ordered by squared distance, then entity id. Distances are never
@@ -426,7 +454,9 @@ the order of its results.
 
 **Decided**. The region's controller is the only writer of its cells.
 **Proposed**. Simulation queries use only the region's live state and
-observations admitted by D6. A read lock on a faster neighbour could expose
+observations admitted by D6. In the border band the source queries
+its indexed leg and the neighbour queries its admitted copy, even when
+the geometric point is inside the neighbour. A read lock on a faster neighbour could expose
 its future. The viewer may read a completed local instant under a lock and
 display its date. It cannot feed that read back into a decision.
 
@@ -516,9 +546,12 @@ whenever its animal changes leg. They guard different things.
 1. Predict the crossing locally. A turn cancels the prediction without
    reserving the destination. If a turn at 90 replaces a crossing into B
    at 100 with one into C at 91, only C receives a transfer.
+   Schedule the margin event separately from cell events. A leg can
+   reach the margin without another change of geometric cell.
 2. At crossing time c, the source finishes the interval ending at c before
    any ordinary event at c. Check the leg generation and destination cell.
-   Stop the animal, record the obligation and send directly under the
+   When departure is permitted, stop the animal and replace the live
+   index entry with the outgoing obligation before sending under the
    selected RDR-027 recovery rule.
    While in transit it has no executor. The source can retry the same ID,
    never resume it on timeout. A later turn is input to the destination.
@@ -528,7 +561,9 @@ whenever its animal changes leg. They guard different things.
    from D7. Preserve their IDs. Invalidate source handles. A strike sent
    to an old address follows the forwarding record without acquiring a new
    delay. Keep forwarding and duplicate records until old routes drain.
-4. The authorized receiver records acceptance once. The evidence required
+4. The authorized receiver records acceptance once and installs the
+   live record in its own cell as part of that transition. Until then
+   neither controller executes the animal. The evidence required
    to clear the sender's obligation depends on RDR-027. A bare transport
    acknowledgement never suffices. Restore the ending view for D8 before
    binding predictions to new observations. A removal follows the animal
@@ -543,7 +578,9 @@ whenever its animal changes leg. They guard different things.
 Keep the border margin in both modes. In strict mode it is a fixed
 distance in model space. Crossing at the first change of cell remains a
 protocol test. Between the face and the margin, keep the current executor
-and include the displacement in ghost coverage. A second handover waits
+and include the displacement in ghost coverage. Use D2's holding
+cell until departure. If blocked, stop in the band before passing the
+margin and keep the source record. A second handover waits
 for confirmation of the first. Show the animal waiting if it reaches the
 distance limit L or the destination has no live host. Never resume a
 departed animal on timeout.
@@ -652,7 +689,7 @@ slow reference. The demo does not require a world-wide exchange per q.
 A copied leg carries its age at send. Date it on receipt, advance from
 that age and record the admission. A newly received remote effect waits
 R from first local admission. Forwarding and retries preserve the remaining
-delay. Retain logical outcomes across stream changes until no eligible
+delay. Within the retained history (D1), keep logical outcomes across stream changes until no eligible
 image, retry or forwarding route can replay the input. Age alone cannot prove a retry impossible. Bounded mode
 waits for closure up to its wall-clock budget and records any overrun.
 Apply late inputs at the next open instant in D8 order, logging original
@@ -784,7 +821,8 @@ and inputs. For each instant t apply these rules in order.
 1. Finish accounting through t with the old rates. Retain the checks and
    encounter evidence for the interval ending at t. These travel with the
    animal, even if its new owner has fresher information.
-2. Install transfers and cell crossings. Resolve the retained contacts
+2. Apply D2 storage changes and D5 transfers before queries. A face
+   inside the border band does not by itself change the executor. Resolve the retained contacts
    once against the ending view. Expire legs, admit observations effective
    at t and bind new predictions to the resulting view.
 3. Settle due effects and meals. Check starvation against the resulting
@@ -932,7 +970,8 @@ Neither is assumed to order simultaneous events.
   tests every occupied cell and is no better than a plain scan. The cheapest
   view query is a sphere search followed by a view test, 8.8 to 17
   microseconds. (research-15)
-- ✅ The result cache never hits once entities move. The rooted-distance tie is
+- ⚠️ The existing cache checks an index modification count. A leg
+  can move without changing it (KnnSearcher.java:171–180, research-19). The rooted-distance tie is
   real on a constructed pair, at an estimated 1.3 to 2 in 10 million queries.
   (research-11)
 - The 48 microseconds of E1 and the 8 to 20 here come from different
@@ -1088,8 +1127,11 @@ design. Keep existing tests and performance criteria unchanged.
 | Give two peers their first events at 100 ms with W = 50 ms, then repeat with one empty queue and a cycle of three peers | All reach the stop time. Hold back the final input while delivering its promise. No receiver passes that gap. |
 | Permute controller speeds, delivery order and retries at a fixed partition | The strict trace equals the serial reference per region and per interaction. Report the first differing input or transition. |
 | Send an unchanged leg through the sensing band and out again, then turn or kill it while visible | Compare every observation with a brute-force calculation from dated messages. Check withdrawal, duplicates and a corner neighbour. |
+| Cross into B and turn back inside the margin. Repeat with a blocked departure and with a margin reached inside one cell. | A alone writes the holding record until departure. Check both searches against their admitted views, zero transfers on return, no executor in transit and one B record after acceptance. |
+| Exchange the ranks of two moving neighbours in one cell without an index mutation. Repeat the same query at both times. | Compare ordered results with brute force at each time. Reject a stale cache hit. |
+| Restore the prey before capture while the credited hunter survives. Try another strike. | Strict recovery retains the first result or blocks. Real-time recovery reports the rollback interval and does not claim exact settlement across histories. |
 | Cross a face in less than a decision delay, touch an edge and contact at leg expiry | Check every representable instant against brute force, including an earlier-posted query at crossing time, initial overlap, grazing and two distances that tie only after taking a square root. |
-| Deliver two strikes to one prey at the same instant from different regions | Reverse arrivals, retry both and migrate the prey. One capture, one credited meal for a surviving winner and one terminal result per attempt. |
+| Deliver two strikes to one prey at the same instant from different regions | Reverse arrivals, retry both and migrate the prey. Within one retained history, one capture, one credited meal for a surviving winner and one terminal result per attempt. |
 | Cross at 100 with an event due at 110. Lose the receipt and change the destination owner. | Strict time stays 110. One executor processes the event once. The previous owner cannot resume. |
 | At 90 replace A to B at 100 with A to C at 91. Also cross in opposite directions simultaneously. | Only C receives the changed route. No circular wait, duplicate execution or crossing-related CHOAM submission. |
 | Predict contact at c − 0.2q. Move the hunter at c, expose a new prey leg at c, then do both. Repeat with contact exactly at c. | One attempt from the ending view in every case. The next prediction uses the new view. |
