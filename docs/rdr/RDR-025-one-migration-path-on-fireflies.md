@@ -7282,8 +7282,8 @@ its host does not start it before it has read a refusal, and each request counts
 once; and each backup records the exact base of every region, in place of the
 comparison of places in the log. The operator's restart and the rules on keepers
 stay as they were. RDR-027 has the three since `9cccafcb2`. That a load is
-excepted from the first is in this document; RDR-027 had it before and needs it
-again.
+excepted from the first is in this document, and in RDR-027 since
+`47ff530c9`.
 
 Everything in this document on direct handover beyond D4's two sentences and
 these eighteen decisions is this document's or agreed among the authors. He
