@@ -37,6 +37,7 @@ public final class EventChain {
     private final BooleanSupplier onControllerThread;
     private final Clock           clock;
     private volatile boolean      stopped;
+    private volatile boolean      failed;
     private volatile long         endedAt = -1;   // the events counted when the last one ran; -1 before that
 
     /**
@@ -72,6 +73,12 @@ public final class EventChain {
         endedAt = evaluated.getAsLong();
     }
 
+    /** As {@link #end()}, for an event that is about to throw: {@link #hasFailed()} says so from here on. */
+    public void fail() {
+        failed = true;
+        end();
+    }
+
     /** No further event of this chain does any work. */
     public void stop() {
         stopped = true;
@@ -79,6 +86,11 @@ public final class EventChain {
 
     public boolean isStopped() {
         return stopped;
+    }
+
+    /** Whether an event of the chain threw, after which none of it is posted. */
+    public boolean hasFailed() {
+        return failed;
     }
 
     /**
