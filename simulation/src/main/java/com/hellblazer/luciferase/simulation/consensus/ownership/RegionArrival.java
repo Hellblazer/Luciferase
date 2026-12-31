@@ -11,10 +11,20 @@ import java.util.UUID;
  *
  * @param region the region
  * @param epoch  its epoch
+ * @param tick   in a direct world, the tick of the sender's backup that holds the region ({@link BackupName#tick}): the
+ *               arrival counts only once the log has confirmed that backup or a later one. 0 in any other world
  */
-public record RegionArrival(UUID region, long epoch) {
+public record RegionArrival(UUID region, long epoch, long tick) {
 
     public RegionArrival {
         Objects.requireNonNull(region, "region");
+        if (tick < 0) {
+            throw new IllegalArgumentException("no backup has tick " + tick);
+        }
+    }
+
+    /** Of a world in which an arrival names no backup. */
+    public RegionArrival(UUID region, long epoch) {
+        this(region, epoch, 0);
     }
 }

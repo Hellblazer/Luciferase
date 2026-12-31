@@ -69,40 +69,73 @@ in RDR-025 that entry comes first. In between, the node counts towards the keepe
 backup has to name, but cannot be one. So with few nodes no backup is confirmed until it is
 put out. RDR-025 accepts that cost.
 
-**A region with no backup left is stopped.** The log knows only that a region has a
-confirmed backup, not whether anybody still has it. So the takeover is accepted, and the
-new host looks for the backup. If there is none, an entry stops the region: it runs
-nowhere, and nobody sends to it. The entry names the epoch and the backup that it gives
-up, and is refused if either has changed in the meantime. The log cannot tell that a new
-host runs the region already but has no confirmed backup yet. **So only the host that
-did not find the backup may submit the entry for its region, or an operator who knows
-that the region runs nowhere.** A later takeover of another region does without its
-report only if that region's backup was made after its node had read the stop. If the
-backup is older, the region waits for people to decide, because its backup may bring
-back an entity that has gone on by way of the stopped region. **With a node and its only
-keeper lost at once, this happens to the keeper's own regions too, and then to every
-region whose node fails before its next backup is confirmed.** They wait, but they
-report to others. A region that waits is in no new backup, so its old keepers are not
-replaced: if they fail one after the other and then its host does, it is lost as well.
+**A region whose backup is lost is stopped at the request of its new host.** The log knows
+only that a region has a confirmed backup, not whether anybody still has it. So the takeover
+is accepted, and the new host looks for the backup. If there is none, it asks for a stop
+(`Stop`): the region runs nowhere, and nobody sends to it. The host needs no person and no
+time limit for that, but a dead node has to be put out first, also one without regions, since
+until then its answer is missing. The log takes the request only from the host in its present
+run, while the region has the epoch and the backup that the request names, and the host has
+confirmed none of its own. It also refuses it unless
 
-**Both rules for stopped regions here are a first form.** For the node code two others
-are chosen, and they are not built in here:
+- each run is over in which a keeper confirmed the backup, and
+- each other node whose run is open has said in that run that it has no copy. The request
+  names these nodes and runs.
 
-- A region starts without the report of a stopped one if its node had read the
-  confirmation of that one's last confirmed backup when its own backup was made. So it
-  waits only if the stopped region confirmed another backup after that. This holds only
-  with the wait inside a node.
-- A stopped region starts again only when an operator decides it, and only from its last
-  confirmed backup. From a later one an entity could run twice.
+That is no proof that nobody has a copy. A node can get one after its answer, and one that
+was put out may still have one. Nothing is lost by that except the time until the region
+starts again, and no safety rests on it. Safety rests on these two:
+
+- **A host that has asked does not start the region before it has read the answer in the
+  log**, also if the backup turns up in between. Otherwise others could already do without
+  its report, or an operator could have started it elsewhere, and an entity runs twice.
+  A copy that comes in between is kept, for the operator or for after a refusal.
+- **Each request is decided once.** A request has a number within the run of its node, and
+  what was refused stays refused when it comes again. A host has at most one open request for
+  a region, and submits this same one again if it may have got lost. After a refusal it
+  looks for a copy again, asks all nodes again and makes a new one.
+
+**A region starts without the report of a stopped one** if the node that made its own
+backup had read by then the confirmation of the stopped one's last confirmed backup. For
+that a backup names, for each region, the confirmed backup that its node had read of. So a
+region waits only if the stopped region confirmed another backup after that, because its
+own backup may then bring back an entity that has gone on by way of the stopped region. It
+does not matter when the stop came. This holds only with the wait inside a node, and only if
+a stopped region never starts from anything but its last confirmed backup.
+
+**A stopped region starts again only when an operator decides it** (`StartAgain`), from its
+last confirmed backup. The entry names region, epoch, backup and the new host, and is refused
+if the region isn't stopped with just these. The region gets a new epoch and waits for
+reports as after a takeover. While it is stopped, it is in no new backup, and what others owe
+to it is kept. A region that waits for its report can start once the new host has the
+backup and has reported from it, also before the restarted region runs.
+
+**A region that waits is in no new backup**, so its old keepers are not replaced: if they
+fail one after the other and then its host does, it is lost as well.
+
+**Nothing lives in a region before its first backup is confirmed.** Nothing runs, is born or
+is accepted there, and it is empty in that first backup. If its host fails before, the new
+host starts it empty, without reports, and under the same rule. A region that had no
+confirmed backup when another one was taken over, or was started again by an operator, owes
+that one no report.
+
+The rules for stops, for the start by an operator and for the first backup were checked in
+TLA+ models with one entity and one keeper, in complete runs within their bounds
+(`stopped-regions.md`, sha256 `7015e5cb31a509fad9cdf28ef6eb782b97da94fc9c42c09a2a1fecae6bf5f563`;
+`stop-and-first-backup.md`, sha256 `ecf8642b8f0f5eea45791de6d387dcb4d4deab81c09359f5b2bae81c100a803c`).
 
 **Not here:**
 
+- loads of a world. A region that is being filled from a save has no confirmed backup yet and
+  still has entities. If its host fails then, the new host has to fill it from the save again,
+  and may not start it empty as here
 - world saves, strict regions, moves of regions, and handovers inside a node without
   the wait or without a number
 - a later backup than the confirmed one at a takeover
-- what people can decide about a region that waits for the report of a stopped one, and
-  the start of a stopped region by an operator. Here it stays stopped. What others owe
-  to it is kept, but nobody sends it or takes it back
+- what people can do about a region that waits for the report of a stopped one whose backup
+  nobody has. It waits, and `DirectNode` does not say so by itself
+- how a node asks the others for their copies, how often, and what it does with one that says
+  nothing. Its run has to end first
 - nodes that come in later under a new number
 - the end of a run as an entry of its own, see above
 - what becomes of a confirmed backup whose keepers have started again. The log knows
@@ -128,8 +161,8 @@ its own maps. `Rule` and `received` are there for the tests only. For a node tha
 again:
 
 - It has to have applied the log up to its own `ComeBack` before it builds a `DirectNode`.
-  The constructor takes every region that the log gives the node to run already, and to be
-  empty.
+  The constructor takes every region that the log gives the node, and that has no confirmed
+  backup, to be empty and to have been given to this run.
 - It has to know that this `ComeBack` is its own. A process that starts again and lags
   behind the log can take the entry of an earlier process for its own. So the run has to be
   unique to the process, or the process has to read past its own start first. It also has to
@@ -142,7 +175,18 @@ And for a node that was taken over:
   owed.
 - A takeover that is refused has to be submitted again, also for a node that is out already
   and still has regions. `DirectWorld` does that only for nodes that are not out. Until then
-  the log would take a stop of these regions.
+  nobody runs these regions, and nobody can ask for their stop.
+
+For the requests for a stop:
+
+- Here each entry stands alone. A node submits batches, and the log takes a batch once. An
+  undecided request goes out again only in the same batch, never in a new one: there is no
+  number in the maps by which the log would know a second copy. When the two are compared, the
+  number of a request has to be the identity of its batch.
+- A stop that is refused skips only itself and not the rest of its batch. The first batch of a
+  run is refused as a whole if it has a stop, because it can open a run that is over by then.
+- There must never be two live processes with one identity. The log ends the run of the first,
+  which may not have read that yet, and gives its regions away without waiting for its lease.
 
 **One difference from the model:** a region that starts looks at all crossings in all
 reports for entities that have gone on and births that have happened. The model needs
@@ -167,8 +211,13 @@ without it.
 | What a receiver has, but no confirmed backup of it, is owed again with its state, or with its death (`OWES_WHAT_IS_REPORTED`) | `theNewHostOwesWhatAReporterLosesLater`, `aDeathThatIsOwedAgainStaysADeath` |
 | A region does not start if a report says that an entity went on unconfirmed. The result names the crossing and the reporter, and nothing has changed | `aRegionDoesNotStartOnAContradiction` |
 | Only the confirmed backup is used, never a later one | `onlyTheConfirmedBackupIsUsed` |
-| A region without a backup can be stopped if its host is out or has not confirmed one of its own. It runs nowhere, and nobody sends to it | `onlyARegionWithoutAWorkingHostIsStopped`, `aStopCountsOnlyForWhatItGivesUp`, `aStoppedRegionRunsNowhere`, `nobodySendsToAStoppedRegion` |
-| The report of a stopped region is done without only if the backup was made after its node had read the stop (`EXCUSES_ONLY_THE_STOPPED_BEFORE_THE_BACKUP`) | `aBackupFromAfterTheStopDoesWithoutTheReport`, `aBackupFromBeforeTheStopNeedsTheReportOfTheStoppedRegion`, `aBackupThatWasOnlyConfirmedAfterTheStopIsNotEnough` |
+| A region is stopped only for its present host, and only if its backup counts as lost. It runs nowhere, and nobody sends to it | `aRegionIsStoppedOnlyIfItsBackupCountsAsLost`, `aStopComesTooLate`, `aTakeoverLeavesAStoppedRegionOut`, `nobodySendsToAStoppedRegion` |
+| A host that has asked for a stop does not start the region before it has read the answer (`WAITS_FOR_THE_ANSWER_TO_A_STOP`) | `aHostThatHasAskedForAStopDoesNotStartTheRegion`, `aCopyThatComesAfterTheAnswerServesTheOperator`, `aCopyThatCameBeforeTheRefusalStartsTheRegion`, `aCopyThatCameBeforeTheStopServesTheOperator` |
+| A request for a stop is decided once, and after a refusal there can be a new one | `aRequestIsDecidedOnce`, `aRefusedStopDoesNotCountLater`, `aRefusedStopIsAskedForAgain` |
+| The report of a stopped region is done without only if its last confirmed backup was known when the own backup was made (`EXCUSES_ONLY_WHOSE_LAST_BACKUP_WAS_KNOWN`) | `aRegionDoesWithoutTheReportOfAStoppedOneWhoseLastBackupWasKnown`, `aBackupFromAfterTheStopDoesWithoutTheReport`, `aLaterBackupOfTheStoppedRegionMakesTheOtherWait`, `aBackupThatNamesNoneOfTheStoppedRegionIsNotEnough`, `aBackupThatWasOnlyConfirmedAfterwardsIsNotEnough`, `eachRegionLooksAtItsOwnBackup`, `aBackupOfAnEarlierHostCountsAsItWasMade` |
+| An operator starts a stopped region from its last confirmed backup, and an entry counts once | `aStoppedRegionStartsAgainFromItsLastBackup`, `stoppedRegionsDoNotWaitForEachOther`, `anOperatorStartsAStoppedRegionOnce`, `aRestartLooksAnewAtWhoHasABackup` |
+| Nothing runs, is born or is accepted in a region before it has a confirmed backup (`RUNS_ONLY_WITH_A_BACKUP`) | `nothingRunsInARegionWithoutABackup` |
+| One that is taken over before that begins empty, and owes no report | `aRegionThatNeverHadABackupBeginsEmptyWithItsNewHost`, `aRegionWithoutABackupOwesNoReport`, `aRegionWithoutABackupIsTakenOver` |
 | A birth that others know of has happened, and its number is not given again (`COUNTS_REPORTED_BIRTHS`) | `aBirthThatOthersKnowOfDoesNotHappenAgain` |
 | A keeper has the confirmed backup until the next is confirmed | `aKeeperHasTheConfirmedBackupUntilTheNextIsConfirmed` |
 | It keeps every later one too, as long as the log may yet confirm it | `aKeeperKeepsEveryBackupThatMayStillBeConfirmed` |
@@ -209,7 +258,25 @@ In 400 more like these the last copy may be lost too, so nodes also come back wh
 is stopped, and confirmations may reach the log late, also after their node has come back.
 What holds is the same as where regions stop.
 
-Once, outside the build, 38,926 worlds in which nodes come back, with three to seven nodes
+In 400 more, with six nodes and one or two keepers, the last copy may be lost, and an
+operator starts stopped regions again as soon as somebody has the backup. That is a node
+that was put out and answers only now and then, or one that got a copy late. Requests for a
+stop come at once, late or twice. In 400 others, with five nodes, some regions have no
+backup at the start, and nodes fail before the first one is confirmed. A last 400 have all
+of this and nodes that come back. The same holds in all of them, and here an entity counts
+as running also on a node that has not read yet that its region is stopped. The random worlds
+do not show that a request has to be decided once, nor that a restart has to name epoch and
+backup. For these there are the single courses, and the model.
+
+Once, outside the build, 117,631 worlds with three to seven nodes and one to three keepers ran
+with the present rules without a fault, two thirds of them with an operator and one third
+from a start without backups. There were 3,012,064 crossings, 426,515 takeovers and 143,554
+returns of nodes. 58,450 regions were stopped, 16,264 of them although some node had a copy,
+and 16,108 started again. 89,064 regions were taken over before they had a backup.
+
+The figures of the next two paragraphs are from before the present rules for stops.
+
+Outside the build, 38,926 worlds in which nodes come back, with three to seven nodes
 and one to three keepers, ran without a fault. Nodes came back 130,852 times. In 19,461 of
 them the last copy could be lost, 42,791 regions were stopped, and 1,246 confirmations came
 from an earlier run of a node that was back.

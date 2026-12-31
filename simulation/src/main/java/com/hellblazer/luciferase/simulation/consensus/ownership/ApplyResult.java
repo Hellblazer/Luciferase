@@ -41,7 +41,12 @@ public record ApplyResult(Status status, List<Moved> moved, List<Removed> remove
         /** Rule 1: its run is closed. */
         CLOSED_RUN,
         /** Rule 1: it does not open a run, and its run is not the current one. It is not recorded. */
-        NOT_CURRENT_RUN
+        NOT_CURRENT_RUN,
+        /**
+         * Nothing of the batch is taken, the opening of its run included, and it is not recorded: in a direct world, a
+         * seed that names a save to load. {@link #regionsSkipped} says what and why.
+         */
+        REFUSED
     }
 
     public enum SkipReason {
@@ -124,16 +129,42 @@ public record ApplyResult(Status status, List<Moved> moved, List<Removed> remove
         OTHER_REGIONS,
         /** The run called a newer backup confirmed. */
         OLD_BACKUP,
+        /**
+         * A confirmation of a direct world that does not name the keepers that the maps ask for: two other nodes with an
+         * open run that are no padding members, or all there are if that is fewer, and none at all confirms nothing.
+         */
+        KEEPERS,
+        /** A confirmation of a direct world that names a keeper in a run that is not the keeper's open one. */
+        KEEPER_RUN,
+        /** An arrival of a direct world whose backup, or a later one of the run, the log has not confirmed. */
+        NOT_CONFIRMED,
+        /**
+         * A save in a world that has none, a direct world. Of a {@link Batch.Mark#SAVE} or {@link Batch.Mark#STOP} mark
+         * that part is refused and the rest of the batch is applied, so a stop makes the world stand. A seed that names a
+         * save to load is refused whole ({@link Status#REFUSED}).
+         */
+        NO_SAVE,
         /** The world is being loaded: until it is, a region changes hands by a takeover only. */
         LOADING
     }
 
-    /** @param what the item, a {@link RegionMove}, a {@link RegionArrival}, a {@link Takeover} or a {@link Correction} */
+    /**
+     * @param what the item, a {@link RegionMove}, a {@link RegionArrival}, a {@link Takeover}, a {@link Correction}; in
+     *             a direct world also the {@link Confirmation}, the {@link Batch.Mark} whose save is refused, or the
+     *             {@code Digest} of the save to load
+     */
     public record RegionSkipped(Object what, RegionSkipReason reason) {
     }
 
     /** @param leader the member whose entry evicted the node: it leads the takeover */
     public record Evicted(Digest node, long run, Digest leader) {
+    }
+
+    /** A batch of which nothing is taken, with what of it was the reason. */
+    static ApplyResult refused(Object what, RegionSkipReason reason) {
+        return new ApplyResult(Status.REFUSED, List.of(), List.of(), List.of(), List.of(), List.of(), List.of(),
+                               List.of(), List.of(), List.of(), List.of(new RegionSkipped(what, reason)), List.of(),
+                               false);
     }
 
     static ApplyResult ignored(Status status) {

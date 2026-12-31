@@ -60,7 +60,8 @@ import static org.junit.jupiter.api.Assertions.*;
 class RenderingServerStreamingTest {
 
     private static final ObjectMapper JSON = new ObjectMapper();
-    private static final int TIMEOUT_SECONDS = 5;
+    /** A guard against a hang, not a bound on speed. */
+    private static final int TIMEOUT_SECONDS = 60;
 
     private RenderingServer server;
     private int port;
@@ -69,7 +70,7 @@ class RenderingServerStreamingTest {
 
     @BeforeEach
     void setUp() throws Exception {
-        webSockets = new ArrayList<>();
+        webSockets = new CopyOnWriteArrayList<>(); // tests add to it from several threads
 
         // Create server with dynamic port and custom streaming config
         var streamingConfig = new StreamingConfig(
@@ -110,17 +111,28 @@ class RenderingServerStreamingTest {
 
     @AfterEach
     void tearDown() throws Exception {
-        // Close all WebSocket connections
-        for (var ws : webSockets) {
-            if (!ws.isOutputClosed()) {
-                ws.sendClose(WebSocket.NORMAL_CLOSURE, "Test complete").get(1, TimeUnit.SECONDS);
+        try {
+            // Close all WebSocket connections
+            for (var ws : webSockets) {
+                // A socket that the server closed is answered by the client itself, and a second close frame
+                // from here would be refused. The input is marked closed before onClose runs.
+                if (ws.isOutputClosed() || ws.isInputClosed()) {
+                    continue;
+                }
+                ws.sendClose(WebSocket.NORMAL_CLOSURE, "Test complete").get(TIMEOUT_SECONDS, TimeUnit.SECONDS);
             }
-        }
-        webSockets.clear();
-
-        // Stop server
-        if (server != null) {
-            server.close();
+            webSockets.clear();
+        } finally {
+            // Stop server, also when a close above failed, so it does not run on under the next test
+            try {
+                if (server != null) {
+                    server.close();
+                }
+            } finally {
+                if (httpClient != null) {
+                    httpClient.shutdownNow();
+                }
+            }
         }
     }
 
@@ -203,7 +215,8 @@ class RenderingServerStreamingTest {
     /**
      * The client registers first and the entities arrive afterwards: the region is new to a client that
      * is already streaming, and its build must reach the client without waiting for the 10 s backfill
-     * (Luciferase-8znoq.89). The wait is a 10 s deadline, not a pause; a missing frame fails the test.
+     * (Luciferase-8znoq.89). The wait is a guard against a hang, so the test also asserts that no backfill
+     * build was scheduled by the time the frame came; a missing frame fails the test.
      */
     @Test
     void testBinaryFrameDelivery() throws Exception {
@@ -220,8 +233,9 @@ class RenderingServerStreamingTest {
         }
 
         // The build completes and the frame is sent; a TimeoutException here is a failure
-        var frame = binaryFrameReceived.get(10, TimeUnit.SECONDS);
+        var frame = binaryFrameReceived.get(TIMEOUT_SECONDS, TimeUnit.SECONDS);
         assertNotNull(frame, "Should receive binary frame");
+        assertEquals(0, regionManager.backfillBuildsScheduled(), "the frame came from the build on demand, not from a backfill");
         assertTrue(frame.remaining() > 0, "Binary frame should contain data, got 0 bytes");
 
         // Verify frame has reasonable size (not just 1 byte)
@@ -317,7 +331,7 @@ class RenderingServerStreamingTest {
         // Send invalid JSON
         ws.sendText("not valid json", true).get(TIMEOUT_SECONDS, TimeUnit.SECONDS);
 
-        var errorJson = JSON.readTree(errorReceived.get(10, TimeUnit.SECONDS));
+        var errorJson = JSON.readTree(errorReceived.get(TIMEOUT_SECONDS, TimeUnit.SECONDS));
         assertEquals("ERROR", errorJson.get("type").asText(), "Error type should be 'ERROR'");
         assertTrue(errorJson.get("message").asText().startsWith("Invalid JSON"), errorJson.toString());
     }
@@ -411,7 +425,7 @@ class RenderingServerStreamingTest {
 
         // Cleanup
         for (var ws : clients) {
-            ws.sendClose(WebSocket.NORMAL_CLOSURE, "Test complete").get(1, TimeUnit.SECONDS);
+            ws.sendClose(WebSocket.NORMAL_CLOSURE, "Test complete").get(TIMEOUT_SECONDS, TimeUnit.SECONDS);
         }
     }
 
@@ -457,12 +471,12 @@ class RenderingServerStreamingTest {
         }
 
         // the 11th is closed by the server, with its "server full" status, and is not counted
-        assertEquals(4001, rejectedFuture.get(60, TimeUnit.SECONDS).intValue());
+        assertEquals(4001, rejectedFuture.get(TIMEOUT_SECONDS, TimeUnit.SECONDS).intValue());
         assertEquals(10, streamer.connectedClientCount(), "the ten within the limit stay");
 
         // Cleanup
         for (var ws : clients) {
-            ws.sendClose(WebSocket.NORMAL_CLOSURE, "Test complete").get(1, TimeUnit.SECONDS);
+            ws.sendClose(WebSocket.NORMAL_CLOSURE, "Test complete").get(TIMEOUT_SECONDS, TimeUnit.SECONDS);
         }
     }
 
@@ -513,7 +527,7 @@ class RenderingServerStreamingTest {
             });
         }
 
-        assertTrue(latch.await(10, TimeUnit.SECONDS),
+        assertTrue(latch.await(TIMEOUT_SECONDS, TimeUnit.SECONDS),
             "All connection attempts should complete within timeout");
 
         // Verify expected number of clients connected
@@ -524,7 +538,7 @@ class RenderingServerStreamingTest {
 
         // Cleanup
         for (var ws : clients) {
-            ws.sendClose(WebSocket.NORMAL_CLOSURE, "Test complete").get(1, TimeUnit.SECONDS);
+            ws.sendClose(WebSocket.NORMAL_CLOSURE, "Test complete").get(TIMEOUT_SECONDS, TimeUnit.SECONDS);
         }
 
         executor.shutdown();
@@ -552,7 +566,7 @@ class RenderingServerStreamingTest {
 
         // RegionStreamer.parseViewport rejects the missing eye.z / lookAt / up fields and answers with an
         // ERROR message on the same connection (it does not close the socket and does not register a viewport).
-        var error = errorReceived.get(10, TimeUnit.SECONDS);
+        var error = errorReceived.get(TIMEOUT_SECONDS, TimeUnit.SECONDS);
         var errorJson = JSON.readTree(error);
         assertEquals("ERROR", errorJson.get("type").asText(), "malformed viewport must be answered with an ERROR");
         assertTrue(errorJson.get("message").asText().startsWith("Invalid viewport: Missing eye, lookAt, or up field"),

@@ -11,6 +11,7 @@ import com.hellblazer.luciferase.simulation.consensus.direct.DirectNode.Rule;
 import com.hellblazer.luciferase.simulation.consensus.direct.LogEntry.ComeBack;
 import com.hellblazer.luciferase.simulation.consensus.direct.LogEntry.Confirm;
 import com.hellblazer.luciferase.simulation.consensus.direct.LogEntry.PutOut;
+import com.hellblazer.luciferase.simulation.consensus.direct.LogEntry.StartAgain;
 import com.hellblazer.luciferase.simulation.consensus.direct.LogEntry.Stop;
 import com.hellblazer.luciferase.simulation.consensus.direct.LogEntry.TakeOver;
 import com.hellblazer.luciferase.simulation.consensus.direct.Message.Handover;
@@ -36,8 +37,8 @@ import java.util.UUID;
  * <p>
  * Nodes crash, and may come back with nothing. What a keeper said before stays said. Or the log puts nodes out while they still
  * act: these read the log late, and send and accept until they do. That such a node has stopped its entities before others
- * start them is the task of its lease, which isn't here. So {@link #check} looks only at the nodes that have the regions by the
- * log.
+ * start them is the task of its lease, which isn't here. So {@link #check} leaves out what a node does after the log has ended
+ * its run.
  *
  * @author hal.hildebrand
  */
@@ -79,8 +80,8 @@ final class DirectWorld {
     private final Map<Integer, Integer>     read    = new HashMap<>();
     private final List<Post>                net     = new ArrayList<>();
     private final Map<Integer, Offered>     offered = new HashMap<>();
-    /** Confirmations that were submitted and that the log does not have yet. */
-    private final List<Confirm>             late    = new ArrayList<>();
+    /** Entries that were submitted and that the log does not have yet. */
+    private final List<LogEntry>            late    = new ArrayList<>();
     private final Set<EntityKey>            first   = new TreeSet<>();
     private final Set<EntityKey>            killed  = new HashSet<>();
     private final Set<Integer>              out     = new TreeSet<>();
@@ -96,11 +97,21 @@ final class DirectWorld {
     private final Map<Integer, Set<EntityKey>> touched = new TreeMap<>();
     /** Whether a node may fail that has the last copy of a confirmed backup. */
     private final boolean                   losesAll;
+    /** Whether an operator starts stopped regions again. */
+    private final boolean                   operator;
     int crossings;
     int takeovers;
     int cutOff;
     int deadSent;
     int stops;
+    /** Requests for a stop that the log refused when they came for the first time. */
+    int stopsRefused;
+    /** Stops of a region of whose backup a node has a copy after all. */
+    int stopsWithACopy;
+    /** Stopped regions that an operator started again. */
+    int startedAgain;
+    /** Regions that were taken over before they had a confirmed backup. */
+    int withoutBackup;
     int returns;
     /** Returns of a node that was taken over but not put out. */
     int returnsWithoutPutOut;
@@ -120,7 +131,12 @@ final class DirectWorld {
     }
 
     DirectWorld(int nodeCount, int regionsPerNode, int keep, long seed, Set<Rule> leftOut, boolean losesAll) {
+        this(nodeCount, regionsPerNode, keep, seed, leftOut, losesAll, false);
+    }
+
+    DirectWorld(int nodeCount, int regionsPerNode, int keep, long seed, Set<Rule> leftOut, boolean losesAll, boolean operator) {
         this.losesAll = losesAll;
+        this.operator = operator;
         this.keep = keep;
         this.leftOut = leftOut;
         this.random = new Random(seed);
@@ -139,8 +155,20 @@ final class DirectWorld {
         }
     }
 
-    /** Each region bears its first entities, and each node has a confirmed backup with them. */
+    /** Some nodes confirm a first backup, with nothing in it. The others may fail before they do. */
+    void beginWithSomeBackups() {
+        for (var n : List.copyOf(nodes.keySet())) {
+            if (random.nextInt(3) != 0) {
+                backup(n);
+                deliverBackup(n);
+                confirm(n);
+            }
+        }
+    }
+
+    /** Each node has a confirmed backup without entities, then each region bears its first, and then there is one with them. */
     void populate(int perRegion) {
+        backupAll();
         hosts.forEach((region, host) -> {
             var node = nodes.get(host);
             for (int i = 0; i < perRegion; i++) {
@@ -224,6 +252,7 @@ final class DirectWorld {
 
     /** False if the log refuses it. */
     boolean submit(LogEntry entry) {
+        var bare = head.regions().stream().filter(region -> head.base(region) == null).toList();
         var taken = head.apply(entry);
         if (taken) {
             switch (entry) {
@@ -233,9 +262,18 @@ final class DirectWorld {
                     out.remove(b.node());
                     returns++;
                 }
-                case Stop s -> stops += s.regions().size();
-                case TakeOver t -> takeovers++;
+                case Stop s -> {
+                    stops++;
+                    stopsWithACopy += nodes.values().stream().anyMatch(o -> o.kept(s.base()).isPresent()) ? 1 : 0;
+                }
+                case StartAgain s -> startedAgain++;
+                case TakeOver t -> {
+                    takeovers++;
+                    withoutBackup += (int) t.hosts().keySet().stream().filter(bare::contains).count();
+                }
             }
+        } else if (entry instanceof Stop s) {
+            stopsRefused += log.contains(s) ? 0 : 1;
         } else if (entry instanceof Confirm c) {
             refused++;
             if (c.image().run() < head.run(c.image().node()) && !log.contains(c)) {
@@ -254,7 +292,7 @@ final class DirectWorld {
     /** What the confirmed backup has may not get lost, nor come back if it is dead there. */
     private void note(Confirm c) {
         made.get(c.image()).regions().forEach((region, r) -> {
-            if (head.base(region).image().equals(c.image())) {
+            if (head.base(region) != null && head.base(region).image().equals(c.image())) {
                 saved.addAll(r.entities().keySet());
                 r.owed().forEach((crossing, owed) -> {
                     if (!owed.dead()) {
@@ -345,34 +383,75 @@ final class DirectWorld {
             return false;
         }
         var others = nodes.values().stream().filter(o -> o != nodes.get(n)).toList();
-        return losesAll || head.regions().stream().allMatch(region -> others.stream().anyMatch(o -> keeps(o, region)));
+        return losesAll || head.regions().stream().filter(region -> head.base(region) != null).allMatch(region -> others.stream().anyMatch(o -> keeps(o, region)));
     }
 
     private boolean keeps(DirectNode<String> node, int region) {
-        return node.kept(head.base(region).image()).isPresent();
+        return head.base(region) != null && node.kept(head.base(region).image()).isPresent();
     }
 
-    /** Stops the regions that a dead node had and whose confirmed backup nobody has any more. */
-    void stopLost() {
-        var lost = new TreeSet<Integer>();
-        for (var region : head.regions()) {
-            var host = nodes.get(head.host(region));
-            if (!head.stopped(region) && (host == null || !host.has(region)) && nodes.values().stream().noneMatch(o -> keeps(o, region))) {
-                lost.add(region);
-            }
+    /** The node asks everybody else for the backups that it wants. Those whose run is open say that they have no copy. */
+    void ask(int n) {
+        var node = nodes.get(n);
+        for (var image : node.wanted().keySet()) {
+            nodes.forEach((o, other) -> {
+                if (o != n && head.open(o) && other.kept(image).isEmpty()) {
+                    node.hasNoCopy(image, o, other.run());
+                }
+            });
         }
-        if (!lost.isEmpty()) {
-            submit(head.stopping(lost));
+    }
+
+    /** The entries by which the node asks for a stop of its regions whose backup is lost. */
+    List<Stop> stopping(int n) {
+        return head.regions().stream().map(nodes.get(n)::askToStop).flatMap(Optional::stream).toList();
+    }
+
+    /** Every node has read the log, looked for its backups and asked everybody. What is lost is stopped. */
+    void stopLost() {
+        readAll();
+        for (var n : nodes.keySet()) {
+            restore(n);
+            ask(n);
+            stopping(n).forEach(this::submit);
+        }
+        readAll();
+    }
+
+    /** The entry by which an operator starts the region again, if it is stopped, on this node. */
+    StartAgain startingAgain(int region, int host) {
+        return new StartAgain(region, head.epoch(region), head.base(region).image(), host);
+    }
+
+    /** An operator starts a stopped region if somebody has the backup. */
+    private void operate(boolean mayBeLate) {
+        for (var region : head.stopped()) {
+            var hosts = nodes.keySet().stream().filter(head::open).toList();
+            if (nodes.values().stream().anyMatch(o -> keeps(o, region)) && !hosts.isEmpty()) {
+                var entry = startingAgain(region, hosts.get(random.nextInt(hosts.size())));
+                if (mayBeLate && random.nextBoolean()) {
+                    late.add(entry);
+                } else {
+                    submit(entry);
+                }
+            }
         }
     }
 
     void restore(int n) {
+        restore(n, nodes.keySet());
+    }
+
+    private void restore(int n, Set<Integer> from) {
         var node = nodes.get(n);
-        node.wanted().forEach((name, keepers) -> {
-            for (var other : nodes.values()) {
-                other.kept(name).ifPresent(node::restore);
-            }
-        });
+        node.wanted().forEach((name, keepers) -> from.forEach(other -> nodes.get(other).kept(name).ifPresent(node::restore)));
+    }
+
+    /** Where an operator can put things right, a node that was put out answers only now and then. Elsewhere all do. */
+    private Set<Integer> thoseWhoAnswer() {
+        var those = new TreeSet<>(nodes.keySet());
+        those.removeIf(n -> operator && !head.open(n) && random.nextInt(6) != 0);
+        return those;
     }
 
     void startAll(int n) {
@@ -455,7 +534,26 @@ final class DirectWorld {
                 }
                 case 10, 11 -> read(n);
                 case 12 -> send(n);
-                case 13 -> restore(n);
+                case 13 -> {
+                    restore(n, thoseWhoAnswer());
+                    if (random.nextInt(3) != 0) {
+                        ask(n);
+                    } else {
+                        for (var stop : stopping(n)) {
+                            // At once, late, or both.
+                            var when = random.nextInt(3);
+                            if (when != 0) {
+                                late.add(stop);
+                            }
+                            if (when != 1) {
+                                submit(stop);
+                            }
+                        }
+                        if (operator && random.nextBoolean()) {
+                            restore(n); // now all answer
+                        }
+                    }
+                }
                 case 14 -> startAll(n);
                 case 15 -> {
                     if (crashes > 0 && random.nextInt(12) == 0 && spared(n)) {
@@ -464,14 +562,16 @@ final class DirectWorld {
                     }
                 }
                 case 16 -> {
-                    if (random.nextInt(15) == 0 && !out.contains(n) && nodes.keySet().stream().filter(o -> !out.contains(o)).count() > 2) {
+                    if (random.nextInt(operator ? 3 : 15) == 0 && !out.contains(n) && nodes.keySet().stream().filter(o -> !out.contains(o)).count() > 2) {
                         cutOff++;
                         takeOver(n);
                     }
                     all.stream().filter(d -> !nodes.containsKey(d) && !out.contains(d)).findFirst()
                        .ifPresent(d -> takeOver(d, !returning || random.nextBoolean()));
-                    stopLost();
-                    if (returns > 0 && random.nextInt(4) == 0) {
+                    if (operator && random.nextInt(4) == 0) {
+                        operate(true);
+                    }
+                    if ((returns > 0 || operator) && !log.isEmpty() && random.nextInt(4) == 0) {
                         // Somebody submits an entry a second time, or late.
                         submit(log.get(random.nextInt(log.size())));
                     }
@@ -560,8 +660,14 @@ final class DirectWorld {
                     takeOver(d);
                 }
             }
+            while (!late.isEmpty()) {
+                submit(late.removeFirst());
+            }
             stopLost();
-            readAll();
+            if (operator) {
+                operate(false);
+                readAll();
+            }
             nodes.keySet().forEach(this::restore);
             nodes.keySet().forEach(this::send);
             while (!net.isEmpty()) {
@@ -578,12 +684,20 @@ final class DirectWorld {
     // What has to hold
 
     /**
+     * The regions in which the entities of the node count. As long as the log knows of no end of its run, its lease goes on, and
+     * nothing keeps it from running a region whose stop it has not read.
+     */
+    private Set<Integer> mayRun(int n) {
+        return head.open(n) ? head.regions() : head.regionsOf(n);
+    }
+
+    /**
      * At no time does an entity run twice, and it always has its own state. A keeper that is in the run that the log names has
      * the confirmed backup.
      */
     void check() {
         var where = new HashMap<EntityKey, String>();
-        nodes.forEach((n, node) -> head.regionsOf(n).forEach(region -> node.entities(region).forEach((entity, state) -> {
+        nodes.forEach((n, node) -> mayRun(n).forEach(region -> node.entities(region).forEach((entity, state) -> {
             var place = "region " + region + " on node " + n;
             var other = where.put(entity, place);
             if (other != null) {

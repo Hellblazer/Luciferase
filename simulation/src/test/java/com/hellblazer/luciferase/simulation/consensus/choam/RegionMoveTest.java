@@ -60,6 +60,7 @@ class RegionMoveTest {
             await(simulation, "the others to run all", () -> simulation.allRunWithout(4));
             simulation.restart(4, WAIT);
             assertEquals(Set.of(), regions(simulation, 4), "it has regions already");
+            awaitCaughtUp(simulation, 0, 4); // it opened its run in its own maps, maybe not yet in the other's
 
             var wanted = node(simulation, 0).fill(id(simulation, 4)); // another one is asked, and asks the rest
             assertEquals(48 / NODES, wanted.size());
@@ -68,6 +69,7 @@ class RegionMoveTest {
             await(simulation, "it to get them", () -> regions(simulation, 4).equals(wanted) && node(simulation, 4).open());
             log.info("{} regions came within {} ms", wanted.size(), (System.nanoTime() - from) / 1_000_000);
             await(simulation, "it to run entities", () -> !simulation.node(4).glance().running().isEmpty());
+            awaitCaughtUp(simulation, 0, 4);
             assertEquals(Set.of(), node(simulation, 0).fill(id(simulation, 4)), "it has its share");
             handovers(simulation, 50);
             assertAllRun(simulation);
@@ -178,6 +180,13 @@ class RegionMoveTest {
         assertTrue(OwnershipSimulation.await(WAIT, () -> condition.getAsBoolean() || !simulation.history().violations().isEmpty()),
                    () -> "Waited in vain for " + what + ": " + simulation.report() + simulation.cluster().states());
         simulation.requireSound();
+    }
+
+    /** Until the node has applied the log as far as the other one has now: each applies it in its own time. */
+    private static void awaitCaughtUp(OwnershipSimulation simulation, int index, int other) {
+        var height = simulation.node(other).glance().height();
+        await(simulation, "node " + index + " to apply the log up to height " + height,
+              () -> simulation.node(index).glance().height() >= height);
     }
 
     private static void handovers(OwnershipSimulation simulation, int more) {

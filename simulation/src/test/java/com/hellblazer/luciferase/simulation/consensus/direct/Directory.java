@@ -9,8 +9,8 @@ package com.hellblazer.luciferase.simulation.consensus.direct;
 
 import com.hellblazer.luciferase.simulation.consensus.direct.LogEntry.ComeBack;
 import com.hellblazer.luciferase.simulation.consensus.direct.LogEntry.Confirm;
-import com.hellblazer.luciferase.simulation.consensus.direct.LogEntry.GivenUp;
 import com.hellblazer.luciferase.simulation.consensus.direct.LogEntry.PutOut;
+import com.hellblazer.luciferase.simulation.consensus.direct.LogEntry.StartAgain;
 import com.hellblazer.luciferase.simulation.consensus.direct.LogEntry.Stop;
 import com.hellblazer.luciferase.simulation.consensus.direct.LogEntry.TakeOver;
 
@@ -35,7 +35,8 @@ final class Directory {
     record Base(ImageName image, Map<Integer, Long> keepers, long epoch) {
     }
 
-    private record Region(int host, long epoch, Base base, boolean stopped) {
+    /** @param without the regions that had no confirmed backup when this one was given to its host */
+    private record Region(int host, long epoch, Base base, boolean stopped, Set<Integer> without) {
     }
 
     private final UUID                    world;
@@ -47,6 +48,8 @@ final class Directory {
     private final Map<Integer, Long>      runs      = new HashMap<>();
     /** Nodes whose run was ended by a takeover, and that have not begun another. */
     private final Set<Integer>            ended     = new HashSet<>();
+    /** The requests that are decided, of the present run of each node. */
+    private final Map<Integer, Set<Long>> decided   = new HashMap<>();
 
     /**
      * @param keep  how many keepers a backup names, as long as there are that many
@@ -56,15 +59,16 @@ final class Directory {
         this.world = world;
         this.keep = keep;
         this.nodes = Set.copyOf(nodes);
-        hosts.forEach((region, host) -> regions.put(region, new Region(host, 0, null, false)));
+        hosts.forEach((region, host) -> regions.put(region, new Region(host, 0, null, false, Set.of())));
     }
 
-    /** False if the entry is refused. Then nothing has changed. */
+    /** False if the entry is refused. Then nothing has changed, but that a request for a stop is decided. */
     boolean apply(LogEntry entry) {
         return switch (entry) {
             case Confirm c -> confirm(c);
             case TakeOver t -> takeOver(t);
             case Stop s -> stop(s);
+            case StartAgain s -> startAgain(s);
             case PutOut p -> nodes.contains(p.node()) && p.run() == run(p.node()) && out.add(p.node());
             case ComeBack b -> comeBack(b);
         };
@@ -95,6 +99,7 @@ final class Directory {
         runs.put(b.node(), b.run());
         out.remove(b.node());
         ended.remove(b.node());
+        decided.remove(b.node());
         return true;
     }
 
@@ -127,15 +132,16 @@ final class Directory {
         }
         for (var region : covered) {
             var r = regions.get(region);
-            regions.put(region, new Region(r.host, r.epoch, new Base(c.image(), Map.copyOf(c.keepers()), r.epoch), false));
+            regions.put(region, new Region(r.host, r.epoch, new Base(c.image(), Map.copyOf(c.keepers()), r.epoch), false,
+                                           r.without));
         }
         confirmed.put(c.image().node(), c.image());
         return true;
     }
 
     /**
-     * That a region has a confirmed backup is all that the log can check. Whether a keeper still has it, the new host finds
-     * out. If not, the region is stopped.
+     * The log knows which backup of a region is confirmed. Whether anybody still has it, the new host finds out. If not, it asks
+     * for a stop. A region that never had one begins empty with its new host, because nothing ran there.
      */
     private boolean takeOver(TakeOver t) {
         var lost = regionsOf(t.dead());
@@ -144,42 +150,66 @@ final class Directory {
         }
         for (var e : t.hosts().entrySet()) {
             var host = e.getValue();
-            if (!nodes.contains(host) || out.contains(host) || ended.contains(host) || host == t.dead() || regions.get(e.getKey()).base == null) {
+            if (!open(host) || host == t.dead()) {
                 return false;
             }
         }
-        t.hosts().forEach((region, host) -> regions.compute(region, (k, r) -> new Region(host, r.epoch + 1, r.base, false)));
+        var without = withoutBackup();
+        t.hosts().forEach((region, host) -> regions.compute(region, (k, r) -> new Region(host, r.epoch + 1, r.base, false, without)));
         ended.add(t.dead());
         return true;
     }
 
-    /** The entry that stops these regions as they stand here. */
-    Stop stopping(Set<Integer> these) {
-        var of = new TreeMap<Integer, GivenUp>();
-        these.forEach(region -> of.put(region, givenUp(regions.get(region))));
-        return new Stop(of);
+    private Set<Integer> withoutBackup() {
+        var of = new TreeSet<Integer>();
+        regions.forEach((region, r) -> {
+            if (r.base == null) {
+                of.add(region);
+            }
+        });
+        return Collections.unmodifiableSet(of);
     }
 
-    private static GivenUp givenUp(Region r) {
-        return new GivenUp(r.epoch, r.base == null ? null : r.base.image);
+    /** The node is there, and the log knows of no end of its present run. */
+    boolean open(int node) {
+        return nodes.contains(node) && !out.contains(node) && !ended.contains(node);
     }
 
     /**
-     * A region can be stopped if its host is out, or has taken it over and has no confirmed backup of it yet, and if the entry
-     * names it as it still stands.
+     * Whether the backup of the region counts as lost: each run is over in which a keeper confirmed it, and all others whose run
+     * is open have said in that run that they have no copy.
      */
+    boolean lost(int region, Map<Integer, Long> answered) {
+        var r = regions.get(region);
+        return recovering(region)
+               && r.base.keepers.entrySet().stream().noneMatch(k -> open(k.getKey()) && run(k.getKey()) == k.getValue())
+               && nodes.stream().filter(n -> n != r.host && open(n)).allMatch(n -> Long.valueOf(run(n)).equals(answered.get(n)));
+    }
+
     private boolean stop(Stop s) {
-        if (s.regions().isEmpty() || !regions.keySet().containsAll(s.regions().keySet())) {
+        if (!open(s.host()) || s.run() != run(s.host()) || !decided.computeIfAbsent(s.host(), k -> new HashSet<>()).add(s.request())) {
             return false;
         }
-        for (var region : s.regions().keySet()) {
-            var r = regions.get(region);
-            if (r.stopped || !s.regions().get(region).equals(givenUp(r)) || !(out.contains(r.host) || recovering(region))) {
-                return false;
-            }
+        var r = regions.get(s.region());
+        if (r == null || r.host != s.host() || r.epoch != s.epoch() || !lost(s.region(), s.answered()) || !r.base.image.equals(s.base())) {
+            return false;
         }
-        s.regions().keySet().forEach(region -> regions.compute(region, (k, r) -> new Region(r.host, r.epoch, r.base, true)));
+        regions.put(s.region(), new Region(r.host, r.epoch, r.base, true, r.without));
         return true;
+    }
+
+    private boolean startAgain(StartAgain s) {
+        var r = regions.get(s.region());
+        if (r == null || !r.stopped || r.epoch != s.epoch() || !r.base.image.equals(s.base()) || !open(s.host())) {
+            return false;
+        }
+        regions.put(s.region(), new Region(s.host(), r.epoch + 1, r.base, false, withoutBackup()));
+        return true;
+    }
+
+    /** Whether the other region had no confirmed backup when this one was given to its host. Then it had accepted nothing from it. */
+    boolean hadNoBackup(int region, int other) {
+        return regions.get(region).without.contains(other);
     }
 
     /** Without those that are stopped. */
