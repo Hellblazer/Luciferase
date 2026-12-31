@@ -1023,7 +1023,7 @@ region, is a question for him ("Replan of phase 3 for the owner").
 
 The evidence for the narrower rule is seven complete runs of the TLA+ model
 without a fault (luciferase.net, `stopped-regions.md` of 2026-12-31, sha256
-begins edbf02df, not in this repository). All have three regions, one entity,
+begins 8ec8812a, not in this repository). All have three regions, one entity,
 one keeper, numbered handovers and the wait inside a node. Three with two nodes
 lost, one takeover and one further backup had 168,566, 229,869 and 161,126
 states. Two regions on one node had 85,120, two takeovers 401,222, a node up to
@@ -1044,10 +1044,10 @@ restart entry, an old or repeated one runs an entity twice (`OpAny1`).
 Two complete runs add a further backup, the entity starting in region 2 and
 making one step of its own: `Op2C`, 6,522,285 states, with receipts in the
 confirming entry, and `OpRecC`, 6,917,718, with receipts that come at any
-later time. Runs of the restart with a save or a move of a region are
-not finished and prove nothing. Not covered by any complete run
-are a stop together with a move of a region or with a save, strict regions, and
-two entities.
+later time. With a move of a region the restart is complete
+too, under one more rule that is given below. The run of the restart with a
+save was not completed and proves nothing. Not covered by any complete run
+are a stop together with a save, strict regions, and two entities.
 
 A stop while the region is moving needs one more rule, which holds in the
 model and is not built. Without it the model ran an entity twice (luciferase.net, run `OpMove2C`, fault after 8,636,817 states;
@@ -1070,8 +1070,12 @@ match. With the rule the model's run is complete without a fault (10,928,511
 states: three nodes, three regions, one entity, one keeper, one move of a
 region, one crash, one node cut off, one stop, nodes at most one entry behind,
 no further backup and no save). The stop entry is not built, and moves of
-regions are not built on direct handover. Still running: the restart with a
-move while the entity starts in region 1, and the restart with a save. The owner's decision on the stop rule is not touched by this; it
+regions are not built on direct handover. With the entity
+starting in region 1 it is complete too (`OpMove2A`, 6,824,292 states). The
+restart with a save is not complete: its run (`OpSave2C`) was stopped at its
+time limit after 24.6 million states, without a fault and with 7.7 million
+still to look at. It proves nothing, and is not started again while the work
+on saves rests. The owner's decision on the stop rule is not touched by this; it
 concerns later work on moves, not the first code with fixed regions.
 
 What the log and the backups must hold for both, and what the operator does, is
