@@ -53,6 +53,11 @@ publication, keeper recovery and operator restart belong to later phases.
 
 ## Measure
 
+The real-time engineering target is 2,000 agents per controller. Keep
+10,000 agents per controller as a stress test. Falling behind at that
+load does not block distributed experiments. The short local samples
+do not establish sustained real-time capacity or change the D9 demo gate.
+
 After the reactor install, run the following through the lab scheduler.
 
 ```sh
