@@ -37,6 +37,21 @@ class MeshSolidsChoicesTest {
         }
     }
 
+    /**
+     * A region the triangles do not settle is an overlap only when the evidence for that is 1.5 times the evidence for a
+     * gap. This mesh, a blob whose inner faces are given once, is read rightly so and wrongly with 1.2 or less.
+     */
+    @Test
+    void overlapMustOutweighGapByHalfAsMuchAgain() {
+        var c = SolidFixtures.further("once-blob", 690);
+        var solids = MeshSolids.of(c.mesh());
+        for (var p : c.ask()) {
+            if (solids.distance(p) > c.clear()) {
+                assertThat(solids.inside(p)).as("at %s", p).isEqualTo(c.solid().test(p));
+            }
+        }
+    }
+
     /** A hollow that lies wholly in two overlapping solids is a hollow in both. */
     @Test
     void hollowInTwoOverlappingSolidsIsAHollowInBoth() {
