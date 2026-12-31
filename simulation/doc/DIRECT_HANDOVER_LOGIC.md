@@ -20,9 +20,9 @@ A real-time world with fixed regions, whose nodes read the log in order, and who
 receivers keep nothing that they have not accepted.
 
 An entity that has just come waits until a confirmed backup has its arrival, before it
-may go on to another region. **Inside a node it waits as well. That is the form that
-was checked first, and a known cost. It is not the decided behaviour**, and it has to be
-decided before a node ships with it.
+may go on to another region. **Inside a node it waits as well. That is the form chosen for
+the first node code, and a known cost.** The wait there is taken out later if a replay
+shows that it matters.
 
 `DirectNode.mayHandOver` is where an entity waits, but not the only place that builds on
 it. To exempt crossings inside a node, these have to change together:
