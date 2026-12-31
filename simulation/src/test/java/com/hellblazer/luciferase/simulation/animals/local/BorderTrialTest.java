@@ -35,7 +35,7 @@ class BorderTrialTest {
         return a;
     }
 
-    private static void views(BorderTrial<String> a,long time) {
+    private static List<Sighting> views(BorderTrial<String> a,long time) {
         var history = a.history();
         var last=history.getLast();
         var ghost = new DatedView(GRID,50);
@@ -45,10 +45,12 @@ class BorderTrialTest {
         var expected = PartitionReference.read(history,time,0,START,10,Set.of());
         assertEquals(expected,a.local(START,10));
         assertEquals(A,last.owner());
+        return ghost.observe(time,START,10,Set.of());
     }
 
     @Test void turningHomeWithinSlackCancelsDeparture() throws Exception {
-        try (var a=source(); var b=domain(B)) {
+        try (var a=domain(A); var b=domain(B)) {
+            a.start(ID,new Leg(START,OUT,0,300,0,LEG.frame()),"payload");
             a.turn(75,BACK,100);
             a.through(70);
             views(a,70);
@@ -97,6 +99,7 @@ class BorderTrialTest {
             a.through(70);
             copy.restore(a.image());
             assertEquals(a.state(),copy.state());
+            assertEquals(a.image().pending(),copy.image().pending());
             views(copy,70);
             copy.through(125);
             a.through(125);
@@ -117,6 +120,11 @@ class BorderTrialTest {
             assertEquals("payload",packet.payload());
             assertEquals(List.of(0L,10L),packet.work().stream().map(Work::delay).toList());
             var before = a.trace();
+            assertEquals(1,views(a,100).size());
+            a.through(149);
+            assertEquals(1,views(a,149).size());
+            a.through(150);
+            assertTrue(views(a,150).isEmpty());
             assertTrue(a.retry().isEmpty());
             a.clock.advance(500);
             assertSame(packet,a.retry().orElseThrow());
@@ -150,6 +158,7 @@ class BorderTrialTest {
             assertEquals(List.of(100L),b.times("accept"));
             assertEquals(List.of(100L),b.times("work 40"));
             assertEquals(List.of(110L),b.times("work 41"));
+            assertEquals(PartitionReference.read(b.history(),110,0,START,10,Set.of()),b.local(START,10));
             assertEquals(LEG.at(110),b.local(START,10).getFirst().position());
             assertTrue(a.owed().isPresent());
             assertEquals(List.of("accept","work 40","work 41"),b.trace().stream().map(Step::action).toList());
@@ -177,9 +186,38 @@ class BorderTrialTest {
             assertFalse(b.accept(packet));
             assertTrue(c.accept(packet));
             c.through(101);
+            views(a,101);
+            assertEquals(PartitionReference.read(c.history(),101,0,START,10,Set.of()),c.local(START,10));
             assertEquals(List.of(91L),a.times("depart"));
             assertEquals(List.of(91L),c.times("accept"));
             assertTrue(b.trace().isEmpty());
+        }
+    }
+
+    @Test void restoredMarginFiresAndReleasesExactlyOnePacket() throws Exception {
+        try (var a=source(); var copy=domain(A)) {
+            a.through(70);
+            copy.restore(a.image());
+            assertEquals(a.image().pending(),copy.image().pending());
+            a.through(150);
+            copy.through(150);
+            assertEquals(100,copy.owed().orElseThrow().cut());
+            assertEquals(a.owed(),copy.owed());
+            assertEquals(a.trace(),copy.trace());
+            assertEquals(List.of(100L),copy.times("depart"));
+        }
+    }
+
+    @Test void newTurnsDoNotReuseTheCarriedOccurrence() throws Exception {
+        try (var a=source(); var b=domain(B)) {
+            a.turn(150,OUT,20);
+            a.through(100);
+            assertTrue(b.accept(a.owed().orElseThrow()));
+            b.through(101);
+            b.turn(120,OUT,30);
+            b.turn(130,OUT,30);
+            b.through(151);
+            assertEquals(List.of(120L,130L,150L),b.times("turn"));
         }
     }
 

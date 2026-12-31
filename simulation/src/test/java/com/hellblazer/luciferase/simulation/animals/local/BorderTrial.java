@@ -20,10 +20,12 @@ import com.hellblazer.primeMover.api.SimulationException;
  */
 final class BorderTrial<T> implements AutoCloseable {
     enum Phase { INSTALL, MARGIN, CELL, TURN, WORK }
-    record Action(Phase phase,long version,Vec3 velocity,long duration) {}
+    record Action(Phase phase,long version,Vec3 velocity,long duration) {
+        boolean prediction() { return phase==Phase.CELL || phase==Phase.MARGIN; }
+    }
     record Step(long time,long region,long id,String action) {}
     record Work(long delay,Key key,Action action) {}
-    record Packet<T>(long id,long number,long from,long to,long cut,Vec3 ending,Leg leg,T payload,List<Work> work) {
+    record Packet<T>(long id,long number,long serial,long from,long to,long cut,Vec3 ending,Leg leg,T payload,List<Work> work) {
         Packet { work = List.copyOf(work); }
     }
     record Image<T>(long time,long id,long serial,T payload,MotionIndex.State state,List<Item<Action>> pending,
@@ -109,7 +111,7 @@ final class BorderTrial<T> implements AutoCloseable {
     }
 
     private void cancelPredictions() {
-        for (var item : agenda.pending()) if (item.payload().version()!=0) agenda.cancel(item.key());
+        for (var item : agenda.pending()) if (item.payload().prediction()) agenda.cancel(item.key());
     }
 
     private void predict() {
@@ -150,7 +152,7 @@ final class BorderTrial<T> implements AutoCloseable {
             }
             if (!live()) return;
             var leg=state().leg();
-            if (action.version()!=0 && leg.version()!=action.version()) continue;
+            if (action.prediction() && leg.version()!=action.version()) continue;
             switch (action.phase()) {
                 case MARGIN -> {
                     long to = region.owner().applyAsLong(grid.key(leg.at(now())));
@@ -192,7 +194,7 @@ final class BorderTrial<T> implements AutoCloseable {
                 work.add(new Work(item.time()-now(),item.key(),item.payload()));
             if (!agenda.cancel(item.key())) throw new IllegalStateException("Uncancelled wake");
         }
-        var packet=new Packet<>(id,2,region.id(),to,now(),ending,state().leg(),payload,work);
+        var packet=new Packet<>(id,2,serial,region.id(),to,now(),ending,state().leg(),payload,work);
         publish(null);
         index.remove(key());
         lastSend=clock.currentTimeMillis();
@@ -206,7 +208,7 @@ final class BorderTrial<T> implements AutoCloseable {
             throw new IllegalStateException("Invalid reservation");
         var point=state().leg().at(now());
         var leg=new Leg(point,new Vec3(0,0,0),due,due,1,state().leg().frame());
-        reservation=new Packet<>(child,1,region.id(),region.owner().applyAsLong(grid.key(point)),
+        reservation=new Packet<>(child,1,0,region.id(),region.owner().applyAsLong(grid.key(point)),
                                  due,point,leg,value,List.of());
         record("reserve");
         return reservation;
@@ -218,6 +220,7 @@ final class BorderTrial<T> implements AutoCloseable {
             || !packet.ending().equals(packet.leg().at(packet.cut())) || !owns(grid.key(packet.ending()))) return false;
         arriving=packet;
         id=packet.id();
+        serial=packet.serial();
         payload=packet.payload();
         // This trial has no confirmation channel. Further departures must wait.
         open=false;
