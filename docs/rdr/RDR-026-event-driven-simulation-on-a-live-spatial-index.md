@@ -501,9 +501,11 @@ image. Use the evidence in that image, even after another takeover.
 If the evidence is absent or stale, wait and report the dependency.
 This exception never starts Q or discharges work owed to it.
 
-Use each region's inherited base where applicable. A block height alone
-is valid only if capture includes the entire block. Otherwise preserve
-the position within it. Never substitute the current host's progress.
+Use each region's inherited base where applicable. At capture, record
+each region's confirmed base by node, run and backup name within the
+same world incarnation. Omit stopped Q's report only if the entry for Q
+in R's selected image names exactly the base bound to Q's Stop. Neither
+block height nor the current host's progress establishes this.
 
 Only an operator may initiate Q's restart through the Delos log, from
 the exact confirmed image named by Stop. A reappearing copy alone
