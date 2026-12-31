@@ -109,6 +109,30 @@ class MeshSolidsTest {
     }
 
     @Test
+    void eachOfManyHollowsInOneSolidIsAHollow() {
+        var mesh = new Mesh().box(0, 0, 0, 12, 12, 12);
+        for (var x = 0; x < 6; x++) {
+            for (var y = 0; y < 6; y++) {
+                for (var z = 0; z < 6; z++) {
+                    mesh.box(2 * x + .5, 2 * y + .5, 2 * z + .5, 2 * x + 1.5, 2 * y + 1.5, 2 * z + 1.5);
+                }
+            }
+        }
+        var solids = MeshSolids.of(mesh.data());
+        assertThat(solids.fallback()).isEqualTo(MeshSolids.Fallback.NONE);
+        for (var x = 0; x < 6; x++) {
+            for (var y = 0; y < 6; y++) {
+                for (var z = 0; z < 6; z++) {
+                    var in = new Point3d(2 * x + 1.1, 2 * y + .9, 2 * z + 1.2);
+                    assertThat(solids.inside(in)).as("in the hollow at %s", in).isFalse();
+                    var wall = new Point3d(2 * x + .2, 2 * y + .9, 2 * z + 1.2);
+                    assertThat(solids.inside(wall)).as("in the wall at %s", wall).isTrue();
+                }
+            }
+        }
+    }
+
+    @Test
     void distanceIsToTheNearestTriangleOfTheMeshAsGiven() {
         var r = new Random(17);
         var cases = List.of(SolidFixtures.randomBoxes(3), SolidFixtures.further("fins-12", 2),

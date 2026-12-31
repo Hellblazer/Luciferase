@@ -38,8 +38,9 @@ public final class MeshSolids {
     /** The solid bodies, each by its box. */
     private final int[]      solids;
     private final Boxes      reach;
-    /** By body: the hollows in it. */
+    /** By body: the hollows in it, and a search over their boxes, or nothing for a body with none. */
     private final int[][]    within;
+    private final Boxes[]    hollows;
     /** The triangles as given, nine doubles each, and a search over them. */
     private final double[][] given;
     private final Boxes      nearby;
@@ -73,6 +74,7 @@ public final class MeshSolids {
         if (built == null) {
             solids = new int[0];
             within = new int[0][];
+            hollows = new Boxes[0];
             reach = null;
             return;
         }
@@ -101,15 +103,27 @@ public final class MeshSolids {
         }
         solids = found.toArray();
         within = Arrays.stream(holes).map(IntList::toArray).toArray(int[][]::new);
+        hollows = new Boxes[bodies.size()];
         var from = new double[solids.length][];
         var to = new double[solids.length][];
         for (var i = 0; i < solids.length; i++) {
-            from[i] = bodies.get(solids[i]).low;
-            to[i] = bodies.get(solids[i]).high;
-            bodies.get(solids[i]).ready();
-            for (var hole : within[solids[i]]) {
-                bodies.get(hole).ready();
+            var b = solids[i];
+            from[i] = bodies.get(b).low;
+            to[i] = bodies.get(b).high;
+            bodies.get(b).ready();
+            var held = within[b];
+            if (held.length == 0) {
+                continue;
             }
+            var lows = new double[held.length][];
+            var highs = new double[held.length][];
+            for (var h = 0; h < held.length; h++) {
+                var hole = bodies.get(held[h]);
+                hole.ready();
+                lows[h] = hole.low;
+                highs[h] = hole.high;
+            }
+            hollows[b] = new Boxes(lows, highs);
         }
         reach = new Boxes(from, to);
     }
@@ -169,15 +183,23 @@ public final class MeshSolids {
             if (r == body.outer || !cells.solid(b, r)) {
                 continue;
             }
-            var carved = false;
-            for (var hole : within[b]) {
-                var h = cells.bodies.get(hole);
-                if (h.region(p) != h.outer) {
-                    carved = true;
-                    break;
-                }
+            if (!inHollow(b, p)) {
+                return true;
             }
-            if (!carved) {
+        }
+        return false;
+    }
+
+    /** Whether the point is in one of the hollows of a body. */
+    private boolean inHollow(int b, double[] p) {
+        if (hollows[b] == null) {
+            return false;
+        }
+        var near = new IntList();
+        hollows[b].meeting(p, p, near::add);
+        for (var x = 0; x < near.size(); x++) {
+            var hole = cells.bodies.get(within[b][near.get(x)]);
+            if (hole.region(p) != hole.outer) {
                 return true;
             }
         }
