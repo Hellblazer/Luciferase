@@ -159,9 +159,11 @@ public record Batch(int format, BatchId id, boolean padding, List<PlacementEntry
                 throw new IllegalArgumentException("a seed of a direct world without the world's name: " + id);
             }
         } else if (!regions.keepers().isEmpty() || regions.arrivals().stream().anyMatch(a -> a.tick() != 0)
-                   || world != null || !regions.stops().isEmpty() || !regions.restarts().isEmpty()) {
+                   || world != null || !regions.stops().isEmpty() || !regions.restarts().isEmpty()
+                   || !regions.unopened().isEmpty()) {
             throw new IllegalArgumentException(
-            "only the log of a direct world names keepers, backups, worlds, stops and restarts: " + id);
+            "only the log of a direct world names keepers, backups, worlds, stops, restarts and nodes that never opened: "
+            + id);
         }
     }
 

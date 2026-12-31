@@ -16,9 +16,11 @@ import java.util.Objects;
  * @param takeovers closed runs whose regions go to others
  * @param stops     in a direct world, regions that the sender asks to have stopped
  * @param restarts  in a direct world, stopped regions that the operator has started again
+ * @param unopened  in a direct world, regions of nodes that never opened a run, which the operator gives to others
  */
 public record RegionItems(BackupName confirmed, Keepers keepers, List<RegionArrival> arrivals, RegionMove move,
-                          List<Takeover> takeovers, List<RegionStop> stops, List<RegionRestart> restarts) {
+                          List<Takeover> takeovers, List<RegionStop> stops, List<RegionRestart> restarts,
+                          List<UnopenedTakeover> unopened) {
 
     public static final RegionItems NONE = new RegionItems(null, List.of(), null, List.of());
 
@@ -31,6 +33,13 @@ public record RegionItems(BackupName confirmed, Keepers keepers, List<RegionArri
         takeovers = List.copyOf(takeovers);
         stops = List.copyOf(stops);
         restarts = List.copyOf(restarts);
+        unopened = List.copyOf(unopened);
+    }
+
+    /** With no region of a node that never opened a run. */
+    public RegionItems(BackupName confirmed, Keepers keepers, List<RegionArrival> arrivals, RegionMove move,
+                       List<Takeover> takeovers, List<RegionStop> stops, List<RegionRestart> restarts) {
+        this(confirmed, keepers, arrivals, move, takeovers, stops, restarts, List.of());
     }
 
     /** With no stop and no restart. */

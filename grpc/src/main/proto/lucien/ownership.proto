@@ -226,6 +226,14 @@ message RegionRestartRecord {
     MemberDigest target = 4;
 }
 
+// Format 7: on the operator's command a region of a node that never opened a run goes to another node.
+message UnopenedTakeoverRecord {
+    BubbleId region = 1;
+    MemberDigest absent = 2;
+    uint64 epoch = 3;
+    MemberDigest target = 4;
+}
+
 message RegionItemsRecord {
     BackupRecord confirmed = 1;
     repeated RegionEpoch arrivals = 2;
@@ -234,6 +242,7 @@ message RegionItemsRecord {
     repeated KeeperRecord keepers = 5;      // format 7: who keeps `confirmed`
     repeated RegionStopRecord stops = 6;    // format 7
     repeated RegionRestartRecord restarts = 7;  // format 7
+    repeated UnopenedTakeoverRecord unopened = 8;   // format 7
 }
 
 message ConfirmedBackup {

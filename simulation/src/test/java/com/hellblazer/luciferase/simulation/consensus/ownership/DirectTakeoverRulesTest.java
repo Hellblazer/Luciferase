@@ -27,6 +27,8 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.UnaryOperator;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import static com.hellblazer.luciferase.simulation.consensus.ownership.ApplyResult.RegionSkipReason.*;
 import static com.hellblazer.luciferase.simulation.consensus.ownership.World.*;
@@ -44,6 +46,7 @@ class DirectTakeoverRulesTest {
     private static final long   RUN_A = 10, RUN_B = 20, RUN_C = 30, RUN_D = 50, RUN_P = 40;
     private static final Digest D = World.digest("D");
     private static final UUID   A1 = new UUID(0, 1), A2 = new UUID(0, 2), B1 = new UUID(0, 3), C1 = new UUID(0, 4);
+    private static final UUID   C2 = new UUID(0, 5);
     private static final UUID   WORLD = new UUID(0x5eed, 1);
 
     private final OwnershipMaps maps = new OwnershipMaps(WorldKind.DIRECT);
@@ -802,7 +805,8 @@ class DirectTakeoverRulesTest {
 
     /**
      * A node that the seed places and that never opens a run cannot be put out, and a takeover of a closed run cannot
-     * name its regions. The maps say which those are. The operator's takeover that RDR-027 has for them is not built.
+     * name its regions. The maps say which those are, and the operator's items below name them (RDR-027, "Takeover
+     * before a node opens its first run").
      */
     @Test
     void theRegionsOfANodeThatNeverOpenedAreSaidAndTakenOverByNobody() {
@@ -814,6 +818,326 @@ class DirectTakeoverRulesTest {
         assertSkipped(takeOver(B, take), RUN_OPEN);
         open(C, RUN_C, false, List.of());
         assertEquals(List.of(), maps.placement().unopened());
+    }
+
+    /** C never opens: the seed gives it C1 and C2. A seeds and opens first, then the others that are named. */
+    private void startWithoutC(Digest... others) {
+        var seed = new ArrayList<>(regions());
+        seed.add(new PlacementEntry(C2, cell(5), C));
+        open(A, RUN_A, false, seed);
+        for (var node : others) {
+            open(node, firstRun(node), node.equals(P), List.of());
+        }
+    }
+
+    private static RegionItems givingAway(UnopenedTakeover... items) {
+        return new RegionItems(null, Keepers.NONE, List.of(), null, List.of(), List.of(), List.of(), List.of(items));
+    }
+
+    /** The item of the region that C never took up, as the maps have it now. */
+    private UnopenedTakeover ofC(UUID region, Digest target) {
+        return new UnopenedTakeover(region, C, hosting(region).epoch(), target);
+    }
+
+    private RunRule.NodeView view(Digest node) {
+        long run = maps.ownership().node(node).map(n -> n.run()).orElse(0L);
+        return new RunRule.NodeView(true, node, maps,
+                                    new Outbox(run, 1, maps.applications(), List.of(), List.of()),
+                                    new HandoverStates(node), new RegionStates(node), Set.of(), true);
+    }
+
+    /** The nodes that may run the region, by what the maps hold alone. */
+    private List<Digest> runners(UUID region) {
+        return Stream.of(A, B, C, D, P)
+                                      .filter(node -> RunRule.hosts(region, view(node))
+                                                      && view(node).regions().has(region, hosting(region)))
+                                      .toList();
+    }
+
+    private void assertAwaitsFirstBackupAt(UUID region, Digest host, long epoch) {
+        assertEquals(host, entryNode(region));
+        assertEquals(epoch, hosting(region).epoch());
+        assertEquals(SourceRun.of(run(host)), hosting(region).run());
+        assertTrue(hosting(region).awaited().isNoBackupYet());
+        assertEquals(Optional.empty(), maps.base(region));
+        assertEquals(List.of(), runners(region), "nothing runs there before the first confirmation");
+    }
+
+    private void assertStillOfC(UUID region) {
+        assertEquals(C, entryNode(region));
+        assertEquals(1, hosting(region).epoch());
+    }
+
+    @Test
+    void silenceAloneDoesNotTakeAnythingFromANodeThatNeverOpened() {
+        startWithoutC(B, D);
+        var silent = new Silent(C, RUN_C, 1);
+        apply(batch(A, RUN_A, RegionItems.NONE, silent));
+        apply(batch(B, RUN_B, RegionItems.NONE, silent));
+        apply(batch(D, RUN_D, RegionItems.NONE, new Silent(C, RUN_C, 1, true)));
+        assertFalse(maps.ownership().isEvicted(C));
+        for (var region : List.of(C1, C2)) {
+            assertStillOfC(region);
+            assertTrue(hosting(region).run().run().isEmpty());
+        }
+        assertEquals(List.of(), Takeovers.due(A, maps));
+        assertNull(command(B, opened(B), List.of(), Set.of()).newBatch(), "no item unless commanded");
+    }
+
+    @Test
+    void theOperatorsItemsGiveEachRegionToItsNewHostWhichAwaitsItsFirstBackup() {
+        startWithoutC(B, D);
+        var result = say(A, givingAway(ofC(C1, B), ofC(C2, D)));
+        assertTaken(result);
+        assertEquals(List.of(C1, C2), result.regions().stream().map(ApplyResult.RegionChange::region).toList());
+        assertAwaitsFirstBackupAt(C1, B, 2);
+        assertAwaitsFirstBackupAt(C2, D, 2);
+        assertEquals(List.of(), maps.placement().unopened());
+
+        settle(B, 1, C1);
+        assertEquals(List.of(B), runners(C1), "its new host, and no other");
+        assertEquals(List.of(), runners(C2));
+    }
+
+    @Test
+    void anOpeningBeforeTheItemsKeepsTheRegions() {
+        startWithoutC(B, D);
+        var items = givingAway(ofC(C1, B), ofC(C2, D));
+        open(C, RUN_C, false, List.of());
+        assertSkipped(say(A, items), NOT_UNOPENED, NOT_UNOPENED);
+        for (var region : List.of(C1, C2)) {
+            assertStillOfC(region);
+            assertEquals(SourceRun.of(RUN_C), hosting(region).run());
+        }
+    }
+
+    @Test
+    void anOpeningAfterTheItemsHasNoneOfTheRegionsAndCanStillBeGivenOne() {
+        startWithoutC(B, D);
+        assertTaken(say(A, givingAway(ofC(C1, B), ofC(C2, D))));
+        var seed = new ArrayList<>(regions());
+        seed.add(new PlacementEntry(C2, cell(5), C));
+        open(C, RUN_C, false, seed); // it carries the seed as it did before; the maps count and not the seed
+        assertEquals(List.of(), maps.placement().placedOn(C));
+        assertAwaitsFirstBackupAt(C1, B, 2);
+        assertAwaitsFirstBackupAt(C2, D, 2);
+
+        evict(D);
+        assertTaken(takeOver(A, takeover(D, RUN_D, C)));
+        assertAwaitsFirstBackupAt(C2, C, 3);
+    }
+
+    @Test
+    void anOpeningBetweenTwoBatchesKeepsWhatIsLeftAndGetsNothingBack() {
+        startWithoutC(B, D);
+        var second = ofC(C2, D);
+        assertTaken(say(A, givingAway(ofC(C1, B))));
+        open(C, RUN_C, false, List.of());
+        assertSkipped(say(A, givingAway(second)), NOT_UNOPENED);
+        assertAwaitsFirstBackupAt(C1, B, 2);
+        assertStillOfC(C2);
+        assertEquals(SourceRun.of(RUN_C), hosting(C2).run());
+        assertEquals(List.of(C2), maps.placement().placedOn(C).stream().map(PlacementEntry::bubble).toList());
+    }
+
+    @Test
+    void aRefusedItemSkipsOnlyItself() {
+        startWithoutC(B, D);
+        var good = ofC(C1, B);
+        var unknown = new UnopenedTakeover(new UUID(0, 9), C, 1, B);
+        var stale = new UnopenedTakeover(C2, C, 2, B);
+        var ofAnother = new UnopenedTakeover(C2, World.digest("E"), 1, B);
+        var result = say(A, givingAway(unknown, stale, good, ofAnother));
+        assertEquals(List.of(new ApplyResult.RegionSkipped(unknown, NOT_HOST),
+                             new ApplyResult.RegionSkipped(stale, NOT_HOST),
+                             new ApplyResult.RegionSkipped(ofAnother, NOT_HOST)), result.regionsSkipped());
+        assertEquals(List.of(C1), result.regions().stream().map(ApplyResult.RegionChange::region).toList());
+        assertAwaitsFirstBackupAt(C1, B, 2);
+        assertStillOfC(C2);
+    }
+
+    @Test
+    void aRepeatOfAnItemFailsAlsoThroughAnotherNode() {
+        startWithoutC(B, D);
+        var item = ofC(C1, B);
+        assertTaken(say(A, givingAway(item)));
+        assertSkipped(say(D, givingAway(item)), NOT_HOST);
+        assertAwaitsFirstBackupAt(C1, B, 2);
+    }
+
+    /** The submitter gets the region of a target that is not fit, and only if it is fit itself. */
+    @Test
+    void anItemWithATargetThatIsNotFitGoesToTheSubmitterIfThatOneIs() {
+        startWithoutC(B, D, P);
+        assertTaken(say(B, givingAway(ofC(C1, P))));
+        assertAwaitsFirstBackupAt(C1, B, 2);
+
+        evict(D);
+        assertSkipped(say(P, givingAway(ofC(C2, D))), TARGET_NOT_OPEN);
+        assertSkipped(say(P, givingAway(ofC(C2, C))), TARGET_NOT_OPEN);
+        assertStillOfC(C2);
+        assertTaken(say(A, givingAway(ofC(C2, C))));
+        assertAwaitsFirstBackupAt(C2, A, 2);
+    }
+
+    /**
+     * A new host that fails before its first confirmation left nothing: the region starts empty at the next one, and it
+     * owes no report to that takeover, which names it among those without a base.
+     */
+    @Test
+    void theNewHostMayFailBeforeItsFirstConfirmation() {
+        startWithoutC(B, D);
+        assertTaken(say(A, confirming(1, keptBy(B, RUN_B, D, RUN_D))));
+        assertTaken(arrive(A, A1, 1));
+        assertTaken(arrive(A, A2, 1));
+        assertTaken(say(A, givingAway(ofC(C1, A))));
+        evict(A);
+        assertTaken(takeOver(B, takeover(A, RUN_A, D)));
+        assertAwaitsFirstBackupAt(C1, D, 3);
+        assertEquals(Set.of(B1, C1, C2), hosting(A1).awaited().without(),
+                     "C1, which was given away and never confirmed, owes no report like the others without a base");
+    }
+
+    /** A region that was taken over or stopped has a base: no such item takes it, whatever node it names. */
+    @Test
+    void anItemTakesNoRegionThatHasABase() {
+        takenByD();
+        var held = new UnopenedTakeover(A1, D, hosting(A1).epoch(), B);
+        assertSkipped(say(B, givingAway(held)), NOT_UNOPENED);
+        restartNode(B);
+        restartNode(C);
+        assertTaken(say(D, stopping(stopOf(A1))));
+        var before = hosting(A1);
+        var stopped = new UnopenedTakeover(A1, D, hosting(A1).epoch(), B);
+        assertSkipped(say(B, givingAway(stopped)), NOT_UNOPENED);
+        assertEquals(before, hosting(A1), "it stays stopped on its backup");
+    }
+
+    /** A direct world is loaded from no save: a seed that names one is refused whole, so no item meets a load. */
+    @Test
+    void thereIsNoLoadForAnItemToMeet() {
+        var seed = opening(A, RUN_A, false, regions());
+        var loading = new Batch(Batch.DIRECT_FORMAT, seed.id(), false, seed.placement(), World.digest("save"), null, 0,
+                                List.of(), List.of(), List.of(), List.of(), List.of(), RegionItems.NONE,
+                                Batch.Mark.NONE, 0, WORLD);
+        assertEquals(ApplyResult.Status.REFUSED, apply(loading).status());
+        assertFalse(maps.isLoading());
+        assertFalse(maps.placement().isSeeded());
+    }
+
+    private Batch givingAwayBoth() {
+        return batch(A, RUN_A, givingAway(new UnopenedTakeover(C1, C, 1, B), new UnopenedTakeover(C2, C, 1, D)));
+    }
+
+    @Test
+    void theItemsOfANodeThatNeverOpenedComeBackFromTheirBytes() {
+        var batch = givingAwayBoth();
+        assertEquals(batch, OwnershipCodec.decode(OwnershipCodec.encode(batch), WorldKind.DIRECT));
+    }
+
+    @Test
+    void anItemThatIsNotWholeDoesNotDecode() throws InvalidProtocolBufferException {
+        var batch = givingAwayBoth();
+        var item = BatchRecord.parseFrom(OwnershipCodec.encode(batch)).getRegions().getUnopened(0);
+        var broken = new LinkedHashMap<String, UnaryOperator<RegionItemsRecord.Builder>>();
+        broken.put("of no region", r -> r.setUnopened(0, item.toBuilder().clearRegion()));
+        broken.put("of no absent node", r -> r.setUnopened(0, item.toBuilder().clearAbsent()));
+        broken.put("to no node", r -> r.setUnopened(0, item.toBuilder().clearTarget()));
+        for (var one : broken.entrySet()) {
+            var bytes = regionsChanged(batch, one.getValue());
+            assertThrows(IllegalArgumentException.class, () -> OwnershipCodec.decode(bytes, WorldKind.DIRECT),
+                         one.getKey());
+        }
+    }
+
+    @Test
+    void noOpeningBatchAndNoLoggedBatchHoldsSuchAnItem() throws InvalidProtocolBufferException {
+        var batch = givingAwayBoth();
+        var record = BatchRecord.parseFrom(OwnershipCodec.encode(batch));
+        var first = record.toBuilder().setSequence(0).build().toByteArray();
+        assertThrows(IllegalArgumentException.class, () -> OwnershipCodec.decode(first, WorldKind.DIRECT));
+        var logged = new Batch(Batch.FORMAT, new BatchId(A, RUN_A, 1), false, List.of(), null, 0, List.of(), List.of(),
+                               List.of(), List.of(), List.of(), batch.regions(), 0);
+        var bytes = OwnershipCodec.encode(logged);
+        assertThrows(IllegalArgumentException.class, () -> OwnershipCodec.decode(bytes));
+        assertThrows(IllegalArgumentException.class, () -> new OwnershipMaps().apply(logged, 1));
+    }
+
+    // What a node submits on the operator's command.
+
+    private SubmitRule.Decision command(Digest node, Outbox outbox, List<Digest> absent, Set<BatchId> ended) {
+        return command(node, outbox, absent, ended, Set.of(A, B, C, D, P), 4);
+    }
+
+    private SubmitRule.Decision command(Digest node, Outbox outbox, List<Digest> absent, Set<BatchId> ended,
+                                        Set<Digest> members, int maxUndecided) {
+        var reporting = new Outbox(outbox.run(), outbox.nextSequence(), maps.applications(), outbox.undecided(),
+                                   outbox.heldRemovals());
+        var view = new RunRule.NodeView(true, node, maps, reporting, new HandoverStates(node), new RegionStates(node),
+                                        Set.of(), true);
+        return SubmitRule.decide(
+        new SubmitRule.Inputs(view, new CreatedEntities(new TestClock(1000L)).snapshot(), Map.of(), false, List.of(),
+                              null, outbox.run(), null, 1, List.of(), List.of(), new ArrayList<>(), null,
+                              RegionsToGive.Now.NOTHING, false, Batch.Mark.NONE, List.of(), ended, members, members,
+                              maxUndecided, 1, null, List.of(), List.of(), absent));
+    }
+
+    private static List<UnopenedTakeover> itemsOf(SubmitRule.Decision decision) {
+        return decision.newBatch().regions().unopened();
+    }
+
+    /** One batch, however small the size limit, as with a takeover; the new hosts are shared out as in one. */
+    @Test
+    void aNodeThatIsToldSubmitsOneItemForEachRegionStillPlacedOnTheAbsentNode() {
+        startWithoutC(B, D, P);
+        var decision = command(A, opened(A), List.of(C, C), Set.of());
+        var items = itemsOf(decision);
+        assertEquals(Set.of(C1, C2), items.stream().map(UnopenedTakeover::region).collect(Collectors.toSet()));
+        assertEquals(2, items.size());
+        assertTrue(items.stream().allMatch(i -> i.absent().equals(C) && i.epoch() == 1));
+        // A has two regions, B one, D none; P is a padding member and C has no run.
+        assertTrue(items.stream().allMatch(i -> i.target().equals(B) || i.target().equals(D)), items.toString());
+        assertTaken(apply(decision.newBatch()));
+        assertEquals(List.of(), maps.placement().unopened());
+        var held = Stream.of(A, B, D).mapToInt(node -> maps.placement().placedOn(node).size()).summaryStatistics();
+        assertEquals(5, held.getSum());
+        assertTrue(held.getMax() - held.getMin() <= 1, "as close to the same number as they can come: " + held);
+    }
+
+    @Test
+    void aNodeSharesTheRegionsOnlyAmongNodesThatItSees() {
+        startWithoutC(B, D);
+        var seen = Set.of(A, B, C);
+        var items = itemsOf(command(A, opened(A), List.of(C), Set.of(), seen, 4));
+        assertEquals(2, items.size());
+        assertTrue(items.stream().allMatch(i -> seen.contains(i.target()) && !i.target().equals(C)));
+
+        assertNull(command(A, opened(A), List.of(C), Set.of(), Set.of(C), 4).newBatch(), "nobody to give them to");
+    }
+
+    @Test
+    void anItemIsSubmittedOnceForARegionUntilTheLogHasDecidedIt() {
+        startWithoutC(B, D);
+        var first = command(A, opened(A), List.of(C), Set.of());
+        var again = command(A, first.outbox(), List.of(C), Set.of(first.newBatch().id()));
+        assertNull(again.newBatch());
+        assertEquals(List.of(first.newBatch()), again.submit(), "the same batch, not another");
+
+        // One region that a node of another run has given away meanwhile is not named again.
+        assertTaken(say(B, givingAway(ofC(C1, B))));
+        var later = command(D, opened(D), List.of(C), Set.of());
+        assertEquals(List.of(C2), itemsOf(later).stream().map(UnopenedTakeover::region).toList());
+    }
+
+    @Test
+    void thereIsNothingToSubmitForANodeThatHasOpenedOrAtTheLimit() {
+        startWithoutC(B, D);
+        var full = command(A, opened(A), List.of(C), Set.of(), Set.of(A, B, D), 0);
+        assertNull(full.newBatch());
+        assertEquals(2, full.refusals().atLimit());
+        assertNull(command(A, opened(A), List.of(B, D), Set.of()).newBatch(), "their regions have a run");
+        open(C, RUN_C, false, List.of());
+        assertNull(command(A, opened(A), List.of(C), Set.of()).newBatch());
     }
 
     // What no maps write.

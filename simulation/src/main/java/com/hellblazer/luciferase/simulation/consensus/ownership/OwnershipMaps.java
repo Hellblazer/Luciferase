@@ -35,7 +35,8 @@ import java.util.stream.Collectors;
  * keeps it, what each region can be started from ({@link #base}), which regions are stopped
  * ({@link PlacementMap#stopped}), the world's name ({@link #world}) and whether it stands. They have no saves: what asks
  * for one is refused ({@link ApplyResult.RegionSkipReason#NO_SAVE}). Only a direct world's log stops a region and has it
- * started again ({@link RegionStop}, {@link RegionRestart}).
+ * started again ({@link RegionStop}, {@link RegionRestart}), and gives away the regions of a node that never opened a run
+ * ({@link UnopenedTakeover}).
  * <p>
  * Not thread-safe, {@link #copy()} included: one thread applies, and a copy is taken between two blocks, on that thread
  * or under the lock that guards it. The {@link #height() height} travels with the maps and their copies, so that what is
@@ -451,6 +452,9 @@ public final class OwnershipMaps {
         for (var restart : items.restarts()) {
             applyRestart(restart, effects);
         }
+        for (var item : items.unopened()) {
+            applyUnopened(batch, item, effects);
+        }
     }
 
     /**
@@ -788,6 +792,35 @@ public final class OwnershipMaps {
             return;
         }
         give(restart.region(), restart.target(), was.stopped().owedNoReportBy(withoutBase()), effects);
+    }
+
+    /**
+     * RDR-027, "Takeover before a node opens its first run". The region is still placed on the absent node at the epoch
+     * that the item names and has no run: that node has opened none since the seed, because an opening gives its run to
+     * every region that is placed on the node. So nothing has run there and there is no base. A stopped region has no run
+     * either, but it has the backup that it was stopped on. The target, or else the sender, gets the region at the next
+     * epoch and waits for its first backup. The log cannot tell whether an operator asked: the node that submits sees to
+     * that.
+     * <p>
+     * No load can be under way: a seed of a direct world that names a save is refused.
+     */
+    private void applyUnopened(Batch batch, UnopenedTakeover item, Effects effects) {
+        var self = batch.id().node();
+        var was = placement.hosting(item.region()).orElse(null);
+        ApplyResult.RegionSkipReason reason = null;
+        if (was == null || !placement.get(item.region()).orElseThrow().node().equals(item.absent())
+            || was.epoch() != item.epoch()) {
+            reason = ApplyResult.RegionSkipReason.NOT_HOST;
+        } else if (was.isStopped() || was.run().run().isPresent()) {
+            reason = ApplyResult.RegionSkipReason.NOT_UNOPENED;
+        } else if (!mayHost(item.target()) && !mayHost(self)) {
+            reason = ApplyResult.RegionSkipReason.TARGET_NOT_OPEN;
+        }
+        if (reason != null) {
+            effects.skip(item, reason);
+            return;
+        }
+        give(item.region(), mayHost(item.target()) ? item.target() : self, Hosting.Wait.noBackupYet(), effects);
     }
 
     private static Hosting.Wait fromBackup(Takeover takeover, long epoch, long height) {

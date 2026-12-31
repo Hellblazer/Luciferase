@@ -450,6 +450,12 @@ public final class OwnershipCodec {
                                                                  .setEpoch(r.epoch())
                                                                  .setBase(baseName(r.base()))
                                                                  .setTarget(digest(r.target()))));
+        items.unopened()
+             .forEach(u -> record.addUnopened(UnopenedTakeoverRecord.newBuilder()
+                                                                    .setRegion(bubble(u.region()))
+                                                                    .setAbsent(digest(u.absent()))
+                                                                    .setEpoch(u.epoch())
+                                                                    .setTarget(digest(u.target()))));
         return record.build();
     }
 
@@ -475,6 +481,12 @@ public final class OwnershipCodec {
                                            "a restart with a part missing");
                                    return new RegionRestart(bubble(r.getRegion()), r.getEpoch(), baseName(r.getBase()),
                                                             digest(r.getTarget()));
+                               }).toList(),
+                               record.getUnopenedList().stream().map(u -> {
+                                   require(u.hasRegion() && u.hasAbsent() && u.hasTarget(),
+                                           "an item of a node that never opened with a part missing");
+                                   return new UnopenedTakeover(bubble(u.getRegion()), digest(u.getAbsent()),
+                                                               u.getEpoch(), digest(u.getTarget()));
                                }).toList());
     }
 

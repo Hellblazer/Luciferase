@@ -111,8 +111,8 @@ public final class PlacementMap {
 
     /**
      * The regions whose host the seed placed and that never opened a run, in identifier order. A {@link Takeover} names a
-     * closed run and such a node has none, so these regions stand until it opens one. RDR-027 lets an operator have them
-     * taken over; the maps have no entry for that yet.
+     * closed run and such a node has none, so these regions stand until it opens one or, in a direct world, until an
+     * operator has them given to others ({@link UnopenedTakeover}).
      */
     public List<UUID> unopened() {
         return hosting.entrySet()

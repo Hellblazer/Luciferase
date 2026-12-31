@@ -113,7 +113,10 @@ public record ApplyResult(Status status, List<Moved> moved, List<Removed> remove
     }
 
     public enum RegionSkipReason {
-        /** The region is not hosted by the sender's run at that epoch. */
+        /**
+         * The region is not hosted by the sender's run at that epoch. Of an {@link UnopenedTakeover}: it is not placed on
+         * the node that the item names, at that epoch.
+         */
         NOT_HOST,
         /** The sender still waits for the region's state. */
         AWAITED,
@@ -156,13 +159,18 @@ public record ApplyResult(Status status, List<Moved> moved, List<Removed> remove
         /** A stop that does not say of every other node with an open run that it has no copy. */
         UNANSWERED,
         /** A restart of a region that is not stopped at the epoch that it names. */
-        NOT_STOPPED
+        NOT_STOPPED,
+        /**
+         * An {@link UnopenedTakeover} of a region that has a run, so its host has opened one since, or that is stopped.
+         */
+        NOT_UNOPENED
     }
 
     /**
      * @param what the item, a {@link RegionMove}, a {@link RegionArrival}, a {@link Takeover}, a {@link Correction}; in
      *             a direct world also the {@link Confirmation}, the {@link RegionStop}, the {@link RegionRestart}, the
-     *             {@link Batch.Mark} whose save is refused, or the {@code Digest} of the save to load
+     *             {@link UnopenedTakeover}, the {@link Batch.Mark} whose save is refused, or the {@code Digest} of the
+     *             save to load
      */
     public record RegionSkipped(Object what, RegionSkipReason reason) {
     }
