@@ -11,8 +11,9 @@ import javax.vecmath.Vector3f;
  * The mesh against mesh rule of {@code main}, kept as it stood at a1afcf213 so that a later rule can be compared with it
  * on the same scenes, and so that the planted faults of the grader have a rule that does not change under them. The
  * bodies are copied from {@code CollisionDetector}; only the visibility of {@code meshVsMesh} is changed. Do not mend it:
- * it is the standard the others are measured by. {@link MeshContactBaselineTest} holds it to what the production code
- * answers.
+ * it is the standard the others are measured by. What it scores is recorded by {@link MeshContactBaselineTest};
+ * {@code MeshContactMainCopyTest} holds it to what the production code answers, for as long as that is still main's
+ * rule. It reads the meshes through {@code MeshShape} and its tree, which are not copied.
  */
 final class MainMeshContact {
 

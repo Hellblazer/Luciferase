@@ -1615,15 +1615,19 @@ final class MeshContactScenes {
         }
         var faces = new ArrayList<>(solid.faces());
         var corners = new ArrayList<>(solid.corners());
-        var hit = faces.get(other.index());
+        // where the damage is to one triangle, every other round of the five takes the one the body is pushed into
+        var contacted = index / 5 % 2 == 1 && index % 5 != 2 && index % 5 != 4;
+        var at = contacted ? face.index() : other.index();
+        var which = contacted ? "the contacted triangle" : "a triangle";
+        var hit = faces.get(at);
         String kind;
         switch (index % 5) {
             case 0 -> {
-                kind = "a triangle gone";
-                faces.remove(other.index());
+                kind = which + " gone";
+                faces.remove(at);
             }
             case 1 -> {
-                kind = "a triangle twice";
+                kind = which + " twice";
                 faces.add(hit);
             }
             case 2 -> {
@@ -1634,11 +1638,11 @@ final class MeshContactScenes {
                 }
             }
             case 3 -> {
-                kind = "a corner on an edge"; // split on one side of the edge only
+                kind = "a corner on an edge of " + which; // split on one side of the edge only
                 var mid = new Point3f(corners.get(hit[0]));
                 mid.interpolate(corners.get(hit[1]), 0.5f);
                 corners.add(mid);
-                faces.set(other.index(), new int[] { hit[0], corners.size() - 1, hit[2] });
+                faces.set(at, new int[] { hit[0], corners.size() - 1, hit[2] });
                 faces.add(new int[] { corners.size() - 1, hit[1], hit[2] });
             }
             default -> {
@@ -1646,7 +1650,7 @@ final class MeshContactScenes {
                 var own = new ArrayList<Point3f>();
                 var each = new ArrayList<int[]>();
                 for (var f : faces) {
-                    var at = own.size();
+                    var from = own.size();
                     for (var i : f) {
                         var c = new Point3f(corners.get(i));
                         c.x += random.nextInt(3) * Math.ulp(c.x) - Math.ulp(c.x);
@@ -1654,7 +1658,7 @@ final class MeshContactScenes {
                         c.z += random.nextInt(3) * Math.ulp(c.z) - Math.ulp(c.z);
                         own.add(c);
                     }
-                    each.add(new int[] { at, at + 1, at + 2 });
+                    each.add(new int[] { from, from + 1, from + 2 });
                 }
                 corners = own;
                 faces = each;

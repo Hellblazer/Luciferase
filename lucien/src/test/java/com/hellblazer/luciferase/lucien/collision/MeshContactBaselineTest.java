@@ -2,6 +2,9 @@
 package com.hellblazer.luciferase.lucien.collision;
 
 import com.hellblazer.luciferase.lucien.collision.CollisionShape.CollisionResult;
+import com.hellblazer.luciferase.lucien.collision.MeshContactGrader.Fate;
+import com.hellblazer.luciferase.lucien.collision.MeshContactGrader.Order;
+import com.hellblazer.luciferase.lucien.collision.MeshContactGrader.Rule;
 import com.hellblazer.luciferase.lucien.collision.MeshContactGrader.Score;
 import com.hellblazer.luciferase.lucien.collision.MeshContactScenes.Kind;
 import com.hellblazer.luciferase.lucien.collision.MeshContactScenes.Model;
@@ -11,33 +14,41 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
 
 import javax.vecmath.Point3f;
+import javax.vecmath.Vector3f;
 import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStreamReader;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Objects;
 import java.util.Random;
+import java.util.Set;
+import java.util.TreeMap;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * What the mesh against mesh contact of this build scores, over {@link MeshContactScenes} graded by
- * {@link MeshContactGrader}, against what is recorded in {@code mesh-contact-main-baseline.tsv}. The counts are exact:
- * a change to the contact shows here, and the record of {@code main} is what a later rule is compared with.
+ * What the mesh against mesh contact of {@code main} ({@link MainMeshContact}) scores over {@link MeshContactScenes}
+ * graded by {@link MeshContactGrader}, in both orders of the names, against what is recorded in
+ * {@code mesh-contact-main-baseline.tsv}. The counts are exact. A later rule is compared with {@code main} scene by
+ * scene ({@link MeshContactComparison}); the record is what {@code main} scored and does not follow the production code.
  * <p>
- * {@code -Dmeshcontact.shifts=n} grades {@code n} shifts of the seeds. Those past the three recorded are printed and
- * not asserted.
+ * A row is the kind, the sub-kind (where a kind is recorded by its sub-kinds, else {@code all}), the order, the shift
+ * and the numbers of a {@link Score}. For scenes sunk past their middle there are also the indices of those that
+ * {@code main} gets right.
  */
 @Timeout(60)
 class MeshContactBaselineTest {
 
-    private static final int[]  RECORDED = { 0, 1000, 2000 };
-    private static final String RECORD   = "mesh-contact-main-baseline.tsv";
+    private static final int[]       SHIFTS  = { 0, 1000, 2000 };
+    private static final String      RECORD  = "mesh-contact-main-baseline.tsv";
+    private static final Set<String> BY_SUB  = Set.of("floor and solids", "damaged solids", "past its middle");
+    private static final String      INDICES = "past its middle";
 
     static Stream<String> kinds() {
         return MeshContactScenes.KINDS.stream().map(Kind::name);
@@ -45,36 +56,37 @@ class MeshContactBaselineTest {
 
     @ParameterizedTest
     @MethodSource("kinds")
-    void theContactScoresAsRecorded(String name) {
+    void mainScoresAsRecorded(String name) {
         var kind = MeshContactScenes.KINDS.stream().filter(k -> k.name().equals(name)).findFirst().orElseThrow();
-        var differ = new int[1];
-        MeshContactGrader.Rule rule = (first, second) -> {
-            var result = first.collidesWith(second);
-            if (!same(result, MainMeshContact.meshVsMesh(first, second))) {
-                differ[0]++;
-            }
-            return result;
-        };
         var rows = new ArrayList<String>();
-        for (var i = 0; i < Math.max(RECORDED.length, Integer.getInteger("meshcontact.shifts", 0)); i++) {
-            var shift = i * 1000;
-            Score score = MeshContactGrader.grade(kind, shift, rule);
-            var row = name + "\t" + shift + "\t" + score.row().replace(' ', '\t');
-            System.out.println(row);
-            if (i < RECORDED.length) {
-                rows.add(row);
+        for (var order : Order.values()) {
+            var rule = order.of(MainMeshContact::meshVsMesh);
+            var orderName = order == Order.BODY_FIRST ? "body first" : "obstacle first";
+            for (var shift : SHIFTS) {
+                var scores = new TreeMap<String, Score>();
+                var right = new LinkedHashMap<String, List<String>>();
+                for (var index = 0; index < kind.count(); index++) {
+                    var scene = kind.scene(shift, index);
+                    var sub = BY_SUB.contains(name) ? scene.kind() : "all";
+                    var outcome = MeshContactGrader.grade(scene, kind.seed(shift, index), rule,
+                                                          scores.computeIfAbsent(sub, s -> new Score()));
+                    if (name.equals(INDICES)) {
+                        var of = right.computeIfAbsent(sub, s -> new ArrayList<>());
+                        if (outcome.fate() == Fate.RIGHT) {
+                            of.add(Integer.toString(index));
+                        }
+                    }
+                }
+                scores.forEach((sub, score) -> rows.add(String.join("\t", name, sub, orderName, "" + shift,
+                                                                    score.row().replace(' ', '\t'))));
+                right.forEach((sub, indices) -> rows.add(String.join("\t", name, "right " + sub, orderName,
+                                                                     "" + shift, String.join(",", indices))));
             }
         }
+        rows.forEach(System.out::println);
 
         assertEquals(String.join("\n", recorded(name + "\t")), String.join("\n", rows),
-                     "columns: kind shift " + Score.COLUMNS);
-        assertEquals(0, differ[0], "answers that are not those of the frozen copy of main");
-    }
-
-    private static boolean same(CollisionResult a, CollisionResult b) {
-        return a.collides == b.collides && Float.compare(a.penetrationDepth, b.penetrationDepth) == 0
-        && Objects.equals(a.contactPoint, b.contactPoint) && Objects.equals(a.normalFromFirst(), b.normalFromFirst())
-        && a.contactManifold.equals(b.contactManifold);
+                     "columns: kind sub-kind order shift " + Score.COLUMNS);
     }
 
     private static List<String> recorded(String start) {
@@ -87,64 +99,24 @@ class MeshContactBaselineTest {
         }
     }
 
-    // Corners that are no numbers: what is done with them is recorded, and nothing is said of what should be
+    // Corners that are no numbers: what main does with them is recorded, and nothing is said of what should be
 
-    private static final int BAD_SCENES = 40;
+    static final int BAD_SCENES  = 40;
+    static final int BAD_VARIANTS = 8;
 
-    /** A floor scene with one corner of the body or the floor, one that a triangle has or not, no number. */
-    @Test
-    void whatIsDoneWithCornersThatAreNoNumbers() {
+    /**
+     * The meshes of a floor scene with one corner no number, of the body or the floor (variant bit 1), one that a
+     * triangle has or one that none has (bit 2), NaN or infinite (bit 4).
+     */
+    static Model[] spoiled(int variant, int shift, int index) {
         var floor = MeshContactScenes.KINDS.getFirst();
-        var rows = new ArrayList<String>();
-        for (var variant = 0; variant < 8; variant++) {
-            var ofBody = (variant & 1) == 0;
-            var used = (variant & 2) == 0;
-            var infinite = (variant & 4) != 0;
-            var name = "bad vertex: " + (ofBody ? "body" : "floor") + (used ? " used " : " unused ")
-                       + (infinite ? "infinite" : "NaN");
-            for (var shift : RECORDED) {
-                // built, answered: threw building, threw answering, contact, contact of no number, no contact, and
-                // of those last, where the scene as it was has the body in the floor
-                var count = new int[6];
-                for (var index = 0; index < BAD_SCENES; index++) {
-                    var scene = floor.scene(shift, index);
-                    var random = MeshContactScenes.random(floor.seed(shift, index) * 8 + variant);
-                    var bad = infinite ? random.nextBoolean() ? Float.POSITIVE_INFINITY : Float.NEGATIVE_INFINITY
-                                       : Float.NaN;
-                    var body = ofBody ? spoiled(scene.body(), used, bad, random) : scene.body();
-                    var obstacle = ofBody ? scene.obstacle() : spoiled(scene.obstacle(), used, bad, random);
-                    var sunk = !scene.kind().equals("resting");
-                    MeshShape first;
-                    MeshShape second;
-                    try {
-                        first = body.mesh();
-                        second = obstacle.mesh();
-                    } catch (RuntimeException e) {
-                        count[0]++;
-                        continue;
-                    }
-                    try {
-                        var result = first.collidesWith(second);
-                        assertTrue(same(result, MainMeshContact.meshVsMesh(first, second)), name);
-                        if (!result.collides) {
-                            count[4]++;
-                            count[5] += sunk ? 1 : 0;
-                        } else if (finite(result)) {
-                            count[2]++;
-                        } else {
-                            count[3]++;
-                        }
-                    } catch (RuntimeException e) {
-                        count[1]++;
-                    }
-                }
-                rows.add(name + "\t" + shift + "\t" + count[0] + "\t" + count[1] + "\t" + count[2] + "\t" + count[3]
-                         + "\t" + count[4] + "\t" + count[5]);
-            }
-        }
-        rows.forEach(System.out::println);
-
-        assertEquals(String.join("\n", recorded("bad vertex:")), String.join("\n", rows));
+        var scene = floor.scene(shift, index);
+        var random = MeshContactScenes.random(floor.seed(shift, index) * BAD_VARIANTS + variant);
+        var bad = (variant & 4) != 0 ? random.nextBoolean() ? Float.POSITIVE_INFINITY : Float.NEGATIVE_INFINITY
+                                     : Float.NaN;
+        var used = (variant & 2) == 0;
+        return (variant & 1) == 0 ? new Model[] { spoiled(scene.body(), used, bad, random), scene.obstacle() }
+                                  : new Model[] { scene.body(), spoiled(scene.obstacle(), used, bad, random) };
     }
 
     private static Model spoiled(Model model, boolean used, float bad, Random random) {
@@ -164,10 +136,70 @@ class MeshContactBaselineTest {
         return new Model(corners, model.faces());
     }
 
-    private static boolean finite(CollisionResult result) {
-        var normal = result.contactNormal;
-        var point = result.contactPoint;
-        return Float.isFinite(result.penetrationDepth) && Float.isFinite(normal.x + normal.y + normal.z)
-        && Float.isFinite(point.x + point.y + point.z);
+    /**
+     * What a rule does with the spoiled scenes of one variant and shift: how many it threw building, threw answering,
+     * reported a contact, reported a contact with a part that is no number, reported none, and of those last, where the
+     * scene as it was has the body in the floor.
+     */
+    private static int[] count(Rule rule, int variant, int shift) {
+        var floor = MeshContactScenes.KINDS.getFirst();
+        var count = new int[6];
+        for (var index = 0; index < BAD_SCENES; index++) {
+            var models = spoiled(variant, shift, index);
+            MeshShape first;
+            MeshShape second;
+            try {
+                first = models[0].mesh();
+                second = models[1].mesh();
+            } catch (RuntimeException e) {
+                count[0]++;
+                continue;
+            }
+            try {
+                var result = rule.apply(first, second);
+                if (!result.collides) {
+                    count[4]++;
+                    count[5] += floor.scene(shift, index).kind().equals("resting") ? 0 : 1;
+                } else if (MeshContactGrader.finite(result)) {
+                    count[2]++;
+                } else {
+                    count[3]++;
+                }
+            } catch (RuntimeException e) {
+                count[1]++;
+            }
+        }
+        return count;
+    }
+
+    @Test
+    void whatMainDoesWithCornersThatAreNoNumbersIsAsRecorded() {
+        var rows = new ArrayList<String>();
+        for (var variant = 0; variant < BAD_VARIANTS; variant++) {
+            var name = "bad vertex: " + ((variant & 1) == 0 ? "body" : "floor") + ((variant & 2) == 0 ? " used "
+                                                                                                      : " unused ")
+                       + ((variant & 4) != 0 ? "infinite" : "NaN");
+            for (var shift : SHIFTS) {
+                var row = new StringBuilder(name).append('\t').append(shift);
+                for (var n : count(MainMeshContact::meshVsMesh, variant, shift)) {
+                    row.append('\t').append(n);
+                }
+                rows.add(row.toString());
+            }
+        }
+        rows.forEach(System.out::println);
+
+        assertEquals(String.join("\n", recorded("bad vertex:")), String.join("\n", rows));
+    }
+
+    /** The count of contacts with a part that is no number can be other than nought: such a contact is counted so. */
+    @Test
+    void aContactThatIsNoNumberIsCountedAsOne() {
+        var none = new Point3f(Float.NaN, 0, 0);
+        var count = count((first, second) -> CollisionResult.collision(none, new Vector3f(0, 1, 0), 1), 0,
+                          0);
+
+        assertEquals(BAD_SCENES, count[3]);
+        assertTrue(count[2] == 0 && count[4] == 0);
     }
 }

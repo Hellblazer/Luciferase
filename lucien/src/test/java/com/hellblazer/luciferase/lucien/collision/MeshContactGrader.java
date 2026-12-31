@@ -74,6 +74,30 @@ final class MeshContactGrader {
     interface Rule extends BiFunction<MeshShape, MeshShape, CollisionResult> {
     }
 
+    /**
+     * The order in which a rule is given the names of the two meshes. The grader names the body first; a rule taken
+     * obstacle first is asked with the names the other way round and its normal turned back.
+     */
+    enum Order {
+        BODY_FIRST, OBSTACLE_FIRST;
+
+        Rule of(Rule rule) {
+            if (this == BODY_FIRST) {
+                return rule;
+            }
+            return (first, second) -> {
+                var result = rule.apply(second, first);
+                if (!result.collides) {
+                    return result;
+                }
+                var normal = result.normalFromFirst();
+                normal.negate();
+                return CollisionResult.collision(result.contactPoint, normal, result.penetrationDepth,
+                                                 result.contactManifold);
+            };
+        }
+    }
+
     /** The counts a rule can be faulted on. Each has a planted fault that raises it. */
     enum Check {
         THREW(s -> s.threw), NON_FINITE(s -> s.nonFinite), TUNNELLED(s -> s.tunnelled),
