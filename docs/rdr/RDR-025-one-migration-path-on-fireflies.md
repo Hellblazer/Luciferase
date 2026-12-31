@@ -3516,8 +3516,10 @@ Built on 2026-12-29, in `format` 4 (phase 5, step 2). The sections before "Many 
   of its own earlier runs. The log skips a second takeover of one run.
 - *An operator's command* is a silent entry that evicts at once, without a second
   member, and a takeover with the one receiver that he names. It works on a node
-  that has opened a run. The regions that a seed gives to a node that never opened
-  one stay where they are.
+  that has opened a run. As built, the regions that a seed gives to a node that
+  never opened one stay where they are. With direct handover an operator can
+  give them away ("A node that never opens a run", under the decisions of
+  2026-12-31).
 - *The last host's state counts.* An entity can come to a region that its host is
   about to give away: the move is decided before the region's, and the host learns
   of both later. It takes up the entity's state and runs it, and the region goes
@@ -7285,8 +7287,60 @@ stay as they were. RDR-027 has the three since `9cccafcb2`. That a load is
 excepted from the first is in this document, and in RDR-027 since
 `47ff530c9`.
 
+A nineteenth is on a node that never opens a run: "yes, let's go with the
+operator-initiated takeover." He gave it to the author of RDR-027, which has the
+rule since `2500b8c21` ("Takeover before a node opens its first run"). The case
+came from the review of the first increment. In a world started without a save
+the seed places regions on a node. If that node never opens a run, the log has
+no run to end, so nothing can put the node out, and its regions keep a host
+that never runs them.
+
+- *Only an operator starts it.* Nothing in the log tells a late node from one
+  that never comes, and no time limit does it for him. The node enforces this:
+  the log sees which run submitted an entry and cannot see who asked for it.
+- *The entry.* The node that gets the command submits one takeover item for
+  each region still placed on the absent node, in one batch if they fit. An
+  item names the region, the absent node, the region's epoch and the new host.
+  The item is the record in the log; there is no further kind of entry. If the
+  submitter fails first, the operator tells another node. A repeat fails on the
+  epoch.
+- *What the log checks when it applies an item.* The world is the same. The
+  region still has the absent node as its host, at the epoch named, with no run
+  and no confirmed or inherited base. The new host has an open run and is no
+  padding member; if it is not fit, the submitter gets the region under the
+  same conditions, as with a takeover today. An item that fails a check is
+  refused alone, and the operator is told the outcome of each.
+- *The effect.* The region goes to the new host at the next epoch and waits for
+  its first backup. It starts empty, without reports, and owes none to a
+  takeover or an operator's restart whose entry comes before its first
+  confirmation. Nothing runs there before that confirmation, and running still
+  needs the lease.
+- *The absent node after all.* If it opens before an item, the region has a run
+  and the item is refused. If it opens after, it opens with the regions that
+  the maps still place on it and no others: an opening never goes by the seed.
+  Between two batches it keeps what is left. With none left it runs nothing in
+  this world, since the first code moves no region, and it can still keep
+  backups for others.
+- *Not during a load*, and not for a run that failed: those have their own
+  rules.
+
+The model's author checked the two orders of the opening and the item: complete
+without a fault in 224,812 states, with any delay in reading the log
+(`never-opened.md`, `2697a9e0`). Two nodes run the region if the absent node
+goes by the seed. An accepted entity's region goes to another node if the
+opening gives back what was given away, or if the log checks neither the run
+nor the epoch. The model has one such region and one entity. The condition on
+the new host, the batch and who submits follow from the design and are not
+modelled; neither are a later failure, several regions, or a load.
+
+In the first code the log's check and the effect come with the takeover entry
+of a direct world (second increment), and the operator's command with the
+increment that brings the operator's commands to the node (seventh). Until
+then the maps can say which regions are placed on a node that never opened a
+run, and they are reported.
+
 Everything in this document on direct handover beyond D4's two sentences and
-these eighteen decisions is this document's or agreed among the authors. He
+these nineteen decisions is this document's or agreed among the authors. He
 accepted the amendment as a whole. This document does not take that as a
 decision on each point, and what it marks as proposed stays a proposal. The
 points that were sent to him for information are part of that, except where a
@@ -7714,3 +7768,10 @@ because the owner decides on them.
   operator's marks *stop* and *go on*, and the identity of the world. During a
   load a region without a confirmed backup is filled from the save and not
   started empty. No code changes with it.
+- 2026-12-31: Amended for the owner's decision on a node that never opens a run
+  (the nineteenth of that day): an operator can give its seeded regions to
+  other nodes, which start them empty; the log decides each item. RDR-027 has
+  the rule since `2500b8c21`. Added: who starts it, the entry, what the log
+  checks, the effect, the absent node opening before, after and between
+  batches, what the model shows, and the increments that build it. No code
+  changes with it.
