@@ -29,18 +29,18 @@ final class LocalSave {
         .build();
 
     private record Save(String format, long crc32c, Inventory inventory) {}
-    private record Inventory(Grid grid, long seed, Ecology rules, long reaction, long time, double margin,
-                             List<Body> bodies, List<Long> retired, List<Birth> reserved, List<Long> delivered,
+    private record Inventory(Grid grid, long seed, Ecology rules, long reaction, long time,
+                             List<Body> bodies, List<Long> retired, SortedMap<Long,Long> retiredAttempts, List<Birth> reserved, List<Long> delivered,
                              List<Outcome> outcomes, List<Input> inputs, List<Item<Action>> pending,
                              EnumMap<Type,Long> counts, long cancellations, long predictions, long meals,
                              boolean tracing, int peak) {}
     private record Outcome(Attempt attempt, boolean won, boolean settled) {}
     private record Body(long id, Kind kind, MotionIndex.State state, Energy energy, long decisions, long checks,
-                        long nextBirth, long attempts, long track, long serial, long lastCheck, boolean armed,
+                        long nextBirth, long attempts, long track, long serial, long lastCheck, boolean armed, double margin,
                         EnumMap<Type,Key> timers) {
         Body(LocalWorld w, Agent a) {
             this(a.id, a.kind, w.state(a.id), a.energy, a.decisions, a.checks, a.nextBirth, a.attempts, a.track,
-                 a.serial, a.lastCheck, a.armed, a.timers);
+                 a.serial, a.lastCheck, a.armed, a.margin, a.timers);
         }
 
         void restore(LocalWorld w) throws IOException {
@@ -59,8 +59,11 @@ final class LocalSave {
             a.serial = serial;
             a.lastCheck = lastCheck;
             a.armed = armed;
+            a.margin = margin;
             a.timers.putAll(timers);
-            w.index.restore(new LongEntityID(id), state, w.time, w.margin);
+            if (state.holding()!=state.geometric())
+                require(kind==Kind.OTHER && margin>0 && LocalWorld.withinBand(w.grid,state,state.leg(),w.time,margin), "blocked leg");
+            w.index.restore(new LongEntityID(id), state, w.time, margin);
         }
     }
 
@@ -69,8 +72,8 @@ final class LocalSave {
         var outcomes = w.results.keySet().stream()
             .sorted(Comparator.comparingLong(Attempt::hunter).thenComparingLong(Attempt::ordinal))
             .map(a -> new Outcome(a, w.results.get(a), w.settled.contains(a))).toList();
-        var data = new Inventory(w.grid, w.seed, w.rules, w.reaction, w.time, w.margin, bodies,
-                                 List.copyOf(w.retired), w.reservations(), List.copyOf(w.delivered),
+        var data = new Inventory(w.grid, w.seed, w.rules, w.reaction, w.time, bodies,
+                                 List.copyOf(w.retired), new TreeMap<>(w.retiredAttempts), w.reservations(), List.copyOf(w.delivered),
                                  outcomes, w.inputs, w.pending(), w.counts, w.cancellations, w.predictions,
                                  w.meals, w.tracing, w.agenda.peak());
         return JSON.writeValueAsBytes(new Save(FORMAT, checksum(data), data));
@@ -102,8 +105,6 @@ final class LocalSave {
     }
 
     private static void restore(LocalWorld w, Inventory data) throws IOException {
-        require(Double.isFinite(data.margin) && data.margin >= 0, "margin");
-        w.margin = data.margin;
         w.cancellations = data.cancellations;
         w.predictions = data.predictions;
         w.meals = data.meals;
@@ -111,6 +112,10 @@ final class LocalSave {
         w.counts.putAll(data.counts);
         w.inputs.addAll(data.inputs);
         for (long id : data.retired) require(id > 0 && w.retired.add(id), "retired ID");
+        for (var pair : data.retiredAttempts.entrySet()) {
+            require(w.retired.contains(pair.getKey()) && pair.getValue()>0, "retired hunter");
+            w.retiredAttempts.put(pair.getKey(),pair.getValue());
+        }
         for (var body : data.bodies) body.restore(w);
         for (var a : w.agents.values()) {
             if (a.track == 0) continue;
@@ -141,6 +146,14 @@ final class LocalSave {
         var timers = new HashMap<Key,Item<Action>>();
         var deliveries = new HashSet<Birth>();
         var replies = new HashSet<Attempt>();
+        var issued = new HashMap<>(w.retiredAttempts);
+        for (var a : w.agents.values()) {
+            if (a.attempts>0) {
+                require(a.kind==Kind.HUNTER,"attempt owner");
+                issued.put(a.id,a.attempts);
+            }
+        }
+        var attempts = new HashSet<>(w.results.keySet());
         var commands = new HashMap<Key,Input>();
         long previous = 0;
         for (var input : w.inputs) {
@@ -175,6 +188,7 @@ final class LocalSave {
                 }
                 case STRIKE -> {
                     var a = action.attempt();
+                    attempts.add(a);
                     require(a.point() != null && a.prey() == item.target() && a.due() == item.time(), "strike");
                 }
                 case RESULT -> {
@@ -197,6 +211,15 @@ final class LocalSave {
                 }
             }
         }
+        // Retries share the same attempt. Each issued ordinal needs an original strike or outcome.
+        var seen = new HashMap<Long,Set<Long>>();
+        for (var a : attempts) {
+            require(a.ordinal()>0 && a.ordinal()<=issued.getOrDefault(a.hunter(),0L)
+                    && (w.alive(a.prey()) || w.retired.contains(a.prey()))
+                    && seen.computeIfAbsent(a.hunter(), k -> new HashSet<>()).add(a.ordinal()), "invalid attempt");
+        }
+        for (var pair : issued.entrySet())
+            require(seen.getOrDefault(pair.getKey(),Set.of()).size()==pair.getValue(), "missing strike");
         require(commands.isEmpty() && deliveries.size() == w.reserved.size()
                 && replies.size() + w.settled.size() == w.results.size(), "missing delivery");
         for (var a : w.agents.values()) {

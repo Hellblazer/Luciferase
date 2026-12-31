@@ -77,6 +77,27 @@ class LocalSaveTest {
         }
     }
 
+    @Test void missingStrikeIsDetectedEvenAfterHunterDeath() throws Exception {
+        for (boolean retired : new boolean[]{false,true}) {
+            try (var w=world(Behaviour.demo())) {
+                w.add(1,Kind.HUNTER,P,0);
+                w.add(2,Kind.PREY,P,0);
+                w.command(1,1,1,new Decision(null,0,0,2));
+                if (retired) w.die(1,2);
+                w.runThrough(3);
+                var strike=w.pending().stream().filter(i -> i.payload().type()==Type.STRIKE)
+                            .findFirst().orElseThrow();
+                try (var copy=LocalWorld.load(w.save())) {
+                    copy.runThrough(102);
+                    assertFalse(copy.alive(2));
+                }
+                assertTrue(w.agenda.cancel(strike.key()));
+                var broken=w.save();
+                assertThrows(IOException.class,()->LocalWorld.load(broken));
+            }
+        }
+    }
+
     @Test void rejectsDamagedAndIncompleteInventories() throws Exception {
         try (var w = world(Behaviour.demo())) {
             w.add(1, Kind.HUNTER, P, 1);

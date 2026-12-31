@@ -45,6 +45,36 @@ class LocalReplayTest {
         }
     }
 
+    @Test void latePlayerUsesCompletedCutAndReplayPreservesOriginalDate() throws Exception {
+        try (var stalled=scene(); var fast=scene(); var replay=scene(); var changed=scene()) {
+            var old = stalled.frame();
+            stalled.runThrough(40);
+            for (int i=1;i<=40;i++) {
+                fast.runThrough(i);
+                assertEquals(i,fast.frame().time());
+            }
+            for (var w : List.of(stalled,fast)) {
+                w.submitPlayer(17,5,1,go);
+                w.submitPlayer(18,41,1,new Decision(new Vec3(-1,0,0),50,0,0));
+                w.runThrough(80);
+            }
+            var input = stalled.inputs().getFirst();
+            assertEquals(0,old.time());
+            assertEquals(40,input.admitted());
+            assertEquals(5,input.requested());
+            assertEquals(41,input.due());
+            assertEquals(36,input.skew());
+            replay.replay(stalled.inputs(),80);
+            assertEquals(2,stalled.count(LocalWorld.Type.COMMAND));
+            assertEquals(stalled.inputs(),replay.inputs());
+            assertEquals(stalled.trace(),fast.trace());
+            assertEquals(stalled.trace(),replay.trace());
+            assertEquals(stalled.frame(),replay.frame());
+            changed.replay(List.of(input),80);
+            assertNotEquals(stalled.trace(),changed.trace());
+        }
+    }
+
     @Test void loadRebuildsPendingInputOnce() throws Exception {
         try (var w=scene()) {
             w.command(1,10,1,go);
@@ -73,6 +103,30 @@ class LocalReplayTest {
                 copy.runThrough(500);
                 assertEquals(16.5,copy.position(1).x());
                 assertTrue(copy.pending().isEmpty());
+            }
+        }
+    }
+
+    @Test void blockedBodyKeepsDecisionRejectsOutwardPushAndCanReturn() throws Exception {
+        try (var w=new LocalWorld(grid,17,Ecology.DEFAULT,Behaviour.demo())) {
+            w.add(1,Kind.OTHER,here,300);
+            w.push(1,10,1,go.velocity(),400);
+            w.push(2,161,1,go.velocity(),100);
+            w.push(3,200,1,new Vec3(-10,0,0),80);
+            w.runThrough(160);
+            long source = grid.key(here);
+            w.hold(1,source,.5);
+            try (var copy=LocalWorld.load(w.save())) {
+                copy.runThrough(171);
+                assertEquals(16.5,copy.position(1).x());
+                assertEquals(source,copy.state(1).holding());
+                try (var again=LocalWorld.load(copy.save())) {
+                    again.runThrough(280);
+                    assertEquals(15.7,again.position(1).x(),1e-9);
+                    assertEquals(source,again.state(1).geometric());
+                    again.runThrough(300);
+                    assertEquals(1,again.count(LocalWorld.Type.DECIDE));
+                }
             }
         }
     }

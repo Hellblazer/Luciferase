@@ -40,6 +40,7 @@ public final class LocalWorld implements AutoCloseable {
         final Set<Long> followers = new TreeSet<>();
         Energy energy;
         long decisions, checks, nextBirth, attempts, track, serial, lastCheck = -1;
+        double margin;
         boolean armed = true;
         Agent(long id, Kind kind) { this.id = id; this.kind = kind; }
     }
@@ -54,6 +55,7 @@ public final class LocalWorld implements AutoCloseable {
     final NavigableMap<Long,Agent> agents = new TreeMap<>();
     final Map<Attempt,Boolean> results = new HashMap<>();
     final Set<Attempt> settled = new HashSet<>();
+    final Map<Long,Long> retiredAttempts = new TreeMap<>();
     final Set<Long> retired = new TreeSet<>();
     final Map<Long,Birth> reserved = new TreeMap<>();
     final Set<Long> delivered = new TreeSet<>();
@@ -98,10 +100,13 @@ public final class LocalWorld implements AutoCloseable {
             Objects.requireNonNull(source);
             Objects.requireNonNull(detail);
             boolean command = source==Source.COMMAND || source==Source.PUSH;
-            if (admitted<0 || command!=(decision!=null) || (command ? due<=admitted : due!=admitted)
+            if (admitted<0 || command!=(decision!=null)
+                || command && (!detail.isEmpty() || skew<0 || skew>due || skew>0 && due!=admitted+1) || (command ? due<=admitted : due!=admitted)
                 || (source==Source.MODE && !Set.of("strict","real-time").contains(detail)))
                 throw new IllegalArgumentException("Invalid local input");
         }
+        /** Command skew is the delay from the requested to the effective date. */
+        public long requested() { return decision == null ? due : due - skew; }
     }
 
     public record Frame(long time,List<Seen> agents,long births,long meals) {
@@ -109,7 +114,6 @@ public final class LocalWorld implements AutoCloseable {
     }
 
     final List<Input> inputs = new ArrayList<>();
-    double margin;
 
     public synchronized Frame frame() {
         var view = agents.values().stream().map(a -> new Seen(a.id,a.kind,at(a.id))).toList();
@@ -147,7 +151,7 @@ public final class LocalWorld implements AutoCloseable {
             if (input.admitted()>time) runThrough(input.admitted());
             if (input.decision()!=null) {
                 var type = input.source()==Source.PUSH ? Type.PUSH : Type.COMMAND;
-                external(input.sequence(),input.due(),input.target(),type,input.decision());
+                external(input.sequence(),input.due(),input.target(),type,input.decision(),input.skew());
             } else inputs.add(input);
         }
         runThrough(through);
@@ -162,10 +166,11 @@ public final class LocalWorld implements AutoCloseable {
             || grid.distance(point,holding)>limit || holding==grid.key(point))
             throw new IllegalArgumentException("Expected an isolated body inside the band");
         var stopped = new Leg(point,STILL,time,time,old.version()+1,old.frame());
-        for (var type : List.copyOf(a.timers.keySet())) cancel(a,type);
+        cancel(a,Type.CROSS);
+        cancel(a,Type.END);
         index.remove(key(id));
         index.restore(key(id),new MotionIndex.State(stopped,grid.key(point),holding),time,limit);
-        margin = Math.max(margin,limit);
+        a.margin = limit;
     }
 
     /** First decision delay 0 selects input-only rest. */
@@ -214,20 +219,27 @@ public final class LocalWorld implements AutoCloseable {
     }
 
     public synchronized void command(long sequence,long when,long id,Decision decision) {
-        external(sequence,when,id,Type.COMMAND,decision);
+        external(sequence,when,id,Type.COMMAND,decision,0);
     }
 
     public synchronized void push(long sequence,long when,long id,Vec3 velocity,long duration) {
-        external(sequence,when,id,Type.PUSH,new Decision(velocity,duration,0,0));
+        external(sequence,when,id,Type.PUSH,new Decision(velocity,duration,0,0),0);
     }
 
-    private void external(long sequence,long when,long id,Type type,Decision decision) {
+    /** A player may be looking at a stale frame. Never reopen an already resolved instant. */
+    public synchronized void submitPlayer(long sequence,long requested,long id,Decision decision) {
+        if (requested<0) throw new IllegalArgumentException("Negative command date");
+        long effective = Math.max(Math.addExact(time,1),requested);
+        external(sequence,effective,id,Type.COMMAND,decision,effective-requested);
+    }
+
+    private void external(long sequence,long when,long id,Type type,Decision decision,long skew) {
         var source = type==Type.COMMAND ? Source.COMMAND : Source.PUSH;
         if (inputs.stream().anyMatch(x -> x.source()==source && x.sequence()==sequence))
             throw new IllegalArgumentException("Duplicate input");
         if (decision.duration()<0 || decision.nextDelay()<0 || type==Type.PUSH && decision.velocity()==null)
             throw new IllegalArgumentException("Bad input");
-        var input = new Input(time,when,sequence,id,source,decision,"",0);
+        var input = new Input(time,when,sequence,id,source,decision,"",skew);
         var action = new Action(type,0,decision,null,null,false,null);
         agenda.submit(new Item<>(when,type.ordinal(),id,new Key(0,type.ordinal(),sequence),action));
         inputs.add(input);
@@ -309,6 +321,7 @@ public final class LocalWorld implements AutoCloseable {
         switch (action.type()) {
             case CROSS -> {
                 index.advance(key(id),time,k -> true,0);
+                a.margin = 0;
                 crossing(a);
             }
             case END -> replace(a,STILL,0);
@@ -374,6 +387,10 @@ public final class LocalWorld implements AutoCloseable {
         var old = leg(a.id);
         var next = grid.clip(new Leg(at(a.id),velocity,time,Math.addExact(time,duration),
                                       Math.incrementExact(old.version()),old.frame()));
+        // A held fixture may stop or turn home. It cannot enter a third cell or leave the band.
+        var state = index.state(key(a.id));
+        if (state.holding()!=state.geometric() && !withinBand(grid,state,next,time,a.margin))
+            next = new Leg(next.origin(),STILL,time,time,next.version(),next.frame());
         if (next.end()==time && !velocity.equals(STILL))
             next = new Leg(next.origin(),STILL,time,time,next.version(),next.frame());
         cancel(a,Type.CROSS);
@@ -387,6 +404,13 @@ public final class LocalWorld implements AutoCloseable {
         if (next.end()>time) timer(a,Type.END,next.end(),next.version());
         predict(a);
         for (long follower : a.followers) predict(agents.get(follower));
+    }
+
+    static boolean withinBand(Grid grid, MotionIndex.State state, Leg leg, long now, double limit) {
+        var exit = grid.firstExit(leg,now);
+        if (exit.isPresent()) return grid.key(leg.at(exit.getAsLong())) == state.holding();
+        // Distance to the source box is convex on this segment.
+        return grid.distance(leg.at(leg.end()),state.holding()) <= limit;
     }
 
     private void crossing(Agent a) {
@@ -493,6 +517,7 @@ public final class LocalWorld implements AutoCloseable {
         for (long id : List.copyOf(a.followers)) untrack(agents.get(id));
         for (var type : List.copyOf(a.timers.keySet())) cancel(a,type);
         agents.remove(a.id);
+        if (a.attempts>0) retiredAttempts.put(a.id,a.attempts);
         retired.add(a.id);
         index.remove(key(a.id));
     }

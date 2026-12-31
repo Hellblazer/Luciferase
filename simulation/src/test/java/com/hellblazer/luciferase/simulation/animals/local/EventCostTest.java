@@ -88,7 +88,7 @@ class EventCostTest {
     }
 
     private static void local(List<Start> initial, int side, Scene scene, String phase) throws Exception {
-        // Burst and boundary differ only in cell width (64 vs 16). Every animal turns at 50 ms.
+        // Burst and boundary differ only in cell width (64 vs 16). First decisions span 1–50 ms and repeat 50 ms later.
         boolean burst = scene == Scene.BURST || scene == Scene.BOUNDARY;
         Behaviour behaviour = burst ? view -> {
             double speed = view.self().kind() == Kind.PREY ? DemoScale.PREY_BURST : DemoScale.HUNTER_BURST;
@@ -118,8 +118,12 @@ class EventCostTest {
             if (scene == Scene.REST) {
                 assertEquals(20L * n, world.count(Type.CHECK));
                 assertEquals(0, world.count(Type.DECIDE));
+            } else if (burst) {
+                // The first newborn cannot decide before 101 ms. The fixture has no captures.
+                assertEquals(2L*n,world.count(Type.DECIDE));
+                assertEquals(2L*n,world.count(Type.CHECK));
             } else {
-                assertTrue(world.count(Type.DECIDE) > 0);
+                assertTrue(world.count(Type.DECIDE) >= n);
             }
             if (scene == Scene.BOUNDARY) assertTrue(world.count(Type.CROSS) > 0);
             long events = world.counts.values().stream().mapToLong(Long::longValue).sum();
