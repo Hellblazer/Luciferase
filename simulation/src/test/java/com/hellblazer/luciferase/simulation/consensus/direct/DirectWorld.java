@@ -243,7 +243,7 @@ final class DirectWorld {
             }
             var present = new TreeMap<>(c.keepers());
             present.replaceAll((keeper, run) -> head.run(keeper));
-            if (!head.covers(new Confirm(c.image(), present, c.epochs())).isEmpty()) {
+            if (!log.contains(c) && !head.covers(new Confirm(c.image(), present, c.epochs())).isEmpty()) {
                 refusedForAKeepersRun++;
             }
         }

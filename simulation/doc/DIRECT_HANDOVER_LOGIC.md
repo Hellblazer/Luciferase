@@ -64,7 +64,10 @@ from the return. Here the log learns that a run is over from a takeover, from th
 puts the node out, or from `ComeBack`, which is refused while the node has regions. So a
 keeper that has regions of its own and starts again still counts with its old answers until
 its regions are taken over. **The node code has to record the end of a run by itself, before
-the return.**
+the return.** Here a takeover can also come before the entry that puts the node out, while
+in RDR-025 that entry comes first. In between, the node counts towards the keepers that a
+backup has to name, but cannot be one. So with few nodes no backup is confirmed until it is
+put out. RDR-025 accepts that cost.
 
 **A region with no backup left is stopped.** The log knows only that a region has a
 confirmed backup, not whether anybody still has it. So the takeover is accepted, and the
@@ -129,7 +132,17 @@ again:
   empty.
 - It has to know that this `ComeBack` is its own. A process that starts again and lags
   behind the log can take the entry of an earlier process for its own. So the run has to be
-  unique to the process, or the process has to read past its own start first.
+  unique to the process, or the process has to read past its own start first. It also has to
+  be ordered, since the log takes only the run after the last one.
+
+And for a node that was taken over:
+
+- A `DirectNode` cannot see that a takeover has ended its run. One that lives has to learn
+  of it and start again, and something has to know that the entry that puts it out is still
+  owed.
+- A takeover that is refused has to be submitted again, also for a node that is out already
+  and still has regions. `DirectWorld` does that only for nodes that are not out. Until then
+  the log would take a stop of these regions.
 
 **One difference from the model:** a region that starts looks at all crossings in all
 reports for entities that have gone on and births that have happened. The model needs
@@ -161,12 +174,12 @@ without it.
 | It keeps every later one too, as long as the log may yet confirm it | `aKeeperKeepsEveryBackupThatMayStillBeConfirmed` |
 | A confirmation names each keeper with the run in which it answered (`NAMES_THE_RUN_THAT_ANSWERED`), and is refused if the log knows of a later one | `aConfirmationNamesTheRunsOfItsKeepers`, `aBackupIsNotConfirmedOnceItsKeepersHaveStartedAgain`, `aConfirmationIsTakenAsLongAsTheLogKnowsNothingOfItsKeepersFailure`, `theOtherKeeperHasTheWholeBackup` |
 | One that was confirmed before its keepers started again stays the one to start from until a newer one is confirmed | `aBackupThatWasConfirmedBeforeItsKeepersStartAgainStaysTheBase`, `aNewerBackupTakesThePlaceOfOneWhoseKeepersHaveStartedAgain` |
-| A new run counts its backups from 1, and a late confirmation from an earlier run of the node is refused | `aNewRunCountsItsBackupsFromOne`, `aLateConfirmationOfAnOwnersEarlierRunIsRefused`, `theLogConfirmsOnlyBackupsOfTheRunThatItKnows`. The epoch of the region refuses such a late one already, so in the first of these the run is a second safeguard |
+| A new run counts its backups from 1, and a late confirmation from an earlier run of the node is refused | `aNewRunCountsItsBackupsFromOne`, `aLateConfirmationOfAnOwnersEarlierRunIsRefused`, `theLogConfirmsOnlyBackupsOfTheRunThatItKnows`. In a real node the epoch of the region refuses such a late one already, as in the second of these. In the first the entry has the present epochs and good keepers, so that only the run refuses it |
 | A backup names two other nodes that the log has not put out, or all of them if there are fewer | `fewerKeepersOnlyOnceTheLogHasPutNodesOut`, `aBackupNamesTwoOtherNodes` |
 | An older backup never replaces a later one, nor one from before a takeover | `anOlderBackupDoesNotReplaceALaterOne`, `aBackupFromBeforeATakeoverIsRefused` |
 | One entry takes all regions of a dead node over | `aTakeoverNamesAllRegionsOfTheNode` |
 | It names the run that has ended, and so does the entry that puts the node out. Both are refused once the node has a later run. For the takeover that holds only here, because here a node comes back only when it has no regions. **The rule for a node is that a takeover takes nothing that the named run does not have.** One that arrives after the return can still take what the earlier run has | `lateEntriesAgainstAnEarlierRunAreRefused` |
-| A takeover ends the run: the node is no keeper and gets no region, also before it is put out | `aTakeoverEndsTheRun` |
+| A takeover ends the run: the node is no keeper and gets no region, also before it is put out. Until then it still counts towards how many keepers a backup has to name | `aTakeoverEndsTheRun`, `aNodeThatWasTakenOverCountsUntilItIsPutOut` |
 | `ComeBack` is refused for a node that there is not, for one that has a region, and for any run but the next | `aConfirmationNamesTheRunsOfItsKeepers` |
 | A takeover picks the backup by node, run and number | `aTakeoverTakesNoBackupOfAnotherRun` |
 | A region may leave only with a confirmed backup from this run and from after its border closed | `aRegionMayLeaveOnlyWithABackupFromAfterItsBorderClosed`, `aRegionDoesNotLeaveWithABackupOfAnEarlierRun` |

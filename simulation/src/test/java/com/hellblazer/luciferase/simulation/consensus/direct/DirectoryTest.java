@@ -92,8 +92,8 @@ class DirectoryTest {
         assertTrue(directory.apply(new Confirm(new ImageName(1, 0, 8), Map.of(0, 1L, 2, 0L), Map.of(0, 1L, 1, 0L))));
         assertTrue(directory.apply(new TakeOver(1, 0, Map.of(0, 0, 1, 0))));
 
-        var late = new Confirm(new ImageName(0, 0, 8), first(1, 2), Map.of(0, 2L, 1, 1L));
-        assertFalse(directory.apply(late), "a backup of the run that is over");
+        var late = new Confirm(new ImageName(0, 0, 8), first(2, 3), Map.of(0, 2L, 1, 1L));
+        assertFalse(directory.apply(late), "a backup of the run that is over, although epochs and keepers are in order");
         assertTrue(directory.apply(new Confirm(new ImageName(0, 1, 1), first(2, 3), Map.of(0, 2L, 1, 1L))));
         assertEquals(new ImageName(0, 1, 1), directory.base(0).image());
         assertFalse(directory.apply(late));
@@ -132,6 +132,18 @@ class DirectoryTest {
         assertFalse(directory.apply(confirm(0, 2, 0, 1, 3)), "the earlier run said so");
         assertTrue(directory.apply(new Confirm(new ImageName(0, 0, 2), Map.of(1, 0L, 3, 1L), Map.of(0, 0L))));
         assertTrue(directory.apply(new TakeOver(1, 0, Map.of(1, 3))));
+    }
+
+    /** With three nodes nothing is confirmed between the takeover and the entry that puts the node out. */
+    @Test
+    void aNodeThatWasTakenOverCountsUntilItIsPutOut() {
+        var three = new Directory(DirectWorld.WORLD, 2, Set.of(0, 1, 2), Map.of(0, 0, 1, 1, 2, 2));
+        assertTrue(three.apply(confirm(2, 1, 0, 0, 1)));
+        assertTrue(three.apply(new TakeOver(2, 0, Map.of(2, 1))));
+        assertFalse(three.apply(confirm(0, 1, 0, 1)), "two other nodes are not put out");
+        assertFalse(three.apply(confirm(0, 1, 0, 1, 2)), "one of them was taken over");
+        assertTrue(three.apply(new PutOut(2, 0)));
+        assertTrue(three.apply(confirm(0, 1, 0, 1)));
     }
 
     /** A keeper still takes a backup from a run that its own log has not come to. The log confirms none from it. */
