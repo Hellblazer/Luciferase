@@ -1052,6 +1052,26 @@ not finished and prove nothing. Not covered by any complete run
 are a stop together with a move of a region or with a save, strict regions, and
 two entities.
 
+A stop while the region is moving is open. The model ran an entity twice in
+that course (luciferase.net, run `OpMove2C`, reported on 2026-12-31 and on no
+page yet): region r is on its way from one node to another that is cut off; its
+old host still runs r, takes an entity e into it, and sends the whole state of
+r; the log stops r, since its host is out and nobody has its confirmed backup;
+the region that had handed e over is taken over from its backup, with e in it,
+and starts without r's report, as the rule above allows; the node that was cut
+off comes back, has read the stop, and installs the state of r that was still
+on its way. No restart is in that course. The rule proposed for it: a node
+throws away the state of a region that arrives after it has read that the
+region is stopped, and nothing but the operator's entry makes a stopped region
+run. As built the node installs a moved state only for a region that the maps
+give to it in its present run, with a wait that names that sender, run and
+epoch (`RegionStates.takeUp` and `useful`, read at `d05298e77`), so the entry
+that stops a region has to take the region and its wait out of the maps, and
+then a state on its way matches nothing. The stop entry is not built, moves of
+regions are not built on direct handover, and the model's run with the rule is
+not finished. The owner's decision on the stop rule is not touched by this; it
+concerns later work on moves, not the first code with fixed regions.
+
 What the log and the backups must hold for both, and what the operator does, is
 under "Taking over a dead node's entities".
 
