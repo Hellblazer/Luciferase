@@ -246,6 +246,8 @@ class LocalWorldTest {
             }
             a.runThrough(101);
             b.runThrough(101);
+            assertEquals(3,b.count(LocalWorld.Type.STRIKE));
+            assertEquals(1,b.meals());
             assertEquals(a.results,b.results);
             assertEquals(a.energy(1),b.energy(1));
         }

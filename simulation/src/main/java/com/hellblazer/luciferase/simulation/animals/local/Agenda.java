@@ -192,6 +192,12 @@ public final class Agenda<T> implements AutoCloseable {
         return now;
     }
 
+    synchronized void restorePeak(int savedPeak) {
+        requireIdle();
+        if (savedPeak<entries.size()) throw new IllegalArgumentException("Peak below pending count");
+        peak = savedPeak;
+    }
+
     public synchronized int peak() {
         requireAccess();
         return peak;

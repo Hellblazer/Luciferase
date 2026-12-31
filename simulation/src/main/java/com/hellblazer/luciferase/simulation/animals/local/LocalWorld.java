@@ -89,6 +89,85 @@ public final class LocalWorld implements AutoCloseable {
         return item.key();
     }
 
+
+    /** Everything that can come from outside the local deterministic model. */
+    public enum Source { COMMAND, PUSH, TIMEOUT, MODE, FAILURE, OVERLOAD, LOAD, MESSAGE }
+    public record Input(long admitted,long due,long sequence,long target,Source source,
+                        Decision decision,String detail,long skew) {
+        public Input {
+            Objects.requireNonNull(source);
+            Objects.requireNonNull(detail);
+            boolean command = source==Source.COMMAND || source==Source.PUSH;
+            if (admitted<0 || command!=(decision!=null) || (command ? due<=admitted : due!=admitted)
+                || (source==Source.MODE && !Set.of("strict","real-time").contains(detail)))
+                throw new IllegalArgumentException("Invalid local input");
+        }
+    }
+
+    public record Frame(long time,List<Seen> agents,long births,long meals) {
+        public Frame { agents = List.copyOf(agents); }
+    }
+
+    final List<Input> inputs = new ArrayList<>();
+    double margin;
+
+    public synchronized Frame frame() {
+        var view = agents.values().stream().map(a -> new Seen(a.id,a.kind,at(a.id))).toList();
+        return new Frame(time,view,delivered.size(),meals);
+    }
+
+    public synchronized void setTracing(boolean enabled) { tracing = enabled; }
+
+    public synchronized byte[] save() throws java.io.IOException {
+        if (behaviour!=Behaviour.demo()) throw new java.io.IOException("Unknown local behaviour");
+        return LocalSave.write(this);
+    }
+
+    public static LocalWorld load(byte[] image) throws java.io.IOException {
+        return LocalSave.read(image);
+    }
+
+    public synchronized List<Input> inputs() { return List.copyOf(inputs); }
+
+    // Local overload and failure reports are observational. Neither setting adapts model behaviour.
+    public synchronized boolean strict() {
+        for (var input : inputs.reversed())
+            if (input.source()==Source.MODE) return input.detail().equals("strict");
+        return false;
+    }
+
+    public synchronized void record(Source source,String detail,long skew) {
+        inputs.add(new Input(time,time,inputs.size(),0,source,null,detail,skew));
+    }
+
+    /** Supply the suffix of the recorded stream after this cut. No wall-clock callback is involved. */
+    public synchronized void replay(List<Input> suffix,long through) throws SimulationException {
+        for (var input : suffix) {
+            if (input.admitted()<time || input.admitted()>through) throw new IllegalArgumentException("Input outside replay");
+            if (input.admitted()>time) runThrough(input.admitted());
+            if (input.decision()!=null) {
+                var type = input.source()==Source.PUSH ? Type.PUSH : Type.COMMAND;
+                external(input.sequence(),input.due(),input.target(),type,input.decision());
+            } else inputs.add(input);
+        }
+        runThrough(through);
+    }
+
+    /** Local D7 fixture for a completed cut at a blocked departure. No remote executor exists. */
+    synchronized void hold(long id,long holding,double limit) {
+        var a = agents.get(id);
+        var old = leg(id);
+        var point = at(id);
+        if (a.kind!=Kind.OTHER || !a.followers.isEmpty() || !(limit>0 && Double.isFinite(limit))
+            || grid.distance(point,holding)>limit || holding==grid.key(point))
+            throw new IllegalArgumentException("Expected an isolated body inside the band");
+        var stopped = new Leg(point,STILL,time,time,old.version()+1,old.frame());
+        for (var type : List.copyOf(a.timers.keySet())) cancel(a,type);
+        index.remove(key(id));
+        index.restore(key(id),new MotionIndex.State(stopped,grid.key(point),holding),time,limit);
+        margin = Math.max(margin,limit);
+    }
+
     /** First decision delay 0 selects input-only rest. */
     public synchronized void add(long id, Kind kind, Vec3 point, long first) {
         if (time != 0 || first < 0) throw new IllegalArgumentException("Initial conditions only");
@@ -143,8 +222,15 @@ public final class LocalWorld implements AutoCloseable {
     }
 
     private void external(long sequence,long when,long id,Type type,Decision decision) {
-        var action = new Action(type,0,Objects.requireNonNull(decision),null,null,false,null);
+        var source = type==Type.COMMAND ? Source.COMMAND : Source.PUSH;
+        if (inputs.stream().anyMatch(x -> x.source()==source && x.sequence()==sequence))
+            throw new IllegalArgumentException("Duplicate input");
+        if (decision.duration()<0 || decision.nextDelay()<0 || type==Type.PUSH && decision.velocity()==null)
+            throw new IllegalArgumentException("Bad input");
+        var input = new Input(time,when,sequence,id,source,decision,"",0);
+        var action = new Action(type,0,decision,null,null,false,null);
         agenda.submit(new Item<>(when,type.ordinal(),id,new Key(0,type.ordinal(),sequence),action));
+        inputs.add(input);
     }
 
     synchronized void die(long id,long when) { timer(agents.get(id),Type.DIE,when,0); }

@@ -91,6 +91,26 @@ public final class MotionIndex<ID extends EntityID> {
         return record.state;
     }
 
+    /** Install the exact source filing from a completed cut, even if the point is across a face. */
+    public synchronized void restore(ID id, State saved, long time, double margin) {
+        var leg = saved.leg();
+        validateLeg(leg);
+        grid.key(leg.origin());
+        var point = leg.at(time);
+        if (storage.containsEntity(id) || time<leg.start() || frame!=null && !frame.equals(leg.frame())
+            || grid.key(point)!=saved.geometric() || !(margin>=0 && Double.isFinite(margin))
+            || grid.distance(point,saved.holding())>margin)
+            throw new IllegalArgumentException("Inconsistent motion image");
+        if (region!=null) {
+            if (region.owner.applyAsLong(saved.holding())!=region.id || margin>region.margin)
+                throw new IllegalArgumentException("Invalid region image");
+            grid.checkRoute(leg,region.owner);
+        }
+        storage.insert(id,address(saved.holding()),(byte)grid.depth(),new Record(saved));
+        walk.put(id,saved.holding(),leg);
+        frame = leg.frame();
+    }
+
     /** Initial filing or replacement by the local owner. Use advance before turning at a crossing. */
     public synchronized void put(ID id, Leg leg) {
         Objects.requireNonNull(id);

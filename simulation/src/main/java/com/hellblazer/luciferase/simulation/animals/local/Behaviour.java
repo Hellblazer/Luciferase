@@ -33,8 +33,9 @@ public interface Behaviour {
     Decision decide(View view);
 
     /** Chase or flee the nearest opponent. Without one, follow the current heading with a random turn. */
-    static Behaviour demo() {
-        return view -> {
+    static Behaviour demo() { return DEMO; }
+
+    Behaviour DEMO = view -> {
             var self = view.self();
             var here = self.position();
             var target = nearest(view);
@@ -67,8 +68,7 @@ public interface Behaviour {
             double length = Math.sqrt(heading.dot(heading));
             var velocity = length == 0 ? heading : heading.times(speed / length);
             return new Decision(velocity, duration, delay, hunter && target != null ? target.id() : 0);
-        };
-    }
+    };
 
     private static Seen nearest(View view) {
         Kind kind = view.self().kind();
