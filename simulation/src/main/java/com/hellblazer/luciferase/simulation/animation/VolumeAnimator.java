@@ -186,7 +186,9 @@ public class VolumeAnimator implements AutoCloseable {
      * one of its events or a listener callback made there; after that, a thread of its own stops the controller when
      * the frames have ended. Events of the caller's own on this controller are not waited for. The binding the
      * constructor leaves does not make an event of another controller one of this controller's: close() made in an
-     * event that built the animator waits for the frames and takes that binding off.
+     * event that built the animator waits for the frames and takes that binding off. An event of another controller can
+     * hold this one without being on such a thread ({@link ControllerThreads} has the cases), and waits as any other
+     * caller does, for up to the two seconds per run.
      * <p>
      * The Kairos controller binding is thread-local: call this on the thread that constructed the
      * animator. From another thread the controller is still stopped, but the constructing thread's
