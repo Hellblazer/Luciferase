@@ -499,6 +499,27 @@ class MeshContactGraderTest {
         }
     }
 
+    /** The contact point is held to the surfaces as the manifold is: each alone off them is counted. */
+    @Test
+    void theContactPointIsGradedAsWellAsTheManifold() {
+        var on = new Point3f(0.5f, 0, 0);
+        var off = new Point3f(0.5f, 0.3f, 0.5f); // over the floor, on neither surface
+        var cases = new Point3f[][] { { on, on }, { off, on }, { on, off } }; // contact point, manifold point
+        var counted = new int[] { 0, 1, 1 };
+        for (var i = 0; i < cases.length; i++) {
+            var given = cases[i];
+            var score = new Score();
+
+            MeshContactGrader.grade(onFloor(unitBox(0, -0.2f, 0)), 1, (first, second) -> {
+                var up = first.getMeshData().getTriangleCount() == 2 ? 1 : -1;
+                return CollisionResult.collision(given[0], new Vector3f(0, up, 0), 0.2f, List.of(given[1]));
+            }, score);
+
+            // one in each order of the names
+            assertEquals(2 * counted[i], score.offSurface, "contact point " + given[0] + " manifold " + given[1]);
+        }
+    }
+
     /** Depth, normal, contact point or manifold: any part that is no number, or no finite one, is counted. */
     @ParameterizedTest
     @ValueSource(strings = { "nothing", "depth NaN", "depth infinite", "normal", "point", "manifold", "far point" })
