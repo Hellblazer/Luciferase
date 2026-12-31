@@ -687,8 +687,17 @@ complete runs. In the classes here they change the following:
   run, the confirmation names each keeper with that run, and the maps take it
   only if each named keeper is in that run at that entry. The maps keep the
   runs with the names, and a keeper whose run ends counts as silent for the
-  backups it held. To be tested with a keeper that starts again empty while the
-  number of members stays the same, with one keeper and with two. Proposed; not
+  backups it held. The order in the log decides. If the keeper's run ends before
+  the confirmation, the confirmation is refused, the source goes on owing, and
+  the earlier confirmed backup stays the base. If it ends after a confirmation
+  that was taken, the source may have retired what it owed already; losing that
+  keeper and then the node before a new backup is confirmed is a later loss,
+  of the kind the owner accepted for a node and its keepers. The run shows only
+  what the log knows: a keeper that has failed and is not yet known to have
+  failed still counts. To be tested in both orders with a keeper that starts
+  again empty while the number of members stays the same, with one keeper and
+  with two, following what is retired and which base is chosen, and not only
+  which copies are left. Proposed; not
   in the model and not in the pure logic.
 - *A refused confirmation confirms nothing.* Today a node counts its backup as
   confirmed when the keepers have answered (`Backups.kept`), and on that it
