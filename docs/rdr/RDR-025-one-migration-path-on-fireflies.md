@@ -2930,7 +2930,7 @@ median, 68 to 85 at the 95th percentile and 114 to 195 at the 99th; 77 to 88%
 were under one tick of 50 ms and 96 to 98% under two, and the message with its
 answer was under one tick for 94 to 97%. About 25 ms of the median is the wait
 for the next tick of the receiver. The path through the log, in the same runs,
-took 68 to 71 ms at the median, 229 to 237 at the 95th percentile and 918 to
+took 63 to 73 ms at the median, 212 to 269 at the 95th percentile and 732 to
 1,175 at the 99th; the two pauses were not taken in the same way. With 80 ms
 between the machines 6% of the pauses were under one tick, and the median was
 109 ms against 525 through the log. The workload had the tick and the 300
