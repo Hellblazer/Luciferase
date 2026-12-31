@@ -158,3 +158,50 @@
 @media (min-width:761px) and (orientation:landscape) {
   #world { max-height:max(240px, calc(100svh - 340px)) }
 }
+
+/* Keep replay navigation separate from the proportional time axis. */
+#hunt .choices .fixed-delay { font-size:1rem; color:var(--muted); margin-left:.55rem }
+#hunt .jumps { gap:.35rem; margin:0 0 .6rem }
+#hunt .jumps button { flex:1; background:#edf1ed; border-bottom:2px solid var(--rule); padding:.25rem; font-size:1rem }
+#hunt .jumps span { font: .86rem var(--mono); color:var(--ink) }
+#hunt .jumps span::after { content:" ms" }
+.replay-key { display:flex; gap:1rem; align-items:baseline; font-size:1rem; margin:.3rem 0 }
+#lanes { cursor:pointer; touch-action:manipulation }
+.route-link { display:inline-block; font-weight:500; padding:.35rem 0 }
+.route-grid { display:grid; grid-template-columns:1.5fr 1fr; align-items:center; gap:1.4rem }
+#route-map { font:16px "Alegreya Sans",sans-serif; fill:#f4f5ea; text-anchor:middle }
+
+#route .ledger { grid-template-columns:6rem 1fr; margin:0; font-variant-numeric:tabular-nums }
+#route .controls { margin-top:1rem }
+#route-seek { flex:1; min-width:5rem; width:auto }
+#route-play { background:var(--teal); color:white; min-width:6rem }
+#route-now { min-width:6.5ch }
+#route [role=status] { min-height:9rem }
+@media (max-width:960px) {
+ #hunt .choices .fixed-delay { order:1; flex-basis:100%; margin:0 }
+ .route-grid { grid-template-columns:1.2fr 1fr; gap:1rem }
+}
+@media (min-width:961px) and (orientation:landscape) {
+ #world { max-height:max(240px,calc(100svh - 373px)) }
+}
+@media (max-width:720px) {
+ .route-grid { grid-template-columns:100% }
+ #route [role=status] { min-height:0 }
+ #hunt .jumps span { display:block }
+ #hunt .jumps span::after { content:"" }
+ #hunt .jumps button { font-size:.91rem; padding:.15rem }
+ .replay-key { font-size:.92rem; gap:.55rem }
+ #hunt .choices span:first-child { flex-basis:100% }
+}
+@media (max-width:420px) {
+ #route-seek { order:1; flex-basis:100% }
+ #hunt .jumps { gap:.12rem }
+}
+@media (min-width:561px) and (max-width:760px) {
+  .journal .route-link { grid-column:2 }
+  .journal [role=status] { grid-row:span 3 }
+}
+#hunt .jumps span { margin-inline-start:.22rem }
+@media (min-width:961px) and (orientation:landscape) {
+  #trial .twins svg { max-height: min(48svh, 390px) }
+}

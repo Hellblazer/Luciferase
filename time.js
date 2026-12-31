@@ -21,17 +21,17 @@
     reply=judgment+reaction;
     hit=distance(judgment)<=6;
     events=[
-      [0,"West","First sight","The hunter picks up a moving copy of the prey through the triangular face. On these courses it will come within striking distance at 125 ms."],
-      [100,"East","The prey banks away","The prey climbs and doubles back. East cancels its stop at 200 and posts one at 210. West will keep projecting the old course for 50 ms."],
-      [125,"West","Strike","West sees the ghost on the rim of the sphere. The hunter strikes. The sphere stays here as the hunter swims on. East will test the prey at "+judgment+" ms."],
+      [0,"West","Initial course","West projects both courses. The hunter will come within six units of the ghost at 125 ms."],
+      [100,"East","Change of course","The prey turns and climbs. East replaces the stop at 200 ms with one at 210 ms. West still uses the previous course."],
+      [125,"West","Strike","The ghost reaches the edge of the strike sphere. East will test the prey against this fixed sphere at "+judgment+" ms."],
       [140,"West","Across the face","The hunter is inside East’s cell. West keeps control for two more units in case it turns back."],
-      [150,"West","West sees the turn",hit?"West finally gets the turn. It still has no news of the capture. The hunter’s result is due at 165 ms.":"West replaces the ghost’s old course. The strike is already in flight. Its center stays where the hunter was at 125."],
-      [160,"East","East takes over","The hunter reaches the margin. East inherits the outstanding attempt and the stop at 190 ms. The reply is due here at "+reply+" ms."],
-      [judgment,"East","Test strike", "The prey is "+distance(judgment).toFixed(2)+" units from the strike point. "+(hit?"Inside six. East records a capture and cancels the prey’s stop.":"Outside six. East records a miss.")+" The reply costs another "+reaction+" ms."],
-      [190,"East","The hunter stops",hit?"The hunter has eaten. Its leg expires at the same place as in the slower hunt.":"Its leg expires. The hunter still has 35 ms to wait for the reply."],
-      [reply,"East",hit?"One meal":"The prey escaped",hit?"East delivers the result to the hunter. One successful attempt earns one meal. Its leg still has 25 ms to run.":"The hunter receives the miss. Try a 20 ms reaction delay. Same turn, same strike point. Will the prey still escape?"]
+      [150,"West","West sees the turn",hit?"West receives the new course. The hunter will learn of the capture at 165 ms.":"West replaces the ghost’s old course. The strike is already in flight. Its center stays where the hunter was at 125."],
+      [160,"East","East takes over","East takes responsibility for the hunter’s stop at 190 ms. "+(hit?"West forwards the reply. It’s still due at 165 ms.":"East will test the strike at 175 ms.")],
+      [judgment,"East","Test strike", "The prey is "+distance(judgment).toFixed(2)+" units from the strike point. "+(hit?"East records a capture and cancels the prey’s stop.":"This exceeds the radius of six, so East records a miss.")+" The reply takes "+reaction+" ms."],
+      [190,"East","The hunter stops",hit?"The hunter reaches the same endpoint in both runs.":"Its leg expires. The hunter still has 35 ms to wait for the reply."],
+      [reply,"East",hit?"One meal":"The prey escaped",hit?"East delivers the result to the hunter. One successful attempt earns one meal. Its leg still has 25 ms to run.":"East delivers the result 50 ms after testing the strike. The hunter receives no energy from this attempt."]
     ];
-    if(!hit) events.push([210,"East","The prey stops","The climb ends. Nothing happened at 200, when the cancelled stop would have fired."]);
+    if(!hit) events.push([210,"East","The prey stops","The prey reaches the end of the course it chose at 100 ms."]);
     events.sort((a,b)=>a[0]-b[0]);
     end=events.at(-1)[0];
     el("seek").max=end;
@@ -41,6 +41,13 @@
     const jump=key=>document.querySelector('[data-jump="'+key+'"]');
     jump("160").before(jump("test"));
     if(!hit)jump("160").after(jump("test"));
+    for(const b of document.querySelectorAll("[data-jump]")) {
+      const key=b.dataset.jump;
+      b.dataset.ms=key==="test"?judgment:key==="result"?reply:key;
+      b.dataset.name ||= b.textContent;
+      b.setAttribute("aria-label",b.dataset.name+" "+b.dataset.ms+" ms");
+      b.innerHTML=b.dataset.name+" <span>"+b.dataset.ms+"</span>";
+    }
     seek(followTest?judgment:followReply?reply:Math.min(t,end));
   }
   function queue() {
@@ -52,7 +59,7 @@
     if (t >= 100) pending.push([150,"West","See turn"]);
     if (t >= 125) pending.push([judgment,"East","Test strike"]);
     if (t >= 140) pending.push([160,"West","Hand over"]);
-    if (t >= judgment) pending.push([reply,"East","Deliver result"]);
+    if (t >= judgment) pending.push([reply,t<160?"West":"East","Deliver result"]);
     el("queue").innerHTML = pending.filter(([due]) => due>t).sort((a,b)=>a[0]-b[0])
       .map(([due,region,call])=>`<li><span>${due}</span><b>${region}</b>${call}</li>`).join("") || "<li>Done</li>";
   }
@@ -96,10 +103,18 @@
     el("eyes").textContent=remote?"Show both":"West only";
   }
 
+  const laneX=(ms,w)=>54+ms/225*(w-76);
+  const laneY=region=>region==="West"?40:89;
+  el("lanes").onclick=e=>{
+    const rect=e.currentTarget.getBoundingClientRect();
+    const gap=([ms,r])=>Math.hypot(e.clientX-rect.left-laneX(ms,rect.width),e.clientY-rect.top-laneY(r));
+    const nearest=events.reduce((a,b)=>gap(a)<gap(b)?a:b);
+    if(gap(nearest)<=24)seek(nearest[0]);
+  };
   function timelines() {
     const {w,line,dot,label}=surface("lanes");
-    const x = ms => 54 + ms/225*(w-76);
-    const y = region => region==="West"?40:89;
+    const x = ms => laneX(ms,w);
+    const y = laneY;
     for (const ms of [0,50,100,150,200,225]) {
       if (w<380 && ms===200) continue;
       line([[x(ms),24],[x(ms),104]],"#d7dfda");
@@ -119,13 +134,21 @@
       line([[x(start),from],at(6)],color,2,t<finish?[4,3]:[]);
       line([at(14,4),at(6),at(14,-4)],color,2);
     }
+    if(t>=judgment) {
+      const start=x(judgment), finish=x(reply);
+      const mid=(start+finish)/2;
+      line([[start,89],[mid,108],[finish,89]],teal,1.8,t<reply?[3,3]:[]);
+      const progress=Math.min(1,(t-judgment)/reaction);
+      dot([start+(finish-start)*progress,89+19*(1-Math.abs(2*progress-1))],2,teal);
+      label("Reply",start-7,108,teal,"right");
+    }
     for(const [ms,region] of events) {
       dot([x(ms),y(region)],ms===t?5:3.5,ink,ms<=t?ink:"#faf9f5");
     }
     line([[x(t),23],[x(t),108]],rust,2);
     if(t>=100) label("Turn ↗︎",x(100)-7,71,teal,"right");
     if(t>=125) label("↘︎ Strike",Math.min(w-58,x(175)+2),71,rust,"left");
-    el("lanes").ariaLabel = events.filter(([ms])=>ms<=t).map(([ms,r,name])=>ms+" "+r+" "+name).join(". ");
+    el("lanes").ariaLabel = events.map(([ms,r,name])=>ms+" "+r+" "+name+(ms<=t?" completed":" later")).join(". ");
   }
   function draw() { scene(); timelines(); }
   function show(ms) {
@@ -189,8 +212,7 @@
   el("slow").onclick=()=>scenario(50);
   el("fast").onclick=()=>scenario(20);
   for(const button of document.querySelectorAll("[data-jump]")) button.onclick=()=>{
-    const key=button.dataset.jump;
-    seek(key==="test"?judgment:key==="result"?reply:Number(key));
+    seek(+button.dataset.ms);
   };
   // Independent continuous-delay experiment. Both plots use the same legs as the hunt.
   const chartX = r => 35+(r-10)*7.375;
@@ -207,6 +229,10 @@
     const [x,y,z]=prey(time), fill=d<=6?rust:teal;
     const cx=84+(x+1.5)*22.5, cy=207-Math.hypot(y,z)*22.5;
     set("fish-test",{cx,cy,fill});
+    set("test-guide",{d:"M"+(cx+9)+" "+cy+"H216"});
+    set("test-label",{y:cy+5,fill});
+    el("test-label").textContent=time+" ms · "+(d<=6?"hit":"miss");
+    for(const b of document.querySelectorAll("[data-delay]"))b.setAttribute("aria-pressed",+b.dataset.delay===r);
     set("radius",{d:"M84 207L"+cx+" "+cy});
     set("distance-test",{cx:chartX(r),cy:chartY(d),fill});
     set("delay-line",{d:"M"+chartX(r)+" 205V"+chartY(d)});
@@ -214,6 +240,10 @@
     el("verdict").textContent=(d<=6?"Caught":"Escaped")+" at "+time+" ms · "+d.toFixed(3)+" units from the strike point";
     el("verdict").style.color=fill;
   }
+  for(const b of document.querySelectorAll("[data-delay]")) b.onclick=()=>{
+    el("delay").value=b.dataset.delay;
+    trial();
+  };
   el("delay").oninput=trial;
   document.querySelector(".experiment").hidden=false;
   trial();
@@ -297,6 +327,97 @@
   compareViews();
   new ResizeObserver(compareViews).observe(el("seen"));
   document.fonts.ready.then(compareViews);
+  // Independent close-up. The envelope illustrates the address, not packet timing.
+  function routePlayer() {
+    const range=el("route-seek"), play=el("route-play");
+    let delay, test, due, stops, ms, animation=0, phase;
+    const visible=(id,on)=>el("route-"+id).style.display=on?"":"none";
+    function render(time) {
+      ms=Math.floor(time);
+      const quick=delay===20, moved=ms>=160, tested=ms>=test, done=ms===due;
+      const stage=done?"end":!tested?(moved?"early":"strike"):!quick?"local":moved?"forward":"return";
+      if(stage!==phase){
+        phase=stage;
+        const [title,note]={
+          strike:["125 · West strikes","The hunter belongs to West. Only East can test the prey. The strike reaches East at "+test+" ms."],
+          early:["160 · The hunter moves first","East takes over the hunter before the strike lands. No reply exists yet."],
+          return:["145 · East confirms capture","West still owns the hunter, so East addresses the reply to West. It is due at 145 + 20 = 165 ms."],
+          forward:["160 · The address changes","West forwards H1 to East. The original delivery time of 165 ms leaves five milliseconds."],
+          local:["175 · East records a miss","East runs both animals. The reply stays here and still takes 50 ms."],
+          end:[due+(quick?" · One meal":" · No meal"),quick?"East credits H1 once. Forwarding changed the address and preserved the deadline.":"The hunter receives the result in East without forwarding."]
+        }[stage];
+        el("route-title").textContent=title;
+        el("route-note").textContent=note;
+        set("route-owner",{transform:"translate("+(moved?330:90)+" 58)"});
+        visible("return",quick && tested);
+        visible("forward",quick && moved);
+        visible("local",!quick && tested);
+        visible("end",tested);
+        el("route-test").textContent="Test at "+test;
+        el("route-end").textContent=(done?"Delivered ":"Due ")+due;
+        el("route-address").textContent=!tested?"East · strike":moved?"East · reply":"West · reply";
+        el("route-due").textContent=tested?due+" ms":"Pending test";
+        el("route-map").setAttribute("aria-label",title+". "+note);
+      }
+      let x,y;
+      if(!tested) {
+        x=90+240*(time-125)/delay; y=120;
+      } else if(!quick) {
+        x=330; y=130+80*(time-test)/delay;
+      } else if(!moved) {
+        x=330-240*(time-test)/15; y=164;
+      } else {
+        x=90+240*(time-160)/5; y=210;
+      }
+      set("route-packet",{transform:"translate("+x+" "+y+")"});
+      el("route-left").textContent=tested?(due-ms)+" ms":"—";
+      range.value=ms;
+      el("route-now").textContent=ms+" ms";
+      el("route-prev").disabled=ms===125;
+      el("route-next").disabled=done;
+    }
+    function stopRoute(){
+      cancelAnimationFrame(animation);
+      animation=0;
+      play.textContent=ms===due?"Replay":"Play route";
+    }
+    function move(time){ render(time); stopRoute(); }
+    function reset(r){
+      delay=r; test=125+r; due=test+r;
+      stops=[125,test,160,due].sort((a,b)=>a-b);
+      el("route-fast").setAttribute("aria-pressed",r===20);
+      el("route-slow").setAttribute("aria-pressed",r===50);
+      range.max=due;
+      phase=null;
+      move(125);
+    }
+    el("route-fast").onclick=()=>reset(20);
+    el("route-slow").onclick=()=>reset(50);
+    range.oninput=()=>move(+range.value);
+    el("route-next").onclick=()=>move(stops.find(s=>s>ms));
+    el("route-prev").onclick=()=>move(stops.filter(s=>s<ms).at(-1));
+    play.onclick=()=>{
+      if(animation)return stopRoute();
+      if(ms===due) render(125);
+      play.textContent="Pause";
+      let start=performance.now(), from=ms, to=stops.find(s=>s>ms);
+      function advance(now){
+        const fraction=Math.min(1,Math.max(0,(now-start)/2100));
+        render(from+fraction*(to-from));
+        if(ms===due)return stopRoute();
+        if(ms===to){
+          from=to; to=stops.find(s=>s>ms);
+          start=now+1900;
+        }
+        animation=requestAnimationFrame(advance);
+      }
+      animation=requestAnimationFrame(advance);
+    };
+    document.addEventListener("visibilitychange",()=>{if(document.hidden) stopRoute();});
+    reset(20);
+    el("route-player").hidden=false;
+  }
+  routePlayer();
   scenario(50);
   new ResizeObserver(draw).observe(canvas);
   document.fonts.ready.then(draw);

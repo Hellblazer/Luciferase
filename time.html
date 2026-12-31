@@ -4,11 +4,11 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>A hunt in event time · Luciferase</title>
-<meta name="description" content="Follow a hunter across two regions, from the first prediction to a missed strike, in Luciferase’s event-driven design.">
+<meta name="description" content="How Luciferase models motion, delayed observations and ownership in an event-driven simulation.">
 <link rel="stylesheet" href="site.css">
-<link rel="stylesheet" href="time.css?v=shoal4">
+<link rel="stylesheet" href="time.css?v=route17b">
 <script defer src="hunt-scene.js?v=shoal3"></script>
-<script defer src="time.js?v=shoal4"></script>
+<script defer src="time.js?v=route17"></script>
 </head>
 <body id="time">
 <a class="skip" href="#main">Skip to content</a>
@@ -19,14 +19,15 @@
 <nav class="subnav" aria-label="Simulation"><a href="time.html" aria-current="page">Event time</a> <a href="time.html#devs">Delayed perception</a> <a href="ghosts.html">Ghost layers</a> <a href="ghosts.html#prey">Predator and prey</a> <a href="simulation.html">Migration</a> <a href="simulation.html#distributed-ownership">Distributed ownership</a> <a href="simulation.html#processes">Late replies</a></nav>
 <main id="main">
 <h1>A hunt in event time</h1>
-<p class="lede">A fish banks away. Its pursuer aims at empty water. Can the strike still succeed?</p>
-<p>Two controllers share this stretch of water. West runs the hunter. East runs the prey. West hunts by a <em>ghost</em>, a dated copy of the prey’s course. Try the same strike with two different delays.</p>
+<p class="lede">In Luciferase’s event-driven design, a fish can change course before its pursuer learns of the turn.</p>
+<p>The two fish swim in neighboring regions. Each region has a controller that schedules events for the animals it owns. West controls the hunter. East controls the prey and sends West a dated copy of its course, called a <em>ghost</em>.</p>
+<p>In both runs, the prey turns at 100 ms and West learns of the turn at 150 ms. The hunter strikes in between, at 125 ms. The runs differ in how long the strike and its reply take to reach their recipients.</p>
 <figure id="hunt" aria-label="A hunt across two tetrahedra">
 <div class="credit"><strong>Worked example · strict time</strong> <a href="https://github.com/Hellblazer/Luciferase/blob/942ab9971f591eaff6cb3cf34e735fe9042e3fb2/docs/rdr/RDR-026-event-driven-simulation-on-a-live-spatial-index.md">RDR-026</a> design, illustrative values</div>
 <div id="player" hidden>
 <div class="choices">
-<span>Reaction delay</span><button id="slow">50 ms</button><button id="fast">20 ms</button>
-<button id="eyes">West only</button><button id="view">Side view</button>
+<span>Strike and reply · each way</span><button id="slow">50 ms</button><button id="fast">20 ms</button>
+<span class="fixed-delay">Observation delay stays at 50 ms.</span><button id="eyes">West only</button><button id="view">Side view</button>
 </div>
 <div class="controls">
 <button id="play">Play</button><button id="back" aria-label="Previous event">←</button><button id="next" aria-label="Next event">→</button>
@@ -34,28 +35,31 @@
 <output for="seek" id="clock">0 ms</output>
 
 </div>
+<div class="jumps"><button data-jump="0">Start</button><button data-jump="125">Strike</button><button data-jump="test">Test</button><button data-jump="160">Transfer</button><button data-jump="result">Reply</button></div>
 <div class="spread">
 <div>
 <canvas id="world" role="img" aria-label="Two tetrahedral regions with the hunter approaching its prey"></canvas>
 <div class="legend"><b>Hunter</b><b>Prey</b><span>◇ Ghost</span><span>┄ Projected path</span></div>
-<div class="jumps"><button data-jump="0">Start</button><button data-jump="125">Strike</button><button data-jump="test">Test</button><button data-jump="160">Transfer</button><button data-jump="result">Reply</button></div>
+<div class="replay-key"><strong>Replay</strong> <span>● Happened</span><span>○ Later in this run</span></div>
 <canvas id="lanes" role="img" aria-label="Regional timelines in milliseconds"></canvas>
 </div>
 <div class="journal">
 <div role="status" aria-atomic="true"><h3 id="headline"></h3><p id="story"></p></div>
-<h3 class="queue-title">Event queue <small>· selected calls</small></h3>
+<h3 class="queue-title">Pending now <small>· due in ms</small></h3>
 <ol id="queue"></ol>
+<a class="route-link" href="#route">Follow the reply →</a>
 </div>
 </div>
 </div>
-<figcaption><strong>Try this.</strong> Jump to Strike. Switch between West only and both views. Jump to Test and switch delays to compare the two judgments. Drag to orbit, or use Side view to look straight at the plane of the chase. The pale vertical line marks the face. The orange one marks the transfer margin. The timelines share a scale in milliseconds. The teal arrow carries the turn and the orange arrow carries the strike. The vertical arrow at 160 marks the handover. Solid dots mark completed events. The queue shows pending work for both regions, including messages due for delivery.</figcaption>
+<figcaption>At <strong>Strike</strong>, the <strong>West only</strong> view shows the course available to the hunter. Side view shows the plane of the chase. The pale line marks the shared face and the orange line marks the transfer margin.<br>
+The queue lists the work scheduled at the selected time. The replay shows what actually occurs in this example. For instance, the stop due at 200 ms never gets a dot because East cancels it. Tap a dot to inspect an event or select <strong>Test</strong> to compare the two outcomes.</figcaption>
 <noscript>The illustrated sequence is described below, from the hunter’s first decision through the reply at 225 ms.</noscript>
 </figure>
 <section id="event">
-<h2>How far can the hunter get without an event?</h2>
+<h2>Motion between events</h2>
 <div class="row"><div>
-<p>At zero the hunter looks ahead. During its decision it asks <a href="framework.html">Lucien’s spatial index</a> which animals fall within its range and field of view. It picks the prey and sets a straight course. The decision changes its velocity immediately. Its position stays at <em>x</em> = −14.</p>
-<p>Lucien stores a <em>leg</em> for the hunter, with a starting point, velocity, start time and end time. On this leg the hunter travels 0.10 units per millisecond toward the face at zero. Ask for its position at 80 ms and the index can answer directly.</p>
+<p>At the start of the hunt, the hunter asks <a href="framework.html">Lucien’s spatial index</a> which animals fall within its range and field of view. It sets a straight course toward the prey. Its velocity changes immediately, while its starting position remains <em>x</em> = −14.</p>
+<p>Lucien stores a <em>leg</em> for the hunter, with a starting point, velocity, start time and end time. On this leg the hunter travels 0.10 units per millisecond toward the face at zero. At 80 ms, the index computes the position directly from the leg.</p>
 
 <p>At <em>x</em> = −6 the hunter has covered eight units without a single position write. Even two animals in the same cell can exchange places in a nearest-neighbor ranking while the stored legs stay unchanged. A cached answer keyed only to index writes would miss that change.</p>
 </div><aside><p><a href="https://github.com/Hellblazer/Luciferase/blob/942ab9971f591eaff6cb3cf34e735fe9042e3fb2/docs/rdr/RDR-026-event-driven-simulation-on-a-live-spatial-index.md#L54">The accepted design</a> puts all motion in one hierarchical index. A path of cell keys locates an object through nested coordinate frames. This hunt uses one shared frame and two schematic tetrahedra.</p><p>A region, or <em>bubble</em>, is the set of cells one controller can write. Its extent can change.</p></aside></div>
@@ -84,7 +88,7 @@
 </div></div>
 <figcaption><strong>Move the read time.</strong> Every point on the line comes from the same three fields. Crossing the face at 140 ms changes which cell contains the hunter. The slope stays the same.</figcaption>
 </figure>
-<h3>Which call runs next?</h3>
+<h3>Predicting the next event</h3>
 <p>In the <a href="https://github.com/Hellblazer/Luciferase/blob/942ab9971f591eaff6cb3cf34e735fe9042e3fb2/docs/rdr/RDR-026-event-driven-simulation-on-a-live-spatial-index.md#L263">proposed Java design</a>, each animal is a Prime-Mover <code>@Entity</code>. One event does one thing to one animal. Setting the hunter’s leg lets West predict three future events. The prey is moving east at 0.02 units per millisecond, so the gap closes by 0.08 every millisecond.</p>
 <div class="scroll"><table>
 <caption>West’s predictions at the start of the hunt</caption>
@@ -96,7 +100,7 @@
 </tbody></table></div>
 <div class="row"><div>
 <p>Prime-Mover turns an <a href="https://hellblazer.github.io/Prime-Mover/architecture/#call-void">event method call</a> into scheduled work. <code>Kronos.eventOf(delay, call)</code> returns a handle. East keeps that handle with the prediction. When the prey turns, East calls <code>cancel()</code> on predictions tied to the old leg. Each event also checks which leg it belongs to before acting.</p>
-</div><aside><p>Which event survives a turn? Follow the version of the leg that produced it. In the <a href="#hunt">player</a>, step from 0 to 100 and watch the queue.</p></aside></div>
+</div><aside><p>The <a href="#hunt">queue</a> shows how each region revises its predictions as new information becomes available.</p></aside></div>
 <figure class="study" id="predictions">
 <h3>What the turn cancels</h3>
 <div class="adjust stops" hidden><button data-turn="99" aria-pressed="false">99 ms · Before</button><button data-turn="100" aria-pressed="true">100 ms · After</button></div>
@@ -109,8 +113,8 @@
 </figure>
 </section>
 <section id="devs">
-<h2>Two regions, two versions of the prey</h2>
-<p>At 100 ms the prey reaches (4, 0, 0). It reverses its eastward motion and climbs away from us. Every millisecond it moves 0.02 units west, 0.064 up and 0.048 into the scene. East sends the new leg. In this example West can use it only after an <strong>observation delay</strong> of 50 ms. Until then West continues to project the old leg forward. The ghost moves the whole time.</p>
+<h2>What West can observe</h2>
+<p>At 100 ms the prey reaches (4, 0, 0). It reverses its eastward motion and climbs away from us. Every millisecond it moves 0.02 units west, 0.064 up and 0.048 into the scene. East sends the new leg. In this example West can use it only after an <strong>observation delay</strong> of 50 ms. Until then West continues to project the old leg forward. The ghost therefore keeps moving even between messages.</p>
 <figure class="study" id="observation">
 <div class="twins adjust" hidden>
 <div><h3>West · projected copy</h3><canvas id="seen" role="img" aria-label="West projects the old course until 150 ms."></canvas><p id="seen-pos" class="calc"></p></div>
@@ -124,20 +128,20 @@
 <figcaption><strong>Compare 149 and 150 ms.</strong> The views share a camera. West’s observation delay is 50 ms. At 150 West receives the leg dated 100 and projects it forward by 50 ms. The correction moves the copy. The fish itself swims continuously.</figcaption>
 </figure>
 <div class="row"><div>
-<p><strong>125 ms · Strike.</strong> West sees the prey at (4.5, 0, 0). The hunter is at (−1.5, 0, 0), exactly six units away. The real prey is at (3.5, 1.6, −1.2). West sends an attempt with a unique ID and the hunter’s strike point. The sphere in the scene stays centered there as the hunter flies on.</p>
-<p><strong>150 ms · Correction.</strong> West can finally see the turn. The old prediction has already fired. Updating a ghost cannot recall a strike in flight.</p>
-<p><strong>175 ms · Judgment.</strong> With the default delay, East tests the prey at (2.5, 4.8, −3.6) against the original strike point. Its distance is √(4² + 4.8² + 3.6²), about 7.21 units. The radius is six. East records a miss and sends the answer.</p>
+<p><strong>125 ms · Strike.</strong> West sees the prey at (4.5, 0, 0). The hunter is at (−1.5, 0, 0), exactly six units away. The real prey is at (3.5, 1.6, −1.2). West sends an attempt with a unique ID and the hunter’s strike point. The sphere in the scene stays centered there as the hunter swims on.</p>
+<p><strong>150 ms · Correction.</strong> West updates the ghost. The strike sent 25 ms earlier still refers to its original point.</p>
+<p><strong>175 ms · Judgment.</strong> With the default delay, East tests the prey at (2.5, 4.8, −3.6) against the original strike point. Its distance is √(4² + 4.8² + 3.6²), about 7.21 units. That exceeds the six-unit radius, so East reports a miss.</p>
 <p><strong>225 ms · Settlement.</strong> The hunter learns it missed. The attempt ID lets the owner return the same answer on a retry. If two hunters had hit, the proposed rule awards one capture and at most one meal in the retained history.</p>
 </div><aside><p><strong>Two different delays.</strong> Observation delay <em>S</em> determines when a remote turn becomes visible. Reaction delay <em>R</em> determines when an effect reaches another animal. Here <em>S</em> stays fixed at 50 ms while you change <em>R</em>. The return trip costs another <em>R</em>.</p><p>The <a href="https://github.com/Hellblazer/Luciferase/blob/942ab9971f591eaff6cb3cf34e735fe9042e3fb2/docs/rdr/RDR-026-event-driven-simulation-on-a-live-spatial-index.md#L607">observation rule</a> and <a href="https://github.com/Hellblazer/Luciferase/blob/942ab9971f591eaff6cb3cf34e735fe9042e3fb2/docs/rdr/RDR-026-event-driven-simulation-on-a-live-spatial-index.md#L301">capture test</a> are proposals. The distances, speeds and times here are chosen to expose the distinction.</p></aside></div>
 </section>
 <section id="threshold">
-<h2>One millisecond decides the hunt</h2>
-<p>Keep the turn at 100 ms and the strike at 125. Give the strike just 20 ms to reach the prey. At 145 ms the fish is still 5.84 units from the strike point. East records a capture, cancels the fish’s pending stop and sends the hunter a result due at 165.</p>
+<h2>The capture threshold</h2>
+<p>With a 20 ms delay, East tests the same strike at 145 ms. The fish is then 5.84 units from the strike point, inside the sphere. East records a capture, cancels the fish’s pending stop and sends the hunter a result due at 165.</p>
 <figure id="trial">
 <div class="experiment" hidden>
 <div class="twins">
-<svg viewBox="0 0 350 248" role="img" aria-label="Section of the strike sphere in the plane of the prey’s escape. The two marked positions show the prey at 145 and 175 ms.">
-<text x="9" y="19" font-weight="700">Where is the fish when the strike lands?</text>
+<svg viewBox="0 0 350 248" role="img" aria-label="Section of the strike sphere in the plane of the prey’s escape. The point shows the fish at the selected test time.">
+<text x="9" y="19" font-weight="700">Position at the time of the test</text>
 <path d="M25 207H326 M84 37V231" stroke="var(--rule)" stroke-dasharray="3 4"/>
 <path d="M25 86 A135 135 0 0 1 217 231 H25Z" fill="#ac431e0a"/>
 <path d="M25 85.6 A135 135 0 0 1 216.84 231" fill="none" stroke="var(--rust)" stroke-dasharray="4 4" stroke-width="1.6"/>
@@ -146,8 +150,8 @@
 <text x="8" y="227">Strike point</text>
 <text x="227" y="184" fill="var(--rust)">Radius 6</text>
 <path id="radius" stroke="currentColor" stroke-width="1.5"/>
-<g fill="var(--teal)"><circle cx="187.5" cy="126" r="4"/><circle cx="174" cy="72" r="4"/></g>
-<text x="205" y="130">145 ms · hit</text><text x="193" y="74">175 ms · miss</text>
+<path id="test-guide" stroke="var(--muted)" stroke-dasharray="2 3"/>
+<text id="test-label" x="221" font-weight="700"></text>
 <circle id="fish-test" r="7" stroke="var(--paper)" stroke-width="2"/>
 </svg>
 <svg viewBox="0 0 350 248" role="img" aria-label="Distance from the strike point increases with delay. The prey passes the radius of six between 24 and 25 ms of delay.">
@@ -167,13 +171,14 @@
 </div>
 <label for="delay">Reaction delay <output id="delay-value" for="delay"></output></label>
 <input type="range" id="delay" min="10" max="50" step="1" value="24">
+<div class="stops" id="delay-presets"><button data-delay="20">20 ms</button><button data-delay="24">24 ms</button><button data-delay="25">25 ms</button><button data-delay="50">50 ms</button></div>
 <p role="status" id="verdict"></p>
 </div>
-<figcaption><strong>Try 24 and 25 ms.</strong> At 24 ms the prey is 5.983 units away. At 25 it is 6.021 units away. The sphere stays fixed. The fish’s course is identical up to the test. This experiment varies only the delay and leaves the player above where you paused it.</figcaption>
+<figcaption>With a delay of 24 ms the prey is 5.983 units away. At 25 it is 6.021 units away. The sphere stays fixed. The fish’s course is identical up to the test. This experiment varies only the delay and leaves the player above where you paused it.</figcaption>
 </figure>
 </section>
 <section id="handover">
-<h2>Who gets the reply?</h2>
+<h2>Ownership across the boundary</h2>
 <p>While the strike travels, the hunter crosses into East. At <strong>140 ms</strong> its geometric cell changes. West still holds the live record. The proposed margin gives the hunter room to turn back. West must extend its search bounds to cover that extra distance.</p>
 <figure class="transfer">
 <div class="steps">
@@ -195,17 +200,50 @@
 </div>
 <figcaption>Two stages share one instant of strict time. The transfer can take wall time while the animal’s own clock stands still.</figcaption>
 </figure>
+<h3 id="journey">A reply to the old address</h3>
+<p>In the shorter run, East records the capture at 145 ms and addresses the result to West, which still owns the hunter. By the time the reply is due at 165 ms, the hunter has changed owners.</p>
+<figure class="study" id="route">
+<div id="route-player" hidden>
+<div class="stops"><button id="route-fast" aria-pressed="true">20 ms · Capture</button><button id="route-slow" aria-pressed="false">50 ms · Escape</button></div>
+<div class="route-grid">
+<svg id="route-map" viewBox="0 0 420 252" role="img" aria-label="West and East exchange a strike, the hunter’s record and a reply.">
+<defs>
+<marker id="route-arrow" markerWidth="7" markerHeight="7" refX="6" refY="3" orient="auto"><path d="M0 0L6 3 0 6Z" fill="#ffc68c"/></marker>
+<g id="letter"><rect x="-15" y="-10" width="30" height="20" rx="2" fill="#ffe8c9" stroke="#10292f" stroke-width="2"/><path d="M-14 -9L0 2 14 -9" fill="none" stroke="#94411b" stroke-width="2"/></g>
+</defs>
+<path d="M0 0H210V252H0Z" fill="#183840"/><path d="M210 0H420V252H210Z" fill="#104b50"/>
+<path d="M210 0V252" stroke="#90c3bc" stroke-dasharray="3 5"/>
+<g fill="#f4f5ea" text-anchor="middle" font-weight="700"><text x="90" y="26">West</text><text x="330" y="26">East</text></g>
+<path d="M90 61H330" stroke="#8fcac1" stroke-dasharray="4 5"/>
+<g id="route-owner"><use href="#swimmer" fill="#ffac64"/><text y="29" fill="#ffcf9e" text-anchor="middle">Runs hunter</text></g>
+<g id="route-strike"><path d="M90 120H330" stroke="#ffc68c" stroke-width="2" marker-end="url(#route-arrow)"/><text x="90" y="111">Strike</text><text id="route-test" x="330" y="111"></text></g>
+<g id="route-return"><path d="M330 164H90" stroke="#ffc68c" stroke-width="2" marker-end="url(#route-arrow)"/><text x="330" y="155">Reply</text><text x="90" y="155">Old address</text></g>
+<g id="route-forward"><path d="M90 173V210H330" stroke="#ffc68c" stroke-width="2" fill="none" marker-end="url(#route-arrow)"/><text x="210" y="201">Forward</text></g>
+<g id="route-local"><path d="M330 130V210" stroke="#ffc68c" stroke-width="2" marker-end="url(#route-arrow)"/><text x="271" y="175">Local reply</text></g>
+<text id="route-end" x="330" y="235"></text>
+<use id="route-packet" href="#letter"/>
+</svg>
+<div><div role="status" aria-atomic="true"><h3 id="route-title"></h3><p id="route-note"></p></div>
+<dl class="ledger"><dt>Attempt</dt><dd>H1</dd><dt>Address</dt><dd id="route-address"></dd><dt>Reply due</dt><dd id="route-due"></dd><dt>Time left</dt><dd id="route-left"></dd></dl></div>
+</div>
+<div class="controls">
+<button id="route-play">Play route</button><button id="route-prev" aria-label="Previous routing event">←</button><button id="route-next" aria-label="Next routing event">→</button>
+<input type="range" min="125" max="165" value="125" id="route-seek" aria-label="Reply journey time in milliseconds"><output id="route-now" for="route-seek"></output>
+</div>
+</div>
+<figcaption>In the 20 ms run, West forwards the result at 160 ms with five milliseconds remaining on the original deadline. The fish icon marks who runs the hunter. The envelope traces the logical route. Its speed says nothing about network latency.</figcaption>
+</figure>
 <div class="row"><div>
-<p>The transfer carries the hunter’s leg, its stop due at 190 ms and its outstanding attempt. Both endings depend on that last detail. With the short delay, East must deliver an answer already on its way to West. Forwarding preserves its deadline of 165 ms. With the long delay, East resolves the attempt locally at 175 and delivers the answer at 225.</p>
+<p>In the 50 ms run the order reverses. East takes over at 160, then tests the strike at 175. Both animals are local by then. A miss still takes 50 ms to reach the hunter, so the reply arrives at 225. In both runs the hunter’s stop stays due at 190.</p>
 <p>The source retains the departure until a confirmed backup covers the arrival. A lost receipt allows a retry with the same identity. It never lets West resume the hunter. A second crossing must wait for confirmation.</p>
 </div><aside><p><a href="https://github.com/Hellblazer/Luciferase/blob/942ab9971f591eaff6cb3cf34e735fe9042e3fb2/docs/rdr/RDR-026-event-driven-simulation-on-a-live-spatial-index.md#L468">Direct handover</a> moves an animal between assigned regions. Delos orders changes to who runs a region, including takeovers after a failure. An ordinary crossing generates no consensus transaction.</p></aside></div>
 </section>
 <section id="barrier">
-<h2>What keeps the two clocks together?</h2>
+<h2>Time across regions</h2>
 <p>Each Prime-Mover controller orders its own events in virtual time (<em>kairos</em>). Wall time (<em>chronos</em>) measures how long the computer takes. The playhead aligns two local histories for inspection. Across regions, messages establish which events depend on which others. There is no single global event queue.</p>
 <figure class="study" id="waiting">
-<h3>East is ready. One message is missing.</h3>
-<p>Suppose East is ready to settle the strike at 175 ms. West’s promise that it has sent everything due by then arrives ahead of the strike itself. How much wall time does East spend waiting under each policy?</p>
+<h3>Waiting for a missing input</h3>
+<p>Suppose East is ready to settle the strike at 175 ms. West’s promise that it has sent everything due by then arrives ahead of the strike itself. The chart compares the time East spends waiting under three policies.</p>
 <div class="adjust" hidden><label for="late">Strike arrives after <output id="lag" for="late">32 ms</output> of wall time</label><input type="range" id="late" min="0" max="60" value="32"></div>
 <div class="wait-chart">
 <div class="wait-scale"><span>0</span><span>20</span><span>40</span><span>60 ms</span></div>
@@ -222,10 +260,10 @@
 <dt>Bounded</dt><dd>A region waits up to a wall-time budget, then proceeds and records that choice. Replay needs the timeout and the admitted inputs.</dd>
 </dl>
 <h3>When two events coincide</h3>
-<p>One way to read this hunt is through the <a href="https://www.fceia.unr.edu.ar/~kofman/files/lsd0205.pdf#page=3">Discrete Event System Specification (DEVS)</a>. In that vocabulary, the prey’s own decision is an internal transition. A strike arriving from the hunter is an external input. If both are due together, can the prey decide to turn before East tests the strike? The <a href="https://github.com/Hellblazer/Luciferase/blob/942ab9971f591eaff6cb3cf34e735fe9042e3fb2/docs/rdr/RDR-026-event-driven-simulation-on-a-live-spatial-index.md#L820">proposed ordering</a> finishes the previous interval, handles crossings and retained encounters, then settles effects before new decisions. East tests the strike first. The same ordering settles a meal before a starvation check.</p>
+<p>One way to read this hunt is through the <a href="https://www.fceia.unr.edu.ar/~kofman/files/lsd0205.pdf#page=3">Discrete Event System Specification (DEVS)</a>. In that vocabulary, the prey’s own decision is an internal transition. A strike arriving from the hunter is an external input. The <a href="https://github.com/Hellblazer/Luciferase/blob/942ab9971f591eaff6cb3cf34e735fe9042e3fb2/docs/rdr/RDR-026-event-driven-simulation-on-a-live-spatial-index.md#L820">proposed ordering</a> finishes the previous interval, handles crossings and retained encounters, then settles effects before new decisions. If the strike and a decision coincide, East tests the strike first. The same ordering settles a meal before a starvation check.</p>
 <figure class="study" id="settle">
-<h3>Can the meal arrive in time?</h3>
-<p>Give the hunter in the 20 ms run just enough energy to reach 165 ms, when its successful strike earns a meal. Then move exhaustion one millisecond earlier.</p>
+<h3>A meal at the starvation deadline</h3>
+<p>In the 20 ms run, the hunter receives credit for the capture at 165 ms. The order of events matters if its energy reaches zero at that same instant.</p>
 <div class="adjust stops" hidden><button data-starve="165" aria-pressed="true">Empty at 165 ms</button><button data-starve="164" aria-pressed="false">Empty at 164 ms</button></div>
 <ol class="phases">
 <li><strong id="balance">165 ms · Account</strong><span>Energy reaches zero.</span></li>
@@ -237,7 +275,7 @@
 <p>Strict repeatability is a design requirement for the same partition, inputs and seed without failures. Moving the boundary can change which animal sees a delayed copy. Proving the input protocol and reproducing the event order after a save remain open work.</p>
 </section>
 <section id="drivers">
-<h2>Which hunt can I run today?</h2>
+<h2>The recorded Java hunts</h2>
 <p>The <a href="ghosts.html#run">recorded Java hunts</a> come from <a href="https://github.com/Hellblazer/Luciferase/blob/d05298e772da2fd84f46372b106a60ce0ff65b16/simulation/src/main/java/com/hellblazer/luciferase/simulation/viz/PredatorPreyGridSimulation.java"><code>PredatorPreyGridSimulation.tick()</code></a>. Every 50 ms the demo advances the population together. Those snapshots provide the comparison baseline. Here 50 ms measures a delay between events. Each animal chooses when to decide again.</p>
 <figure class="study" id="baseline">
 <h3>Two meanings of 50 milliseconds</h3>
