@@ -3516,11 +3516,13 @@ refused. A folder of a mark that its maps have not reached is left alone until
 they reach it. A folder without `result.pb` of a mark older than the last
 complete one is cleared and gets no result, since the maps no longer say how
 that mark ended (as the model has it). A refused mark followed by another mark,
-with a holder that starts again and still has the folder, is in no finished
-model run yet. Without this limit a holder that starts again and reads the log
+with a holder that starts again and still has the folder, holds in one complete
+model run (`E_replay0`, two nodes, two marks, one crash, 193,264 states), in
+which the first mark is refused at once or because its holder ended; a node's
+own refusal is not in that run. Without this limit a holder that starts again and reads the log
 from an older checkpoint calls a complete save refused, writes that in
 `result.pb` and deletes the files (model run `Bad_readsAhead`, `publish.md`
-70deb108). A node with a checkpoint from after a mark counts as
+758ae692). A node with a checkpoint from after a mark counts as
 having reached it, so messages with the number of that mark are free.
 
 *A late part* cannot revive a refused mark. A holder takes a part only while the
@@ -3701,7 +3703,7 @@ stays, since a holder drops one only when it has a newer whole one); each entity
 no node of the running world waits for a save.
 
 Modelled on its own on 2026-12-31 (`PublishSave.tla`, page `publish.md`
-70deb108, three nodes, a save being a checksum only): cases 1 to 6 hold for the
+758ae692, three nodes, a save being a checksum only): cases 1 to 6 hold for the
 result and the files in complete runs of up to 5,799,334 states, except a part
 copied into a folder by hand. Four larger runs were stopped unfinished at 11.1
 to 23.5 million states without a fault. Not covered: what a load makes of the
