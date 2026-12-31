@@ -665,8 +665,8 @@ tell from the log how many members ought to have the confirmed backup.
 The rules for the keepers are in RDR-027 ("B. Reconcile on takeover"): the node
 names them, the log checks the names when it takes the confirmation, and a
 keeper holds a confirmed backup until the next is confirmed. For regions that
-run in real time they were agreed between the three projects (this one, the
-authors of RDR-026 and RDR-027, and luciferase.net) on 2026-12-31 by message.
+run in real time they were agreed on 2026-12-31 among the authors of this document, of
+RDR-026 and RDR-027, and of the model.
 The TLA+ model named under "How a handover survives a crash" supports them
 within small bounds. That a silent keeper is replaced, and that the log refuses
 a pair with a node that it has put out, rest on single courses with four nodes
@@ -707,7 +707,7 @@ following:
   are left. Proposed here and in RDR-027. The pure logic has it since pull
   request 559 (merged on 2026-12-31, `ffe80dc99`), with limits that are named
   under "Replan of phase 3 for the owner". A small model of its own supports it
-  (luciferase.net, `keepers.md` of 2026-12-31, sha256 begins 59bedefa, not in
+  (the model's page `keepers.md` of 2026-12-31, sha256 begins 59bedefa, not in
   this repository): without the rule an entity is lost although the log knew of
   the restart before the confirmation; with it two complete runs found no fault,
   321,660 states with one keeper and 46,080 with two, and both orders are
@@ -724,8 +724,8 @@ following:
   names a run of its node which has ended is refused, also when the node is back
   in a new run. The epoch of a region catches that only where the region has
   moved on.
-- *Every entry that judges a node names its run.* Agreed by message between the
-  three projects on 2026-12-31, during the review of pull request 559. It is in
+- *Every entry that judges a node names its run.* Agreed among the same authors
+  on 2026-12-31, during the review of pull request 559. It is in
   no model. The pure logic has it as merged (`ffe80dc99`). An entry judges a
   node if what it says holds for one run only: a confirmation (the keepers and
   the node that made the backup), an entry that calls a node silent or puts it
@@ -906,7 +906,7 @@ its own failure detector, so its runs say little about this form. No crossing
 between two machines has been measured, and neither have the slowest report and
 a repeated takeover.
 
-A TLA+ model of 2026-12-31 by the luciferase.net project came later and goes
+A TLA+ model of 2026-12-31 by other authors came later and goes
 further. It has deaths, two entities, a keeper that is replaced, a region that
 moves between living nodes, and one that reports an unconfirmed arrival and then
 fails, and it checks that no entity runs without its state. Two searches were
@@ -1004,7 +1004,7 @@ that has it.
 The decision replaces two things. By the first form of the rule r's backup had
 to be made after its node had applied the entry that *stopped* q, so every
 region with an older backup would have waited. The pure logic has that form. And
-the three projects had agreed by message that a stopped region starts by itself
+the authors had agreed that a stopped region starts by itself
 when its backup turns up. Now r waits only if q confirmed another backup after
 r's was made. How often that is has not been measured. A region that waits is
 reported. It goes on when q runs again under an operator and has reported. If
@@ -1026,7 +1026,7 @@ were not put to him. Whether they stand, or a world may be saved without such a
 region, is a question for him ("Replan of phase 3 for the owner").
 
 The evidence for the narrower rule is seven complete runs of the TLA+ model
-without a fault (luciferase.net, `stopped-regions.md` of 2026-12-31, sha256
+without a fault (the model's page `stopped-regions.md` of 2026-12-31, sha256
 begins 7015e5cb, not in this repository). All have three regions, one entity,
 one keeper, numbered handovers and the wait inside a node. Three with two nodes
 lost, one takeover and one further backup had 168,566, 229,869 and 161,126
@@ -1055,7 +1055,7 @@ and proves nothing. Not covered by any complete run are a stop together with a
 save, strict regions, and two entities.
 
 A stop while the region is moving needs one more rule, which holds in the
-model and is not built. Without it the model ran an entity twice (luciferase.net, run `OpMove2C`, fault after 8,636,817 states;
+model and is not built. Without it the model ran an entity twice (run `OpMove2C`, fault after 8,636,817 states;
 `stopped-regions.md` and rule 7 of `region-moves.md`, sha256 begins 7a62c705): region r is on its way from one node to another that is cut off; its
 old host still runs r, takes an entity e into it, and sends the whole state of
 r; the log stops r, since its host is out and nobody has its confirmed backup;
@@ -2644,7 +2644,7 @@ the second way has to stay.
 dead one and dies before a backup that holds them beside its own is confirmed.
 RDR-027 ("B. Reconcile on takeover") then looks up for each region the backup
 from which it starts, and keeps these until the combined one is confirmed. That
-was agreed between the three projects on 2026-12-31 by message; RDR-027 has the
+was agreed among the authors on 2026-12-31; RDR-027 has the
 rule. The text of the TLA+ model has a backup for each region too. As built, on
 the path through the log, both hold. The placement map has a wait for each
 region, which names the first node, its run and the backup, until the new host
@@ -2718,8 +2718,8 @@ forget it, once the arrival is confirmed, while the message is still on its way.
 If the receiver has forgotten the entity too, the entity runs twice. RDR-027
 closes the numbers against that ("Reconciling a failed sender"): from the
 sender's confirmed backup the receiver learns which numbers are done. For
-regions that run in real time that was agreed between the three projects on
-2026-12-31 by message, and RDR-027 has the rule. The TLA+ model supports it
+regions that run in real time that was agreed among the authors on
+2026-12-31, and RDR-027 has the rule. The TLA+ model supports it
 within small bounds, and without such a rule an entity runs twice there or comes
 back from a confirmed death. Messages do not carry the lowest number still owed.
 
@@ -2954,7 +2954,7 @@ one to the log, so regions that exchange many entities belong on one machine.
 Amended on 2026-12-31 (D4): between machines a crossing no longer uses the log.
 Its time is that of the message. A measured crossing between two machines is a
 condition for merging the code of the node. It was measured on 2026-12-31
-(luciferase.net, `RESULT.md`, sha256 begins 99f0c635, not in this repository):
+(the measurement's page `RESULT.md`, sha256 begins 99f0c635, not in this repository):
 156,868 direct crossings between five rented machines in seven runs, with test
 code on the node program and not the code of the node, none lost or doubled,
 also with one machine cut off for 5 s four times. In one data centre the pause
@@ -3166,7 +3166,7 @@ What the rules mean for the classes that are built:
   (`OwnershipMaps.applyTakeover`). What is new is that their new host waits for
   the reports.
 
-The evidence is the TLA+ model of 2026-12-31 by the luciferase.net project ("How
+The evidence is the TLA+ model of 2026-12-31 ("How
 a handover survives a crash"), with its authors' corrections of the same day.
 The old node sends the whole state of the region once it has applied the move.
 One search was complete, with 862,416 states, within these bounds: three nodes,
@@ -3200,7 +3200,7 @@ Whether it is taken away later is not decided. RDR-027 ("Failure comparison and
 shared rules") and the pure logic have the same form.
 
 What it costs was estimated from four recordings of the predator-prey demo, each
-of 80 seconds with 7,000 to 7,700 entities (luciferase.net, `held-in-a-node.md`
+of 80 seconds with 7,000 to 7,700 entities (the model's page `held-in-a-node.md`
 of 2026-12-31, sha256 begins 80e583c1, not in this repository). The cells were
 spread over five nodes, with a backup every second and a distance limit of 64
 units. Confirmation was taken as 0.3 s and as 1 s after the backup.
@@ -3517,8 +3517,8 @@ The other order can lock up. The takeover comes before the mark, and a receiver
 writes its part and sends its report with the new mark. If the new host holds
 the report until it has written its own part, it never gets that far.
 
-There is a candidate for the rules, agreed in a first cut between the three
-projects on 2026-12-31 by message. RDR-027 carries it. The model has checked it
+There is a candidate for the rules, agreed in a first cut among the authors
+on 2026-12-31. RDR-027 carries it. The model has checked it
 within small bounds, and how a result is kept in a model of its own. How a save
 is loaded is in no model yet. How the result is kept is proposed below ("How a
 save is published").
@@ -3536,7 +3536,7 @@ save is published").
 - What is owed is matched with what was accepted by the entity and the number of
   its handover, never by the number in the stream.
 
-The TLA+ model has these rules since 2026-12-31 (luciferase.net, `saves.md`,
+The TLA+ model has these rules since 2026-12-31 (the model's page `saves.md`,
 sha256 begins cf4db2bc, not in this repository). No complete save was wrong in
 it, and nothing in the running world waited for a save. The complete runs had
 three nodes, three regions, one entity, one keeper, one mark, and no node more
@@ -4062,7 +4062,7 @@ is dropped if either has changed when it is used, also after it was kept for a
 mark. Without the first rule a save can lack an entity: the source, two entries
 behind, hands it over, the target has made its part already, the receipt comes
 back, and the source clears the entity and only then makes its part. The model
-shows that course. With the rule the model found no fault (luciferase.net,
+shows that course. With the rule the model found no fault (the model's page
 `receipts.md` of 2026-12-31, sha256 begins 8f95f6bc, not in this repository), in
 complete runs with one entity, three regions on three nodes, one keeper and one
 mark. There are three of them with nodes up to two entries behind: with one
@@ -4382,7 +4382,7 @@ up, the leases go on, and so do the crossings. Where it decides nothing, no
 batch renews a lease, and within 20 seconds everything stands.
 
 Decided by the owner on 2026-12-31: "yes, region moves keep the four-member
-minimum". The three projects read it as four members of the log's committee,
+minimum". The authors read it as four members of the log's committee,
 with workers outside the group not counted, and by their messages of that day
 found no contradiction to his decision on crossings (C). In the wording of D9
 this parts two counts that were one: the members of the committee, which a move
@@ -6045,7 +6045,7 @@ the choices under "Choices for the owner at acceptance". "Established in phase
   before an entity is handed over or taken, and no members are counted.
   Crossings stop when the leases run out.
   That is about crossings only. The move of a region keeps the four-member
-  minimum (owner, 2026-12-31). The three projects read it as four members of the
+  minimum (owner, 2026-12-31). The authors read it as four members of the
   log's committee, workers not counted ("Fewer than four nodes").
 - **D10. A lost node's entities.** "operator only for now, automatic with bubble
   placement". Only an operator reassigns them. Automatic reassignment, with a
@@ -6826,7 +6826,7 @@ Later that day he approved six points as recommended:
   each node checks its own lease and no members are counted, and crossings stop
   when the leases run out.
 - *D. Strict regions.* The rule for them is a proposal only, and not modelled.
-- *E. A measurement.* luciferase.net may measure on its rented machines before
+- *E. A measurement.* The model's authors may measure on their rented machines before
   RDR-027 is accepted. The rental is not extended. This is not part of this
   document's work.
 - *F. Running worlds* are carried over only by a save.
@@ -6873,7 +6873,7 @@ confirmed base, never by itself and never from an unconfirmed image. He was told
 that the rule held in seven complete runs of the model, up to 3,530,921 states
 with one entity, and the restart only in two small ones, of 930,571 and 707,614
 states, with one entity, three nodes and no further backup. This replaces what
-the three projects had agreed by message, that a stopped region starts by itself
+the authors had agreed, that a stopped region starts by itself
 when its backup turns up. How the log and the backups carry the rule, and the
 steps of the restart, are not part of his decision ("Taking over a dead node's
 entities").
@@ -6894,8 +6894,8 @@ its regions back to that backup, and each node reports the age. For now there is
 no limit after which a node stops. A limit later is not decided.
 
 Everything in this document on direct handover beyond D4's two sentences and
-these thirteen decisions is this document's or agreed between the three
-projects, and he has not decided it. The points that were sent to him for
+these thirteen decisions is this document's or agreed among the
+authors, and he has not decided it. The points that were sent to him for
 information are part of that, except where a decision above covers them. For
 example:
 
@@ -6919,7 +6919,7 @@ example:
   proposes, the rules for saves, and how a save is published, which this
   document proposes.
 - What becomes of the entities of nodes that make no backups.
-- The rules agreed between the three projects by message: late repeats, when an
+- The rules agreed among the authors: late repeats, when an
   accepted entity is forgotten, how the keepers are named and checked, that
   every entry that judges a node names its run, and a second takeover.
 - Whether the wait inside a node is taken away after the first code of the node.
@@ -7276,8 +7276,8 @@ because the owner decides on them.
   the last complete save. The owner decided the last of these, which replaces
   his answer 6 of 2026-12-30 and the rebuilding from the maps of 2026-12-24.
   What goes beyond D4's two sentences and his thirteen decisions is proposed or,
-  for late repeats, the keepers and a second takeover, agreed between the three
-  projects by message; a TLA+ model by the luciferase.net project supports part
+  for late repeats, the keepers and a second takeover, agreed among the
+  authors; a TLA+ model supports part
   of it within limits. How a save is published is proposed; the result and the
   files are modelled within small bounds, the list of saves and loading are not.
   He also decided when a region starts without the report of a stopped one, and
@@ -7293,5 +7293,5 @@ because the owner decides on them.
   complete save, no deletion of a folder whose mark nobody has decided, what a
   keeper holds, the keepers' runs in the plan and the tests, and what a stopped
   region means for all saves, which is a question for the owner. Every entry
-  that judges a node names its run, as the three projects agreed by message.
+  that judges a node names its run, as the authors agreed.
   This amendment lands with RDR-027, or after it. No code changes with it.
