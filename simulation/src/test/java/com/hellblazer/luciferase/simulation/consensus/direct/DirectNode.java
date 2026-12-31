@@ -8,6 +8,7 @@
 package com.hellblazer.luciferase.simulation.consensus.direct;
 
 import com.hellblazer.luciferase.simulation.consensus.direct.LogEntry.Confirm;
+import com.hellblazer.luciferase.simulation.consensus.direct.LogEntry.Stop;
 import com.hellblazer.luciferase.simulation.consensus.direct.Message.Arrival;
 import com.hellblazer.luciferase.simulation.consensus.direct.Message.Handover;
 import com.hellblazer.luciferase.simulation.consensus.direct.Message.Report;
@@ -36,7 +37,7 @@ import java.util.TreeSet;
  * It does one thing for a region of its own node and for one elsewhere. A state is taken to be immutable.
  * <p>
  * A node belongs to one thread. One that starts again is a new object with the same number and the next run. Its directory has
- * to have come to its own return in the log: a region that the log gives it is taken to run here already, and to be empty.
+ * to have come to its own return in the log.
  *
  * @param <S> the state of an entity
  * @author hal.hildebrand
@@ -59,8 +60,15 @@ final class DirectNode<S> {
         KNOWS_CROSSINGS_AGAIN,
         /** A region that was taken over runs only once all others have reported. */
         WAITS_FOR_ALL_REPORTS,
-        /** A stopped region is done without only if the backup is from after its node had read that. The node code gets a narrower rule. */
-        EXCUSES_ONLY_THE_STOPPED_BEFORE_THE_BACKUP,
+        /**
+         * The report of a stopped region is done without only if the node that made the backup had read by then that the last
+         * confirmed backup of that region is confirmed.
+         */
+        EXCUSES_ONLY_WHOSE_LAST_BACKUP_WAS_KNOWN,
+        /** Nothing runs in a region, and nothing is born or accepted there, until the log has a confirmed backup of it. */
+        RUNS_ONLY_WITH_A_BACKUP,
+        /** A host that has asked for the stop of its region does not start it until it has read that the log refused. */
+        WAITS_FOR_THE_ANSWER_TO_A_STOP,
         /** What others have, and no confirmed backup of theirs, is owed to them again. */
         OWES_WHAT_IS_REPORTED,
         /** A birth that others know of has happened. */
@@ -93,10 +101,12 @@ final class DirectNode<S> {
         private final Set<EntityKey>                 births   = new TreeSet<>();
         private final Set<EntityKey>                 died     = new TreeSet<>();
         private final Map<Integer, Report<S>>        reports  = new TreeMap<>();
-        private       Set<Integer>                   stopped  = Set.of();
+        /** The confirmed backup of each region that the node which made {@link #base} had read of by then. */
+        private       Map<Integer, ImageName>        known    = Map.of();
         private       long                           lastOrdinal;
         /** The region in its confirmed backup, or null if that isn't here yet. */
         private       RegionImage<S>                 base;
+        /** It is here and waits for nothing but its first confirmed backup, if it never had one. */
         private       boolean                        runs;
         /** The first backup from after the border was closed, or 0 if it is open. */
         private       long                           closedSince;
@@ -111,9 +121,9 @@ final class DirectNode<S> {
                                      copy(died));
         }
 
-        private void restore(RegionImage<S> image, Set<Integer> stoppedBefore) {
+        private void restore(RegionImage<S> image, Map<Integer, ImageName> bases) {
             base = image;
-            stopped = stoppedBefore;
+            known = bases;
             entities.putAll(image.entities());
             owed.putAll(image.owed());
             accepted.putAll(image.accepted());
@@ -142,6 +152,11 @@ final class DirectNode<S> {
     private final Map<ImageName, NodeImage<S>>         kept    = new HashMap<>();
     /** By sender and receiver: a summary whose entry this node has not come to in the log. */
     private final Map<List<Integer>, Summary<S>>       early   = new HashMap<>();
+    /** What others have said, by backup: they have no copy, in this run. */
+    private final Map<ImageName, Map<Integer, Long>>   without = new HashMap<>();
+    /** The requests for a stop that this node has not read the decision of, by region. */
+    private final Map<Integer, Stop>                   asked   = new TreeMap<>();
+    private       long                                 requests;
     private       long                                 images;
 
     DirectNode(int self, Directory directory) {
@@ -158,18 +173,28 @@ final class DirectNode<S> {
         this.directory = directory;
         this.leftOut = leftOut.isEmpty() ? EnumSet.noneOf(Rule.class) : EnumSet.copyOf(leftOut);
         for (var id : directory.regionsOf(self)) {
-            var region = new Region(id, directory.epoch(id));
-            region.runs = true;
-            regions.put(id, region);
+            regions.put(id, given(id));
         }
+    }
+
+    /** The log has given the region to this node. One that never had a backup has never held anything. */
+    private Region given(int id) {
+        var region = new Region(id, directory.epoch(id));
+        region.runs = directory.base(id) == null;
+        return region;
+    }
+
+    /** Whether anything may be in the region yet. */
+    private boolean begun(int region) {
+        return directory.base(region) != null || leftOut.contains(Rule.RUNS_ONLY_WITH_A_BACKUP);
     }
 
     // Entities
 
-    /** Whether the region runs here. One that was just taken over does not yet. */
+    /** Whether the region runs here. One that was just taken over does not yet, nor one without a confirmed backup. */
     boolean runs(int region) {
         var r = regions.get(region);
-        return r != null && r.runs;
+        return r != null && r.runs && begun(region);
     }
 
     /** The entities that run in the region here, with their states. */
@@ -241,10 +266,10 @@ final class DirectNode<S> {
      */
     boolean mayHandOver(int region, EntityKey entity, int to) {
         var r = regions.get(region);
-        if (r == null || !r.runs || to == region || !directory.regions().contains(to) || !r.entities.containsKey(entity)) {
+        if (!runs(region) || to == region || !directory.regions().contains(to) || !r.entities.containsKey(entity)) {
             return false;
         }
-        if (directory.stopped(to)) {
+        if (directory.stopped(to) || !begun(to)) {
             return false;
         }
         return leftOut.contains(Rule.WAITS_UNTIL_CONFIRMED) || r.confirmed(entity);
@@ -295,7 +320,7 @@ final class DirectNode<S> {
     /** A handover. A refused one comes again if it still counts. */
     Outcome take(Handover<S> h) {
         var r = regions.get(h.to());
-        if (!h.world().equals(directory.world()) || r == null || !r.runs) {
+        if (!h.world().equals(directory.world()) || !runs(h.to())) {
             return Outcome.REFUSED;
         }
         var epoch = directory.epoch(h.from());
@@ -403,7 +428,7 @@ final class DirectNode<S> {
         return directory.mayKeep(self, keepers);
     }
 
-    /** All regions that run here, as they are now. This node keeps the backup too. */
+    /** All regions here, as they are now, but those that wait for their backup or for reports. This node keeps the backup too. */
     NodeImage<S> image(Set<Integer> keepers) {
         var of = new TreeMap<Integer, RegionImage<S>>();
         regions.forEach((id, r) -> {
@@ -411,8 +436,14 @@ final class DirectNode<S> {
                 of.put(id, r.image());
             }
         });
+        var bases = new TreeMap<Integer, ImageName>();
+        for (var id : directory.regions()) {
+            if (directory.base(id) != null) {
+                bases.put(id, directory.base(id).image());
+            }
+        }
         var image = new NodeImage<>(directory.world(), new ImageName(self, run(), ++images), Set.copyOf(keepers), Collections.unmodifiableMap(of),
-                                    copy(directory.stopped()));
+                                    Collections.unmodifiableMap(bases));
         kept.put(image.name(), image);
         return image;
     }
@@ -460,22 +491,28 @@ final class DirectNode<S> {
 
     /** Applies the next entry. False if it is refused, by every node alike. */
     boolean apply(LogEntry entry) {
-        if (!directory.apply(entry)) {
+        var taken = directory.apply(entry);
+        if (entry instanceof Stop s && s.equals(asked.get(s.region()))) {
+            asked.remove(s.region());
+            without.remove(s.base());
+        }
+        if (!taken) {
             return false;
         }
         regions.values().removeIf(r -> directory.stopped(r.id) || directory.host(r.id) != self || directory.epoch(r.id) != r.epoch);
         for (var id : directory.regionsOf(self)) {
-            regions.computeIfAbsent(id, k -> new Region(id, directory.epoch(id)));
+            regions.computeIfAbsent(id, k -> given(id));
         }
         if (entry instanceof Confirm c && c.image().node() == self) {
             var image = kept.get(c.image());
             regions.forEach((id, r) -> {
-                if (directory.base(id).image().equals(c.image())) {
+                if (directory.base(id) != null && directory.base(id).image().equals(c.image())) {
                     r.base = image.regions().get(id);
                 }
             });
         }
         kept.keySet().removeIf(name -> !mayBeNeeded(name));
+        without.keySet().removeIf(name -> !directory.inUse(name));
         var waiting = List.copyOf(early.values());
         early.clear();
         waiting.forEach(this::take);
@@ -496,19 +533,50 @@ final class DirectNode<S> {
         return names;
     }
 
-    /** A backup that was {@link #wanted}. Only the confirmed one is used, never a later one. */
+    /**
+     * A backup that was {@link #wanted}. Only the confirmed one is used, never a later one. This node keeps it, for others too. A
+     * region whose stop this node has asked for doesn't take it. If the log refuses the stop, it is still wanted, and is here.
+     */
     void restore(NodeImage<S> image) {
         if (!image.world().equals(directory.world())) {
             return;
         }
         for (var r : regions.values()) {
             if (r.base == null && !r.runs && directory.base(r.id).image().equals(image.name())) {
-                r.restore(image.regions().get(r.id), image.stopped());
+                kept.put(image.name(), image);
+                if (!asked.containsKey(r.id) || leftOut.contains(Rule.WAITS_FOR_THE_ANSWER_TO_A_STOP)) {
+                    r.restore(image.regions().get(r.id), image.bases());
+                }
             }
         }
     }
 
-    /** Whether the region runs here or at least has its backup. */
+    /** Another node has no copy of a backup that was {@link #wanted}, and is in this run. */
+    void hasNoCopy(ImageName image, int node, long run) {
+        without.computeIfAbsent(image, k -> new TreeMap<>()).put(node, run);
+    }
+
+    /**
+     * The request to stop a region whose backup counts as lost. Until this node has read what the log decided, there is no other
+     * for the region, and the caller submits this same one again if it may have got lost. If the log refuses it, all have to be
+     * asked again.
+     */
+    Optional<Stop> askToStop(int region) {
+        var r = regions.get(region);
+        if (r == null || r.runs || r.base != null || asked.containsKey(region)) {
+            return Optional.empty();
+        }
+        var image = directory.base(region).image();
+        var answered = without.getOrDefault(image, Map.of());
+        if (kept.containsKey(image) || !directory.lost(region, answered)) {
+            return Optional.empty();
+        }
+        var stop = new Stop(region, r.epoch, image, self, run(), ++requests, Map.copyOf(answered));
+        asked.put(region, stop);
+        return Optional.of(stop);
+    }
+
+    /** Whether the region runs here, or has its backup, or never had one and so needs none to begin. */
     boolean has(int region) {
         var r = regions.get(region);
         return r != null && (r.runs || r.base != null);
@@ -555,20 +623,23 @@ final class DirectNode<S> {
     }
 
     /**
-     * Whether the region has its backup, and a report from every other region. A stopped region can't report. It is done
-     * without if the backup was made after its node had read that the region is stopped, since nothing went there from then on.
-     * That the backup was confirmed after it is not enough. Otherwise this region waits, and people have to decide.
+     * Whether the region has its backup, and a report from every other region. Two kinds are done without. One that had no
+     * confirmed backup when this region was taken over has never accepted anything from before. And a stopped region can't
+     * report. It is done without if the node that made the backup of this region had read by then that the backup is
+     * confirmed from which the stopped region would start again. An entity goes on from a region only once a confirmed backup has it,
+     * so nothing has gone on by way of the stopped region since. Otherwise this region waits until an operator starts the other
+     * one.
      */
     boolean mayStart(int region) {
         var r = regions.get(region);
         return r != null && !r.runs && r.base != null
                && (leftOut.contains(Rule.WAITS_FOR_ALL_REPORTS)
-                   || directory.regions().stream().allMatch(q -> q == region || r.reports.containsKey(q) || excused(r, q)));
+                   || directory.regions().stream().allMatch(q -> q == region || r.reports.containsKey(q) || directory.hadNoBackup(region, q) || excused(r, q)));
     }
 
-    private boolean excused(Region r, int stopped) {
-        return directory.stopped(stopped)
-               && (r.stopped.contains(stopped) || leftOut.contains(Rule.EXCUSES_ONLY_THE_STOPPED_BEFORE_THE_BACKUP));
+    private boolean excused(Region r, int other) {
+        return directory.stopped(other)
+               && (directory.base(other).image().equals(r.known.get(other)) || leftOut.contains(Rule.EXCUSES_ONLY_WHOSE_LAST_BACKUP_WAS_KNOWN));
     }
 
     /** What keeps the region from its start although all have reported. Null if nothing does. */
@@ -659,7 +730,7 @@ final class DirectNode<S> {
 
     private Region running(int region) {
         var r = regions.get(region);
-        if (r == null || !r.runs) {
+        if (!runs(region)) {
             throw new IllegalStateException("region " + region + " does not run on node " + self);
         }
         return r;
