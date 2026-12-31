@@ -390,7 +390,8 @@ and vertices, including the outer world boundary. Choose the least incident
 cell key in a common frame on exact ties. Use the same rule for lookup,
 crossing and transfer. A leg change in the same cell writes in place.
 
-**Storage at a border (research-17).** Distinguish the geometric cell
+**Storage at a border (research-17).** F3 refers to the cell that holds
+the record during execution. Distinguish the geometric cell
 from the cell holding the record. Between the face and the transfer
 margin, keep the record in the last cell owned by the source. Track the
 geometric key separately for predicting crossings. Extend the holding
@@ -473,6 +474,11 @@ This supersedes the earlier plan to submit a move before the crossing.
 directory and the selected recovery rules. Each participant checks its
 own lease, regardless of member count. There is no optimistic rollback
 during normal execution. A crash can still roll back real-time state.
+
+A keeper holds a backup for another worker. An inherited base is the
+confirmed image that a successor still depends on from a previous
+assignment. L is the world-wide travel limit for an arrival waiting
+for backup confirmation (RDR-027).
 
 **Decided for real-time crossings**. Send directly and reconcile by reports
 after takeover. The source keeps the outgoing state until a confirmed
@@ -852,6 +858,8 @@ changes the information available to agents.
 
 **Proposed.**
 
+- Keep `SimulationBubble.physicsTick()` for the comparison path. The
+  new demo does not call it. Defer converting other users (research-20).
 - `tick()`, the frozen copy of the bubble and the per-tick neighbour index stop
   being used by the demo once the event-driven path passes its tests. What
   becomes of each class is the owner's decision, part by part.
