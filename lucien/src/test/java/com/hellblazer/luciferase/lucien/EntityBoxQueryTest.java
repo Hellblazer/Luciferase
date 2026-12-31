@@ -1,13 +1,18 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 package com.hellblazer.luciferase.lucien;
 
+import com.hellblazer.luciferase.lucien.collision.SphereShape;
 import com.hellblazer.luciferase.lucien.entity.EntityBounds;
+import com.hellblazer.luciferase.lucien.entity.EntityID;
+import com.hellblazer.luciferase.lucien.entity.EntityManager;
 import com.hellblazer.luciferase.lucien.entity.LongEntityID;
 import com.hellblazer.luciferase.lucien.entity.SequentialLongIDGenerator;
+import com.hellblazer.luciferase.lucien.sfc.SFCArrayIndex;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import javax.vecmath.Point3f;
 import java.util.ArrayList;
@@ -17,9 +22,15 @@ import java.util.List;
 import java.util.Map;
 import java.util.Random;
 import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.locks.ReentrantReadWriteLock;
+import java.util.function.BooleanSupplier;
+import java.util.function.IntFunction;
+import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -382,6 +393,405 @@ class EntityBoxQueryTest {
         }
         agree.run();
         assertNull(world.nearest(query, Double.POSITIVE_INFINITY));
+
+        // the batch inserts; nothing has been generated yet, so their ids run from 0
+        var places = places(201_100, 8);
+        var ids = index.insertBatch(places, names(0, 8), LEVEL);
+        record(world, 0, ids, i -> new Thing(places.get(i), null, null));
+        agree.run();
+
+        var more = places(201_500, 8); // too few to be shared out between threads
+        try {
+            var result = index.insertBatchParallel(more, names(8, 8), LEVEL);
+            record(world, 8, result.getInsertedIds(), i -> new Thing(more.get(i), null, null));
+        } catch (InterruptedException e) {
+            throw new AssertionError(e);
+        }
+        agree.run();
+
+        var boxes = places(202_500, 8).stream().map(at -> new EntityBounds(at, 700f)).toList();
+        var spanning = index.insertBatchWithSpanning(boxes, names(16, 8), LEVEL);
+        record(world, 16, spanning, i -> new Thing(boxes.get(i).getCenter(), boxes.get(i), null));
+        agree.run();
+
+        var centre = new Point3f(202_000, 202_000, 202_000);
+        manager.setEntityCollisionShape(ids.getFirst(), new SphereShape(centre, 3_000));
+        world.things.put(ids.getFirst(), new Thing(world.things.get(ids.getFirst()).position,
+                                                   new EntityBounds(centre, 3_000f), null));
+        agree.run();
+
+        // a batch that fails part way, and takes out again what it had stored
+        var armed = new AtomicBoolean(true);
+        var changes = new AtomicInteger();
+        manager.addChangeListener(changed -> {
+            if (armed.get() && changes.incrementAndGet() >= 7) {
+                throw new IllegalStateException("forced");
+            }
+        });
+        assertThrows(IllegalStateException.class,
+                     () -> index.insertBatch(places(201_700, 8), names(24, 8), LEVEL));
+        armed.set(false);
+        assertEquals(world.things.size(), index.entityCount(), "the batch stored nothing");
+        agree.run();
+
+        index.clear();
+        world.things.clear();
+        agree.run();
+        assertNull(world.nearest(query, Double.POSITIVE_INFINITY));
+    }
+
+    private static List<Point3f> places(float from, int count) {
+        return IntStream.range(0, count).mapToObj(i -> new Point3f(from + 40 * i, from, from)).toList();
+    }
+
+    private static List<String> names(long from, int count) {
+        return IntStream.range(0, count).mapToObj(i -> "e" + (from + i)).toList();
+    }
+
+    /** Note that a batch stored {@code ids}, which are to run from {@code first}. */
+    private static void record(World world, long first, List<LongEntityID> ids, IntFunction<Thing> thing) {
+        for (var i = 0; i < ids.size(); i++) {
+            assertEquals(first + i, ids.get(i).getValue());
+            world.things.put(ids.get(i), thing.apply(i));
+        }
+    }
+
+    /** The writes of an entity's bounds. */
+    private enum BoundsWrite {
+        BOUNDS, COLLISION_SHAPE, REWRITE
+    }
+
+    @ParameterizedTest
+    @EnumSource(BoundsWrite.class)
+    void aBoundsListenerThatThrowsLeavesNoAnswerStale(BoundsWrite write) {
+        var world = new World(IndexKind.OCTREE).filled(61, 100);
+        var manager = world.index.getEntityManager();
+        var at = new Point3f(300_000, 300_000, 300_000);
+        var id = world.add(1_000, new Thing(at, new EntityBounds(at, 10f), null), LEVEL);
+        var grown = new EntityBounds(at, 5_000f);
+        var query = new Point3f(304_000, 300_000, 300_000);
+        assertAgreesWithTheRegionQuery(world, query);
+        var count = manager.modificationCount();
+        manager.addBoundsListener(changed -> {
+            throw new IllegalStateException("forced");
+        });
+
+        assertThrows(IllegalStateException.class, () -> {
+            switch (write) {
+                case BOUNDS -> manager.setEntityBounds(id, grown);
+                case COLLISION_SHAPE -> manager.setEntityCollisionShape(id, new SphereShape(at, 5_000));
+                case REWRITE -> manager.createOrUpdateEntity(id, "e1000", at, grown);
+            }
+        });
+
+        world.things.put(id, new Thing(at, grown, null));
+        assertAgreesWithTheRegionQuery(world, query);
+        assertEquals(new AbstractSpatialIndex.NearestEntity<>(id, "e1000", 0.0), world.nearest(query, 0));
+        assertTrue(manager.modificationCount() > count, "the change is counted");
+    }
+
+    /** The writes that forget a location an entity has. */
+    private enum Forgetting {
+        REMOVE_ENTITY, CLEAR, REMOVE_LOCATION, CLEAR_LOCATIONS
+    }
+
+    @ParameterizedTest
+    @EnumSource(Forgetting.class)
+    void aForgottenLocationListenerThatThrowsLeavesNoAnswerStale(Forgetting write) {
+        var world = new World(IndexKind.OCTREE).filled(67, 100);
+        var manager = world.index.getEntityManager();
+        var at = new Point3f(300_000, 300_000, 300_000);
+        var id = world.add(1_000, new Thing(at, new EntityBounds(at, 10f), null), LEVEL);
+        assertAgreesWithTheRegionQuery(world, at);
+        var count = manager.modificationCount();
+        manager.addForgottenLocationListener((forgotten, key) -> {
+            throw new IllegalStateException("forced");
+        });
+
+        assertThrows(IllegalStateException.class, () -> {
+            switch (write) {
+                case REMOVE_ENTITY -> manager.removeEntity(id); // past the index: its nodes still list it
+                case CLEAR -> world.index.clear();
+                case REMOVE_LOCATION -> forgetALocation(manager, id);
+                case CLEAR_LOCATIONS -> manager.clearEntityLocations(id);
+            }
+        });
+
+        // a location forgotten moves no box: only the count tells of it
+        if (write == Forgetting.REMOVE_ENTITY) {
+            world.things.remove(id);
+            assertAgreesWithTheRegionQuery(world, at);
+        } else if (write == Forgetting.CLEAR) {
+            world.things.clear();
+            assertEquals(0, manager.getEntityCount(), "cleared whatever the listener throws");
+            assertAgreesWithTheRegionQuery(world, at);
+        }
+        assertTrue(manager.modificationCount() > count, "the change is counted");
+    }
+
+    @Test
+    void aRecordedLocationListenerThatThrowsLeavesTheChangeCounted() {
+        var world = new World(IndexKind.OCTREE).filled(71, 10);
+        var manager = world.index.getEntityManager();
+        var id = new LongEntityID(1);
+        var putBack = forgetALocation(manager, id);
+        var count = manager.modificationCount();
+        manager.addRecordedLocationListener((recorded, key) -> {
+            throw new IllegalStateException("forced");
+        });
+
+        assertThrows(IllegalStateException.class, putBack::run);
+
+        assertTrue(manager.modificationCount() > count, "the change is counted");
+    }
+
+    /** Take one of the entity's locations from it; what is answered records it again. */
+    private static <Key extends SpatialKey<Key>> Runnable forgetALocation(
+    EntityManager<Key, LongEntityID, String> manager, LongEntityID id) {
+        var location = manager.getEntityLocations(id).iterator().next();
+        manager.removeEntityLocation(id, location);
+        return () -> manager.addEntityLocation(id, location);
+    }
+
+    /** A failed batch is taken out whole, though the listeners its removal calls throw too. */
+    @Test
+    void aForgottenLocationListenerThatThrowsDoesNotStopABatchBeingUndone() {
+        var world = new World(IndexKind.OCTREE).filled(73, 100);
+        var index = world.index;
+        var manager = index.getEntityManager();
+        index.clear();
+        world.things.clear();
+        var at = new Point3f(201_000, 201_000, 201_000);
+        assertNull(world.nearest(at, Double.POSITIVE_INFINITY));
+        var changes = new AtomicInteger();
+        manager.addChangeListener(changed -> {
+            if (changes.incrementAndGet() == 7) {
+                throw new IllegalStateException("forced");
+            }
+        });
+        manager.addForgottenLocationListener((forgotten, key) -> {
+            throw new IllegalStateException("thrown while undoing");
+        });
+
+        var thrown = assertThrows(IllegalStateException.class,
+                                  () -> index.insertBatch(places(201_000, 8), names(0, 8), LEVEL));
+
+        assertEquals("forced", thrown.getMessage());
+        assertEquals(0, manager.getEntityCount(), "the batch stored nothing");
+        assertAgreesWithTheRegionQuery(world, at);
+    }
+
+    /** The visitor and the nearest query against brute force and against {@code entitiesInRegion}, about {@code at}. */
+    private static void assertAgreesWithTheRegionQuery(World world, Point3f at) {
+        var region = new Spatial.Cube(at.x - 2_000, at.y - 2_000, at.z - 2_000, 4_000);
+        var bounds = region(new Point3f(region.originX(), region.originY(), region.originZ()), 4_000, 4_000, 4_000);
+        assertEquals(world.meeting(bounds), world.visited(bounds), "brute force in " + region);
+        assertEquals(new HashSet<>(world.index.entitiesInRegion(region)), world.visited(bounds), "region " + region);
+        world.agrees(at, Double.POSITIVE_INFINITY);
+    }
+
+    /**
+     * The caller's distance may come out a place below the distance to the box, its rounding being its own. Such an
+     * entity still ties with one found before it, and is still within a maximum of that distance.
+     */
+    @ParameterizedTest
+    @EnumSource(IndexKind.class)
+    void aDistanceAPlaceShortOfItsBoxIsNotPrunedAway(IndexKind kind) {
+        var query = new Point3f(100_000, 100_000, 100_000);
+        var short1 = Math.nextDown(100.0);
+        // once on each side, so that in one of the two the entity at 99 is met before the one at 100
+        for (var side : new int[] { 1, -1 }) {
+            var world = new World(kind);
+            world.add(9, new Thing(new Point3f(query.x - side * 99, query.y, query.z), null, null), LEVEL);
+            var least = world.add(2, new Thing(new Point3f(query.x + side * 100, query.y, query.z), null, null), LEVEL);
+
+            var found = world.index.nearestEntity(query, Double.POSITIVE_INFINITY, (id, content) -> short1);
+
+            assertEquals(least, found.orElseThrow().entityId(), "the tie goes to the least id, side " + side);
+        }
+        var world = new World(kind);
+        var alone = world.add(2, new Thing(new Point3f(query.x + 100, query.y, query.z), null, null), LEVEL);
+        assertEquals(alone, world.index.nearestEntity(query, short1, (id, content) -> short1).orElseThrow().entityId());
+    }
+
+    /**
+     * Triangles with fractional corners, small ones well away from the origin and larger ones far from it, where a
+     * float's last place is no small part of a triangle. Not on a prism, whose x and y together stay under its size.
+     */
+    @ParameterizedTest
+    @EnumSource(value = IndexKind.class, names = "PRISM", mode = EnumSource.Mode.EXCLUDE)
+    void trianglesWithFractionalCornersAreFoundFarFromTheOrigin(IndexKind kind) {
+        for (var place : new float[][] { { 1, 1_000 }, { 1_000, 1_000_000 } }) {
+            var extent = place[0];
+            var offset = place[1];
+            var world = new World(kind);
+            var random = new Random(79);
+            for (var i = 0; i < 300; i++) {
+                var at = within(random, offset, extent, 0, 1);
+                var triangle = new Point3f[3];
+                for (var corner = 0; corner < 3; corner++) {
+                    triangle[corner] = within(random, -0.1f * extent, 0.2f * extent, 0, 1);
+                    triangle[corner].add(at);
+                }
+                var bounds = World.bounds(triangle);
+                world.add(i, new Thing(bounds.getCenter(), bounds, triangle), LEVEL);
+            }
+            var met = 0;
+            var none = 0;
+            for (var i = 0; i < 300; i++) {
+                var query = within(random, offset, extent, -0.25f, 1.25f);
+                var maxDistance = i % 4 == 0 ? extent * 0.05 : Double.POSITIVE_INFINITY;
+                world.agrees(query, maxDistance);
+                none += world.expected(query, maxDistance) == null ? 1 : 0;
+
+                var side = extent * (i % 2 == 0 ? 0.3f : 0.05f);
+                var region = region(query, side, side, side);
+                var expected = world.meeting(region);
+                met += expected.size();
+                assertEquals(expected, world.visited(region), () -> "region " + region);
+            }
+            assertTrue(met > 300 && none > 0, "enough to tell at " + offset + ": met " + met + ", none " + none);
+        }
+    }
+
+    /** A point whose coordinates are {@code extent} times between {@code from} and {@code to} past {@code offset}. */
+    private static Point3f within(Random random, float offset, float extent, float from, float to) {
+        return new Point3f(offset + extent * (from + (to - from) * random.nextFloat()),
+                           offset + extent * (from + (to - from) * random.nextFloat()),
+                           offset + extent * (from + (to - from) * random.nextFloat()));
+    }
+
+    /**
+     * A query waits for a write under way: the writer is stopped in a change listener, the index half written and its
+     * write lock held.
+     */
+    @ParameterizedTest
+    @ValueSource(booleans = { false, true })
+    void aQueryWaitsForTheWriteUnderWay(boolean visit) throws InterruptedException {
+        var world = new World(IndexKind.SFC).filled(83, 20);
+        var lock = (ReentrantReadWriteLock) world.index.lock;
+        var at = new Point3f(100_000, 100_000, 100_000);
+        var id = new LongEntityID(1_000);
+        world.things.put(id, new Thing(at, null, null));
+        var region = region(at, 10, 10, 10);
+        var writing = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var stop = new AtomicBoolean(true);
+        world.index.getEntityManager().addChangeListener(changed -> {
+            if (stop.compareAndSet(true, false)) {
+                writing.countDown();
+                await(release);
+            }
+        });
+        var found = new AtomicReference<Object>();
+        var writer = Thread.ofPlatform().start(() -> world.index.insert(id, at, LEVEL, "e1000"));
+        var reader = new Thread(() -> found.set(visit ? world.visited(region)
+                                                      : world.nearest(at, Double.POSITIVE_INFINITY)));
+        try {
+            await(writing);
+            reader.start();
+            await(() -> lock.hasQueuedThread(reader) || !reader.isAlive());
+            assertTrue(lock.hasQueuedThread(reader), "the query waits for the writer");
+            assertNull(found.get());
+        } finally {
+            release.countDown();
+        }
+        writer.join();
+        reader.join();
+        assertEquals(visit ? world.meeting(region) : world.expected(at, Double.POSITIVE_INFINITY), found.get());
+    }
+
+    /** Stops the one thread it is set for at the next hash of an id, which a build of the tree makes of every id. */
+    private static final class Stop {
+        private final    CountDownLatch reached = new CountDownLatch(1);
+        private final    CountDownLatch release = new CountDownLatch(1);
+        private volatile Thread         thread;
+
+        private void pass() {
+            if (Thread.currentThread() == thread) {
+                thread = null;
+                reached.countDown();
+                await(release);
+            }
+        }
+    }
+
+    private record StoppingID(long number, Stop stop) implements EntityID {
+        @Override
+        public int hashCode() {
+            stop.pass();
+            return Long.hashCode(number);
+        }
+
+        @Override
+        public boolean equals(Object other) {
+            return other instanceof StoppingID id && id.number == number;
+        }
+
+        @Override
+        public int compareTo(EntityID other) {
+            return Long.compare(number, ((StoppingID) other).number);
+        }
+
+        @Override
+        public String toDebugString() {
+            return "StoppingID[" + number + "]";
+        }
+    }
+
+    @Test
+    void queriesThatFindTheTreeOutOfDateWaitForTheOneThatBuildsIt() throws InterruptedException {
+        var stop = new Stop();
+        var numbers = new AtomicInteger();
+        var index = new SFCArrayIndex<StoppingID, String>(() -> new StoppingID(numbers.getAndIncrement(), stop));
+        for (var i = 0; i < 20; i++) {
+            index.insert(new StoppingID(i, stop), new Point3f(1_000 + 10 * i, 1_000, 1_000), LEVEL, "e" + i);
+        }
+        var at = new Point3f(1_000, 1_000, 1_000);
+        var answers = new AtomicInteger();
+        Runnable query = () -> {
+            var found = index.nearestEntity(at, Double.POSITIVE_INFINITY, (id, content) -> 10.0 * id.number());
+            if (found.orElseThrow().entityId().number() == 0) {
+                answers.incrementAndGet();
+            }
+        };
+        var builder = new Thread(query);
+        var other = new Thread(query);
+        stop.thread = builder;
+        try {
+            builder.start();
+            await(stop.reached);
+            other.start();
+            await(() -> waitsToBuild(other) || !other.isAlive());
+            assertTrue(waitsToBuild(other), "the second query waits for the first's tree");
+        } finally {
+            stop.release.countDown();
+        }
+        builder.join();
+        other.join();
+        assertEquals(2, answers.get());
+    }
+
+    private static boolean waitsToBuild(Thread thread) {
+        var stack = thread.getStackTrace();
+        return thread.getState() == Thread.State.BLOCKED && stack.length > 0 && stack[0].getMethodName()
+                                                                                       .equals("currentBoxTree");
+    }
+
+    private static void await(CountDownLatch latch) {
+        try {
+            assertTrue(latch.await(30, TimeUnit.SECONDS), "waited too long");
+        } catch (InterruptedException e) {
+            throw new AssertionError(e);
+        }
+    }
+
+    private static void await(BooleanSupplier condition) {
+        var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+        while (!condition.getAsBoolean()) {
+            assertTrue(System.nanoTime() < deadline, "waited too long");
+            Thread.onSpinWait();
+        }
     }
 
     @ParameterizedTest
