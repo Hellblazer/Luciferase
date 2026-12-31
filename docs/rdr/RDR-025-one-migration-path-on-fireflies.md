@@ -779,8 +779,9 @@ following:
   what becomes of later ones that the keeper has answered for. A keeper built
   from that sentence alone could drop n+1. The two texts do not contradict each
   other. RDR-027 is accepted, and its text changes only by an erratum that the
-  owner approves; until then the longer rule stands here and in the plan for
-  the node, and the difference is open. Other tests from the review of RDR-027: a keeper that
+  owner approves. He approved one for the longer rule on 2026-12-31; until
+  RDR-027's author has written it, the rule stands here and in the plan for
+  the node. Other tests from the review of RDR-027: a keeper that
   comes back is asked at once and is named again only after a fresh answer; when
   a keeper's run ends before the confirmation, the earlier base is unchanged.
 - *How much a keeper holds* is open. While the log confirms nothing, a node goes
@@ -2959,8 +2960,10 @@ between the machines 6% of the pauses were under one tick, and the median was
 bytes of the prototype, the order of design B, random targets at a fixed rate,
 and no splits or joins; the machines had two shared cores at about 70%. No
 machine died, so nothing is measured for a crossing during a takeover.
-Whether this meets RDR-027's assumption A6 ("less than one tick in the
-prototype workload") is put to the owner and not decided. The advice stands for the traffic and for ghosts.
+The owner accepted this on 2026-12-31 as enough for the gate on merging the
+code of the node (RDR-027's assumption A6, "less than one tick in the prototype
+workload"), as measured and with the limit of distance recorded: regions that
+exchange many entities belong in one data centre. The advice stands for the traffic and for ghosts.
 
 ##### Each machine gets a stretch of the curve
 
