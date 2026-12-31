@@ -435,10 +435,10 @@ If X opens first, its run prevents the takeover. If X opens later, it
 must apply its opening entry and use the resulting directory before
 acting. Opening never restores a transferred region from the seed.
 If X opens between batches it keeps only the regions still assigned
-to it. If all were taken, a late X can still keep backups but has no
-regions to run in the fixed-region trial.
+to it. If all were taken, a late X can still keep backups. It has no
+region to run until a later takeover gives it one.
 
-The bounded check in `never-opened.md` (2697a9e0) explored both log
+The bounded check in `never-opened.md` (3c3007c5) explored both log
 orders without a fault in 224,812 distinct states. Reading the seed
 instead of the directory allowed two executors. Restoring transferred
 assignments on opening or omitting both run and epoch checks could
@@ -475,7 +475,24 @@ run and require model checks.
    in strike IDs. Fence old traffic, reconcile streams as below and
    recheck authority before activation. If interrupted, repeat using
    the retained evidence under the current takeover decision.
-3. **Before the first confirmation.** Nothing runs, is created or is
+3. **When a region's backup counts as confirmed.** If the log records the
+   confirmation of a backup and the regions in it in separate entries, a
+   region's backup counts as confirmed only once both have been applied:
+   the confirmation, and the entry that says that the region is in that
+   backup (the region's arrival). This holds for the first confirmation
+   of a region, for its base, and for who owes no report. It holds as
+   well where an entity's arrival in the region has to be confirmed:
+   before its sender may forget it, and before it may cross again. While
+   a region still waits, the confirmation alone changes none of this. It
+   is no new condition for running a region that was taken over with a
+   kept backup. Once its host has the copy and the reports and the other
+   conditions for running hold, that region may run and accept entities
+   before its own arrival. Until that arrival the senders keep what they
+   sent, because if the host fails before it, the region starts from the
+   kept backup again. Births, deaths and other changes in the region
+   itself since the kept backup are then lost, as after any crash.
+
+   **Before the first confirmation.** Nothing runs, is created or is
    accepted in a region until its host has applied the log confirmation
    of a backup containing that region. If the directory at takeover
    proves that the region has never had a confirmed or inherited base,
