@@ -746,8 +746,6 @@ complete runs. In the classes here they change the following:
   the node that made the backup), an entry that calls a node silent or puts it
   out, and a takeover. Each names the run that it means and does nothing to a
   later one; a confirmation and a putting out are refused once that run is over.
-  The one takeover that names no run is that of a node that never opened one
-  (the nineteenth decision of 2026-12-31): it names the region's epoch.
   Without this an entry that comes late hits a node that has come back. Two
   courses show it. They were found in the review of that pull request, in its
   state at `12488d8a`, where putting out and taking over named only the node.
@@ -763,6 +761,8 @@ complete runs. In the classes here they change the following:
   counts on the lease of the dead run being over, and no lease of k's new run
   has ended. So x starts r while k still runs it, and two nodes run one region.
   The pure logic checks only who the host is by the log and cannot show that.
+  The one takeover that names no run is that of a node that never opened one
+  (the nineteenth decision of 2026-12-31): it names the region's epoch.
 - *What the node does already* (read at `d05298e77`). An entry that calls a node
   silent names its run and the number of its beats, and `OwnershipMap.silent`
   refuses it for any other run, also when an operator sent it. A confirmation is
@@ -774,8 +774,7 @@ complete runs. In the classes here they change the following:
   (`PlacementMap.hostedBy`). In the second course r is under the later run of k
   by then, so the late entry is skipped. So for the takeover "refused once the
   run is over" cannot be taken by the letter in the node. A takeover there is
-  only for a run that is over (or for a node that never opened one, by
-  the nineteenth decision of 2026-12-31), and it may come when the node is back in a new
+  only for a run that is over, and it may come when the node is back in a new
   run, for regions that the old one still has ("When a machine dies", *The right
   run*). There the rule means that a takeover takes nothing that the named run
   does not have. In the pure logic a node cannot come back while it has regions,
@@ -6077,7 +6076,7 @@ or a time.
 - **Scenario** (direct handover, the nineteenth decision of 2026-12-31): a seeded node
   stays unopened. **Verify**: silence alone changes nothing. Its opening is
   ordered before an operator's takeover, after it, and between two batches;
-  each region's epoch and host are checked. A stale request is repeated; a
+  each region's epoch, its host and who runs it are checked. A stale request is repeated; a
   target that is not fit is tried with and without a fit submitter; the new
   host fails before its first confirmation. The path is refused during a load
   and for a region with an inherited base.
@@ -7334,8 +7333,8 @@ that never runs them.
   and the item is refused. If it opens after, it opens with the regions that
   the maps still place on it and no others: it applies its own opening and
   goes by the maps after it, never by the seed. Between two batches it keeps
-  what is left. With none left it has no region to run until the takeover of a
-  failed node gives it one, and it can keep backups for others.
+  what is left. With none left it has no region to run until a later takeover
+  gives it one, and it can keep backups for others.
 - *Not during a load*, and not for a run that failed: those have their own
   rules.
 
@@ -7347,9 +7346,10 @@ goes by the seed. An accepted entity's region goes to another node if the
 opening gives back what was given away, or if the log checks neither the run
 nor the epoch. The model has one such region and one entity. The condition on
 the new host, the batch and who submits follow from the design and are not
-modelled; neither are a later failure, several regions, or a load. A later
-failure is the case of a region without a first backup, which is modelled
-apart; that the two fit together is reasoning.
+modelled; neither are a later failure, several regions, or a load. A failure
+of the new host before its first confirmation is the case of a region without
+a first backup, which is modelled apart; after that confirmation the usual
+recovery applies; that the two fit together is reasoning.
 
 What follows is this document's. The item is the record in the log, with no
 further kind of entry. The new hosts are shared out as in a takeover. In the
