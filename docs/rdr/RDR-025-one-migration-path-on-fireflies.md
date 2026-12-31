@@ -628,7 +628,9 @@ direct handover, and its rules are not repeated here. This document says what
 changes in its own parts and points to RDR-027 by heading. The owner accepted
 RDR-026 and RDR-027 on 2026-12-31 ("Decisions by the owner, 2026-12-31"). Every
 pointer means the accepted text: RDR-027 at commit `be6b9217d`, with its one
-erratum on what a keeper holds at `309721332`, and RDR-026 at `cd082e5c3`. The last entry on the text in the revision history of RDR-027 is
+erratum on what a keeper holds at `309721332`, and RDR-026 at `cd082e5c3`.
+Both were reworded after that to name their sources by file and role
+(`6cca92060`), with no rule changed. The last entry on the text in the revision history of RDR-027 is
 "Align proof sources and ordinary reload", and after it comes the record of its
 second gate round. None of these commits is on main or on this branch yet, so the file
 that the link opens here is an older version without these rules. What RDR-027
