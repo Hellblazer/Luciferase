@@ -697,8 +697,14 @@ complete runs. In the classes here they change the following:
   failed still counts. To be tested in both orders with a keeper that starts
   again empty while the number of members stays the same, with one keeper and
   with two, following what is retired and which base is chosen, and not only
-  which copies are left. Proposed; not
-  in the model and not in the pure logic.
+  which copies are left. Proposed, and not in the pure logic. A small model
+  of its own supports it (luciferase.net, `keepers.md` of 2026-12-31, sha256
+  begins 59bedefa, not in this repository): without the rule an entity is lost
+  although the log knew of the restart before the confirmation; with it two
+  complete runs found no fault, 321,660 states with one keeper and 46,080 with
+  two, and both orders are reached. That model has one region and no takeover
+  or change in the number of members, and checks which backup is the base, not
+  which one a takeover picks.
 - *A refused confirmation confirms nothing.* Today a node counts its backup as
   confirmed when the keepers have answered (`Backups.kept`), and on that it
   reports that a region has arrived (`SubmitRule.regionArrivals`), which the
