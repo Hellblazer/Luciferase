@@ -705,11 +705,20 @@ complete runs. In the classes here they change the following:
   two, and both orders are reached. That model has one region and no takeover
   or change in the number of members, and checks which backup is the base, not
   which one a takeover picks.
+- *The name of a backup.* `BackupName` is a tick and a height, and a node that
+  starts again counts from the beginning. So a backup is named by the node, its
+  run and that name together, wherever the log, a keeper or a takeover refers to
+  one, for the node that made it and for each keeper. The pure logic gets by
+  with the assumption that a node which starts again is another node with a new
+  number, and has no way for one to come back; it is to carry the run beside
+  the number, as the node will.
 - *What a keeper holds.* A keeper keeps the confirmed backup, and beside it
   every later one that it has answered for, until a later one is confirmed; it
-  drops a backup only when the log has confirmed a newer one. As built a member
-  keeps only the newest backup of an open run ("Taking over a dead node's
-  entities"), and that is not enough: with backup n confirmed a keeper answers
+  drops a backup only when the log has confirmed a newer one. The pure logic
+  does this already (`DirectNode.keep`), though its random worlds have one
+  backup under way per node and never reach the course below. In the node as
+  built a member keeps only the newest backup of an open run ("Taking over a
+  dead node's entities"), and that is not enough: with backup n confirmed a keeper answers
   for n+1, receives n+2 and drops n+1, then n+1 alone is confirmed and the node
   crashes. The takeover uses the confirmed backup only, and nobody has it. The
   test for it is that course, and n+1 must be there. Other tests from the
