@@ -55,6 +55,10 @@ class BorderTrialTest {
             a.through(70);
             views(a,70);
             assertNotEquals(a.state().holding(),a.state().geometric());
+            assertTrue(a.image().pending().stream().anyMatch(e -> e.payload().phase()==Phase.MARGIN));
+            a.through(75);
+            assertTrue(a.image().pending().stream().noneMatch(e -> e.payload().phase()==Phase.MARGIN
+                || e.payload().phase()==Phase.CELL && e.payload().version()==0));
             a.through(110);
             views(a,110);
             assertEquals(GRID.key(START),a.state().geometric());
