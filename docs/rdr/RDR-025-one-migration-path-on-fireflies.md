@@ -801,11 +801,14 @@ complete runs. In the classes here they change the following:
   while a fixed number of those that it has sent there are not yet replaced by a
   confirmed one. It names another member then if the keeper's answers are
   missing. If the answers came and only the confirmations are missing, the log
-  is slow, and the node makes no new backup for the while. The unconfirmed
-  backups of a run that is over can never be confirmed, and its keepers may drop
-  them. The last confirmed backup then gets older, as it does anyway while
-  nothing is confirmed, and the node reports its age. The reviewed plan for the
-  first code has four, as a setting. The owner has not decided it.
+  is slow, and the node makes no new backup for the while. The last confirmed
+  backup then gets older, as it does anyway while nothing is confirmed, and the
+  node reports its age. The reviewed plan for the first code has four, as a
+  setting. The owner has not decided it. The review of the plan also proposes
+  that the keepers may drop the unconfirmed backups of a run that is over, since
+  these can never be confirmed. That is not in force. It relaxes the rule above,
+  by which only a newer confirmation lets a backup go, and would need a sentence
+  in RDR-027.
 - *A refused confirmation confirms nothing.* Today a node counts its backup as
   confirmed when the keepers have answered (`Backups.kept`), and on that it
   reports that a region has arrived (`SubmitRule.regionArrivals`), which the
@@ -860,7 +863,7 @@ was measured. Where the limit lies is not known.
 | "Failures" | The rows on moves are replaced |
 | "Restart" | Stands for the regions. No entity comes back from the maps. After a stop of all nodes a new log starts from the last complete save (owner, 2026-12-31) |
 | The operator's command and entry point | Stand for regions. The lists by entity go |
-| Lease, eviction, takeover | Stand. The new host goes on from the confirmed backup and the reports of all regions, with two exceptions. A region for whose confirmed backup the search finds no copy is stopped until an operator starts it again. One that never had a confirmed backup starts empty |
+| Lease, eviction, takeover | Stand. The new host goes on from the confirmed backup and the reports of all regions, with two exceptions. A region for whose confirmed backup the search finds no copy is stopped until an operator starts it again. One that never had a confirmed backup starts empty, except during a load, when it is filled from the save |
 | The table of backups | Replaced |
 | Many bubbles on one machine, the curve, splits and merges | Stand. "Moving a region" and "When a machine dies" lose their steps for single entities. RDR-027 proposes rules for the move of a live region and leaves splits and joins unresolved ("Failure comparison and shared rules") |
 | "Saving a world", "Loading a world" | The mark and the files stand. What a part holds, what a message carries and how the parts are put together change (RDR-027, "Saves and recovery"). When a save is given up is a candidate rule. How its result is kept is proposed. The result and the files are modelled within small bounds; the list of saves and loading are not ("How a save is published") |
@@ -920,9 +923,9 @@ What this costs, as it was put to the owner:
   second are forgotten. That is with keepers that answer; without them it loses
   the age of the last confirmed backup, which was put to the owner later
   ("Taking over a dead node's entities", *Backups*).
-- A world begins with its regions standing until the first, empty backup of each
-  is confirmed, 1 to 2 seconds. That was put to the owner later, with the plan
-  for the first code.
+- A world that begins without a save has its regions standing until the first,
+  empty backup of each is confirmed, 1 to 2 seconds. That was put to the owner
+  later, with the plan for the first code.
 - A takeover waits for the slowest report. On rented machines a node was up to
   24 to 34 seconds behind.
 
@@ -1008,10 +1011,10 @@ is not designed, and it would have to keep out every entity that has left the
 region since that save.
 
 The regions are not started empty. Only a region that never had a confirmed
-backup is, because it has held nothing. A keeper that the log has put out may
-still run and have the copy, and no member can tell it from one that is lost for
-good. So a region can be stopped although a copy is still somewhere. Nobody
-sends to a stopped region.
+backup is, because it has held nothing. (During a load it is filled from the
+save.) A keeper that the log has put out may still run and have the copy, and no
+member can tell it from one that is lost for good. So a region can be stopped
+although a copy is still somewhere. Nobody sends to a stopped region.
 
 On the same day the owner decided two things more about stopped regions: "yes,
 let's go with the narrower Stop rule and operator-controlled restart".
@@ -1248,8 +1251,10 @@ and the new host. The log refuses either if the epoch or the backup has changed
 as RDR-027 has it ("Saves and recovery"): a random UUID in the first entry of
 the new log. In the code that is the batch with the seed. The UUID comes from a
 source of its own and not from the seed of the node, and the maps and the
-checkpoint keep it. The digest that `loads` holds now does not serve for it. It
-is the checksum of the save, so two loads of one save have the same.
+checkpoint keep it. The plan for the first code and its review have the
+identifier of the seeding batch in its place; the UUID holds ("Replan of phase 3
+for the owner"). The digest that `loads` holds now does not serve for it. It is
+the checksum of the save, so two loads of one save have the same.
 
 | Field | Meaning |
 |---|---|
@@ -2011,7 +2016,7 @@ place (owner, 2026-12-31; see "Restart").
 | One member of four is silent | While the other three go on deciding, the leases go on and so do the crossings (D9). No region is moved. An arrival is confirmed once a backup has reached all keepers named for it |
 | The log decides nothing | Crossings go on until the leases end. No arrival is confirmed meanwhile, so an entity crosses once and then goes no further than L. When the leases end all stand still |
 | The search for the last confirmed backup of a region finds no copy | The new host goes on looking and reports that. Once the run of every keeper named for it is over, the host has found no copy of its own, and every other node with an open run has answered that it has none, the host asks the log to stop the region (owner, 2026-12-31). The region is reported and starts again only under an operator, from that backup ("Taking over a dead node's entities"). If the node and both keepers are lost for good, the entities are lost (owner, 2026-12-31) |
-| A region is taken over that never had a confirmed backup | It has held nothing. Its new host starts it empty, without reports, and nothing runs in it until the first backup is confirmed |
+| A region is taken over that never had a confirmed backup | It has held nothing. Its new host starts it empty, without reports, and nothing runs in it until the first backup is confirmed. During a load it holds what the save has, and the new host fills it from the save again ("Loading a world") |
 | A region has to wait for the report of a stopped one whose backup nobody has | It waits and is reported. A way out for the operator is designed later (owner, 2026-12-31) |
 | A node that has to report is slow, or dies first | The takeover waits for its report, or for the takeover of its regions |
 
@@ -2576,24 +2581,24 @@ it means:
 - An entity that a report names is not run. If its arrival is not confirmed yet,
   the new host owes it, with the state from the report, until it is.
 
-*A takeover without a usable backup* does not start the regions. As built it
-does. `Takeovers.of` counts a backup older than the last confirmed one as none,
-and makes the takeover without a backup then. The maps skip a takeover that
-names an older backup and apply one that names none (`OwnershipMaps`). And
-`Backups.forTakeover` ends its search as soon as all members of the view have
-answered, and otherwise after one second, or after up to five if the map names a
-confirmed backup and none so new has come. It keeps to what it has found by
-then. The snapshots and the owed states in the maps cover that today. With
-direct handover the maps hold neither, and the regions would start empty
-although they had entities.
+*A takeover without a usable backup* does not start a region that has had a
+confirmed one. As built it does. `Takeovers.of` counts a backup older than the
+last confirmed one as none, and makes the takeover without a backup then. The
+maps skip a takeover that names an older backup and apply one that names none
+(`OwnershipMaps`). And `Backups.forTakeover` ends its search as soon as all
+members of the view have answered, and otherwise after one second, or after up
+to five if the map names a confirmed backup and none so new has come. It keeps
+to what it has found by then. The snapshots and the owed states in the maps
+cover that today. With direct handover the maps hold neither, and the regions
+would start empty although they had entities.
 
 So the rule becomes: when the search for the confirmed backup of a region has
 found no copy, an entry in the log stops the region, and it is reported. Nobody
 sends to a stopped region, and what others owe to it is kept. As built any
 backup will do if the run had called none confirmed. That goes. A region that
 still waits for the state of an earlier run ("When a machine dies") starts from
-the confirmed backup of that run, and needs the reports as well. During a load a
-region is filled from the save ("Loading a world").
+the confirmed backup of that run, and needs the reports as well. A region that
+never had a confirmed backup is started, as the next rule says.
 
 The owner approved the next two rules and the comparison further below on
 2026-12-31, as amendments to RDR-027 and to this document. RDR-027 has them
@@ -2602,19 +2607,30 @@ under "B. Reconcile on takeover", in step 3 of its procedure and in the passage
 
 *Before the first confirmed backup.* Nothing runs, is created or is accepted in
 a region until its host has applied the confirmation of a backup that contains
-the region. At the start of a world that takes one backup, which is empty, and
-one entry in the log, 1 to 2 seconds. The maps show whether a region has ever
-had a confirmed backup, of its own or from an earlier host. If it never had one,
-it has held nothing, because the rule let nothing in. Then its new host starts
-it empty and without reports, under the same rule. It owes no report either to
-the takeover of another region or to a restart by an operator, if the entry of
-that takeover or restart is in the log before the region's first confirmation.
-What counts is the place of that entry, so a confirmation that comes just after
-it changes nothing: by then its host has applied the takeover and refuses the
-old epoch. A copy that is missing, or a history in the maps that is not
-complete, proves none of this. The region stands then, and is reported. A sender
-keeps an entity on its own side of the border while the next region has no
-confirmed backup, as it does for a stopped one.
+the region. At the start of a world that takes one backup and one entry in the
+log, 1 to 2 seconds. In a world that begins without a save this backup is empty.
+The maps show whether a region has ever had a confirmed backup, of its own or
+from an earlier host. If it never had one, and the world is not being loaded, it
+has held nothing, because the rule let nothing in. Then its new host starts it
+empty and without reports, under the same rule. It owes no report either to the
+takeover of another region or to a restart by an operator, if the entry of that
+takeover or restart is in the log before the region's first confirmation. What
+counts is the place of that entry, so a confirmation that comes just after it
+changes nothing: by then its host has applied the takeover and refuses the old
+epoch. A copy that is missing, or a history in the maps that is not complete,
+proves none of this. The region stands then, and is reported. A sender hands no
+entity over while the next region has no confirmed backup, as it does for a
+stopped one. The entity waits at the boundary, at the latest at L beyond it
+("The entity between proposal and decision").
+
+*During a load* it is different. A region that is to be filled has no confirmed
+backup yet and still has entities, those of the save. If it is taken over before
+its first confirmation, its new host fills it from the save again and does not
+start it empty ("Loading a world"). Nothing runs in the world until all regions
+are filled, so no reports are needed then either. The first code of the node
+refuses loads, so this concerns later work. The older text of step 3 in RDR-027
+said "outside initial loading". The text at `9cccafcb2` has dropped that, and
+needs the same clause again.
 
 To tell the case from others, a region that is seeded begins with a wait of its
 own kind, *no backup yet*, which its arrival ends, as for a region that was
@@ -3466,7 +3482,7 @@ What "The right run" says about the newest backup is replaced: a keeper holds
 the confirmed backup and every later one that it has answered for. Its last
 sentence no longer holds either: the maps hold nothing to go on from. A region
 for whose confirmed backup the search finds no copy is stopped, and one that
-never had one starts empty.
+never had one starts empty, or from the save during a load.
 
 ##### What the rules by region replace
 
@@ -3512,7 +3528,8 @@ command stand. The first point falls away, as no move of an entity is in the
 log. So do "The last host's state counts" and the last point, which speak of an
 entity that the maps await. "Without a backup" is replaced: a region for whose
 confirmed backup the search finds no copy is stopped, and one that never had a
-confirmed backup starts empty ("Taking over a dead node's entities").
+confirmed backup starts empty, or from the save during a load ("Taking over a
+dead node's entities").
 
 ##### Splits and merges inside one machine
 
@@ -3914,7 +3931,7 @@ been open, and nobody makes a part. The reasons are these:
   model, by which the reports have to be in. It costs the marks of about the
   first two seconds after a region starts again. In exchange no node has to say
   anything, and a region that is in a confirmed backup of its new host has had
-  all reports, because no backup is made before.
+  all reports that were due, because no backup is made before.
 - A region is on a node whose run has ended, or that has not opened one.
 - A region is stopped. Its entities are in no part, and the last complete save
   may be the only place that has them. When an operator has started it again,
@@ -4236,9 +4253,9 @@ its proof, and puts its checksum into the plan, as today. The number of the load
 is a random UUID, as RDR-027 asks ("Saves and recovery"). The node that submits
 the batch with the seed draws it, from a source of its own and not from the
 node's seed, and it is in that batch beside `loads`. The maps and the checkpoint
-keep the one of the seed that counts. So two loads of one save, and two starts
-from one plan with the stores set aside, have different numbers. A world without
-a save gets a number too.
+keep the one of the seed that counts. It is not the identifier of that batch. So
+two loads of one save, and two starts from one plan with the stores set aside,
+have different numbers. A world without a save gets a number too.
 
 | Checked | When | If it fails |
 |---|---|---|
@@ -5189,8 +5206,8 @@ these come in its place:
 - **Risk**: a takeover finds no backup, or only one older than the last
   confirmed, and starts the region empty, as the code would do. **Mitigation**:
   such a region is stopped by an entry in the log and reported. Only one that
-  never had a confirmed backup starts empty, and nothing has run in it (not
-  built).
+  never had a confirmed backup starts empty, and nothing has run in it. During a
+  load it is filled from the save again (not built).
 - **Risk**: a region is stopped although it runs, or a request to stop it counts
   twice. An entity can then run twice; the model shows both courses.
   **Mitigation**: the host does not start a region while its request is
@@ -5518,8 +5535,10 @@ increments. The text above describes them for the path through the log. For the
 first code of the node there is since then a plan of its own (2026-12-31, not in
 this repository). It was reviewed by the author of the model and of the pure
 logic, and the owner decided six points of it (the seventeenth decision). That
-plan is the one of record for the first code. What the five increments no longer
-describe is said before the table.
+plan is the one of record for the order and the cut of the first code. It was
+written before the owner's answers and before this pass, and where it differs
+from this document, this document holds. The two places known are named below,
+and what the five increments no longer describe is said before the table.
 
 The order is: the model, the pure logic, the acceptance of RDR-027 and of this
 amendment, and then the code of the node. RDR-027 is accepted (owner,
@@ -5530,8 +5549,8 @@ waits for. This amendment is accepted ("accept with rewords", owner,
 model and of the pure logic reviews it. The latter also adds the changes of the
 eighteenth decision and the restart by an operator to the pure logic, in a pull
 request of its own, before the plan's fifth increment needs them. Merging that
-code is a step of its own, which none of these answers covers. Increment 1 is
-not affected.
+code is a step of its own, which none of these answers covers. Increment 1 of
+the table below, as it is merged, waits for none of this.
 
 What the first code of the node has, and what waits. The first code has fixed
 regions and direct handover between them, with the wait inside a node that the
@@ -5555,21 +5574,22 @@ limit that approving it accepts for the first code.
 Two things follow for a stop, and the owner has decided both (2026-12-31). The
 mark *stop* asks for a last save and makes the world stand, both with one entry
 (`Batch.Mark.saves`, `OwnershipMaps.applyMark`). In the first code an operator's
-stop still makes the world stand, and only the save part is refused. That
-follows the rule that a *stop* always takes effect on the running of the world
-("How a save is published"). And a world of the first code refuses to resume its
-log after a stop of all nodes. As built nothing refuses it, and the world would
-run without its entities ("Restart"). A node cannot tell by itself that the
-others were stopped too; the deployment says so (`NodeStart.othersStopped`).
+stop still makes the world stand, and only the save part is refused. So the mark
+*go on*, which lets it run again, has to work too. That follows the rule that a
+*stop* always takes effect on the running of the world ("How a save is
+published"). And a world of the first code refuses to resume its log after a
+stop of all nodes. As built nothing refuses it, and the world would run without
+its entities ("Restart"). A node cannot tell by itself that the others were
+stopped too; the deployment says so (`NodeStart.othersStopped`).
 
 Both paths live side by side until saves and region moves work on direct
 handover, and the demo stays on the path through the log until saves work
 (owner, 2026-12-31). One world never uses both. A world with direct handover has
 batches of `format` 7, one through the log keeps `format` 6, and the maps of the
 one refuse a batch and a checkpoint of the other. `OwnershipNode` and
-`AnimalNode` stop putting entities into batches only in worlds of the first
-kind. A running world is carried over by a save, so none can be carried over to
-the first code.
+`AnimalNode` stop putting entities into batches only in worlds with direct
+handover. A running world is carried over by a save, so none can be carried over
+to the first code.
 
 The plan of record has nine increments, each with a pull request: the log of a
 world with direct handover; the entries for takeover, stop and restart; the
@@ -5577,8 +5597,22 @@ keepers; the crossing logic without failures; the crossing logic after a
 takeover; the node on the scripted log while nobody fails; the node with
 failures, and the operator's commands; several nodes in one JVM on real CHOAM;
 and the processes, the animals and the records for real machines. They take the
-place of increments 2 and 3 of the table for the first code. The table no longer
-describes the following:
+place of increments 2 and 3 of the table for the first code.
+
+This document overrides the plan in two places:
+
+- *Marks.* The plan has a batch of `format` 7 refused if it holds any mark, and
+  in its sixth increment the node refuses to let the world stand and go on
+  (`standStill`, `goOnAgain`). By the owner's sixth choice in that plan neither
+  holds. A batch of `format` 7 takes the marks *stop* and *go on* of an
+  operator, and only the save is refused: a mark *save* wholly, and of a *stop*
+  the last save. The plan's first increment was first built by the older text
+  and has to change before it is merged.
+- *The identity of the world.* The plan and its review name a world by the
+  identifier of the batch that seeds it. By RDR-027 ("Saves and recovery") it is
+  a random UUID in that batch, from a source of its own.
+
+The table no longer describes the following:
 
 - Its order and its cut. The log changes first, and the crossing logic comes
   before the node that uses it.
@@ -5593,7 +5627,7 @@ describes the following:
 
 | Increment | Before | With direct handover |
 |---|---|---|
-| 1. The log and the member process | `ChoamOwnershipLog`, `NetworkNode`, start modes, rejoin | The member process is unchanged. The log gets a second kind of world in `format` 7, by the plan of record |
+| 1. The log and the member process | `ChoamOwnershipLog`, `NetworkNode`, start modes, rejoin | The member process is unchanged. The log gets a second kind of world in `format` 7, by the plan of record with the two changes above |
 | 2. The node, on the scripted log | One tick over a set of bubbles, batches with crossings, arrivals, releases, withdrawals and removals | First the model and the pure logic (RDR-027, "Phase 1"). The logic is merged in the test sources (pull requests 557 and 559, `d05298e77` and `ffe80dc99`), with the keepers' runs and random worlds of its own, and has no saves and no moves of regions yet. The rule on regions before their first confirmed backup, the stop that the host asks for, the narrower rule for stopped regions and the restart by an operator are not in it; they come in a further pull request. What the code of the node must carry from its review is below. After that the node: the tick, the bubbles from the placement map, the distance limit L, the inbox and the counters stay, and in a world with direct handover `OwnershipNode` stops putting entities into batches, `AnimalNode` with it. In their place come what a region has handed over and accepted, the numbers for each ordered pair, the checks at the target, the wait at the boundary, the bound in bytes, the reports after a takeover, the entries that stop a region and start it again, what goes along with a region that moves, and which node's ghost of an entity counts during a handover |
 | 3. The node on real CHOAM, and the operator | Five nodes that stop, restart and are reassigned; the entry point | The same. The operator acts on regions. Added: the clean cut (RDR-027, "Saves and recovery"), the start from the last complete save after a stop of all nodes with its refusal, and the slowest report and a repeated takeover, measured. A crossing measured between two machines is a condition for merging the code of increments 2 and 3; it was measured on 2026-12-31 and the owner accepted it ("What a handover costs") |
 | 4. The callers move | The examples and the multi-process tests | The same callers. The demo moves when saves work on direct handover (owner, 2026-12-31). A running world is carried over only by a save |
@@ -5605,7 +5639,7 @@ What changes in the classes that are built, checked in the code on 2026-12-31:
 |---|---|---|
 | `OwnershipNode.decide` | Collects the entities that have crossed and those that are to be removed, and gives them to `SubmitRule` | Crossings and removals no longer pass through it. It goes on submitting takeovers, the confirmed backup, moves of regions, marks, silent entries and batches that renew the lease |
 | `RunRule`, `SubmitRule` | The limit L holds only while a move is undecided. A move of an entity or a region needs four members and a target in the view | L holds without a move, also at a boundary without a live host. The rules for single entities go, those for regions stay. For the move of a region the check counts members of the log's committee and no worker. RDR-027 proposes a second count in the control group's view, and both also for fewer keepers. A takeover needs neither count ("Fewer than four nodes") |
-| `Takeovers.of`, `OwnershipMaps` | A takeover without a usable backup is made and applied | No region starts without its confirmed backup, but for one that never had any, which starts empty. If the search for the backup finds no copy, the new host asks for the stop under the conditions in "Taking over a dead node's entities", and the maps check these again. Only the confirmed backup is taken, where a tick at or above it is enough today. The maps check the keepers of a confirmation and their runs, and take the arrival of a region only if the confirmed backup of that run is at the tick that the arrival names, or later. With a usable backup the new host first settles what the dead node had open, and a second takeover does so again, for each region from the backup that its own wait names (RDR-027, "B. Reconcile on takeover", "Reconciling a failed sender"). A seeded region begins with a wait *no backup yet*. With each stopped region the maps keep its epoch, its base, the base's keepers with their runs and the epoch at which the run of the base had the region, and for the world its identity, all in the checkpoint too. The entry that starts a region again is checked against its epoch and base |
+| `Takeovers.of`, `OwnershipMaps` | A takeover without a usable backup is made and applied | No region starts without its confirmed backup, but for one that never had any, which starts empty, or during a load from the save. If the search for the backup finds no copy, the new host asks for the stop under the conditions in "Taking over a dead node's entities", and the maps check these again. Only the confirmed backup is taken, where a tick at or above it is enough today. The maps check the keepers of a confirmation and their runs, and take the arrival of a region only if the confirmed backup of that run is at the tick that the arrival names, or later. With a usable backup the new host first settles what the dead node had open, and a second takeover does so again, for each region from the backup that its own wait names (RDR-027, "B. Reconcile on takeover", "Reconciling a failed sender"). A seeded region begins with a wait *no backup yet*. With each stopped region the maps keep its epoch, its base, the base's keepers with their runs and the epoch at which the run of the base had the region, and for the world its identity, all in the checkpoint too. The entry that starts a region again is checked against its epoch and base |
 | `Backups.forTakeover` | The search ends when all members of the view have answered, or after one to five seconds, and its result stays. It asks all members of the leader's view, since nothing names the keepers | The search does not end after a few seconds with nothing. It ends with the confirmed backup or with the entry that stops the region. After that only an operator's request asks for the backup again. It asks the keepers that the confirmed entry names and, before a stop, every other node with an open run in the maps, for that backup by its name. An answer says the run of the node that gives it, which `BackupAnswer` does not have today. It also asks, for a region that has moved, its old node ("Taking over a dead node's entities") |
 | `Backups`, `Backup` | One backup for a node and run. `Backups.keepers(node, view)` takes up to two other members of the node's own view for each one. It is confirmed when all of these have answered, and `SubmitRule.Confirmed.of(backup)` goes into the next batch with the backup's tick and height, without the keepers | The same, with the number of keepers as a setting. A keeper's answer says its run. The confirmation names each keeper with the run in which it answered, and the log checks both. A node may replace a silent keeper for new backups. A keeper holds the confirmed backup and every later one that it has answered for until the log confirms a newer one ("Direct handover", *What a keeper holds*; how many at most is open), that of a stopped region for as long as it is stopped. Each backup records for every region of the world the confirmed backup from which it could be started, taken from the maps under the same hold of the log's lock as the state. The rule for stopped regions compares the entries of that record. A keeper gives out any backup that it holds, by its name, and not only the newest. Each region adds its two lists, numbers and gaps, with the count of the numbers given and those still owed, and what RDR-027 names under "Reconciling a failed sender" and "Deferred creation" |
 | `WorldCut` | Puts regions together, and takes one that no part has from the snapshot in the map. It calls a cut whole although an entity that crossed directly is missing or there twice | Reads epochs, numbers, seals, mappings, both lists, the records of creations and, for strict regions, the promise slots (RDR-027, "Saves and recovery"), takes nothing from a map of entities, and refuses parts that do not match, a seal that only one end has among them. It says apart what is missing, what disagrees and what was refused. The result of each mark, complete or refused, is in the log and its checkpoint and beside the save. No running node waits for it. This is a proposal. The cut and the publication each have a model within small bounds; what `WorldCut` itself checks, the list of saves and loading have none ("How a save is published") |
@@ -5622,13 +5656,14 @@ What the review of the pure logic found that the code of the node must carry
   noting of a death, and the taking in and giving away of a region rely on it
   too (`start`, `reports`, `kill`, `take`, `mayLeave`). To drop the wait inside
   a node later means changing all of them together.
-- *The entry that stops a region* names the epoch and the backup that it gives
-  up, and the log refuses it if either has changed. The log cannot see that a
-  new host already runs the region without a confirmed backup of its own. So
-  only the host that waits for the backup may ask. It does not ask for a region
-  that it runs, and it does not start one that it has asked for until it has
-  read the refusal. The code of the node has to enforce that. The pure logic as
-  merged lets an operator submit the entry too; the node does not.
+- *The entry that stops a region* names the epoch and the confirmed backup that
+  the host has looked for, which stays with the stopped region as its base, and
+  the log refuses it if either has changed. The log cannot see that a new host
+  already runs the region without a confirmed backup of its own. So only the
+  host that waits for the backup may ask. It does not ask for a region that it
+  runs, and it does not start one that it has asked for until it has read the
+  refusal. The code of the node has to enforce that. The pure logic as merged
+  lets an operator submit the entry too; the node does not.
 - *Two rules on stopped regions are a first form there.* An image holds which
   regions its node knew to be stopped, and a region starts without the report of
   these only (`DirectNode.mayStart`). That is the wider wait. And a stopped
@@ -6172,10 +6207,11 @@ New ones:
   just after the entry of the other's takeover, and the same with an operator's
   restart. **Verify**: nothing runs, is created or is accepted in the region
   before the confirmation. Its new host starts it empty and without reports. The
-  other region starts without its report only if the confirmation came after
-  that entry. A region that has had a confirmed backup, now lost, is never
-  started empty, and one whose history the maps do not show stands and is
-  reported.
+  same during a load, once loads work on direct handover: the new host fills the
+  region from the save, and no entity of the save is missing. The other region
+  starts without its report only if the confirmation came after that entry. A
+  region that has had a confirmed backup, now lost, is never started empty, and
+  one whose history the maps do not show stands and is reported.
 - **Scenario**: the arrival of a region is applied before the batch with the
   confirmation that it rests on, or names an older backup of the run.
   **Verify**: it counts only once the run has a confirmed backup at its tick or
@@ -6197,20 +6233,22 @@ New ones:
   backup, with a later or an older copy only, with none, twice, and with the
   epoch or backup of an earlier stop. The new host dies at each step. Other
   regions wait for the report meanwhile. **Verify**: only the first starts it,
-  once and with a new epoch, after all reports; every entity runs at most once;
-  what waited for the report goes on; the number of the load is the same.
+  once and with a new epoch, after all reports that are due; every entity runs
+  at most once; what waited for the report goes on; the number of the load is
+  the same.
 - **Scenario**: all nodes stop, with a last save and without one, and the world
   starts again, while messages from before the stop still arrive. **Verify**:
   each entity of the last complete save runs once; without any save the start is
   refused; the old messages change nothing. The same with two loads of one save.
 - **Scenario** (first code): an operator stops a world with direct handover, and
-  lets it go on; then all nodes stop and are told to resume. **Verify**: the
-  world stands and nothing is saved; it goes on; after the stop of all nodes
-  each refuses to resume, with the reason.
+  lets it go on; then all nodes stop and are told to resume. **Verify**: the log
+  takes both marks, the world stands and nothing is saved, and it goes on; a
+  mark *save* is refused; after the stop of all nodes each refuses to resume,
+  with the reason.
 - **Scenario**: a node that has to report is slow, or dies first, or dies after
   it has reported an arrival that is not confirmed. **Verify**: the region runs
-  only after all reports or after that node's own takeover, and the entity is
-  run in the end with the state that was reported.
+  only after all reports that are due or after that node's own takeover, and the
+  entity is run in the end with the state that was reported.
 - **Scenario**: a keeper is silent, late, or replaced during a handover.
   **Verify**: I1 and I2, and no entity is handed on before its arrival is
   confirmed.
@@ -6352,7 +6390,7 @@ the choices under "Choices for the owner at acceptance". "Established in phase
   which has to name exactly the backup bound to the stop. The new host itself
   asks the log for the stop, after its search has found no copy, with one
   undecided request at most. A region that never had a confirmed backup starts
-  empty, and nothing runs in a region before its first.
+  empty, except during a load, and nothing runs in a region before its first.
 - **D11. Removals.** "approve all but CrossProcessMigration, hold that for phase
   1". R1 to R9 and R11 are approved, for removal in phase 3 after the new path
   works. R10 is not approved. It comes back to the owner with phase 1's results.
@@ -7225,9 +7263,10 @@ the log and direct handover live side by side until saves and region moves work
 on the latter. The demo stays on the path through the log until saves work. A
 world of the first code refuses to resume its log after a full stop; an
 operator's stop still makes the world stand, and only the save part is refused.
-The answer does not cover what was left to the reviewers of the plan: that runs
-have no order, the bound of four backups for a keeper, and that the narrower
-rule goes by the base and not by a height.
+The plan had every mark refused, so this choice changes it ("Replan of phase 3
+for the owner"). The answer does not cover what was left to the reviewers of the
+plan: that runs have no order, the bound of four backups for a keeper, and that
+the narrower rule goes by the base and not by a height.
 
 An eighteenth approved three amendments to RDR-027 and what follows from them
 here: "yes, approve all three amendments to RDR-027 and the corresponding
@@ -7237,7 +7276,9 @@ empty and owes no report; a region has at most one undecided request for a stop,
 its host does not start it before it has read a refusal, and each request counts
 once; and each backup records the exact base of every region, in place of the
 comparison of places in the log. The operator's restart and the rules on keepers
-stay as they were. RDR-027 has the three since `9cccafcb2`.
+stay as they were. RDR-027 has the three since `9cccafcb2`. That a load is
+excepted from the first is in this document; RDR-027 had it before and needs it
+again.
 
 Everything in this document on direct handover beyond D4's two sentences and
 these eighteen decisions is this document's or agreed among the authors. He
@@ -7264,8 +7305,11 @@ decision above covers them. For example:
 - The rules for a region that moves, the closed border among them, which RDR-027
   proposes, the rules for saves, and how a save is published, which this
   document proposes.
-- What becomes of nodes that are set to make no backups. By the rule on the
-  first confirmed backup nothing would run in their regions.
+- What becomes of a node that never gets a confirmed backup. By the rule on the
+  first confirmed backup nothing runs in its regions. That holds for nodes that
+  are set to make no backups, for a world with direct handover that has one
+  node, and for one with no other node that may be a keeper, for example if all
+  others are padding members.
 - The rules agreed among the authors: late repeats, when an
   accepted entity is forgotten, how the keepers are named and checked, that
   every entry that judges a node names its run, and a second takeover.
@@ -7660,5 +7704,8 @@ because the owner decides on them.
   that waits for the report of a lost one waits and is reported. The first code
   refuses to resume after a full stop, and both paths stay side by side; both
   had been open or proposed. The plan for the first code, in nine increments, is
-  the one of record, and the replan says what its table no longer describes. No
-  code changes with it.
+  the one of record for the order and the cut, and the replan says what its
+  table no longer describes, and where this document overrides the plan: an
+  operator's marks *stop* and *go on*, and the identity of the world. During a
+  load a region without a confirmed backup is filled from the save and not
+  started empty. No code changes with it.
