@@ -358,6 +358,33 @@ class DirectTakeoverRulesTest {
         assertEquals(Optional.of(base(C, RUN_C, 7, 3, keepersFor(C))), maps.base(A1));
     }
 
+    /**
+     * A region that never had a base has none until its arrival. A host that fails between the confirmation of its
+     * backup and that arrival leaves nothing to start from: the next host starts the region empty again, and no report
+     * of it is owed, to this takeover or to the one after it.
+     */
+    @Test
+    void aHostThatFailsBetweenConfirmationAndArrivalLeavesARegionWithoutABaseEmpty() {
+        start(B, C, D);
+        settle(A, 1, A1); // the backup is confirmed; A1 has arrived and A2 has not
+        assertEquals(Optional.empty(), maps.base(A2));
+
+        evict(A);
+        assertTaken(takeOver(B, takeover(A, RUN_A, D)));
+        assertTrue(hosting(A2).awaited().isNoBackupYet());
+        assertEquals(Optional.empty(), maps.base(A2));
+        assertEquals(Set.of(A2, B1, C1), hosting(A1).awaited().without(), "A2 owes no report");
+
+        assertTaken(confirm(D, 3)); // and D fails too, before an arrival
+        evict(D);
+        assertTaken(takeOver(B, takeover(D, RUN_D, C)));
+        assertEquals(C, entryNode(A2));
+        assertEquals(3, hosting(A2).epoch());
+        assertTrue(hosting(A2).awaited().isNoBackupYet());
+        assertEquals(Optional.empty(), maps.base(A2));
+        assertEquals(Set.of(A2, B1, C1), hosting(A1).awaited().without());
+    }
+
     /** Each region has the base that it was last started from, or its host's own (Directory: "each keeps its base"). */
     @Test
     void aSecondTakeoverKeepsForEachRegionItsOwnBase() {
@@ -823,9 +850,9 @@ class DirectTakeoverRulesTest {
     /**
      * Between the confirmation of the host's backup and the arrival that rests on it the maps still wait for the old
      * backup, so the log takes a stop: a confirmation names no regions, and the log cannot tell whether the new backup
-     * holds this one. Nothing is lost, as nothing has run there: the region stays stopped on the old backup, and the
-     * arrival that comes late is refused. A node must not ask at that point, since it holds the state; keeping that rule
-     * is the node's, which a later increment builds.
+     * holds this one. The log loses nothing: the region stays stopped on the old backup, and the arrival that comes
+     * late is refused. A node must not ask at that point, since it holds the state. The log cannot see that, so keeping
+     * the rule is the node's, which a later increment builds.
      */
     @Test
     void aStopBetweenTheHostsConfirmationAndItsArrivalIsTaken() {
@@ -918,7 +945,7 @@ class DirectTakeoverRulesTest {
         assertEquals(SourceRun.of(run(host)), hosting(region).run());
         assertTrue(hosting(region).awaited().isNoBackupYet());
         assertEquals(Optional.empty(), maps.base(region));
-        assertEquals(List.of(), runners(region), "nothing runs there before the first confirmation");
+        assertEquals(List.of(), runners(region), "nothing runs there before its arrival");
     }
 
     private void assertStillOfC(UUID region) {

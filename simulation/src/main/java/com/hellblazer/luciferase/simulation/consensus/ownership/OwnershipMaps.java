@@ -88,8 +88,9 @@ public final class OwnershipMaps {
     /**
      * What a region of a direct world can be started from: while it waits, the backup of the wait, while it is stopped,
      * the backup that it was stopped on, and else the confirmed backup of its host's run. Never the present host's while
-     * a wait stands, since that need not have the region. Empty if there is none: for a region that has had no confirmed backup yet, for one that is not in the map,
-     * and in a world whose entities go through the log.
+     * a wait stands, since that need not have the region. Empty if there is none: for a region that waits for its first
+     * backup, until its arrival is applied, for one that is not in the map, and in a world whose entities go through
+     * the log.
      */
     public Optional<Base> base(UUID region) {
         var hosting = placement.hosting(region).orElse(null);
@@ -725,8 +726,8 @@ public final class OwnershipMaps {
 
     /**
      * The regions that have no backup to be started from, as the maps are now. A region that waits for its first backup
-     * has none until its arrival is applied: one whose host has confirmed a backup and has not arrived is among them.
-     * That it owes no report is safe only because a node may run, bear or accept in a region only once its wait has ended
+     * has none until its arrival is applied: one whose host has confirmed a backup and has not arrived is among them,
+     * and it owes no report. Such a region must not run, bear or accept before that arrival
      * ({@link Hosting.Wait#noBackupYet}).
      */
     private Set<UUID> withoutBase() {

@@ -276,8 +276,8 @@ public final class RegionStates {
 
     /**
      * Whether this node, the host, holds the region's state. In a world whose entities go through the log it may then run
-     * the region. In a direct world that is not enough: the region's wait has to have ended
-     * ({@link Hosting.Wait#noBackupYet}).
+     * the region. The gate for running in a direct world is set by a later increment; a region that waits for its first
+     * backup must not run before its arrival ({@link Hosting.Wait#noBackupYet}).
      */
     public boolean has(UUID region, Hosting hosting) {
         return !hosting.isStopped()
