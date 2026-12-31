@@ -8,6 +8,9 @@
 package com.hellblazer.luciferase.simulation.consensus.direct;
 
 import com.hellblazer.luciferase.simulation.consensus.direct.DirectNode.Outcome;
+import com.hellblazer.luciferase.simulation.consensus.direct.LogEntry.ComeBack;
+import com.hellblazer.luciferase.simulation.consensus.direct.LogEntry.PutOut;
+import com.hellblazer.luciferase.simulation.consensus.direct.LogEntry.Stop;
 import com.hellblazer.luciferase.simulation.consensus.direct.Message.Arrival;
 import com.hellblazer.luciferase.simulation.consensus.direct.Message.Handover;
 import com.hellblazer.luciferase.simulation.consensus.direct.Message.Report;
@@ -25,6 +28,7 @@ import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -452,6 +456,9 @@ class DirectNodeTest {
         recover();
         assertFalse(node(4).has(1), "nobody has the backup");
         world.stopLost();
+        assertEquals(Set.of(), world.head.stopped(), "by the log the keepers have it yet");
+        firstOf(keep, 2, 3).forEach(world::takeOver);
+        world.stopLost();
         assertEquals(Set.of(1), world.head.stopped());
     }
 
@@ -531,21 +538,27 @@ class DirectNodeTest {
 
     // Regions without a backup
 
-    /** Node n has region n alone, and one keeper. Node 0 and its keeper fail together. */
-    private void loseRegionZero() {
+    /** Node n has region n alone, and the backups are made and confirmed in this order, each with one keeper. */
+    private void five(int[]... backups) {
         world = new DirectWorld(5, 1, 1, 1, Set.of());
         world.populate(1);
-        backup(0, 1);
-        backup(1, 3);
-        backup(2, 4);
-        backup(3, 4);
-        backup(4, 3);
+        for (var b : backups) {
+            backup(b[0], b[1]);
+        }
+    }
+
+    private static int[] at(int n, int keeper) {
+        return new int[] { n, keeper };
+    }
+
+    /** Node 0 and its keeper, node 1, fail together. Region 0 is stopped, and region 1 is on node 3. */
+    private void loseRegionZero() {
         world.crash(0);
         world.crash(1);
         world.takeOver(0, Map.of(0, 2));
         world.takeOver(1, Map.of(1, 3));
         world.stopLost();
-        world.readAll();
+        assertEquals(Set.of(0), world.head.stopped());
         recover();
     }
 
@@ -570,9 +583,9 @@ class DirectNodeTest {
         world.crash(0);
         world.crash(1);
         world.takeOver(0, Map.of(0, 2));
+        world.takeOver(1, Map.of(1, 4));
         assertTrue(node(3).mayHandOver(3, new EntityKey(3, 1), 0));
         world.stopLost();
-        world.readAll();
         assertTrue(world.head.stopped(0));
         assertFalse(node(2).has(0));
         assertFalse(node(3).mayHandOver(3, new EntityKey(3, 1), 0));
@@ -581,59 +594,371 @@ class DirectNodeTest {
         assertTrue(node(2).image(Set.of(3)).regions().get(2).owed().containsKey(new Crossing(other, 2)));
     }
 
-    /** The log can't know that the new host runs it, so whoever submits the entry has to. If a node runs the region all the same, it ends there. */
+    /** Region 0 is stopped. The node that had made the backup of region 1 had read by then which backup of region 0 is the last. */
     @Test
-    void aStoppedRegionRunsNowhere() {
-        fail(0, Map.of(0, 3, 1, 3));
-        recover();
-        assertTrue(node(3).runs(0));
-        world.submit(world.head.stopping(Set.of(0)));
-        world.readAll();
-        assertFalse(node(3).has(0));
-        assertTrue(node(3).runs(1));
-    }
-
-    /** The backup of region 1 is from before the stop, so that something may have gone to region 0 that it doesn't know of. */
-    @Test
-    void aBackupFromBeforeTheStopNeedsTheReportOfTheStoppedRegion() {
+    void aRegionDoesWithoutTheReportOfAStoppedOneWhoseLastBackupWasKnown() {
+        five(at(0, 1), at(1, 3));
         loseRegionZero();
-        assertEquals(Set.of(0), world.head.stopped());
-        assertTrue(node(3).has(1));
-        assertFalse(node(3).runs(1));
-        assertFalse(node(3).mayStart(1));
+        assertTrue(node(3).runs(1));
+        assertFalse(node(2).has(0));
     }
 
-    /** Region 1 waits, but it reports to the others. */
+    /** The same with a backup from after the stop. The last one of the stopped region is still on record. */
     @Test
     void aBackupFromAfterTheStopDoesWithoutTheReport() {
-        loseRegionZero();
-        backup(2, 4);
+        five(at(0, 1), at(1, 3), at(0, 1), at(2, 3));
+        world.crash(0);
+        world.crash(1);
+        world.takeOver(0, Map.of(0, 2));
+        world.takeOver(1, Map.of(1, 4));
+        world.stopLost();
+        assertEquals(Set.of(0), world.head.stopped());
+        backup(2, 3);
         fail(2, Map.of(2, 4));
         recover();
         assertTrue(node(4).runs(2));
-        assertFalse(node(3).runs(1));
     }
 
-    /** Whether it was confirmed after the stop does not matter. */
+    /**
+     * Region 0 had no backup yet when that of region 1 was made. Since then an entity has gone from region 1 by way of it to
+     * region 2, where nobody remembers any more that it came. The backup of region 1 still has it.
+     */
     @Test
-    void aBackupThatWasOnlyConfirmedAfterTheStopIsNotEnough() {
+    void aBackupThatNamesNoneOfTheStoppedRegionIsNotEnough() {
         world = new DirectWorld(5, 1, 1, 1, Set.of());
+        backup(1, 3);
+        var entity = node(1).expect(1);
+        node(1).bear(1, entity, "state of " + entity);
+        backup(1, 3);
+        backup(2, 4);
+        backup(0, 4);
+        assertEquals(Outcome.ACCEPTED, take(node(1).handOver(1, entity, 0)));
+        backup(0, 4);
+        assertEquals(Outcome.ACCEPTED, take(node(0).handOver(0, entity, 2)));
+        backup(2, 4);
+        for (int round = 0; round < 2; round++) {
+            node(2).summaries().forEach(s -> hostOf(s.to()).take(s));
+            backup(0, 4);
+            node(0).summaries().forEach(s -> hostOf(s.to()).take(s));
+        }
+        assertEquals(0, node(2).remembered(2));
+        for (int n : List.of(0, 4, 1)) {
+            world.crash(n);
+        }
+        world.takeOver(0, Map.of(0, 2));
+        world.takeOver(4, Map.of(4, 3));
+        world.takeOver(1, Map.of(1, 3));
+        world.stopLost();
+        assertEquals(Set.of(0), world.head.stopped());
+        recover();
+        assertTrue(node(3).has(1));
+        assertFalse(node(3).runs(1), "it waits");
+        assertTrue(runs(2, entity));
+    }
+
+    /** Region 0 confirmed another backup after that of region 1 was made. Something may have gone on by way of it since. */
+    @Test
+    void aLaterBackupOfTheStoppedRegionMakesTheOtherWait() {
+        five(at(0, 1), at(1, 3), at(0, 1));
+        loseRegionZero();
+        assertTrue(node(3).has(1));
+        assertFalse(node(3).runs(1), "it waits");
+        fail(2, Map.of(2, 4));
+        assertTrue(node(3).reports().stream().anyMatch(r -> r.from() == 1 && r.to() == 2), "it waits, but it reports to others");
+    }
+
+    /** What counts is what the node had read when it made the backup, not when that was confirmed. */
+    @Test
+    void aBackupThatWasOnlyConfirmedAfterwardsIsNotEnough() {
+        five(at(1, 3));
+        world.backup(1, Set.of(3));
+        world.deliverBackup(1);
+        backup(0, 1);
+        world.confirm(1);
+        world.readAll();
+        loseRegionZero();
+        assertTrue(node(3).has(1));
+        assertFalse(node(3).runs(1), "it waits");
+    }
+
+    /** Two regions of one new host come from different backups. What one may do without, the other may not. */
+    @Test
+    void eachRegionLooksAtItsOwnBackup() {
+        five(at(2, 3), at(0, 1), at(1, 3));
+        world.crash(0);
+        world.crash(1);
+        world.takeOver(0, Map.of(0, 4));
+        world.takeOver(1, Map.of(1, 3));
+        world.stopLost();
+        fail(2, Map.of(2, 3));
+        recover();
+        assertTrue(node(3).runs(1));
+        assertTrue(node(3).has(2));
+        assertFalse(node(3).runs(2), "it waits");
+    }
+
+    /** Region 1 goes to node 3 and on to node 4 before node 3 has confirmed a backup of it. Its base stays that of node 1. */
+    @Test
+    void aBackupOfAnEarlierHostCountsAsItWasMade() {
+        five(at(0, 2), at(1, 4), at(3, 4));
+        fail(1, Map.of(1, 3));
+        fail(3, Map.of(1, 4, 3, 4));
+        world.crash(0);
+        world.crash(2);
+        world.takeOver(0, Map.of(0, 4));
+        world.takeOver(2, Map.of(2, 4));
+        assertEquals(1, world.head.base(1).image().node());
+        world.stopLost();
+        assertTrue(world.head.stopped().contains(0));
+        recover();
+        assertTrue(node(4).runs(1));
+    }
+
+    // The request for a stop
+
+    /** Node 0 fails. The one keeper of its region, node 1, is put out, but it lives and still has the backup. */
+    private Stop askForTheStopOfRegionZero() {
+        five(at(0, 1), at(1, 3));
+        world.crash(0);
+        world.takeOver(0, Map.of(0, 2));
+        world.takeOver(1, Map.of(1, 3));
+        world.readAll();
+        assertTrue(node(2).askToStop(0).isEmpty(), "nobody was asked");
+        node(2).hasNoCopy(world.head.base(0).image(), 3, 0);
+        assertTrue(node(2).askToStop(0).isEmpty(), "node 4 has not answered");
+        node(2).hasNoCopy(world.head.base(0).image(), 4, 0);
+        var stop = node(2).askToStop(0).orElseThrow();
+        assertTrue(node(2).askToStop(0).isEmpty(), "one at a time");
+        return stop;
+    }
+
+    @Test
+    void aHostThatHasAskedForAStopDoesNotStartTheRegion() {
+        var stop = askForTheStopOfRegionZero();
+        world.restore(2);
+        assertFalse(node(2).has(0), "node 1 answers now");
+        assertTrue(node(2).kept(stop.base()).isPresent(), "it keeps the backup, for others or for after a refusal");
+        assertTrue(world.submit(stop));
+        world.readAll();
+        assertEquals(Set.of(0), world.head.stopped());
+        recover();
+        assertFalse(node(2).has(0));
+    }
+
+    /** A copy of the entry comes when the host has read the refusal and has started the region. */
+    @Test
+    void aRefusedStopDoesNotCountLater() {
+        var stop = askForTheStopOfRegionZero();
+        assertTrue(world.submit(new ComeBack(1, 1)));
+        assertFalse(world.submit(stop), "node 1 has another run, and did not answer in it");
+        assertTrue(world.submit(new PutOut(1, 1)));
+        world.readAll();
+        world.restore(2);
+        assertTrue(node(2).has(0));
+        recover();
+        assertTrue(node(2).runs(0));
+        assertFalse(world.submit(stop), "as the log stands now it would take it");
+        world.readAll();
+        assertTrue(node(2).runs(0));
+    }
+
+    /** The copy that came while the request was open is there after the refusal, also if nobody else has one any more. */
+    @Test
+    void aCopyThatCameBeforeTheRefusalStartsTheRegion() {
+        var stop = askForTheStopOfRegionZero();
+        world.restore(2);
+        assertTrue(world.submit(new ComeBack(1, 1)));
+        assertFalse(world.submit(stop));
+        world.crash(1);
+        world.readAll();
+        for (int n : List.of(3, 4)) {
+            node(2).hasNoCopy(stop.base(), n, 0);
+        }
+        node(2).hasNoCopy(stop.base(), 1, 1);
+        assertTrue(node(2).askToStop(0).isEmpty(), "it has the backup itself");
+        recover();
+        assertTrue(node(2).runs(0));
+    }
+
+    /** The same if the stop is taken. Then the copy is there for the operator. */
+    @Test
+    void aCopyThatCameBeforeTheStopServesTheOperator() {
+        var stop = askForTheStopOfRegionZero();
+        world.restore(2);
+        world.crash(1);
+        assertTrue(world.submit(stop));
+        world.readAll();
+        assertTrue(world.submit(world.startingAgain(0, 4)));
+        world.readAll();
+        recover();
+        assertTrue(node(4).runs(0));
+    }
+
+    /** After a refusal all are asked again, and the new request has a number of its own. */
+    @Test
+    void aRefusedStopIsAskedForAgain() {
+        var stop = askForTheStopOfRegionZero();
+        assertTrue(world.submit(new ComeBack(1, 1)));
+        assertFalse(world.submit(stop));
+        world.crash(1);
+        world.readAll();
+        assertTrue(node(2).askToStop(0).isEmpty());
+        node(2).hasNoCopy(stop.base(), 1, 1);
+        assertTrue(node(2).askToStop(0).isEmpty(), "what the others said before no longer counts");
+        node(2).hasNoCopy(stop.base(), 3, 0);
+        node(2).hasNoCopy(stop.base(), 4, 0);
+        var again = node(2).askToStop(0).orElseThrow();
+        assertNotEquals(stop.request(), again.request());
+        assertTrue(world.submit(again));
+    }
+
+    /** Node 3 has no copy, says so, and gets one later from the keeper, for another region. The stop is taken, and nothing is lost by it. */
+    @Test
+    void aCopyThatComesAfterTheAnswerServesTheOperator() {
+        world = new DirectWorld(5, 2, 1, 1, Set.of());
         world.populate(1);
         backup(0, 1);
         backup(1, 3);
-        backup(3, 4);
         world.crash(0);
+        world.takeOver(0, Map.of(0, 2, 1, 3));
+        world.takeOver(1, Map.of(2, 4, 3, 4));
+        world.readAll();
+        var image = world.head.base(0).image();
+        node(2).hasNoCopy(image, 3, 0);
+        node(2).hasNoCopy(image, 4, 0);
+        var stop = node(2).askToStop(0).orElseThrow();
+        world.restore(3);
         world.crash(1);
-        world.takeOver(0, Map.of(0, 3));
-        world.takeOver(1, Map.of(1, 3));
-        world.backup(2, Set.of(4));
-        world.deliverBackup(2);
-        world.stopLost();
-        world.confirm(2);
-        fail(2, Map.of(2, 4));
+        assertTrue(node(3).kept(image).isPresent());
+        assertTrue(world.submit(stop));
+        world.readAll();
         recover();
-        assertTrue(node(4).has(2));
-        assertFalse(node(4).mayStart(2));
+        assertFalse(node(2).has(0));
+
+        assertTrue(world.submit(world.startingAgain(0, 4)));
+        world.readAll();
+        recover();
+        assertTrue(node(4).runs(0));
+        assertTrue(runs(0, E));
+        settle();
+    }
+
+    // The operator
+
+    /** Region 1 ran on without the report of region 0. The entity that had gone there is sent again, and what it had given is known. */
+    @Test
+    void aStoppedRegionStartsAgainFromItsLastBackup() {
+        five(at(0, 1), at(1, 3));
+        var other = new EntityKey(2, 1);
+        assertEquals(Outcome.ACCEPTED, take(node(2).handOver(2, other, 0)));
+        world.crash(0);
+        world.takeOver(0, Map.of(0, 2));
+        world.takeOver(1, Map.of(1, 3));
+        world.readAll();
+        for (int n : List.of(3, 4)) {
+            node(2).hasNoCopy(world.head.base(0).image(), n, 0);
+        }
+        assertTrue(world.submit(node(2).askToStop(0).orElseThrow()));
+        world.readAll();
+        recover();
+        assertTrue(node(3).runs(1), "without the report");
+        assertFalse(world.head.regionsOf(2).contains(0));
+
+        var again = world.startingAgain(0, 4);
+        assertTrue(world.submit(again));
+        assertFalse(world.submit(again), "it comes twice");
+        world.readAll();
+        assertFalse(node(4).mayStart(0));
+        recover();
+        assertTrue(node(4).runs(0));
+        assertTrue(runs(0, E));
+        settle();
+        assertTrue(runs(0, other));
+    }
+
+    /** Two regions are stopped, and neither can do without the other. Once both are to start again, each reports from its backup. */
+    @Test
+    void stoppedRegionsDoNotWaitForEachOther() {
+        five(at(0, 1), at(1, 2), at(0, 1));
+        for (int n : List.of(0, 1, 2)) {
+            world.takeOver(n, Map.of(n, 3 + n % 2));
+        }
+        world.readAll();
+        world.ask(3);
+        world.ask(4);
+        for (int n : List.of(3, 4)) {
+            world.stopping(n).forEach(stop -> assertTrue(world.submit(stop)));
+        }
+        world.readAll();
+        assertTrue(world.head.stopped().containsAll(Set.of(0, 1)), world.head.stopped().toString());
+        for (var region : List.copyOf(world.head.stopped())) {
+            assertTrue(world.submit(world.startingAgain(region, 4)));
+        }
+        world.readAll();
+        recover();
+        assertTrue(node(4).runs(0));
+        assertTrue(node(4).runs(1));
+        settle();
+    }
+
+    // Regions without a first backup
+
+    @Test
+    void nothingRunsInARegionWithoutABackup() {
+        world = new DirectWorld(4, 1, 1, 1, Set.of());
+        backup(1, 2);
+        assertFalse(node(0).runs(0));
+        assertThrows(IllegalStateException.class, () -> node(0).expect(0));
+        var entity = node(1).expect(1);
+        node(1).bear(1, entity, "state of " + entity);
+        assertFalse(node(1).mayHandOver(1, entity, 0));
+        world.backup(0, Set.of(2));
+        world.deliverBackup(0);
+        world.confirm(0);
+        while (world.read(1)) {
+            // node 0 has not read it yet
+        }
+        var h = node(1).handOver(1, entity, 0);
+        assertEquals(Outcome.REFUSED, node(0).take(h));
+        world.readAll();
+        assertTrue(node(0).runs(0));
+        assertEquals(Outcome.ACCEPTED, node(0).take(h));
+    }
+
+    /** Its new host waits for nobody, but for its own first backup. */
+    @Test
+    void aRegionThatNeverHadABackupBeginsEmptyWithItsNewHost() {
+        world = new DirectWorld(4, 1, 1, 1, Set.of());
+        for (int n : List.of(1, 2, 3)) {
+            backup(n, 1 + n % 3);
+        }
+        fail(0, Map.of(0, 1));
+        assertTrue(node(1).wanted().isEmpty());
+        assertTrue(node(1).has(0));
+        assertFalse(node(1).runs(0));
+        backup(1, 2);
+        assertTrue(node(1).runs(0));
+        var entity = node(1).expect(0);
+        assertEquals(new EntityKey(0, 1), entity, "nobody has given this number before");
+        settle();
+    }
+
+    /** Node 0 never confirmed a backup and says nothing. Region 1 doesn't wait for it, also if it gets one in the meantime. */
+    @Test
+    void aRegionWithoutABackupOwesNoReport() {
+        world = new DirectWorld(5, 1, 1, 1, Set.of());
+        for (int n : List.of(1, 2, 3)) {
+            backup(n, 4);
+        }
+        fail(1, Map.of(1, 2));
+        world.restore(2);
+        assertFalse(node(2).mayStart(1));
+        for (int n : List.of(2, 3)) {
+            node(n).reports().forEach(r -> hostOf(r.to()).take(r));
+        }
+        assertTrue(node(2).mayStart(1), "region 4 has none either");
+        backup(0, 4);
+        assertTrue(node(2).mayStart(1), "it accepts something only now, after the takeover");
     }
 
     // Again after a takeover
@@ -829,7 +1154,7 @@ class DirectNodeTest {
     }
 
     private static NodeImage<String> of(UUID world, NodeImage<String> i) {
-        return new NodeImage<>(world, i.name(), i.keepers(), i.regions(), i.stopped());
+        return new NodeImage<>(world, i.name(), i.keepers(), i.regions(), i.bases());
     }
 
     @Test

@@ -15,6 +15,10 @@ package lucien.ownership;
 // `format` versions the batch format and the rules that apply it. A node that meets a value it does not know is
 // to stop running every entity and exit: that is the node of RDR-025's phase 3, and nothing does it yet. There is
 // no rolling upgrade.
+//
+// There are two kinds of world, and one world never uses both. Format 6 is that of a world whose entities go from node
+// to node through the log. Format 7 is that of a direct world (RDR-027): no entity is in the log, only who has a region,
+// which backup of a node is confirmed and who keeps it. A field marked "format 7" is absent from every format 6 message.
 
 // A member digest: the digest in a member's identifier, by which Delos names it (Delos Digest).
 message MemberDigest {
@@ -123,8 +127,17 @@ message BackupRecord {
     uint64 height = 2;
 }
 
+// A member that keeps a confirmed backup, in the run in which it said that it has it (format 7). A list of them is in
+// node order and names a node once.
+message KeeperRecord {
+    MemberDigest node = 1;
+    fixed64 run = 2;
+}
+
 // The host waits for the region's state from `run` of `from`. `held`: that run is closed, and the state is in
-// `backup`; without one the host goes on from what the maps hold.
+// `backup`; without one the host goes on from what the maps hold. In a direct world (format 7) a wait is either
+// `no_backup`, with nothing else: the region was seeded and no confirmed backup has it yet; or held, with a backup and
+// its keepers.
 message RegionWaitRecord {
     MemberDigest from = 1;
     fixed64 run = 2;
@@ -132,6 +145,8 @@ message RegionWaitRecord {
     uint64 height = 4;
     bool held = 5;
     BackupRecord backup = 6;
+    repeated KeeperRecord keepers = 7;      // format 7: who keeps `backup`
+    bool no_backup = 8;                     // format 7
 }
 
 message HostingRecord {
@@ -143,6 +158,7 @@ message HostingRecord {
 message RegionEpoch {
     BubbleId region = 1;
     uint64 epoch = 2;
+    uint64 tick = 3;                        // format 7, in an arrival only: the backup that it rests on
 }
 
 // The entity is in another region than the map says.
@@ -184,11 +200,13 @@ message RegionItemsRecord {
     repeated RegionEpoch arrivals = 2;
     RegionMoveRecord move = 3;
     repeated TakeoverRecord takeovers = 4;
+    repeated KeeperRecord keepers = 5;      // format 7: who keeps `confirmed`
 }
 
 message ConfirmedBackup {
     fixed64 run = 1;
     BackupRecord backup = 2;
+    repeated KeeperRecord keepers = 3;      // format 7: who the log accepted as keeping it
 }
 
 // What a batch says about the whole world.
@@ -197,6 +215,12 @@ enum WorldMark {
     MARK_SAVE = 1;                               // every node writes down its part of the world here
     MARK_STOP = 2;                               // the same, and no node runs an entity from here on
     MARK_GO_ON = 3;                              // they run again
+}
+
+// The name of a direct world (format 7): a random UUID that its seeding batch carries. Each load is another world.
+message WorldId {
+    fixed64 most = 1;
+    fixed64 least = 2;
 }
 
 message BatchRecord {
@@ -218,6 +242,7 @@ message BatchRecord {
     reserved 16;                            // format 5: whether it is a save mark
     WorldMark mark = 17;
     MemberDigest loads = 18;                // batch 0 with a seed only: the save that fills the regions
+    WorldId world = 19;                     // format 7, batch 0 with a seed only: the name of the world
 }
 
 // The state message. It goes from the node that gave the entity away to its owner and is not in the log. Either
@@ -244,6 +269,14 @@ message RegionStateRecord {
     repeated ResidentRecord entities = 3;
 }
 
+// The confirmed backup from which a region could be started when a backup was made (format 7).
+message KnownBaseRecord {
+    BubbleId region = 1;
+    MemberDigest node = 2;
+    fixed64 run = 3;
+    BackupRecord name = 4;
+}
+
 // All that a run held at one tick.
 message BackupStateRecord {
     MemberDigest node = 1;
@@ -252,6 +285,7 @@ message BackupStateRecord {
     repeated RegionStateRecord regions = 4;
     repeated RegionStateRecord given = 5;
     repeated HandoverStateRecord states = 6;
+    repeated KnownBaseRecord bases = 7;     // format 7, in region order
 }
 
 // The sender keeps this backup of the receiver's.
@@ -351,6 +385,7 @@ message Checkpoint {
     bool standing = 6;                      // no node runs an entity
     MemberDigest loaded = 7;                // the save the world began from; absent if it began empty
     repeated LoadingRecord loading = 8;     // absent: the world is not being loaded
+    WorldId world = 9;                      // format 7: present once the world is seeded
 }
 
 // A region that is to be filled from the save, and is not in a confirmed backup of its host yet.

@@ -12,6 +12,8 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
@@ -26,12 +28,19 @@ import java.util.UUID;
  * no entity store. Two nodes that applied the same blocks in the same order have equal maps and equal
  * {@link #checkpoint() checkpoints}.
  * <p>
+ * The maps of a world whose entities go through the log and those of a direct world ({@link WorldKind}) are not the same:
+ * each is made for one kind, applies batches of that kind's format only and writes checkpoints of it. A direct world's
+ * maps hold no entity. They hold who has each region, under which epoch, which backup of each run is confirmed and who
+ * keeps it, what each region can be started from ({@link #base}), the world's name ({@link #world}) and whether it
+ * stands. They have no saves: what asks for one is refused ({@link ApplyResult.RegionSkipReason#NO_SAVE}).
+ * <p>
  * Not thread-safe, {@link #copy()} included: one thread applies, and a copy is taken between two blocks, on that thread
  * or under the lock that guards it. The {@link #height() height} travels with the maps and their copies, so that what is
  * filled from them cannot name a later block than they hold.
  */
 public final class OwnershipMaps {
 
+    private final WorldKind    kind;
     private final OwnershipMap ownership;
     private final PlacementMap placement;
     private       long         height;
@@ -41,14 +50,77 @@ public final class OwnershipMaps {
     private       Digest       loaded;
     /** The regions that are to be filled from it, each with the height at which it was seeded. */
     private final TreeMap<UUID, Long> loading = new TreeMap<>();
+    /** Of a direct world: the name its seed gave it, or null before that. */
+    private       UUID         world;
 
+    /** Of a world whose entities go through the log. */
     public OwnershipMaps() {
-        this(new OwnershipMap(), new PlacementMap());
+        this(WorldKind.LOGGED);
     }
 
-    private OwnershipMaps(OwnershipMap ownership, PlacementMap placement) {
+    public OwnershipMaps(WorldKind kind) {
+        this(kind, new OwnershipMap(), new PlacementMap());
+    }
+
+    private OwnershipMaps(WorldKind kind, OwnershipMap ownership, PlacementMap placement) {
+        this.kind = Objects.requireNonNull(kind, "kind");
         this.ownership = ownership;
         this.placement = placement;
+    }
+
+    public WorldKind kind() {
+        return kind;
+    }
+
+    /**
+     * The name of a direct world: the random UUID that its seeding batch carried. It is kept so that a message of another
+     * load can be told apart; no message carries it yet, and the messages of a direct world will from the increment of
+     * the node code that sends them. Empty before the seed, and in a world whose entities go through the log.
+     */
+    public Optional<UUID> world() {
+        return Optional.ofNullable(world);
+    }
+
+    /**
+     * What a region of a direct world can be started from: while it waits, the backup of the wait, and else the
+     * confirmed backup of its host's run. Never the present host's while a wait stands, since that need not have the
+     * region. Empty if there is none: for a region that has had no confirmed backup yet, for one that is not in the map,
+     * and in a world whose entities go through the log.
+     */
+    public Optional<Base> base(UUID region) {
+        var hosting = placement.hosting(region).orElse(null);
+        if (kind != WorldKind.DIRECT || hosting == null) {
+            return Optional.empty();
+        }
+        var wait = hosting.awaited();
+        if (wait == null) {
+            return ofTheHost(region, hosting);
+        }
+        return wait.isNoBackupYet() ? Optional.empty()
+                                    : Optional.of(new Base(new BaseName(wait.from(), wait.run(), wait.backup()),
+                                                           wait.epoch(), wait.keepers()));
+    }
+
+    /** The confirmed backup of the run that hosts the region, which waits for nothing. */
+    private Optional<Base> ofTheHost(UUID region, Hosting hosting) {
+        if (hosting.run().run().isEmpty()) {
+            return Optional.empty();
+        }
+        var host = placement.get(region).orElseThrow().node();
+        long run = hosting.run().run().getAsLong();
+        return ownership.confirmation(host, run)
+                        .map(c -> new Base(new BaseName(host, run, c.name()), hosting.epoch(), c.keepers()));
+    }
+
+    /**
+     * The name of each region's {@link #base}, those without one left out: what a backup of a direct world records
+     * ({@link Backup#bases}).
+     */
+    public Map<UUID, BaseName> bases() {
+        var bases = new TreeMap<UUID, BaseName>();
+        placement.entries()
+                 .forEach(e -> base(e.bubble()).ifPresent(b -> bases.put(e.bubble(), b.backup())));
+        return Collections.unmodifiableMap(bases);
     }
 
     public OwnershipMap ownership() {
@@ -102,12 +174,13 @@ public final class OwnershipMaps {
 
     /** An independent copy: a tick reads one and no other. */
     public OwnershipMaps copy() {
-        var copy = new OwnershipMaps(ownership.copy(), placement.copy());
+        var copy = new OwnershipMaps(kind, ownership.copy(), placement.copy());
         copy.height = height;
         copy.applications = applications;
         copy.standing = standing;
         copy.loaded = loaded;
         copy.loading.putAll(loading);
+        copy.world = world;
         return copy;
     }
 
@@ -117,9 +190,10 @@ public final class OwnershipMaps {
      * @throws UnknownBatchFormatException nothing was changed
      */
     public ApplyResult apply(Batch batch, long height) {
-        if (batch.format() != Batch.FORMAT) {
-            throw new UnknownBatchFormatException(batch.format());
+        if (batch.format() != kind.format()) {
+            throw new UnknownBatchFormatException(batch.format(), kind.format());
         }
+        batch.requireOfItsFormat();
         this.height = Math.max(this.height, height);
         applications++;
         var id = batch.id();
@@ -130,6 +204,10 @@ public final class OwnershipMaps {
         }
         if (ownership.isApplied(id)) {
             return ApplyResult.ignored(ApplyResult.Status.ALREADY_APPLIED);
+        }
+        if (kind == WorldKind.DIRECT && batch.loads() != null) {
+            // It has no saves. To seed it empty where a save was asked for would lose the save's entities unsaid.
+            return ApplyResult.refused(batch.loads(), ApplyResult.RegionSkipReason.NO_SAVE);
         }
         if (batch.opens()) {
             ownership.open(id.node(), id.run(), batch.padding(), batch.seen());
@@ -171,7 +249,7 @@ public final class OwnershipMaps {
         }
         effects.dropped.addAll(ownership.dropTombstones(forgettable()));
         ownership.forgetBackups(this::names);
-        boolean save = applyMark(batch.mark());
+        boolean save = applyMark(batch.mark(), effects);
         var conflicts = seeded || batch.opens() ? paddingConflicts() : List.<ApplyResult.PaddingConflict>of();
         return new ApplyResult(ApplyResult.Status.APPLIED, List.copyOf(effects.moved), List.copyOf(effects.removed),
                                List.copyOf(effects.settled),
@@ -181,8 +259,13 @@ public final class OwnershipMaps {
                                List.copyOf(effects.regionsSkipped), List.copyOf(effects.evicted), save);
     }
 
-    /** @return whether the world is to be saved. Before it is loaded there is nothing whole to save, and nothing runs. */
-    private boolean applyMark(Batch.Mark mark) {
+    /**
+     * A stop makes the world stand and go on lets it run again, in a world of either kind. A direct world has no saves,
+     * so of a mark that asks for one that part is refused and nothing else.
+     *
+     * @return whether the world is to be saved. Before it is loaded there is nothing whole to save, and nothing runs.
+     */
+    private boolean applyMark(Batch.Mark mark, Effects effects) {
         if (isLoading()) {
             return false;
         }
@@ -191,6 +274,10 @@ public final class OwnershipMaps {
             case GO_ON -> standing = false;
             case NONE, SAVE -> {
             }
+        }
+        if (mark.saves() && kind == WorldKind.DIRECT) {
+            effects.skip(mark, ApplyResult.RegionSkipReason.NO_SAVE);
+            return false;
         }
         return mark.saves();
     }
@@ -210,8 +297,12 @@ public final class OwnershipMaps {
             if (placement.isSeeded() || batch.placement().isEmpty()) {
                 return false;
             }
+            if (kind == WorldKind.DIRECT) {
+                world = batch.world();
+            }
             batch.placement().forEach(e -> {
-                placement.place(e, Hosting.seeded(currentRun(e.node())));
+                var seeded = Hosting.seeded(currentRun(e.node()));
+                placement.place(e, kind == WorldKind.DIRECT ? seeded.waitingFor(Hosting.Wait.noBackupYet()) : seeded);
                 effects.placed.add(e);
                 if (batch.loads() != null) {
                     loading.put(e.bubble(), height);
@@ -323,8 +414,11 @@ public final class OwnershipMaps {
     /** RDR-025, "Moving a region" and "When a machine dies"; the model is formal/ownership/RegionTakeover.tla. */
     private void applyRegions(Batch batch, Effects effects) {
         var items = batch.regions();
-        if (items.confirmed() != null) {
-            ownership.confirm(batch.id().node(), batch.id().run(), items.confirmed());
+        if (items.confirmed() != null && kind == WorldKind.DIRECT) {
+            applyConfirmation(batch, new Confirmation(items.confirmed(), items.keepers()), effects);
+        } else if (items.confirmed() != null) {
+            ownership.confirm(batch.id().node(), batch.id().run(),
+                              new Confirmation(items.confirmed(), Keepers.NONE));
             // A backup from before the region was seeded does not have it. One that came by a takeover is awaited.
             loading.entrySet().removeIf(e -> {
                 var hosting = placement.hosting(e.getKey()).orElseThrow();
@@ -336,12 +430,57 @@ public final class OwnershipMaps {
         for (var arrival : items.arrivals()) {
             applyRegionArrival(batch, arrival, effects);
         }
+
         if (items.move() != null) {
             applyRegionMove(batch, items.move(), effects);
         }
         for (var takeover : items.takeovers()) {
             applyTakeover(batch, takeover, effects);
         }
+    }
+
+    /**
+     * A confirmation of a direct world. One that is no newer than what the maps hold of the run changes nothing and is
+     * not looked at: a node says its newest confirmed backup in every batch, and by then a keeper may have started again.
+     * A new one counts only with the keepers that the maps ask for, each in the run that is open now. A backup that a
+     * keeper had in an earlier run is gone, and the log knows of that run's end from the keeper's opening.
+     */
+    private void applyConfirmation(Batch batch, Confirmation confirmation, Effects effects) {
+        var self = batch.id().node();
+        long run = batch.id().run();
+        var was = ownership.confirmed(self, run);
+        if (was.isPresent() && was.get().tick() >= confirmation.name().tick()) {
+            return;
+        }
+        var keepers = confirmation.keepers().runs();
+        ApplyResult.RegionSkipReason reason = null;
+        if (keepers.containsKey(self) || keepers.keySet().stream().anyMatch(ownership::isPadding)) {
+            reason = ApplyResult.RegionSkipReason.KEEPERS;
+        } else if (!keepers.entrySet().stream().allMatch(k -> ownership.isCurrent(k.getKey(), k.getValue()))) {
+            reason = ApplyResult.RegionSkipReason.KEEPER_RUN;
+        } else if (keepers.isEmpty() || keepers.size() != keepersWanted(self)) {
+            reason = ApplyResult.RegionSkipReason.KEEPERS;
+        }
+        if (reason != null) {
+            effects.skip(confirmation, reason);
+            return;
+        }
+        ownership.confirm(self, run, confirmation);
+    }
+
+    /**
+     * How many keepers a backup of {@code node} has to name: {@link Backups#KEEPERS}, or all the other nodes that have
+     * an open run and are no padding members, if those are fewer. A node counts until the log has ended its run. What
+     * is counted is open runs: a node that the seed places and that has not opened a run is not counted, else a world
+     * of three, one of whose nodes never starts, would confirm no backup, since a node without a run cannot be put out.
+     */
+    private long keepersWanted(Digest node) {
+        return Math.min(Backups.KEEPERS, ownership.nodes()
+                                                  .entrySet()
+                                                  .stream()
+                                                  .filter(n -> !n.getKey().equals(node) && !n.getValue().padding()
+                                                               && ownership.isCurrent(n.getKey(), n.getValue().run()))
+                                                  .count());
     }
 
     /** Whether the sender's run, which is current, hosts the region at that epoch. */
@@ -362,10 +501,20 @@ public final class OwnershipMaps {
             effects.skip(arrival, ApplyResult.RegionSkipReason.NOT_HOST);
         } else if (placement.hosting(arrival.region()).orElseThrow().awaited() == null) {
             effects.skip(arrival, ApplyResult.RegionSkipReason.NOT_AWAITED);
+        } else if (kind == WorldKind.DIRECT && !confirmedAsOf(batch, arrival.tick())) {
+            effects.skip(arrival, ApplyResult.RegionSkipReason.NOT_CONFIRMED);
         } else {
             settleRegion(arrival.region(), null, effects);
             loading.remove(arrival.region()); // it is said once a backup has the region
         }
+    }
+
+    /**
+     * Whether the sender's run has a confirmed backup at {@code tick} or later. Batches of one run can be applied out of
+     * order, so what the batch of an arrival says beside it does not tell.
+     */
+    private boolean confirmedAsOf(Batch batch, long tick) {
+        return ownership.confirmed(batch.id().node(), batch.id().run()).filter(c -> c.tick() >= tick).isPresent();
     }
 
     private void settleRegion(UUID region, Hosting.Wait wait, Effects effects) {
@@ -593,7 +742,7 @@ public final class OwnershipMaps {
 
     /** The checkpoint of both maps: {@code format}, and every entry in sorted order. */
     public byte[] checkpoint() {
-        var checkpoint = Checkpoint.newBuilder().setFormat(Batch.FORMAT);
+        var checkpoint = Checkpoint.newBuilder().setFormat(kind.format());
         ownership.entities()
                  .forEach((id, e) -> {
                      var record = OwnedRecord.newBuilder()
@@ -638,10 +787,11 @@ public final class OwnershipMaps {
             }
             ownership.confirmed()
                      .getOrDefault(node, java.util.Collections.emptyNavigableMap())
-                     .forEach((run, backup) -> record.addConfirmed(ConfirmedBackup.newBuilder()
-                                                                                  .setRun(run)
-                                                                                  .setBackup(OwnershipCodec.backup(
-                                                                                  backup))));
+                     .forEach((run, c) -> record.addConfirmed(ConfirmedBackup.newBuilder()
+                                                                             .setRun(run)
+                                                                             .setBackup(OwnershipCodec.backup(c.name()))
+                                                                             .addAllKeepers(OwnershipCodec.keepers(
+                                                                             c.keepers()))));
             checkpoint.addNodes(record);
         });
         placement.entries()
@@ -655,7 +805,18 @@ public final class OwnershipMaps {
         }
         loading.forEach((region, height) -> checkpoint.addLoading(
         LoadingRecord.newBuilder().setRegion(OwnershipCodec.bubble(region)).setHeight(height)));
+        if (world != null) {
+            checkpoint.setWorld(OwnershipCodec.world(world));
+        }
         return checkpoint.build().toByteArray();
+    }
+
+    /**
+     * The maps a checkpoint of a world whose entities go through the log holds: {@link #restore(byte[], long,
+     * WorldKind)} for that kind.
+     */
+    public static OwnershipMaps restore(byte[] bytes, long height) {
+        return restore(bytes, height, WorldKind.LOGGED);
     }
 
     /**
@@ -663,21 +824,24 @@ public final class OwnershipMaps {
      *
      * @param bytes  the checkpoint
      * @param height the height of the block that names it: the last one it covers
-     * @throws UnknownBatchFormatException the checkpoint is of a format this build does not know
-     * @throws IllegalArgumentException    the bytes are not a checkpoint that {@link #checkpoint()} could have written
+     * @param kind   that of the world
+     * @throws UnknownBatchFormatException the checkpoint is of another format than the world's
+     * @throws IllegalArgumentException    the bytes are not a checkpoint, or they hold something that the checks here
+     *                                     find no maps could have written. That the maps could have written what passes
+     *                                     is not proven by them.
      */
-    public static OwnershipMaps restore(byte[] bytes, long height) {
+    public static OwnershipMaps restore(byte[] bytes, long height, WorldKind kind) {
         Checkpoint checkpoint;
         try {
             checkpoint = Checkpoint.parseFrom(bytes);
         } catch (InvalidProtocolBufferException e) {
             throw new IllegalArgumentException("not an ownership checkpoint", e);
         }
-        if (checkpoint.getFormat() != Batch.FORMAT) {
-            throw new UnknownBatchFormatException(checkpoint.getFormat());
+        if (checkpoint.getFormat() != kind.format()) {
+            throw new UnknownBatchFormatException(checkpoint.getFormat(), kind.format());
         }
         require(height >= 0, "a negative height");
-        var maps = new OwnershipMaps();
+        var maps = new OwnershipMaps(kind);
         maps.height = height;
         var entities = new HashSet<String>();
         for (var e : checkpoint.getOwnedList()) {
@@ -729,7 +893,12 @@ public final class OwnershipMaps {
                                                                   evictedBy));
             for (var c : n.getConfirmedList()) {
                 require(c.hasBackup() && maps.ownership.confirmed(node, c.getRun()).isEmpty(), "a run's backup twice");
-                maps.ownership.confirm(node, c.getRun(), OwnershipCodec.backup(c.getBackup()));
+                var keepers = OwnershipCodec.keepers(c.getKeepersList());
+                require(keepers.isEmpty() == (kind == WorldKind.LOGGED),
+                        "a confirmed backup with keepers that its world does not name, or without those it does");
+                require(!keepers.runs().containsKey(node), "a node that keeps its own backup");
+                maps.ownership.confirm(node, c.getRun(),
+                                       new Confirmation(OwnershipCodec.backup(c.getBackup()), keepers));
             }
         }
         for (var record : checkpoint.getPlacementList()) {
@@ -749,7 +918,69 @@ public final class OwnershipMaps {
             require(maps.loading.put(region, record.getHeight()) == null, "a region to be filled twice");
         }
         require(!(maps.standing && maps.isLoading()), "a world that was stopped before it was loaded");
+        if (checkpoint.hasWorld()) {
+            require(kind == WorldKind.DIRECT, "a world that is not to be named");
+            maps.world = OwnershipCodec.world(checkpoint.getWorld());
+        }
+        maps.requireOfItsKind();
         return maps;
+    }
+
+    /**
+     * The maps a checkpoint holds, for a reader that has these: of the same kind, and, if these name a world, of that
+     * world. The checkpoint of another world, an earlier load's among them, is not taken.
+     *
+     * @throws UnknownBatchFormatException the checkpoint is of another format than the world's
+     * @throws IllegalArgumentException    it is not a checkpoint, or it is one of another world than these maps name
+     */
+    public OwnershipMaps restoreOver(byte[] bytes, long height) {
+        var restored = restore(bytes, height, kind);
+        require(world == null || world.equals(restored.world), "the checkpoint of another world");
+        return restored;
+    }
+
+    /** What the maps of a world of this kind never hold, whatever the bytes said. */
+    private void requireOfItsKind() {
+        for (var entry : placement.entries()) {
+            var hosting = placement.hosting(entry.bubble()).orElseThrow();
+            var wait = hosting.awaited();
+            if (wait == null) {
+                require(kind == WorldKind.LOGGED || ofTheHost(entry.bubble(), hosting).isPresent(),
+                        "a region of a direct world that runs without a confirmed backup");
+            } else if (kind == WorldKind.LOGGED) {
+                require(!wait.isNoBackupYet() && wait.keepers().isEmpty(), "a wait of a direct world");
+            } else {
+                // No region moves in a direct world: what it waits for is its first backup, or a dead node's.
+                require(wait.isNoBackupYet() || wait.held() && wait.backup() != null && !wait.keepers().isEmpty()
+                                                && !wait.keepers().runs().containsKey(wait.from()),
+                        "a wait that a direct world does not have");
+                requireKeepers(wait.keepers());
+            }
+        }
+        ownership.confirmed()
+                 .values()
+                 .forEach(runs -> runs.values().forEach(confirmation -> requireKeepers(confirmation.keepers())));
+        if (kind == WorldKind.DIRECT) {
+            require(ownership.entities().isEmpty() && ownership.tombstones().isEmpty() && loaded == null,
+                    "an entity or a loaded save in a direct world");
+            require(world != null == placement.isSeeded(), "a world with a seed and no name, or a name and no seed");
+        }
+    }
+
+    /**
+     * What a confirmation could have named: no more members than a backup has keepers, each a node in a run that it has
+     * had. The maps never forget a closed run of a node, so a keeper named long ago is still found. The padding mark is
+     * that of a run, and the maps hold the current run's only, so only a keeper named in that run is checked against
+     * it.
+     */
+    private void requireKeepers(Keepers keepers) {
+        require(keepers.runs().size() <= Backups.KEEPERS, "more keepers than a backup names");
+        keepers.runs().forEach((keeper, run) -> {
+            var state = ownership.node(keeper).orElse(null);
+            require(state != null && (state.run() == run || state.closed().contains(run)),
+                    "a keeper in a run that its node never had");
+            require(state.run() != run || !state.padding(), "a padding member as a keeper");
+        });
     }
 
     private static void require(boolean holds, String otherwise) {
