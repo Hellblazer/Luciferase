@@ -893,6 +893,8 @@ public final class OwnershipMaps {
                                                                   evictedBy));
             for (var c : n.getConfirmedList()) {
                 require(c.hasBackup() && maps.ownership.confirmed(node, c.getRun()).isEmpty(), "a run's backup twice");
+                require(c.getRun() == n.getRun() || closed.contains(c.getRun()),
+                        "a backup of a run that its node never had");
                 var keepers = OwnershipCodec.keepers(c.getKeepersList());
                 require(keepers.isEmpty() == (kind == WorldKind.LOGGED),
                         "a confirmed backup with keepers that its world does not name, or without those it does");

@@ -872,6 +872,61 @@ class DirectRulesTest {
                                                         bytes::toString)));
     }
 
+    /**
+     * Only the wait's own rule refuses this one in a world whose entities go through the log: nothing else there asks
+     * whether a wait that names a backup is held.
+     */
+    @Test
+    void aLoggedCheckpointWithAWaitThatIsNotHeldAndNamesABackupIsRefused() throws InvalidProtocolBufferException {
+        var logged = new OwnershipMaps();
+        logged.apply(new Batch(Batch.FORMAT, new BatchId(A, RUN_A, 0), false, regions(), null, 0, List.of(), List.of(),
+                               0), 1);
+        logged.apply(new Batch(Batch.FORMAT, new BatchId(B, RUN_B, 0), false, List.of(), null, 0, List.of(), List.of(),
+                               0), 1);
+        var good = Checkpoint.parseFrom(logged.checkpoint());
+        var held = takenByB(good);
+        var at = indexOf(held, A1);
+        var bare = held.toBuilder()
+                       .setPlacement(at, withWait(held.getPlacement(at), w -> w.clearKeepers()))
+                       .build();
+        assertNotNull(OwnershipMaps.restore(bare.toByteArray(), 1));
+        var unheld = bare.toBuilder()
+                         .setPlacement(at, withWait(bare.getPlacement(at), w -> w.setHeld(false)))
+                         .build();
+        assertThrows(IllegalArgumentException.class, () -> OwnershipMaps.restore(unheld.toByteArray(), 1));
+    }
+
+    /** A confirmation is taken for the current run of its sender only, so no maps file one under another run. */
+    @Test
+    void aConfirmationFiledUnderARunThatItsNodeNeverHadIsRefused() throws InvalidProtocolBufferException {
+        start(B, C);
+        assertTaken(confirm(A, RUN_A, 1, keptBy(B, RUN_B, C, RUN_C)));
+        var logged = new OwnershipMaps();
+        logged.apply(new Batch(Batch.FORMAT, new BatchId(A, RUN_A, 0), false, regions(), null, 0, List.of(), List.of(),
+                               0), 1);
+        logged.apply(new Batch(Batch.FORMAT, new BatchId(A, RUN_A, 1), false, List.of(), null, 0, List.of(), List.of(),
+                               List.of(), List.of(), List.of(), confirming(1, Keepers.NONE), 0), 1);
+        for (var of : List.of(maps, logged)) {
+            var good = Checkpoint.parseFrom(of.checkpoint());
+            var at = good.getNodesList()
+                         .stream()
+                         .map(n -> OwnershipCodec.digest(n.getNode()))
+                         .toList()
+                         .indexOf(A);
+            var node = good.getNodes(at);
+            var elsewhere = good.toBuilder()
+                                .setNodes(at, node.toBuilder()
+                                                  .addConfirmed(node.getConfirmed(0).toBuilder().setRun(RUN_A + 99)))
+                                .build();
+            assertThrows(IllegalArgumentException.class,
+                         () -> OwnershipMaps.restore(elsewhere.toByteArray(), height, of.kind()), of.kind().name());
+        }
+        // One of a run that is closed stays: a region may still be started from it.
+        arrive(A, RUN_A, A1, 1);
+        open(A, RUN_A + 1, false, List.of()); // apply restores from the checkpoint after every batch
+        assertConfirmed(A, RUN_A, 1, keptBy(B, RUN_B, C, RUN_C));
+    }
+
     private static PlacementRecord.Builder withWait(PlacementRecord entry,
                                                     java.util.function.UnaryOperator<RegionWaitRecord.Builder> change) {
         var hosting = entry.getHosting();
