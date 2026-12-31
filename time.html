@@ -3,13 +3,12 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>How time advances · Luciferase</title>
-<meta name="description" content="Follow a bird through a Prime-Mover event chain, then model a worker waiting for its neighbors in DEVS.">
+<title>A hunt in event time · Luciferase</title>
+<meta name="description" content="Follow a hunter across two regions, from the first prediction to a missed strike, in Luciferase’s event-driven design.">
 <link rel="stylesheet" href="site.css">
-<link rel="stylesheet" href="sequence.css?v=seam1">
-<link rel="stylesheet" href="time.css">
-<script defer src="sequence.js?v=seam1"></script>
-<script defer src="time.js"></script>
+<link rel="stylesheet" href="time.css?v=shoal4">
+<script defer src="hunt-scene.js?v=shoal3"></script>
+<script defer src="time.js?v=shoal4"></script>
 </head>
 <body id="time">
 <a class="skip" href="#main">Skip to content</a>
@@ -17,155 +16,257 @@
 <a class="brand" href="index.html"><svg width="29" height="32" viewBox="0 0 30 32" aria-hidden="true"><path fill="#006c70" d="M1 9l13 7v15L1 24Z"/><path fill="#16424a" d="M16 16l13-7v15l-13 7Z"/><path fill="#ac431e" d="M2 7l13-7 13 7-13 7Z"/></svg>Luciferase</a>
 <nav aria-label="Chapters"><a href="index.html">Overview</a> <a href="framework.html">Spatial indexes</a> <a href="time.html" aria-current="true">Simulation</a> <a href="visibility.html">Rendering</a> <a href="sources.html">Sources</a></nav>
 </header>
-<nav class="subnav" aria-label="Simulation"><a href="time.html" aria-current="page">Event time</a> <a href="time.html#devs">DEVS</a> <a href="ghosts.html">Ghost layers</a> <a href="ghosts.html#prey">Predator and prey</a> <a href="simulation.html">Migration</a> <a href="simulation.html#distributed-ownership">Distributed ownership</a> <a href="simulation.html#processes">Late replies</a></nav>
+<nav class="subnav" aria-label="Simulation"><a href="time.html" aria-current="page">Event time</a> <a href="time.html#devs">Delayed perception</a> <a href="ghosts.html">Ghost layers</a> <a href="ghosts.html#prey">Predator and prey</a> <a href="simulation.html">Migration</a> <a href="simulation.html#distributed-ownership">Distributed ownership</a> <a href="simulation.html#processes">Late replies</a></nav>
 <main id="main">
-<h1>How time advances</h1>
-<p class="lede">A bird flies east at 25 units per second. Who tells it to move again?</p>
-<p>A <em>bubble</em> is the part of the simulation responsible for a region of space. In the <a href="https://github.com/Hellblazer/Luciferase/blob/d05298e772da2fd84f46372b106a60ce0ff65b16/simulation/src/main/java/com/hellblazer/luciferase/simulation/viz/EntityVisualizationServer.java#L550">single-bubble demo</a>, a single event moves the flock and schedules the next update. <strong>Prime-Mover</strong> is the discrete-event simulator that runs these calls in time order.</p>
-<figure class="sequence" id="ticks" aria-label="When the controller moves a bird">
-<div class="transport" hidden>
-<button type="button" data-play>Play</button>
-<button type="button" data-back aria-label="Previous operation">←</button>
-<button type="button" data-next aria-label="Next operation">→</button>
-<input type="range" min="0" max="7" value="0" aria-label="Operation in the tick chain">
-<button type="button" data-reset>Reset</button>
+<h1>A hunt in event time</h1>
+<p class="lede">A fish banks away. Its pursuer aims at empty water. Can the strike still succeed?</p>
+<p>Two controllers share this stretch of water. West runs the hunter. East runs the prey. West hunts by a <em>ghost</em>, a dated copy of the prey’s course. Try the same strike with two different delays.</p>
+<figure id="hunt" aria-label="A hunt across two tetrahedra">
+<div class="credit"><strong>Worked example · strict time</strong> <a href="https://github.com/Hellblazer/Luciferase/blob/942ab9971f591eaff6cb3cf34e735fe9042e3fb2/docs/rdr/RDR-026-event-driven-simulation-on-a-live-spatial-index.md">RDR-026</a> design, illustrative values</div>
+<div id="player" hidden>
+<div class="choices">
+<span>Reaction delay</span><button id="slow">50 ms</button><button id="fast">20 ms</button>
+<button id="eyes">West only</button><button id="view">Side view</button>
 </div>
-<div class="stage">
-<svg viewBox="0 0 560 308" role="img" aria-label="Each completed update increases x by 0.4. The controller releases ticks at 0, 16, 32 and 48 milliseconds.">
-<g class="grid"><path d="M86 44H520M86 90H520M86 136H520M86 182H520M86 228H520M86 44V250M222 44V250M358 44V250M494 44V250"/></g>
-<text x="8" y="20">Position after each update</text>
-<g text-anchor="end"><text x="69" y="50">11.60</text><text x="69" y="96">11.20</text><text x="69" y="142">10.80</text><text x="69" y="188">10.40</text><text x="69" y="234">10.00</text></g>
-<path class="plan" d="M86 228V182H222V136H358V90H494V44"/>
-<path class="travel" d="M86 228V182"/>
-<g class="marks" fill="var(--teal)" stroke="var(--paper)" stroke-width="2"><circle cx="86" cy="182" r="6"/><circle cx="222" cy="136" r="6" display="none"/><circle cx="358" cy="90" r="6" display="none"/><circle cx="494" cy="44" r="6" display="none"/></g>
-<g class="bird" transform="translate(86 182)"><path d="M-21 -17L15 -4L28 0L12 5L-18 18L-7 4L-22 0L-7 -4Z" fill="var(--teal)" stroke="var(--paper)" stroke-width="2"/></g>
-<path class="baseline" d="M86 250H520"/>
-<g class="due" transform="translate(222 250)"><path d="M0 -10L9 0L0 10L-9 0Z" fill="var(--paper)" stroke="var(--rust)" stroke-width="3"/></g>
-<g text-anchor="middle"><text x="86" y="281">0</text><text x="222" y="281">16</text><text x="358" y="281">32</text><text x="494" y="281">48</text><text x="290" y="305">Event time (ms)</text></g>
-</svg>
-<div class="commentary">
-<div role="status" aria-atomic="true">
-<span class="phase">After the first tick</span>
-<h3>One move, one appointment</h3>
-<p class="note">At time zero the bird moves from 10.00 to 10.40. The next tick is due at 16 ms.</p>
-<dl class="facts"><dt>Position x</dt><dd data-x>10.40</dd><dt>Updates made</dt><dd data-count>1</dd><dt>Queued tick</dt><dd data-due>16 ms</dd></dl>
-</div>
-<label class="interrupt" hidden><input type="checkbox"> Stop between 16 and 32 ms</label>
-</div>
-</div>
-<figcaption>This worked example starts at x = 10 with a constant velocity. The solid line follows the stored position. The dashed steps show the uninterrupted flight. The orange diamond marks a queued call. Step through the operations, then try stopping with a call still in the queue.</figcaption>
-</figure>
+<div class="controls">
+<button id="play">Play</button><button id="back" aria-label="Previous event">←</button><button id="next" aria-label="Next event">→</button>
+<input id="seek" type="range" min="0" max="225" value="0" aria-label="Simulation time in milliseconds">
+<output for="seek" id="clock">0 ms</output>
 
+</div>
+<div class="spread">
+<div>
+<canvas id="world" role="img" aria-label="Two tetrahedral regions with the hunter approaching its prey"></canvas>
+<div class="legend"><b>Hunter</b><b>Prey</b><span>◇ Ghost</span><span>┄ Projected path</span></div>
+<div class="jumps"><button data-jump="0">Start</button><button data-jump="125">Strike</button><button data-jump="test">Test</button><button data-jump="160">Transfer</button><button data-jump="result">Reply</button></div>
+<canvas id="lanes" role="img" aria-label="Regional timelines in milliseconds"></canvas>
+</div>
+<div class="journal">
+<div role="status" aria-atomic="true"><h3 id="headline"></h3><p id="story"></p></div>
+<h3 class="queue-title">Event queue <small>· selected calls</small></h3>
+<ol id="queue"></ol>
+</div>
+</div>
+</div>
+<figcaption><strong>Try this.</strong> Jump to Strike. Switch between West only and both views. Jump to Test and switch delays to compare the two judgments. Drag to orbit, or use Side view to look straight at the plane of the chase. The pale vertical line marks the face. The orange one marks the transfer margin. The timelines share a scale in milliseconds. The teal arrow carries the turn and the orange arrow carries the strike. The vertical arrow at 160 marks the handover. Solid dots mark completed events. The queue shows pending work for both regions, including messages due for delivery.</figcaption>
+<noscript>The illustrated sequence is described below, from the hunter’s first decision through the reply at 225 ms.</noscript>
+</figure>
 <section id="event">
-<h2>Where the next tick comes from</h2>
+<h2>How far can the hunter get without an event?</h2>
 <div class="row"><div>
-<p><a href="https://github.com/Hellblazer/Luciferase/blob/d05298e772da2fd84f46372b106a60ce0ff65b16/simulation/src/main/java/com/hellblazer/luciferase/simulation/bubble/SimulationBubble.java#L262"><code>SimulationBubble.start()</code></a> gives this run an <em>event chain</em>, a shared record of whether its ticks may still do work. It briefly binds the bubble’s Prime-Mover controller to the calling thread, calls <code>entity.physicsTick(run)</code>, restores the previous binding and starts the controller.</p>
-<p>The <a href="https://github.com/Hellblazer/Luciferase/blob/d05298e772da2fd84f46372b106a60ce0ff65b16/simulation/pom.xml">build</a> transforms an inner Java class marked <code>@Entity</code>. Its ordinary-looking <code>void physicsTick</code> call posts an event to the controller. The bird is a record in the spatial index. The object receiving the event is the driver for the whole bubble.</p>
-</div><aside><p>The <a href="https://hellblazer.github.io/Prime-Mover/architecture/#transform-class">Prime-Mover guide</a> follows a class through the transformation and shows <a href="https://hellblazer.github.io/Prime-Mover/architecture/#call-void">what happens to a void call</a>. This example uses the <a href="https://github.com/Hellblazer/Luciferase/blob/d05298e772da2fd84f46372b106a60ce0ff65b16/pom.xml">1.3.0 dependency</a> in the linked Luciferase revision.</p></aside></div>
-<p>Here are the lines that move time forward in <a href="https://github.com/Hellblazer/Luciferase/blob/d05298e772da2fd84f46372b106a60ce0ff65b16/simulation/src/main/java/com/hellblazer/luciferase/simulation/bubble/SimulationBubble.java#L674">the tick body</a>. The excerpt leaves out counters and maintenance.</p>
-<pre><code>float deltaTime = frameRateNs / 1_000_000_000.0f;
-performPhysicsTick(deltaTime);
+<p>At zero the hunter looks ahead. During its decision it asks <a href="framework.html">Lucien’s spatial index</a> which animals fall within its range and field of view. It picks the prey and sets a straight course. The decision changes its velocity immediately. Its position stays at <em>x</em> = −14.</p>
+<p>Lucien stores a <em>leg</em> for the hunter, with a starting point, velocity, start time and end time. On this leg the hunter travels 0.10 units per millisecond toward the face at zero. Ask for its position at 80 ms and the index can answer directly.</p>
 
-if (run.isStopped()) {
-    run.end();
-    return;
-}
-
-Kronos.sleep(frameRateNs);
-nextTickAt = controller.getCurrentTime();
-this.physicsTick(run);</code></pre>
-<div class="row"><div>
-<p><strong>Move once.</strong> The default interval is 16,000,000 nanoseconds. <a href="https://github.com/Hellblazer/Luciferase/blob/d05298e772da2fd84f46372b106a60ce0ff65b16/simulation/src/main/java/com/hellblazer/luciferase/simulation/bubble/SimulationBubble.java#L542">The physics loop</a> swaps velocity buffers for behaviors that use them, asks the behavior for each new velocity and integrates with that velocity. For our bird, Δx = 25 × 0.016 = 0.40. It clamps the position to the world bounds and writes the position and velocity back to the bubble.</p>
-<p><strong>Post once.</strong> <code>Kronos.sleep</code> advances the time used for posting by 16 ms. Execution continues to the next line. The final call queues a new event at that time and the current method returns. Each tick returns before the next one runs, so the Java call stack stays shallow. Prime-Mover’s real-time controller paces delivery against elapsed time.</p>
-</div><aside><p>The graph starts at the first event. That event immediately applies a full 16 ms step. At event time 16 ms the bird has already had two updates. A slow computer may deliver a tick late. The physics calculation still uses the configured interval.</p></aside></div>
-<h3>Can a queued tick move a stopped bird?</h3>
-<p>Suppose the second tick has posted the third. Calling <code>stop()</code> marks the run stopped. At 32 ms the queued call still reaches <a href="https://github.com/Hellblazer/Luciferase/blob/d05298e772da2fd84f46372b106a60ce0ff65b16/simulation/src/main/java/com/hellblazer/luciferase/simulation/bubble/SimulationBubble.java#L649"><code>physicsTick</code></a>. Its first check, <a href="https://github.com/Hellblazer/Luciferase/blob/d05298e772da2fd84f46372b106a60ce0ff65b16/simulation/src/main/java/com/hellblazer/luciferase/simulation/tick/EventChain.java"><code>run.enter()</code></a>, ends the chain before any physics. The bird stays at 10.80. A stop during an update instead lets that update finish. The check after physics prevents a further post if it sees the stop.</p>
-<p>The controller can stay alive while the bubble rests. On restart <a href="https://github.com/Hellblazer/Luciferase/blob/d05298e772da2fd84f46372b106a60ce0ff65b16/simulation/src/main/java/com/hellblazer/luciferase/simulation/tick/ControllerTime.java"><code>ControllerTime.resume</code></a> uses the smallest observed gap between wall and controller time to bring the controller forward. In the <a href="https://github.com/Hellblazer/Luciferase/blob/d05298e772da2fd84f46372b106a60ce0ff65b16/simulation/src/test/java/com/hellblazer/luciferase/simulation/tick/ControllerTimeTest.java">one-hour pause test</a>, a controller at 1 second resumes at 3,601 seconds. The bird owes no hour of catch-up moves.</p>
-</section>
-<section id="barrier">
-<h2>An event can leave the world still</h2>
-<p>Consider a different driver, <a href="https://github.com/Hellblazer/Luciferase/blob/d05298e772da2fd84f46372b106a60ce0ff65b16/simulation/src/main/java/com/hellblazer/luciferase/simulation/scheduling/BucketScheduler.java#L546"><code>BucketScheduler</code></a>. It groups work into numbered intervals called <em>buckets</em>. Before advancing from bucket 0 to bucket 1, a worker checks whether each expected neighbor has reached at least 0. This check is a <em>barrier</em>. The worker can keep checking while the birds stay put.</p>
-<p>The worker expects two neighbors, North and East. North has reported 0. East is silent. What should happen when the wait reaches exactly 200 milliseconds?</p>
-<figure class="sequence" id="barrier-trace" aria-label="Two neighbors at the bucket barrier">
-<div class="transport" hidden>
-<button type="button" data-play>Play</button>
-<button type="button" data-back aria-label="Previous observation">←</button>
-<button type="button" data-next aria-label="Next observation">→</button>
-<input type="range" min="0" max="3" value="0" aria-label="Barrier observation">
-<button type="button" data-reset>Reset</button>
-</div>
-<div class="stage">
-<svg viewBox="0 0 520 254" role="img" aria-label="The worker saves bucket zero once, waits at 200 milliseconds and advances after 201 milliseconds.">
-<g class="grid"><path d="M143 28V234M277 28V234M411 28V234M8 71H505M8 124H505M8 177H505"/></g>
-<g text-anchor="middle"><text x="143" y="20">Start</text><text x="277" y="20">200 ms</text><text x="411" y="20">201 ms</text></g>
-<g font-weight="700"><text x="4" y="58">North</text><text x="4" y="111">East</text><text x="4" y="164">Worker</text><text x="4" y="217">Physics</text></g>
-<rect class="highlight" x="82" y="28" width="122" height="208" fill="#006c7014"/>
-<g text-anchor="middle">
-<g class="reading-col"><text x="143" y="58">0</text><text x="143" y="111">—</text><text x="143" y="164">Save 0</text><text x="143" y="217">—</text></g>
-<g class="reading-col"><text x="277" y="58">0</text><text x="277" y="111">—</text><text x="277" y="164">Wait</text><text x="277" y="217">—</text></g>
-<g class="reading-col"><text x="411" y="58">0</text><text x="411" y="111" data-east>—</text><text x="411" y="164" data-decision>Timeout</text><text x="411" y="217">Run 1</text></g>
-</g>
+<p>At <em>x</em> = −6 the hunter has covered eight units without a single position write. Even two animals in the same cell can exchange places in a nearest-neighbor ranking while the stored legs stay unchanged. A cached answer keyed only to index writes would miss that change.</p>
+</div><aside><p><a href="https://github.com/Hellblazer/Luciferase/blob/942ab9971f591eaff6cb3cf34e735fe9042e3fb2/docs/rdr/RDR-026-event-driven-simulation-on-a-live-spatial-index.md#L54">The accepted design</a> puts all motion in one hierarchical index. A path of cell keys locates an object through nested coordinate frames. This hunt uses one shared frame and two schematic tetrahedra.</p><p>A region, or <em>bubble</em>, is the set of cells one controller can write. Its extent can change.</p></aside></div>
+<figure class="study" id="leg">
+<div class="twins">
+<svg viewBox="0 0 370 257" role="img" aria-label="Hunter position rises linearly from minus 14 at zero milliseconds to 5 at 190 milliseconds, crossing the shared face at 140.">
+<text x="8" y="18" font-weight="700">Hunter position along the east axis</text>
+<path fill="#006c7010" d="M40 34H344V90H40Z"/>
+<path d="M40 50H344M40 138H344M40 202H344M40 210H344" stroke="var(--rule)" fill="none"/>
+<path d="M40 90H344" stroke="var(--teal)" stroke-dasharray="4 3"/>
+<g text-anchor="end"><text x="31" y="55">5</text><text x="31" y="95">0</text><text x="31" y="143">−6</text><text x="31" y="207">−14</text></g>
+<text x="50" y="79" fill="var(--teal)">Shared face</text>
+<path d="M40 202L344 50" stroke="var(--rust)" stroke-width="2.6"/>
+<path d="M264 90V210" stroke="var(--teal)" stroke-dasharray="3 4"/>
+<g fill="var(--rust)"><circle cx="40" cy="202" r="4"/><circle cx="344" cy="50" r="4"/></g>
+<path id="leg-read" d="M40 138H168V210" stroke="currentColor" stroke-dasharray="3 3" fill="none"/>
+<circle id="leg-dot" cx="168" cy="138" r="6" fill="var(--rust)" stroke="var(--paper)" stroke-width="2"/>
+<g text-anchor="middle"><text x="40" y="229">0</text><text x="168" y="229">80</text><text x="264" y="229">140</text><text x="344" y="229">190</text><text x="192" y="252">Simulation time (ms)</text></g>
 </svg>
-<div class="commentary">
-<div role="status" aria-atomic="true">
-<span class="phase">The timeout case</span>
-<h3>200 ms is still in time</h3>
-<p class="note">The test advances its clock by one more millisecond. Only then can a poll take the timeout branch and run physics for bucket 1.</p>
-</div>
-<label class="interrupt" hidden><input type="checkbox"> East reports before the 201 ms poll</label>
-</div>
-</div>
-<figcaption>Columns are observations on the wait clock, with the last millisecond expanded. A dash means no report or no physics call. Compare the two endings at 201 ms. Only one logs a missing neighbor.</figcaption>
+<div>
+<h3>One leg in Lucien</h3>
+<dl class="ledger"><dt>Start</dt><dd>−14 at 0 ms</dd><dt>Velocity</dt><dd>+0.10 units/ms</dd><dt>Stop</dt><dd>190 ms</dd></dl>
+<div class="adjust" hidden><label for="leg-time">Read at <output id="read-at" for="leg-time">80 ms</output></label>
+<input type="range" id="leg-time" min="0" max="190" value="80"></div>
+<p class="calc" id="leg-value">−14 + 0.10 × 80 = −6.0</p>
+</div></div>
+<figcaption><strong>Move the read time.</strong> Every point on the line comes from the same three fields. Crossing the face at 140 ms changes which cell contains the hunter. The slope stays the same.</figcaption>
 </figure>
+<h3>Which call runs next?</h3>
+<p>In the <a href="https://github.com/Hellblazer/Luciferase/blob/942ab9971f591eaff6cb3cf34e735fe9042e3fb2/docs/rdr/RDR-026-event-driven-simulation-on-a-live-spatial-index.md#L263">proposed Java design</a>, each animal is a Prime-Mover <code>@Entity</code>. One event does one thing to one animal. Setting the hunter’s leg lets West predict three future events. The prey is moving east at 0.02 units per millisecond, so the gap closes by 0.08 every millisecond.</p>
+<div class="scroll"><table>
+<caption>West’s predictions at the start of the hunt</caption>
+<thead><tr><th scope="col">Due</th><th scope="col">Call</th><th scope="col">How West knows</th></tr></thead>
+<tbody>
+<tr><th scope="row">125 ms</th><td><code>contact</code></td><td>The initial gap of 16 shrinks to the strike radius of 6 in (16 − 6) / 0.08 ms.</td></tr>
+<tr><th scope="row">140 ms</th><td><code>cellCrossing</code></td><td>The hunter reaches the shared face after 14 / 0.10 ms.</td></tr>
+<tr><th scope="row">190 ms</th><td><code>legEnd</code></td><td>The hunter chose this endpoint. It will stop here unless it sets a new leg.</td></tr>
+</tbody></table></div>
 <div class="row"><div>
-<p>The first poll calls the checkpoint callback for bucket 0 and records the start of the wait. A later poll reuses that checkpoint. <a href="https://github.com/Hellblazer/Luciferase/blob/d05298e772da2fd84f46372b106a60ce0ff65b16/simulation/src/main/java/com/hellblazer/luciferase/simulation/scheduling/BucketBarrier.java#L101"><code>recordNeighborReady</code></a> stores a report. The report itself never invokes the physics callback.</p>
-<p>Each poll checks readiness first. If a neighbor is missing, the timeout rule is <code>elapsed &gt; 200</code>. Either a ready barrier or a timeout advances the counter and calls <code>physicsCallback.accept(1)</code>. The timeout path also logs the missing neighbors. On the next poll the worker saves bucket 1 and starts a fresh wait.</p>
-</div><aside><p><strong>Two clocks.</strong> The <a href="https://github.com/Hellblazer/Luciferase/blob/d05298e772da2fd84f46372b106a60ce0ff65b16/simulation/src/main/java/com/hellblazer/luciferase/simulation/scheduling/BucketScheduler.java#L607">poll posts its successor</a> 1,000,000 ns later in controller time. The timeout reads a separate millisecond clock. The <a href="https://github.com/Hellblazer/Luciferase/blob/d05298e772da2fd84f46372b106a60ce0ff65b16/simulation/src/test/java/com/hellblazer/luciferase/simulation/scheduling/BucketSchedulerEventDrivenTest.java#L324">test</a> can hold that clock at 200 ms through several polls. You cannot count polls to measure the wait.</p></aside></div>
+<p>Prime-Mover turns an <a href="https://hellblazer.github.io/Prime-Mover/architecture/#call-void">event method call</a> into scheduled work. <code>Kronos.eventOf(delay, call)</code> returns a handle. East keeps that handle with the prediction. When the prey turns, East calls <code>cancel()</code> on predictions tied to the old leg. Each event also checks which leg it belongs to before acting.</p>
+</div><aside><p>Which event survives a turn? Follow the version of the leg that produced it. In the <a href="#hunt">player</a>, step from 0 to 100 and watch the queue.</p></aside></div>
+<figure class="study" id="predictions">
+<h3>What the turn cancels</h3>
+<div class="adjust stops" hidden><button data-turn="99" aria-pressed="false">99 ms · Before</button><button data-turn="100" aria-pressed="true">100 ms · After</button></div>
+<div class="posts" role="status" aria-atomic="true">
+<div><strong>West · hunter</strong><span>125 ms · Strike</span><b>Kept</b></div>
+<div><strong>East · prey</strong><span><s>200 ms · Stop</s></span><b>Cancelled</b></div>
+<div><strong>East · prey</strong><span>210 ms · Stop</span><b>Posted</b></div>
+</div>
+<figcaption>East can cancel its own prediction immediately. The news reaches West at 150 ms, too late to cancel the strike.</figcaption>
+</figure>
 </section>
 <section id="devs">
-<h2>Reading the barrier as a DEVS model</h2>
-<p>The <a href="https://www.fceia.unr.edu.ar/~kofman/files/lsd0205.pdf#page=3">Discrete Event System Specification</a> (DEVS) gives us a way to describe a component by its state, the events it accepts and the time until it acts on its own. We can use it to ask a precise question about the barrier. If East reports halfway between polls, does physics run immediately?</p>
-<figure class="sequence" id="arrival" aria-label="When a report becomes visible to a poll">
-<div class="stage">
-<svg viewBox="0 0 540 240" role="img" aria-label="A report arriving at 0.5 ms waits another 0.5 ms for the next poll.">
-<path class="grid" d="M100 40V199M300 40V199M500 40V199"/>
-<g text-anchor="middle"><text x="100" y="227">0</text><text x="300" y="227">1 ms</text><text x="500" y="227">2 ms</text></g>
-<path class="baseline" d="M100 66H500M100 127H500M100 187H500"/>
-<text x="5" y="72">Report</text><text x="5" y="133">Poll</text><text x="5" y="193">Physics</text>
-<g stroke="var(--ink)" fill="var(--paper)" stroke-width="2"><circle cx="100" cy="127" r="7"/><circle cx="300" cy="127" r="7"/><circle cx="500" cy="127" r="7"/></g>
-<path class="travel" d="M200 66V94H300V187"/>
-<g data-message transform="translate(200 66)" text-anchor="middle">
-<path d="M0 -10L10 0L0 10L-10 0Z" fill="var(--rust)"/>
-<text y="-21" fill="var(--rust)">0.5 ms</text></g>
-<g data-accept transform="translate(300 127)" fill="var(--teal)"><circle r="7"/><path d="M-9 49H9L0 63Z"/></g>
-</svg>
-<div class="commentary">
-<label hidden>East’s report <input aria-label="East’s report time in milliseconds" type="range" min="1" max="19" step="1" value="5"></label>
-<label hidden class="interrupt"><input type="checkbox"> At 1 ms, read East before the report</label>
-<p role="status">A report at 0.5 ms waits 0.5 ms. The poll at 1 ms calls physics for bucket 1.</p>
+<h2>Two regions, two versions of the prey</h2>
+<p>At 100 ms the prey reaches (4, 0, 0). It reverses its eastward motion and climbs away from us. Every millisecond it moves 0.02 units west, 0.064 up and 0.048 into the scene. East sends the new leg. In this example West can use it only after an <strong>observation delay</strong> of 50 ms. Until then West continues to project the old leg forward. The ghost moves the whole time.</p>
+<figure class="study" id="observation">
+<div class="twins adjust" hidden>
+<div><h3>West · projected copy</h3><canvas id="seen" role="img" aria-label="West projects the old course until 150 ms."></canvas><p id="seen-pos" class="calc"></p></div>
+<div><h3>East · live leg</h3><canvas id="actual" role="img" aria-label="East turns the prey at 100 ms."></canvas><p id="actual-pos" class="calc"></p></div>
 </div>
-</div>
-<figcaption>North is ready throughout. The wait stays below the timeout. Move East’s report across the 1 ms mark. At exactly 1 ms, try both orders for the report and the read.</figcaption>
+<div class="adjust" hidden>
+<label for="observe">Observe at <output id="obs-time" for="observe"></output></label>
+<input id="observe" type="range" min="95" max="155" value="125">
+<div class="stops" aria-label="Observation times"><button data-observe="100">Turn · 100</button><button data-observe="125">Strike · 125</button><button data-observe="149">149</button><button data-observe="150">150</button></div>
+<p id="obs-note" role="status"></p></div>
+<figcaption><strong>Compare 149 and 150 ms.</strong> The views share a camera. West’s observation delay is 50 ms. At 150 West receives the leg dated 100 and projects it forward by 50 ms. The correction moves the copy. The fish itself swims continuously.</figcaption>
 </figure>
-<p>Model one waiting worker. Its state remembers bucket <em>b</em>, the latest report from each neighbor, when the wait began and how much controller time remains until the next poll. Treat the wait clock as a separate input to the model. The following is a model of the decision in <code>poll</code>. Luciferase implements it with Java methods and a shared barrier.</p>
-<div class="scroll"><table>
-<caption>One polling cycle, in DEVS terms</caption>
-<thead><tr><th scope="col">Part of the model</th><th scope="col">What changes in this worker</th></tr></thead>
-<tbody>
-<tr><th scope="row">Time advance <code>ta</code></th><td>After a poll the next internal event is due in 1 ms of controller time. Halfway through, 0.5 ms remains.</td></tr>
-<tr><th scope="row">External transition <code>δext</code></th><td>East reports bucket <em>b</em>. Store its report and subtract elapsed controller time from the remaining delay. Keep the same poll deadline.</td></tr>
-<tr><th scope="row">Output <code>λ</code></th><td>At the poll, use the state just before the transition to decide whether to request physics for <em>b</em> + 1. An incomplete barrier within the wait limit produces no such request.</td></tr>
-<tr><th scope="row">Internal transition <code>δint</code></th><td>On success or timeout, advance to <em>b</em> + 1 and clear the waiting flag. Otherwise retain <em>b</em> and its checkpoint. Schedule the next poll.</td></tr>
-</tbody></table></div>
-<p>In a coupled model, one component’s output can become another’s input. Here East’s progress report feeds the worker’s barrier. In the model the output describes the requested work. In Java the scheduler increments the bucket first and then calls the callback with its new value. A DEVS model needs an explicit rule for simultaneous events. In this Java path the result depends on whether the <a href="https://github.com/Hellblazer/Luciferase/blob/d05298e772da2fd84f46372b106a60ce0ff65b16/simulation/src/main/java/com/hellblazer/luciferase/simulation/scheduling/BucketScheduler.java#L620">readiness check</a> sees East’s write. The diagram lets you choose either order.</p>
+<div class="row"><div>
+<p><strong>125 ms · Strike.</strong> West sees the prey at (4.5, 0, 0). The hunter is at (−1.5, 0, 0), exactly six units away. The real prey is at (3.5, 1.6, −1.2). West sends an attempt with a unique ID and the hunter’s strike point. The sphere in the scene stays centered there as the hunter flies on.</p>
+<p><strong>150 ms · Correction.</strong> West can finally see the turn. The old prediction has already fired. Updating a ghost cannot recall a strike in flight.</p>
+<p><strong>175 ms · Judgment.</strong> With the default delay, East tests the prey at (2.5, 4.8, −3.6) against the original strike point. Its distance is √(4² + 4.8² + 3.6²), about 7.21 units. The radius is six. East records a miss and sends the answer.</p>
+<p><strong>225 ms · Settlement.</strong> The hunter learns it missed. The attempt ID lets the owner return the same answer on a retry. If two hunters had hit, the proposed rule awards one capture and at most one meal in the retained history.</p>
+</div><aside><p><strong>Two different delays.</strong> Observation delay <em>S</em> determines when a remote turn becomes visible. Reaction delay <em>R</em> determines when an effect reaches another animal. Here <em>S</em> stays fixed at 50 ms while you change <em>R</em>. The return trip costs another <em>R</em>.</p><p>The <a href="https://github.com/Hellblazer/Luciferase/blob/942ab9971f591eaff6cb3cf34e735fe9042e3fb2/docs/rdr/RDR-026-event-driven-simulation-on-a-live-spatial-index.md#L607">observation rule</a> and <a href="https://github.com/Hellblazer/Luciferase/blob/942ab9971f591eaff6cb3cf34e735fe9042e3fb2/docs/rdr/RDR-026-event-driven-simulation-on-a-live-spatial-index.md#L301">capture test</a> are proposals. The distances, speeds and times here are chosen to expose the distinction.</p></aside></div>
+</section>
+<section id="threshold">
+<h2>One millisecond decides the hunt</h2>
+<p>Keep the turn at 100 ms and the strike at 125. Give the strike just 20 ms to reach the prey. At 145 ms the fish is still 5.84 units from the strike point. East records a capture, cancels the fish’s pending stop and sends the hunter a result due at 165.</p>
+<figure id="trial">
+<div class="experiment" hidden>
+<div class="twins">
+<svg viewBox="0 0 350 248" role="img" aria-label="Section of the strike sphere in the plane of the prey’s escape. The two marked positions show the prey at 145 and 175 ms.">
+<text x="9" y="19" font-weight="700">Where is the fish when the strike lands?</text>
+<path d="M25 207H326 M84 37V231" stroke="var(--rule)" stroke-dasharray="3 4"/>
+<path d="M25 86 A135 135 0 0 1 217 231 H25Z" fill="#ac431e0a"/>
+<path d="M25 85.6 A135 135 0 0 1 216.84 231" fill="none" stroke="var(--rust)" stroke-dasharray="4 4" stroke-width="1.6"/>
+<path d="M207.75 207L167.25 45" stroke="var(--teal)" stroke-width="2"/>
+<circle cx="84" cy="207" r="4" fill="var(--rust)"/>
+<text x="8" y="227">Strike point</text>
+<text x="227" y="184" fill="var(--rust)">Radius 6</text>
+<path id="radius" stroke="currentColor" stroke-width="1.5"/>
+<g fill="var(--teal)"><circle cx="187.5" cy="126" r="4"/><circle cx="174" cy="72" r="4"/></g>
+<text x="205" y="130">145 ms · hit</text><text x="193" y="74">175 ms · miss</text>
+<circle id="fish-test" r="7" stroke="var(--paper)" stroke-width="2"/>
+</svg>
+<svg viewBox="0 0 350 248" role="img" aria-label="Distance from the strike point increases with delay. The prey passes the radius of six between 24 and 25 ms of delay.">
+<text x="8" y="19" font-weight="700">Distance from the strike point</text>
+<path d="M35 45H330V165H35Z" fill="#006c7009"/>
+<path d="M35 165H330V205H35Z" fill="#ac431e0c"/>
+<path d="M35 65H330M35 115H330M35 205H330" stroke="var(--rule)"/>
+<path d="M35 165H330" stroke="var(--rust)" stroke-dasharray="4 4"/>
+<g text-anchor="end"><text x="27" y="70">7</text><text x="27" y="120">6.5</text><text x="27" y="170">6</text></g>
+<g text-anchor="middle"><text x="35" y="225">10</text><text x="108.75" y="225">20</text><text x="182.5" y="225">30</text><text x="256.25" y="225">40</text><text x="330" y="225">50</text></g>
+<path id="curve" fill="none" stroke="var(--ink)" stroke-width="2.5"/>
+<text x="47" y="62" fill="var(--teal)">Escapes</text><text x="238" y="193" fill="var(--rust)">Caught</text>
+<path id="delay-line" stroke="currentColor" stroke-dasharray="3 3"/>
+<circle id="distance-test" r="7" stroke="var(--paper)" stroke-width="2"/>
+<text x="182" y="245" text-anchor="middle">Reaction delay (ms)</text>
+</svg>
+</div>
+<label for="delay">Reaction delay <output id="delay-value" for="delay"></output></label>
+<input type="range" id="delay" min="10" max="50" step="1" value="24">
+<p role="status" id="verdict"></p>
+</div>
+<figcaption><strong>Try 24 and 25 ms.</strong> At 24 ms the prey is 5.983 units away. At 25 it is 6.021 units away. The sphere stays fixed. The fish’s course is identical up to the test. This experiment varies only the delay and leaves the player above where you paused it.</figcaption>
+</figure>
+</section>
+<section id="handover">
+<h2>Who gets the reply?</h2>
+<p>While the strike travels, the hunter crosses into East. At <strong>140 ms</strong> its geometric cell changes. West still holds the live record. The proposed margin gives the hunter room to turn back. West must extend its search bounds to cover that extra distance.</p>
+<figure class="transfer">
+<div class="steps">
+<div><h3>140 ms · Face</h3>
+<svg viewBox="0 0 270 132" role="img" aria-label="The hunter crosses the face but remains under West’s control.">
+<defs><g id="border"><path d="M0 0H118V132H0Z" fill="#ac431e10"/><path d="M118 0H270V132H118Z" fill="#006c7010"/>
+<path d="M118 0V132" stroke="var(--teal)"/><path d="M181 0V132" stroke="var(--rust)" stroke-dasharray="4 3"/>
+<text x="12" y="24">West</text><text x="219" y="24">East</text>
+<path d="M18 65H252" stroke="var(--rule)"/><text x="125" y="119">2 units</text></g>
+<path id="swimmer" d="M-28 -11L-13 -4 1 -9 21 0 1 8 -13 4 -28 11 -24 0Z"/></defs>
+<use href="#border"/><use href="#swimmer" x="118" y="65" fill="var(--rust)"/></svg>
+<p>West runs the hunter. A turn back inside the margin costs no transfer.</p></div>
+<div><h3>160 ms · Depart</h3>
+<svg viewBox="0 0 270 132" role="img" aria-label="At the margin neither side runs the hunter while the record travels."><use href="#border"/><use href="#swimmer" x="181" y="65" fill="none" stroke="var(--ink)" stroke-width="2" stroke-dasharray="4 3"/></svg>
+<p>West gives up control. Neither side can run the hunter in transit.</p></div>
+<div><h3>160 ms · Accept</h3>
+<svg viewBox="0 0 270 132" role="img" aria-label="East accepts the hunter at the same location and simulation instant."><use href="#border"/><use href="#swimmer" x="181" y="65" fill="var(--teal)"/></svg>
+<p>East takes control. The hunter has 30 ms left on its leg.</p></div>
+</div>
+<figcaption>Two stages share one instant of strict time. The transfer can take wall time while the animal’s own clock stands still.</figcaption>
+</figure>
+<div class="row"><div>
+<p>The transfer carries the hunter’s leg, its stop due at 190 ms and its outstanding attempt. Both endings depend on that last detail. With the short delay, East must deliver an answer already on its way to West. Forwarding preserves its deadline of 165 ms. With the long delay, East resolves the attempt locally at 175 and delivers the answer at 225.</p>
+<p>The source retains the departure until a confirmed backup covers the arrival. A lost receipt allows a retry with the same identity. It never lets West resume the hunter. A second crossing must wait for confirmation.</p>
+</div><aside><p><a href="https://github.com/Hellblazer/Luciferase/blob/942ab9971f591eaff6cb3cf34e735fe9042e3fb2/docs/rdr/RDR-026-event-driven-simulation-on-a-live-spatial-index.md#L468">Direct handover</a> moves an animal between assigned regions. Delos orders changes to who runs a region, including takeovers after a failure. An ordinary crossing generates no consensus transaction.</p></aside></div>
+</section>
+<section id="barrier">
+<h2>What keeps the two clocks together?</h2>
+<p>Each Prime-Mover controller orders its own events in virtual time (<em>kairos</em>). Wall time (<em>chronos</em>) measures how long the computer takes. The playhead aligns two local histories for inspection. Across regions, messages establish which events depend on which others. There is no single global event queue.</p>
+<figure class="study" id="waiting">
+<h3>East is ready. One message is missing.</h3>
+<p>Suppose East is ready to settle the strike at 175 ms. West’s promise that it has sent everything due by then arrives ahead of the strike itself. How much wall time does East spend waiting under each policy?</p>
+<div class="adjust" hidden><label for="late">Strike arrives after <output id="lag" for="late">32 ms</output> of wall time</label><input type="range" id="late" min="0" max="60" value="32"></div>
+<div class="wait-chart">
+<div class="wait-scale"><span>0</span><span>20</span><span>40</span><span>60 ms</span></div>
+<div class="wait-row"><b>Strict</b><div><i></i></div><output>32 ms</output></div>
+<div class="wait-row"><b>Bounded</b><div><i></i></div><output>20 ms</output></div>
+<div class="wait-row"><b>Real time</b><div><i></i></div><output>0 ms</output></div>
+</div>
+<p id="wait-note" role="status">Bounded mode spends its 20 ms budget and records the overrun. Strict mode waits 12 ms longer.</p>
+<figcaption><strong>Wall time spent waiting.</strong> The vertical line marks delivery. This example gives bounded mode a 20 ms budget and assumes every other condition for progress is met. However long strict mode waits, the strike remains due at 175 ms of simulation time.</figcaption>
+</figure>
+<dl class="modes">
+<dt>Strict · shown here</dt><dd>A region stays within a configured lead of its slowest neighbor. Before resolving an instant it needs evidence that all required inputs arrived. A promise that overtakes the strike cannot fill its place.</dd>
+<dt>Real time · default</dt><dd>Regions keep going without waiting for neighbors’ clocks. The proposed rule starts a remote effect’s delay at first local admission. The receiver records when it applied the message and the skew from the sender’s time.</dd>
+<dt>Bounded</dt><dd>A region waits up to a wall-time budget, then proceeds and records that choice. Replay needs the timeout and the admitted inputs.</dd>
+</dl>
+<h3>When two events coincide</h3>
+<p>One way to read this hunt is through the <a href="https://www.fceia.unr.edu.ar/~kofman/files/lsd0205.pdf#page=3">Discrete Event System Specification (DEVS)</a>. In that vocabulary, the prey’s own decision is an internal transition. A strike arriving from the hunter is an external input. If both are due together, can the prey decide to turn before East tests the strike? The <a href="https://github.com/Hellblazer/Luciferase/blob/942ab9971f591eaff6cb3cf34e735fe9042e3fb2/docs/rdr/RDR-026-event-driven-simulation-on-a-live-spatial-index.md#L820">proposed ordering</a> finishes the previous interval, handles crossings and retained encounters, then settles effects before new decisions. East tests the strike first. The same ordering settles a meal before a starvation check.</p>
+<figure class="study" id="settle">
+<h3>Can the meal arrive in time?</h3>
+<p>Give the hunter in the 20 ms run just enough energy to reach 165 ms, when its successful strike earns a meal. Then move exhaustion one millisecond earlier.</p>
+<div class="adjust stops" hidden><button data-starve="165" aria-pressed="true">Empty at 165 ms</button><button data-starve="164" aria-pressed="false">Empty at 164 ms</button></div>
+<ol class="phases">
+<li><strong id="balance">165 ms · Account</strong><span>Energy reaches zero.</span></li>
+<li><strong id="effect">165 ms · Credit</strong><span id="effect-detail">A living hunter gets the meal.</span></li>
+<li><strong id="survival">165 ms · Check</strong><span id="survival-detail">Energy is positive. The hunter survives.</span></li>
+</ol>
+<figcaption id="settle-note" role="status">Three ordered operations share one instant. The proposed order settles meals before testing starvation.</figcaption>
+</figure>
+<p>Strict repeatability is a design requirement for the same partition, inputs and seed without failures. Moving the boundary can change which animal sees a delayed copy. Proving the input protocol and reproducing the event order after a save remain open work.</p>
 </section>
 <section id="drivers">
-<h2>Which clock drives the hunts?</h2>
-<p>The <a href="ghosts.html#run">two recorded hunts</a> use a third path. The recorder calls <a href="https://github.com/Hellblazer/Luciferase/blob/d05298e772da2fd84f46372b106a60ce0ff65b16/simulation/src/main/java/com/hellblazer/luciferase/simulation/viz/PredatorPreyGridSimulation.java"><code>PredatorPreyGridSimulation.tick()</code></a> directly, once per 50 ms step. Moving the playback slider reads a saved snapshot. It never starts a real-time controller. For a single bubble, <a href="https://github.com/Hellblazer/Luciferase/blob/d05298e772da2fd84f46372b106a60ce0ff65b16/simulation/src/main/java/com/hellblazer/luciferase/simulation/bubble/SimulationBubble.java#L522"><code>step(deltaTime)</code></a> likewise lets a caller run the physics body directly.</p>
-<p>Timing tells us when to compute a new velocity. The next question is what the bird can see at that instant. If its nearest neighbor belongs to another process, <a href="ghosts.html">what will a local search miss?</a></p>
+<h2>Which hunt can I run today?</h2>
+<p>The <a href="ghosts.html#run">recorded Java hunts</a> come from <a href="https://github.com/Hellblazer/Luciferase/blob/d05298e772da2fd84f46372b106a60ce0ff65b16/simulation/src/main/java/com/hellblazer/luciferase/simulation/viz/PredatorPreyGridSimulation.java"><code>PredatorPreyGridSimulation.tick()</code></a>. Every 50 ms the demo advances the population together. Those snapshots provide the comparison baseline. Here 50 ms measures a delay between events. Each animal chooses when to decide again.</p>
+<figure class="study" id="baseline">
+<h3>Two meanings of 50 milliseconds</h3>
+<div class="twins">
+<div>
+<svg viewBox="0 0 340 150" role="img" aria-label="The Java demo advances the population every 50 ms.">
+<text x="12" y="20" font-weight="700">Java demo · population steps</text>
+<path d="M20 50H320M20 70H320M20 90H320" stroke="var(--rule)"/>
+<defs><g id="snapshot"><rect x="-7" y="35" width="14" height="70" fill="#006c7017"/><circle cy="50" r="4" fill="var(--rust)"/><circle cy="70" r="4" fill="var(--teal)"/><circle cy="90" r="4" fill="var(--teal)"/></g></defs>
+<use href="#snapshot" x="20"/><use href="#snapshot" x="95"/><use href="#snapshot" x="170"/><use href="#snapshot" x="245"/><use href="#snapshot" x="320"/>
+<g text-anchor="middle"><text x="20" y="128">50</text><text x="95" y="128">100</text><text x="170" y="128">150</text><text x="245" y="128">200</text><text x="312" y="128">250 ms</text></g>
+</svg>
+<p>Each column shows three animals advancing together. The recorded hunts save a snapshot for every step.</p></div>
+<div>
+<svg viewBox="0 0 340 150" role="img" aria-label="In the event design a strike at 125 reaches the prey at 175 and the reply reaches the hunter at 225.">
+<text x="12" y="20" font-weight="700">RDR-026 · one exchange</text>
+<path d="M20 50H320M20 90H320" stroke="var(--rule)"/>
+<text x="12" y="45">Hunter</text><text x="12" y="84">Prey</text>
+<path d="M132.5 50L207.5 90L282.5 50" fill="none" stroke="var(--rust)" stroke-width="2"/>
+<circle cx="132.5" cy="50" r="5" fill="var(--rust)"/><circle cx="207.5" cy="90" r="5" fill="var(--teal)"/><circle cx="282.5" cy="50" r="5" fill="var(--rust)"/>
+<g text-anchor="middle"><text x="132.5" y="43">125</text><text x="207.5" y="109">175</text><text x="282.5" y="43">225</text>
+<text x="20" y="128">50</text><text x="95" y="128">100</text><text x="170" y="128">150</text><text x="245" y="128">200</text><text x="312" y="128">250 ms</text></g>
+</svg>
+<p>Follow the strike down to the prey and the reply back up. Each trip takes 50 ms. Other events can happen between them.</p></div></div>
+</figure>
+<p><a href="https://github.com/Hellblazer/Luciferase/blob/942ab9971f591eaff6cb3cf34e735fe9042e3fb2/docs/rdr/RDR-026-event-driven-simulation-on-a-live-spatial-index.md#L89">RDR-026</a> accepts motion by legs, individual events and dated ghosts. The player calculates this hunt from illustrative legs and proposed encounter rules. The <a href="https://github.com/Hellblazer/Luciferase/blob/942ab9971f591eaff6cb3cf34e735fe9042e3fb2/docs/rdr/RDR-026-event-driven-simulation-on-a-live-spatial-index.md#L1129">experiments</a> must still check spatial queries against brute force, repeat a single region’s history and show that a transfer and reload preserve pending work exactly once.</p>
 </section>
 <nav class="next" aria-label="Reading order"><a href="refinement.html">← Subdivision</a><a href="ghosts.html">Ghost layers →</a></nav>
 </main>
-<footer><a href="https://github.com/Hellblazer/Luciferase">Luciferase on GitHub</a> · Source snapshot <a href="https://github.com/Hellblazer/Luciferase/tree/d05298e772da2fd84f46372b106a60ce0ff65b16">d05298e77</a> · AGPL v3</footer>
+<footer><a href="https://github.com/Hellblazer/Luciferase/blob/942ab9971f591eaff6cb3cf34e735fe9042e3fb2/docs/rdr/RDR-026-event-driven-simulation-on-a-live-spatial-index.md">RDR-026 · Event-driven simulation</a> · <a href="https://github.com/Hellblazer/Luciferase">Luciferase on GitHub</a> · AGPL v3</footer>
 </body>
 </html>
