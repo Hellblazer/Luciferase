@@ -14,9 +14,10 @@ import java.util.function.ToDoubleBiFunction;
 /**
  * The boxes of an index's entities, sorted along the Morton curve with a box over each run, for the two queries that go
  * by boxes and not by cells: {@link AbstractSpatialIndex#nearestEntity} and {@link AbstractSpatialIndex#visitEntitiesIn}.
- * A cell says nothing of how far a box filed in it reaches, and a flat index has no hierarchy over its cells, so these
- * queries take their hierarchy from the boxes themselves. It is the same for every kind of index and does not depend on
- * the level an entity was inserted at.
+ * The tree is built over the entities' boxes and does not read the index's cells or nodes. A node does keep the union of
+ * the boxes of its entities, but a flat index has no hierarchy over its cells by which to prune with those unions, so
+ * these queries take their hierarchy from the boxes themselves. It is the same for every kind of index and does not
+ * depend on the level an entity was inserted at.
  * <p>
  * An entity's box is its bounds, or with none its position, as for {@link AbstractSpatialIndex#entitiesInRegion}. An
  * entity whose box has a coordinate that is no number meets no region and is at no distance, and is left out.

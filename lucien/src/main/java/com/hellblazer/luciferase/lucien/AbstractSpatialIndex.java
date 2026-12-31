@@ -1321,9 +1321,14 @@ implements SpatialIndex<Key, ID, Content>,
      * nearest found so far.
      * <p>
      * <b>The distance.</b> It must be at least the distance from the query point to the entity's box, short of it by no
-     * more than the rounding of float arithmetic at these coordinates; a distance to anything inside the box is. An
-     * entity whose distance is no number is passed over, and a negative distance is refused. It is called holding this
-     * index's read lock: it may read the index, and must not write it or wait on a thread that does.
+     * more than the rounding of float arithmetic at these coordinates; a distance to anything inside the box is. This is
+     * not checked: an entity whose distance is farther below may be pruned unasked, and the query then answers with a
+     * farther one, or with none, without any error. A negative distance throws; an entity whose distance is no number is
+     * passed over. The distance is called holding this index's read lock: it may read the index, and must not write to
+     * it (the write would wait for this thread's own read lock, for ever) or wait on a thread that does.
+     * <p>
+     * A move that DSOC has deferred is not yet written: the query sees the entity's stored position and box, as
+     * {@link #entitiesInRegion} does.
      * <p>
      * Of entities at the same distance the one with the least id is the answer ({@link EntityID#compareTo}). An entity
      * whose box has a coordinate that is no number is not searched.
@@ -1363,8 +1368,10 @@ implements SpatialIndex<Key, ID, Content>,
      * without making a list of them. An entity's box is its bounds, or with none its position, as for
      * {@link #entitiesInRegion}; an entity whose box has a coordinate that is no number meets nothing.
      * <p>
-     * The visitor is called holding this index's read lock: it may read the index, and must not write it or wait on a
-     * thread that does. The cost is that of {@link #nearestEntity}.
+     * The visitor is called holding this index's read lock: it may read the index, and must not write to it (the write
+     * would wait for this thread's own read lock, for ever) or wait on a thread that does. A move that DSOC has deferred
+     * is not yet written: the visitor is called for the entity's stored box, as {@link #entitiesInRegion} finds it. The
+     * cost is that of {@link #nearestEntity}.
      *
      * @param region  the closed box to search, its low corner at most its high corner in each axis; its sides may be
      *                infinite
