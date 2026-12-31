@@ -4,22 +4,33 @@
 package com.hellblazer.luciferase.simulation.consensus.ownership;
 
 import java.util.List;
+import java.util.Objects;
 
 /**
  * What a batch says about regions and backups (RDR-025, "Many bubbles on one machine").
  *
  * @param confirmed the newest backup of the sender's run that both holders have confirmed, or null
+ * @param keepers   in a direct world, who keeps {@code confirmed}; else {@link Keepers#NONE}
  * @param arrivals  regions whose state the sender has
  * @param move      regions that the sender gives away, or null
  * @param takeovers closed runs whose regions go to others
  */
-public record RegionItems(BackupName confirmed, List<RegionArrival> arrivals, RegionMove move,
+public record RegionItems(BackupName confirmed, Keepers keepers, List<RegionArrival> arrivals, RegionMove move,
                           List<Takeover> takeovers) {
 
     public static final RegionItems NONE = new RegionItems(null, List.of(), null, List.of());
 
     public RegionItems {
+        Objects.requireNonNull(keepers, "keepers");
+        if (confirmed == null && !keepers.isEmpty()) {
+            throw new IllegalArgumentException("keepers of no backup: " + keepers);
+        }
         arrivals = List.copyOf(arrivals);
         takeovers = List.copyOf(takeovers);
+    }
+
+    /** Of a world whose log names no keepers. */
+    public RegionItems(BackupName confirmed, List<RegionArrival> arrivals, RegionMove move, List<Takeover> takeovers) {
+        this(confirmed, Keepers.NONE, arrivals, move, takeovers);
     }
 }

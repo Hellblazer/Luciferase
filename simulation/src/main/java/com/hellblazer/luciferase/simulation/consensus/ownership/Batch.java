@@ -54,8 +54,11 @@ public record Batch(int format, BatchId id, boolean padding, List<PlacementEntry
         }
     }
 
-    /** The format this build writes and the only one it applies. */
+    /** The format of a world whose entities go through the log ({@link WorldKind#LOGGED}). */
     public static final int FORMAT = 6;
+
+    /** The format of a direct world ({@link WorldKind#DIRECT}): no entity, no region move and no mark is in its log. */
+    public static final int DIRECT_FORMAT = 7;
 
     public Batch {
         Objects.requireNonNull(id, "id");
@@ -109,6 +112,27 @@ public record Batch(int format, BatchId id, boolean padding, List<PlacementEntry
                  List<Silent> silent, RegionItems regions, long seen) {
         this(format, id, padding, placement, null, viewId, tick, moves, removals, arrivals, releases, silent, regions,
              Mark.NONE, seen);
+    }
+
+    /**
+     * Refuses what a world of this batch's format does not hold. The constructor cannot: a batch of a format that a
+     * reader does not know has to stay one that can be written, so that it is refused for its format.
+     *
+     * @throws IllegalArgumentException the batch holds what its world's log does not
+     */
+    void requireOfItsFormat() {
+        if (format == DIRECT_FORMAT) {
+            // Takeovers wait for their rules in a direct world: the next increment takes them.
+            if (!(moves.isEmpty() && removals.isEmpty() && arrivals.isEmpty() && releases.isEmpty()
+                  && regions.move() == null && regions.takeovers().isEmpty() && mark == Mark.NONE && loads == null)) {
+                throw new IllegalArgumentException("not in the log of a direct world: " + id);
+            }
+            if (regions.arrivals().stream().anyMatch(a -> a.tick() < 1)) {
+                throw new IllegalArgumentException("an arrival of a direct world that names no backup: " + id);
+            }
+        } else if (!regions.keepers().isEmpty() || regions.arrivals().stream().anyMatch(a -> a.tick() != 0)) {
+            throw new IllegalArgumentException("only the log of a direct world names keepers and backups: " + id);
+        }
     }
 
     /** Whether this batch opens its run. */

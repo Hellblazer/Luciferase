@@ -12,6 +12,7 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
@@ -32,6 +33,7 @@ import java.util.UUID;
  */
 public final class OwnershipMaps {
 
+    private final WorldKind    kind;
     private final OwnershipMap ownership;
     private final PlacementMap placement;
     private       long         height;
@@ -42,13 +44,23 @@ public final class OwnershipMaps {
     /** The regions that are to be filled from it, each with the height at which it was seeded. */
     private final TreeMap<UUID, Long> loading = new TreeMap<>();
 
+    /** Of a world whose entities go through the log. */
     public OwnershipMaps() {
-        this(new OwnershipMap(), new PlacementMap());
+        this(WorldKind.LOGGED);
     }
 
-    private OwnershipMaps(OwnershipMap ownership, PlacementMap placement) {
+    public OwnershipMaps(WorldKind kind) {
+        this(kind, new OwnershipMap(), new PlacementMap());
+    }
+
+    private OwnershipMaps(WorldKind kind, OwnershipMap ownership, PlacementMap placement) {
+        this.kind = Objects.requireNonNull(kind, "kind");
         this.ownership = ownership;
         this.placement = placement;
+    }
+
+    public WorldKind kind() {
+        return kind;
     }
 
     public OwnershipMap ownership() {
@@ -102,7 +114,7 @@ public final class OwnershipMaps {
 
     /** An independent copy: a tick reads one and no other. */
     public OwnershipMaps copy() {
-        var copy = new OwnershipMaps(ownership.copy(), placement.copy());
+        var copy = new OwnershipMaps(kind, ownership.copy(), placement.copy());
         copy.height = height;
         copy.applications = applications;
         copy.standing = standing;
@@ -117,9 +129,10 @@ public final class OwnershipMaps {
      * @throws UnknownBatchFormatException nothing was changed
      */
     public ApplyResult apply(Batch batch, long height) {
-        if (batch.format() != Batch.FORMAT) {
-            throw new UnknownBatchFormatException(batch.format());
+        if (batch.format() != kind.format()) {
+            throw new UnknownBatchFormatException(batch.format(), kind.format());
         }
+        batch.requireOfItsFormat();
         this.height = Math.max(this.height, height);
         applications++;
         var id = batch.id();
@@ -593,7 +606,7 @@ public final class OwnershipMaps {
 
     /** The checkpoint of both maps: {@code format}, and every entry in sorted order. */
     public byte[] checkpoint() {
-        var checkpoint = Checkpoint.newBuilder().setFormat(Batch.FORMAT);
+        var checkpoint = Checkpoint.newBuilder().setFormat(kind.format());
         ownership.entities()
                  .forEach((id, e) -> {
                      var record = OwnedRecord.newBuilder()
@@ -667,17 +680,21 @@ public final class OwnershipMaps {
      * @throws IllegalArgumentException    the bytes are not a checkpoint that {@link #checkpoint()} could have written
      */
     public static OwnershipMaps restore(byte[] bytes, long height) {
+        return restore(bytes, height, WorldKind.LOGGED);
+    }
+
+    public static OwnershipMaps restore(byte[] bytes, long height, WorldKind kind) {
         Checkpoint checkpoint;
         try {
             checkpoint = Checkpoint.parseFrom(bytes);
         } catch (InvalidProtocolBufferException e) {
             throw new IllegalArgumentException("not an ownership checkpoint", e);
         }
-        if (checkpoint.getFormat() != Batch.FORMAT) {
-            throw new UnknownBatchFormatException(checkpoint.getFormat());
+        if (checkpoint.getFormat() != kind.format()) {
+            throw new UnknownBatchFormatException(checkpoint.getFormat(), kind.format());
         }
         require(height >= 0, "a negative height");
-        var maps = new OwnershipMaps();
+        var maps = new OwnershipMaps(kind);
         maps.height = height;
         var entities = new HashSet<String>();
         for (var e : checkpoint.getOwnedList()) {

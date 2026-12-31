@@ -13,6 +13,8 @@ import com.hellblazer.luciferase.simulation.entity.EntityType;
 
 import javax.vecmath.Point3d;
 import javax.vecmath.Vector3f;
+import java.util.HashMap;
+import java.util.List;
 import java.util.OptionalLong;
 import java.util.UUID;
 
@@ -59,21 +61,27 @@ public final class OwnershipCodec {
         return record.build().toByteArray();
     }
 
-    /**
-     * @throws UnknownBatchFormatException the batch is of a format this build does not know; nothing else of it is read
-     * @throws IllegalArgumentException    the bytes are not a batch
-     */
+    /** A batch of a world whose entities go through the log: {@link #decode(byte[], WorldKind)} for that kind. */
     public static Batch decode(byte[] bytes) {
+        return decode(bytes, WorldKind.LOGGED);
+    }
+
+    /**
+     * @param kind that of the world whose log the bytes are from: one world uses one way
+     * @throws UnknownBatchFormatException the batch is of another format than the world's; nothing else of it is read
+     * @throws IllegalArgumentException    the bytes are not a batch, or hold what a world of this kind does not
+     */
+    public static Batch decode(byte[] bytes, WorldKind kind) {
         BatchRecord record;
         try {
             record = BatchRecord.parseFrom(bytes);
         } catch (InvalidProtocolBufferException e) {
             throw new IllegalArgumentException("not an ownership batch", e);
         }
-        if (record.getFormat() != Batch.FORMAT) {
-            throw new UnknownBatchFormatException(record.getFormat());
+        if (record.getFormat() != kind.format()) {
+            throw new UnknownBatchFormatException(record.getFormat(), kind.format());
         }
-        return new Batch(record.getFormat(),
+        var batch = new Batch(record.getFormat(),
                          new BatchId(digest(record.getNode()), record.getRun(), record.getSequence()),
                          record.getPadding(),
                          record.getPlacementList().stream().map(OwnershipCodec::placement).toList(),
@@ -92,6 +100,8 @@ public final class OwnershipCodec {
                              case MARK_GO_ON -> Batch.Mark.GO_ON;
                              case UNRECOGNIZED -> throw new IllegalArgumentException("an unknown mark");
                          }, record.getSeen());
+        batch.requireOfItsFormat();
+        return batch;
     }
 
     /** The bytes of what one node sends another beside the log. */
@@ -186,6 +196,12 @@ public final class OwnershipCodec {
         backup.regions().forEach(r -> record.addRegions(region(r)));
         backup.given().forEach(r -> record.addGiven(region(r)));
         backup.states().forEach(s -> record.addStates(handover(s)));
+        backup.bases()
+              .forEach((region, base) -> record.addBases(KnownBaseRecord.newBuilder()
+                                                                        .setRegion(bubble(region))
+                                                                        .setNode(digest(base.node()))
+                                                                        .setRun(base.run())
+                                                                        .setName(backup(base.name()))));
         return record.build();
     }
 
@@ -193,10 +209,34 @@ public final class OwnershipCodec {
         if (!record.hasName()) {
             throw new IllegalArgumentException("a backup without a name");
         }
+        var bases = new HashMap<UUID, BaseName>();
+        for (var base : record.getBasesList()) {
+            require(base.hasRegion() && base.hasNode() && base.hasName(), "a known base with a part missing");
+            require(bases.put(bubble(base.getRegion()),
+                              new BaseName(digest(base.getNode()), base.getRun(), backup(base.getName()))) == null,
+                    "two bases of one region");
+        }
         return new Backup(digest(record.getNode()), record.getRun(), backup(record.getName()),
                           record.getRegionsList().stream().map(OwnershipCodec::region).toList(),
                           record.getGivenList().stream().map(OwnershipCodec::region).toList(),
-                          record.getStatesList().stream().map(OwnershipCodec::handover).toList());
+                          record.getStatesList().stream().map(OwnershipCodec::handover).toList(), bases);
+    }
+
+    static List<KeeperRecord> keepers(Keepers keepers) {
+        return keepers.runs()
+                      .entrySet()
+                      .stream()
+                      .map(k -> KeeperRecord.newBuilder().setNode(digest(k.getKey())).setRun(k.getValue()).build())
+                      .toList();
+    }
+
+    static Keepers keepers(List<KeeperRecord> records) {
+        var runs = new HashMap<Digest, Long>();
+        for (var record : records) {
+            require(record.hasNode(), "a keeper that is no node");
+            require(runs.put(digest(record.getNode()), record.getRun()) == null, "a keeper twice");
+        }
+        return runs.isEmpty() ? Keepers.NONE : new Keepers(runs);
     }
 
     private static RegionStateRecord region(RegionState region) {
@@ -299,13 +339,16 @@ public final class OwnershipCodec {
     static HostingRecord hosting(Hosting hosting) {
         var record = HostingRecord.newBuilder().setRun(sourceRun(hosting.run())).setEpoch(hosting.epoch());
         var wait = hosting.awaited();
-        if (wait != null) {
+        if (wait != null && wait.isNoBackupYet()) {
+            record.setAwaited(RegionWaitRecord.newBuilder().setNoBackup(true));
+        } else if (wait != null) {
             var awaited = RegionWaitRecord.newBuilder()
                                           .setFrom(digest(wait.from()))
                                           .setRun(wait.run())
                                           .setEpoch(wait.epoch())
                                           .setHeight(wait.height())
-                                          .setHeld(wait.held());
+                                          .setHeld(wait.held())
+                                          .addAllKeepers(keepers(wait.keepers()));
             if (wait.backup() != null) {
                 awaited.setBackup(backup(wait.backup()));
             }
@@ -318,12 +361,18 @@ public final class OwnershipCodec {
         Hosting.Wait wait = null;
         if (record.hasAwaited()) {
             var awaited = record.getAwaited();
-            if (!awaited.hasFrom()) {
-                throw new IllegalArgumentException("a region that waits for no node");
+            if (awaited.getNoBackup()) {
+                require(!awaited.hasFrom() && !awaited.hasBackup() && awaited.getKeepersCount() == 0,
+                        "a wait for the first backup that names one");
+                wait = new Hosting.Wait(null, awaited.getRun(), awaited.getEpoch(), awaited.getHeight(),
+                                        awaited.getHeld(), null, Keepers.NONE);
+            } else {
+                require(awaited.hasFrom(), "a region that waits for no node");
+                wait = new Hosting.Wait(digest(awaited.getFrom()), awaited.getRun(), awaited.getEpoch(),
+                                        awaited.getHeight(), awaited.getHeld(),
+                                        awaited.hasBackup() ? backup(awaited.getBackup()) : null,
+                                        keepers(awaited.getKeepersList()));
             }
-            wait = new Hosting.Wait(digest(awaited.getFrom()), awaited.getRun(), awaited.getEpoch(),
-                                    awaited.getHeight(), awaited.getHeld(),
-                                    awaited.hasBackup() ? backup(awaited.getBackup()) : null);
         }
         return new Hosting(sourceRun(record.getRun()), record.getEpoch(), wait);
     }
@@ -348,10 +397,12 @@ public final class OwnershipCodec {
         if (items.confirmed() != null) {
             record.setConfirmed(backup(items.confirmed()));
         }
+        record.addAllKeepers(keepers(items.keepers()));
         items.arrivals()
              .forEach(a -> record.addArrivals(RegionEpoch.newBuilder()
                                                          .setRegion(bubble(a.region()))
-                                                         .setEpoch(a.epoch())));
+                                                         .setEpoch(a.epoch())
+                                                         .setTick(a.tick())));
         if (items.move() != null) {
             var move = RegionMoveRecord.newBuilder().setTarget(digest(items.move().target()));
             items.move()
@@ -377,9 +428,9 @@ public final class OwnershipCodec {
             }).toList(), given.getCorrectionsList().stream().map(OwnershipCodec::correction).toList());
         }
         return new RegionItems(record.hasConfirmed() ? backup(record.getConfirmed()) : null,
-                               record.getArrivalsList().stream().map(a -> {
+                               keepers(record.getKeepersList()), record.getArrivalsList().stream().map(a -> {
                                    require(a.hasRegion(), "an arrival of no region");
-                                   return new RegionArrival(bubble(a.getRegion()), a.getEpoch());
+                                   return new RegionArrival(bubble(a.getRegion()), a.getEpoch(), a.getTick());
                                }).toList(), move,
                                record.getTakeoversList().stream().map(OwnershipCodec::takeover).toList());
     }
