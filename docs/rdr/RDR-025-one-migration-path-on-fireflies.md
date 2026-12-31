@@ -780,7 +780,9 @@ What that loses, and what has to be built for it, is under "Restart".
   even if its node and both keepers die, on nodes that make no backups, and
   after a stop of all nodes that kept their stores. It comes back as it was at
   that move, which can be long ago. An entity that never changed nodes has none
-  of this today either. The owner accepted the loss on 2026-12-31.
+  of this today either. The owner accepted on 2026-12-31 that the entities of a
+  node lost together with both its keepers are lost. The other two cases, nodes
+  that make no backups and a stop of all nodes, he has not decided.
 - *A removal that lasts.* Once the removal of an entity that has changed nodes
   is in the log, the entity does not come back. With direct handover an entity
   whose death is in no backup is in the world again after a takeover. Today
@@ -1582,19 +1584,22 @@ does.
 Amended on 2026-12-31 (D4): with direct handover these rows replace those on
 moves, states and entities that wait. The rows on the log, the committee, a
 batch that cannot be applied and the identity directory stand, less what they
-say about undecided moves. A stop of all nodes and a resume, which the row on a
-lost log names, brings back no entity from the log. With direct handover a new
-log starts from the last complete save in its place ("Restart").
+say about undecided moves. In the row on one silent member of four, "the path
+stops proposing (D9)" now holds for moves of regions only. A stop of all nodes
+and a resume, which the row on a lost log names, brings back no entity from the
+log. With direct handover a new log starts from the last complete save in its
+place ("Restart").
 
 | Event | With direct handover |
 |---|---|
-| Source stops before the entity is sent | The new host has the entity from the backup and runs it |
-| Source stops after the entity is sent | The reports say whether the target has accepted the entity. If it has, the new host does not run it, and owes it as long as the arrival is not confirmed. If it has not, the new host runs it from the backup, and the target refuses what still comes from the old epoch |
+| Source stops before the entity is sent | No report names the entity. If the backup has it as present, the new host runs it. If the backup has it as handed over, the new host sends it to the present host of the next region |
+| Source stops after the entity is sent | The reports say whether the target has accepted the entity. If it has, the new host does not run it, and owes it as long as the arrival is not confirmed. If it has not, the backup decides: the new host runs the entity if the backup has it as present, and sends it again if the backup has it as handed over. The target refuses what still comes from the old epoch |
 | Target stops before the arrival is confirmed | The source still owes the entity and sends it to the next host of the region |
 | Source and target both stop | Two takeovers. Each new host waits for the report about the other's regions too |
 | One keeper does not answer | Crossings go on. No arrival is confirmed until a backup has reached all keepers named for it, so an entity that has just arrived goes no further than L. A keeper that has left the view is not named for the next backup |
 | Source and target cannot reach each other, and both reach the log | An entity already handed over stands still, and is reported |
 | The next region has no live host | The entity waits at the boundary, at the latest at L beyond it. One already handed over stands |
+| One member of four is silent | While the other three go on deciding, the leases go on and so do the crossings (D9). No region is moved. An arrival is confirmed once a backup has reached all keepers named for it |
 | The log decides nothing | Crossings go on until the leases end. No arrival is confirmed meanwhile, so an entity crosses once and then goes no further than L. When the leases end all stand still |
 | No usable backup is left: none answers, or only one older than the last confirmed | The regions of the node are stopped by an entry in the log and reported, and the search goes on. If the node and both keepers are lost for good, the entities are lost (owner, 2026-12-31) |
 | A node that has to report is slow, or dies first | The takeover waits for its report, or for the takeover of its regions |
@@ -1720,11 +1725,12 @@ placement map and no entity. A node that restarts while others run gets its
 regions back by a takeover of its own earlier run, from the last backup, unless
 the others have taken them over first ("What the rules by region replace").
 
-A stop of all nodes ends the backups too, which are in memory. The world then
-starts again with a new log, from the last complete save, and refuses to start
-if there is none. A planned stop loses nothing, because it makes a last save
-first ("Saving a world"). A crash of all nodes loses what has happened since the
-last complete save, and nothing further back.
+A stop of all nodes ends the backups too, which are in memory. Proposed; the
+owner has not been asked: the world then starts again with a new log, from the
+last complete save, and refuses to start if there is none. A planned stop loses
+nothing, because it makes a last save first ("Saving a world"). A crash of all
+nodes loses what has happened since the last complete save, and nothing further
+back.
 
 Part of this is built: a new world starts from a save ("Loading a world"). A
 kept store is of no use for it. A node with its store that is told to resume
@@ -1742,15 +1748,18 @@ To be built, and not designed yet:
   error, and a new world without a save starts with none of the old entities.
 - *A clean cut.* `WorldCut` is changed, every message and every receipt carries
   the mark, and each part has the counts and both lists ("Saving a world").
-- *No message from before the load.* The entry that starts a load sets a number
-  that is new with each load. The identifier of each handover holds it, and a
-  message with another number is refused.
+- *No message from before the load.* RDR-027's draft ("Direct handover") gives
+  every load a fresh generation and refuses packets from earlier loads. Proposed
+  here in addition: the entry that starts the load sets that number, and the
+  identifier of each handover holds it.
 - *One place for the parts.* The parts of a save are written on separate
   machines. Nothing of our own brings them together.
 
 The operator's procedure for the whole group (owner, 2026-12-30) uses the resume
-mode. With direct handover it stops every node and starts a new world from the
-last complete save instead. The passages above that rebuild entities from the
+mode. Proposed; the owner has not been asked: with direct handover it stops
+every node and starts a new world from the last complete save instead. RDR-027's
+draft ("What changes in RDR-025") still says that whole-group recovery uses the
+operator's resume procedure. The passages above that rebuild entities from the
 maps, and those on releases for owed states, describe the path through the log.
 
 ##### A restart with the store kept
@@ -2132,10 +2141,11 @@ this document it means:
 does. `Takeovers.of` counts a backup older than the last confirmed one as none,
 and makes the takeover without a backup then. The maps skip a takeover that
 names an older backup and apply one that names none (`OwnershipMaps`). And
-`Backups.forTakeover` ends its search after one second, or after five if the map
-says that a backup was confirmed, and keeps to what it has found by then. The
-snapshots and the owed states in the maps cover that today. With direct handover
-the maps hold neither, and the regions would start empty.
+`Backups.forTakeover` ends its search as soon as all members of the view have
+answered, and otherwise after one second, or after up to five if the map names a
+confirmed backup and none so new has come. It keeps to what it has found by
+then. The snapshots and the owed states in the maps cover that today. With
+direct handover the maps hold neither, and the regions would start empty.
 
 So the rule becomes: without a usable backup an entry in the log stops the
 regions, they are reported, and the search goes on. If a usable backup is found
@@ -2550,11 +2560,20 @@ proposal; no model has them yet.
   the move up. The same holds for a split and a join of regions.
 - *Step 3.* The batch holds the epoch and the receiver of each region. The
   corrections go.
-- *Steps 4 and 5.* The state that is sent holds all of the above. If the giving
-  machine dies before it has arrived, the receiver starts from the backup, and
-  then it needs the reports as after a takeover.
+- *Steps 4 and 5.* The state that is sent holds all of the above.
 - *As built, below.* "Not in one batch" and the correction for an entity that
   leaves late concern moves in the log, and go.
+
+That step 2 need not wait for single entities is an inference from the rule that
+the lists go with the region. No model has it. It holds only with these
+conditions, which are inferred too:
+
+- The receiver takes no handover into the region until it holds the region's
+  numbers and lists. Until then it could not tell a repeat from a new one.
+- If the giving machine dies before the state has arrived, the receiver starts
+  from the backup, and then it needs the reports as after a takeover. The nodes
+  that report refuse the old epoch of the moved region first, as they do for the
+  dead node's other regions.
 
 As built (`RegionsToGive`, `OwnershipNode`), with what the steps leave open:
 
@@ -2818,8 +2837,9 @@ recovery") has the rules for the cut. For this document they mean:
   that has it under the highest number. One that has left a part and is in no
   other is taken from what its source owes. A save that does not match is
   refused, and the next mark is tried.
-- *Before a load.* The identifier of a handover holds the number of the load, so
-  a message from before it is refused ("Direct handover" in that draft).
+- *Before a load.* A message from before the load is refused ("Direct handover"
+  in that draft). That the identifier of a handover holds the number of the load
+  is proposed here ("Restart").
 
 `WorldCut` as built does not see such a fault. `isComplete` looks only at
 missing states, and no main code reads `repeated`. An entity that crossed
@@ -2968,19 +2988,21 @@ such a cluster suits only a world whose entities stay near their nodes.
 
 Amended on 2026-12-31 (owner, D9): a crossing counts no members. Each node
 checks its own lease, and hands an entity over or takes one only while it holds
-it. Crossings stop when the leases run out. Where the log still decides with
-three of four members up, the leases go on, and so do the crossings. Where it
-decides nothing, no batch renews a lease, and within 20 seconds everything
-stands.
+it. Crossings stop when the leases run out.
 
-The refusal below four stays for the move of a region. As built `SubmitRule`
-asks for four in CHOAM's membership and in the view before it proposes a move,
-of an entity as of a region. For entities that check goes with the move. A
-region has two keepers besides its host, so with fewer than three nodes a loss
-of both is no rare case (RDR-027's draft, "Consequences"). A world without a log
-is not affected: it has no placement map to hand over by, and no transfers. The
-text above and below on refused transfers of entities describes the path
-through the log.
+What follows from that: where the log still decides with three of four members
+up, the leases go on, and so do the crossings. Where it decides nothing, no
+batch renews a lease, and within 20 seconds everything stands.
+
+This document's reading, not decided by the owner: the refusal below four stays
+for the move of a region. As built `SubmitRule` asks for four in CHOAM's
+membership and in the view before it proposes a move, of an entity as of a
+region. For entities that check goes with the move. For regions it stays because
+such a move is a change that the log decides, and by RDR-027's draft ("Workers
+outside the group") the minimum of four applies to the committee for control
+changes. A world without a log is not affected: it has no placement map to hand
+over by, and no transfers. The text above and below on refused transfers of
+entities describes the path through the log.
 
 The check needs four members in two places. The first is CHOAM's own membership
 (`CHOAM.context()`, `CHOAM.java:346-348`), which is what D9 speaks of. The
@@ -3912,17 +3934,20 @@ What changes in the classes that are built, checked in the code on 2026-12-31:
 | `OwnershipNode.decide` | Collects the entities that have crossed and those that are to be removed, and gives them to `SubmitRule` | Crossings and removals no longer pass through it. It goes on submitting takeovers, the confirmed backup, moves of regions, marks, silent entries and batches that renew the lease |
 | `RunRule`, `SubmitRule` | The limit L holds only while a move is undecided. A move of an entity or a region needs four members and a target in the view | L holds without a move, also at a boundary without a live host. The rules for single entities go, those for regions stay |
 | `Takeovers.of`, `OwnershipMaps` | A takeover without a usable backup is made and applied | It is neither made nor applied. An entry stops the regions |
-| `Backups.forTakeover` | The search ends after one or five seconds, and its result stays | The search goes on until a usable backup is found or the regions are given up |
+| `Backups.forTakeover` | The search ends when all members of the view have answered, or after one to five seconds, and its result stays | The search goes on until a usable backup is found or the regions are given up |
 | `Backups`, `Backup` | One backup for a node and run, two keepers from the view, confirmed when all that were named have it | The same, with the number of keepers as a setting. Each region adds its two lists, numbers and gaps |
 | `WorldCut` | Puts regions together, and takes one that no part has from the snapshot in the map. It calls a cut whole although an entity that crossed directly is missing or there twice | Reads epochs, numbers and both lists, takes nothing from a map of entities, and refuses parts that do not match |
 | `StartMode.RESUME`, `OwnershipNode.attach` | After a stop of all nodes the nodes resume the old log. Nothing asks for a save | The mode stays for a node that comes back while others run. After a stop of all nodes a new log starts from the last complete save, with a new load number |
 | `SaveRetention` | `clear` counts only whole saves. `clearOwn` deletes a node's own parts by age, without knowing which saves became whole | A part of the last complete save stays until a newer one has been put together and checked |
-| `CreatedEntities` | Makes identifiers, and asks the ownership map and the outbox before it makes or forgets one | Stays. The questions to the map and the outbox go, and what it holds follows what the regions hold |
+| `CreatedEntities` | Makes identifiers. It asks the ownership map before it makes one, and the map and the outbox before it forgets one | Stays. These questions go, and what it holds follows what the regions hold |
 
 What the model has to cover before the logic is trusted: moves of regions
 between living nodes, deaths, several entities, the replacement of a keeper,
 that the state of an entity survives a takeover, and a region that reports an
-unconfirmed arrival and then fails.
+unconfirmed arrival and then fails. For a region that moves with unsettled
+handovers it also covers that the receiver takes no handover before it holds the
+region's numbers and lists, and that after a death of the giving machine the
+nodes that report refuse the old epoch of the moved region.
 
 What the owner is still asked:
 
@@ -4443,7 +4468,8 @@ the choices under "Choices for the owner at acceptance". "Established in phase
   Amended on 2026-12-31 (owner), to follow D4: An entity runs at its source
   until it crosses, and stands still while it is handed over. The target runs it
   at once. It also stands still at the distance limit while its own last arrival
-  is not confirmed. No decision and no save is part of the pause.
+  is not confirmed. In a region that runs in real time no decision and no save
+  is part of the pause.
 - **D8. How CHOAM behaves.** "leave those for phase 1's harness to establish".
   The six questions are the exit criteria E1 to E6 of phase 1. A4 is one more.
 - **D9. Small clusters.** "no transfers below four, padding as a deployment
@@ -4454,8 +4480,10 @@ the choices under "Choices for the owner at acceptance". "Established in phase
   four members, examples start five?".
   Amended on 2026-12-31 (owner), to follow D4: Each node checks its own lease
   before an entity is handed over or taken, and no members are counted.
-  Crossings stop when the leases run out. A move of a region still needs four
-  members (see "Fewer than four nodes").
+  Crossings stop when the leases run out.
+  This document reads that as being about crossings only, and keeps the check
+  for four members for the move of a region ("Fewer than four nodes"). The owner
+  has not been asked about that.
 - **D10. A lost node's entities.** "operator only for now, automatic with bubble
   placement". Only an operator reassigns them. Automatic reassignment, with a
   rule that makes a node cut off from the log stop by itself, is decided
@@ -4900,6 +4928,10 @@ full stop still stand, now that an entity no applied move has recorded is known
 to be lost?" and he answered yes. His message, "yes, yes, keep", answered three
 listed questions in order, and this was the first.
 
+Note of 2026-12-31: with direct handover a change to this is proposed, and the
+owner has not been asked (see "Restart" and "Decisions by the owner,
+2026-12-31").
+
 ### How a node is told to start
 
 Asked "should the deployment tell each node at start whether it forms a new
@@ -5197,6 +5229,9 @@ amendment changes passages for answers 3, 4 and 6 only.
    fourth start mode. Answer: "(a) an operator's procedure using the resume mode;
    five or more members outside tests. The procedure also covers backups held in
    memory, which a whole-group restart loses."
+   Note of 2026-12-31: with direct handover a change to this is proposed, and
+   the owner has not been asked (see "Restart" and "Decisions by the owner,
+   2026-12-31").
 7. *R10 (ten classes around `CrossProcessMigration`, about 215 tests) and R1?*
    (a) retire in increment 5. (b) keep both. Answer: "(b) KEEP. The two-phase path
    stays beside the log path; RDR-025's retire list and increment 5 change
@@ -5220,28 +5255,42 @@ Later that day he approved six points as recommended:
   each node checks its own lease and no members are counted, and crossings stop
   when the leases run out.
 - *D. Strict regions.* The rule for them is a proposal only, and not modelled.
-- *E. A measurement on rented machines* before RDR-027 is accepted. It is not
-  part of this document's work.
+- *E. A measurement.* luciferase.net may measure on its rented machines before
+  RDR-027 is accepted. The rental is not extended. This is not part of this
+  document's work.
 - *F. Running worlds* are carried over only by a save.
 
-He has not decided these:
+Everything in this document on direct handover beyond D4's two sentences and A
+to F is this document's, and he has not decided it. The points that were sent to
+him for information are part of that. For example:
 
 - Whether RDR-027 is accepted. It is a draft.
 - The replan of phase 3.
-- What the text of this document adds to his decisions: the wording of D4 beyond
-  his two sentences, the closed border in "Moving a region", and the points
-  marked as not designed.
-- The change to his answer 6 of 2026-12-30, below.
+- The wording of D4 beyond his two sentences.
+- That the move of a region still needs four members.
+- The stop of a region without a usable backup while its keepers are only late,
+  and the rule on the report of a stopped region.
+- The wait at the boundary, and the bound on what a region owes.
+- The rules for a region that moves, the closed border among them, and the rules
+  for saves.
+- What becomes of nodes that make no backups, and of a stop of all nodes: the
+  new log from the last complete save, which changes his answers of 2026-12-24
+  (the block store after a full stop) and of 2026-12-30 (6).
+- The points marked as not designed.
 
 Of his answers of 2026-12-30: 1 stands, with L for the purpose given under "The
 entity between proposal and decision". The case of 2, a release that arrives
 after "removed", cannot occur, since there are no releases. A removal that
 follows an entity must still not be lost. 3, 4 and 5 stand. 6 stands as a
-procedure of the operator, and what it does changes: it names the resume mode,
-and with direct handover the world starts with a new log from the last complete
-save, because the maps give no entity back after a stop of the whole group
-("Restart"). He has been told of this and not asked about it by itself. 7
-stands.
+procedure of the operator. What it does would change: it names the resume mode,
+and with direct handover the world would start with a new log from the last
+complete save, because the maps give no entity back after a stop of the whole
+group ("Restart"). That is proposed, and he has not been asked. RDR-027's draft
+still says that whole-group recovery uses the resume procedure. 7 stands.
+
+His answer of 2026-12-24 on the block store after a full stop is touched in the
+same way: with direct handover the maps hold no snapshot from which entities
+could be rebuilt. That change is proposed too, and he has not been asked.
 
 ## Finalization Gate
 
@@ -5327,7 +5376,8 @@ on one machine".
 
 Amended on 2026-12-31 (D4): 3 holds for regions, and the entities come with
 them. 4 falls away. 12 holds for moves of regions, and no longer for crossings.
-For 13 see "Restart": a new log starts from the last save. 20 stands without the ownership map that it speaks of: the node that hosts a region runs
+For 13 see "Restart": a new log from the last save is proposed. 20 stands
+without the ownership map that it speaks of: the node that hosts a region runs
 the entities in it. The others stand.
 
 ### Contradiction Check
@@ -5574,6 +5624,7 @@ because the owner decides on them.
   Changed from what is built: a takeover without a usable backup stops the
   regions, an entity whose next region has no live host waits at the boundary, a
   region that moves takes its unsettled handovers along, and after a stop of all
-  nodes a new log starts from the last complete save. This amendment lands with
+  nodes a new log starts from the last complete save. What goes beyond D4's two
+  sentences and his six decisions is proposed. This amendment lands with
   the draft of RDR-027 that has the sections it points to, or after it. No code
   changes with it.
