@@ -2627,8 +2627,12 @@ stopped one. The entity waits at the boundary, at the latest at L beyond it
 backup yet and still has entities, those of the save. If it is taken over before
 its first confirmation, its new host fills it from the save again and does not
 start it empty ("Loading a world"). Nothing runs in the world until all regions
-are filled, so no reports are needed then either. The first code of the node
-refuses loads, so this concerns later work. The older text of step 3 in RDR-027
+are filled, so a takeover whose entry in the log comes before every region is
+filled needs no reports. What counts is the place of the entry in the log, and
+not whether the new host still sees the load as open: a takeover just after the
+last region is filled needs its reports, since the old host may have run the
+region by then. This rests on reasoning; no model has a load. The first code of
+the node refuses loads, so this concerns later work. The older text of step 3 in RDR-027
 said "outside initial loading". The text at `9cccafcb2` has dropped that, and
 needs the same clause again.
 
