@@ -3654,8 +3654,8 @@ below. Where something stops:
 | A holder, after the log has called the mark complete and before `result.pb` | Both have `world.pb.prepared` | The other holder publishes. This one reads the entry again, or finds the mark in the checkpoint as the last complete one, and does steps 4 and 5 |
 | A holder, between `result.pb` and `world.pb` | The result, and `world.pb.prepared` | The same. `animal-node complete` can also do step 5, without the log |
 | All nodes, before the log has decided | Parts, perhaps `world.pb.prepared`, no result | The mark is no save. The new log starts from the last complete one |
-| All nodes, after the log has decided and before `world.pb` | `world.pb.prepared` on two disks, and `result.pb` on those nodes that got that far | With a `result.pb` of any node in the folder, `animal-node complete` publishes the save. If no node wrote one, the mark is no save, and the last complete one before it is used. One more interval is lost, and never the older save |
-| The operator's program, at any point | Whatever it had written | It is run again. It never writes a `result.pb` |
+| All nodes, after the log has decided and before `world.pb` | `world.pb.prepared` on two disks, and `result.pb` on those nodes that got that far | With a `result.pb` of any node in the folder, or a complete entry for the mark in a node's list of saves ("The list of saves"), `animal-node complete` publishes the save. If no node wrote either, the mark is no save, and the last complete one before it is used. One more interval is lost, and never the older save |
+| The operator's program, at any point | Whatever it had written | It is run again. It never writes a `result.pb` or an entry in a list of saves |
 
 Where a store fails:
 
@@ -3861,7 +3861,7 @@ too.
 
 | Checked | When | If it fails |
 |---|---|---|
-| `result.pb` is there, says *complete*, and has the checksum of this manifest (`format` 2) | `prepare`, and each node at its start | Refused, with the reason. If the save can be finished, it says that `animal-node complete` does that |
+| `result.pb` is there, or a copy of a complete entry from a node's list of saves, says *complete*, and has the checksum of this manifest (`format` 2) | `prepare`, and each node at its start | Refused, with the reason. If the save can be finished, it says that `animal-node complete` does that |
 | The checksums of the manifest and of its files, and the counts | The same, as built | Refused as damaged |
 | Each entity once, in a region of the save, with a valid identifier; each region once | The same, as built | Refused |
 | The checksum is that of the plan, and that of `loads` in the log | At the start of a node, as built | The node does not start |
@@ -3909,9 +3909,19 @@ entry of any node, for that load and mark, lets `animal-node complete` finish a
 prepared file with that checksum, also where no `result.pb` is left. An entry
 without a result proves nothing. This makes the case smaller in which all nodes
 stop after the log has decided and no proof is on a disk: any node that applied
-the entry has it, and no longer only a node with a folder for that mark. The
-author of RDR-027's draft keeps finding a save and proving it apart until this
-is reviewed. A node that starts
+the entry has it, and no longer only a node with a folder for that mark. Both forms of the proof come only from applying the entry that ends the mark,
+in the log of this load. No tool of the operator writes either, none is copied
+into place as a node's own, and none is made from a checkpoint, from the files
+that are found, or from the other form: a `result.pb` is never made up from an
+entry. A node writes both with `SafeFiles.replace` before it goes on in the
+log. Where this section asks for a `result.pb` as proof, a complete entry
+counts the same, checked against the load, the mark and the checksum of the
+manifest. A save that is finished or loaded on the strength of an entry keeps
+the bytes of that entry, or a reference to them that is only read, beside the
+world. If two proofs for one mark contradict each other, that mark is refused,
+also when the operator names it. The tests have to tell the loss of one form
+from the loss of both. Agreed as a proposal with the author of RDR-027's draft
+on 2026-12-31; not reviewed and not modelled. A node that starts
 again from a checkpoint gets no entries for the marks it skipped; its list has
 a gap there and says so.
 
