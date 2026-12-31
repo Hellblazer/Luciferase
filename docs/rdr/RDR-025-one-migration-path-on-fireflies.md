@@ -3917,12 +3917,9 @@ counts as applying the entry: a node that takes a checkpoint of this load's log
 finds in its maps the last complete mark with its checksum, and the open one.
 The maps are the state of the log, so the node writes both proofs for the last
 complete mark from them, as the table of stops and the paragraph on checkpoints
-say, and as the model of publication does. The author of RDR-027's draft holds the stricter rule, that a
-checkpoint gives no proof and such a node replays the deciding entry, gets the
-original proof from another node, or keeps the folder aside. That is not taken
-here, and is open between the two documents: the checkpoint is checked against
-the chain like the entry, the stricter rule needs a request between nodes that
-this design does without, and the model has the rule as it stands here. The
+say, and as the model of publication does. This holds for a checkpoint that the node has checked against the
+chain and installed, and for no tool that runs without the log. Agreed with the
+author of RDR-027's draft on 2026-12-31, and the model has it so. The
 maps also show a mark as refused that is newer than the
 last complete one, has opened and is not open, as the paragraph on checkpoints
 has it. For a mark older than the last complete one, and for one that the maps
