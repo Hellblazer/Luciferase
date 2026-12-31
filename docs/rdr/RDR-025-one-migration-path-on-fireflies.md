@@ -3902,7 +3902,16 @@ result and the checksum. The entries come from the log, so all nodes that got
 that far have the same ones, and the file is written with `SafeFiles.replace`.
 An entry is a few dozen bytes and stays for the life of the load, so the list
 outlives the folders, the change of holders from mark to mark, and the maps,
-which keep only the last complete mark and the open one. A node that starts
+which keep only the last complete mark and the open one. An entry with a
+result is the same evidence as a `result.pb`: a node writes both when it
+applies the entry that ends the mark, and from nothing else. So a complete
+entry of any node, for that load and mark, lets `animal-node complete` finish a
+prepared file with that checksum, also where no `result.pb` is left. An entry
+without a result proves nothing. This makes the case smaller in which all nodes
+stop after the log has decided and no proof is on a disk: any node that applied
+the entry has it, and no longer only a node with a folder for that mark. The
+author of RDR-027's draft keeps finding a save and proving it apart until this
+is reviewed. A node that starts
 again from a checkpoint gets no entries for the marks it skipped; its list has
 a gap there and says so.
 
