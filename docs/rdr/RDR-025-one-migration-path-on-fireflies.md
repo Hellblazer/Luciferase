@@ -1023,7 +1023,7 @@ region, is a question for him ("Replan of phase 3 for the owner").
 
 The evidence for the narrower rule is seven complete runs of the TLA+ model
 without a fault (luciferase.net, `stopped-regions.md` of 2026-12-31, sha256
-begins c08475b5, not in this repository). All have three regions, one entity,
+begins edbf02df, not in this repository). All have three regions, one entity,
 one keeper, numbered handovers and the wait inside a node. Three with two nodes
 lost, one takeover and one further backup had 168,566, 229,869 and 161,126
 states. Two regions on one node had 85,120, two takeovers 401,222, a node up to
@@ -1049,9 +1049,9 @@ not finished and prove nothing. Not covered by any complete run
 are a stop together with a move of a region or with a save, strict regions, and
 two entities.
 
-A stop while the region is moving is open. The model ran an entity twice in
-that course (luciferase.net, run `OpMove2C`, reported on 2026-12-31 and on no
-page yet): region r is on its way from one node to another that is cut off; its
+A stop while the region is moving needs one more rule, which holds in the
+model and is not built. Without it the model ran an entity twice (luciferase.net, run `OpMove2C`, fault after 8,636,817 states;
+`stopped-regions.md` and rule 7 of `region-moves.md`, sha256 begins 7a62c705): region r is on its way from one node to another that is cut off; its
 old host still runs r, takes an entity e into it, and sends the whole state of
 r; the log stops r, since its host is out and nobody has its confirmed backup;
 the region that had handed e over is taken over from its backup, with e in it,
@@ -1066,9 +1066,12 @@ epoch (`RegionStates.takeUp` and `useful`, read at `d05298e77`), so the entry
 that stops a region has to take the region and its wait out of the maps, and
 then a state on its way matches nothing. A stop that leaves host and epoch
 in the maps and only marks the region is not enough: the state would still
-match. The stop entry is not built, moves of
-regions are not built on direct handover, and the model's run with the rule is
-not finished. The owner's decision on the stop rule is not touched by this; it
+match. With the rule the model's run is complete without a fault (10,928,511
+states: three nodes, three regions, one entity, one keeper, one move of a
+region, one crash, one node cut off, one stop, nodes at most one entry behind,
+no further backup and no save). The stop entry is not built, and moves of
+regions are not built on direct handover. Still running: the restart with a
+move while the entity starts in region 1, and the restart with a save. The owner's decision on the stop rule is not touched by this; it
 concerns later work on moves, not the first code with fixed regions.
 
 What the log and the backups must hold for both, and what the operator does, is
@@ -2560,8 +2563,9 @@ r starts without its report, occurs in the run with two takeovers, and an r
 with an earlier host's backup next to such a q in a complete run with four
 nodes, three crashes and three takeovers (`EarC`, 412,880 states, no fault).
 That run has no backup after the first ones, so r never has to wait there
-because of a later backup of q. The case with a later backup is open, and has
-to be run before the code relies on it.
+because of a later backup of q. With one further backup the same course is
+complete without a fault as well (`Ear2C`, 10,111,786 states: four nodes, three
+regions, one entity, one keeper, three crashes).
 
 The model has no blocks: a backup can fall between any two entries, and it
 notes entry by entry what its node had read. So it supports the rule and not
@@ -4057,7 +4061,8 @@ at any time, and with two takeovers, 1,834,697. Two others had nodes one entry
 behind, where the fault cannot arise, so they show nothing about the mark: one
 with a takeover and a move of a region, 3,579,764 states, and one with two
 takeovers, 1,030,562. They show only that receipts as such did no harm there. A
-move of a region with two entries of lag is still to run. Of the second rule
+move of a region with nodes two entries behind is complete without a fault
+(`RcMSinE2`, 7,286,931 states; `receipts.md`, sha256 begins 8f95f6bc). Of the second rule
 the sender's epoch is shown to be needed: without it an entity is lost in a run
 with two entities, because the sender's stream numbers begin again after a
 takeover and an old receipt then fits another entity (`R2_anySender`). With
