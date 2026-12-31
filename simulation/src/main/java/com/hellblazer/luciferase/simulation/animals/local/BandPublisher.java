@@ -33,7 +33,8 @@ final class BandPublisher {
         for (var point : List.of(grid.min(),grid.max())) {
             scale = Math.max(scale,Math.max(Math.abs(point.x()),Math.max(Math.abs(point.y()),Math.abs(point.z()))));
         }
-        double expanded = reach + slack + maxSpeed * (latency / 1000.0);
+        // An ending contact reads through t - latency - 1 ms, then extrapolates to t.
+        double expanded = reach + slack + maxSpeed * ((latency + 1.0) / 1000.0);
         radius = reach >= 0 && slack >= 0
                  ? Math.nextUp(expanded + 64 * Math.ulp(Math.max(scale,expanded))) : Double.NaN;
         readerCells.forEach((id, cells) -> readers.put(id, new Reader(List.copyOf(cells))));

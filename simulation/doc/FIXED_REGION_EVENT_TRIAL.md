@@ -23,8 +23,9 @@ Local execution suppresses the entity's remote copy.
 
 `BandPublisher` receives committed changes in source order and drains
 only closed dates. An unchanged leg can enter or leave a reader's band.
-The band includes sensing reach, holding slack and maximum travel in S,
-with outward rounding at coordinate scale. An uncertified speed sends
+The band includes sensing reach, holding slack and maximum travel in S
+plus one millisecond for the prior observation, with outward rounding
+at coordinate scale. An uncertified speed sends
 the copy to every reader. `DatedView` retains the whole trial history.
 The epoch in this fixture orders the entity's successive owners. It is
 distinct from the version of a leg and from a live directory assignment.

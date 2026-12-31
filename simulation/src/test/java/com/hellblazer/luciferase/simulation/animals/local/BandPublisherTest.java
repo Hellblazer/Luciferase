@@ -9,6 +9,7 @@ import org.junit.jupiter.api.Test;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -23,6 +24,21 @@ class BandPublisherTest {
 
     private static Copy change(long time, long generation, Leg leg) {
         return new Copy(7, 1, 1, generation, generation, time, leg);
+    }
+
+    @Test
+    void endingContactSeesThePriorInstantAtFullReach() {
+        var eye = new Vec3(10, 5, 5);
+        var sender = new BandPublisher(grid, Map.of(8L, List.of(grid.key(new Vec3(5, 5, 5)))), 1, 0, 100, 50);
+        var copy = change(0, 1, leg(16.05, -100, 0, 100, 1));
+        sender.replace(copy);
+        var receiver = new DatedView(grid, 50);
+        sender.drain(8, 1).forEach(receiver::admit);
+
+        // At 51 ms the ending contact uses history through 0 ms, even if a copy dated 1 ms is available.
+        var expected = PartitionReference.read(List.of(copy), 51, 51, eye, 1, Set.of());
+        assertEquals(1, expected.size());
+        assertEquals(expected, receiver.ending(51, eye, 1, Set.of()));
     }
 
     @Test
@@ -48,16 +64,17 @@ class BandPublisherTest {
 
     @Test
     void unchangedLegEntersAtExpandedFaceAndWithdrawsJustOutside() {
+        // Cell [20, 30] expands by reach 2 + slack 1 + travel 3.
         var motion = leg(0, 1000, 0, 70, 1);
         publisher.replace(change(0, 1, motion));
-        assertTrue(publisher.drain(8, 14).isEmpty());
-        var entry = publisher.drain(8, 15).getFirst();
-        assertEquals(15, entry.date());
+        assertTrue(publisher.drain(8, 13).isEmpty());
+        var entry = publisher.drain(8, 14).getFirst();
+        assertEquals(14, entry.date());
         assertEquals(motion, entry.leg());
-        assertTrue(publisher.drain(8, 35).isEmpty());
-        var exit = publisher.drain(8, 36).getFirst();
+        assertTrue(publisher.drain(8, 36).isEmpty());
+        var exit = publisher.drain(8, 37).getFirst();
         assertNull(exit.leg());
-        assertEquals(36, exit.date());
+        assertEquals(37, exit.date());
         assertTrue(exit.sequence() > entry.sequence());
         assertTrue(publisher.drain(8, 100).isEmpty());
     }
@@ -88,7 +105,7 @@ class BandPublisherTest {
         publisher.replace(change(50, 4, stopped));
         publisher.replace(change(80, 5, null));
         var messages = publisher.drain(8, 150);
-        assertEquals(List.of(45L, 50L, 80L), messages.stream().map(Copy::date).toList());
+        assertEquals(List.of(44L, 50L, 80L), messages.stream().map(Copy::date).toList());
         assertEquals(stopped, messages.get(1).leg());
         assertNull(messages.getLast().leg());
     }
@@ -100,7 +117,7 @@ class BandPublisherTest {
         assertTrue(publisher.drain(8, 9).isEmpty());
         publisher.replace(new Copy(7, 2, 2, 1, 1, 12, motion));
         var messages = publisher.drain(8, 100);
-        assertEquals(List.of(10L, 12L, 12L, 21L), messages.stream().map(Copy::date).toList());
+        assertEquals(List.of(10L, 12L, 12L, 22L), messages.stream().map(Copy::date).toList());
         assertEquals(List.of(1L, 1L, 2L, 2L), messages.stream().map(Copy::owner).toList());
         assertNull(messages.get(1).leg());
         assertEquals(motion, messages.get(2).leg());
@@ -116,7 +133,7 @@ class BandPublisherTest {
                                       2, 1, 1000, 2);
         bands.replace(change(0, 1, leg(0, 1000, 0, 45, 1)));
         var messages = bands.drain(8, 500);
-        assertEquals(List.of(15L, 36L, 45L), messages.stream().map(Copy::date).toList());
+        assertEquals(List.of(14L, 37L, 44L), messages.stream().map(Copy::date).toList());
         assertNotNull(messages.getLast().leg());
     }
 
