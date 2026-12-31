@@ -43,9 +43,15 @@ public final class PlacementMap {
         return Collections.unmodifiableCollection(bubbles.values());
     }
 
-    /** The entries placed on {@code node}, in bubble identifier order. */
+    /**
+     * The entries placed on {@code node}, in bubble identifier order. A stopped region is placed on no node, though its
+     * entry names its last host.
+     */
     public List<PlacementEntry> placedOn(Digest node) {
-        return bubbles.values().stream().filter(e -> e.node().equals(node)).toList();
+        return bubbles.values()
+                      .stream()
+                      .filter(e -> e.node().equals(node) && !hosting.get(e.bubble()).isStopped())
+                      .toList();
     }
 
     /**
@@ -83,6 +89,32 @@ public final class PlacementMap {
         return hosting.entrySet()
                       .stream()
                       .filter(e -> e.getValue().awaited() != null && e.getValue().awaited().isFor(node, run))
+                      .map(Map.Entry::getKey)
+                      .toList();
+    }
+
+    /** The regions that are stopped, in identifier order. */
+    public List<UUID> stopped() {
+        return hosting.entrySet().stream().filter(e -> e.getValue().isStopped()).map(Map.Entry::getKey).toList();
+    }
+
+    /** The regions that are stopped on a backup of {@code run} of {@code node}, in identifier order. */
+    public List<UUID> stoppedFrom(Digest node, long run) {
+        return hosting.entrySet()
+                      .stream()
+                      .filter(e -> e.getValue().isStopped() && e.getValue().stopped().isFor(node, run))
+                      .map(Map.Entry::getKey)
+                      .toList();
+    }
+
+    /**
+     * The regions whose host the seed placed and that never opened a run, in identifier order. Such a node has no run
+     * that could be ended, so no takeover can name these regions, and they stand until it opens one.
+     */
+    public List<UUID> unopened() {
+        return hosting.entrySet()
+                      .stream()
+                      .filter(e -> e.getValue().run().run().isEmpty() && !e.getValue().isStopped())
                       .map(Map.Entry::getKey)
                       .toList();
     }

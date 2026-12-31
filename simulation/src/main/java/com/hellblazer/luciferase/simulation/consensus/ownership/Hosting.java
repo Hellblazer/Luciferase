@@ -5,7 +5,11 @@ package com.hellblazer.luciferase.simulation.consensus.ownership;
 
 import com.hellblazer.delos.cryptography.Digest;
 
+import java.util.Collections;
 import java.util.Objects;
+import java.util.Set;
+import java.util.TreeSet;
+import java.util.UUID;
 
 /**
  * How a node came to host a region (RDR-025, "Moving a region").
@@ -13,8 +17,10 @@ import java.util.Objects;
  * @param run     the node's run when it got the region; none if it had not opened one, and then the first that it opens
  * @param epoch   goes up by one each time the region changes hands
  * @param awaited the region state that the node waits for before it runs the region, or null
+ * @param stopped in a direct world, null, or the backup that the region was stopped on, as the wait for it was. Then no
+ *                node hosts the region: it has no run and waits for nothing, and the map's entry names its last host
  */
-public record Hosting(SourceRun run, long epoch, Wait awaited) {
+public record Hosting(SourceRun run, long epoch, Wait awaited, Wait stopped) {
 
     /**
      * @param from    the node that owes the state, or whose backup has it; null only for {@link #noBackupYet}
@@ -24,11 +30,17 @@ public record Hosting(SourceRun run, long epoch, Wait awaited) {
      * @param held    whether the run is closed and the state comes from its backup, not from the node
      * @param backup  that backup, or null if none was found: the new host goes on from what the maps hold
      * @param keepers in a direct world, who keeps {@code backup}; else {@link Keepers#NONE}
+     * @param without in a direct world, the regions that had no backup to be started from at the entry which gave this
+     *                one to its host, a takeover or a restart: they had accepted nothing and owe it no report
      */
     public record Wait(Digest from, long run, long epoch, long height, boolean held, BackupName backup,
-                       Keepers keepers) {
+                       Keepers keepers, Set<UUID> without) {
         public Wait {
             Objects.requireNonNull(keepers, "keepers");
+            without = Collections.unmodifiableSet(new TreeSet<>(Objects.requireNonNull(without, "without")));
+            if (!without.isEmpty() && (!held || keepers.isEmpty())) {
+                throw new IllegalArgumentException("only a wait for a kept backup names who owes no report");
+            }
             if (backup != null && !held) {
                 throw new IllegalArgumentException("a wait for a node names no backup");
             }
@@ -38,6 +50,11 @@ public record Hosting(SourceRun run, long epoch, Wait awaited) {
             if (from == null && (run != 0 || epoch != 0 || height != 0 || held)) {
                 throw new IllegalArgumentException("a wait for no node names nothing");
             }
+        }
+
+        /** One that names no region that owes no report. */
+        public Wait(Digest from, long run, long epoch, long height, boolean held, BackupName backup, Keepers keepers) {
+            this(from, run, epoch, height, held, backup, keepers, Set.of());
         }
 
         /** Of a world whose log names no keepers. */
@@ -50,7 +67,7 @@ public record Hosting(SourceRun run, long epoch, Wait awaited) {
          * node, and there is nothing to start it from. Until its host's arrival ends it nothing is to run, be born or be
          * accepted there. Only running is gated so far ({@link RegionStates#has}). Acceptance comes with the crossing
          * logic and births with the node of a direct world (increments 4 and 6 of the node code), which have to apply the
-         * same condition.
+         * same condition. A takeover leaves it to the new host, which so begins the region empty.
          */
         public static Wait noBackupYet() {
             return new Wait(null, 0, 0, 0, false, null, Keepers.NONE);
@@ -63,10 +80,28 @@ public record Hosting(SourceRun run, long epoch, Wait awaited) {
         boolean isFor(Digest node, long ofRun) {
             return from != null && run == ofRun && from.equals(node);
         }
+
+        /** The same wait with these regions as the ones that owe no report. */
+        Wait owedNoReportBy(Set<UUID> regions) {
+            return new Wait(from, run, epoch, height, held, backup, keepers, regions);
+        }
     }
 
     public Hosting {
         Objects.requireNonNull(run, "run");
+        if (stopped != null && (awaited != null || run.run().isPresent() || stopped.backup() == null
+                                || !stopped.without().isEmpty())) {
+            throw new IllegalArgumentException("a stopped region has a backup and no run and no wait");
+        }
+    }
+
+    /** Of a region that is not stopped. */
+    public Hosting(SourceRun run, long epoch, Wait awaited) {
+        this(run, epoch, awaited, null);
+    }
+
+    public boolean isStopped() {
+        return stopped != null;
     }
 
     /** Of a region that a seed places. */
@@ -76,6 +111,11 @@ public record Hosting(SourceRun run, long epoch, Wait awaited) {
 
     Hosting waitingFor(Wait wait) {
         return new Hosting(run, epoch, wait);
+    }
+
+    /** What is left of a region that is stopped on the backup that it waits for. */
+    Hosting stop() {
+        return new Hosting(SourceRun.none(), epoch, null, awaited.owedNoReportBy(Set.of()));
     }
 
     boolean isOf(long ofRun) {

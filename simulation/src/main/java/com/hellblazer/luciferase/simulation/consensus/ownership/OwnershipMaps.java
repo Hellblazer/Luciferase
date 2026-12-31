@@ -19,6 +19,7 @@ import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.UUID;
+import java.util.stream.Collectors;
 
 /**
  * The ownership map and the placement map, and the five rules that apply a batch to them (RDR-025, "The ownership
@@ -31,8 +32,10 @@ import java.util.UUID;
  * The maps of a world whose entities go through the log and those of a direct world ({@link WorldKind}) are not the same:
  * each is made for one kind, applies batches of that kind's format only and writes checkpoints of it. A direct world's
  * maps hold no entity. They hold who has each region, under which epoch, which backup of each run is confirmed and who
- * keeps it, what each region can be started from ({@link #base}), the world's name ({@link #world}) and whether it
- * stands. They have no saves: what asks for one is refused ({@link ApplyResult.RegionSkipReason#NO_SAVE}).
+ * keeps it, what each region can be started from ({@link #base}), which regions are stopped
+ * ({@link PlacementMap#stopped}), the world's name ({@link #world}) and whether it stands. They have no saves: what asks
+ * for one is refused ({@link ApplyResult.RegionSkipReason#NO_SAVE}). Only a direct world's log stops a region and has it
+ * started again ({@link RegionStop}, {@link RegionRestart}).
  * <p>
  * Not thread-safe, {@link #copy()} included: one thread applies, and a copy is taken between two blocks, on that thread
  * or under the lock that guards it. The {@link #height() height} travels with the maps and their copies, so that what is
@@ -82,9 +85,9 @@ public final class OwnershipMaps {
     }
 
     /**
-     * What a region of a direct world can be started from: while it waits, the backup of the wait, and else the
-     * confirmed backup of its host's run. Never the present host's while a wait stands, since that need not have the
-     * region. Empty if there is none: for a region that has had no confirmed backup yet, for one that is not in the map,
+     * What a region of a direct world can be started from: while it waits, the backup of the wait, while it is stopped,
+     * the backup that it was stopped on, and else the confirmed backup of its host's run. Never the present host's while
+     * a wait stands, since that need not have the region. Empty if there is none: for a region that has had no confirmed backup yet, for one that is not in the map,
      * and in a world whose entities go through the log.
      */
     public Optional<Base> base(UUID region) {
@@ -92,13 +95,17 @@ public final class OwnershipMaps {
         if (kind != WorldKind.DIRECT || hosting == null) {
             return Optional.empty();
         }
-        var wait = hosting.awaited();
+        var wait = hosting.isStopped() ? hosting.stopped() : hosting.awaited();
         if (wait == null) {
             return ofTheHost(region, hosting);
         }
         return wait.isNoBackupYet() ? Optional.empty()
-                                    : Optional.of(new Base(new BaseName(wait.from(), wait.run(), wait.backup()),
-                                                           wait.epoch(), wait.keepers()));
+                                    : Optional.of(new Base(nameOf(wait), wait.epoch(), wait.keepers()));
+    }
+
+    /** The backup that a wait for a kept backup waits for. */
+    private static BaseName nameOf(Hosting.Wait wait) {
+        return new BaseName(wait.from(), wait.run(), wait.backup());
     }
 
     /** The confirmed backup of the run that hosts the region, which waits for nothing. */
@@ -286,7 +293,8 @@ public final class OwnershipMaps {
     public List<ApplyResult.PaddingConflict> paddingConflicts() {
         return placement.entries()
                         .stream()
-                        .filter(e -> ownership.isPadding(e.node()))
+                        .filter(e -> ownership.isPadding(e.node())
+                                     && !placement.hosting(e.bubble()).orElseThrow().isStopped())
                         .map(e -> new ApplyResult.PaddingConflict(e.bubble(), e.node()))
                         .toList();
     }
@@ -400,7 +408,7 @@ public final class OwnershipMaps {
     /** Whether the maps still name the run: a backup of it can still be asked for. */
     public boolean names(Digest node, long run) {
         return !placement.hostedBy(node, run).isEmpty() || !placement.awaitedFrom(node, run).isEmpty()
-               || !owedBy(node, run).isEmpty();
+               || !placement.stoppedFrom(node, run).isEmpty() || !owedBy(node, run).isEmpty();
     }
 
     /** The entities whose state the run owes. */
@@ -436,6 +444,12 @@ public final class OwnershipMaps {
         }
         for (var takeover : items.takeovers()) {
             applyTakeover(batch, takeover, effects);
+        }
+        for (var stop : items.stops()) {
+            applyStop(batch, stop, effects);
+        }
+        for (var restart : items.restarts()) {
+            applyRestart(restart, effects);
         }
     }
 
@@ -610,10 +624,8 @@ public final class OwnershipMaps {
             reason = ApplyResult.RegionSkipReason.RUN_OPEN;
         } else if (!named.equals(lost) || lost.isEmpty() && owed.isEmpty() && states.isEmpty()) {
             reason = ApplyResult.RegionSkipReason.OTHER_REGIONS;
-        } else if (takeover.backup() != null && ownership.confirmed(dead, run)
-                                                         .filter(c -> c.tick() > takeover.backup().tick())
-                                                         .isPresent()) {
-            reason = ApplyResult.RegionSkipReason.OLD_BACKUP;
+        } else if (refusalOfBackup(takeover) != null) {
+            reason = refusalOfBackup(takeover);
         } else if (takeover.regions().stream().anyMatch(r -> !mayHost(r.target()) && !mayHost(self))) {
             reason = ApplyResult.RegionSkipReason.TARGET_NOT_OPEN;
         }
@@ -650,10 +662,13 @@ public final class OwnershipMaps {
             settle(id, new OwnershipMap.Owned(entry.owner(), entry.bubble(), entry.version(), entry.creator(), state,
                                               entry.awaited()), true, effects);
         }
+        var without = kind == WorldKind.DIRECT ? withoutBase() : Set.<UUID>of();
         for (var region : takeover.regions()) {
             var was = placement.hosting(region.region()).orElseThrow();
             var wait = was.awaited();
-            if (wait == null || region.arrived()) {
+            if (kind == WorldKind.DIRECT) {
+                wait = directWait(region.region(), was, without);
+            } else if (wait == null || region.arrived()) {
                 wait = fromBackup(takeover, was.epoch(), height);
             } else if (owed.contains(region.region())) {
                 wait = fromBackup(takeover, wait.epoch(), wait.height());
@@ -667,6 +682,112 @@ public final class OwnershipMaps {
             }
         }
         ownersFollow(lost, dead);
+    }
+
+    /**
+     * Why a takeover may not name the backup that it names, or null. A takeover of a direct world names what the log has
+     * confirmed for the run, and no other, not a later one either: only of a confirmed backup does the log know who keeps
+     * it. In a world whose entities go through the log any backup will do that is not older than the confirmed one.
+     */
+    private ApplyResult.RegionSkipReason refusalOfBackup(Takeover takeover) {
+        var confirmed = ownership.confirmed(takeover.node(), takeover.run()).orElse(null);
+        var named = takeover.backup();
+        if (kind != WorldKind.DIRECT) {
+            return named != null && confirmed != null && confirmed.tick() > named.tick()
+                   ? ApplyResult.RegionSkipReason.OLD_BACKUP : null;
+        }
+        if (Objects.equals(named, confirmed)) {
+            return null;
+        }
+        return confirmed != null && (named == null || named.tick() < confirmed.tick())
+               ? ApplyResult.RegionSkipReason.OLD_BACKUP : ApplyResult.RegionSkipReason.NOT_CONFIRMED;
+    }
+
+    /**
+     * What the new host of a region of a direct world waits for. A region that waits goes on waiting for the same: what
+     * its host confirmed need not hold it. One that has arrived waits for the confirmed backup of its host's run, which
+     * the arrival rested on. One that never had a base waits for none and begins empty: nothing may have run there.
+     */
+    private Hosting.Wait directWait(UUID region, Hosting was, Set<UUID> without) {
+        var wait = was.awaited();
+        if (wait == null) {
+            var base = ofTheHost(region, was).orElseThrow();
+            var from = base.backup();
+            return new Hosting.Wait(from.node(), from.run(), base.epoch(), Math.min(height, from.name().height()), true,
+                                    from.name(), base.keepers(), without);
+        }
+        return wait.isNoBackupYet() ? wait : wait.owedNoReportBy(without);
+    }
+
+    /** The regions that have no backup to be started from, as the maps are now. */
+    private Set<UUID> withoutBase() {
+        return placement.entries()
+                        .stream()
+                        .map(PlacementEntry::bubble)
+                        .filter(region -> base(region).isEmpty())
+                        .collect(Collectors.toSet());
+    }
+
+    /**
+     * RDR-027, "Missing confirmed copy". The region's host in its open run, which still waits for that backup, asks; every
+     * run in which a keeper confirmed the backup is over, and every other node with an open run has said in that run that
+     * it has no copy. What is left of the region is its epoch and the backup.
+     */
+    private void applyStop(Batch batch, RegionStop stop, Effects effects) {
+        var self = batch.id().node();
+        if (!hosts(batch, stop.region(), stop.epoch())) {
+            effects.skip(stop, ApplyResult.RegionSkipReason.NOT_HOST);
+            return;
+        }
+        var was = placement.hosting(stop.region()).orElseThrow();
+        var wait = was.awaited();
+        ApplyResult.RegionSkipReason reason = null;
+        if (wait == null || wait.isNoBackupYet()) {
+            reason = ApplyResult.RegionSkipReason.NOT_AWAITED;
+        } else if (!nameOf(wait).equals(stop.base())) {
+            reason = ApplyResult.RegionSkipReason.OTHER_BASE;
+        } else if (wait.keepers()
+                       .runs()
+                       .entrySet()
+                       .stream()
+                       .anyMatch(k -> ownership.isCurrent(k.getKey(), k.getValue()))) {
+            reason = ApplyResult.RegionSkipReason.KEEPER_OPEN;
+        } else if (!ownership.nodes()
+                             .entrySet()
+                             .stream()
+                             .filter(n -> !n.getKey().equals(self)
+                                          && ownership.isCurrent(n.getKey(), n.getValue().run()))
+                             .allMatch(n -> Long.valueOf(n.getValue().run()).equals(stop.answered().get(n.getKey())))) {
+            reason = ApplyResult.RegionSkipReason.UNANSWERED;
+        }
+        if (reason != null) {
+            effects.skip(stop, reason);
+            return;
+        }
+        var now = was.stop();
+        placement.host(stop.region(), now);
+        effects.regions.add(new ApplyResult.RegionChange(stop.region(), self, was, self, now));
+    }
+
+    /**
+     * RDR-027, "Operator-controlled restart": the stopped region, named with its epoch and the backup that it was stopped
+     * on, goes to the target at the next epoch and waits for that backup, as after a takeover.
+     */
+    private void applyRestart(RegionRestart restart, Effects effects) {
+        var was = placement.hosting(restart.region()).orElse(null);
+        ApplyResult.RegionSkipReason reason = null;
+        if (was == null || !was.isStopped() || was.epoch() != restart.epoch()) {
+            reason = ApplyResult.RegionSkipReason.NOT_STOPPED;
+        } else if (!nameOf(was.stopped()).equals(restart.base())) {
+            reason = ApplyResult.RegionSkipReason.OTHER_BASE;
+        } else if (!mayHost(restart.target())) {
+            reason = ApplyResult.RegionSkipReason.TARGET_NOT_OPEN;
+        }
+        if (reason != null) {
+            effects.skip(restart, reason);
+            return;
+        }
+        give(restart.region(), restart.target(), was.stopped().owedNoReportBy(withoutBase()), effects);
     }
 
     private static Hosting.Wait fromBackup(Takeover takeover, long epoch, long height) {
@@ -946,17 +1067,21 @@ public final class OwnershipMaps {
         for (var entry : placement.entries()) {
             var hosting = placement.hosting(entry.bubble()).orElseThrow();
             var wait = hosting.awaited();
-            if (wait == null) {
+            if (hosting.isStopped()) {
+                require(kind == WorldKind.DIRECT, "a stopped region in a world that stops none");
+                requireBase(hosting.stopped(), hosting.epoch());
+            } else if (wait == null) {
                 require(kind == WorldKind.LOGGED || ofTheHost(entry.bubble(), hosting).isPresent(),
                         "a region of a direct world that runs without a confirmed backup");
             } else if (kind == WorldKind.LOGGED) {
                 require(!wait.isNoBackupYet() && wait.keepers().isEmpty(), "a wait of a direct world");
-            } else {
-                // No region moves in a direct world: what it waits for is its first backup, or a dead node's.
-                require(wait.isNoBackupYet() || wait.held() && wait.backup() != null && !wait.keepers().isEmpty()
-                                                && !wait.keepers().runs().containsKey(wait.from()),
-                        "a wait that a direct world does not have");
-                requireKeepers(wait.keepers());
+            } else if (!wait.isNoBackupYet()) {
+                // No region moves in a direct world: what it waits for is its first backup, or one that is kept.
+                requireBase(wait, hosting.epoch());
+                require(hosting.run().run().isPresent(), "a region that a run took over, without the run");
+                require(!wait.without().contains(entry.bubble())
+                        && wait.without().stream().allMatch(region -> placement.get(region).isPresent()),
+                        "a region that owes no report and is none of the others");
             }
         }
         ownership.confirmed()
@@ -967,6 +1092,17 @@ public final class OwnershipMaps {
                     "an entity or a loaded save in a direct world");
             require(world != null == placement.isSeeded(), "a world with a seed and no name, or a name and no seed");
         }
+    }
+
+    /**
+     * What a region of a direct world that was taken over, or is stopped, can be started from: a kept backup of a run
+     * that had it at an earlier epoch.
+     */
+    private void requireBase(Hosting.Wait base, long epoch) {
+        require(base.held() && base.backup() != null && !base.keepers().isEmpty()
+                && !base.keepers().runs().containsKey(base.from()), "a wait that a direct world does not have");
+        require(base.epoch() < epoch, "a backup of the region from no earlier epoch");
+        requireKeepers(base.keepers());
     }
 
     /**

@@ -11,7 +11,11 @@ import java.util.UUID;
 
 /**
  * The regions of a closed run go to other nodes, and the states that it owes come from the one backup named (RDR-025,
- * "When a machine dies"). It names every region of the run, or the log skips it.
+ * "When a machine dies"). It names every region of the run, or the log skips it. A stopped region is none of the run's.
+ * <p>
+ * In a direct world it names the backup that the log has confirmed for the run, or none if there is none, and carries no
+ * corrections, no states and no arrived region: each region is started from the base that the maps keep for it
+ * ({@link OwnershipMaps#base}), and one that has none begins empty.
  *
  * @param node        the node whose run it was
  * @param run         the closed run: the evicted one, or an earlier one of a node that has come back

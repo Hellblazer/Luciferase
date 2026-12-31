@@ -177,8 +177,8 @@ public final class RegionStates {
             return false; // what a closed run had comes from its backup
         }
         var now = maps.placement().hosting(state.region()).orElse(null);
-        if (now == null) {
-            return false;
+        if (now == null || now.isStopped()) {
+            return false; // a stopped region has no host that a state could be for
         }
         var wait = now.awaited();
         return wait != null && !wait.held() && wait.isFor(from, run) && wait.epoch() == state.epoch()
@@ -276,7 +276,8 @@ public final class RegionStates {
 
     /** Whether this node, the host, has the region's state and may run it. */
     public boolean has(UUID region, Hosting hosting) {
-        return hosting.awaited() == null || Long.valueOf(hosting.epoch()).equals(taken.get(region));
+        return !hosting.isStopped()
+               && (hosting.awaited() == null || Long.valueOf(hosting.epoch()).equals(taken.get(region)));
     }
 
     /** The regions whose state has come and for which the maps still wait: to be reported once a backup has them. */
@@ -323,7 +324,8 @@ public final class RegionStates {
         e -> !useful(e.getKey(), e.getValue().run(), e.getValue().state(), maps)));
         received.values().removeIf(Map::isEmpty);
         backups.forEach((node, runs) -> runs.keySet().removeIf(r -> placement.awaitedFrom(node, r).isEmpty()
-                                                                    && placement.hostedBy(node, r).isEmpty()));
+                                                                    && placement.hostedBy(node, r).isEmpty()
+                                                                    && placement.stoppedFrom(node, r).isEmpty()));
         backups.values().removeIf(Map::isEmpty);
         taken.entrySet().removeIf(e -> {
             var now = placement.hosting(e.getKey()).orElseThrow();

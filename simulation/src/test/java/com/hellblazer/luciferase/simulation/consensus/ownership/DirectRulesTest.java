@@ -31,8 +31,8 @@ import static org.junit.jupiter.api.Assertions.*;
 
 /**
  * The rules of the log of a direct world (RDR-027, "Direct handover"): which confirmation of a backup the maps take,
- * when a region's wait ends, and what a region can be started from. No takeover and no stop: those are the next
- * increment. A hosts regions A1 and A2, B hosts B1, C hosts C1; D joins where a test needs a fourth member; P is a
+ * when a region's wait ends, and what a region can be started from. Takeover, stop and restart are in
+ * {@link DirectTakeoverRulesTest}. A hosts regions A1 and A2, B hosts B1, C hosts C1; D joins where a test needs a fourth member; P is a
  * padding member. Every batch goes through its bytes, and after each the maps are restored from a checkpoint and
  * copied, and both have to hold all of them.
  */
@@ -568,8 +568,7 @@ class DirectRulesTest {
 
     /**
      * A region that waits for an earlier host's backup is entered with that backup, never with the last one of its
-     * present host, which may not have it. The wait is as a takeover will leave it; takeovers are the next increment, so
-     * it is written into a checkpoint here.
+     * present host, which may not have it. The wait is as a takeover leaves it, written into a checkpoint here.
      */
     /** What an earlier run of the host had confirmed says nothing about what its current run holds. */
     @Test
@@ -959,8 +958,8 @@ class DirectRulesTest {
 
         var takeover = new Takeover(B, RUN_B, null, List.of(new Takeover.Taken(B1, A, false)), List.of(), List.of());
         var reported = beat.outbox().report(beat.newBatch().id(), ApplyResult.ignored(ApplyResult.Status.APPLIED));
-        assertThrows(IllegalArgumentException.class,
-                     () -> decide(reported, List.of(), true, List.of(takeover), SubmitRule.Confirmed.NOTHING));
+        var carried = decide(reported, List.of(), true, List.of(takeover), SubmitRule.Confirmed.NOTHING);
+        assertEquals(List.of(takeover), carried.newBatch().regions().takeovers(), "and it submits a takeover");
     }
 
     /**
