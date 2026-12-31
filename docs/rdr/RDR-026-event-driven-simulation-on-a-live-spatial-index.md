@@ -1165,6 +1165,11 @@ design. Keep existing tests and performance criteria unchanged.
 | Fail the receiver after its part records an unconfirmed arrival and before its next backup. Recover the sender after the mark. | No late sender part. Never publish a save containing two copies. |
 | Put the RDR-025 save mark inside a transfer with a future strike and reserved birth | The assembled save has one animal and each pending effect once. Compare the resumed trace with uninterrupted execution. |
 
+The real-time engineering target is 2,000 agents per controller. Keep
+10,000 agents per controller as a stress test. Falling behind at that
+load does not block distributed experiments. The short local samples
+do not establish sustained real-time capacity or change the D9 demo gate.
+
 Measure query and leg-change cost separately and together. At 2,000 and
 10,000 animals include sparse and crowded scenes, resting and bursting
 animals and border traffic. Count decisions, crossings, cancellations,
