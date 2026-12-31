@@ -774,7 +774,8 @@ following:
   crashes. The takeover uses the confirmed backup only, and nobody has it. The
   test for it is that course, and n+1 must be there. RDR-027 ("B. Reconcile on
   takeover") has the same rule since its erratum of 2026-12-31, which the owner
-  approved (local commit `309721332`, not pushed): a keeper's run keeps the last
+  approved (commit `309721332`, on the branch of pull request 561 and not on
+  main): a keeper's run keeps the last
   confirmed backup and every later one that it has answered for, and drops one
   only when the log confirms a newer one. Before the erratum it named the last
   confirmed backup only. Other tests from the review of RDR-027: a keeper that
@@ -4062,7 +4063,7 @@ mark. Without the first rule a save can lack an entity: the source, two entries
 behind, hands it over, the target has made its part already, the receipt comes
 back, and the source clears the entity and only then makes its part. The model
 shows that course. With the rule the model found no fault (luciferase.net,
-`receipts.md` of 2026-12-31, sha256 begins 4053e5a5, not in this repository), in
+`receipts.md` of 2026-12-31, sha256 begins 8f95f6bc, not in this repository), in
 complete runs with one entity, three regions on three nodes, one keeper and one
 mark. There are three of them with nodes up to two entries behind: with one
 crash, 235,869 states if reports are made at the takeover entry and 630,496 if
@@ -5344,9 +5345,11 @@ The order is: the model, the pure logic, the acceptance of RDR-027 and of this
 amendment, and then the code of the node. RDR-027 is accepted (owner,
 2026-12-31). The pure logic with the keepers' runs is merged (pull request 559,
 `ffe80dc99`), and no run of the model is open that the first code of the node
-waits for. What it waits for is the acceptance of this amendment, and the
-owner's approval of this replan and of who writes the code. His answer on
-RDR-027 covers none of these. Increment 1 is not affected.
+waits for. On 2026-12-31 the owner named who writes it: the session that wrote
+this amendment, with the author of the model and of the pure logic as its
+reviewer. He was asked for that together with this replan and the limit below,
+and answered "yes, you write the node code". This amendment itself is not
+accepted or merged yet, and that is his word too. Increment 1 is not affected.
 
 What the first code of the node has, and what waits. The first code has fixed
 regions and direct handover between them, with the wait inside a node that the
@@ -5363,8 +5366,9 @@ runs and review: moves of regions on direct handover, with the rule that a
 stop ends a move (rule 7 of `region-moves.md`, under the stop rule above);
 saves under direct handover ("How a save is published"), whose restart run is
 not complete in the model; splits and joins; strict regions. That a world of
-the first code cannot be reloaded after a full stop is a limit of the first
-code that the owner has not been asked about.
+the first code cannot be reloaded after a full stop was put to the owner with
+the question of who writes the code, as a limit that approving the plan
+accepts for the first code.
 
 | Increment | Before | With direct handover |
 |---|---|---|
@@ -5467,7 +5471,7 @@ fixed regions first, so the moves come last.
 
 What the owner is still asked:
 
-- To approve this replan.
+- To accept this amendment and let it be merged.
 - Whether a stopped region may stop all saves, for good if nobody has its base
   ("A node and both its keepers dying together"), or a world may be saved
   without such a region. The second needs a rule for what others owe to it, and
