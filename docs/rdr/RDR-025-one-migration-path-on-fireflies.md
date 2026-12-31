@@ -2632,9 +2632,7 @@ filled needs no reports. What counts is the place of the entry in the log, and
 not whether the new host still sees the load as open: a takeover just after the
 last region is filled needs its reports, since the old host may have run the
 region by then. This rests on reasoning; no model has a load. The first code of
-the node refuses loads, so this concerns later work. The older text of step 3 in RDR-027
-said "outside initial loading". The text at `9cccafcb2` has dropped that, and
-needs the same clause again.
+the node refuses loads, so this concerns later work. Step 3 in RDR-027 has the same exception since `47ff530c9`.
 
 To tell the case from others, a region that is seeded begins with a wait of its
 own kind, *no backup yet*, which its arrival ends, as for a region that was
