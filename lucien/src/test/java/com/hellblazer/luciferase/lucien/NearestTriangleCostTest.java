@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 package com.hellblazer.luciferase.lucien;
 
+import com.hellblazer.luciferase.lucien.collision.MeshBVH;
+import com.hellblazer.luciferase.lucien.collision.TriangleMeshData;
 import com.hellblazer.luciferase.lucien.entity.EntityBounds;
 import com.hellblazer.luciferase.lucien.entity.LongEntityID;
 import com.hellblazer.luciferase.lucien.entity.SequentialLongIDGenerator;
@@ -8,24 +10,31 @@ import com.hellblazer.luciferase.lucien.sfc.SFCArrayIndex;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.function.Executable;
 
 import javax.vecmath.Point3f;
 import javax.vecmath.Vector3f;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Random;
 import java.util.function.Function;
+import java.util.function.IntConsumer;
 
 import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * The cost of the nearest triangle by {@link AbstractSpatialIndex#nearestEntity} with the triangles in an
- * {@link SFCArrayIndex}, against a plain box tree over the same triangles with the same distance: at most
- * {@value #LIMIT} times at 30,000 triangles. The mesh is a ball, and the points asked from are near its surface, a fifth
- * of its radius inside it, and about its centre, where every triangle is nearly as near as any.
+ * The cost of the two box queries with 30,000 triangles in an {@link SFCArrayIndex}, each at most {@value #LIMIT} times
+ * that of a tree built for the mesh alone: the nearest triangle by {@link AbstractSpatialIndex#nearestEntity} against a
+ * plain box tree with the same distance, and the triangles of a region by {@link AbstractSpatialIndex#visitEntitiesIn}
+ * against {@link MeshBVH#getTrianglesInAABB}. The mesh is a ball. The points asked from are near its surface, a fifth of
+ * its radius inside it, and about its centre, where every triangle is nearly as near as any; the regions are cubes about
+ * points near its surface.
  */
 @Tag("performance")
 @Timeout(120)
@@ -249,23 +258,20 @@ class NearestTriangleCostTest {
         return points;
     }
 
-    /** The best of several timings of every point asked once, in microseconds a query; the answers go to {@code out}. */
-    private static double microseconds(List<Point3f> points, Function<Point3f, Double> nearest, double[] out) {
+    /** The best of several timings of the {@code count} queries each asked once, in microseconds a query. */
+    private static double microseconds(int count, IntConsumer ask) {
         var least = Long.MAX_VALUE;
         for (var round = 0; round < 12; round++) {
             var start = System.nanoTime();
-            for (var i = 0; i < out.length; i++) {
-                out[i] = nearest.apply(points.get(i));
+            for (var i = 0; i < count; i++) {
+                ask.accept(i);
             }
             least = Math.min(least, System.nanoTime() - start);
         }
-        return least / 1_000.0 / out.length;
+        return least / 1_000.0 / count;
     }
 
-    @Test
-    void theNearestTriangleCostsAtMostFiveTimesThePlainTrees() {
-        var triangles = ball();
-        assertTrue(triangles.length >= 30_000, "triangles: " + triangles.length);
+    private static SFCArrayIndex<LongEntityID, Integer> indexOf(Point3f[][] triangles) {
         var index = new SFCArrayIndex<LongEntityID, Integer>(new SequentialLongIDGenerator());
         for (var i = 0; i < triangles.length; i++) {
             var t = triangles[i];
@@ -278,6 +284,14 @@ class NearestTriangleCostTest {
             var bounds = new EntityBounds(low, high);
             index.insert(new LongEntityID(i), bounds.getCenter(), LEVEL, i, bounds);
         }
+        return index;
+    }
+
+    @Test
+    void theNearestTriangleCostsAtMostFiveTimesThePlainTrees() {
+        var triangles = ball();
+        assertTrue(triangles.length >= 30_000, "triangles: " + triangles.length);
+        var index = indexOf(triangles);
         var plain = new Plain(triangles);
         Function<Point3f, Double> byPlain = plain::nearest;
         Function<Point3f, Double> byIndex = point -> index.nearestEntity(point, Double.POSITIVE_INFINITY, (id, i) -> {
@@ -296,20 +310,78 @@ class NearestTriangleCostTest {
                               new Regime("a fifth of the radius deep", about(2, 2_000, 0.8, 0.01)),
                               new Regime("about the centre", about(3, 100, 0, 0.001)));
         for (var regime : regimes) { // warm both before either is timed
-            microseconds(regime.points, byPlain, new double[regime.points.size()]);
-            microseconds(regime.points, byIndex, new double[regime.points.size()]);
+            var warm = new double[regime.points.size()];
+            microseconds(warm.length, i -> warm[i] = byPlain.apply(regime.points.get(i)));
+            microseconds(warm.length, i -> warm[i] = byIndex.apply(regime.points.get(i)));
         }
-        var checks = new ArrayList<org.junit.jupiter.api.function.Executable>();
+        var checks = new ArrayList<Executable>();
         for (var regime : regimes) {
             var expected = new double[regime.points.size()];
             var actual = new double[regime.points.size()];
-            var reference = microseconds(regime.points, byPlain, expected);
-            var cost = microseconds(regime.points, byIndex, actual);
+            var reference = microseconds(expected.length, i -> expected[i] = byPlain.apply(regime.points.get(i)));
+            var cost = microseconds(actual.length, i -> actual[i] = byIndex.apply(regime.points.get(i)));
             var ratio = cost / reference;
             var line = String.format(Locale.ROOT, "%s: plain tree %.2f us, nearestEntity %.2f us, ratio %.2f",
                                      regime.name, reference, cost, ratio);
             System.out.println(line);
             checks.add(() -> assertArrayEquals(expected, actual, "the same distances, " + regime.name));
+            checks.add(() -> assertTrue(ratio <= LIMIT, line));
+        }
+        assertAll(checks);
+    }
+
+    @Test
+    void theRegionVisitorCostsAtMostFiveTimesTheMeshTrees() {
+        var triangles = ball();
+        var index = indexOf(triangles);
+        var mesh = new TriangleMeshData();
+        for (var t : triangles) {
+            mesh.addTriangle(mesh.addVertex(t[0]), mesh.addVertex(t[1]), mesh.addVertex(t[2]));
+        }
+        var bvh = new MeshBVH(mesh);
+        Function<EntityBounds, List<Integer>> byMesh = bvh::getTrianglesInAABB;
+        Function<EntityBounds, List<Integer>> byIndex = box -> {
+            var met = new ArrayList<Integer>();
+            index.visitEntitiesIn(new VolumeBounds(box.getMinX(), box.getMinY(), box.getMinZ(), box.getMaxX(),
+                                                   box.getMaxY(), box.getMaxZ()), (id, i) -> met.add(i));
+            return met;
+        };
+        byIndex.apply(new EntityBounds(at(1, 1, 1), 1f)); // the first query builds the tree
+
+        record Regime(String name, List<EntityBounds> regions) {
+        }
+        var regimes = new ArrayList<Regime>();
+        // a triangle's side is about 0.036 of the radius
+        for (var half : new double[] { 0.02, 0.1, 0.4 }) {
+            regimes.add(new Regime("cubes of half side " + half + " of the radius",
+                                   about(4, 500, 1, 0.01).stream()
+                                                         .map(p -> new EntityBounds(p, (float) half * SCALE))
+                                                         .toList()));
+        }
+        var checks = new ArrayList<Executable>();
+        for (var regime : regimes) {
+            var count = regime.regions.size();
+            var expected = new ArrayList<List<Integer>>(Collections.nCopies(count, null));
+            var actual = new ArrayList<List<Integer>>(Collections.nCopies(count, null));
+            IntConsumer askMesh = i -> expected.set(i, byMesh.apply(regime.regions.get(i)));
+            IntConsumer askIndex = i -> actual.set(i, byIndex.apply(regime.regions.get(i)));
+            microseconds(count, askMesh); // warm both before either is timed
+            microseconds(count, askIndex);
+            var reference = microseconds(count, askMesh);
+            var cost = microseconds(count, askIndex);
+            var ratio = cost / reference;
+            var met = expected.stream().mapToInt(List::size).average().orElse(0);
+            var line = String.format(Locale.ROOT,
+                                     "%s (%.0f triangles): mesh tree %.2f us, visitEntitiesIn %.2f us, ratio %.2f",
+                                     regime.name, met, reference, cost, ratio);
+            System.out.println(line);
+            checks.add(() -> assertTrue(met > 0, line));
+            checks.add(() -> {
+                for (var i = 0; i < count; i++) {
+                    assertEquals(new HashSet<>(expected.get(i)), new HashSet<>(actual.get(i)), line);
+                    assertEquals(expected.get(i).size(), actual.get(i).size(), line);
+                }
+            });
             checks.add(() -> assertTrue(ratio <= LIMIT, line));
         }
         assertAll(checks);
