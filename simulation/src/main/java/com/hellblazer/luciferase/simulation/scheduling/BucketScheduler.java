@@ -255,10 +255,12 @@ public class BucketScheduler<ID extends EntityID, Content> {
      * Stop the scheduler for good: {@link #start()} throws from here on. The controller was given to the scheduler and
      * is left running, for its maker to stop. On return none of this scheduler's polls is queued or being evaluated, so
      * the controller may be stopped as far as this scheduler goes ({@link EventChain}); a sharer's polls are not waited
-     * for. A poll that takes over two seconds is not waited for, nor is any poll by a call made on a thread the
-     * controller's events run on, from one of its events or a listener callback made there. Two kinds of event of
-     * another controller hold this one without being on such a thread, and wait as any other caller does, for up to two
-     * seconds ({@link ControllerThreads}).
+     * for. The call waits twice, each time up to two seconds: for a poll in flight, as {@link #stop()} does, and then
+     * for the run to end. So it gives up on a poll after about four seconds. A call made on a thread the controller's
+     * events run on, from one of its events or a listener callback made there, does not wait for a poll. An event of
+     * another controller can hold this one without being on such a thread
+     * ({@link ControllerThreads} has the cases), and waits as any other caller does: up to two seconds, or about four
+     * where the event of this controller that waits for it is itself a poll of this scheduler.
      * <p>
      * The constructor leaves the controller bound to the calling thread, which does not make an event of another
      * controller that builds the scheduler one of this controller's: a call made in it waits.
