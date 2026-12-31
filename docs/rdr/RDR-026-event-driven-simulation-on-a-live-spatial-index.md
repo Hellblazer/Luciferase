@@ -2,12 +2,12 @@
 title: "Event-Driven Simulation: Entities as Prime-Mover Events on a Live Spatial Index"
 id: RDR-026
 type: Architecture
-status: draft
+status: accepted
 priority: high
 author: self
 reviewed-by: self
 created: 2026-12-29
-accepted_date:
+accepted_date: 2026-12-31
 related_issues: []
 ---
 
@@ -1243,3 +1243,4 @@ save format or establish a performance result.
   reload and align recovery discovery with RDR-025 at b040a4e6d.
 - 2026-12-31 UTC. Align checkpoint proof and ordinary reload with
   the RDR-025 proposal at 35eb2bb18.
+- 2026-12-31: Gate round 2 — PASSED (0 Critical, 0 Significant, 0 ship-blocker(s)); blob `6c3fe8ff2bec`; critique `Luciferase_rdr/026-gate-critique-2026-12-31-r2`.
