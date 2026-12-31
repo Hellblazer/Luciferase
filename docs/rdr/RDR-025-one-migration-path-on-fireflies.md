@@ -3678,13 +3678,25 @@ the last complete one gets its `result.pb`, and what is newer than that, not
 open, and not newer than the last mark that has opened in its maps is deleted as
 refused. A folder of a mark that its maps have not reached is left alone until
 they reach it. A folder without `result.pb` of a mark older than the last
-complete one is cleared and gets no result, since the maps no longer say how
-that mark ended (as the model has it). A refused mark followed by another mark,
+complete one is kept aside and not cleared, changed on 2026-12-31 after the
+review of RDR-027's author. The maps no longer say how that mark ended, and a
+missing decision proves neither a refusal nor a complete save. The course that
+shows it: A and B prepare mark 1, B publishes, A crashes before it writes the
+result, and a host H writes its `result.pb` for mark 1. C and D complete mark
+2. A starts again from a checkpoint that knows mark 2 only. If A clears its
+prepared mark 1 and the disks of B, C and D are then lost, no world can be
+loaded, although A's prepared file and H's result together were a save. So the
+folder stays until one of three things: the node's list of saves (below) or a
+`result.pb` of another node gives the decision, checked against the load, the
+mark and the checksum of the manifest, and the folder is then finished or
+deleted by it; or the rule of retention lets it go, which needs a newer whole
+save read back on this node. The model of publication clears such a folder and
+has to be changed with this. A refused mark followed by another mark,
 with a holder that starts again and still has the folder, holds in two complete
 model runs with two nodes, two marks and one crash: `E_replay0`, 193,264 states,
 in which the first mark is refused at once or because its holder ended, and
-`E_replay`, 2,413,658 states, which adds a node's own refusal. Without this limit a holder that starts again
-and reads the log from an older checkpoint calls a complete save refused, writes
+`E_replay`, 2,413,658 states, which adds a node's own refusal. Without this
+limit a holder that starts again and reads the log from an older checkpoint calls a complete save refused, writes
 that in `result.pb` and deletes the files (model run `Bad_readsAhead`,
 `publish.md` 318e62bd). A node with a checkpoint from after a mark counts as
 having reached it, so messages with the number of that mark are free.
@@ -3845,7 +3857,7 @@ too.
 | The checksums of the manifest and of its files, and the counts | The same, as built | Refused as damaged |
 | Each entity once, in a region of the save, with a valid identifier; each region once | The same, as built | Refused |
 | The checksum is that of the plan, and that of `loads` in the log | At the start of a node, as built | The node does not start |
-| The folder that the save comes from holds a newer complete one | `prepare` | A warning. An older save may be meant |
+| The folder that the save comes from, or the list of saves of a node, names a newer complete one | `prepare` | Refused unless the operator names the older save (proposed under "The list of saves"; as built, a warning) |
 | A message or a backup has another number of the load | While the world runs | It is dropped and counted |
 | No save is given after a stop of all nodes | At the start | Refused (proposed under "Restart") |
 
@@ -3868,6 +3880,39 @@ to direct handover, for which the owner has decided that only a save does it
   was stopped with. A holder deletes none before its newest one has been read
   back and found whole. The holders can change from mark to mark, so the twelve
   are counted on each node.
+- A prepared file is guarded like a published one. A folder that is kept aside
+  without a decision goes only when this node has read back a newer whole save,
+  and it is reported while it is there. A node that has no room for it reports
+  that and deletes nothing undecided.
+
+*The list of saves, and finding the newest after a stop of all nodes.* Proposed
+here on 2026-12-31, after the same review, and neither modelled nor built.
+Every node, holder or not, keeps a small file `saves.pb` in the root of its
+saves. When it applies the entry that opens a mark it adds the load, the mark
+and the two holders, and when it applies the entry that ends the mark, the
+result and the checksum. The entries come from the log, so all nodes that got
+that far have the same ones, and the file is written with `SafeFiles.replace`.
+An entry is a few dozen bytes and stays for the life of the load, so the list
+outlives the folders, the change of holders from mark to mark, and the maps,
+which keep only the last complete mark and the open one. A node that starts
+again from a checkpoint gets no entries for the marks it skipped; its list has
+a gap there and says so.
+
+After a stop of all nodes `prepare` does not take the newest folder of the node
+it runs on. It is given the nodes of the world, reads the list of each that it
+reaches, and looks on the holders named there, the earlier ones too, for whole
+files, prepared files, results and parts. A candidate counts if a result says
+*complete* and a file has that checksum. Candidates are ranked by the number of
+the mark within one load; numbers of loads have no order. It reports the nodes
+it did not reach, gaps in the lists, results that contradict each other, and
+every mark that a list calls complete and for which no whole file was found.
+If a node was not reached, or such a newer mark exists, it does not go back to
+an older save by itself: the operator names the older save, and the plan
+records that an older one was chosen. A save chosen on purpose from the past
+is the same request. The restart stays the operator's.
+
+Open in this: what `prepare` does when the lists themselves are lost with the
+disks, beyond reporting it, and how long a list may grow.
 
 What changes, class by class. A new `format` of the log, 7 at the earliest,
 covers the first five rows. As built is what was read in the code above.
