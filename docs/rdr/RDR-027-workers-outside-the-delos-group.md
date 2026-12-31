@@ -373,9 +373,12 @@ A live lease does not limit the age of a backup.
   reduced protection until the new pair confirms. Strict publication
   has a separate transition below.
 
-Each named keeper run must retain the last confirmed image until the log confirms
-its successor, even without a configuration change. Receiving or
-acknowledging a newer image cannot retire the old one. This requires
+**Keeper retention (erratum, 2026-12-31).** Each named keeper run must
+retain the last confirmed image and every later image it has acknowledged.
+It may drop an image only when the log confirms a newer one for that run,
+even if the keeper configuration is unchanged. If n is confirmed and the
+keeper acknowledges n+1, receiving n+2 cannot retire either n or n+1.
+The log may still confirm n+1 alone. This requires
 changing `Backups`, which currently replaces the previous image on
 receipt. Today's `BackupRecord` in `ownership.proto` contains only tick
 and height. Naming the set in the confirmation changes the log format.
