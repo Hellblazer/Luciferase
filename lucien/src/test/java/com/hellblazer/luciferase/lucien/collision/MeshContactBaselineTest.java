@@ -6,11 +6,11 @@ import com.hellblazer.luciferase.lucien.collision.MeshContactGrader.Fate;
 import com.hellblazer.luciferase.lucien.collision.MeshContactGrader.Order;
 import com.hellblazer.luciferase.lucien.collision.MeshContactGrader.Rule;
 import com.hellblazer.luciferase.lucien.collision.MeshContactGrader.Score;
-import com.hellblazer.luciferase.lucien.collision.MeshContactScenes.Kind;
 import com.hellblazer.luciferase.lucien.collision.MeshContactScenes.Model;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 
 import javax.vecmath.Point3f;
@@ -21,6 +21,7 @@ import java.io.InputStreamReader;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Objects;
@@ -30,6 +31,7 @@ import java.util.TreeMap;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -50,42 +52,48 @@ class MeshContactBaselineTest {
     private static final Set<String> BY_SUB  = Set.of("floor and solids", "damaged solids", "past its middle");
     private static final String      INDICES = "past its middle";
 
-    static Stream<String> kinds() {
-        return MeshContactScenes.KINDS.stream().map(Kind::name);
+    /** One case for each kind, order and shift, so that no case comes near the hang guard on a slow machine. */
+    static Stream<Arguments> cases() {
+        return MeshContactScenes.KINDS.stream()
+                                      .flatMap(kind -> Arrays.stream(Order.values())
+                                                             .flatMap(order -> Arrays.stream(SHIFTS)
+                                                                                     .mapToObj(shift -> Arguments.of(
+                                                                                     kind.name(), order, shift))));
     }
 
     @ParameterizedTest
-    @MethodSource("kinds")
-    void mainScoresAsRecorded(String name) {
+    @MethodSource("cases")
+    void mainScoresAsRecorded(String name, Order order, int shift) {
         var kind = MeshContactScenes.KINDS.stream().filter(k -> k.name().equals(name)).findFirst().orElseThrow();
         var rows = new ArrayList<String>();
-        for (var order : Order.values()) {
-            var rule = order.of(MainMeshContact::meshVsMesh);
-            var orderName = order == Order.BODY_FIRST ? "body first" : "obstacle first";
-            for (var shift : SHIFTS) {
-                var scores = new TreeMap<String, Score>();
-                var right = new LinkedHashMap<String, List<String>>();
-                for (var index = 0; index < kind.count(); index++) {
-                    var scene = kind.scene(shift, index);
-                    var sub = BY_SUB.contains(name) ? scene.kind() : "all";
-                    var outcome = MeshContactGrader.grade(scene, kind.seed(shift, index), rule,
-                                                          scores.computeIfAbsent(sub, s -> new Score()));
-                    if (name.equals(INDICES)) {
-                        var of = right.computeIfAbsent(sub, s -> new ArrayList<>());
-                        if (outcome.fate() == Fate.RIGHT) {
-                            of.add(Integer.toString(index));
-                        }
-                    }
+        var rule = order.of(MainMeshContact::meshVsMesh);
+        var orderName = order == Order.BODY_FIRST ? "body first" : "obstacle first";
+        var scores = new TreeMap<String, Score>();
+        var right = new LinkedHashMap<String, List<String>>();
+        for (var index = 0; index < kind.count(); index++) {
+            var scene = kind.scene(shift, index);
+            var sub = BY_SUB.contains(name) ? scene.kind() : "all";
+            var outcome = MeshContactGrader.grade(scene, kind.seed(shift, index), rule,
+                                                  scores.computeIfAbsent(sub, s -> new Score()));
+            if (name.equals(INDICES)) {
+                var of = right.computeIfAbsent(sub, s -> new ArrayList<>());
+                if (outcome.fate() == Fate.RIGHT) {
+                    of.add(Integer.toString(index));
                 }
-                scores.forEach((sub, score) -> rows.add(String.join("\t", name, sub, orderName, "" + shift,
-                                                                    score.row().replace(' ', '\t'))));
-                right.forEach((sub, indices) -> rows.add(String.join("\t", name, "right " + sub, orderName,
-                                                                     "" + shift, String.join(",", indices))));
             }
         }
+        scores.forEach((sub, score) -> rows.add(String.join("\t", name, sub, orderName, "" + shift,
+                                                            score.row().replace(' ', '\t'))));
+        right.forEach((sub, indices) -> rows.add(String.join("\t", name, "right " + sub, orderName, "" + shift,
+                                                             String.join(",", indices))));
         rows.forEach(System.out::println);
 
-        assertEquals(String.join("\n", recorded(name + "\t")), String.join("\n", rows),
+        var recorded = recorded(name + "\t").stream().filter(line -> {
+            var fields = line.split("\t");
+            return fields[2].equals(orderName) && fields[3].equals("" + shift);
+        }).toList();
+        assertFalse(recorded.isEmpty(), "nothing is recorded for " + name + ", " + orderName + ", shift " + shift);
+        assertEquals(String.join("\n", recorded), String.join("\n", rows),
                      "columns: kind sub-kind order shift " + Score.COLUMNS);
     }
 
