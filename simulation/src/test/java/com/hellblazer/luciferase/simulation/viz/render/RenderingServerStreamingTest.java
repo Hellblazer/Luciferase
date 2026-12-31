@@ -110,17 +110,28 @@ class RenderingServerStreamingTest {
 
     @AfterEach
     void tearDown() throws Exception {
-        // Close all WebSocket connections
-        for (var ws : webSockets) {
-            if (!ws.isOutputClosed()) {
-                ws.sendClose(WebSocket.NORMAL_CLOSURE, "Test complete").get(1, TimeUnit.SECONDS);
+        try {
+            // Close all WebSocket connections
+            for (var ws : webSockets) {
+                if (ws.isOutputClosed()) {
+                    continue;
+                }
+                try {
+                    ws.sendClose(WebSocket.NORMAL_CLOSURE, "Test complete").get(1, TimeUnit.SECONDS);
+                } catch (ExecutionException e) {
+                    // The client answers a close from the server by itself, and that answer can go out between
+                    // the check above and this call. Only then may the close fail.
+                    if (!ws.isOutputClosed()) {
+                        throw e;
+                    }
+                }
             }
-        }
-        webSockets.clear();
-
-        // Stop server
-        if (server != null) {
-            server.close();
+            webSockets.clear();
+        } finally {
+            // Stop server, also when a close above failed, so it does not run on under the next test
+            if (server != null) {
+                server.close();
+            }
         }
     }
 
