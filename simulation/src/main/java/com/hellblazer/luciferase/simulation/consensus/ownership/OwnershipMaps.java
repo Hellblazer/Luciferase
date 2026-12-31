@@ -472,7 +472,7 @@ public final class OwnershipMaps {
      * How many keepers a backup of {@code node} has to name: {@link Backups#KEEPERS}, or all the other nodes that have
      * an open run and are no padding members, if those are fewer. A node counts until the log has ended its run. What
      * is counted is open runs: a node that the seed places and that has not opened a run is not counted, else a world
-     * one of whose nodes never starts would confirm no backup, since a node without a run cannot be put out.
+     * of three, one of whose nodes never starts, would confirm no backup, since a node without a run cannot be put out.
      */
     private long keepersWanted(Digest node) {
         return Math.min(Backups.KEEPERS, ownership.nodes()
