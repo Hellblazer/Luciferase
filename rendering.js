@@ -75,6 +75,22 @@ function windowView(figure) {
     figure.querySelector("output").textContent = state;
     slider.setAttribute("aria-valuetext", slider.value + "% · " + state);
   }
+  // Measure the drag in each SVG's own coordinates, even at tablet zoom.
+  for (const target of figure.querySelectorAll('.target, .camera-target')) {
+    const x = e => new DOMPoint(e.clientX, e.clientY)
+      .matrixTransform(target.ownerSVGElement.getScreenCTM().inverse()).x;
+    let start;
+    target.onpointerdown = e => {
+      if (!e.isPrimary || e.button !== 0) return;
+      start = x(e) - slider.valueAsNumber * 1.2;
+      target.setPointerCapture(e.pointerId);
+    };
+    target.onpointermove = e => {
+      if (!e.isPrimary || !target.hasPointerCapture(e.pointerId)) return;
+      slider.value = Math.round((x(e) - start) / 1.2);
+      draw();
+    };
+  }
   slider.addEventListener("input", draw);
   figure.querySelector("button").addEventListener("click", () => { slider.value = 0; draw(); });
   figure.querySelector(".sight-controls").hidden = false;

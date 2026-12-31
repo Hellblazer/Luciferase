@@ -88,3 +88,5 @@
 .sequence .handoff-path { fill:none; stroke:var(--teal); stroke-width:3; stroke-dasharray:5 4 }
 .sequence .record { fill:var(--rust); stroke:var(--paper); stroke-width:2 }
 @media print { .sequence .scenario { display:none!important } }
+/* A selected frame and its explanation must agree immediately. */
+.sequence.manual :is(.moving,.token,.copy,.present) { transition:none }

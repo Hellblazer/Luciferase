@@ -28,6 +28,7 @@
       text(root, ".phase", `Step ${step+1} of ${end+1}`);
       text(root, "h3", title);
       text(root, ".note", note);
+      root.classList.toggle("manual", !timer);
       render(step);
       if (!timer || step === end) pause();
     }

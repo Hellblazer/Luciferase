@@ -71,3 +71,14 @@
 @media print {
   .sight-controls, #trace .flight-controls { display: none; }
 }
+#window :is(.target,.camera-target) { touch-action:none; cursor:grab }
+#window :is(.target,.camera-target):active { cursor:grabbing }
+#window .target { stroke-width:12; stroke-opacity:0; pointer-events:all }
+@media (orientation:landscape) and (max-height:900px) {
+  #trace { padding-block:.5rem; scroll-margin-top:0 }
+  #trace .flight-key { margin-block:.35rem; line-height:1.25 }
+  #trace .volume { max-width:min(17rem,31dvh); margin-block:.3rem }
+  #trace .slices svg:not(.volume) { max-width:min(19rem,33dvh) }
+}
+/* Browsers negotiate touch scrolling on the outer SVG viewport. */
+#window svg:has(.target,.camera-target) { touch-action:pan-y pinch-zoom }

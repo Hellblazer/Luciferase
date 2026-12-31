@@ -8,13 +8,13 @@
 <link rel="stylesheet" href="site.css">
 <link rel="stylesheet" href="guide.css">
 
-<link rel="stylesheet" href="sequence.css">
-<link rel="stylesheet" href="prey.css">
+<link rel="stylesheet" href="sequence.css?v=tablet1">
+<link rel="stylesheet" href="prey.css?v=tablet1">
 <script defer src="guide-data.js"></script>
-<script defer src="sequence.js"></script>
+<script defer src="sequence.js?v=tablet1"></script>
 <script defer src="prey.js"></script>
 <script defer src="motion-data.js"></script>
-<script defer src="motion.js"></script>
+<script defer src="motion.js?v=tablet1"></script>
 </head>
 <body>
 <a class="skip" href="#main">Skip to content</a>
@@ -189,7 +189,7 @@
 <p>Four hunters and 17 prey share a cube divided into six tetrahedra. A hollow mark is a ghost. It lets a hunter track prey across a face while the neighboring cell still moves that prey.</p>
 <div id="run">
 <figure class="sequence" id="run-view" hidden>
-<div class="run-heading"><strong>Two hunts across six cells</strong> <span>Hollow marks let animals sense neighbors across a boundary.</span></div>
+<div class="run-heading"><strong>Two hunts across six cells</strong> <span>Hollow marks let animals sense neighbors across a boundary.</span><button type="button" data-expand>Full screen</button></div>
 <div class="controls toolbar">
 <button type="button" data-play>Play</button>
 <button type="button" data-prev aria-label="Previous tick">←</button>
@@ -212,7 +212,7 @@
 <label>Rotate <input type="range" min="-180" max="180" value="-68" data-angle></label>
 </div>
 <div class="small-key"><strong data-caption></strong><br>▲ Hunter &nbsp; ● Prey &nbsp; △ ○ Ghosts</div>
-<canvas role="img" aria-label="World and local records"></canvas>
+<div class="scene"><canvas role="img" aria-label="World and local records"></canvas></div>
 <p data-reading></p>
 <details class="senses"><summary data-senses>Which animals are in range?</summary>
 <dl><dt>In the same cell</dt><dd data-nearby></dd><dt>Across a boundary</dt><dd data-far></dd></dl>
@@ -225,7 +225,7 @@
 <p><strong>Hunter 12 and prey 16.</strong> Choose Second pursuit. The hunter senses prey 16 on tick 370. On tick 376 the hunter picks prey 16 in T3. The hunter changes cells on tick 379. Its new owner T4 receives a copy of the same prey. At tick 381 the gap closes to 12 units, inside the 13.5-unit strike distance. The prey is still in T3. On the next tick its record and copies are gone. The population falls to 19.</p>
 <h3>Watch ownership change</h3>
 <p>Choose tick 290 and step forward once. Hunter 12 crosses the face where <em>x = z</em>. T5 takes over and T0 holds a ghost. Three ticks later the hunter returns. At tick 331 it leaves T0 again. This time T0 has no animals left to request a copy.</p>
-<p>Choose an event beside the arrows to jump to the sighting, chase or catch. The crossing button follows the selected animal and can skip a catch. Automatic inspection follows the selected animal’s owner. For hunter 12 it stays on T0 from tick 249 through 338 so you can watch the return crossing. Choose any cell to keep it in view. Hiding ghosts filters the records shown here. Decisions still come from the original run.</p>
+<p>Tap Full screen to keep the controls and both views together. Choose an event beside the arrows to jump to the sighting, chase or catch. The crossing button follows the selected animal and can skip a catch. Automatic inspection follows the selected animal’s owner. For hunter 12 it stays on T0 from tick 249 through 338 so you can watch the return crossing. Choose any cell to keep it in view. Hiding ghosts filters the records shown here. Decisions still come from the original run.</p>
 <p>The dashed circle projects the sensing sphere onto the page. A point can look close in projection and still be far away in depth. The black tick on the distance bar shows the gap in three dimensions. Orange marks strike range. Bright animals in the world view are in the selected animal’s query, which limits a prey’s schoolmates to its nearest seven. The orange line connects hunter and target.</p>
 <p>Each frame shows the records at the start of a 50 ms tick, including the copies exchanged for that tick. A move changes the owner in the next snapshot. In this simulation the new position determines ownership directly. The <a href="simulation.html#crossing">square grid</a> uses a different rule and waits until a bird has flown farther past the edge.</p>
 <p>The <a href="sources.html#hunts">480 snapshots and both catches</a> come from one Java run with seed 42. The <a href="predator-prey.mp4">captioned film</a> slows down around the return crossing.</p>

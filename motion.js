@@ -106,7 +106,7 @@
     }
     if(other)return animalName(n)+(other[1]?' is pursued by hunter ':' is chasing prey ')+other[0]+'.';
     if(follow.value==="auto"){
-      if(t===0)return 'The world is on the left. One cell’s records are on the right.';
+      if(t===0)return 'Compare the whole world with one cell’s records.';
       if(t<50)return 'Hollow marks let a hunter sense prey in another cell.';
       if(t<100)return 'The dashed circle shows hunter 18’s sensing range.';
       if(t<153)return 'A hunter can sense several prey before choosing one.';
@@ -119,7 +119,7 @@
       if(t>=391&&t<440)return 'T4 could continue the hunt because T3 sent a copy.';
       if(t>=440)return 'Two catches. Fifteen prey and four hunters remain.';
     }
-    return animalName(n)+' senses '+remote.length+' animals in other cells.';
+    return animalName(n)+' senses '+remote.length+(remote.length===1?' animal in another cell.':' animals in other cells.');
   }
   const edges = new Map();
   for (const cell of cells) for (let j=0;j<4;j++) for (let k=0;k<j;k++) {
@@ -150,7 +150,7 @@
   function draw(index,wide=false) {
     i=index;
     const id=subject(i), cell=inspector(i,id);
-    const narrow=!wide && root.clientWidth<700;
+    const narrow=!wide && root.clientWidth<590;
     const width=narrow?560:1120,height=narrow?1080:640;
     layoutWidth=width;layoutHeight=height;hits=[];
     const scale=wide?1.5:Math.min(2,window.devicePixelRatio||1);
@@ -324,12 +324,14 @@
     get('[data-cross]').textContent=who+'’s next crossing';
     get('[data-cross]').disabled=!changes.some(n=>n>i);
     if(menuId!==id){
-      menu.replaceChildren();
+      const prompt=new Option('Jump to event','');
+      prompt.disabled=true;
+      menu.replaceChildren(prompt);
       for(const [t,what] of events.get(id))menu.add(new Option((t+1)+' · '+what,t));
       menuId=id;
     }
-    menu.selectedIndex=events.get(id).findLastIndex(([t])=>t<=i);
-    const group=remote.length?' Without ghosts, '+(remote.length===seen.size?'all '+seen.size:remote.length+' of '+seen.size)+' neighbors in this query would be missing.':'';
+    menu.selectedIndex=1+events.get(id).findIndex(([t])=>t===i);
+    const group=remote.length===1&&seen.size===1?' Without ghosts, this neighbor would be missing.':remote.length?' Without ghosts, '+(remote.length===seen.size?'all '+seen.size:remote.length+' of '+seen.size)+' neighbors in this query would be missing.':'';
     const relation=quarry?' '+animalName(partner)+' is in T'+quarry[2]+'. The gap is '+dist(focus,quarry).toFixed(1)+' units.':'';
     const hint=hidden?' Hiding copies changes the view only.':'';
     get('[data-reading]').textContent=msg+relation+group+hint;
@@ -396,6 +398,48 @@
     else if(y>=layoutHeight-74)seek(Math.round((x-14)*end/(layoutWidth-28)));
   };
   document.addEventListener('visibilitychange',()=>{if(document.hidden)pause();});
+  // Keep the same canvas, selection and playback clock in either presentation.
+  // The modal also fills the viewport when native full screen is unavailable.
+  const host=root.parentElement, expand=get('[data-expand]');
+  const viewer=document.createElement('dialog');
+  viewer.className='hunt-viewer';
+  viewer.setAttribute('aria-label','Two hunts across six cells');
+  document.body.append(viewer);
+  function restore(){
+    if(!viewer.open)return;
+    viewer.close();
+    host.append(root);
+    expand.textContent='Full screen';
+    draw(i);
+    expand.focus({preventScroll:true});
+    host.scrollIntoView({block:'nearest'});
+  }
+  function nativeView(){
+    return (document.fullscreenElement || document.webkitFullscreenElement)===root;
+  }
+  function exit(){
+    if(nativeView()) (document.exitFullscreen || document.webkitExitFullscreen).call(document);
+    else restore();
+  }
+  viewer.oncancel=e=>{e.preventDefault();exit();};
+  for(const event of ['fullscreenchange','webkitfullscreenchange']){
+    document.addEventListener(event,()=>{
+      if(viewer.open && !nativeView())restore();
+    });
+  }
+  expand.onclick=async()=>{
+    if(viewer.open)return exit();
+    viewer.append(root);
+    expand.textContent='Exit full screen';
+    viewer.showModal();
+    expand.focus({preventScroll:true});
+    draw(i);
+    const request=root.requestFullscreen || root.webkitRequestFullscreen;
+    if(request){
+      try { await request.call(root); }
+      catch { /* Keep the modal open if the browser declines. */ }
+    }
+  };
   window.addEventListener('resize',()=>draw(i));
   root.hidden=false;
   draw(0);
