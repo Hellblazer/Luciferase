@@ -2556,9 +2556,8 @@ stands: an entry with an old epoch is skipped.
 How a region moves between living nodes under direct handover is open. RDR-027's
 draft leaves moves, splits and joins of live regions unresolved and starts with
 fixed regions ("Failure comparison and shared rules"). What follows here, with
-its conditions, is a proposal of this document. It awaits a model, and the work
-on that model has already found gaps in it. Nothing is to be built from it
-before a model holds.
+its conditions, is a proposal of this document. It awaits a model. Nothing is
+to be built from it before a model holds.
 
 - *Step 1.* While a border is closed, each crossing of it is a handover, also
   between two regions of one machine. This is proposed here, and RDR-027's draft
@@ -3965,8 +3964,8 @@ unconfirmed arrival and then fails. For a region that moves with unsettled
 handovers it also covers that the receiver takes no handover before it holds the
 region's numbers and lists, and that after a death of the giving machine the
 nodes that report refuse the old epoch of the moved region. RDR-027's draft
-takes fixed regions first, so the moves come last; the rules for them have gaps
-("Moving a region").
+takes fixed regions first, so the moves come last; the rules for them are not
+modelled ("Moving a region").
 
 What the owner is still asked:
 
