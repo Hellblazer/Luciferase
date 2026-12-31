@@ -57,15 +57,24 @@ region whose node fails before its next backup is confirmed.** They wait, but th
 report to others. A region that waits is in no new backup, so its old keepers are not
 replaced: if they fail one after the other and then its host does, it is lost as well.
 
+**Both rules for stopped regions here are a first form.** For the node code two others
+are chosen, and they are not built in here:
+
+- A region starts without the report of a stopped one if its node had read the
+  confirmation of that one's last confirmed backup when its own backup was made. So it
+  waits only if the stopped region confirmed another backup after that. This holds only
+  with the wait inside a node.
+- A stopped region starts again only when an operator decides it, and only from its last
+  confirmed backup. From a later one an entity could run twice.
+
 **Not here:**
 
 - world saves, strict regions, moves of regions, and handovers inside a node without
   the wait or without a number
 - a later backup than the confirmed one at a takeover
 - what people can decide about a region that waits for the report of a stopped one, and
-  the start of a stopped region whose backup turns up after all. The common position has
-  it start by itself then, and here it stays stopped. What others owe to it is
-  kept, but nobody sends it or takes it back
+  the start of a stopped region by an operator. Here it stays stopped. What others owe
+  to it is kept, but nobody sends it or takes it back
 - nodes that come in later. One that starts again counts as another node
 - seals of old streams and maps from old slots to new ones, a record of outcomes for
   each handover beside the closed slots, reports of buffered messages and of retired

@@ -58,7 +58,7 @@ final class DirectNode<S> {
         KNOWS_CROSSINGS_AGAIN,
         /** A region that was taken over runs only once all others have reported. */
         WAITS_FOR_ALL_REPORTS,
-        /** A stopped region is done without only if the backup is from after its node had read that. */
+        /** A stopped region is done without only if the backup is from after its node had read that. The node code gets a narrower rule. */
         EXCUSES_ONLY_THE_STOPPED_BEFORE_THE_BACKUP,
         /** What others have, and no confirmed backup of theirs, is owed to them again. */
         OWES_WHAT_IS_REPORTED,
