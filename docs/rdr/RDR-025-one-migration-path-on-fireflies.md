@@ -760,7 +760,9 @@ following:
   run, for regions that the old one still has ("When a machine dies", *The right
   run*). There the rule means that a takeover takes nothing that the named run
   does not have. In the pure logic a node cannot come back while it has regions,
-  so an entry for an earlier run has nothing left to do and is refused.
+  so once the entry of a takeover names the run, one for an earlier run has
+  nothing left to do and can be refused. At `12488d8a` it names no run and is
+  applied, as the second course shows.
 - *What a keeper holds.* A keeper keeps the confirmed backup, and beside it
   every later one that it has answered for, until a later one is confirmed; it
   drops a backup only when the log has confirmed a newer one. The pure logic
@@ -776,8 +778,9 @@ following:
   newer one that it receives or answers for does not end that. It does not say
   what becomes of later ones that the keeper has answered for. A keeper built
   from that sentence alone could drop n+1. The two texts do not contradict each
-  other, but the longer rule has to be taken into RDR-027 or the difference
-  settled in another way. Other tests from the review of RDR-027: a keeper that
+  other. RDR-027 is accepted, and its text changes only by an erratum that the
+  owner approves; until then the longer rule stands here and in the plan for
+  the node, and the difference is open. Other tests from the review of RDR-027: a keeper that
   comes back is asked at once and is named again only after a fresh answer; when
   a keeper's run ends before the confirmation, the earlier base is unchanged.
 - *How much a keeper holds* is open. While the log confirms nothing, a node goes
@@ -2915,9 +2918,26 @@ The benchmark has no gRPC and no simulation in it. The step that matters is the
 one to the log, so regions that exchange many entities belong on one machine.
 
 Amended on 2026-12-31 (D4): between machines a crossing no longer uses the log.
-Its time is that of the message, and it has not been measured between two
-machines. A measured crossing between two machines is a condition for merging
-the code of the node. The advice stands for the traffic and for ghosts.
+Its time is that of the message. A measured crossing between two machines is a
+condition for merging the code of the node. It was measured on 2026-12-31
+(luciferase.net, `RESULT.md`, sha256 begins 99f0c635, not in this repository):
+156,868 direct crossings between five rented machines in seven runs, with test
+code on the node program and not the code of the node, none lost or doubled,
+also with one machine cut off for 5 s four times. In one data centre the pause
+from the stop to the first step on the other machine was 31 to 34 ms at the
+median, 68 to 85 at the 95th percentile and 114 to 195 at the 99th; 77 to 88%
+were under one tick of 50 ms and 96 to 98% under two, and the message with its
+answer was under one tick for 94 to 97%. About 25 ms of the median is the wait
+for the next tick of the receiver. The path through the log, in the same runs,
+took 68 to 71 ms at the median, 229 to 237 at the 95th percentile and 918 to
+1,175 at the 99th; the two pauses were not taken in the same way. With 80 ms
+between the machines 6% of the pauses were under one tick, and the median was
+109 ms against 525 through the log. The workload had the tick and the 300
+bytes of the prototype, the order of design B, random targets at a fixed rate,
+and no splits or joins; the machines had two shared cores at about 70%. No
+machine died, so nothing is measured for a crossing during a takeover.
+Whether this meets RDR-027's assumption A6 ("less than one tick in the
+prototype workload") is put to the owner and not decided. The advice stands for the traffic and for ghosts.
 
 ##### Each machine gets a stretch of the curve
 
