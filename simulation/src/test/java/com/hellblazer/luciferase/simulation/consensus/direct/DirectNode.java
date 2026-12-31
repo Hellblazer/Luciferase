@@ -534,18 +534,19 @@ final class DirectNode<S> {
     }
 
     /**
-     * A backup that was {@link #wanted}. Only the confirmed one is used, never a later one. A region whose stop this node has
-     * asked for doesn't take it. This node keeps it for others too.
+     * A backup that was {@link #wanted}. Only the confirmed one is used, never a later one. This node keeps it, for others too. A
+     * region whose stop this node has asked for doesn't take it. If the log refuses the stop, it is still wanted, and is here.
      */
     void restore(NodeImage<S> image) {
         if (!image.world().equals(directory.world())) {
             return;
         }
         for (var r : regions.values()) {
-            if (r.base == null && !r.runs && directory.base(r.id).image().equals(image.name())
-                && (!asked.containsKey(r.id) || leftOut.contains(Rule.WAITS_FOR_THE_ANSWER_TO_A_STOP))) {
-                r.restore(image.regions().get(r.id), image.bases());
+            if (r.base == null && !r.runs && directory.base(r.id).image().equals(image.name())) {
                 kept.put(image.name(), image);
+                if (!asked.containsKey(r.id) || leftOut.contains(Rule.WAITS_FOR_THE_ANSWER_TO_A_STOP)) {
+                    r.restore(image.regions().get(r.id), image.bases());
+                }
             }
         }
     }
@@ -556,8 +557,9 @@ final class DirectNode<S> {
     }
 
     /**
-     * The request to stop a region whose backup counts as lost, to be submitted once. As long as this node has not read what
-     * the log decided, there is no other for the region. If the log refuses it, all have to be asked again.
+     * The request to stop a region whose backup counts as lost. Until this node has read what the log decided, there is no other
+     * for the region, and the caller submits this same one again if it may have got lost. If the log refuses it, all have to be
+     * asked again.
      */
     Optional<Stop> askToStop(int region) {
         var r = regions.get(region);
@@ -574,7 +576,7 @@ final class DirectNode<S> {
         return Optional.of(stop);
     }
 
-    /** Whether the region runs here or at least has its backup. */
+    /** Whether the region runs here, or has its backup, or never had one and so needs none to begin. */
     boolean has(int region) {
         var r = regions.get(region);
         return r != null && (r.runs || r.base != null);

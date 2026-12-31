@@ -57,7 +57,7 @@ sealed interface LogEntry {
     /**
      * An operator has decided that a stopped region starts again. It gets a new epoch and this host, which looks for the
      * backup and waits for reports as after a takeover. Refused unless the region is stopped with just this epoch and this
-     * backup, so that an entry that comes twice or late does nothing.
+     * backup. So it counts once, and never for a later stop. One that comes before the stop is refused, and can be submitted again.
      */
     record StartAgain(int region, long epoch, ImageName base, int host) implements LogEntry {
     }

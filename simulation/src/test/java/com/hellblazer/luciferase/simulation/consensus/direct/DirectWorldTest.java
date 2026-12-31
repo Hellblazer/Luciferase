@@ -160,7 +160,6 @@ class DirectWorldTest {
     void whatNeverWentToAStoppedRegionIsNotLostWithAnOperator() {
         int stops = 0;
         int withACopy = 0;
-        int refused = 0;
         int again = 0;
         int whole = 0;
         for (long seed = 0; seed < SEEDS; seed++) {
@@ -168,7 +167,6 @@ class DirectWorldTest {
                 var world = runWithAnOperator(seed, 1 + (int) (seed % 2), Set.of());
                 stops += world.stops;
                 withACopy += world.stopsWithACopy;
-                refused += world.stopsRefused;
                 again += world.startedAgain;
                 whole += world.startedAgain > 0 && world.head.stopped().isEmpty() ? 1 : 0;
             } catch (DirectWorld.Fault | IllegalStateException e) {
@@ -177,7 +175,6 @@ class DirectWorldTest {
         }
         assertTrue(stops > SEEDS / 4, "only " + stops + " regions stopped");
         assertTrue(withACopy > SEEDS / 20, "only " + withACopy + " of them although somebody had the backup");
-        assertTrue(refused > SEEDS / 100, "only " + refused + " stops refused when they first came");
         assertTrue(again > SEEDS / 20, "only " + again + " regions started again");
         assertTrue(whole > SEEDS / 40, "only " + whole + " worlds in which all regions ran in the end");
     }
@@ -196,7 +193,38 @@ class DirectWorldTest {
             }
         }
         assertTrue(withoutBackup > SEEDS / 10, "only " + withoutBackup + " regions taken over before they had a backup");
-        assertTrue(crossings > SEEDS, "only " + crossings + " crossings");
+        assertTrue(crossings > 5 * SEEDS, "only " + crossings + " crossings");
+    }
+
+    /** An operator, nodes that come back, and regions that have no backup at the start, all in the same worlds. */
+    @Test
+    void whatNeverWentToAStoppedRegionIsNotLostWithAllOfThis() {
+        int stops = 0;
+        int refused = 0;
+        int again = 0;
+        int returns = 0;
+        int withoutBackup = 0;
+        for (long seed = 0; seed < SEEDS; seed++) {
+            try {
+                var world = new DirectWorld(5, 2, 1 + (int) (seed % 2), seed, Set.of(), true, true);
+                world.beginWithSomeBackups();
+                world.run(1_500, 4, 4);
+                world.settle();
+                world.checkSettled();
+                stops += world.stops;
+                refused += world.stopsRefused;
+                again += world.startedAgain;
+                returns += world.returns;
+                withoutBackup += world.withoutBackup;
+            } catch (DirectWorld.Fault | IllegalStateException e) {
+                throw new AssertionError("seed " + seed + ": " + e.getMessage(), e);
+            }
+        }
+        assertTrue(stops > SEEDS, "only " + stops + " regions stopped");
+        assertTrue(refused > SEEDS / 10, "only " + refused + " stops refused when they first came");
+        assertTrue(again > SEEDS / 10, "only " + again + " regions started again");
+        assertTrue(returns > SEEDS, "only " + returns + " nodes came back");
+        assertTrue(withoutBackup > SEEDS, "only " + withoutBackup + " regions taken over before they had a backup");
     }
 
     /** The same worlds find a fault as soon as any one of the rules is left out. */
