@@ -1,0 +1,54 @@
+/*
+ * Copyright (C) 2026 Hal Hildebrand. All rights reserved.
+ *
+ * This file is part of the Luciferase.
+ *
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ */
+package com.hellblazer.luciferase.simulation.consensus.direct;
+
+import java.util.Map;
+import java.util.Set;
+
+/**
+ * What the log decides. No entry is written for a crossing.
+ *
+ * @author hal.hildebrand
+ */
+sealed interface LogEntry {
+
+    /**
+     * All keepers that the backup names have it.
+     *
+     * @param epochs the regions in it, each with the epoch that it was made under
+     */
+    record Confirm(ImageName image, Set<Integer> keepers, Map<Integer, Long> epochs) implements LogEntry {
+    }
+
+    /**
+     * The lease of a node has ended, and its regions go to others. One entry names all of them, so that everybody refuses
+     * all late messages from the dead node from the same entry on.
+     */
+    record TakeOver(int dead, Map<Integer, Integer> hosts) implements LogEntry {
+    }
+
+    /**
+     * Nobody has a usable backup of these regions any more. They run nowhere, nobody sends to them, and a later takeover of
+     * another region can do without their reports, see {@link DirectNode#mayStart}. There is no way back yet.
+     * <p>
+     * Each region comes with the epoch and the backup that are given up. If either has changed before the entry has its place in
+     * the log, it is refused. The log can't know who still has a backup, nor that a new host has started a region that it has
+     * not confirmed a backup of yet. So only the host that has looked for the backup and not found it may submit this for its
+     * region, or an operator who knows that the region runs nowhere.
+     */
+    record Stop(Map<Integer, GivenUp> regions) implements LogEntry {
+    }
+
+    /** {@code base}: null if the region never had a confirmed backup. */
+    record GivenUp(long epoch, ImageName base) {
+    }
+
+    /** The node is out. Only from here on may a backup name fewer keepers than usual because of it. */
+    record PutOut(int node) implements LogEntry {
+    }
+}
