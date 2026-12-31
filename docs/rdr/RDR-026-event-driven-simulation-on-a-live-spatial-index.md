@@ -751,8 +751,9 @@ matches the load, mark and manifest checksum. An opening entry or
 prepared bytes alone prove nothing. Reject conflicts even on manual
 selection. Preserve the original proof through reload and verify the
 event payload separately. Search reachable roots even when their
-lists omit marks. If coverage cannot exclude a newer mark, require an explicit choice in
-the restart plan under the proposed policy, pending owner review.
+lists omit marks. If coverage cannot exclude a newer mark, the design
+requires the operator to name the verified save in the restart plan.
+Keep the existing command unchanged until the operator policy is approved.
 A node installing a checkpoint verified against the same log chain can write
 both proofs for the explicit last complete mark and its checksum.
 This says nothing about older marks omitted from that checkpoint.
@@ -861,7 +862,7 @@ The following choices are proposals for the owner.
 
 Each entry is a T2 record, `Luciferase_rdr/026-research-N`, or the record
 named. Marks: ✅ verified by source search or measurement here; ⚠️ documented,
-read by an agent; ❓ assumed from documents.
+based on the sources cited below.
 
 ### Key Discoveries
 
@@ -872,6 +873,11 @@ These are historical measurements. The revision starts from Luciferase
 `isCalledFromEvent()` and `controller.run(Runnable)` during setup and restore.
 Neither is assumed to order simultaneous events.
 
+- ⚠️ **Controller threads.** In 1.2.0 nonblocking events share a
+  controller thread. A blocking event parks its thread and another
+  continues the loop. Discard the early per-event thread estimate.
+  The rates below apply to the builds measured. Measure the actual
+  workload on the selected build. (Devi.java:45–47, research-5)
 - ✅ **1.1.0 (released; used by Luciferase at PR 548).** Events at
   the same time run in posting order. `Kronos.eventOf(delay, call)` returns a
   handle with `cancel()`. `controller.submit(call)` hands a call to a
@@ -935,9 +941,9 @@ Neither is assumed to order simultaneous events.
 #### E3. Established models
 
 - ⚠️ **Nearest neighbours.** Hjaltason and Samet 1999: one queue ordered by
-  distance holds tree nodes and objects; it visits the fewest nodes possible
-  and can stop when the caller has enough. No source covers an array in Morton
-  order with no tree over it. (research-9)
+  distance holds tree nodes and objects and can stop when the caller
+  has enough. This result gives no cost bound here for an array in
+  Morton order without a tree. (research-9 supersedes research-8)
 - ⚠️ **Time across regions.** Research-9 describes conservative windows
   based on the earliest possible remote influence. The previous draft used
   the reaction delay for that bound. Perception and migration invalidate
@@ -946,13 +952,9 @@ Neither is assumed to order simultaneous events.
 - ⚠️ **Events at the same time.** McGlohon and Carothers: an order that survives
   a different partition needs a tie value in each event, then the entity's id,
   then a count per entity. (research-9)
-- ❓ **Movement** has three standard forms: moves the entity schedules itself;
-  straight paths with events only at changes; predicted events cancelled when
-  stale (Lubachevsky 1991, with cell-crossing events). F4 is the second and
-  third together. A remote view of a mover is usually extrapolated (dead
-  reckoning). (research-13)
-- ❓ **DEVS** (Zeigler) names an entity's own event an internal transition and
-  a reaction an external transition. Not read in full. (research-13)
+- **Movement.** F4 chooses straight legs and invalidates predictions
+  when a leg changes. The design depends on the D2 and D3 tests.
+  The survey in research-13 supplied no evidence for their cost.
 - ⚠️ **Being told who is near** (spatial publish/subscribe, Hu 2009; continuous
   nearest-neighbour monitoring, Mouratidis et al. 2005) is the alternative to
   asking. This design asks. (research-14)
