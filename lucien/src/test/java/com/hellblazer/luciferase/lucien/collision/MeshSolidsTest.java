@@ -244,6 +244,25 @@ class MeshSolidsTest {
         assertThat(solids.solids()).isPositive();
     }
 
+    /** The budget stops what crosses itself all over, not a large mesh that is merely much cut: here, half is spare. */
+    @Test
+    void largeMeshThatIsMuchCutStaysWellWithinItsBudget() {
+        var mesh = new Mesh();
+        var r = new Random(3);
+        for (var i = 0; i < 400; i++) { // boxes packed on a small grid, welded to one another, one triangle gone
+            int x = r.nextInt(7), y = r.nextInt(7), z = r.nextInt(7);
+            mesh.box(x, y, z, x + 1 + r.nextInt(3), y + 1 + r.nextInt(3), z + 1 + r.nextInt(3));
+        }
+        mesh.triangles.remove(mesh.triangles.size() / 2);
+        var data = mesh.data();
+        var budget = Budget.forTriangles(data.getTriangleCount());
+        var solids = MeshSolids.of(data, budget);
+        assertThat(solids.fallback()).isEqualTo(MeshSolids.Fallback.NONE);
+        var limit = Budget.forTriangles(data.getTriangleCount());
+        assertThat(budget.pieces()).isPositive().isLessThan(limit.pieceLimit() / 2);
+        assertThat(budget.steps()).isPositive().isLessThan(limit.stepLimit() / 2);
+    }
+
     @Test
     void sameMeshIsTheSameWorkAndTheSameAnswers() {
         var c = SolidFixtures.further("fins-30", 7);

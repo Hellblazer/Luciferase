@@ -48,6 +48,14 @@ final class Budget {
         }
     }
 
+    long pieceLimit() {
+        return pieceLimit;
+    }
+
+    long stepLimit() {
+        return stepLimit;
+    }
+
     long pieces() {
         return pieces;
     }
