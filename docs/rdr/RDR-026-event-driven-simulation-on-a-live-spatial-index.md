@@ -235,7 +235,7 @@ border crossing as an event (D5, D6).
 
 #### Gap 6: Other parts of the simulation module are time-stepped too
 
-`SimulationBubble`'s one event is `physicsTick()`, which sleeps a fixed
+The inner event `SimulationBubble.SimulationBubbleEntity.physicsTick(EventChain)` sleeps a fixed
 interval and calls itself: a time step inside an event. The viewer, the
 camera, and save and load read the world between ticks. The node of RDR-025 is
 written as a tick. Inside the demo the tick is also the unit of things that
@@ -318,8 +318,8 @@ death record and pending reply before releasing success under D6.
 Protect consumption with the hunter's settlement before publishing its
 effects. Recover that history or block. In real time, a surviving hunter
 can retain credit while the prey's region rolls back before the strike.
-A new attempt can then win in the restored history. Attempt IDs prevent
-retries within a history, not this divergence. Report the affected
+A new attempt can then win in the restored history. Checking the attempt ID
+prevents duplicate settlement on retry within the retained history. Report the affected
 interval and exclude such runs from claims of exact settlement.
 Apply the same limit to bounded execution after a real-time fallback.
 This example illustrates the existing rollback exposure. It grants no
@@ -858,8 +858,9 @@ changes the information available to agents.
 
 **Proposed.**
 
-- Keep `SimulationBubble.physicsTick()` for the comparison path. The
-  new demo does not call it. Defer converting other users (research-20).
+- Keep the demo's `simulation.tick()` as the comparison baseline.
+  Defer converting the separate `SimulationBubbleEntity.physicsTick(EventChain)`
+  path and its callers (research-21).
 - `tick()`, the frozen copy of the bubble and the per-tick neighbour index stop
   being used by the demo once the event-driven path passes its tests. What
   becomes of each class is the owner's decision, part by part.
@@ -1035,7 +1036,7 @@ Neither is assumed to order simultaneous events.
 
 ### Critical Assumptions
 
-- [ ] A direct transfer preserves one executor, pending events and the
+- [ ] A direct transfer allows at most one executor and preserves pending events and the
   ending view under retry and reassignment. **Unverified**. Run D5 and
   the RDR-027 failure cases together.
 - [ ] Prime-Mover can enforce D8 for previously queued and incoming events.
@@ -1119,7 +1120,7 @@ spatial and single-controller oracles. Test the local viewer and reload.
 
 Compare a fixed set of strict
 regions with a serial execution of the same partition and observation
-rules. Enable migration only after D5's single-executor rule is demonstrated.
+rules. Enable migration only after demonstrating D5's rule of one executor while active and none in transit.
 Exercise bounded and real-time lateness separately. Keep the tick path
 available throughout the comparison.
 
@@ -1183,8 +1184,9 @@ the retained tick path. The animal demo exercises scheduling, spatial
 queries and ownership. Biological accuracy is outside its success criteria.
 
 The local comparison must establish query correctness and repeatability
-before measuring throughput. The distributed comparison must preserve one
-executor and the pending event history through transfer and reload.
+before measuring throughput. The distributed comparison must preserve pending
+events through transfer and reload. Check for one executor when active
+and none during transit.
 The open choices above remain explicit design work before the affected
 experiments. Acceptance alone does not retire the tick path, qualify a
 save format or establish a performance result.
