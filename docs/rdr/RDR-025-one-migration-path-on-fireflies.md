@@ -731,7 +731,7 @@ was measured. Where the limit lies is not known.
 | Lease, eviction, takeover | Stand. The new host goes on from a usable backup and the reports of all regions. Without a usable backup the regions are stopped |
 | The table of backups | Replaced |
 | Many bubbles on one machine, the curve, splits and merges | Stand. "Moving a region" and "When a machine dies" lose their steps for single entities. RDR-027's draft proposes rules for the move of a live region and leaves splits and joins unresolved ("Failure comparison and shared rules") |
-| "Saving a world", "Loading a world" | The mark and the files stand. What a part holds, what a message carries and how the parts are put together change (RDR-027's draft, "Saves and recovery"). When a save is given up is a candidate rule, and how its result is kept is open |
+| "Saving a world", "Loading a world" | The mark and the files stand. What a part holds, what a message carries and how the parts are put together change (RDR-027's draft, "Saves and recovery"). When a save is given up is a candidate rule. How its result is kept is proposed and not yet in a model ("How a save is published") |
 | "Fewer than four nodes" | A crossing counts no members. The rest stands |
 | "Where transfers meet RDR-024", the state machine, the requirements | Amended in place |
 | Audit, R1 to R11 | The approvals stand. R1 and R10 stay in the tree (owner, 2026-12-30) |
@@ -952,13 +952,15 @@ entries, releases and snapshots below holds for `format` 6 and before. That a
 state which never arrives is settled in the log is superseded too: the source
 owes the entity until its arrival is confirmed.
 
-The batch gains three things, and the form of none is designed yet: the entry
-that stops the regions of a run without a usable backup, the entry that gives
-stopped regions up, and a number that is new with each load of a world, in the
-batch that starts the load. The first names for each region the epoch and the
-backup that it gives up, and the log refuses it if either has changed. The
-digest that `loads` holds now does not serve as that number. It is the checksum
-of the save, so two loads of one save have the same.
+The batch gains three things for this, and two entries on the result of a save
+mark with the names of its holders ("How a save is published"). The form of the
+three is not designed in detail yet: the entry that stops the regions of a run
+without a usable backup, the entry that gives stopped regions up, and a number
+that is new with each load of a world, in the batch that starts the load. The
+first names for each region the epoch and the backup that it gives up, and the
+log refuses it if either has changed. The digest that `loads` holds now does not
+serve as that number. It is the checksum of the save, so two loads of one save
+have the same.
 
 | Field | Meaning |
 |---|---|
@@ -1837,9 +1839,9 @@ A stop of all nodes ends the backups too, which are in memory. Decided by the
 owner on 2026-12-31: the world then starts a new log from its last complete
 save, and what has happened since that save is lost. A planned stop loses
 nothing, because it makes a last save first. Which saves count as whole with
-direct handover is open ("Saving a world"). That the world refuses to start if
-there is no save is this document's addition. RDR-027's draft ("Saves and
-recovery") has both rules.
+direct handover is proposed under "How a save is published". That the world
+refuses to start if there is no save is this document's addition. RDR-027's
+draft ("Saves and recovery") has both rules.
 
 Part of this is built: a new world starts from a save ("Loading a world"). A
 kept store is of no use for it. A node with its store that is told to resume
@@ -1851,7 +1853,8 @@ aside first. The start mode *resume* stays for a node that comes back while
 others run.
 
 To be built. The first three are proposed in RDR-027's draft ("Saves and
-recovery"), where the clean cut is still open. The last is not designed yet:
+recovery"), where the clean cut is still open. The last is proposed in this
+document:
 
 - *The refusal.* As built nothing asks for a save. After a stop of all nodes the
   nodes would resume the old log and start a world without entities, with no
@@ -1864,7 +1867,8 @@ recovery"), where the clean cut is still open. The last is not designed yet:
   UUID in the first entry of the new log ("Saves and recovery"), because a
   counter in the log could repeat when one save is loaded twice.
 - *One place for the parts.* The parts of a save are written on separate
-  machines. Nothing of our own brings them together.
+  machines. Nothing of our own brings them together. By "How a save is
+  published" each node sends its part to two others.
 
 The operator's procedure for the whole group (owner, 2026-12-30) uses the resume
 mode. By his decision of 2026-12-31 it stops every node and starts a new log
@@ -3143,8 +3147,9 @@ new host holds the report until it has written its own part, it never gets that
 far.
 
 There is a candidate for the rules, agreed in a first cut between the three
-projects on 2026-12-31 by message. RDR-027's draft carries it. It stays open,
-because how a result is kept is not designed.
+projects on 2026-12-31 by message. RDR-027's draft carries it. It stays open
+until the model has checked how a result is kept and how a save is loaded. How
+the result is kept is proposed below ("How a save is published").
 
 - A host makes its part, or refuses, in the step in which it applies the mark,
   and goes on applying its log. A region that still waits for the reports of a
@@ -3160,7 +3165,7 @@ because how a result is kept is not designed.
   its handover, never by the number in the stream.
 
 The TLA+ model has these rules since 2026-12-31 (luciferase.net, `saves.md`,
-sha256 begins eaa5768a, not in this repository). No complete save was wrong in
+sha256 begins cf4db2bc, not in this repository). No complete save was wrong in
 it, and nothing in the running world waited for a save. The complete runs had
 three nodes, three regions, one entity, one keeper, one mark, and no node more
 than one entry behind. With one crash and one takeover they had 116,609 states
@@ -3175,9 +3180,10 @@ before any backup has the entity, and the region that had sent it, whose
 takeover was open at the mark, starts with it again. A part made late there puts
 the entity into the save twice.
 
-Not in these runs: loading itself, receipts sent directly, effects, strict
-regions, more than one open save, two entities in a complete run, a store that
-fails while it keeps a result, splits and joins.
+Not in these runs: loading itself, receipts sent directly (these have runs of
+their own, see "How a save is published"), effects, strict regions, more than
+one open save, two entities in a complete run, a store that fails while it keeps
+a result, splits and joins.
 
 What there is today, read in the code on 2026-12-31:
 
@@ -3239,11 +3245,11 @@ refused part from one that is only late in the copying. A takeover before the
 mark shows in the maps as a region that waits for a backup
 (`Hosting.Wait.held`). `WorldCut` does not refuse it by that: once the new host
 has the backup, its part has the region, reconciled or not, and the cut counts
-as whole. The new host itself knows whether it still waits for reports, so it is
-the one that has to refuse, and its refusal has to be written down where its
-part would be. The maps alone would refuse some good marks, because the wait in
-them ends only with a confirmed backup of the new host. The other reason, seals
-and lists that do not match, has nothing in the part to go by.
+as whole. The new host itself knows whether it still waits for reports. The maps
+know it a little later, because the wait in them ends only with a confirmed
+backup of the new host. The proposal below goes by the maps and refuses the few
+good marks between the two, since then no node has to say anything. The other
+reason, seals and lists that do not match, has nothing in the part to go by.
 
 The lock-up above comes from a part that waits. A node makes its part today
 while it applies the mark, and does not wait. That has to stay so, and a node
@@ -3251,52 +3257,11 @@ must never stop applying its log for a mark. Then a message that is held for the
 mark is free as soon as the receiver's own log is there, whatever becomes of the
 save.
 
-What the candidate needs, class by class, none of it designed in detail:
-
-- `Batch`, `ownership.proto`, `OwnershipMaps`: an entry with the result of a
-  mark, named by the mark, complete or given up. The first one counts and later
-  ones have no effect. The maps and their checkpoint keep the open mark and the
-  last results. This is this document's proposal for the design that is still
-  owed, below, and a new `format`.
-- `OwnershipNode`: the refusal for a region that waits for reports, in the step
-  that applies the mark; the hold of messages until the log is there; and a word
-  to the program about a refusal. Today `saved` is all it hears.
-- The messages between regions: the latest mark that the sender has recorded, on
-  reports, on the news of a confirmed backup and on receipts, if there are any.
-- `SaveTimer`, `SubmitRule`: one open mark at a time, as the draft wants it.
-  Today a node waits only for its own undecided mark (`SubmitRule.java:694`),
-  and marks of two nodes may stand side by side. The next mark waits for the
-  result of the last and for the end of the recovery.
-- `Backup`, `RegionState`, `SavePart` and the file format of a part: the
-  numbers, both lists, the creations and, where they are used, the seals. Also
-  the number of the load, by which a part of another load is known.
-- `WorldCut`: a finding for parts that disagree, beside `Missing`; the check of
-  the lists; no snapshot from the map.
-- `ClusterSaveFiles`, `WorldSaveFiles`: a refusal beside the parts, and the
-  result, because the log is left behind when a new world starts from the save.
-  `complete` and `newest` pass over a mark that was given up. A saved world has
-  regions and entities only (`world.proto`), so what is owed has to be resolved
-  when the parts are put together, or the format needs a place for it.
-- `SaveRetention`: `clear` never deletes the newest twelve whole saves, and
-  deletes a mark that did not become one only when a whole save is more than 24
-  hours newer. That stands. `clearOwn` has to learn which mark was the last
-  complete one, and may drop the part of a mark that was given up.
-
-The design that is still owed, for which RDR-027's draft waits for this
-document:
-
-- *Who puts a save together.* The operator does it today with a program outside
-  the nodes, and that program cannot write to the log. Either it gets a way to
-  do so, or a node does the work.
-- *The result and the manifest.* The result of a mark has to outlast a crash and
-  stay what it is. The program can crash between writing the manifest and
-  writing the result, or the other way round. Which of the two counts if they
-  disagree is open. Until then a save on which they disagree is not loaded.
-- *The checkpoint.* A node that gets a checkpoint in place of blocks has to find
-  in it the open mark and the last complete one.
-- *A node that connects again.* It needs no result to go on, since nothing is
-  held for one. It needs it to keep the right part of its own (`clearOwn`) and
-  to know when a new mark may be asked for.
+What the candidate needs beyond this was not designed in the first cut: who puts
+a save together and tells the log, where the result is kept and which record
+counts, what a checkpoint and a node that connects again say about it, and what
+each class has to change. RDR-027's draft leaves this to this document. The
+proposal is under "How a save is published" below.
 
 The draft also has the five cases of the model in a table. Against `WorldCut` as
 built: the first, a sender that dies before its part, stays incomplete, without
@@ -3336,9 +3301,9 @@ A save takes the place of the one before it only once it has been put together
 and checked. Until then the earlier one is the last complete save. In the folder
 where the parts come together the files do this already: each mark has a folder
 of its own, its manifest is written last, and `SaveRetention.clear` counts only
-whole saves. Two things are missing, and
-neither is designed yet. The check has to cover the handovers, as above. And a
-node clears its own folder by age, without knowing which saves became whole
+whole saves. Two things are missing, and both are proposed under "How a save is
+published". The check has to cover the handovers, as above. And a node clears
+its own folder by age, without knowing which saves became whole
 (`SaveRetention.clearOwn`), so after a day of saves that did not, it can delete
 its part of the last one that did.
 
@@ -3371,6 +3336,403 @@ As built on the nodes (`OwnershipNode`):
   a world on one machine (`world.proto`) and its manifest last. Without a manifest
   the folder is no save. Only the parts asked for count, so whoever does it
   makes the same save.
+
+##### How a save is published
+
+Proposed on 2026-12-31 by this document for worlds with direct handover. The
+owner has not decided it, and it is not built. It stays open until the model has
+checked it. It says who puts a save together, where the result of a mark is
+kept, what happens at each point where something can stop, what a part holds,
+and what a load checks.
+
+The proposal in short: the mark names two nodes that put the save together, each
+by itself. Each writes the whole save to its disk under a name that no reader
+takes for a save, and says so in the log with the checksum. When both have said
+the same, the maps call the mark complete, and only then does the save get its
+name. Any refusal before that ends the mark for good. So the result is worked
+out from the log alone, by the same rule on every node.
+
+*Who puts it together.* There are two ways. In the first the operator keeps
+doing it with `animal-node complete`, and the program gets a way to put the
+result into the log, by a file in a node's directory as for a stop (`StopFile`)
+or by a request. It needs no new messages between nodes. But the saves of every
+five minutes would become whole only when somebody collects their parts, and
+since only one mark is open at a time, each would hold up the next. After a stop
+of all nodes the world would go back to the last time that somebody did it. In
+the second way the nodes do it. This document recommends the second, because by
+the owner's decision of 2026-12-31 the age of the last complete save is what a
+stop of all nodes costs.
+
+What that costs: every host sends its part to two nodes. A part is about as
+large as a backup, which goes to two keepers once a second already, so this is
+about one more of these in five minutes. The two nodes spend the time and the
+memory for putting the world together, outside the lock of the log, and the disk
+for the save. The log gets two small entries for each save, in batches that are
+sent anyway. None of this has been measured. `animal-node complete` stays, for
+repair, as described below.
+
+*The mark.* A batch with *save* or *stop* also names the *holders* of the save,
+by node and run: the node that asks for it, and one other on another machine,
+which it picks as it picks a keeper (`Backups.keepers`). It names only itself if
+no other node has an open run. A mark that takes effect opens and gets the next
+number, counted from one in each world. At most one mark is open.
+
+- While a mark is open, a further *save* has no effect, as a mark has none today
+  while a world is being loaded. Two nodes that ask at the same time do no harm.
+- A *stop* always takes effect on the running of the world. If a mark is open,
+  the *stop* ends that one as refused and opens itself.
+- Two open marks might be safe as cuts, since each has its own parts. No run of
+  the model has had two, and with one the maps have one result to keep and a
+  message one number to carry.
+
+*Refused at once.* When the mark is applied, the maps look for a reason why
+there can be no whole save. They are the same on every node, so all come to the
+same answer and no message is needed. The mark is then refused without having
+been open, and nobody makes a part. The reasons are these:
+
+- A region has been taken over, and no confirmed backup of its new host has it
+  yet (`Hosting.Wait.held`). That is a little stricter than the rule of the
+  model, by which the reports have to be in. It costs the marks of about the
+  first two seconds after a region starts again. In exchange no node has to say
+  anything, and a region that is in a confirmed backup of its new host has had
+  all reports, because no backup is made before.
+- A region is on a node whose run has ended, or that has not opened one.
+- A region is stopped. Its entities are in no part, and the last complete save
+  may be the only place that has them. If the log gives the region up, it counts
+  as empty, and what others owe to it is put into it.
+- A holder has no open run, or there is only one although a second node has an
+  open run.
+
+*Refused by a node.* If the mark has opened, every host makes its part in the
+step in which it applies the mark, or refuses in that step. It refuses if the
+maps name it as the host of a region that it does not run and that is not on its
+way to it from another node, or if it cannot write its part down. A refusal is
+an entry in the node's next batch, with the number of the mark and the reason. A
+node that refuses sends no part for that mark, then or later. A holder refuses
+too:
+
+- if the run of a host whose part it lacks has ended by the log. The successor
+  makes no part, and a part that comes from such a run afterwards is not taken;
+- if the parts contradict each other;
+- if it cannot write the save;
+- if a part is missing 60 seconds after the mark. After 120 seconds any node may
+  refuse. Both times are guesses to be measured. They have to be shorter than
+  the time between two saves. They do not affect what is right, since the log
+  decides whether the refusal or the save came first.
+
+*The result.* The maps keep the open mark and what the holders have said. The
+first of these to happen ends it, and nothing that comes later about the same
+mark has an effect:
+
+| Applied while mark *n* is open | What the maps make of it |
+|---|---|
+| *Prepared(n, checksum)* from a holder, in the run that the mark names, and the other has not said it yet | Noted. The mark stays open |
+| The same from the last holder, with the same checksum | *n* is complete, with that checksum |
+| The same with another checksum | *n* is refused: the holders disagree |
+| *Refused(n, reason)* from any node with an open run | *n* is refused |
+| The run of a holder ends, because it is put out or opens a new one | *n* is refused |
+| A *stop* | *n* is refused, and the *stop* opens the next one or is refused at once |
+| Any of these entries with a number that is not open | Nothing |
+
+A host that has refused has sent no part. So the holders cannot have prepared
+the save, and a refusal by one node and parts from the others cannot end in a
+complete save. A refusal for lateness can meet a save that is just being
+prepared. Then the order in the log decides, and a holder that has prepared in
+vain throws its files away.
+
+*What the maps and the checkpoint hold:* the number of the last mark that
+opened; the open mark, with its batch, height, holders and what they have said;
+the last complete one, with its batch, height, checksum and holders; and the
+last refused one with its reason, for the reports. That is of fixed size. A node
+can place any older part by it: a mark after the last complete one that is not
+open was refused, and one before it is no longer needed.
+
+*Which one counts.* The log is the authority on the result, and the maps are
+what it says. The files follow it. In the folder of a mark, `result.pb` is a
+copy of what the log has decided: the number of the load, the mark, its height,
+its holders, complete with the checksum or refused with the reason. It says
+nothing about the node that wrote it, so all copies are equal. A `world.pb`
+counts as a save only beside a `result.pb` that says *complete* with the
+checksum of this manifest. If the two do not agree, the folder is no save. The
+checksum is the one that already names a save when it is loaded
+(`SavedWorld.id`).
+
+*The order of writes:*
+
+1. Each host writes its part to its own disk, as today, and sends it to the
+   holders until they say that they have it or the mark is no longer open.
+2. Each holder waits for the parts of all hosts that the maps at the mark name
+   (`WorldCut.writers`), checks them, puts the world together, and writes
+   `part-0.pb` and then the manifest as `world.pb.prepared`. `SafeFiles.replace`
+   returns only when a file is on the disk.
+3. Then it submits *prepared* with the checksum of the manifest. Both make the
+   same bytes, since the parts asked for are fixed by the maps and equal worlds
+   give equal files (`WorldSaveFiles`).
+4. When a node applies the entry that ends the mark, it writes `result.pb`, if
+   it has a folder for that mark.
+5. If the result is *complete*, a holder then renames `world.pb.prepared` to
+   `world.pb`. If it is *refused*, every node deletes what it has of that mark
+   except `result.pb`.
+
+So a `world.pb` exists only after the log has called the mark complete. No
+earlier save is touched on the way, and one is deleted only under *Retention*
+below. Where something stops:
+
+| What stops, and when | What there is then | What the others and a restart do |
+|---|---|---|
+| A host, before a holder has its part | The mark is open | The host's run ends in the log, and a holder that lacks the part refuses. The host finds the mark refused when it is back, and deletes its part. The next mark is taken after the recovery |
+| A host, after both holders have its part | The mark is open | Nothing changes. The part is from the mark and stays good, and the save can become complete |
+| A holder, while it collects parts, puts them together or writes | The mark is open; perhaps files without a valid name | Its run ends, and the maps refuse the mark. When it is back it deletes the files |
+| A holder, after `world.pb.prepared` and before *prepared* is in the log | The same | The same. Nobody reads that name |
+| A holder, after it has submitted *prepared*, with no answer yet | The entry is in the log before the end of the run, or never | Before it: the entry counts, and the mark is complete if the other has said the same, otherwise refused. A repeat has no effect |
+| A holder, after the log has called the mark complete and before `result.pb` | Both have `world.pb.prepared` | The other holder publishes. This one reads the entry again, or finds the mark in the checkpoint as the last complete one, and does steps 4 and 5 |
+| A holder, between `result.pb` and `world.pb` | The result, and `world.pb.prepared` | The same. `animal-node complete` can also do step 5, without the log |
+| All nodes, before the log has decided | Parts, perhaps `world.pb.prepared`, no result | The mark is no save. The new log starts from the last complete one |
+| All nodes, after the log has decided and before `world.pb` | `world.pb.prepared` on two disks, and `result.pb` on those nodes that got that far | With a `result.pb` of any node in the folder, `animal-node complete` publishes the save. If no node wrote one, the mark is no save, and the last complete one before it is used. One more interval is lost, and never the older save |
+| The operator's program, at any point | Whatever it had written | It is run again. It never writes a `result.pb` |
+
+Where a store fails:
+
+| What fails | What follows |
+|---|---|
+| The disk of a holder, before it has said *prepared* | It refuses the mark. If it cannot, the time runs out |
+| The disk of a holder, after the mark is complete | The other one has the save. The node reports that there is one copy only. The next save has two again |
+| The disks of both holders, after the mark is complete | The hosts still have their parts of the last complete mark, with `result.pb`. `animal-node complete` makes the save again from them and publishes it only if the checksum is the one in the result. If one part is lost as well, the save is lost, and an older one is used |
+| The block store of one node | It gets the log or a checkpoint from the others, with the last complete mark in it |
+| The log decides nothing any more | The mark stays open and nobody publishes. The last complete save stands |
+| A file is damaged | Its checksum shows it, the folder is no save, and the copy of the other holder is used |
+
+*After a cut, a restart or a checkpoint.* A node that was only cut off reads the
+blocks it missed. It makes its part when it comes to the mark, sends it, and
+then reads the result. If its run had ended by then, the holders have refused
+already. One that starts again reads the old blocks in a run that is over, and
+makes no part. One that gets a checkpoint skips the marks before it and takes
+the last complete one and the open one from the maps. For every folder of its
+own without `result.pb` it does what the maps say: the open mark is left alone,
+the last complete one gets its `result.pb`, and what is newer than that and not
+open is deleted as refused. A node with a checkpoint from after a mark counts as
+having reached it, so messages with the number of that mark are free.
+
+*A late part* cannot revive a refused mark. A holder takes a part only while the
+mark is open in its own maps. In a folder that the operator puts together,
+`animal-node complete` does nothing without a `result.pb`, and with one that
+says *refused* it says so and ends with 1. If only the parts were copied and not
+the result, the mark counts as undecided and is no save.
+
+*What the operator does.* The saves are in the folders of the holders, and
+`result.pb` on every host names them. For a planned stop he waits for the file
+`stopped` on a holder and then stops the processes. As built every node writes
+it once its own part is on the disk. It would be written only when the log has
+called a mark complete that was taken while the world stands, and on a holder
+only when `world.pb` is there. If the *stop* is refused, the world goes on
+standing. Once the reason is gone a node asks by itself for a *save*, which in a
+world that stands is a last save as well, as built. It does not repeat the
+*stop*, because that could come after a *go on* of the operator and stop the
+world again. *Go on* ends the standstill as today. `animal-node complete` is for
+the cases in the tables. It finishes a save that the log has called complete,
+and it makes none from parts alone.
+
+*When the next mark is asked for* (`SaveTimer`). After a complete one, when the
+interval is over, as today. After a refused one, 10 seconds later at the
+earliest and once the maps show none of the reasons for which they would refuse
+it at once. As built the timer rests while the world stands. It would go on
+until there is a complete save from after the standstill. As long as a mark is
+open nobody asks for a *save*.
+
+*What a part holds.* Beside what is in it today (the maps at the mark, the
+settings, and the node's backup with each region's entities):
+
+- The number of the load and the number of the mark.
+- For each region its epoch, and for each entity in it the number of the
+  handover by which it came last, 0 if it never went anywhere.
+- What the region owes: the entity, the number of the handover, the target
+  region, the slot in the stream, and the state, or that it died.
+- What it has accepted and not yet forgotten: the entity, the number, the
+  source, the slot, and what became of it since, whether it is there, has gone
+  on, or has died.
+- For each stream, in both directions: the epoch of the source, the highest slot
+  given out or taken in, and the gaps.
+- The creations: which identifiers are reserved, and which have been delivered
+  and where.
+
+A part is a backup taken at the mark, so all but the number of the mark is in
+every backup too, and has to be there for the takeover anyway. For regions on
+their way to another host (`Backup.given`) the same goes along.
+
+*Putting it together* (`WorldCut`). All parts have to name the same load, mark,
+maps and settings, and each region the epoch that the maps have. Then for each
+entity the highest handover number in any part counts:
+
+- If a region has the entity as present under that number, it is there.
+- If a region owes it under that number, and no part has accepted that number or
+  a higher one, it goes into the target region, in the state that was sent. If
+  what is owed is a death, it is left out.
+- If a part has accepted that number and says that it died, or that it has gone
+  on, it is not brought back from what somebody still owes.
+
+The slot in the stream takes no part in this. It is used for a check only. The
+parts contradict each other, and the holder refuses, in these cases:
+
+- An entity is present twice, or is present under a number below one that
+  another part has accepted.
+- A target has taken in a higher slot than the source had given out in the same
+  epoch. A message has then crossed the mark forwards.
+- A source counts a slot as settled that the target has not taken in, in the
+  same epoch. A receipt or a confirmation has then crossed the mark, and the
+  entity may be in no part.
+- Two parts have the same entity and number with another target or another
+  content.
+
+Not every loss shows in this way. An entity that died and was forgotten on both
+sides looks like one that was lost. So the check comes on top of the rules for
+the mark and does not replace them, and the tests count entities apart from it.
+
+*What the save holds.* The world as `world.proto` has it now: regions, and
+entities with a region and a state. What is owed is resolved when the save is
+put together and is not carried. After a load none of the old nodes, streams or
+epochs exist, and the new number of the load keeps their messages out, so a
+carried handover would have nobody to answer it. It costs nothing that a crash
+at that moment would not cost: the entity stands in the target region as it was
+when it left. The numbers of the handovers start again at 0. An identifier that
+was reserved and not delivered is not in the save. The birth has not happened,
+and after a load it can happen under a new identifier. New identifiers must not
+repeat old ones: they are drawn at random as today, or contain the number of the
+load. The manifest gets `format` 2 with a record of where it comes from: the
+load, the mark, its height, and whether the world was stopped with it.
+
+*Messages at the mark.* Every message between regions says the number of the
+load and of the last mark that opened in its sender's log: handovers, reports,
+the state of a region that moves, the news of a confirmed backup, and receipts.
+A receiver whose log has not come to that number keeps the message until it has,
+and no longer, whatever becomes of the save. The number of the mark is compared,
+not the height, because a block can hold batches before and after the mark.
+
+A *receipt* is the message by which a target tells the source that a confirmed
+backup has the arrival. The source could also read that in the log, and the
+first version can do without receipts. If they are used, two rules hold. The
+receipt says the last mark of the target, and the source does not clear what it
+owes before its own log is there. And it names the epochs of both regions, and
+is dropped if either has changed when it is used, also after it was kept for a
+mark. Without the first rule a save can lack an entity: the source, two entries
+behind, hands it over, the target has made its part already, the receipt comes
+back, and the source clears the entity and only then makes its part. The model
+shows that course. With the rule it found no fault (luciferase.net,
+`receipts.md` of 2026-12-31, sha256 begins bf111c91, not in this repository), in
+complete runs with one entity, three regions on three nodes, one keeper and one
+mark. With one crash and nodes up to two entries behind they had 235,869 states
+if reports are made at the takeover entry and 630,496 if at any time. One with a
+takeover and a move of a region had 3,579,764, and one with two takeovers
+1,030,562. For these two the page does not say how far a node was behind, and
+with one entry the fault cannot arise. The second rule is assumed there and was
+not tried, and neither were two entities or stopped regions.
+
+*Loading.* `prepare from=SAVE` reads the save, copies it beside the plan with
+its `result.pb`, and puts its checksum into the plan, as today. The number of
+the load is drawn at random, 128 bits, by the node that submits the batch with
+the seed, and is in that batch beside `loads`. The maps keep the one of the seed
+that counts. So two loads of one save, and two starts from one plan with the
+stores set aside, have different numbers. A world without a save gets a number
+too.
+
+| Checked | When | If it fails |
+|---|---|---|
+| `result.pb` is there, says *complete*, and has the checksum of this manifest (`format` 2) | `prepare`, and each node at its start | Refused, with the reason. If the save can be finished, it says that `animal-node complete` does that |
+| The checksums of the manifest and of its files, and the counts | The same, as built | Refused as damaged |
+| Each entity once, in a region of the save, with a valid identifier; each region once | The same, as built | Refused |
+| The checksum is that of the plan, and that of `loads` in the log | At the start of a node, as built | The node does not start |
+| The folder that the save comes from holds a newer complete one | `prepare` | A warning. An older save may be meant |
+| A message or a backup has another number of the load | While the world runs | It is dropped and counted |
+| No save is given after a stop of all nodes | At the start | Refused (proposed under "Restart") |
+
+A save of `format` 1 from a cluster has no `result.pb`. It was made in a world
+whose log ordered every crossing, and is read as today. Its parts have to be put
+together with the build that wrote them. That is how a running world comes over
+to direct handover, for which the owner has decided that only a save does it
+(2026-12-31).
+
+*Retention.* Each node decides by `result.pb` and the maps:
+
+- What belongs to a refused mark goes at once. The small `result.pb` stays until
+  its folder is older than 24 hours, so that a part copied there later is not
+  taken for an undecided one.
+- A host keeps its part of the last complete mark until a newer one is complete,
+  whatever their age, and its part of the open mark. All other parts go. As
+  built `clearOwn` goes by age and can delete the part of the last good save.
+- The whole saves on a holder follow the rule of `SaveRetention.clear`: all of
+  24 hours, one a day for 30 days, the newest twelve, and each that the world
+  was stopped with. A holder deletes none before its newest one has been read
+  back and found whole. The holders can change from mark to mark, so the twelve
+  are counted on each node.
+
+What changes, class by class. A new `format` of the log, 7 at the earliest,
+covers the first five rows. As built is what was read in the code above.
+
+| Class | As built | Proposed |
+|---|---|---|
+| `Batch`, `ownership.proto` | `mark` is one of *none*, *save*, *stop*, *go on* | With *save* and *stop* the holders by node and run. Two entries: *prepared* with the number of the mark and the checksum, *refused* with the number and the reason. In the batch with the seed the number of the load |
+| `OwnershipMaps`, `Checkpoint` | `applyMark` says whether to save, and keeps only whether the world stands | It opens or refuses the mark by the rules above and applies the two entries. The end of a run in `ownership.open` and `silent` ends a mark that has a holder in it. The checkpoint gets the number of the load, the number of marks, the open one, the last complete one and the last refused one. `ApplyResult` says that a mark opened, or how one ended |
+| `OwnershipNode` | `marked` makes the part and gives it to the program by `Watch.saved`. It asks for one mark at a time of its own | In the same step it makes the part or refuses. It tells the program of a result by a new call beside `saved`, also after `restore`, which skips marks. It keeps a message until its own maps have the mark that the message says |
+| `SubmitRule`, `SaveTimer` | A node waits for its own undecided mark (`SubmitRule.java:694`). The timer counts from the last mark | No *save* while the maps have an open mark or a reason to refuse. The timer counts from the last complete mark, or 10 seconds from a refused one, and goes on in a world that stands without a complete last save. *Prepared* and *refused* go into the next batch and are repeated until the mark has ended |
+| `NodeMessageRecord`, `StateMail` | Backups, answers and states | A part for a holder and its answer. The number of the load and of the last mark on every message between regions. Receipts, if they are used |
+| `Backup`, `RegionState`, `SavePart`, `NodePart` | Regions with entities and versions, regions and states on their way | What is under *What a part holds*. `NodePart` gets the numbers of the load and the mark, and `format` 2 |
+| `WorldCut` | Goes by the versions and owners in the map, fills gaps from its snapshots, and names what is missing | Goes by the handover numbers in the parts, takes nothing from a snapshot, and names the contradictions beside `Missing`. `writers` stays, for hosts and for regions on their way |
+| `ClusterSaveFiles`, `WorldSaveFiles`, `world.proto` | `complete` puts together and publishes in one call. `exists` asks for `world.pb` | `prepare` writes up to `world.pb.prepared`; `publish` needs a `result.pb` that agrees, and renames. `exists`, `newest`, `read` and `copy` go by both files, and `copy` writes `world.pb` last. Manifest `format` 2. `WorldSave` of one machine stays in `format` 1 |
+| `AnimalSaves` | Writes the part, then clears by age. `stopped` says that the part is written | On its own thread also: sends the part, collects and puts together on a holder, writes the result, publishes. `stopped` says that the save is complete |
+| `SaveRetention` | `clear` for whole saves, `clearOwn` by age | As under *Retention*. `clearOwn` gets the last complete mark and the open one |
+| `AnimalNodeMain`, `AnimalPlan` | `complete` makes saves of parts; `prepare from=` takes any folder with `world.pb` | `complete` finishes only what a `result.pb` calls complete. `prepare` checks as in the table above |
+
+What the model and the tests have to cover before this is taken as settled. For
+all of them: a mark has one result; a folder that can be loaded belongs to a
+mark that the log has called complete, with that checksum; once there has been a
+complete save, one that can be loaded exists at every moment, unless the disks
+above are lost; each entity is in a complete save once, unless it was dead; and
+no node of the running world waits for a save.
+
+1. Each row of the table of stops, with one holder and with both, and with a
+   stop of all nodes at each step. After each a load of what is there.
+2. Each row of the table of stores that fail, the loss of a disk between two
+   steps among them.
+3. *Prepared* and *refused* for one mark in both orders, repeated, and late
+   after the next mark has opened. The end of a holder's run just before and
+   just after its *prepared*.
+4. Two holders with different checksums.
+5. A mark that is refused, for each of the reasons, then a second one that
+   becomes complete, and a load of each: the first is refused, the second has
+   every entity once.
+6. A late part: before the result, after a refusal, after the next mark, from a
+   run that has ended, from a node that was cut off over the mark, and one that
+   the operator copies into the folder of a refused mark.
+7. A mark at each step of a takeover, before and after the confirmed backup of
+   the new host, with a second failure; at each step of a move of a region; and
+   with a region that is stopped or given up.
+8. A mark at each step of a handover and of a second one of the same entity,
+   with two entities, and with an entity that is born or dies around it. The
+   load compared with a count kept apart from the parts.
+9. A handover, a report, a summary and a receipt from after the mark that come
+   before it, with nodes two and more entries behind, and with two marks between
+   sender and receiver. A receipt whose source or target has been taken over,
+   moved or stopped while it was kept.
+10. A node that starts again, one that was cut off and one with a checkpoint,
+    each with a part of an open, a complete and a refused mark.
+11. A *stop* while a *save* is open, a *stop* that is refused and the *save*
+    that follows it, and *go on* before the result.
+12. Two loads of one save, and one of an older save, with messages from the
+    world before. A save of `format` 1.
+13. Each of the rules left out once, to see the fault.
+
+For the model the first seven and the twelfth matter most, since no run has had
+loading, a store that fails or a stopped region together with a save. The
+transitions of the first table with two holders, two marks and stops at each
+write would do for the result. The loading needs the transfer model with a
+second world that starts from the entities that the rules under *Putting it
+together* give.
+
+Left open here: strict regions, whose saves have to carry promises and effects
+and for which this format is not enough; effects between entities that are on
+their way at the mark; splits and joins; whether a world may be saved without a
+region that is stopped, since by this proposal it cannot be saved until an
+operator has dealt with that region; and a way to copy a save to a third machine
+by itself.
 
 ##### Loading a world
 
@@ -4444,9 +4806,9 @@ What changes in the classes that are built, checked in the code on 2026-12-31:
 | `Takeovers.of`, `OwnershipMaps` | A takeover without a usable backup is made and applied | No region starts without the confirmed backup. If its new host does not find it, an entry stops the region. Only the confirmed backup is taken, where a tick at or above it is enough today. The maps check the keepers of a confirmation, and take the arrival of a region only on a confirmation that they have applied. With a usable backup the new host first settles what the dead node had open, and a second takeover does so again, for each region from the backup that its own wait names (RDR-027's draft, "B. Reconcile on takeover", "Reconciling a failed sender") |
 | `Backups.forTakeover` | The search ends when all members of the view have answered, or after one to five seconds, and its result stays. It asks all members of the leader's view, since nothing names the keepers | The search does not end after a few seconds with nothing. It ends with the confirmed backup or with the entry that stops the region, and whether it goes on after that is open. It asks the keepers that the confirmed entry names, for that backup by its name, and for a region that has moved also its old node ("Taking over a dead node's entities") |
 | `Backups`, `Backup` | One backup for a node and run. `Backups.keepers(node, view)` takes up to two other members of the node's own view for each one. It is confirmed when all of these have answered, and `SubmitRule.Confirmed.of(backup)` goes into the next batch with the backup's tick and height, without the keepers | The same, with the number of keepers as a setting. The confirmation names the keepers, the log checks them, a node may replace a silent one for new backups, and a keeper holds the confirmed backup until the log confirms the next ("Direct handover"). Each region adds its two lists, numbers and gaps, with the count of the numbers given and those still owed, and what RDR-027's draft names under "Reconciling a failed sender" and "Deferred creation" |
-| `WorldCut` | Puts regions together, and takes one that no part has from the snapshot in the map. It calls a cut whole although an entity that crossed directly is missing or there twice | Reads epochs, numbers, seals, mappings, both lists, the records of creations and, for strict regions, the promise slots (RDR-027's draft, "Saves and recovery"), takes nothing from a map of entities, and refuses parts that do not match, a seal that only one end has among them. It says apart what is missing, what disagrees and what was refused. The result of each mark, complete or given up, has to be kept so that it outlasts a crash. No running node waits for it. The rules are a candidate, and how the result is kept is not designed ("Saving a world") |
+| `WorldCut` | Puts regions together, and takes one that no part has from the snapshot in the map. It calls a cut whole although an entity that crossed directly is missing or there twice | Reads epochs, numbers, seals, mappings, both lists, the records of creations and, for strict regions, the promise slots (RDR-027's draft, "Saves and recovery"), takes nothing from a map of entities, and refuses parts that do not match, a seal that only one end has among them. It says apart what is missing, what disagrees and what was refused. The result of each mark, complete or refused, is in the log and its checkpoint and beside the save. No running node waits for it. This is a proposal that no model has checked yet ("How a save is published") |
 | `StartMode.RESUME`, `OwnershipNode.attach` | After a stop of all nodes the nodes resume the old log. Nothing asks for a save | The mode stays for a node that comes back while others run. After a stop of all nodes a new log starts from the last complete save, with a new load number |
-| `SaveRetention` | `clear` counts only whole saves. `clearOwn` deletes a node's own parts by age, without knowing which saves became whole | `clear` stands. `clearOwn` keeps the part of the last complete save until a newer one has been put together and checked, for which it needs the result of each mark ("Saving a world") |
+| `SaveRetention` | `clear` counts only whole saves. `clearOwn` deletes a node's own parts by age, without knowing which saves became whole | `clear` stands. `clearOwn` keeps the part of the last complete save until a newer one has been put together and checked, for which it needs the result of each mark ("How a save is published") |
 | `CreatedEntities` | Makes identifiers. It asks the ownership map before it makes one, and the map and the outbox before it forgets one | Stays. These questions go, and what it holds follows what the regions hold. After a takeover see RDR-027's draft, "Deferred creation" |
 
 What the review of the pure logic found that the code of the node must carry
@@ -4479,8 +4841,8 @@ the limits given under "How a handover survives a crash". How far it supports
 the rules for a region that moves is under "Moving a region".
 
 Still to be covered: two keepers for each backup when regions move, which no
-complete run has; the closed border; the loading of a save and a store that
-fails while it keeps a result ("Saving a world"); and splits and joins.
+complete run has; the closed border; the publishing and loading of a save and a
+store that fails meanwhile ("How a save is published"); and splits and joins.
 RDR-027's draft takes fixed regions first, so the moves come last.
 
 What the owner is still asked:
@@ -4910,6 +5272,9 @@ New ones:
 - **Scenario**: a save mark falls at every step of a handover and of a second
   one of the same entity, with and without a takeover. **Verify**: the save has
   the entity once, or is refused.
+- **Scenario**: a host, a holder or all nodes stop at each step of publishing a
+  save, a disk fails there, a part comes late, or a mark is refused and the next
+  one is not. **Verify**: the cases at the end of "How a save is published".
 - **Scenario**: a region moves, and a takeover hits it, with handovers to it
   and from it that are not settled. **Verify**: each is settled with the
   present host.
@@ -5846,7 +6211,8 @@ part of that, except where a decision above covers them. For example:
   two were put to him on 2026-12-31.
 - The wait at the boundary, and the bound on what a region owes.
 - The rules for a region that moves, the closed border among them, which
-  RDR-027's draft proposes, and the rules for saves.
+  RDR-027's draft proposes, the rules for saves, and how a save is published,
+  which this document proposes.
 - What becomes of the entities of nodes that make no backups.
 - The rules agreed between the three projects by message: late repeats, when an
   accepted entity is forgotten, how the keepers are named and checked, and a
@@ -6208,7 +6574,8 @@ because the owner decides on them.
   the maps of 2026-12-24. What goes beyond D4's two sentences and his ten
   decisions is proposed or, for late repeats, the keepers and a second takeover,
   agreed between the three projects by message; a TLA+ model by the
-  luciferase.net project supports part of it within limits. Open are how the
-  result of a save is kept, and two questions on stopped regions that were put
-  to him. This amendment lands with the draft of RDR-027 that has the sections
-  it points to, or after it. No code changes with it.
+  luciferase.net project supports part of it within limits. How a save is
+  published is proposed and stays open until the model has checked it. Open are
+  also two questions on stopped regions that were put to him. This amendment
+  lands with the draft of RDR-027 that has the sections it points to, or after
+  it. No code changes with it.
