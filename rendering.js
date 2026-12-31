@@ -80,6 +80,11 @@ function windowView(figure) {
     const x = e => new DOMPoint(e.clientX, e.clientY)
       .matrixTransform(target.ownerSVGElement.getScreenCTM().inverse()).x;
     let start;
+    // In iPad Safari a diagonal drag along the projected axis can scroll
+    // the page. Reserve one-finger drags only when they start on a square.
+    target.addEventListener('touchmove', e => {
+      if (e.touches.length === 1 && e.cancelable) e.preventDefault();
+    }, {passive:false});
     target.onpointerdown = e => {
       if (!e.isPrimary || e.button !== 0) return;
       start = x(e) - slider.valueAsNumber * 1.2;

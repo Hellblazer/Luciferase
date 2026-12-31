@@ -113,3 +113,14 @@ body:has(.hunt-viewer[open]) { overflow:hidden }
   .hunt-viewer #run-view .run-heading :is(strong,span), .hunt-viewer #run-view .event-menu span { display:none }
   .hunt-viewer #run-view .toolbar { margin-right:9rem }
 }
+/* iPad Safari places its native close control over the first row. */
+@supports (-webkit-touch-callout:none) {
+  .hunt-viewer #run-view:is(:fullscreen, :-webkit-full-screen) .run-heading {
+    padding-inline-start:5rem;
+  }
+  @media (orientation:landscape) and (min-width:940px) {
+    .hunt-viewer #run-view:is(:fullscreen, :-webkit-full-screen) .toolbar {
+      padding-inline-start:5rem;
+    }
+  }
+}
