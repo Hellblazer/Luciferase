@@ -38,7 +38,8 @@ Status, created, accepted and closed dates are copied from each RDR file's front
 | [RDR-023](RDR-023-grpc-mtls-handshake-shaded-netty.md) | Real gRPC mTLS Handshake over Shaded-Only Netty — Verify and Fix the Unproven TLS Transport | implemented | 2026-06-13 | 2026-06-13 | 2026-06-13 |
 | [RDR-024](RDR-024-entity-ghost-layer-and-live-bubble-extent.md) | Entity Ghost Layer and Live Bubble Extent for the Bubble Grid | Closed | 2026-12-19 | | |
 | [RDR-025](RDR-025-one-migration-path-on-fireflies.md) | One Migration Path: Entity Ownership Transfer on the Fireflies Layer | Accepted | 2026-12-23 | - | - |
-| [RDR-027](RDR-027-workers-outside-the-delos-group.md) | Workers Outside the Delos Group | draft | 2026-12-30 | - | - |
+| [RDR-026](RDR-026-event-driven-simulation-on-a-live-spatial-index.md) | Event-Driven Simulation: Entities as Prime-Mover Events on a Live Spatial Index | Accepted | 2026-12-29 | - | - |
+| [RDR-027](RDR-027-workers-outside-the-delos-group.md) | Workers Outside the Delos Group | Accepted | 2026-12-30 | - | - |
 
 ## Post-Mortems
 

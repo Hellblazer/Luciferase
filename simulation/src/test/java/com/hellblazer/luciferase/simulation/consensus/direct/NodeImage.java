@@ -14,9 +14,10 @@ import java.util.UUID;
 /**
  * A backup: all regions that a node runs, at one instant, and the nodes that are to keep it.
  *
- * @param stopped the regions that were stopped by the entries that the node had come to in the log
+ * @param bases the confirmed backup of each region, also of those on other nodes, by the entries that the node had come to in
+ *              the log when it made this one. A region without one is not in it
  * @author hal.hildebrand
  */
 record NodeImage<S>(UUID world, ImageName name, Set<Integer> keepers, Map<Integer, RegionImage<S>> regions,
-                    Set<Integer> stopped) {
+                    Map<Integer, ImageName> bases) {
 }
