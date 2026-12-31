@@ -1026,7 +1026,7 @@ region, is a question for him ("Replan of phase 3 for the owner").
 
 The evidence for the narrower rule is seven complete runs of the TLA+ model
 without a fault (luciferase.net, `stopped-regions.md` of 2026-12-31, sha256
-begins 4cccade9, not in this repository). All have three regions, one entity,
+begins c08475b5, not in this repository). All have three regions, one entity,
 one keeper, numbered handovers and the wait inside a node. Three with two nodes
 lost, one takeover and one further backup had 168,566, 229,869 and 161,126
 states. Two regions on one node had 85,120, two takeovers 401,222, a node up to
@@ -1043,10 +1043,11 @@ entity, three regions on three nodes, one keeper, nodes at most one entry
 behind and no further backup. The owner was told two of them by the counts of
 an earlier form of the model, 930,571 and 707,614, and those limits; the final
 form leaves out entries that the log refuses. If the log does not check the
-restart entry, an old or repeated one runs an entity twice (`OpAny1`). One
-complete run adds a further backup and receipts that come at any later time
-(`OpRecC`, 6,917,718 states, the entity starting in region 2 and making one
-step of its own). Runs of the restart with a save or a move of a region are
+restart entry, an old or repeated one runs an entity twice (`OpAny1`).
+Two complete runs add a further backup, the entity starting in region 2 and
+making one step of its own: `Op2C`, 6,522,285 states, with receipts in the
+confirming entry, and `OpRecC`, 6,917,718, with receipts that come at any
+later time. Runs of the restart with a save or a move of a region are
 not finished and prove nothing. Not covered by any complete run
 are a stop together with a move of a region or with a save, strict regions, and
 two entities.
