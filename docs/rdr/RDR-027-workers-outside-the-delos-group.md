@@ -145,7 +145,8 @@ other tests of that package have it.
 - **Verified: a worker can die.** The others ran all of its entities again after
   7.7 s, with a silence of 7 s.
 - **Verified: a worker can do without the view.** In its place stood the workers of
-  which the log has had a batch within the time of silence.
+  which the log has had a batch within the time of silence. This test
+  did not establish freshness across replay (research-3).
 - **Measured: no cost seen for going through a member.** See the table. The rows
   in which members run the entities come from a changed copy of the test that isn't in
   the repository, with the same entities, speeds, leases and backups. The
@@ -322,6 +323,7 @@ withholding every visible consequence.
 send directly without waiting for a backup write. Reserve space for the
 entire outstanding payload before departure. Keep retrying until a
 confirmed periodic backup of the destination covers the arrival.
+Confirmation must validate the keeper runs as specified below.
 A direct receipt may convey that confirmation as specified under Saves
 and recovery. Mere installation or transport acknowledgement cannot
 retire the obligation. The arrival may run up to
@@ -340,15 +342,21 @@ takeover time. First crossings under valid authority can continue.
 With two workers left the world continues with one keeper and reports
 reduced protection. A further takeover requires operator action.
 Permanent loss of the worker and that keeper loses the region's entities.
+A live lease does not limit the age of a backup.
 
 **Proposed mechanism.**
 
 - The worker nominates two other eligible workers on distinct machines
-  separate from itself. It can substitute a live keeper from its local
-  view for a silent one on a **new** image without a prior log entry.
+  separate from itself. Require fresh presence under “Who is there”.
+  It can substitute a freshly observed keeper for a silent one on a **new** image without a prior log entry.
   Never change the set for an existing image or credit a silent keeper.
-- At confirmation the log checks the run, image number, exact keeper set
-  and acknowledgements against membership at that entry. Require all
+- Bind the image and its acknowledgements to the world incarnation,
+  owner identity and run, image number and immutable set of keeper
+  identities and runs. Each keeper acknowledges its own retained copy.
+  At confirmation the log checks this tuple and the acknowledging
+  runs against the open runs and eligibility at that entry (research-4).
+  Reject a replaced run even when the machine count is unchanged.
+  Require all
   named keepers to hold the same image. Reject excluded members, repeated
   machines and fewer than two keepers while two are eligible. A local
   view cannot authorize a smaller set.
@@ -359,7 +367,7 @@ Permanent loss of the worker and that keeper loses the region's entities.
   reduced protection until the new pair confirms. Strict publication
   has a separate transition below.
 
-Every keeper must retain the last confirmed image until the log confirms
+Each named keeper run must retain the last confirmed image until the log confirms
 its successor, even without a configuration change. Receiving or
 acknowledging a newer image cannot retire the old one. This requires
 changing `Backups`, which currently replaces the previous image on
@@ -493,7 +501,7 @@ application or prohibit capture at that point. Check save parts and
 relayed batches separately.
 
 **Recovery bases.** The directory must preserve, per region, its source
-run, confirmed image, placement predecessor and holder references across
+run, confirmed image, placement predecessor and holder identities and runs across
 each takeover. Pin these references and copies until a confirmed image
 covers the combined assignment. Ask the named keepers and the previous
 host holding a retained copy through the placement record. Restore all
@@ -512,7 +520,7 @@ explains what changes if local numbering and the wait are removed.
 
 **Confirmed images only.** For the first implementation, name the last
 confirmed image of each base in the takeover decision. Bind its source
-run, image number and retained holders. All successors use that choice
+run, incarnation, image number and retained holder runs. All successors use that choice
 across retries and repeated takeovers until the log confirms a replacement
 covering the region. If a named image cannot be recovered, apply step 3.
 Never choose a newer unconfirmed image locally, even if one successor
@@ -544,6 +552,9 @@ the reports separately and with waiting for a full image, which adds a
 keeper round trip and log confirmation to recovery. Measure the slowest
 report, waits at L, failed borders and repeated takeovers. Real-time
 motion, deaths and strikes since the backup can roll back.
+Exposure reaches back to capture of the confirmed base. With a live
+log and stalled backups it can exceed the usual confirmation interval
+(research-5). No additional loss allowance follows from this estimate.
 
 #### Reconciling a failed sender
 
@@ -672,7 +683,7 @@ Never increment a sealed transport prefix to satisfy a promise. Any
 unrecoverable mapping or contradictory installation stops strict progress.
 
 **Changing strict keepers (unmodelled).** Tag every protected write
-and acknowledgement with the owner run, keeper configuration generation,
+and acknowledgement with the incarnation, owner run, configuration generation,
 keeper runs and record position. Serialize a change through the log.
 Pause publication before switching, fence the old generation and reject
 its delayed acknowledgements even if the owner has not changed. A local
@@ -1054,14 +1065,26 @@ also when none of its own batches has come back for a quarter of the lease. The
 second case isn't in the experiment: a gate that hangs and keeps the connection
 would now cost its workers the lease, though never correctness.
 
-**Who is there.** A worker takes as present those of which the log has had a batch
-within the time of silence. A worker with nothing to say sends an empty batch every
-2 s already, so no new message is needed. The gate sends with each batch how long
-ago it applied it. Otherwise the batches that a worker gets after a change of
-gates would make a dead one look alive; the experiment has that fault. If the log
-stands for longer than the silence, nobody is present, and by then every lease has
-run out. When it goes on, a worker calls nobody silent before it has caught up
-and a whole silence has passed after that.
+**Who is there.** On connection or gate change, invalidate prior
+presence and treat workers as unknown through catch-up. A replayed
+batch and its age at the gate cannot establish freshness (research-3).
+
+After catching up, the observer sends a fresh challenge directly to
+the candidate run. Bind it to the load, observer run and connection
+generation. Record the send time on the observer's monotonic clock.
+The candidate echoes the challenge in its next regular two-second heartbeat
+batch. Count the run as recently present only after observing that
+response in the decided log while the challenge is current. Expire
+the observation 22 seconds from challenge send, including relay
+delay. Refresh with a new challenge before expiry. Discard stale
+responses and clear presence on a run change. These probes are
+independent of crossings.
+
+Recent presence helps nominate keepers. It cannot guarantee continuing
+availability, renew a lease, shrink a keeper set or authorize takeover.
+Keep silence detection separate. Unknown presence alone cannot trigger
+eviction. After a stall or reconnect, catch up and wait a full silence
+interval before reporting silence under the existing log rules.
 
 **From worker to worker.** Send transfers, effects, ghosts, backups and
 receipts directly over gRPC with certificates. Put the worker's address
@@ -1095,7 +1118,8 @@ for that shared failure. Leave such placement for later.
 **Identity.** A worker has an identity as a member has, and a gate accepts it by
 its certificate. The gate passes on only batches in the name of that identity.
 Which identities are admitted is part of the world's configuration. A worker that
-has lost its memory opens a new run, as a node does today.
+has lost its memory opens a new run, as a node does today. It inherits
+no credit for the old run's backup acknowledgements.
 
 **Where the control members are.** On machines of their own if there are more than
 a few workers. A small world may have a control member beside a worker on each
@@ -1111,7 +1135,7 @@ Existing code and tests still implement the logged path.
 | --- | --- |
 | D1 and migration code | Start from the segment prototype. Retain the two-phase code and tests. Examine its message records and duplicate store for reuse. Restoring execution on timeout as in `CrossProcessMigration` is unsafe here. |
 | D2, D9 and choice 18 | Keep Delos membership and consensus for the control group. The log assigns domains and decides takeovers. Preserve the region-move minimum. Keep a separate presence check proposed for planned moves and keeper reductions only. Takeovers need a log decision without a four-present gate. Exclude worker counts. Crossings check leases and authority. A worker outside Fireflies uses the directory and direct channel. A stable view cannot establish acceptance. |
-| D3 and D6 | Preserve one executor, no loss by transfer, stale-message rejection and resolution or operator reporting. State the failure envelope and quantify any loss of motion or effects separately. |
+| D3 and D6 | Preserve one executor, no loss by transfer, stale-message rejection and resolution or operator reporting. State the failure envelope and quantify loss of motion or effects against confirmed base age. |
 | D4 and D7 | Replace per-entity transactions, state messages following a log decision, wait rows, move batches, submission retries and the interval awaiting a decision. Retain the world-wide distance limit and account for waiting at a border. |
 | Entity map, run rule and D16 | Keep run and batch identities and entity ID generation. Replace per-entity log versions and removal tombstones with domain state, handover numbers and saved removals. Rewrite the execution rule around domain epoch and lease. |
 | D10 and recovery | Keep eviction and takeover in the log. Use confirmed bases only. Exclude unnumbered moves. Compare the capture position to the stopped base's confirmation. Require operator restart from that exact image. Validate keeper membership and count at confirmation. Preserve strict history through keeper changes. |
@@ -1216,7 +1240,8 @@ dependencies, not approval to start or retire code.
 
 Move a departing worker's domains before stopping it. Replace control
 members one at a time. Report lease age, directory epoch, oldest unconfirmed
-transfer, replica lag and blocked domains separately.
+transfer, replica lag, age since capture of the confirmed base and
+blocked domains separately.
 
 ### New Dependencies
 
@@ -1325,7 +1350,10 @@ No new external library is proposed.
   Deliver an old packet and a reissued obligation after a stream reset.
   Verify the fence and closed numbers prevent a second execution.
 - Deliver image n+1 to both keepers and lose the log confirmation. Fail
-  the owner and one keeper. The survivor must still supply confirmed n.
+  the owner and one keeper. The surviving keeper run must still supply
+  confirmed n. Separately withhold backup traffic for a minute while
+  batches renew the lease. Crash the owner and compare the reported
+  base age with the rollback of motion and effects.
 - Take a source backup after departure but lose it before confirmation.
   Recover the older image. The destination must still report acceptance.
 - Crash between strict exchanges while an input follows its target.
@@ -1348,11 +1376,16 @@ No new external library is proposed.
 - A gate that holds back a worker's batches for longer than the silence: the worker
   has stopped before the others take over.
 - A log that stands for longer than the silence, and goes on: nobody is evicted.
-- A worker that died during another one's change of gates isn't taken as present.
+- Switch to a gate replaying a dead worker's heartbeat after 22 seconds.
+  Keep presence unknown. Delay a fresh response beyond expiry and replay
+  one from the previous connection. Reject both. Check a timely reply.
 - States and backups between workers, with lost messages.
 - A batch in another worker's name is refused.
 - With four workers, replace a silent keeper on a new image without
   shrinking the set. Race a stale one-keeper confirmation against rejoin.
+- With one keeper and again with two, restart a keeper empty under its
+  old identity before a delayed confirmation. Keep the eligible count
+  unchanged. Reject the old acknowledgement and retain the obligation.
 - With three workers, lose one. A silent named keeper blocks confirmation
   of the old image. After the log changes the set, a new one-keeper image
   may confirm in real time. Test a partition, late acknowledgements, zero
