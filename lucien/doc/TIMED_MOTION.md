@@ -9,20 +9,20 @@ path. The five-backend tests check the actual filing address separately.
 
 ## Contract
 
-* Use integer milliseconds and double local coordinates. Velocity is in
+- Use integer milliseconds and double local coordinates. Velocity is in
   model units per second. An immutable frame path identifies the coordinate
   system. Convert into one frame before a query. This increment has no
   cross-frame executor.
-* Evaluate the original leg at observation time. At a shared face choose
+- Evaluate the original leg at observation time. At a shared face choose
   the lowest incident Morton key. Rank squared distances, then entity IDs.
   Never serve a previous time's cached nearest neighbours.
-* At a crossing call advance before perception. In a border band the
+- At a crossing call advance before perception. In a border band the
   source retains the record. Use turn to reverse direction, or waitAt at
   the last legal instant before an unavailable transfer. The fixed margin
   cannot exceed one quarter of the difference between clearance and maximum
   sensing reach. With several owners, supply the ownership map at admission.
   Invalid routes that would skip an intermediate owner are rejected.
-* Predict contact independently from cell exits. Retain both legs and
+- Predict contact independently from cell exits. Retain both legs and
   the physical point until the ending interval has been resolved. Only
   then replace the views. Handle initial overlap once and rearm on separation.
   A 50 ms reaction delay is a behaviour setting. Geometry uses 1 ms.
