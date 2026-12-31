@@ -143,7 +143,7 @@ without it.
 | A backup names two other nodes that the log has not put out, or all of them if there are fewer | `fewerKeepersOnlyOnceTheLogHasPutNodesOut`, `aBackupNamesTwoOtherNodes` |
 | An older backup never replaces a later one, nor one from before a takeover | `anOlderBackupDoesNotReplaceALaterOne`, `aBackupFromBeforeATakeoverIsRefused` |
 | One entry takes all regions of a dead node over | `aTakeoverNamesAllRegionsOfTheNode` |
-| It names the run that has ended, and so does the entry that puts the node out. Both are refused once the node has a later run | `lateEntriesAgainstAnEarlierRunAreRefused` |
+| It names the run that has ended, and so does the entry that puts the node out. Both are refused once the node has a later run. For the takeover that is stricter than a node needs, because here a node comes back only when it has no regions. The rule for a node is that a takeover takes nothing that the named run does not have; one that arrives after the return can still take what the earlier run has | `lateEntriesAgainstAnEarlierRunAreRefused` |
 | Messages and backups of another load of the world are refused | `messagesOfAnotherLoadAreRefused`, `summariesReportsAndBackupsOfAnotherLoadAreRefusedToo` |
 
 ## What the random worlds show
