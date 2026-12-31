@@ -31,7 +31,8 @@ import java.util.UUID;
  * The maps of a world whose entities go through the log and those of a direct world ({@link WorldKind}) are not the same:
  * each is made for one kind, applies batches of that kind's format only and writes checkpoints of it. A direct world's
  * maps hold no entity. They hold who has each region, under which epoch, which backup of each run is confirmed and who
- * keeps it, and what each region can be started from ({@link #base}).
+ * keeps it, what each region can be started from ({@link #base}), the world's name ({@link #world}) and whether it
+ * stands. They have no saves: what asks for one is refused ({@link ApplyResult.RegionSkipReason#NO_SAVE}).
  * <p>
  * Not thread-safe, {@link #copy()} included: one thread applies, and a copy is taken between two blocks, on that thread
  * or under the lock that guards it. The {@link #height() height} travels with the maps and their copies, so that what is
@@ -49,8 +50,8 @@ public final class OwnershipMaps {
     private       Digest       loaded;
     /** The regions that are to be filled from it, each with the height at which it was seeded. */
     private final TreeMap<UUID, Long> loading = new TreeMap<>();
-    /** Of a direct world: the batch 0 that seeded it, or null before that. */
-    private       BatchId      world;
+    /** Of a direct world: the name its seed gave it, or null before that. */
+    private       UUID         world;
 
     /** Of a world whose entities go through the log. */
     public OwnershipMaps() {
@@ -72,10 +73,10 @@ public final class OwnershipMaps {
     }
 
     /**
-     * The name of a direct world: the id of the batch 0 that seeded it, by which a message of another load is told
-     * apart. Empty before the seed, and in a world whose entities go through the log.
+     * The name of a direct world: the random UUID that its seeding batch carried, by which a message of another load is
+     * told apart. Empty before the seed, and in a world whose entities go through the log.
      */
-    public Optional<BatchId> world() {
+    public Optional<UUID> world() {
         return Optional.ofNullable(world);
     }
 
@@ -243,7 +244,7 @@ public final class OwnershipMaps {
         }
         effects.dropped.addAll(ownership.dropTombstones(forgettable()));
         ownership.forgetBackups(this::names);
-        boolean save = applyMark(batch.mark());
+        boolean save = applyMark(batch.mark(), effects);
         var conflicts = seeded || batch.opens() ? paddingConflicts() : List.<ApplyResult.PaddingConflict>of();
         return new ApplyResult(ApplyResult.Status.APPLIED, List.copyOf(effects.moved), List.copyOf(effects.removed),
                                List.copyOf(effects.settled),
@@ -253,8 +254,13 @@ public final class OwnershipMaps {
                                List.copyOf(effects.regionsSkipped), List.copyOf(effects.evicted), save);
     }
 
-    /** @return whether the world is to be saved. Before it is loaded there is nothing whole to save, and nothing runs. */
-    private boolean applyMark(Batch.Mark mark) {
+    /**
+     * A stop makes the world stand and go on lets it run again, in a world of either kind. A direct world has no saves,
+     * so of a mark that asks for one that part is refused and nothing else.
+     *
+     * @return whether the world is to be saved. Before it is loaded there is nothing whole to save, and nothing runs.
+     */
+    private boolean applyMark(Batch.Mark mark, Effects effects) {
         if (isLoading()) {
             return false;
         }
@@ -263,6 +269,10 @@ public final class OwnershipMaps {
             case GO_ON -> standing = false;
             case NONE, SAVE -> {
             }
+        }
+        if (mark.saves() && kind == WorldKind.DIRECT) {
+            effects.skip(mark, ApplyResult.RegionSkipReason.NO_SAVE);
+            return false;
         }
         return mark.saves();
     }
@@ -282,18 +292,24 @@ public final class OwnershipMaps {
             if (placement.isSeeded() || batch.placement().isEmpty()) {
                 return false;
             }
-            if (kind == WorldKind.DIRECT) {
-                world = batch.id();
+            var direct = kind == WorldKind.DIRECT;
+            var loads = direct ? null : batch.loads();
+            if (direct) {
+                world = batch.world();
+                if (batch.loads() != null) {
+                    // It has no saves: the seed is taken and the save is not.
+                    effects.skip(batch.loads(), ApplyResult.RegionSkipReason.NO_SAVE);
+                }
             }
             batch.placement().forEach(e -> {
                 var seeded = Hosting.seeded(currentRun(e.node()));
                 placement.place(e, kind == WorldKind.DIRECT ? seeded.waitingFor(Hosting.Wait.noBackupYet()) : seeded);
                 effects.placed.add(e);
-                if (batch.loads() != null) {
+                if (loads != null) {
                     loading.put(e.bubble(), height);
                 }
             });
-            loaded = batch.loads();
+            loaded = loads;
             return true;
         }
         return false;
@@ -789,9 +805,7 @@ public final class OwnershipMaps {
         loading.forEach((region, height) -> checkpoint.addLoading(
         LoadingRecord.newBuilder().setRegion(OwnershipCodec.bubble(region)).setHeight(height)));
         if (world != null) {
-            checkpoint.setWorld(WorldRecord.newBuilder()
-                                           .setNode(OwnershipCodec.digest(world.node()))
-                                           .setRun(world.run()));
+            checkpoint.setWorld(OwnershipCodec.world(world));
         }
         return checkpoint.build().toByteArray();
     }
@@ -902,12 +916,24 @@ public final class OwnershipMaps {
         }
         require(!(maps.standing && maps.isLoading()), "a world that was stopped before it was loaded");
         if (checkpoint.hasWorld()) {
-            require(kind == WorldKind.DIRECT && checkpoint.getWorld().hasNode(), "a world that is not to be named");
-            maps.world = new BatchId(OwnershipCodec.digest(checkpoint.getWorld().getNode()),
-                                     checkpoint.getWorld().getRun(), 0);
+            require(kind == WorldKind.DIRECT, "a world that is not to be named");
+            maps.world = OwnershipCodec.world(checkpoint.getWorld());
         }
         maps.requireOfItsKind();
         return maps;
+    }
+
+    /**
+     * The maps a checkpoint holds, for a reader that has these: of the same kind, and, if these name a world, of that
+     * world. The checkpoint of another world, an earlier load's among them, is not taken.
+     *
+     * @throws UnknownBatchFormatException the checkpoint is of another format than the world's
+     * @throws IllegalArgumentException    it is not a checkpoint, or it is one of another world than these maps name
+     */
+    public OwnershipMaps restoreOver(byte[] bytes, long height) {
+        var restored = restore(bytes, height, kind);
+        require(world == null || world.equals(restored.world), "the checkpoint of another world");
+        return restored;
     }
 
     /** What the maps of a world of this kind never hold, whatever the bytes said. */
@@ -928,8 +954,8 @@ public final class OwnershipMaps {
             }
         }
         if (kind == WorldKind.DIRECT) {
-            require(ownership.entities().isEmpty() && ownership.tombstones().isEmpty() && !standing && loaded == null,
-                    "an entity or a mark in the log of a direct world");
+            require(ownership.entities().isEmpty() && ownership.tombstones().isEmpty() && loaded == null,
+                    "an entity or a loaded save in a direct world");
             require(world != null == placement.isSeeded(), "a world with a seed and no name, or a name and no seed");
         }
     }

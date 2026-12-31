@@ -58,6 +58,9 @@ public final class OwnershipCodec {
         if (batch.loads() != null) {
             record.setLoads(digest(batch.loads()));
         }
+        if (batch.world() != null) {
+            record.setWorld(world(batch.world()));
+        }
         return record.build().toByteArray();
     }
 
@@ -99,7 +102,7 @@ public final class OwnershipCodec {
                              case MARK_STOP -> Batch.Mark.STOP;
                              case MARK_GO_ON -> Batch.Mark.GO_ON;
                              case UNRECOGNIZED -> throw new IllegalArgumentException("an unknown mark");
-                         }, record.getSeen());
+                         }, record.getSeen(), record.hasWorld() ? world(record.getWorld()) : null);
         batch.requireOfItsFormat();
         return batch;
     }
@@ -220,6 +223,17 @@ public final class OwnershipCodec {
                           record.getRegionsList().stream().map(OwnershipCodec::region).toList(),
                           record.getGivenList().stream().map(OwnershipCodec::region).toList(),
                           record.getStatesList().stream().map(OwnershipCodec::handover).toList(), bases);
+    }
+
+    static WorldId world(UUID world) {
+        return WorldId.newBuilder()
+                      .setMost(world.getMostSignificantBits())
+                      .setLeast(world.getLeastSignificantBits())
+                      .build();
+    }
+
+    static UUID world(WorldId record) {
+        return new UUID(record.getMost(), record.getLeast());
     }
 
     static List<KeeperRecord> keepers(Keepers keepers) {

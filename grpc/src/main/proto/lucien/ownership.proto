@@ -217,6 +217,12 @@ enum WorldMark {
     MARK_GO_ON = 3;                              // they run again
 }
 
+// The name of a direct world (format 7): a random UUID that its seeding batch carries. Each load is another world.
+message WorldId {
+    fixed64 most = 1;
+    fixed64 least = 2;
+}
+
 message BatchRecord {
     uint32 format = 1;
     MemberDigest node = 2;
@@ -236,6 +242,7 @@ message BatchRecord {
     reserved 16;                            // format 5: whether it is a save mark
     WorldMark mark = 17;
     MemberDigest loads = 18;                // batch 0 with a seed only: the save that fills the regions
+    WorldId world = 19;                     // format 7, batch 0 with a seed only: the name of the world
 }
 
 // The state message. It goes from the node that gave the entity away to its owner and is not in the log. Either
@@ -369,12 +376,6 @@ message NodeRunRecord {
     repeated ConfirmedBackup confirmed = 10;
 }
 
-// Which world the maps are of: the batch 0 that seeded it (format 7). Its sequence is 0.
-message WorldRecord {
-    MemberDigest node = 1;
-    fixed64 run = 2;
-}
-
 message Checkpoint {
     uint32 format = 1;
     repeated OwnedRecord owned = 2;
@@ -384,7 +385,7 @@ message Checkpoint {
     bool standing = 6;                      // no node runs an entity
     MemberDigest loaded = 7;                // the save the world began from; absent if it began empty
     repeated LoadingRecord loading = 8;     // absent: the world is not being loaded
-    WorldRecord world = 9;                  // format 7: present once the world is seeded
+    WorldId world = 9;                      // format 7: present once the world is seeded
 }
 
 // A region that is to be filled from the save, and is not in a confirmed backup of its host yet.

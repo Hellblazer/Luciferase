@@ -419,9 +419,39 @@ class OwnershipWireTest {
                                     List.of());
         var batch = direct(items);
         assertEquals(batch, OwnershipCodec.decode(OwnershipCodec.encode(batch), WorldKind.DIRECT));
-        var opening = new Batch(Batch.DIRECT_FORMAT, new BatchId(B, 1, 0), true, seed(), null, 0, List.of(), List.of(),
-                                0);
+        var opening = seeding(Batch.DIRECT_FORMAT, null, new UUID(-1, 2));
         assertEquals(opening, OwnershipCodec.decode(OwnershipCodec.encode(opening), WorldKind.DIRECT));
+    }
+
+    @Test
+    void aDirectBatchComesBackWithItsMarkOrTheSaveItWouldLoad() {
+        for (var mark : List.of(Batch.Mark.SAVE, Batch.Mark.STOP, Batch.Mark.GO_ON)) {
+            var batch = directly(List.of(), List.of(), List.of(), List.of(), RegionItems.NONE, mark);
+            assertEquals(batch, OwnershipCodec.decode(OwnershipCodec.encode(batch), WorldKind.DIRECT));
+        }
+        var loading = seeding(Batch.DIRECT_FORMAT, World.digest("save"), new UUID(3, 4));
+        assertEquals(loading, OwnershipCodec.decode(OwnershipCodec.encode(loading), WorldKind.DIRECT));
+    }
+
+    @Test
+    void onlyASeedOfADirectWorldNamesAWorldAndItAlwaysDoes() {
+        var nameless = seeding(Batch.DIRECT_FORMAT, null, null);
+        assertThrows(IllegalArgumentException.class,
+                     () -> OwnershipCodec.decode(OwnershipCodec.encode(nameless), WorldKind.DIRECT));
+        assertThrows(IllegalArgumentException.class,
+                     () -> new OwnershipMaps(WorldKind.DIRECT).apply(nameless, 1));
+        var named = seeding(Batch.FORMAT, null, new UUID(3, 4));
+        assertThrows(IllegalArgumentException.class, () -> OwnershipCodec.decode(OwnershipCodec.encode(named)));
+        assertThrows(IllegalArgumentException.class, () -> new OwnershipMaps().apply(named, 1));
+        assertThrows(IllegalArgumentException.class,
+                     () -> new Batch(Batch.DIRECT_FORMAT, new BatchId(B, 1, 0), false, List.of(), null, null, 0,
+                                     List.of(), List.of(), List.of(), List.of(), List.of(), RegionItems.NONE,
+                                     Batch.Mark.NONE, 0, new UUID(3, 4)), "a name and no regions");
+    }
+
+    private static Batch seeding(int format, Digest loads, UUID world) {
+        return new Batch(format, new BatchId(B, 1, 0), false, seed(), loads, null, 0, List.of(), List.of(), List.of(),
+                         List.of(), List.of(), RegionItems.NONE, Batch.Mark.NONE, 0, world);
     }
 
     @Test
@@ -436,7 +466,6 @@ class OwnershipWireTest {
                                           Batch.Mark.NONE));
         broken.put("a release", directly(List.of(), List.of(), List.of(), List.of(new Release("e", 1)), none,
                                          Batch.Mark.NONE));
-        broken.put("a mark", directly(List.of(), List.of(), List.of(), List.of(), none, Batch.Mark.SAVE));
         broken.put("a region move", direct(new RegionItems(null, List.of(), new RegionMove(B, List.of(
         new RegionMove.Given(BUBBLE_A, 1)), List.of()), List.of())));
         broken.put("a takeover", direct(new RegionItems(null, List.of(), null, List.of(
@@ -444,9 +473,6 @@ class OwnershipWireTest {
                      List.of())))));
         broken.put("an arrival that names no backup",
                    direct(new RegionItems(null, List.of(new RegionArrival(BUBBLE_A, 1)), null, List.of())));
-        broken.put("a world to load",
-                   new Batch(Batch.DIRECT_FORMAT, new BatchId(A, 1, 0), false, seed(), World.digest("save"), null, 0,
-                             List.of(), List.of(), List.of(), List.of(), List.of(), none, Batch.Mark.NONE, 0));
         broken.forEach((what, batch) -> {
             var bytes = OwnershipCodec.encode(batch);
             assertThrows(IllegalArgumentException.class, () -> OwnershipCodec.decode(bytes, WorldKind.DIRECT), what);

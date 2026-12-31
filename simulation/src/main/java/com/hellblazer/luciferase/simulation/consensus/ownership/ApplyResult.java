@@ -133,13 +133,20 @@ public record ApplyResult(Status status, List<Moved> moved, List<Removed> remove
         KEEPER_RUN,
         /** An arrival of a direct world whose backup, or a later one of the run, the log has not confirmed. */
         NOT_CONFIRMED,
+        /**
+         * A save in a world that has none, a direct world: a {@link Batch.Mark#SAVE} mark, the save that goes with a
+         * {@link Batch.Mark#STOP}, or a save to load. The rest of the batch is applied, and of a stop that the world
+         * stands.
+         */
+        NO_SAVE,
         /** The world is being loaded: until it is, a region changes hands by a takeover only. */
         LOADING
     }
 
     /**
-     * @param what the item, a {@link RegionMove}, a {@link RegionArrival}, a {@link Takeover}, a {@link Correction} or
-     *             the {@link Confirmation} of a direct world
+     * @param what the item, a {@link RegionMove}, a {@link RegionArrival}, a {@link Takeover}, a {@link Correction}; in
+     *             a direct world also the {@link Confirmation}, the {@link Batch.Mark} whose save is refused, or the
+     *             {@code Digest} of the save to load
      */
     public record RegionSkipped(Object what, RegionSkipReason reason) {
     }

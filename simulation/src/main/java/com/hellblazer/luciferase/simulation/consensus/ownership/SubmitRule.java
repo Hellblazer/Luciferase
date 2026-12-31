@@ -27,8 +27,10 @@ import java.util.stream.Collectors;
  * in no batch needs no log to leave the world, and is named in {@link Decision#departed}.
  * <p>
  * A batch is of the format of the world whose maps the node has ({@link OwnershipMaps#kind}). In a direct world the node
- * submits no entity item, no region move, no mark and no takeover: a batch that would hold one is refused here, before it
- * is submitted. Nor does it name a confirmed backup or a region's arrival yet, since {@link Confirmed} names no keepers.
+ * submits no entity item, no region move and no takeover: a batch that would hold one is refused here, before it is
+ * submitted. So is a save to load, since such a world has none. The operator's marks go as they are, and the maps refuse
+ * what a mark asks to save. The node names no confirmed backup and no region's arrival yet, since {@link Confirmed} names
+ * no keepers.
  * <p>
  * What the map waits for is read from the map on every call. An owner that has taken up the state says so, an owner
  * whose source says "removed" submits the removal instead, and a node that owes a state it does not have, after a
@@ -198,6 +200,8 @@ public final class SubmitRule {
      * @param choamMembers         the members of CHOAM
      * @param maxUndecided         at this many undecided batches no new batch is made
      * @param maxBatchBytes        a new batch is cut here; it always takes at least one item
+     * @param freshWorld           the name that a seed of a direct world carries: a random UUID from a source of the
+     *                             caller's own, not from the node's seed. Null on a node that seeds no direct world
      */
     public record Inputs(RunRule.NodeView node, CreatedEntities.Snapshot created, Map<String, TetreeKey<?>> cells,
                          boolean padding,
@@ -206,7 +210,8 @@ public final class SubmitRule {
                          RegionsToGive.Now giving, boolean beatDue, Batch.Mark markDue,
                          List<Silent> silent,
                          Set<BatchId> ended,
-                         Set<Digest> view, Set<Digest> choamMembers, int maxUndecided, int maxBatchBytes) {
+                         Set<Digest> view, Set<Digest> choamMembers, int maxUndecided, int maxBatchBytes,
+                         UUID freshWorld) {
         public Inputs {
             Objects.requireNonNull(node, "node");
             Objects.requireNonNull(created, "created");
@@ -221,6 +226,18 @@ public final class SubmitRule {
             Objects.requireNonNull(ended, "ended");
             Objects.requireNonNull(view, "view");
             Objects.requireNonNull(choamMembers, "choamMembers");
+        }
+
+        /** Of a node that seeds no direct world. */
+        public Inputs(RunRule.NodeView node, CreatedEntities.Snapshot created, Map<String, TetreeKey<?>> cells,
+                      boolean padding, List<PlacementEntry> seed, Digest loads, long freshRun, Digest viewId, long tick,
+                      List<Crossing> crossings, List<String> removals, List<Takeover> takeovers, Confirmed confirmed,
+                      RegionsToGive.Now giving, boolean beatDue, Batch.Mark markDue, List<Silent> silent,
+                      Set<BatchId> ended, Set<Digest> view, Set<Digest> choamMembers, int maxUndecided,
+                      int maxBatchBytes) {
+            this(node, created, cells, padding, seed, loads, freshRun, viewId, tick, crossings, removals, takeovers,
+                 confirmed, giving, beatDue, markDue, silent, ended, view, choamMembers, maxUndecided, maxBatchBytes,
+                 null);
         }
 
         /** Of a node that loads no world, is to give no region away and wants no mark. */
@@ -365,9 +382,14 @@ public final class SubmitRule {
             }
             if (sequence == 0 && !ownership.isCurrent(self, run)) {
                 var seed = in.padding() ? List.<PlacementEntry>of() : in.seed();
-                var batch = new Batch(maps.kind().format(), new BatchId(self, run, 0), in.padding(), seed,
-                                      seed.isEmpty() ? null : in.loads(), in.viewId(), in.tick(), List.of(), List.of(),
-                                      List.of(), List.of(), List.of(), RegionItems.NONE, Batch.Mark.NONE, seen());
+                var loads = seed.isEmpty() ? null : in.loads();
+                if (direct() && loads != null) {
+                    throw new IllegalArgumentException("a direct world has no saves: none is loaded into one");
+                }
+                var batch = new Batch(maps.kind().format(), new BatchId(self, run, 0), in.padding(), seed, loads,
+                                      in.viewId(), in.tick(), List.of(), List.of(), List.of(), List.of(), List.of(),
+                                      RegionItems.NONE, Batch.Mark.NONE, seen(),
+                                      direct() && !seed.isEmpty() ? in.freshWorld() : null);
                 batch.requireOfItsFormat();
                 undecided.add(batch);
                 submit.add(batch);

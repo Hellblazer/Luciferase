@@ -39,6 +39,7 @@ class DirectRulesTest {
     private static final long   RUN_A = 10, RUN_B = 20, RUN_C = 30, RUN_D = 50, RUN_P = 40;
     private static final Digest D = World.digest("D");
     private static final UUID   A1 = new UUID(0, 1), A2 = new UUID(0, 2), B1 = new UUID(0, 3), C1 = new UUID(0, 4);
+    private static final UUID   WORLD = new UUID(0x5eed, 1), OTHER_WORLD = new UUID(0x5eed, 2);
 
     private final OwnershipMaps maps = new OwnershipMaps(WorldKind.DIRECT);
     private       long          height;
@@ -64,8 +65,13 @@ class DirectRulesTest {
     }
 
     private static Batch opening(Digest node, long run, boolean padding, List<PlacementEntry> seed) {
-        return new Batch(Batch.DIRECT_FORMAT, new BatchId(node, run, 0), padding, seed, null, 0, List.of(), List.of(),
-                         0);
+        return opening(node, run, padding, seed, null, seed.isEmpty() ? null : WORLD);
+    }
+
+    private static Batch opening(Digest node, long run, boolean padding, List<PlacementEntry> seed, Digest loads,
+                                 UUID world) {
+        return new Batch(Batch.DIRECT_FORMAT, new BatchId(node, run, 0), padding, seed, loads, null, 0, List.of(),
+                         List.of(), List.of(), List.of(), List.of(), RegionItems.NONE, Batch.Mark.NONE, 0, world);
     }
 
     private ApplyResult open(Digest node, long run, boolean padding, List<PlacementEntry> seed) {
@@ -201,21 +207,111 @@ class DirectRulesTest {
     }
 
     /**
-     * The name by which a message of another load is to be refused. It is a field of the maps and the checkpoint: it
-     * cannot be worked out later, since the applied batches of a closed run are forgotten.
+     * The name by which a message of another load is to be refused: a random UUID that the seed carries, so that two
+     * loads of one world differ (RDR-027, "Saves and recovery"). It is a field of the maps and the checkpoint.
      */
     @Test
-    void theWorldIsNamedByTheBatchThatSeededIt() {
+    void theWorldIsNamedByTheUuidInItsSeed() {
         assertEquals(java.util.Optional.empty(), maps.world());
         start(B, C);
-        var world = java.util.Optional.of(new BatchId(A, RUN_A, 0));
+        var world = java.util.Optional.of(WORLD);
         assertEquals(world, maps.world());
-        open(B, RUN_B + 1, false, regions());
+        apply(opening(B, RUN_B + 1, false, regions(), null, OTHER_WORLD));
         assertEquals(world, maps.world(), "a later seed names no other world");
         open(A, RUN_A + 1, false, regions());
         assertEquals(world, maps.world(), "nor does a later run of the node that seeded it");
         assertEquals(world, OwnershipMaps.restore(maps.checkpoint(), height, WorldKind.DIRECT).world());
         assertEquals(java.util.Optional.empty(), new OwnershipMaps().world());
+    }
+
+    @Test
+    void twoWorldsSeededByBatchesOfOneIdDiffer() {
+        var other = new OwnershipMaps(WorldKind.DIRECT);
+        var seed = opening(A, RUN_A, false, regions(), null, WORLD);
+        var again = opening(A, RUN_A, false, regions(), null, OTHER_WORLD);
+        assertEquals(seed.id(), again.id());
+        maps.apply(seed, 1);
+        other.apply(again, 1);
+        assertNotEquals(maps.world(), other.world());
+        assertNotEquals(maps, other);
+    }
+
+    @Test
+    void aCheckpointOfAnotherWorldIsRefused() {
+        start(B, C);
+        var other = new OwnershipMaps(WorldKind.DIRECT);
+        other.apply(opening(A, RUN_A, false, regions(), null, OTHER_WORLD), 1);
+        var unseeded = new OwnershipMaps(WorldKind.DIRECT);
+        assertThrows(IllegalArgumentException.class, () -> maps.restoreOver(other.checkpoint(), 1));
+        assertThrows(IllegalArgumentException.class, () -> maps.restoreOver(unseeded.checkpoint(), 1));
+        assertEquals(maps, maps.restoreOver(maps.checkpoint(), height));
+        assertEquals(other, unseeded.restoreOver(other.checkpoint(), 1), "maps of no world yet take any");
+    }
+
+    // The operator's marks: a direct world stands and goes on, and has no saves.
+
+    private Batch marking(Batch.Mark mark, RegionItems items) {
+        return new Batch(Batch.DIRECT_FORMAT, new BatchId(A, RUN_A, ++sequence), false, List.of(), null, null, 0,
+                         List.of(), List.of(), List.of(), List.of(), List.of(), items, mark, 0);
+    }
+
+    private ApplyResult mark(Batch.Mark mark) {
+        return apply(marking(mark, RegionItems.NONE));
+    }
+
+    private static void assertSaveRefused(ApplyResult result, Object what) {
+        assertSkipped(result, ApplyResult.RegionSkipReason.NO_SAVE);
+        assertEquals(what, result.regionsSkipped().getFirst().what());
+        assertFalse(result.save(), "no node is asked for its part of the world");
+    }
+
+    @Test
+    void aStopMarkMakesADirectWorldStandAndAsksNoSave() {
+        start(B, C);
+        var result = apply(marking(Batch.Mark.STOP, confirming(1, keptBy(B, RUN_B, C, RUN_C))));
+        assertTrue(maps.isStanding());
+        assertSaveRefused(result, Batch.Mark.STOP);
+        assertConfirmed(A, RUN_A, 1, keptBy(B, RUN_B, C, RUN_C)); // the rest of the batch is applied
+    }
+
+    @Test
+    void goOnLetsADirectWorldRunAgain() {
+        start(B, C);
+        mark(Batch.Mark.STOP);
+        var result = mark(Batch.Mark.GO_ON);
+        assertTaken(result);
+        assertFalse(result.save());
+        assertFalse(maps.isStanding());
+    }
+
+    @Test
+    void aSaveMarkInADirectWorldIsRefusedAndChangesNothing() {
+        start(B, C);
+        assertSaveRefused(mark(Batch.Mark.SAVE), Batch.Mark.SAVE);
+        assertFalse(maps.isStanding());
+        mark(Batch.Mark.STOP);
+        assertSaveRefused(mark(Batch.Mark.SAVE), Batch.Mark.SAVE);
+        assertTrue(maps.isStanding(), "nor does it end a standstill");
+    }
+
+    @Test
+    void theStandingOfADirectWorldComesBackFromItsCheckpoint() {
+        start(B, C);
+        mark(Batch.Mark.STOP);
+        assertTrue(OwnershipMaps.restore(maps.checkpoint(), height, WorldKind.DIRECT).isStanding());
+        assertTrue(maps.copy().isStanding());
+        mark(Batch.Mark.GO_ON);
+        assertFalse(OwnershipMaps.restore(maps.checkpoint(), height, WorldKind.DIRECT).isStanding());
+    }
+
+    @Test
+    void aSaveToLoadIsRefusedAndTheSeedIsTaken() {
+        var save = World.digest("save");
+        var result = apply(opening(A, RUN_A, false, regions(), save, WORLD));
+        assertSaveRefused(result, save);
+        assertTrue(maps.placement().isSeeded());
+        assertEquals(java.util.Optional.empty(), maps.loaded());
+        assertFalse(maps.isLoading());
     }
 
     // Confirmations.
@@ -582,7 +678,7 @@ class DirectRulesTest {
                        .setNodes(nodeAt, node.toBuilder()
                                              .setConfirmed(0, confirmed.toBuilder().addKeepers(confirmed.getKeepers(0))))
                        .build());
-        broken.put("a stop mark", good.toBuilder().setStanding(true).build());
+        broken.put("a world that was loaded", good.toBuilder().setLoaded(OwnershipCodec.digest(A)).build());
         broken.put("no backup yet and a node",
                    good.toBuilder()
                        .setPlacement(waiting, withWait(good.getPlacement(waiting),
@@ -652,8 +748,9 @@ class DirectRulesTest {
         var first = opening.submit().getFirst();
         assertEquals(Batch.DIRECT_FORMAT, first.format());
         assertEquals(0, first.id().sequence());
+        assertEquals(WORLD, first.world(), "the caller's name for the world, not one of the node's making");
         var outbox = opening.outbox().report(first.id(), apply(first));
-        assertEquals(java.util.Optional.of(first.id()), maps.world());
+        assertEquals(java.util.Optional.of(WORLD), maps.world());
 
         var confirmed = new SubmitRule.Confirmed(new BackupName(1, 0), Map.of(A1, 1L));
         var beat = decide(outbox, List.of(), true, List.of(), confirmed);
@@ -668,14 +765,53 @@ class DirectRulesTest {
                      () -> decide(reported, List.of(), true, List.of(takeover), SubmitRule.Confirmed.NOTHING));
     }
 
+    @Test
+    void aNodeSeedsNoDirectWorldWithoutANameForIt() {
+        assertThrows(IllegalArgumentException.class,
+                     () -> decide(Outbox.start(RUN_A), regions(), null, Batch.Mark.NONE, null));
+        // A node that brings no seed needs none, and writes none.
+        var joining = decide(Outbox.start(RUN_A), List.of(), null, Batch.Mark.NONE, WORLD);
+        assertNull(joining.submit().getFirst().world());
+    }
+
+    @Test
+    void aNodeRefusesToLoadASaveIntoADirectWorld() {
+        var save = World.digest("save");
+        assertThrows(IllegalArgumentException.class,
+                     () -> decide(Outbox.start(RUN_A), regions(), save, Batch.Mark.NONE, WORLD));
+    }
+
+    @Test
+    void aNodeOfADirectWorldSubmitsTheOperatorsStop() {
+        var opening = decide(Outbox.start(RUN_A), regions(), null, Batch.Mark.NONE, WORLD);
+        var first = opening.submit().getFirst();
+        var outbox = opening.outbox().report(first.id(), apply(first));
+
+        var stop = decide(outbox, List.of(), null, Batch.Mark.STOP, null);
+        assertEquals(Batch.Mark.STOP, stop.newBatch().mark());
+        apply(stop.newBatch());
+        assertTrue(maps.isStanding());
+    }
+
+    private SubmitRule.Decision decide(Outbox outbox, List<PlacementEntry> seed, Digest loads, Batch.Mark mark,
+                                       UUID world) {
+        return decide(outbox, seed, loads, false, List.of(), SubmitRule.Confirmed.NOTHING, mark, world);
+    }
+
     private SubmitRule.Decision decide(Outbox outbox, List<PlacementEntry> seed, boolean beatDue,
                                        List<Takeover> takeovers, SubmitRule.Confirmed confirmed) {
+        return decide(outbox, seed, null, beatDue, takeovers, confirmed, Batch.Mark.NONE, WORLD);
+    }
+
+    private SubmitRule.Decision decide(Outbox outbox, List<PlacementEntry> seed, Digest loads, boolean beatDue,
+                                       List<Takeover> takeovers, SubmitRule.Confirmed confirmed, Batch.Mark mark,
+                                       UUID world) {
         var view = new RunRule.NodeView(true, A, maps, outbox, new HandoverStates(A), new RegionStates(A), Set.of(),
                                         true);
         var members = Set.of(A, B, C, D);
         return SubmitRule.decide(
-        new SubmitRule.Inputs(view, new CreatedEntities(new TestClock(1000L)).snapshot(), Map.of(), false, seed, RUN_A,
-                              null, 1, List.of(), List.of(), takeovers, confirmed, beatDue, List.of(), Set.of(),
-                              members, members, 4, 1 << 16));
+        new SubmitRule.Inputs(view, new CreatedEntities(new TestClock(1000L)).snapshot(), Map.of(), false, seed, loads,
+                              RUN_A, null, 1, List.of(), List.of(), takeovers, confirmed, RegionsToGive.Now.NOTHING,
+                              beatDue, mark, List.of(), Set.of(), members, members, 4, 1 << 16, world));
     }
 }

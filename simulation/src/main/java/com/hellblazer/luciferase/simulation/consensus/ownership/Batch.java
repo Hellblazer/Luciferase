@@ -7,6 +7,7 @@ import com.hellblazer.delos.cryptography.Digest;
 
 import java.util.List;
 import java.util.Objects;
+import java.util.UUID;
 
 /**
  * One batch: one CHOAM transaction (RDR-025, "The transaction").
@@ -31,10 +32,12 @@ import java.util.Objects;
  * @param regions   what it says about regions and backups
  * @param mark      what it says about the whole world. {@link Mark#NONE} in batch 0
  * @param seen      height of the last applied block in the copy of the maps the batch was filled from
+ * @param world     in batch 0 with a seed of a direct world, the name of the world: a random UUID that no other load has
+ *                  (RDR-027, "Saves and recovery"). Else null
  */
 public record Batch(int format, BatchId id, boolean padding, List<PlacementEntry> placement, Digest loads, Digest viewId,
                     long tick, List<Move> moves, List<Removal> removals, List<Arrival> arrivals, List<Release> releases,
-                    List<Silent> silent, RegionItems regions, Mark mark, long seen) {
+                    List<Silent> silent, RegionItems regions, Mark mark, long seen, UUID world) {
 
     /**
      * What a batch says about the whole world (RDR-025, "Saving a world"). As long as a world is being loaded a mark has
@@ -57,7 +60,10 @@ public record Batch(int format, BatchId id, boolean padding, List<PlacementEntry
     /** The format of a world whose entities go through the log ({@link WorldKind#LOGGED}). */
     public static final int FORMAT = 6;
 
-    /** The format of a direct world ({@link WorldKind#DIRECT}): no entity, no region move and no mark is in its log. */
+    /**
+     * The format of a direct world ({@link WorldKind#DIRECT}): no entity and no region move is in its log, and it has no
+     * saves. Its marks make it stand and go on.
+     */
     public static final int DIRECT_FORMAT = 7;
 
     public Batch {
@@ -84,6 +90,17 @@ public record Batch(int format, BatchId id, boolean padding, List<PlacementEntry
         if (loads != null && placement.isEmpty()) {
             throw new IllegalArgumentException("a save to load and no regions for it: " + id);
         }
+        if (world != null && placement.isEmpty()) {
+            throw new IllegalArgumentException("the name of a world and no regions for it: " + id);
+        }
+    }
+
+    /** A batch that names no world. */
+    public Batch(int format, BatchId id, boolean padding, List<PlacementEntry> placement, Digest loads, Digest viewId,
+                 long tick, List<Move> moves, List<Removal> removals, List<Arrival> arrivals, List<Release> releases,
+                 List<Silent> silent, RegionItems regions, Mark mark, long seen) {
+        this(format, id, padding, placement, loads, viewId, tick, moves, removals, arrivals, releases, silent, regions,
+             mark, seen, null);
     }
 
     /** A batch with no arrivals and no releases. */
@@ -123,15 +140,20 @@ public record Batch(int format, BatchId id, boolean padding, List<PlacementEntry
     void requireOfItsFormat() {
         if (format == DIRECT_FORMAT) {
             // Takeovers wait for their rules in a direct world: the next increment takes them.
+            // A save is not refused here but by the maps, which take the rest of the batch.
             if (!(moves.isEmpty() && removals.isEmpty() && arrivals.isEmpty() && releases.isEmpty()
-                  && regions.move() == null && regions.takeovers().isEmpty() && mark == Mark.NONE && loads == null)) {
+                  && regions.move() == null && regions.takeovers().isEmpty())) {
                 throw new IllegalArgumentException("not in the log of a direct world: " + id);
             }
             if (regions.arrivals().stream().anyMatch(a -> a.tick() < 1)) {
                 throw new IllegalArgumentException("an arrival of a direct world that names no backup: " + id);
             }
-        } else if (!regions.keepers().isEmpty() || regions.arrivals().stream().anyMatch(a -> a.tick() != 0)) {
-            throw new IllegalArgumentException("only the log of a direct world names keepers and backups: " + id);
+            if (!placement.isEmpty() && world == null) {
+                throw new IllegalArgumentException("a seed of a direct world without the world's name: " + id);
+            }
+        } else if (!regions.keepers().isEmpty() || regions.arrivals().stream().anyMatch(a -> a.tick() != 0)
+                   || world != null) {
+            throw new IllegalArgumentException("only the log of a direct world names keepers, backups and worlds: " + id);
         }
     }
 
