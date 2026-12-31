@@ -6960,9 +6960,9 @@ amendment or the code of the node, a new rental, or saves and moves of regions
 on direct handover.
 
 A sixteenth accepted this amendment: "accept with rewords". The question was
-whether he accepts it and lets it be merged, and whether its mentions of the
-working projects should be reworded first. By the option that he chose it is
-merged after its confirmation round, with those mentions reworded. It lands with
+whether he accepts it and lets it be merged, and whether it should first name
+its sources by role and by page. By the option that he chose it is
+merged after its confirmation round, with its sources named in that way. It lands with
 RDR-027 (pull request 561) or after it.
 
 Everything in this document on direct handover beyond D4's two sentences and
