@@ -411,8 +411,10 @@ takeover of these assignments. A timeout cannot distinguish a late X
 from one that will never start. This exception does not apply during
 a load from a save or to a failed run.
 
-The node receiving the command submits one takeover item per region,
-in one batch if they fit. Each names the region, X, its assignment epoch
+The node enforces the operator requirement. The log can identify the
+submitting run but cannot verify who initiated the command. On that
+command the node submits one takeover item per region, in one batch
+if they fit. Each names the region, X, its assignment epoch
 and the proposed new host. The Delos log decides each item when it
 applies it. In the same world incarnation the directory must still show
 that seeded assignment to X at the named epoch, with no run and no
@@ -424,9 +426,10 @@ operator. If the submitter fails, the operator can repeat the command
 through another node. The original epoch prevents a repeated transfer.
 
 Advance the epoch of each reassigned region and mark it as awaiting
-its first backup. Apply step 3 below. It starts empty, needs no reports
-and owes none at that entry. Execution still requires the first
-confirmation, current authority and a valid lease.
+its first backup. Under step 3 below it starts empty without reports
+and owes none to any takeover or operator restart ordered before its
+first confirmation. Execution still requires that confirmation,
+current authority and a valid lease.
 
 If X opens first, its run prevents the takeover. If X opens later, it
 must apply its opening entry and use the resulting directory before
