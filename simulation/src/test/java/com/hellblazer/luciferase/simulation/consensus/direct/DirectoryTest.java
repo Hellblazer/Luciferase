@@ -9,8 +9,8 @@ package com.hellblazer.luciferase.simulation.consensus.direct;
 
 import com.hellblazer.luciferase.simulation.consensus.direct.LogEntry.ComeBack;
 import com.hellblazer.luciferase.simulation.consensus.direct.LogEntry.Confirm;
-import com.hellblazer.luciferase.simulation.consensus.direct.LogEntry.GivenUp;
 import com.hellblazer.luciferase.simulation.consensus.direct.LogEntry.PutOut;
+import com.hellblazer.luciferase.simulation.consensus.direct.LogEntry.StartAgain;
 import com.hellblazer.luciferase.simulation.consensus.direct.LogEntry.Stop;
 import com.hellblazer.luciferase.simulation.consensus.direct.LogEntry.TakeOver;
 import org.junit.jupiter.api.Test;
@@ -22,6 +22,7 @@ import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -169,7 +170,6 @@ class DirectoryTest {
     @Test
     void aTakeoverNamesAllRegionsOfTheNode() {
         var two = new Directory(DirectWorld.WORLD, 2, Set.of(0, 1, 2, 3), Map.of(0, 0, 1, 0, 2, 2));
-        assertFalse(two.apply(new TakeOver(0, 0, Map.of(0, 1, 1, 2))), "there is no backup");
         assertTrue(two.apply(new Confirm(new ImageName(0, 0, 1), first(1, 2), Map.of(0, 0L, 1, 0L))));
         assertFalse(two.apply(new TakeOver(0, 0, Map.of(0, 1))), "region 1 is missing");
         assertFalse(two.apply(new TakeOver(0, 0, Map.of(0, 0, 1, 2))), "the dead node itself");
@@ -180,39 +180,137 @@ class DirectoryTest {
         assertFalse(two.apply(new TakeOver(0, 0, Map.of(0, 1, 1, 2))), "it has none any more");
     }
 
-    @Test
-    void onlyARegionWithoutAWorkingHostIsStopped() {
-        var two = new Directory(DirectWorld.WORLD, 2, Set.of(0, 1, 2, 3), Map.of(0, 0, 1, 0, 2, 2));
-        assertTrue(two.apply(new Confirm(new ImageName(0, 0, 1), first(1, 2), Map.of(1, 0L))));
-        assertFalse(two.apply(new Stop(Map.of())), "none");
-        assertFalse(two.apply(new Stop(Map.of(7, new GivenUp(0, null)))), "one that there is not");
-        assertFalse(two.apply(two.stopping(Set.of(0))), "its host is not out");
-        assertTrue(two.apply(new PutOut(0, 0)));
-        assertFalse(two.apply(two.stopping(Set.of(0, 2))), "the host of region 2 is not out");
-        assertFalse(two.apply(new TakeOver(0, 0, Map.of(0, 1, 1, 1))), "region 0 has no backup");
-        assertTrue(two.apply(two.stopping(Set.of(0))));
-        assertFalse(two.apply(two.stopping(Set.of(0))), "it is stopped");
-        assertTrue(two.apply(new TakeOver(0, 0, Map.of(1, 1))), "without the stopped one");
-        assertFalse(two.recovering(0));
-        assertTrue(two.apply(two.stopping(Set.of(1))), "its new host has not found the backup");
-        assertFalse(two.apply(new Confirm(new ImageName(1, 0, 1), first(2, 3), Map.of(1, 1L))), "it runs nowhere");
-        assertEquals(Set.of(0, 1), two.stopped());
-        assertEquals(Set.of(2), two.regionsOf(2));
+    private static final ImageName BACKUP = new ImageName(0, 0, 1);
+
+    /** Node 1 has region 0 from node 0, whose only keeper was node 2. */
+    private static Directory afterATakeover() {
+        var log = new Directory(DirectWorld.WORLD, 1, Set.of(0, 1, 2, 3, 4), Map.of(0, 0, 1, 1));
+        assertTrue(log.apply(new Confirm(new ImageName(1, 0, 1), first(3), Map.of(1, 0L))));
+        assertTrue(log.apply(new Confirm(BACKUP, first(2), Map.of(0, 0L))));
+        assertTrue(log.apply(new TakeOver(0, 0, Map.of(0, 1))));
+        return log;
     }
 
-    /** The backup seems lost. Before the entry has its place in the log, a later backup is confirmed or the region taken over. */
+    private static Stop stop(int host, long request, Integer... answered) {
+        return new Stop(0, 1, BACKUP, host, 0, request, first(answered));
+    }
+
     @Test
-    void aStopCountsOnlyForWhatItGivesUp() {
-        assertTrue(directory.apply(confirm(0, 1, 0, 1, 2)));
-        var first = directory.stopping(Set.of(0));
-        assertTrue(directory.apply(confirm(0, 2, 0, 1, 2)));
-        var second = directory.stopping(Set.of(0));
-        assertTrue(directory.apply(new PutOut(0, 0)));
-        assertFalse(directory.apply(first), "there is a later backup");
+    void aRegionIsStoppedOnlyIfItsBackupCountsAsLost() {
+        var log = afterATakeover();
+        assertFalse(log.apply(stop(1, 1, 2, 3, 4)), "the run is open in which node 2 confirmed it, whatever it says");
+        assertTrue(log.apply(new PutOut(2, 0)));
+        assertFalse(log.apply(stop(1, 2, 3)), "node 4 has not answered");
+        assertFalse(log.apply(new Stop(0, 1, BACKUP, 1, 0, 3, Map.of(3, 0L, 4, 7L))), "not in this run");
+        assertFalse(log.apply(stop(3, 1, 1, 3, 4)), "not the host");
+        assertFalse(log.apply(new Stop(0, 1, BACKUP, 1, 7, 10, first(3, 4))), "not the run of the host");
+        assertFalse(log.apply(new Stop(0, 0, BACKUP, 1, 0, 4, first(3, 4))), "an old epoch");
+        assertFalse(log.apply(new Stop(0, 1, new ImageName(0, 0, 2), 1, 0, 5, first(3, 4))), "another backup");
+        assertFalse(log.apply(new Stop(1, 0, new ImageName(1, 0, 1), 1, 0, 6, first(3, 4))), "it runs with this host");
+        assertFalse(log.apply(new Stop(9, 1, BACKUP, 1, 0, 7, first(3, 4))), "a region that there is not");
+        assertFalse(log.stopped(0));
+        assertTrue(log.apply(stop(1, 8, 3, 4)));
+        assertEquals(Set.of(0), log.stopped());
+        assertFalse(log.apply(stop(1, 9, 3, 4)), "it is stopped");
+        assertFalse(log.recovering(0));
+        assertTrue(log.inUse(BACKUP));
+        assertFalse(log.apply(new Confirm(new ImageName(1, 0, 2), first(3), Map.of(0, 1L))), "it runs nowhere");
+    }
+
+    /** Between the two copies of the entry the last reason to refuse it goes away. */
+    @Test
+    void aRequestIsDecidedOnce() {
+        var log = afterATakeover();
+        assertFalse(log.apply(stop(1, 1, 3, 4)), "node 2 is there");
+        assertTrue(log.apply(new PutOut(2, 0)));
+        assertFalse(log.apply(stop(1, 1, 3, 4)));
+        assertFalse(log.stopped(0));
+        assertTrue(log.apply(stop(1, 2, 3, 4)));
+    }
+
+    /** The host has confirmed a backup of its own, or its run is over. */
+    @Test
+    void aStopComesTooLate() {
+        var log = afterATakeover();
+        assertTrue(log.apply(new PutOut(2, 0)));
+        assertTrue(log.apply(new Confirm(new ImageName(1, 0, 2), first(3), Map.of(0, 1L, 1, 0L))));
+        assertFalse(log.apply(stop(1, 1, 3, 4)));
+        assertTrue(log.apply(new PutOut(3, 0)));
+        assertFalse(log.apply(new Stop(0, 1, new ImageName(1, 0, 2), 1, 0, 2, first(4))), "its own is lost too, but the region runs");
+
+        log = afterATakeover();
+        assertTrue(log.apply(new PutOut(2, 0)));
+        assertTrue(log.apply(new PutOut(1, 0)));
+        assertFalse(log.apply(stop(1, 1, 3, 4)));
+        assertTrue(log.apply(new TakeOver(1, 0, Map.of(0, 3, 1, 3))));
+        assertTrue(log.apply(new ComeBack(1, 1)));
+        assertFalse(log.apply(stop(1, 1, 3, 4)));
+        assertFalse(log.stopped(0));
+    }
+
+    @Test
+    void aTakeoverLeavesAStoppedRegionOut() {
+        var log = afterATakeover();
+        assertTrue(log.apply(new PutOut(2, 0)));
+        assertTrue(log.apply(stop(1, 1, 3, 4)));
+        assertEquals(Set.of(1), log.regionsOf(1));
+        assertFalse(log.apply(new TakeOver(1, 0, Map.of(0, 3, 1, 3))));
+        assertTrue(log.apply(new TakeOver(1, 0, Map.of(1, 3))));
+        assertTrue(log.stopped(0));
+    }
+
+    @Test
+    void anOperatorStartsAStoppedRegionOnce() {
+        var log = afterATakeover();
+        var again = new StartAgain(0, 1, BACKUP, 3);
+        assertFalse(log.apply(again), "it is not stopped");
+        assertTrue(log.apply(new PutOut(2, 0)));
+        assertTrue(log.apply(stop(1, 1, 3, 4)));
+        assertFalse(log.apply(new StartAgain(0, 0, BACKUP, 3)), "an old epoch");
+        assertFalse(log.apply(new StartAgain(0, 1, new ImageName(0, 0, 2), 3)), "another backup");
+        assertFalse(log.apply(new StartAgain(0, 1, BACKUP, 2)), "a node that is out");
+        assertFalse(log.apply(new StartAgain(9, 1, BACKUP, 3)), "a region that there is not");
+        assertTrue(log.apply(again));
+        assertFalse(log.apply(again), "twice");
+        assertEquals(3, log.host(0));
+        assertEquals(2, log.epoch(0));
+        assertEquals(BACKUP, log.base(0).image());
+        assertTrue(log.recovering(0));
+
+        assertTrue(log.apply(new Stop(0, 2, BACKUP, 3, 0, 1, first(1, 4))), "nobody had it after all");
+        assertFalse(log.apply(again), "for an earlier stop");
+        assertTrue(log.apply(new StartAgain(0, 2, BACKUP, 4)));
+    }
+
+    /** Region 2 had no backup when region 0 was taken over, but has one when an operator starts region 0 again. */
+    @Test
+    void aRestartLooksAnewAtWhoHasABackup() {
+        var log = new Directory(DirectWorld.WORLD, 1, Set.of(0, 1, 2, 3, 4), Map.of(0, 0, 2, 3));
+        assertTrue(log.apply(new Confirm(BACKUP, first(2), Map.of(0, 0L))));
+        assertTrue(log.apply(new TakeOver(0, 0, Map.of(0, 1))));
+        assertTrue(log.apply(new Confirm(new ImageName(3, 0, 1), first(4), Map.of(2, 0L))));
+        assertTrue(log.hadNoBackup(0, 2));
+        assertTrue(log.apply(new PutOut(2, 0)));
+        assertTrue(log.apply(stop(1, 1, 3, 4)));
+        assertTrue(log.apply(new StartAgain(0, 1, BACKUP, 1)));
+        assertFalse(log.hadNoBackup(0, 2), "it may have accepted something by now");
+    }
+
+    /** Regions 0 and 2 have no backup. What counts is the entry that gives a region to its host. */
+    @Test
+    void aRegionWithoutABackupIsTakenOver() {
+        assertTrue(directory.apply(confirm(1, 1, 0, 2, 3)));
         assertTrue(directory.apply(new TakeOver(0, 0, Map.of(0, 1))));
-        assertFalse(directory.apply(second), "there is a new host");
-        assertFalse(directory.stopped(0));
-        assertTrue(directory.apply(directory.stopping(Set.of(0))));
+        assertNull(directory.base(0));
+        assertFalse(directory.recovering(0), "it needs no reports");
+        assertTrue(directory.apply(new PutOut(0, 0)));
+        assertTrue(directory.apply(new TakeOver(1, 0, Map.of(0, 3, 1, 3))));
+        assertTrue(directory.recovering(1));
+        assertTrue(directory.apply(new PutOut(1, 0)));
+        assertTrue(directory.apply(confirm(2, 1, 0, 3)));
+        assertTrue(directory.hadNoBackup(1, 2));
+        assertTrue(directory.hadNoBackup(1, 0));
+        assertFalse(directory.hadNoBackup(1, 1));
     }
 
     @Test
