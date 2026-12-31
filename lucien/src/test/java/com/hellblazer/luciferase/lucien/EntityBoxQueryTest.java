@@ -869,8 +869,12 @@ class EntityBoxQueryTest {
         world.agrees(new Point3f(200_000, 200_000, 200_000), Double.POSITIVE_INFINITY);
     }
 
+    /**
+     * Queries that build trees while entities come and go neither throw nor lose one that no write touches. That they
+     * lock is checked by {@link #aQueryWaitsForTheWriteUnderWay} and the test after it, not here.
+     */
     @Test
-    void queriesBesideAWriterFindTheEntityThatStays() throws InterruptedException {
+    void queriesBesideAWriterDoNotThrowAndKeepAnUntouchedEntity() throws InterruptedException {
         var world = new World(IndexKind.SFC);
         var at = new Point3f(100_000, 100_000, 100_000);
         var stays = world.add(1, new Thing(at, null, null), LEVEL);
