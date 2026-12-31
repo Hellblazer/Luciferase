@@ -672,7 +672,7 @@ limit lies is not known.
 | "The node's tick", batching, submitting, giving up | Stand for what goes into the log, superseded for entities |
 | "View changes" | Stands |
 | "Failures" | The rows on moves are replaced |
-| "Restart" | Stands for the regions. No entity comes back from the maps. After a stop of all nodes a new log starts from the last complete save |
+| "Restart" | Stands for the regions. No entity comes back from the maps. After a stop of all nodes a new log starts from the last complete save (owner, 2026-12-31) |
 | The operator's command and entry point | Stand for regions. The lists by entity go |
 | Lease, eviction, takeover | Stand. The new host goes on from a usable backup and the reports of all regions. Without a usable backup the regions are stopped |
 | The table of backups | Replaced |
@@ -782,8 +782,10 @@ What that loses, and what has to be built for it, is under "Restart".
   after a stop of all nodes that kept their stores. It comes back as it was at
   that move, which can be long ago. An entity that never changed nodes has none
   of this today either. The owner accepted on 2026-12-31 that the entities of a
-  node lost together with both its keepers are lost. The other two cases, nodes
-  that make no backups and a stop of all nodes, he has not decided.
+  node lost together with both its keepers are lost. For a stop of all nodes he
+  decided on the same day that the entities return as of the last complete save
+  ("Restart"). What becomes of the entities of nodes that make no backups he has
+  not decided.
 - *A removal that lasts.* Once the removal of an entity that has changed nodes
   is in the log, the entity does not come back. With direct handover an entity
   whose death is in no backup is in the world again after a takeover. Today
@@ -1589,7 +1591,7 @@ say about undecided moves. In the row on one silent member of four, "the path
 stops proposing (D9)" now holds for moves of regions only. A stop of all nodes
 and a resume, which the row on a lost log names, brings back no entity from the
 log. With direct handover a new log starts from the last complete save in its
-place ("Restart").
+place (owner, 2026-12-31; see "Restart").
 
 | Event | With direct handover |
 |---|---|
@@ -1726,12 +1728,12 @@ placement map and no entity. A node that restarts while others run gets its
 regions back by a takeover of its own earlier run, from the last backup, unless
 the others have taken them over first ("What the rules by region replace").
 
-A stop of all nodes ends the backups too, which are in memory. Proposed; the
-owner has not been asked: the world then starts again with a new log, from the
-last complete save, and refuses to start if there is none. RDR-027's draft
-("Saves and recovery") has the same rule. A planned stop loses nothing, because
-it makes a last save first ("Saving a world"). A crash of all nodes loses what
-has happened since the last complete save, and nothing further back.
+A stop of all nodes ends the backups too, which are in memory. Decided by the
+owner on 2026-12-31: the world then starts a new log from its last complete
+save, and what has happened since that save is lost. A planned stop loses
+nothing, because it makes a last save first ("Saving a world"). That the world
+refuses to start if there is no save is this document's addition. RDR-027's
+draft ("Saves and recovery") has both rules.
 
 Part of this is built: a new world starts from a save ("Loading a world"). A
 kept store is of no use for it. A node with its store that is told to resume
@@ -1757,11 +1759,12 @@ To be built, and not designed yet:
   machines. Nothing of our own brings them together.
 
 The operator's procedure for the whole group (owner, 2026-12-30) uses the resume
-mode. Proposed; the owner has not been asked: with direct handover it stops
-every node and starts a new world from the last complete save instead, as in
-RDR-027's draft ("Saves and recovery", "What changes in RDR-025"). The passages
-above that rebuild entities from the maps, and those on releases for owed
-states, describe the path through the log.
+mode. By his decision of 2026-12-31 it stops every node and starts a new log
+from the last complete save instead, as in RDR-027's draft ("Saves and
+recovery", "What changes in RDR-025"). The passages above that rebuild entities
+from the maps, and those on releases for owed states, describe the path through
+the log. So do the passages in this document by which all nodes resume the old
+log after a stop of the whole group.
 
 ##### A restart with the store kept
 
@@ -3530,7 +3533,8 @@ Amended on 2026-12-31 (D4):
 - A takeover takes as long as the slowest report.
 - If a node and both its keepers are lost, so are its entities.
 - After a stop of all nodes no entity comes back from the log. The world starts
-  from the last complete save ("Restart").
+  a new log from the last complete save, and what has happened since is lost
+  (owner, 2026-12-31; see "Restart").
 - Crossings count no members. They stop when the leases do.
 - Path 2 stays (owner, 2026-12-30).
 
@@ -4946,8 +4950,9 @@ full stop still stand, now that an entity no applied move has recorded is known
 to be lost?" and he answered yes. His message, "yes, yes, keep", answered three
 listed questions in order, and this was the first.
 
-Note of 2026-12-31: with direct handover a change to this is proposed, and the
-owner has not been asked (see "Restart" and "Decisions by the owner,
+Note of 2026-12-31: for a stop of all nodes the owner replaced this on that day.
+With direct handover a new log starts from the last complete save, and no entity
+is rebuilt from the maps (see "Restart" and "Decisions by the owner,
 2026-12-31").
 
 ### How a node is told to start
@@ -5247,9 +5252,9 @@ amendment changes passages for answers 3, 4 and 6 only.
    fourth start mode. Answer: "(a) an operator's procedure using the resume mode;
    five or more members outside tests. The procedure also covers backups held in
    memory, which a whole-group restart loses."
-   Note of 2026-12-31: with direct handover a change to this is proposed, and
-   the owner has not been asked (see "Restart" and "Decisions by the owner,
-   2026-12-31").
+   Note of 2026-12-31: the owner replaced this on that day. With direct handover
+   the procedure starts a new log from the last complete save, and not in the
+   resume mode (see "Restart" and "Decisions by the owner, 2026-12-31").
 7. *R10 (ten classes around `CrossProcessMigration`, about 215 tests) and R1?*
    (a) retire in increment 5. (b) keep both. Answer: "(b) KEEP. The two-phase path
    stays beside the log path; RDR-025's retire list and increment 5 change
@@ -5278,9 +5283,19 @@ Later that day he approved six points as recommended:
   document's work.
 - *F. Running worlds* are carried over only by a save.
 
-Everything in this document on direct handover beyond D4's two sentences and A
-to F is this document's, and he has not decided it. The points that were sent to
-him for information are part of that. For example:
+Later still on that day he gave a seventh decision, "yes to the restart from
+save": after a stop of all nodes a world starts a new log from its last complete
+save. What has happened since that save is lost, and he was told so. This
+replaces his answer 6 of 2026-12-30, by which the group is started in the resume
+mode, and his answer of 2026-12-24 that the entities are rebuilt from the
+ownership maps. Four things that it needs are not built: the refusal to start
+without a save, the number of the load, the clean cut, and the bringing together
+of the parts ("Restart").
+
+Everything in this document on direct handover beyond D4's two sentences and
+these seven decisions is this document's, and he has not decided it. The points
+that were sent to him for information are part of that, except where a decision
+above covers them. For example:
 
 - Whether RDR-027 is accepted. It is a draft.
 - The replan of phase 3.
@@ -5291,24 +5306,22 @@ him for information are part of that. For example:
 - The wait at the boundary, and the bound on what a region owes.
 - The rules for a region that moves, the closed border among them, which
   RDR-027's draft leaves unresolved, and the rules for saves.
-- What becomes of nodes that make no backups, and of a stop of all nodes: the
-  new log from the last complete save, which changes his answers of 2026-12-24
-  (the block store after a full stop) and of 2026-12-30 (6).
+- What becomes of the entities of nodes that make no backups.
+- That a world refuses to start without a save, and how the number of a load is
+  set.
 - The points marked as not designed.
 
 Of his answers of 2026-12-30: 1 stands, with L for the purpose given under "The
 entity between proposal and decision". The case of 2, a release that arrives
 after "removed", cannot occur, since there are no releases. A removal that
-follows an entity must still not be lost. 3, 4 and 5 stand. 6 stands as a
-procedure of the operator. What it does would change: it names the resume mode,
-and with direct handover the world would start with a new log from the last
-complete save, because the maps give no entity back after a stop of the whole
-group ("Restart"). RDR-027's draft says the same. That is proposed, and he has
-not been asked. 7 stands.
+follows an entity must still not be lost. 3, 4 and 5 stand. 6 is replaced by the
+seventh decision above. It is still a procedure of the operator, and it no
+longer uses the resume mode, because the maps give no entity back after a stop
+of the whole group ("Restart"). RDR-027's draft says the same. 7 stands.
 
-His answer of 2026-12-24 on the block store after a full stop is touched in the
+His answer of 2026-12-24 on the block store after a full stop is replaced in the
 same way: with direct handover the maps hold no snapshot from which entities
-could be rebuilt. That change is proposed too, and he has not been asked.
+could be rebuilt.
 
 ## Finalization Gate
 
@@ -5394,9 +5407,10 @@ on one machine".
 
 Amended on 2026-12-31 (D4): 3 holds for regions, and the entities come with
 them. 4 falls away. 12 holds for moves of regions, and no longer for crossings.
-For 13 see "Restart": a new log from the last save is proposed. 20 stands
-without the ownership map that it speaks of: the node that hosts a region runs
-the entities in it. The others stand.
+For 13 see "Restart": after a stop of all nodes a new log starts from the last
+complete save (owner, 2026-12-31). 20 stands without the ownership map that it
+speaks of: the node that hosts a region runs the entities in it. The others
+stand.
 
 ### Contradiction Check
 
@@ -5630,8 +5644,8 @@ because the owner decides on them.
   form for a node that has joined, the removal of an unstarted store, the exit on
   a checkpoint that cannot be written and the three attempts to join again are
   phase 3's choices, not put to the owner.
-- 2026-12-31: Amended for the owner's decision to switch to direct handover
-  with the log deciding takeovers (`Luciferase-ut59r`), and for his six
+- 2026-12-31: Amended for the owner's decision to switch to direct handover with
+  the log deciding takeovers (`Luciferase-ut59r`), and for his seven further
   decisions of that day. D2, D4, D7 and D9 are amended; D10, D16 and D18 lose
   what they say about entities in the log. Added: "Direct handover" with what
   stands, how a handover survives a crash, what is lost with a node and both its
@@ -5642,7 +5656,8 @@ because the owner decides on them.
   Changed from what is built: a takeover without a usable backup stops the
   regions, an entity whose next region has no live host waits at the boundary, a
   region that moves takes its unsettled handovers along, and after a stop of all
-  nodes a new log starts from the last complete save. What goes beyond D4's two
-  sentences and his six decisions is proposed. This amendment lands with
-  the draft of RDR-027 that has the sections it points to, or after it. No code
-  changes with it.
+  nodes a new log starts from the last complete save. The owner decided the last
+  of these, which replaces his answer 6 of 2026-12-30 and the rebuilding from
+  the maps of 2026-12-24. What goes beyond D4's two sentences and his seven
+  decisions is proposed. This amendment lands with the draft of RDR-027 that has
+  the sections it points to, or after it. No code changes with it.
