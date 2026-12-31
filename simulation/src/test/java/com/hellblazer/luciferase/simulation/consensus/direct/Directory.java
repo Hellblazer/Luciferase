@@ -9,6 +9,7 @@ package com.hellblazer.luciferase.simulation.consensus.direct;
 
 import com.hellblazer.luciferase.simulation.consensus.direct.LogEntry.Confirm;
 import com.hellblazer.luciferase.simulation.consensus.direct.LogEntry.PutOut;
+import com.hellblazer.luciferase.simulation.consensus.direct.LogEntry.Stop;
 import com.hellblazer.luciferase.simulation.consensus.direct.LogEntry.TakeOver;
 
 import java.util.HashMap;
@@ -31,7 +32,7 @@ final class Directory {
     record Base(ImageName image, Set<Integer> keepers, long epoch) {
     }
 
-    private record Region(int host, long epoch, Base base) {
+    private record Region(int host, long epoch, Base base, boolean stopped) {
     }
 
     private final UUID                 world;
@@ -49,7 +50,7 @@ final class Directory {
         this.world = world;
         this.keep = keep;
         this.nodes = Set.copyOf(nodes);
-        hosts.forEach((region, host) -> regions.put(region, new Region(host, 0, null)));
+        hosts.forEach((region, host) -> regions.put(region, new Region(host, 0, null, false)));
     }
 
     /** False if the entry is refused. Then nothing has changed. */
@@ -57,6 +58,7 @@ final class Directory {
         return switch (entry) {
             case Confirm c -> confirm(c);
             case TakeOver t -> takeOver(t);
+            case Stop s -> stop(s);
             case PutOut p -> nodes.contains(p.node()) && out.add(p.node());
         };
     }
@@ -80,7 +82,7 @@ final class Directory {
         var covered = new TreeSet<Integer>();
         c.epochs().forEach((region, epoch) -> {
             var r = regions.get(region);
-            if (r != null && r.host == node && r.epoch == epoch) {
+            if (r != null && !r.stopped && r.host == node && r.epoch == epoch) {
                 covered.add(region);
             }
         });
@@ -89,12 +91,16 @@ final class Directory {
         }
         for (var region : covered) {
             var r = regions.get(region);
-            regions.put(region, new Region(r.host, r.epoch, new Base(c.image(), Set.copyOf(c.keepers()), r.epoch)));
+            regions.put(region, new Region(r.host, r.epoch, new Base(c.image(), Set.copyOf(c.keepers()), r.epoch), false));
         }
         confirmed.put(node, c.image().number());
         return true;
     }
 
+    /**
+     * That a region has a confirmed backup is all that the log can check. Whether a keeper still has it, the new host finds
+     * out. If not, the region is stopped.
+     */
     private boolean takeOver(TakeOver t) {
         var lost = regionsOf(t.dead());
         if (lost.isEmpty() || !lost.equals(t.hosts().keySet())) {
@@ -106,14 +112,30 @@ final class Directory {
                 return false;
             }
         }
-        t.hosts().forEach((region, host) -> regions.compute(region, (k, r) -> new Region(host, r.epoch + 1, r.base)));
+        t.hosts().forEach((region, host) -> regions.compute(region, (k, r) -> new Region(host, r.epoch + 1, r.base, false)));
         return true;
     }
 
+    /** A region can be stopped if its host is out, or has taken it over and has no confirmed backup of it yet. */
+    private boolean stop(Stop s) {
+        if (s.regions().isEmpty() || !regions.keySet().containsAll(s.regions())) {
+            return false;
+        }
+        for (var region : s.regions()) {
+            var r = regions.get(region);
+            if (r.stopped || !(out.contains(r.host) || recovering(region))) {
+                return false;
+            }
+        }
+        s.regions().forEach(region -> regions.compute(region, (k, r) -> new Region(r.host, r.epoch, r.base, true)));
+        return true;
+    }
+
+    /** Without those that are stopped. */
     Set<Integer> regionsOf(int node) {
         var of = new TreeSet<Integer>();
         regions.forEach((region, r) -> {
-            if (r.host == node) {
+            if (r.host == node && !r.stopped) {
                 of.add(region);
             }
         });
@@ -128,6 +150,21 @@ final class Directory {
         return regions.keySet();
     }
 
+    boolean stopped(int region) {
+        return regions.get(region).stopped;
+    }
+
+    Set<Integer> stopped() {
+        var of = new TreeSet<Integer>();
+        regions.forEach((region, r) -> {
+            if (r.stopped) {
+                of.add(region);
+            }
+        });
+        return of;
+    }
+
+    /** The last one, if the region is stopped. */
     int host(int region) {
         return regions.get(region).host;
     }
@@ -149,7 +186,7 @@ final class Directory {
     /** It was taken over, and its new host has no confirmed backup of it yet. */
     boolean recovering(int region) {
         var r = regions.get(region);
-        return r.base != null && r.base.epoch < r.epoch;
+        return !r.stopped && r.base != null && r.base.epoch < r.epoch;
     }
 
     /** Some region would be started from this backup. */

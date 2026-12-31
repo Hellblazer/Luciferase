@@ -8,7 +8,10 @@
 package com.hellblazer.luciferase.simulation.consensus.direct;
 
 import com.hellblazer.luciferase.simulation.consensus.direct.DirectNode.Outcome;
+import com.hellblazer.luciferase.simulation.consensus.direct.LogEntry.Stop;
+import com.hellblazer.luciferase.simulation.consensus.direct.Message.Arrival;
 import com.hellblazer.luciferase.simulation.consensus.direct.Message.Handover;
+import com.hellblazer.luciferase.simulation.consensus.direct.Message.Report;
 import com.hellblazer.luciferase.simulation.consensus.direct.Message.Summary;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -158,6 +161,22 @@ class DirectNodeTest {
         assertEquals(0, node(1).remembered(2));
     }
 
+    /** It died at the receiver, of which no backup knows. The death takes the place of the entity on the way. */
+    @Test
+    void aDeathThatIsOwedAgainStaysADeath() {
+        cross(0, 2);
+        node(1).kill(2, E);
+        fail(0, Map.of(0, 3, 1, 3));
+        recover();
+        assertTrue(node(3).owed().getFirst().dead());
+        fail(1, Map.of(2, 2, 3, 2));
+        recover();
+        assertEquals(Outcome.ACCEPTED, take(node(3).owed().getFirst()));
+        assertFalse(runs(2, E));
+        world.settle();
+        assertFalse(runs(2, E));
+    }
+
     // Takeovers
 
     @Test
@@ -184,6 +203,179 @@ class DirectNodeTest {
         assertTrue(runs(2, E));
         settle();
     }
+
+    /** One copy of a report is late, and comes first after the next takeover of the same region. */
+    @Test
+    void aReportForAnEarlierTakeoverDoesNotCount() {
+        fail(0, Map.of(0, 3, 1, 3));
+        world.nodes.keySet().forEach(world::restore);
+        var late = node(2).reports().stream().filter(r -> r.from() == 4 && r.to() == 0).findFirst().orElseThrow();
+        recover();
+        cross(0, 4);
+        fail(3, Map.of(0, 1, 1, 1, 6, 1, 7, 1));
+        world.nodes.keySet().forEach(world::restore);
+        node(1).take(late);
+        recover();
+        assertFalse(runs(0, E));
+        assertTrue(runs(4, E));
+        settle();
+    }
+
+    /** A keeper has a later backup, but no entry of the log confirms it. */
+    @Test
+    void onlyTheConfirmedBackupIsUsed() {
+        var confirmed = world.head.base(0).image();
+        world.backup(0);
+        world.deliverBackup(0);
+        var later = new ImageName(0, confirmed.number() + 1);
+        var image = world.nodes.values().stream().filter(n -> n != node(0)).flatMap(n -> n.kept(later).stream()).findFirst().orElseThrow();
+        fail(0, Map.of(0, 3, 1, 3));
+        node(3).restore(image);
+        assertEquals(Set.of(confirmed), node(3).wanted().keySet());
+        assertFalse(node(3).has(0));
+        recover();
+        settle();
+    }
+
+    @Test
+    void slotsBeginAtOneAfterATakeover() {
+        cross(0, 2);
+        backup(1);
+        summaries(1, 0);
+        backup(0); // it has given slot 1, and owes nothing
+        assertEquals(2, node(0).handOver(0, bornIn(0), 2).slot());
+        fail(0, Map.of(0, 3, 1, 3));
+        recover();
+        assertEquals(1, node(3).handOver(0, bornIn(0), 2).slot());
+        settle();
+    }
+
+    private EntityKey bornIn(int region) {
+        var entity = hostOf(region).expect(region);
+        hostOf(region).bear(region, entity, "state of " + entity);
+        return entity;
+    }
+
+    /** That an entity went on unconfirmed must not happen. If it does, the region stays as it was, and says why. */
+    @Test
+    void aRegionDoesNotStartOnAContradiction() {
+        fail(0, Map.of(0, 3, 1, 3));
+        world.nodes.keySet().forEach(world::restore);
+        var crossing = new Crossing(E, 2);
+        node(3).take(new Report<>(DirectWorld.WORLD, 2, 0, 1, List.of(new Arrival<>(crossing, false, null, false)), Set.of(crossing)));
+        world.nodes.values().forEach(n -> n.reports().forEach(r -> hostOf(r.to()).take(r)));
+        assertTrue(node(3).mayStart(0));
+        var contradiction = node(3).start(0).orElseThrow();
+        assertEquals(crossing, contradiction.crossing());
+        assertEquals(2, contradiction.reporter());
+        assertFalse(node(3).runs(0));
+        assertEquals(contradiction, node(3).start(0).orElseThrow(), "nothing has changed");
+        assertTrue(node(3).start(1).isEmpty());
+    }
+
+    // Regions without a backup
+
+    /** Node n has region n alone, and one keeper. Node 0 and its keeper fail together. */
+    private void loseRegionZero() {
+        world = new DirectWorld(5, 1, 1, 1, Set.of());
+        world.populate(1);
+        backup(0, 1);
+        backup(1, 3);
+        backup(2, 4);
+        backup(3, 4);
+        backup(4, 3);
+        world.crash(0);
+        world.crash(1);
+        world.takeOver(0, Map.of(0, 2));
+        world.takeOver(1, Map.of(1, 3));
+        world.stopLost();
+        world.readAll();
+        recover();
+    }
+
+    private void backup(int n, int keeper) {
+        world.backup(n, Set.of(keeper));
+        world.deliverBackup(n);
+        world.confirm(n);
+        world.readAll();
+    }
+
+    @Test
+    void nobodySendsToAStoppedRegion() {
+        world = new DirectWorld(5, 1, 1, 1, Set.of());
+        world.populate(1);
+        backup(0, 1);
+        var other = new EntityKey(2, 1);
+        node(2).handOver(2, other, 0);
+        world.crash(0);
+        world.crash(1);
+        world.takeOver(0, Map.of(0, 2));
+        assertTrue(node(3).mayHandOver(3, new EntityKey(3, 1), 0));
+        world.stopLost();
+        world.readAll();
+        assertTrue(world.head.stopped(0));
+        assertFalse(node(2).has(0));
+        assertFalse(node(3).mayHandOver(3, new EntityKey(3, 1), 0));
+        assertTrue(node(2).owed().isEmpty(), "it is kept, but not sent");
+        assertTrue(node(2).image(Set.of(3)).regions().get(2).owed().containsKey(new Crossing(other, 2)));
+    }
+
+    /** Whoever submits the entry has to know better. If a node runs the region all the same, it ends there. */
+    @Test
+    void aStoppedRegionRunsNowhere() {
+        fail(0, Map.of(0, 3, 1, 3));
+        recover();
+        assertTrue(node(3).runs(0));
+        world.submit(new Stop(Set.of(0)));
+        world.readAll();
+        assertFalse(node(3).has(0));
+        assertTrue(node(3).runs(1));
+    }
+
+    /** The backup of region 1 is from before the stop, so that something may have gone to region 0 that it doesn't know of. */
+    @Test
+    void aBackupFromBeforeTheStopNeedsTheReportOfTheStoppedRegion() {
+        loseRegionZero();
+        assertEquals(Set.of(0), world.head.stopped());
+        assertTrue(node(3).has(1));
+        assertFalse(node(3).runs(1));
+        assertFalse(node(3).mayStart(1));
+    }
+
+    /** Region 1 waits, but it reports to the others. */
+    @Test
+    void aBackupFromAfterTheStopDoesWithoutTheReport() {
+        loseRegionZero();
+        backup(2, 4);
+        fail(2, Map.of(2, 4));
+        recover();
+        assertTrue(node(4).runs(2));
+        assertFalse(node(3).runs(1));
+    }
+
+    /** Whether it was confirmed after the stop does not matter. */
+    @Test
+    void aBackupThatWasOnlyConfirmedAfterTheStopIsNotEnough() {
+        world = new DirectWorld(5, 1, 1, 1, Set.of());
+        world.populate(1);
+        backup(0, 1);
+        backup(1, 3);
+        backup(3, 4);
+        world.crash(0);
+        world.crash(1);
+        world.takeOver(0, Map.of(0, 3));
+        world.takeOver(1, Map.of(1, 3));
+        world.backup(2, Set.of(4));
+        world.deliverBackup(2);
+        world.stopLost();
+        world.confirm(2);
+        fail(2, Map.of(2, 4));
+        recover();
+        assertTrue(node(4).has(2));
+        assertFalse(node(4).mayStart(2));
+    }
+
+    // Again after a takeover
 
     /** The receiver reports the entity and fails before any backup has it. The new host of the sender owes it again. */
     @Test
@@ -305,14 +497,13 @@ class DirectNodeTest {
     void anOutdatedSummaryChangesNothing() {
         cross(0, 2);
         backup(1);
-        backup(0);
-        var owing = node(0).summaries();
         summaries(1, 0);
+        backup(0); // it owes the entity no more
+        var outdated = node(0).summaries();
         backup(0);
-        var done = node(0).summaries();
-        done.forEach(node(1)::take);
-        assertEquals(0, node(1).remembered(2));
-        owing.forEach(node(1)::take);
+        outdated.forEach(node(1)::take);
+        assertEquals(1, node(1).remembered(2));
+        summaries(0, 1);
         assertEquals(0, node(1).remembered(2));
         settle();
     }
@@ -346,6 +537,48 @@ class DirectNodeTest {
     }
 
     @Test
+    void summariesReportsAndBackupsOfAnotherLoadAreRefusedToo() {
+        var world8 = new UUID(8, 8);
+        cross(0, 2);
+        backup(1);
+        summaries(1, 0);
+        backup(0);
+        for (var s : node(0).summaries()) {
+            node(1).take(new Summary<>(world8, s.image(), s.from(), s.epoch(), s.to(), s.given(), s.owedSlots(), s.owed(), s.got(), s.accepted()));
+        }
+        assertEquals(1, node(1).remembered(2));
+        world.backup(0);
+        world.deliverBackup(0);
+        var image = node(0).kept(new ImageName(0, world.head.base(0).image().number() + 1)).orElseThrow();
+        assertTrue(node(1).keep(image));
+        assertFalse(node(1).keep(of(world8, image)));
+        world.confirm(0);
+        fail(0, Map.of(0, 3, 1, 3));
+        node(3).restore(of(world8, image));
+        assertFalse(node(3).has(0));
+        node(3).restore(image);
+        assertTrue(node(3).has(0));
+        node(3).reports().forEach(node(3)::take);
+        for (var n : List.of(node(1), node(2))) {
+            n.reports().forEach(r -> node(3).take(new Report<>(world8, r.from(), r.to(), r.epoch(), r.arrivals(), r.all())));
+        }
+        assertFalse(node(3).mayStart(0));
+        recover();
+        settle();
+    }
+
+    private static NodeImage<String> of(UUID world, NodeImage<String> i) {
+        return new NodeImage<>(world, i.name(), i.keepers(), i.regions(), i.stopped());
+    }
+
+    @Test
+    void anEntityThatIsNotHereCannotChange() {
+        assertThrows(IllegalStateException.class, () -> node(0).change(1, E, "other"));
+        node(0).change(0, E, "other");
+        assertEquals("other", node(0).entities(0).get(E));
+    }
+
+    @Test
     void aKeeperHasTheConfirmedBackupUntilTheNextIsConfirmed() {
         var first = world.head.base(0);
         world.backup(0);
@@ -365,8 +598,7 @@ class DirectNodeTest {
         world.backup(0);
         world.deliverBackup(0);
         node(0).closeBorder(0);
-        assertFalse(node(0).mayHandOver(0, E, 1), "to its own node");
-        assertTrue(node(0).mayHandOver(0, E, 2), "to another");
+        assertTrue(node(0).mayHandOver(0, E, 1), "with the wait, as to another node");
         world.confirm(0);
         world.readAll();
         assertFalse(node(0).mayLeave(0), "that backup is from before");
@@ -374,7 +606,6 @@ class DirectNodeTest {
         assertTrue(node(0).mayLeave(0));
         node(0).openBorder(0);
         assertFalse(node(0).mayLeave(0));
-        assertTrue(node(0).mayHandOver(0, E, 1));
     }
 
     /** A summary without the slots that are still owed would close them. */

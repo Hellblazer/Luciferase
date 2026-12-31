@@ -6,7 +6,8 @@ follows design B of the RDR-027 draft, which is not accepted.
 An entity goes from region to region without an entry in the log and without a
 backup before it is sent. The log decides who has a region, which backup of a node is
 confirmed, and who takes the regions of a dead node over. After a takeover all other
-regions report what they have accepted, and nothing runs before that.
+regions report what they have accepted, and no region that was taken over runs before
+that.
 
 Code: `simulation/src/test/java/com/hellblazer/luciferase/simulation/consensus/direct/`.
 `DirectNode` has the rules, `Directory` what the log says and which entries it
@@ -21,28 +22,65 @@ receivers keep nothing that they have not accepted.
 An entity that has just come waits until a confirmed backup has its arrival, before it
 may go on to another region. **Inside a node it waits as well. That is the form that
 was checked first, and a known cost. It is not the decided behaviour**, and it has to be
-decided before a node ships with it. `DirectNode.mayHandOver` is the only place that
-knows of the wait.
+decided before a node ships with it.
+
+`DirectNode.mayHandOver` is where an entity waits, but not the only place that builds on
+it. To exempt crossings inside a node, these have to change together:
+
+- `mayHandOver`: the other region has to run, not only to be on the node
+- `reports`: the state or the death has to be found wherever on the node the entity went
+- `kill`: the death is noted only in the region where it happens
+- `start`: it takes an entity that went on unconfirmed for a contradiction, and does not
+  start the region
+- `take` and `mayLeave`: a closed border has to end the exemption, also for what is on the
+  way
 
 Two rules are built in although fixed regions with this wait do not need them: one
 entry of the log names all regions of a dead node (`Directory`), and a region may leave
 a node only after a confirmed backup from after its border was closed
 (`DirectNode.mayLeave`, the check only). Without the wait inside a node both are needed.
+A closed border refuses nothing here: each crossing has a number and waits anyway.
+
+**A region with no backup left is stopped.** The log knows only that a region has a
+confirmed backup, not whether anybody still has it. So the takeover is accepted, and the
+new host looks for the backup. If there is none, an entry stops the region: it runs
+nowhere, and nobody sends to it. A later takeover of another region does without its
+report only if that region's backup was made after its node had read the stop. If the
+backup is older, the region waits for people to decide, because its backup may bring
+back an entity that has gone on by way of the stopped region. **With a node and its
+only keeper lost at once, this happens to the keeper's own regions too.** They wait, but they
+report to others.
 
 **Not here:**
 
 - world saves, strict regions, moves of regions, and handovers inside a node without
   the wait or without a number
 - a later backup than the confirmed one at a takeover
-- a region with no backup left: it is not taken over, and nothing goes on without it
+- what people can decide about a region that waits for the report of a stopped one, and
+  the start of a stopped region whose backup turns up after all. What others owe to it is
+  kept, but nobody sends it or takes it back
 - nodes that come in later. One that starts again counts as another node
 - seals of old streams and maps from old slots to new ones, a record of outcomes for
   each handover beside the closed slots, reports of buffered messages and of retired
   birth numbers, and the epoch in an entity's crossing number
 - forgetting tied to the run of a dead node. In the model only handovers without
   numbers inside a node needed it
+- reports that name the epoch and the backup of the reporter, keepers on separate
+  machines, and a limit on what is owed
+- when a keeper that says nothing is replaced: the caller names other keepers. Nor does
+  this logic check that all named keepers have a backup before the entry that confirms
+  it is submitted. The caller has to keep count, as `DirectWorld.confirm` does
 - when a node is taken to be dead, when backups are made and messages repeated, and
   what the messages look like on the wire
+
+**To change before a node can use it:** names of entities count births within a region
+here, while the node draws random ones, so that who gives them has to come from outside.
+`DirectNode` should read an interface with what the log says, since the node has that in
+its own maps. `Rule` and `received` are there for the tests only.
+
+**One difference from the model:** a region that starts looks at all crossings in all
+reports for entities that have gone on and births that have happened. The model needs
+only some of them. No test tells the two apart.
 
 ## The rules, and the tests for them
 
@@ -57,25 +95,39 @@ without it.
 | What was accepted is kept after the entity has left or died (`REMEMBERS_WHAT_LEFT`), until a confirmed backup of the sender from after the departure owes it no more | `whatWasAcceptedIsReportedAfterTheEntityHasLeftAndDied`, `whatWasAcceptedIsForgottenOnceTheSenderCannotBringItBack` |
 | Before that, all slots that this backup had given and does not owe are closed (`CLOSES_SLOTS`) | `aLateRetryIsKnownAfterItsCrossingIsForgotten`, `theReceiverFailsBeforeAClosedSlotIsSaved`, `aSlotThatIsOwedStaysOpen` |
 | A summary counts only with its entry in the log, and an outdated one not at all | `aSummaryWaitsForItsEntryInTheLog`, `anOutdatedSummaryChangesNothing` |
-| From a takeover on, messages from before it are refused (`REFUSES_OLD_EPOCHS`), for all regions of the dead node at once | `oneEntryRefusesAllLateMessagesOfADeadNode`, `aNumberThatIsUsedAgainAfterATakeoverIsNoOther` |
-| Slots begin at one after a takeover, and a crossing that comes again is known by entity and number (`KNOWS_CROSSINGS_AGAIN`) | `aNumberThatIsUsedAgainAfterATakeoverIsNoOther`, and the random worlds |
+| From a takeover on, messages from before it are refused (`REFUSES_OLD_EPOCHS`), for all regions of the dead node at once, and so are reports for an earlier takeover | `oneEntryRefusesAllLateMessagesOfADeadNode`, `aNumberThatIsUsedAgainAfterATakeoverIsNoOther`, `aReportForAnEarlierTakeoverDoesNotCount` |
+| Slots begin at one after a takeover, and a crossing that comes again is known by entity and number (`KNOWS_CROSSINGS_AGAIN`) | `slotsBeginAtOneAfterATakeover`, `aNumberThatIsUsedAgainAfterATakeoverIsNoOther`, and the random worlds |
 | A region runs only once all others have reported (`WAITS_FOR_ALL_REPORTS`). An entity that any region has got under a higher number is taken out | `aRegionRunsOnlyOnceAllOthersHaveReported`, `theSameBackupUsedTwiceBringsNothingBack` |
-| What a receiver has, but no confirmed backup of it, is owed again with its state (`OWES_WHAT_IS_REPORTED`) | `theNewHostOwesWhatAReporterLosesLater` |
+| What a receiver has, but no confirmed backup of it, is owed again with its state, or with its death (`OWES_WHAT_IS_REPORTED`) | `theNewHostOwesWhatAReporterLosesLater`, `aDeathThatIsOwedAgainStaysADeath` |
+| A region does not start if a report says that an entity went on unconfirmed. The result names the crossing and the reporter, and nothing has changed | `aRegionDoesNotStartOnAContradiction` |
+| Only the confirmed backup is used, never a later one | `onlyTheConfirmedBackupIsUsed` |
+| A region without a backup can be stopped if its host is out or has not confirmed one of its own. It runs nowhere, and nobody sends to it | `onlyARegionWithoutAWorkingHostIsStopped`, `aStoppedRegionRunsNowhere`, `nobodySendsToAStoppedRegion` |
+| The report of a stopped region is done without only if the backup was made after its node had read the stop (`EXCUSES_ONLY_THE_STOPPED_BEFORE_THE_BACKUP`) | `aBackupFromAfterTheStopDoesWithoutTheReport`, `aBackupFromBeforeTheStopNeedsTheReportOfTheStoppedRegion`, `aBackupThatWasOnlyConfirmedAfterTheStopIsNotEnough` |
 | A birth that others know of has happened, and its number is not given again (`COUNTS_REPORTED_BIRTHS`) | `aBirthThatOthersKnowOfDoesNotHappenAgain` |
 | A keeper has the confirmed backup until the next is confirmed | `aKeeperHasTheConfirmedBackupUntilTheNextIsConfirmed` |
 | A backup names two other nodes that the log has not put out, or all of them if there are fewer | `fewerKeepersOnlyOnceTheLogHasPutNodesOut`, `aBackupNamesTwoOtherNodes` |
 | An older backup never replaces a later one, nor one from before a takeover | `anOlderBackupDoesNotReplaceALaterOne`, `aBackupFromBeforeATakeoverIsRefused` |
 | One entry takes all regions of a dead node over | `aTakeoverNamesAllRegionsOfTheNode` |
-| Messages of another load of the world are refused | `messagesOfAnotherLoadAreRefused` |
+| Messages and backups of another load of the world are refused | `messagesOfAnotherLoadAreRefused`, `summariesReportsAndBackupsOfAnotherLoadAreRefusedToo` |
 
 ## What the random worlds show
 
 `DirectWorldTest` runs 400 worlds with four nodes, eight regions and two keepers. Up to
-two nodes fail, messages get lost, come twice, late and in another order, and each node
-reads the log at its own pace. After each step no entity runs twice. In the end all
-regions run, no first entity is lost that was not killed, nothing is owed and nothing is
-remembered. Once, outside the build, 21,924 more worlds with three to six nodes ran for 3.4 million
-crossings and 37,597 takeovers without a fault.
+two nodes crash. Others are put out and still act for a while, because they read the log
+late. Messages get lost, come twice, late and in another order. After each step no
+entity runs twice, counting for each region the node that has it by the log. In the end
+all regions run. No entity that a confirmed backup had is lost, unless it was killed, and
+a death that a confirmed backup had stays one. Nothing is owed and nothing is remembered.
+An entity that is born and lost before any backup has it is not counted as a loss.
 
-They do not show anything about time, load or real machines. If a node and all its keepers fail
-before another backup is confirmed, its regions do not come back.
+400 more worlds have six nodes and one keeper, and up to four nodes crash, also a node
+together with its keeper. Regions that stop, or wait for a stopped one, may lose what was
+ever in them or on the way to them. Nothing else is lost, and nothing runs twice.
+
+Once, outside the build, 39,291 more worlds with three to seven nodes ran for 4.7 million
+crossings and 124,019 takeovers without a fault. In 15,713 of them a node and its keepers
+could crash together, and 11,979 regions were stopped.
+
+They do not show anything about time, load or real machines. That a node which is cut off
+stops its entities before another one starts them is the task of its lease, which is not
+here.

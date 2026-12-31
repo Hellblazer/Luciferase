@@ -18,7 +18,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 
 /**
- * Many short worlds at random, with nodes that fail, whose regions go to several others.
+ * Many short worlds at random, with nodes that fail or are put out, whose regions go to several others.
  *
  * @author hal.hildebrand
  */
@@ -28,9 +28,17 @@ class DirectWorldTest {
 
     /** Four nodes with two regions each and two keepers for each backup, so that two nodes may fail. */
     private static DirectWorld run(long seed, Set<Rule> leftOut) {
-        var world = new DirectWorld(4, 2, 2, seed, leftOut);
+        return run(new DirectWorld(4, 2, 2, seed, leftOut), 2);
+    }
+
+    /** Six nodes with one keeper for each backup, of which up to four fail, also a node and its keeper. */
+    private static DirectWorld runWithLosses(long seed, Set<Rule> leftOut) {
+        return run(new DirectWorld(6, 1, 1, seed, leftOut, true), 4);
+    }
+
+    private static DirectWorld run(DirectWorld world, int crashes) {
         world.populate(1);
-        world.run(1_500, 2);
+        world.run(1_500, crashes);
         world.settle();
         world.checkSettled();
         return world;
@@ -40,17 +48,41 @@ class DirectWorldTest {
     void nothingIsLostOrRunTwice() {
         int crossings = 0;
         int takeovers = 0;
+        int cutOff = 0;
+        int deadSent = 0;
         for (long seed = 0; seed < SEEDS; seed++) {
             try {
                 var world = run(seed, Set.of());
                 crossings += world.crossings;
                 takeovers += world.takeovers;
+                cutOff += world.cutOff;
+                deadSent += world.deadSent;
             } catch (DirectWorld.Fault | IllegalStateException e) {
                 throw new AssertionError("seed " + seed + ": " + e.getMessage(), e);
             }
         }
         assertTrue(crossings > 30 * SEEDS, "only " + crossings + " crossings");
         assertTrue(takeovers > SEEDS, "only " + takeovers + " takeovers");
+        assertTrue(cutOff > SEEDS / 4, "only " + cutOff + " nodes put out that still act");
+        assertTrue(deadSent > SEEDS / 20, "only " + deadSent + " deaths sent on");
+    }
+
+    /** A node and the keeper of its backup fail together. The regions that can do without theirs run. */
+    @Test
+    void whatNeverWentToAStoppedRegionIsNotLost() {
+        int stops = 0;
+        int excused = 0;
+        for (long seed = 0; seed < SEEDS; seed++) {
+            try {
+                var world = runWithLosses(seed, Set.of());
+                stops += world.stops;
+                excused += world.excused;
+            } catch (DirectWorld.Fault | IllegalStateException e) {
+                throw new AssertionError("seed " + seed + ": " + e.getMessage(), e);
+            }
+        }
+        assertTrue(stops > SEEDS / 4, "only " + stops + " regions stopped");
+        assertTrue(excused > SEEDS / 20, "only " + excused + " regions ran again beside a stopped one");
     }
 
     /** The same worlds find a fault as soon as any one of the rules is left out. */
@@ -59,7 +91,11 @@ class DirectWorldTest {
     void eachRuleIsNeeded(Rule rule) {
         for (long seed = 0; seed < 10 * SEEDS; seed++) {
             try {
-                run(seed, Set.of(rule));
+                if (rule == Rule.EXCUSES_ONLY_THE_STOPPED_BEFORE_THE_BACKUP) {
+                    runWithLosses(seed, Set.of(rule));
+                } else {
+                    run(seed, Set.of(rule));
+                }
             } catch (DirectWorld.Fault | IllegalStateException e) {
                 return;
             }

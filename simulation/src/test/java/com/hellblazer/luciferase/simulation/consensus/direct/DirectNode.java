@@ -58,6 +58,8 @@ final class DirectNode<S> {
         KNOWS_CROSSINGS_AGAIN,
         /** A region that was taken over runs only once all others have reported. */
         WAITS_FOR_ALL_REPORTS,
+        /** A stopped region is done without only if the backup is from after its node had read that. */
+        EXCUSES_ONLY_THE_STOPPED_BEFORE_THE_BACKUP,
         /** What others have, and no confirmed backup of theirs, is owed to them again. */
         OWES_WHAT_IS_REPORTED,
         /** A birth that others know of has happened. */
@@ -67,6 +69,13 @@ final class DirectNode<S> {
     /** What became of a handover that came. Only the first changes anything that is visible. */
     enum Outcome {
         ACCEPTED, KNOWN, REFUSED
+    }
+
+    /**
+     * Why a region does not start: a region reports that the entity came with this crossing and went on, although no confirmed
+     * backup has its arrival. The wait before an entity goes on is there so that this can't happen.
+     */
+    record Contradiction(Crossing crossing, int reporter) {
     }
 
     /** A region that this node has. */
@@ -81,6 +90,7 @@ final class DirectNode<S> {
         private final Set<EntityKey>                 births   = new TreeSet<>();
         private final Set<EntityKey>                 died     = new TreeSet<>();
         private final Map<Integer, Report<S>>        reports  = new TreeMap<>();
+        private       Set<Integer>                   stopped  = Set.of();
         private       long                           lastOrdinal;
         /** The region in its confirmed backup, or null if that isn't here yet. */
         private       RegionImage<S>                 base;
@@ -98,8 +108,9 @@ final class DirectNode<S> {
                                      copy(died));
         }
 
-        private void restore(RegionImage<S> image) {
+        private void restore(RegionImage<S> image, Set<Integer> stoppedBefore) {
             base = image;
+            stopped = stoppedBefore;
             entities.putAll(image.entities());
             owed.putAll(image.owed());
             accepted.putAll(image.accepted());
@@ -169,7 +180,9 @@ final class DirectNode<S> {
 
     /** The entity has moved or changed otherwise, within its region. */
     void change(int region, EntityKey entity, S state) {
-        running(region).entities.compute(entity, (k, r) -> new Resident<>(r.number(), state));
+        if (running(region).entities.computeIfPresent(entity, (k, r) -> new Resident<>(r.number(), state)) == null) {
+            throw new IllegalStateException(entity + " is not in region " + region);
+        }
     }
 
     /** Notes a birth for later. Its number is not given again. */
@@ -209,15 +222,25 @@ final class DirectNode<S> {
     }
 
     /**
-     * Whether the entity may start for the other region now. This is the only place that knows of the wait for a confirmed
-     * backup. It holds between two regions of one node as well.
+     * Whether the entity may start for the other region now. It waits for a confirmed backup of its arrival, between two regions
+     * of one node as well.
+     * <p>
+     * To exempt crossings inside a node, a change here is not enough. Other places build on the wait:
+     * <ul>
+     * <li>here, the other region has to run, not only to be on this node</li>
+     * <li>{@link #reports}: the state, or the death, has to be found wherever on this node the entity has gone to</li>
+     * <li>{@link #kill}: the death is noted only in the region where it happens</li>
+     * <li>{@link #start}: an entity that went on unconfirmed is a contradiction there</li>
+     * <li>{@link #take(Handover)} and {@link #mayLeave}: a closed border has to end the exemption, also for what is on the
+     * way</li>
+     * </ul>
      */
     boolean mayHandOver(int region, EntityKey entity, int to) {
         var r = regions.get(region);
         if (r == null || !r.runs || to == region || !directory.regions().contains(to) || !r.entities.containsKey(entity)) {
             return false;
         }
-        if (directory.host(to) == self && (closed(region) || closed(to))) {
+        if (directory.stopped(to)) {
             return false;
         }
         return leftOut.contains(Rule.WAITS_UNTIL_CONFIRMED) || r.confirmed(entity);
@@ -239,12 +262,16 @@ final class DirectNode<S> {
         return message(r, crossing, owed);
     }
 
-    /** All that is owed, to be sent again from time to time. */
+    /** All that is owed, to be sent again from time to time. What is owed to a stopped region is kept, but not sent. */
     List<Handover<S>> owed() {
         var messages = new ArrayList<Handover<S>>();
         for (var r : regions.values()) {
             if (r.runs) {
-                r.owed.forEach((crossing, owed) -> messages.add(message(r, crossing, owed)));
+                r.owed.forEach((crossing, owed) -> {
+                    if (!directory.stopped(owed.to())) {
+                        messages.add(message(r, crossing, owed));
+                    }
+                });
             }
         }
         return messages;
@@ -303,7 +330,7 @@ final class DirectNode<S> {
                 continue;
             }
             for (var to : directory.regions()) {
-                if (to == r.id) {
+                if (to == r.id || directory.stopped(to)) {
                     continue;
                 }
                 var slots = new TreeSet<Long>();
@@ -331,7 +358,8 @@ final class DirectNode<S> {
         if (base != null && base.image().equals(s.image()) && directory.epoch(s.from()) == s.epoch()) {
             settle(regions.get(s.to()), s);
         } else if (s.image().number() > directory.lastConfirmed(s.image().node())) {
-            early.merge(List.of(s.from(), s.to()), s, (a, b) -> b.image().number() > a.image().number() || b.epoch() > a.epoch() ? b : a);
+            // under one epoch a region has one host, so that the numbers of its backups can be compared
+            early.merge(List.of(s.from(), s.to()), s, (a, b) -> b.epoch() > a.epoch() || (b.epoch() == a.epoch() && b.image().number() > a.image().number()) ? b : a);
         }
     }
 
@@ -379,12 +407,16 @@ final class DirectNode<S> {
                 of.put(id, r.image());
             }
         });
-        var image = new NodeImage<>(directory.world(), new ImageName(self, ++images), Set.copyOf(keepers), Collections.unmodifiableMap(of));
+        var image = new NodeImage<>(directory.world(), new ImageName(self, ++images), Set.copyOf(keepers), Collections.unmodifiableMap(of),
+                                    copy(directory.stopped()));
         kept.put(image.name(), image);
         return image;
     }
 
-    /** The entry that confirms a backup, to be submitted once all keepers that it names have it. */
+    /**
+     * The entry that confirms a backup, to be submitted once all keepers that it names have said that they have it. Neither
+     * this class nor the log checks that: the caller keeps count.
+     */
     static Confirm confirmation(NodeImage<?> image) {
         var epochs = new TreeMap<Integer, Long>();
         image.regions().forEach((id, r) -> epochs.put(id, r.epoch()));
@@ -417,7 +449,7 @@ final class DirectNode<S> {
         if (!directory.apply(entry)) {
             return false;
         }
-        regions.values().removeIf(r -> directory.host(r.id) != self || directory.epoch(r.id) != r.epoch);
+        regions.values().removeIf(r -> directory.stopped(r.id) || directory.host(r.id) != self || directory.epoch(r.id) != r.epoch);
         for (var id : directory.regionsOf(self)) {
             regions.computeIfAbsent(id, k -> new Region(id, directory.epoch(id)));
         }
@@ -457,9 +489,15 @@ final class DirectNode<S> {
         }
         for (var r : regions.values()) {
             if (r.base == null && !r.runs && directory.base(r.id).image().equals(image.name())) {
-                r.restore(image.regions().get(r.id));
+                r.restore(image.regions().get(r.id), image.stopped());
             }
         }
+    }
+
+    /** Whether the region runs here or at least has its backup. */
+    boolean has(int region) {
+        var r = regions.get(region);
+        return r != null && (r.runs || r.base != null);
     }
 
     /**
@@ -502,19 +540,48 @@ final class DirectNode<S> {
         }
     }
 
-    /** Whether the region has its backup, and a report from every other region. */
+    /**
+     * Whether the region has its backup, and a report from every other region. A stopped region can't report. It is done
+     * without if the backup was made after its node had read that the region is stopped, since nothing went there from then on.
+     * That the backup was confirmed after it is not enough. Otherwise this region waits, and people have to decide.
+     */
     boolean mayStart(int region) {
         var r = regions.get(region);
         return r != null && !r.runs && r.base != null
-               && (leftOut.contains(Rule.WAITS_FOR_ALL_REPORTS) || r.reports.size() == directory.regions().size() - 1);
+               && (leftOut.contains(Rule.WAITS_FOR_ALL_REPORTS)
+                   || directory.regions().stream().allMatch(q -> q == region || r.reports.containsKey(q) || excused(r, q)));
     }
 
-    /** Runs a region that was taken over. No backup of it is needed before that. */
-    void start(int region) {
+    private boolean excused(Region r, int stopped) {
+        return directory.stopped(stopped)
+               && (r.stopped.contains(stopped) || leftOut.contains(Rule.EXCUSES_ONLY_THE_STOPPED_BEFORE_THE_BACKUP));
+    }
+
+    /** What keeps the region from its start although all have reported. Null if nothing does. */
+    private Contradiction contradiction(Region r) {
+        for (var report : r.reports.values()) {
+            for (var a : report.arrivals()) {
+                if (!a.confirmed() && a.state() == null && !a.dead() && !r.owed.containsKey(a.crossing())) {
+                    return new Contradiction(a.crossing(), report.from());
+                }
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Runs a region that was taken over. No backup of it is needed before that. All reports are looked at first: if there is a
+     * contradiction in them, it is returned, nothing has changed, and the region does not run.
+     */
+    Optional<Contradiction> start(int region) {
         if (!mayStart(region)) {
             throw new IllegalStateException("region " + region + " may not start");
         }
         var r = regions.get(region);
+        var contradiction = leftOut.contains(Rule.OWES_WHAT_IS_REPORTED) ? null : contradiction(r);
+        if (contradiction != null) {
+            return Optional.of(contradiction);
+        }
         // An entity is taken out if any region has got it under a higher number, whatever region that got it from.
         for (var report : r.reports.values()) {
             for (var crossing : report.all()) {
@@ -535,9 +602,6 @@ final class DirectNode<S> {
                 if (a.confirmed()) {
                     r.owed.remove(a.crossing());
                 } else if (!r.owed.containsKey(a.crossing()) && !leftOut.contains(Rule.OWES_WHAT_IS_REPORTED)) {
-                    if (a.state() == null && !a.dead()) {
-                        throw new IllegalStateException(a.crossing() + " went on from region " + report.from() + " unconfirmed");
-                    }
                     r.owed.put(a.crossing(), new Owed<>(report.from(), 0, a.state(), a.dead()));
                 }
             }
@@ -547,13 +611,14 @@ final class DirectNode<S> {
         r.owed.replaceAll((crossing, o) -> new Owed<>(o.to(), r.given.merge(o.to(), 1L, Long::sum), o.state(), o.dead()));
         r.reports.clear();
         r.runs = true;
+        return Optional.empty();
     }
 
     // For a region that is to leave its node
 
     /**
-     * From now on nothing goes between this region and the others of this node. Regions do not move yet. Only the check is
-     * here.
+     * From now on crossings between this region and the others of this node are treated as if they went to another node. They
+     * are already, so this only notes from when on. Regions do not move yet, and only the check is here.
      */
     void closeBorder(int region) {
         running(region).closedSince = images + 1;
