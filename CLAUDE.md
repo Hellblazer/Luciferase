@@ -37,7 +37,7 @@ The project uses **parallel GitHub Actions workflow** for fast feedback:
 - **Total Runtime**: about 22 minutes (pull-request run 52861184170, commit `b6e268bc6`, 2026-12-30): compile, then `test-other-modules`, the longest job on that run.
 - **Compile**: 206 seconds on that run
 - **Architecture**: 1 `changes` job + 1 compile job + 5 simulation test batches + test-other-modules (6 parallel test jobs) + 1 aggregator (`build-status`). A documentation-only change skips compile and the test jobs. The test jobs restore the compile job's exact cache key and fail on a miss.
-- **The longest path** is compile, then the longer of `test-other-modules` and `test-batch-5`; job times vary by minutes between runs. `test-batch-5` has a 30 minute limit, a hang guard.
+- **The longest path** is compile, then the longer of `test-other-modules` and `test-batch-5`; job times vary by minutes between runs. `test-batch-5` and `test-other-modules` have a 30 minute limit, a hang guard.
 - **Guards** (added 2026-12-16 to 2026-12-20):
   - `scripts/check_ci_coverage.py` runs in the compile job's "Check CI test coverage" step, after the fixture suites and `check_selfhosted_workflows.py` and before the build. It fails when a module with tests is in no CI test command, when a simulation test matches no `ci-batch` profile, or when the module, batch or test counts fall below its floors.
   - `build-status` runs `scripts/check_test_floors.py` against `.github/test-floors.json`: the tests executed per module must equal the floor. A count below the floor always fails. A count above it fails on a PR that touches test sources, a `pom.xml` or `maven.yml`, and warns elsewhere, so a PR that adds tests raises the floor in the same PR. A PR that lowers a floor names a bead and needs the owner's approval.
@@ -179,37 +179,38 @@ Historical reference:
 **Current Version**: 1.3.0 (Prime-Mover release v1.3.0, published 2026-12-30). Luciferase moved from 1.0.6 to 1.1.0 in PR 548 (merged to main as c52711dc8), to 1.2.0 in PR 552 (a1afcf213), and to 1.3.0 in PR 553.
 
 **Upgrade rules** (from the v1.1.0, v1.2.0 and v1.3.0 release notes, checked 2026-12-30):
-- Events share threads (since 1.2.0). An event's thread does not end with the event; it goes on to run other events. Code that waits for an event's thread to end (`join`, `isAlive`) gets no error and waits to its limit, or for ever. Use an `EventListener`.
+- Events share threads (since 1.2.0). An event's thread does not end with the event; it goes on to run other events. Code that waits for an event's thread to end (`join`, `isAlive`) gets no error and waits to its limit, or for ever. Use an `EventListener`. Interrupting a thread that an event kept a reference to can hit a later event. An event that is interrupted while blocked, and carries on, cannot block again: its next blocking call throws `SimulationEnd`.
 - A `ThreadLocal` that an event sets, or a lock it does not release, is still there for later events on the same thread. The current controller, the context class loader and the interrupt status are set back after each event.
 - Only an event can make a blocking call, and only on its own thread. An event that runs its own controller again, or calls `clear()` or `reset()` on it, gets an `IllegalStateException`.
 - A running `SimulationController` refuses `Kronos.sleep` and `advance` from a thread that does not run one of its events, also one that an event started (since 1.3.0). Hand such calls to `submit(Runnable)`. No `src/main` file uses `SimulationController` (checked 2026-12-30).
-- `run(Runnable)` is new on `Devi`, the superclass of the controllers (1.3.0). A controller subclass that has its own `run(Runnable)` now overrides it, and inside a controller subclass, also an anonymous one, an unqualified `run(x)` means a method of the controller.
-- Entities built with 1.1.0 or 1.2.0 need no rebuild for 1.3.0. Entities built with an older version do not work: after a change from before 1.1.0, run a clean build, and this covers library classes whose entities this project extends.
+- `controller.run(call)` is new (1.3.0), on `Devi`, the superclass of the controllers. It runs the call at once with that controller bound and then puts back what the thread had; unlike `Kronos.run`, it does not post the call as an event. A controller subclass that has its own `run(Runnable)` now overrides it, and does not compile unless its method is public and returns nothing. Inside a controller subclass, also an anonymous one, an unqualified `run(x)` means a method of the controller.
+- Entities built with 1.1.0 or 1.2.0 need no rebuild for 1.3.0. Entities built before 1.1.0 do not work: after a change from such a version, clean and rebuild everything that has `@Entity` classes, including libraries whose entities this project extends.
 - A subclass of an entity class needs its own `@Entity`. Without it, the subclass's overrides run as direct calls, and the plugin warns about this.
 - The Maven plugin's `transform` and `transform-test` goals bind to `process-classes` and `process-test-classes` by default. `simulation/pom.xml` names both goals with no `<phase>`.
-- Event counts are `long`: `getTotalEvents()`, the values of `getSpectrum()`, and the same in `ControllerReport` and `Simulation.SimulationResult`. Since 1.2.0 they include events that fail and the event of `Kronos.endSimulation()`.
+- Event counts are `long`: `getTotalEvents()`, the values of `getSpectrum()`, and the same in `ControllerReport` and `Simulation.SimulationResult`. Since 1.2.0 they include events that fail and the event of `Kronos.endSimulation()`. Code that keeps a count in an `int`, an `Integer` or an `IntSupplier` must change.
 - `RealTimeController` has a public `isRunning()` (since 1.2.0). A subclass that declares its own must make it public and return `boolean`.
 - Results recorded on 1.0.6 do not compare with later ones: 1.1.0 changed the order of events at the same time and the event counts. 1.2.0 runs events in the order of 1.1.0 and much faster, so timings recorded on 1.1.0 do not compare with later ones.
 - The desmoj-ish and Janus changes of 1.1.0 do not affect this project. No Java source imports either module (checked 2026-12-30).
 
-**Behaviour this project relies on** (checked by the project's tests against 1.3.0, 2026-12-30). `tick/PrimeMoverContractTest` pins the first five:
+**Behaviour this project relies on** (checked 2026-12-30 against the 1.3.0 sources and the project's tests). `tick/PrimeMoverContractTest` pins the first five, apart from the last sentence of the fifth:
 - Events at the same time run in posting order.
 - A running `SimulationController` refuses a direct post from another thread. `controller.submit(call)` hands a call to a controller from another thread.
 - `eventLoop()` restores the controller that was bound to the thread before it.
 - A negative `Kronos.sleep` throws `IllegalArgumentException`.
-- `Controller.isCalledFromEvent()` (public since 1.3.0) is true in an event of the controller, also after it has blocked and resumed, and in a listener called on that event's thread. It is also true in another controller's event while an event of this one runs that controller, and in a blocked event that is ending, although other events can run beside that one. It is false on a thread that an event started, and on the thread that posts or calls `eventLoop()`. It does not depend on the bound controller.
+- `Controller.isCalledFromEvent()` (public since 1.3.0) is true in an event of the controller, also after it has blocked and resumed, and in a listener called on that event's thread. It is also true in another controller's event while an event of this one runs that controller, and, for a blocked event of the other, while an event of this one closes it. It is false on a thread that an event started, and on a thread that posts or calls `eventLoop()` from outside any event. It does not depend on the bound controller. It is also true in a blocked event of the controller that is ending because the controller was closed or the event was interrupted, although other events can run beside that one (no test covers this).
 - A controller's events run one at a time, on one thread until one of them blocks.
 - `Kronos.eventOf(dt, call)` and `controller.eventOf(dt, call)` return an `Event` handle with `cancel()`.
 - `getTotalEvents()` returns `long`. An event that blocks is counted once, and an event that fails is counted.
 - `Controller.addEventListener` reports an event posted, started, blocked, resumed, ended, failed and cancelled. When an event has ended or failed, its own code is over, `finally` blocks included. The events that `stop()` drops are not reported.
+- `RealTimeController.stop()` does not wait for the event being evaluated, and drops the queued events.
 
-**Where `isCalledFromEvent()` answers false although the controller is held**: false does not promise that no event of the controller is waiting for the caller. It is false in the running event of a controller that something else started, also while (1) an event of this controller closes that controller, or (2) an event of this controller waits to run it again in its `eventLoop()`. The method's 1.3.0 Javadoc says true there. A wait for this controller made in such an event is not refused. In the simulation module every wait that asks is bounded (`EventChain.awaitEnd`, two seconds in its callers), so it gives up at its bound, and both controllers are held until then. Prime-Mover's `close()` waits at most five seconds for the running event; `eventLoop()` waits for its turn without a bound. `PrimeMoverContractTest` pins case 1. Case 2 is from reading 1.3.0's `EventLoop`; no test covers it.
+**Where `isCalledFromEvent()` answers false although the controller is held**: false does not promise that no event of the controller is waiting for the caller. An event that waits for a thread it started, a lock or a latch is not seen. Neither are two waits of Prime-Mover's own, both for the running event of another controller that is running on its own: (1) an event of this controller closes that controller, or (2) an event of this controller waits in that controller's `eventLoop()` for the run under way to end. The method's 1.3.0 Javadoc says true in both. A wait for this controller made in any of these is not refused, so give it a bound. In the simulation module every wait that asks is bounded (`EventChain.awaitEnd`, two seconds a run in its callers): it gives up at its bound, and the waiting events are held until then. `BucketScheduler.shutdown()` and `SimulationBubble.shutdown()` wait twice, up to two seconds for a poll or tick in flight and then up to two seconds for the run to end, so each takes about four seconds when the event of this controller that waits is itself that scheduler's poll or that bubble's tick. Prime-Mover's `close()` waits at most five seconds for the running event; `eventLoop()` waits for its turn without a bound. `PrimeMoverContractTest` pins case 1. Case 2 is from reading 1.3.0's `EventLoop`; no test covers it.
 
 **Luciferase code that depends on it**:
 - `tick/EventChain` takes the event count (a `LongSupplier`), a `BooleanSupplier` that says whether the caller is on a thread the controller's events run on, and a `Clock`. A chain's events must not make blocking calls. A tick that throws calls `end()`. `awaitEnd` asks the `BooleanSupplier` once per wait.
 - `tick/ControllerThreads` answers that `BooleanSupplier` with `isCalledFromEvent()`. `VolumeAnimator`, `BucketScheduler`, `SimulationBubble` and `examples/TwoNodeExample` use it. `VolumeAnimator.close()` also asks it, to leave an event its own controller binding.
 - `CrossProcessMigration`'s controller knows it is idle from a listener that counts events posted, and ended, failed or cancelled.
-- `SimulationBubble` keeps the event being evaluated from its listener. At shutdown it drops a queued tick only if no event is being evaluated and the tick is more than a second off, judged by the time the tick was posted at. The controller's current time does not say that: an event of a caller's own moves it back.
+- `SimulationBubble` keeps the event being evaluated from its listener. At shutdown it drops a queued tick only if no event is being evaluated and the tick is more than a second off, judged by the time the tick is due, which the tick records as it posts it. The controller's current time is not that: an event of a caller's own moves it back to now while the tick is still queued.
 
 **Configuration** (in pom.xml):
 ```xml
@@ -380,7 +381,7 @@ var ack = ackFuture.get(500, TimeUnit.MILLISECONDS);  // Waits for view stabilit
 ## Testing Configuration
 
 **Comprehensive Test Framework Documentation**: See `TEST_FRAMEWORK_GUIDE.md` for complete guidance on:
-- Performance test thresholds (adjustments made when the project took Prime-Mover 1.0.6; not re-measured on 1.1.0)
+- Performance test thresholds (adjustments made when the project took Prime-Mover 1.0.6; not re-measured on 1.1.0, 1.2.0 or 1.3.0)
 - Timing-dependent and flaky test rules (the performance tag, hang guards)
 - Concurrent test constraints
 - CI/CD test distribution and optimization
@@ -392,7 +393,7 @@ var ack = ackFuture.get(500, TimeUnit.MILLISECONDS);  // Waits for view stabilit
 - **Port Conflicts**: Design interfaces/functions so dynamic port assignments are easily configured
 - **Deterministic Testing**: Use Clock interface injection instead of System.currentTimeMillis() or System.nanoTime()
 
-**Recent Performance Test Adjustments** (set when the project took Prime-Mover 1.0.6; not re-measured on 1.1.0):
+**Recent Performance Test Adjustments** (set when the project took Prime-Mover 1.0.6; not re-measured on 1.1.0, 1.2.0 or 1.3.0):
 - ForestConcurrencyTest: Reduced to 5 threads, 30 ops/thread (high lock contention)
 - VolumeAnimatorGhostTest: `testNoPerformanceRegression` is tagged `performance` and also skipped in CI (the class is not; 189% overhead recorded under test load)
 - MultiBubbleLoadTest: its timing bounds (frame time, P99 latency, heap, ghost sync, scaling) are `@Tag("performance")` tests that the default build and CI exclude; the CI environment skips are gone (Luciferase-8znoq.73).
