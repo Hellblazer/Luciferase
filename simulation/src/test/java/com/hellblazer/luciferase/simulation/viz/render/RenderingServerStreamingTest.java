@@ -70,7 +70,7 @@ class RenderingServerStreamingTest {
 
     @BeforeEach
     void setUp() throws Exception {
-        webSockets = new ArrayList<>();
+        webSockets = new CopyOnWriteArrayList<>(); // tests add to it from several threads
 
         // Create server with dynamic port and custom streaming config
         var streamingConfig = new StreamingConfig(
@@ -215,7 +215,8 @@ class RenderingServerStreamingTest {
     /**
      * The client registers first and the entities arrive afterwards: the region is new to a client that
      * is already streaming, and its build must reach the client without waiting for the 10 s backfill
-     * (Luciferase-8znoq.89). The wait is a 10 s deadline, not a pause; a missing frame fails the test.
+     * (Luciferase-8znoq.89). The wait is a guard against a hang, so the test also asserts that no backfill
+     * build was scheduled by the time the frame came; a missing frame fails the test.
      */
     @Test
     void testBinaryFrameDelivery() throws Exception {
@@ -234,6 +235,7 @@ class RenderingServerStreamingTest {
         // The build completes and the frame is sent; a TimeoutException here is a failure
         var frame = binaryFrameReceived.get(TIMEOUT_SECONDS, TimeUnit.SECONDS);
         assertNotNull(frame, "Should receive binary frame");
+        assertEquals(0, regionManager.backfillBuildsScheduled(), "the frame came from the build on demand, not from a backfill");
         assertTrue(frame.remaining() > 0, "Binary frame should contain data, got 0 bytes");
 
         // Verify frame has reasonable size (not just 1 byte)
