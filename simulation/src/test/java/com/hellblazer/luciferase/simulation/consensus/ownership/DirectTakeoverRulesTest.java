@@ -527,6 +527,8 @@ class DirectTakeoverRulesTest {
         assertSkipped(say(B, stopping(good)), NOT_HOST);
         assertSkipped(say(D, stopping(new RegionStop(A1, 3, good.base(), good.answered()))), NOT_HOST);
         assertSkipped(say(D, stopping(new RegionStop(A1, 2, name(A, RUN_A, 2), good.answered()))), OTHER_BASE);
+        assertSkipped(say(D, stopping(new RegionStop(A1, 2, name(C, RUN_A, 1), good.answered()))), OTHER_BASE);
+        assertSkipped(say(D, stopping(new RegionStop(A1, 2, name(A, RUN_A + 1, 1), good.answered()))), OTHER_BASE);
         assertSkipped(say(D, stopping(new RegionStop(new UUID(0, 9), 2, good.base(), good.answered()))), NOT_HOST);
         assertSkipped(say(B, stopping(new RegionStop(B1, hosting(B1).epoch(), good.base(), good.answered()))), NOT_HOST);
         assertSkipped(say(C, stopping(new RegionStop(C1, 1, good.base(), Map.of()))), NOT_HOST);
@@ -767,6 +769,8 @@ class DirectTakeoverRulesTest {
         assertSkipped(say(B, restarting(new RegionRestart(new UUID(0, 9), 2, name(A, RUN_A, 1), C))), NOT_STOPPED);
         assertTaken(say(D, stopping(stopOf(A1))));
         assertSkipped(say(B, restarting(new RegionRestart(A1, 2, name(A, RUN_A, 2), C))), OTHER_BASE);
+        assertSkipped(say(B, restarting(new RegionRestart(A1, 2, name(C, RUN_A, 1), C))), OTHER_BASE);
+        assertSkipped(say(B, restarting(new RegionRestart(A1, 2, name(A, RUN_A + 1, 1), C))), OTHER_BASE);
         assertSkipped(say(B, restarting(new RegionRestart(A1, 1, name(A, RUN_A, 1), C))), NOT_STOPPED);
         assertTaken(say(B, restarting(early)));
 
@@ -799,6 +803,60 @@ class DirectTakeoverRulesTest {
         settle(D, 3, B1);
         assertTaken(say(C, restarting(new RegionRestart(A1, 2, name(A, RUN_A, 1), C))));
         assertEquals(Set.of(C1), hosting(A1).awaited().without(), "A2 has its base from A, B1 has one of D now");
+    }
+
+    /** The maps apply a batch's stops before its restarts ({@link RegionItems}). */
+    @Test
+    void aRestartMayFollowItsStopInOneBatch() {
+        lost();
+        var stop = stopOf(A1);
+        var restart = new RegionRestart(A1, 2, stop.base(), C);
+        assertTaken(say(D, new RegionItems(null, Keepers.NONE, List.of(), null, List.of(), List.of(stop),
+                                           List.of(restart))));
+        assertFalse(hosting(A1).isStopped());
+        assertEquals(C, entryNode(A1));
+        assertEquals(3, hosting(A1).epoch());
+        assertEquals(SourceRun.of(run(C)), hosting(A1).run());
+        assertEquals(Optional.of(base(A, RUN_A, 1, 1, byBandC())), maps.base(A1));
+    }
+
+    /**
+     * Between the confirmation of the host's backup and the arrival that rests on it the maps still wait for the old
+     * backup, so the log takes a stop: a confirmation names no regions, and the log cannot tell whether the new backup
+     * holds this one. Nothing is lost, as nothing has run there: the region stays stopped on the old backup, and the
+     * arrival that comes late is refused. A node must not ask at that point, since it holds the state; keeping that rule
+     * is the node's, which a later increment builds.
+     */
+    @Test
+    void aStopBetweenTheHostsConfirmationAndItsArrivalIsTaken() {
+        lost();
+        var old = maps.base(A1);
+        assertTaken(confirm(D, 5));
+        var late = new RegionItems(null, Keepers.NONE, List.of(arrival(A1, 5)), null, List.of());
+        assertTaken(say(D, stopping(stopOf(A1))));
+        assertTrue(hosting(A1).isStopped());
+        assertEquals(old, maps.base(A1));
+        assertSkipped(say(D, late), NOT_HOST);
+        assertTrue(hosting(A1).isStopped());
+        assertEquals(old, maps.base(A1));
+    }
+
+    /**
+     * The wait that a takeover gives an arrived region is for its host's backup: nothing in that backup is older than the
+     * height that it names, and the log takes no backup to be from above its own height.
+     */
+    @Test
+    void theWaitForAnArrivedRegionIsAsOldAsItsBackupAndNoNewerThanTheLog() {
+        start(B, C, D);
+        settle(A, 1, A1);
+        assertTaken(say(B, new RegionItems(new BackupName(1, 1_000_000), keepersFor(B), List.of(arrival(B1, 1)), null,
+                                           List.of())));
+        evict(A);
+        assertTaken(takeOver(C, takeover(A, RUN_A, D)));
+        assertEquals(1, hosting(A1).awaited().height(), "the backup's, which is below the log's");
+        evict(B);
+        assertTaken(takeOver(C, takeover(B, RUN_B, D)));
+        assertEquals(height, hosting(B1).awaited().height(), "the log's: the backup claims to be from above it");
     }
 
     // A node that never began.
@@ -1205,6 +1263,18 @@ class DirectTakeoverRulesTest {
                    withWait(good, A2, w -> w.addWithout(bubble(new UUID(0, 9)))));
         broken.put("a held wait of the region's own epoch", withWait(good, A2, w -> w.setEpoch(2)));
         broken.put("a held wait with no run", with(good, A2, hostingIn(good, A2).clearRun()));
+        var stranger = OwnershipCodec.digest(World.digest("Z"));
+        broken.put("a keeper whose run is open, beside one whose run is over",
+                   withStopped(good, A1, w -> w.clearKeepers()
+                                               .addKeepers(keeper(B, run(B)))
+                                               .addKeepers(keeper(C, RUN_C))));
+        broken.put("a backup of a run that its node never had", withStopped(good, A1, w -> w.setRun(RUN_A + 99)));
+        broken.put("a backup of a node that the maps do not have", withStopped(good, A1, w -> w.setFrom(stranger)));
+        broken.put("a backup of a run that is still open",
+                   withStopped(good, A1, w -> w.setFrom(OwnershipCodec.digest(D)).setRun(run(D))));
+        broken.put("no backup, it says", withStopped(good, A1, w -> w.setNoBackup(true)));
+        broken.put("a held wait of a run that its node never had", withWait(good, A2, w -> w.setRun(RUN_A + 99)));
+        broken.put("a held wait of a node that the maps do not have", withWait(good, A2, w -> w.setFrom(stranger)));
         assertNotNull(OwnershipMaps.restore(good.toByteArray(), height, WorldKind.DIRECT));
         assertAll(broken.entrySet()
                         .stream()
@@ -1227,6 +1297,10 @@ class DirectTakeoverRulesTest {
                                0), 1);
         logged.apply(new Batch(Batch.FORMAT, new BatchId(B, RUN_B, 0), false, List.of(), null, 0, List.of(), List.of(),
                                0), 1);
+        for (var node : List.of(A, B)) {
+            logged.apply(new Batch(Batch.FORMAT, new BatchId(node, firstRun(node) + 1, 0), false, List.of(), null, 0,
+                                   List.of(), List.of(), 0), 2);
+        }
         var good = Checkpoint.parseFrom(logged.checkpoint());
         var base = RegionWaitRecord.newBuilder()
                                    .setFrom(OwnershipCodec.digest(A))
@@ -1361,6 +1435,16 @@ class DirectTakeoverRulesTest {
         assertEquals(C, entryNode(A1));
     }
 
+    @Test
+    void stopsAndRestartsThatWaitForRoomAreCounted() {
+        lost();
+        var restarts = List.of(new RegionRestart(A2, 2, name(A, RUN_A, 1), C),
+                               new RegionRestart(B1, 1, name(A, RUN_A, 1), C));
+        var full = decide(D, opened(D), List.of(stopOf(A1)), restarts, Set.of(), 0);
+        assertNull(full.newBatch());
+        assertEquals(3, full.refusals().atLimit());
+    }
+
     /** An outbox of the node's present run that has had a report for each batch that the maps have applied. */
     private Outbox opened(Digest node) {
         return new Outbox(run(node), ++sequence + 100, maps.applications(), List.of(), List.of());
@@ -1368,6 +1452,11 @@ class DirectTakeoverRulesTest {
 
     private SubmitRule.Decision decide(Digest node, Outbox outbox, List<RegionStop> stops,
                                        List<RegionRestart> restarts, Set<BatchId> ended) {
+        return decide(node, outbox, stops, restarts, ended, 4);
+    }
+
+    private SubmitRule.Decision decide(Digest node, Outbox outbox, List<RegionStop> stops,
+                                       List<RegionRestart> restarts, Set<BatchId> ended, int maxUndecided) {
         var reporting = new Outbox(outbox.run(), outbox.nextSequence(), maps.applications(), outbox.undecided(),
                                    outbox.heldRemovals());
         var view = new RunRule.NodeView(true, node, maps, reporting, new HandoverStates(node), new RegionStates(node),
@@ -1376,7 +1465,7 @@ class DirectTakeoverRulesTest {
         return SubmitRule.decide(
         new SubmitRule.Inputs(view, new CreatedEntities(new TestClock(1000L)).snapshot(), Map.of(), false, List.of(),
                               null, outbox.run(), null, 1, List.of(), List.of(), new ArrayList<>(), null,
-                              RegionsToGive.Now.NOTHING, false, Batch.Mark.NONE, List.of(), ended, members, members, 4,
-                              1 << 16, null, stops, restarts));
+                              RegionsToGive.Now.NOTHING, false, Batch.Mark.NONE, List.of(), ended, members, members,
+                              maxUndecided, 1 << 16, null, stops, restarts));
     }
 }

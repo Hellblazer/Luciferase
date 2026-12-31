@@ -7,7 +7,9 @@ import java.util.List;
 import java.util.Objects;
 
 /**
- * What a batch says about regions and backups (RDR-025, "Many bubbles on one machine").
+ * What a batch says about regions and backups (RDR-025, "Many bubbles on one machine"). The maps apply it in the order
+ * of the components below: a region that one item has changed is what the next one finds, so a batch can stop a region
+ * and start it again, and not the other way round.
  *
  * @param confirmed the newest backup of the sender's run that both holders have confirmed, or null
  * @param keepers   in a direct world, who keeps {@code confirmed}; else {@link Keepers#NONE}

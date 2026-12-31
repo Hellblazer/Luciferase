@@ -274,7 +274,11 @@ public final class RegionStates {
         return List.copyOf(removing.keySet());
     }
 
-    /** Whether this node, the host, has the region's state and may run it. */
+    /**
+     * Whether this node, the host, holds the region's state. In a world whose entities go through the log it may then run
+     * the region. In a direct world that is not enough: the region's wait has to have ended
+     * ({@link Hosting.Wait#noBackupYet}).
+     */
     public boolean has(UUID region, Hosting hosting) {
         return !hosting.isStopped()
                && (hosting.awaited() == null || Long.valueOf(hosting.epoch()).equals(taken.get(region)));

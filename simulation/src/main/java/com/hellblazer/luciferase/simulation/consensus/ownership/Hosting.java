@@ -31,7 +31,11 @@ public record Hosting(SourceRun run, long epoch, Wait awaited, Wait stopped) {
      * @param backup  that backup, or null if none was found: the new host goes on from what the maps hold
      * @param keepers in a direct world, who keeps {@code backup}; else {@link Keepers#NONE}
      * @param without in a direct world, the regions that had no backup to be started from at the entry which gave this
-     *                one to its host, a takeover or a restart: they had accepted nothing and owe it no report
+     *                one to its host, a takeover or a restart: they had accepted nothing and owe it no report. In the log
+     *                a region that waits for its first backup has no base until its arrival is applied, not until its
+     *                host's confirmation, so one that is confirmed and has not arrived is named here. That is safe only
+     *                because a node may run, bear or accept in a region only once its wait has ended
+     *                ({@link #noBackupYet})
      */
     public record Wait(Digest from, long run, long epoch, long height, boolean held, BackupName backup,
                        Keepers keepers, Set<UUID> without) {
@@ -64,10 +68,14 @@ public record Hosting(SourceRun run, long epoch, Wait awaited, Wait stopped) {
 
         /**
          * The wait of a region of a direct world that was seeded and that no confirmed backup has yet. It waits for no
-         * node, and there is nothing to start it from. Until its host's arrival ends it nothing is to run, be born or be
-         * accepted there. Only running is gated so far ({@link RegionStates#has}). Acceptance comes with the crossing
-         * logic and births with the node of a direct world (increments 4 and 6 of the node code), which have to apply the
-         * same condition. A takeover leaves it to the new host, which so begins the region empty.
+         * node, and there is nothing to start it from. A takeover leaves it to the new host, which so begins the region
+         * empty.
+         * <p>
+         * In the log a region with this wait has no base ({@link OwnershipMaps#base}) until its arrival is applied, not
+         * until its host's confirmation. A node of a direct world may run, bear or accept in a region only once the
+         * region's wait has ended. {@link RegionStates#has} is not that gate: it says that the node holds the state, is
+         * true of a held wait as soon as the state is taken up, and picks the regions that go into a backup and those to
+         * report as arrived. The node of a direct world, a later increment, adds the gate as a predicate of its own.
          */
         public static Wait noBackupYet() {
             return new Wait(null, 0, 0, 0, false, null, Keepers.NONE);

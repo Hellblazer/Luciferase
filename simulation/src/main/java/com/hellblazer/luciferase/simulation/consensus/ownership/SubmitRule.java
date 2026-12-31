@@ -206,7 +206,8 @@ public final class SubmitRule {
      * @param restarts             in a direct world, the stopped regions that the operator wants started
      * @param absent               in a direct world, the nodes that never opened a run and whose regions the operator
      *                             wants given to others, on the tick on which he says so or on several. None unless he
-     *                             does
+     *                             does. The rule remembers no command: one given while the node is at its limit of
+     *                             undecided batches is dropped, and has to be given again
      */
     public record Inputs(RunRule.NodeView node, CreatedEntities.Snapshot created, Map<String, TetreeKey<?>> cells,
                          boolean padding,

@@ -566,10 +566,6 @@ class DirectRulesTest {
 
     // What a region can be started from.
 
-    /**
-     * A region that waits for an earlier host's backup is entered with that backup, never with the last one of its
-     * present host, which may not have it. The wait is as a takeover leaves it, written into a checkpoint here.
-     */
     /** What an earlier run of the host had confirmed says nothing about what its current run holds. */
     @Test
     void anArrivalCountsOnlyAgainstTheRunsOwnConfirmedBackup() throws InvalidProtocolBufferException {
@@ -593,6 +589,11 @@ class DirectRulesTest {
         assertNull(taken.placement().hosting(A1).orElseThrow().awaited());
     }
 
+    /**
+     * A region that waits for an earlier host's backup is entered with that backup, never with the last one of its
+     * present host, which may not have it. The wait is written into a checkpoint here. It is like one that a takeover
+     * leaves, but for its source run, which is open here and is closed after a takeover.
+     */
     @Test
     void aRegionThatWaitsIsEnteredWithTheBackupThatItWaitsFor() throws InvalidProtocolBufferException {
         start(B, C);

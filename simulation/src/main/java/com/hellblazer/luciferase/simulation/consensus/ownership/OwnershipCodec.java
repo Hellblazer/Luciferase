@@ -382,6 +382,8 @@ public final class OwnershipCodec {
 
     private static Hosting.Wait wait(RegionWaitRecord record) {
         require(record.hasFrom(), "a region that waits for no node");
+        // An awaited wait for a first backup is read before this; what a stopped region has is a backup.
+        require(!record.getNoBackup(), "a stopped region that waits for a first backup");
         var without = record.getWithoutList().stream().map(OwnershipCodec::bubble).collect(Collectors.toSet());
         require(without.size() == record.getWithoutCount(), "a region named twice as owing no report");
         return new Hosting.Wait(digest(record.getFrom()), record.getRun(), record.getEpoch(), record.getHeight(),
