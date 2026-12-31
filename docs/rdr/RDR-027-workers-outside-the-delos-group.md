@@ -356,6 +356,11 @@ A live lease does not limit the age of a backup.
   At confirmation the log checks this tuple and the acknowledging
   runs against the open runs and eligibility at that entry (research-4).
   Reject a replaced run even when the machine count is unchanged.
+  Use log order (RDR-025 at `8ee7bebce`, research-6). If a keeper run
+  ends before confirmation, retain the obligation and previous base.
+  If it ends later, the source may already have retired the obligation.
+  Treat the ended run's copy as unavailable. A physical crash can
+  precede the log entry that reports it.
   Require all
   named keepers to hold the same image. Reject excluded members, repeated
   machines and fewer than two keepers while two are eligible. A local
@@ -1072,8 +1077,8 @@ batch and its age at the gate cannot establish freshness (research-3).
 After catching up, the observer sends a fresh challenge directly to
 the candidate run. Bind it to the load, observer run and connection
 generation. Record the send time on the observer's monotonic clock.
-The candidate echoes the challenge in its next regular two-second heartbeat
-batch. Count the run as recently present only after observing that
+The candidate echoes the challenge in its next new batch, including
+an empty batch due after two seconds of inactivity (research-6). Count the run as recently present only after observing that
 response in the decided log while the challenge is current. Expire
 the observation 22 seconds from challenge send, including relay
 delay. Refresh with a new challenge before expiry. Discard stale
@@ -1378,7 +1383,8 @@ No new external library is proposed.
 - A log that stands for longer than the silence, and goes on: nobody is evicted.
 - Switch to a gate replaying a dead worker's heartbeat after 22 seconds.
   Keep presence unknown. Delay a fresh response beyond expiry and replay
-  one from the previous connection. Reject both. Check a timely reply.
+  one from the previous connection. Reject both. Check a timely reply
+  under continuous submissions and again with an idle worker.
 - States and backups between workers, with lost messages.
 - A batch in another worker's name is refused.
 - With four workers, replace a silent keeper on a new image without
@@ -1386,6 +1392,8 @@ No new external library is proposed.
 - With one keeper and again with two, restart a keeper empty under its
   old identity before a delayed confirmation. Keep the eligible count
   unchanged. Reject the old acknowledgement and retain the obligation.
+  Reverse the log order and check the confirmed base and retirement
+  before losing the keeper. No model result here verifies both orders.
 - With three workers, lose one. A silent named keeper blocks confirmation
   of the old image. After the log changes the set, a new one-keeper image
   may confirm in real time. Test a partition, late acknowledgements, zero
