@@ -30,7 +30,7 @@ How it is organised:
 2. **Problem Statement**: what in the repository does not follow the model.
 3. **Technical Design** (D1 to D9): how the model is built. Each part says which
    of its statements the owner decided and which are the author's proposal.
-4. **Open decisions**: what the owner has not yet been asked or has not chosen.
+4. **Open decisions**: what remains for the project owner to decide.
 5. **Research Findings**: what was read and measured, in short, with a pointer to each
    full record.
 
@@ -515,7 +515,7 @@ within a worker. Revalidate it before relaxing that wait. It supplies
 no missing strict input or time promise.
 
 The owner retained the four-member minimum for moving a whole region.
-The three sessions read this as a requirement on the log committee.
+This design interprets the minimum as applying to the log committee.
 Workers are counted separately for declaring silence. An ordinary
 crossing checks authority and leases without counting members. A
 takeover needs a log decision. Requiring four members still present
@@ -1019,7 +1019,7 @@ Neither is assumed to order simultaneous events.
   of 1.05 to 1.10 s; on 0.5.5, 396 to 637 ms and 546 to 943 ms. One run each.
   Not measured on 0.5.6, which main uses. (T2
   `Luciferase/handover-pause-measurement-hellmini-2026-12-28`)
-- ⚠️ **The owner's earlier 2D predator/prey** (`Boids` with `Thoth`): each
+- ⚠️ **Earlier 2D predator/prey model** (`Boids` with `Thoth`): each
   animal is an entity told of its neighbours by events, and motion is still
   stepped by a timer. (research-12)
 - ⚠️ **History.** No document, bead or commit before 2026-12-29 records events
@@ -1200,11 +1200,11 @@ save format or establish a performance result.
 
 - Prime-Mover release notes, 1.1.0.
 - T2 records named under Research Findings.
-- T2 `Luciferase/rdr-026-owner-decisions-2026-12-30` (the owner's decisions and
-  which statements are the author's).
-- PR 526 (the per-tick indexes), RDR-024, RDR-025, RDR-027.
-- T2 `Luciferase/rdr-025-phase-3-owner-answers-2026-12-30` records the
-  distance limit, recovery rules and coexistence of both migration paths.
+- PR 526 (the per-tick indexes), RDR-024 and RDR-027.
+- The Foundation and Technical Design distinguish the decisions of
+  2026-12-30 from proposed implementation details.
+- The RDR-025 Phase 3 decisions of 2026-12-30 cover the distance limit,
+  recovery rules and coexistence of both migration paths.
 
 ## Revision History
 

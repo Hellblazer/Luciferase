@@ -484,7 +484,7 @@ The decision above is the target for node integration. It does not
 establish safety for strict regions, where missing causal history still
 blocks progress.
 
-**Evidence for Stop and restart.** luciferase.net's `stopped-regions.md`
+**Evidence for Stop and restart.** The model report `stopped-regions.md`
 (4cccade9) separates the exemption from the restart. The earlier random
 search of 17.6 million states never restarted a stopped region. It
 supports only the exemption while the region stays stopped.
@@ -772,7 +772,7 @@ also requires rechecking the narrower Stop rule.
 Exclude unnumbered moves for the failure above. Keep splits and joins
 outside the trial. Avoiding reuse of domain IDs is a proposal.
 
-**Evidence limits.** luciferase.net's `fixed-regions.md` (b6a3e506)
+**Evidence limits.** The reports `fixed-regions.md` (b6a3e506)
 and `region-moves.md` (2731848d) describe bounded checks and individual
 failure traces. Five larger random runs of the proposed form reported
 no fault. They are not exhaustive. Separate takeover entries allowed a
@@ -999,7 +999,7 @@ files. A newer log entry alone cannot authorize their removal.
 
 #### Evidence and pending tests
 
-**Model evidence and remaining checks.** luciferase.net's corrected
+**Model evidence and remaining checks.** The corrected report
 `saves.md` (cf4db2bc, 2026-12-31) supersedes the earlier late-part
 claim. All five cases held within the tested bounds.
 
@@ -1102,7 +1102,7 @@ Check the current directory and the sender's run on retries. Presence
 alone cannot authorize a transfer.
 
 **Control decisions.** The owner retained the four-member minimum
-for region moves. The three sessions interpret the four as committee
+for region moves. This design interprets the four as committee
 members, independent of worker count. The following checks distinguish
 the committee from current presence in the control group's view.
 
@@ -1137,7 +1137,7 @@ What it costs has not been measured.
 
 ### What changes in RDR-025
 
-D2, D4, D7 and D9 are reopened. Luciferase owns the dated amendment.
+D2, D4, D7 and D9 are reopened. The RDR-025 maintainers own the dated amendment.
 Existing code and tests still implement the logged path.
 
 | Area | Disposition |
@@ -1219,12 +1219,12 @@ log paths. Direct crossings have no such decision to time.
 
 ### Phase 1
 
-luciferase.net owns the model and pure transfer logic. It may measure
+The modelling team owns the model and pure transfer logic. It may measure
 direct handover before acceptance on the existing rental only, ending
 January 4 at 16:10 UTC. No extension or new spend. A measured direct
 crossing between two real machines is required before merging node code.
 Record the measurement and apply the existing crossing criterion.
-Luciferase owns the RDR-025 amendment and node integration.
+The RDR-025 maintainers own the amendment and node integration.
 Integration waits for formal acceptance and the amendment.
 
 Model direct departure, acceptance, receipt retention, fencing, backup
@@ -1408,8 +1408,8 @@ No new external library is proposed.
 
 ## Owner decisions
 
-On 2026-12-31 UTC the owner approved A–F. Use B for real-time recovery,
-report permanent loss of all three copies, reopen D2, D4, D7 and D9,
+On 2026-12-31 UTC the owner approved B for real-time recovery.
+Report permanent loss of all three copies, reopen D2, D4, D7 and D9,
 treat protection of strict outputs as a proposal, allow the limited measurement in
 Phase 1 and migrate through a complete save. This supersedes the earlier
 priority for early submission. The owner also decided on restart from
@@ -1417,8 +1417,8 @@ the last complete save after a full stop, retained the four-member
 minimum for region moves and accepted the two real-time keeper costs
 above. The local confirmation wait is accepted for the first node code.
 The owner selected the narrower Stop rule and operator-controlled
-restart. See the 2026-12-31 decision record, items 11–14, and
-`Luciferase/rdr-027-owner-stop-i1708-2026-12-31`. The RDR-025 amendment requires separate review.
+restart from the exact last confirmed image bound to the Stop. The RDR-025
+amendment requires separate review.
 
 ## Finalization Gate
 
@@ -1444,14 +1444,14 @@ in place before extending the deployment.
 
 - 2026-12-30: first draft, with the experiment. Revised the same day after a critique:
   messages between workers, one worker on each machine, how long a gate keeps batches,
-  who is present, and no minimum for workers. Set against the owner's decisions of that
-  day. The owner's answers added.
+  who is present, and no minimum for workers. Incorporated the decisions made
+  that day.
 - 2026-12-30. Direct handover becomes the design direction. Separated
   the worker-layout evidence from the transfer protocol and identified
   the decisions required in RDR-025.
 - 2026-12-31 UTC. Recorded the D4 reopening and Delos takeover decision.
   Separated the two recovery proposals and specified save marks on receipts.
-- 2026-12-31 UTC. Recorded owner decisions A–F and the separate strict
+- 2026-12-31 UTC. Recorded the approved decisions and the separate strict
   publication rule. Retained design A for comparison.
 - 2026-12-31 UTC. Round two. Specify takeover evidence, stream closure,
   deferred creation and strict phases. Clarify keeper scope, restart
