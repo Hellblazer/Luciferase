@@ -705,6 +705,17 @@ complete runs. In the classes here they change the following:
   two, and both orders are reached. That model has one region and no takeover
   or change in the number of members, and checks which backup is the base, not
   which one a takeover picks.
+- *What a keeper holds.* A keeper keeps the confirmed backup, and beside it
+  every later one that it has answered for, until a later one is confirmed; it
+  drops a backup only when the log has confirmed a newer one. As built a member
+  keeps only the newest backup of an open run ("Taking over a dead node's
+  entities"), and that is not enough: with backup n confirmed a keeper answers
+  for n+1, receives n+2 and drops n+1, then n+1 alone is confirmed and the node
+  crashes. The takeover uses the confirmed backup only, and nobody has it. The
+  test for it is that course, and n+1 must be there. Other tests from the
+  review of RDR-027's draft: a keeper that comes back is asked at once and is
+  named again only after a fresh answer; and when a keeper's run ends before the
+  confirmation, the earlier base is unchanged.
 - *A refused confirmation confirms nothing.* Today a node counts its backup as
   confirmed when the keepers have answered (`Backups.kept`), and on that it
   reports that a region has arrived (`SubmitRule.regionArrivals`), which the
