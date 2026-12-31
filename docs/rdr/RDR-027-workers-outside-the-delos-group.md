@@ -404,7 +404,51 @@ crossing delays or availability during a control-group failure.
 | Creation | Reconcile accepted creations, pending reservations and allocator positions | A never-installed volatile buffer needs neither a report nor a retired ordinal under the stated assumptions. Revisit for persistent buffers. |
 | Identity | Authorize the run and epoch on every delivery and fence old traffic | Encoding the originating epoch in the logical handover number is optional here. Strict work retains the originating reference. |
 
-**Proposed takeover procedure.** The following steps require model checks.
+**Takeover before a node opens its first run, decided 2026-12-31.**
+In a fresh world the seed can assign regions to a node X that never
+opens a run. There is no run to evict. Only an operator may initiate
+takeover of these assignments. A timeout cannot distinguish a late X
+from one that will never start. This exception does not apply during
+a load from a save or to a failed run.
+
+The node enforces the operator requirement. The log can identify the
+submitting run but cannot verify who initiated the command. On that
+command the node submits one takeover item per region, in one batch
+if they fit. Each names the region, X, its assignment epoch
+and the proposed new host. The Delos log decides each item when it
+applies it. In the same world incarnation the directory must still show
+that seeded assignment to X at the named epoch, with no run and no
+confirmed or inherited base. The new host must have an open run and
+must not be a padding member. If the target is ineligible, use the
+submitting node only if it meets the same conditions. Refuse only the
+affected item if any required check fails. Report each outcome to the
+operator. If the submitter fails, the operator can repeat the command
+through another node. The original epoch prevents a repeated transfer.
+
+Advance the epoch of each reassigned region and mark it as awaiting
+its first backup. Under step 3 below it starts empty without reports
+and owes none to any takeover or operator restart ordered before its
+first confirmation. Execution still requires that confirmation,
+current authority and a valid lease.
+
+If X opens first, its run prevents the takeover. If X opens later, it
+must apply its opening entry and use the resulting directory before
+acting. Opening never restores a transferred region from the seed.
+If X opens between batches it keeps only the regions still assigned
+to it. If all were taken, a late X can still keep backups but has no
+regions to run in the fixed-region trial.
+
+The bounded check in `never-opened.md` (2697a9e0) explored both log
+orders without a fault in 224,812 distinct states. Reading the seed
+instead of the directory allowed two executors. Restoring transferred
+assignments on opening or omitting both run and epoch checks could
+move an accepted entity's region to the wrong node. The check covered
+one affected region and one entity. Receiver selection, submission
+and batching follow from the design. The check did not cover later
+failures, multiple affected regions or entities, or loads.
+
+**Proposed takeover procedure.** The following steps apply to a failed
+run and require model checks.
 
 1. On applying the takeover, fence the failed run before reporting.
    Fix the roster at the takeover log entry. Every region reports, even
@@ -1401,6 +1445,12 @@ No new external library is proposed.
   the proposed presence check separately for planned moves and keeper
   reductions. Test valid leases, lease expiry and view repair. Separately
   lose a worker with the control group intact.
+- Leave a seeded node unopened. Verify that silence alone changes
+  nothing. Order its opening before and after an operator takeover and
+  between two batches. Check each region's epoch and executor. Replay
+  a stale request, try an ineligible target with and without an eligible
+  submitter, and fail the new host before its first confirmation.
+  Reject the never-opened path during a load or for an inherited base.
 - In a world started without a save, take over a never-active region
   before its first confirmation. Require empty initialization with no
   execution, creation or acceptance. Confirm just after another takeover
@@ -1560,3 +1610,5 @@ in place before extending the deployment.
   and record the bounded checks and required regressions.
 - 2026-12-31 UTC. Restore the load exception in takeover step 3 and
   require tests on both sides of the last region's fill.
+- 2026-12-31 UTC. Allow an operator to request takeover of seeded
+  regions whose assigned node has never opened a run.
