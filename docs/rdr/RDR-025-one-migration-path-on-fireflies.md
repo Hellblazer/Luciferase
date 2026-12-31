@@ -761,6 +761,8 @@ complete runs. In the classes here they change the following:
   counts on the lease of the dead run being over, and no lease of k's new run
   has ended. So x starts r while k still runs it, and two nodes run one region.
   The pure logic checks only who the host is by the log and cannot show that.
+  The one takeover that names no run is that of a node that never opened one
+  (the nineteenth decision of 2026-12-31): it names the region's epoch.
 - *What the node does already* (read at `d05298e77`). An entry that calls a node
   silent names its run and the number of its beats, and `OwnershipMap.silent`
   refuses it for any other run, also when an operator sent it. A confirmation is
@@ -2559,7 +2561,9 @@ decides it or does not. Note of 2026-12-31: the log needs its committee for
 that, as for every entry. Workers outside the group are never counted for it.
 The log asks for no further count when it applies the takeover. Before that, the
 lost node has to be put out, and for that two other nodes have to call it
-silent, or an operator ("Fewer than four nodes").
+silent, or an operator ("Fewer than four nodes"). A node that never opened a
+run cannot be put out and needs no putting out: an operator gives its regions
+away (the nineteenth decision of 2026-12-31).
 
 Amended on 2026-12-31 (D4): the lease, the silent entries, the eviction, the
 leader and the entry that takes the regions over stand. No entity is reassigned
@@ -3513,11 +3517,14 @@ Built on 2026-12-29, in `format` 4 (phase 5, step 2). The sections before "Many 
   on nodes that are set to make none.
 - *Takeovers have one form.* The member whose entry evicted the node leads; if it
   has been evicted too, whoever leads its takeover. A node that is back leads those
-  of its own earlier runs. The log skips a second takeover of one run.
+  of its own earlier runs. The log skips a second takeover of one run. With
+  direct handover there is a second form, for a node that never opened a run
+  (the nineteenth decision of 2026-12-31).
 - *An operator's command* is a silent entry that evicts at once, without a second
   member, and a takeover with the one receiver that he names. It works on a node
-  that has opened a run. The regions that a seed gives to a node that never opened
-  one stay where they are.
+  that has opened a run. As built, the regions that a seed gives to a node that
+  never opened one stay where they are. With direct handover an operator can
+  give them away (the nineteenth decision of 2026-12-31).
 - *The last host's state counts.* An entity can come to a region that its host is
   about to give away: the move is decided before the region's, and the host learns
   of both later. It takes up the entity's state and runs it, and the region goes
@@ -5604,7 +5611,8 @@ failures, and the operator's commands; several nodes in one JVM on real CHOAM;
 and the processes, the animals and the records for real machines. They take the
 place of increments 2 and 3 of the table for the first code.
 
-This document overrides the plan in two places:
+This document overrides the plan in two places, and adds one item to it, the
+takeover for a node that never opened a run (the nineteenth decision of 2026-12-31):
 
 - *Marks.* The plan has a batch of `format` 7 refused if it holds any mark, and
   in its sixth increment the node refuses to let the world stand and go on
@@ -6065,6 +6073,13 @@ or a time.
   reassignment is applied; and a second operator gives its bubbles to another
   node first. **Verify**: each time the command ends and reports what it did not
   reassign. Repeated for a lost node that never opened a run.
+- **Scenario** (direct handover, the nineteenth decision of 2026-12-31): a seeded node
+  stays unopened. **Verify**: silence alone changes nothing. Its opening is
+  ordered before an operator's takeover, after it, and between two batches;
+  each region's epoch, its host and who runs it are checked. A stale request is repeated; a
+  target that is not fit is tried with and without a fit submitter; the new
+  host fails before its first confirmation. The path is refused during a load
+  and for a region with an inherited base.
 - **Scenario**: a late opening of an older run closes the run of a node that has
   a move and a removal undecided. **Verify**: the node runs no entity from the
   moment it sees its run closed until the batch that opens the new run is
@@ -7285,8 +7300,69 @@ stay as they were. RDR-027 has the three since `9cccafcb2`. That a load is
 excepted from the first is in this document, and in RDR-027 since
 `47ff530c9`.
 
+A nineteenth permits an operator, and only an operator, to start the takeover
+of seeded regions whose node has never opened a run. RDR-027 has the rule since
+`2500b8c21` ("Takeover before a node opens its first run"). What was put to him
+was that an operator starts it and the log decides; the points below are
+RDR-027's text of the rule, which the authors agreed. The case
+came from the review of the first increment. In a world started without a save
+the seed places regions on a node. If that node never opens a run, the log has
+no run to end, so nothing can put the node out, and its regions keep a host
+that never runs them.
+
+- *Only an operator starts it.* Nothing in the log tells a late node from one
+  that never comes, and no time limit does it for him. The node enforces this:
+  the log sees which run submitted an entry and cannot see who asked for it.
+- *The entry.* The node that gets the command submits one takeover item for
+  each region still placed on the absent node, in one batch if they fit. An
+  item names the region, the absent node, the region's epoch and the new host.
+  If the submitter fails first, the operator tells another node. A repeat fails on the
+  epoch.
+- *What the log checks when it applies an item.* The world is the same. The
+  region still has the absent node as its host, at the epoch named, with no run
+  and no confirmed or inherited base. The new host has an open run and is no
+  padding member; if it is not fit, the submitter gets the region under the
+  same conditions, as with a takeover today. An item that fails a check is
+  refused alone, and the operator is told the outcome of each.
+- *The effect.* The region goes to the new host at the next epoch and waits for
+  its first backup. It starts empty, without reports, and owes none to a
+  takeover or an operator's restart whose entry comes before its first
+  confirmation. Nothing runs there before that confirmation, and running still
+  needs the node to be the region's host by the maps, and the lease.
+- *The absent node after all.* If it opens before an item, the region has a run
+  and the item is refused. If it opens after, it opens with the regions that
+  the maps still place on it and no others: it applies its own opening and
+  goes by the maps after it, never by the seed. Between two batches it keeps
+  what is left. With none left it has no region to run until a later takeover
+  gives it one, and it can keep backups for others.
+- *Not during a load*, and not for a run that failed: those have their own
+  rules.
+
+The model's author checked the two orders of the opening and the item: complete
+without a fault in 224,812 distinct states, with any delay in reading the log
+and at most two takeovers, one opening and three confirmations
+(`never-opened.md`, `2697a9e0`). Two nodes run the region if the absent node
+goes by the seed. An accepted entity's region goes to another node if the
+opening gives back what was given away, or if the log checks neither the run
+nor the epoch. The model has one such region and one entity. The condition on
+the new host, the batch and who submits follow from the design and are not
+modelled; neither are a later failure, several regions, or a load. A failure
+of the new host before its first confirmation is the case of a region without
+a first backup, which is modelled apart; after that confirmation the usual
+recovery applies; that the two fit together is reasoning.
+
+What follows is this document's. The item is the record in the log, with no
+further kind of entry. The new hosts are shared out as in a takeover. In the
+first code the log's check and the effect come with the takeover entry of a
+direct world (second increment); the item is a new form on the wire, since
+today's takeover names a run and no epoch for each region. The operator's
+command and the report of such regions come with the increment that brings the
+operator's commands to the node (seventh). Until then nothing reports them,
+though the maps can say which they are. The plan for the first code does not
+have this item; this document adds it.
+
 Everything in this document on direct handover beyond D4's two sentences and
-these eighteen decisions is this document's or agreed among the authors. He
+these nineteen decisions is this document's or agreed among the authors. He
 accepted the amendment as a whole. This document does not take that as a
 decision on each point, and what it marks as proposed stays a proposal. The
 points that were sent to him for information are part of that, except where a
@@ -7714,3 +7790,11 @@ because the owner decides on them.
   operator's marks *stop* and *go on*, and the identity of the world. During a
   load a region without a confirmed backup is filled from the save and not
   started empty. No code changes with it.
+- 2026-12-31: Amended for the owner's decision on a node that never opens a run
+  (the nineteenth of that day): an operator can give its seeded regions to
+  other nodes; by RDR-027's rule they start them empty and the log decides each
+  item. RDR-027 has
+  the rule since `2500b8c21`. Added: who starts it, the entry, what the log
+  checks, the effect, the absent node opening before, after and between
+  batches, what the model shows, and the increments that build it. No code
+  changes with it.
