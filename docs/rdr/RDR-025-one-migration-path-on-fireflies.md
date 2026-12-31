@@ -3497,7 +3497,8 @@ Where a store fails:
 |---|---|
 | The disk of a holder, before it has said *prepared* | It refuses the mark. If it cannot, the time runs out |
 | The disk of a holder, after the mark is complete | The other one has the save. The node reports that there is one copy only. The next save has two again |
-| The disks of both holders, after the mark is complete | The hosts still have their parts of the last complete mark, with `result.pb`. `animal-node complete` makes the save again from them and publishes it only if the checksum is the one in the result. If one part is lost as well, the save is lost, and an older one is used |
+| The disks of both holders, after the mark is complete | If the holders host no regions, the hosts still have their parts of the last complete mark, with `result.pb`, and `animal-node complete` makes the save again from them and publishes it only if the checksum is the one in the result. A holder that hosts regions loses its own parts with its disk, and a save needs all parts, so that save is lost and an older one is used (model run `A1l2`). A copy of each part on a third node would change that; it is not proposed here |
+| The disk of the first holder just after it has published, and all nodes stop before another node has written `result.pb` | The second holder has the whole file, but nothing on a disk says that it is complete. It is no save, and an older one is used. One interval is lost, as after a stop of all nodes, and this can happen to a save that could be read before (model run `A1hl`) |
 | The block store of one node | It gets the log or a checkpoint from the others, with the last complete mark in it |
 | The log decides nothing any more | The mark stays open and nobody publishes. The last complete save stands |
 | A file is damaged | Its checksum shows it, the folder is no save, and the copy of the other holder is used |
@@ -3509,8 +3510,13 @@ already. One that starts again reads the old blocks in a run that is over, and
 makes no part. One that gets a checkpoint skips the marks before it and takes
 the last complete one and the open one from the maps. For every folder of its
 own without `result.pb` it does what the maps say: the open mark is left alone,
-the last complete one gets its `result.pb`, and what is newer than that and not
-open is deleted as refused. A node with a checkpoint from after a mark counts as
+the last complete one gets its `result.pb`, and what is newer than that, not
+open, and not newer than the last mark that has opened in its maps is deleted as
+refused. A folder of a mark that its maps have not reached is left alone until
+they reach it. Without this limit a holder that starts again and reads the log
+from an older checkpoint calls a complete save refused, writes that in
+`result.pb` and deletes the files (model run `Bad_readsAhead`, `publish.md`
+70deb108). A node with a checkpoint from after a mark counts as
 having reached it, so messages with the number of that mark are free.
 
 *A late part* cannot revive a refused mark. A holder takes a part only while the
@@ -3684,9 +3690,19 @@ covers the first five rows. As built is what was read in the code above.
 What the model and the tests have to cover before this is taken as settled. For
 all of them: a mark has one result; a folder that can be loaded belongs to a
 mark that the log has called complete, with that checksum; once there has been a
-complete save, one that can be loaded exists at every moment, unless the disks
-above are lost; each entity is in a complete save once, unless it was dead; and
+complete save, one that can be loaded exists at every moment while nodes run or
+after the operator's step, unless the disks above are lost (between the log's
+decision and the new name nothing newer can be loaded, and the older save
+stays, since a holder drops one only when it has a newer whole one); each entity is in a complete save once, unless it was dead; and
 no node of the running world waits for a save.
+
+Modelled on its own on 2026-12-31 (`PublishSave.tla`, page `publish.md`
+70deb108, three nodes, a save being a checksum only): cases 1 to 6 hold for the
+result and the files in complete runs of up to 5,799,334 states, except a part
+copied into a folder by hand. Four larger runs were stopped unfinished at 11.1
+to 23.5 million states without a fault. Not covered: what a load makes of the
+entities, case 7 beyond "refused at once", case 12, damaged files, retention by
+age, and a checkpoint that lacks a mark which some disk still has.
 
 1. Each row of the table of stops, with one holder and with both, and with a
    stop of all nodes at each step. After each a load of what is there.
