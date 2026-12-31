@@ -2,99 +2,63 @@
 package com.hellblazer.luciferase.simulation.tick;
 
 import com.hellblazer.primeMover.api.Controller;
-import com.hellblazer.primeMover.api.Event;
-import com.hellblazer.primeMover.api.EventListener;
 import com.hellblazer.primeMover.runtime.Kairos;
 
-import java.util.Collections;
-import java.util.Set;
-import java.util.WeakHashMap;
+import java.util.Objects;
 
 /**
  * Knows the threads a controller's events run on. A controller runs one event at a time, so code running on one of those
  * threads (an event, a callback made from one, a listener) holds the controller up: no further event runs until it
  * returns, and a wait there for one never ends.
  * <p>
- * A thread is known once an event has started on it. An event that was running or blocked when the listener was added
- * started unseen: its thread is taken for the controller's while it has the controller bound and is one of Prime-Mover's
- * event loop, which is asked at each call. A user that leaves the controller bound to the thread that builds it binds
- * it with {@link #bind()}, so that an event of another controller is not thereby taken for one of this one's.
+ * The controller answers this itself ({@link Controller#isCalledFromEvent()}), for every event of it, also one that was
+ * running or blocked before this was made, and whatever controller the thread has bound. An event of another controller
+ * counts while an event of this one runs that controller, and, for a blocked event of the other, while an event of this
+ * one closes it. A thread that an event started does not count. A blocked event that ends because its controller was
+ * closed, or that was interrupted while it was blocked, counts, although other events can run beside it.
  * <p>
- * Some events that no start was heard for get the wrong answer. An event of this controller is not known if it does
- * not have this controller bound at the call, or did not when it called {@code bind()}: what it waits for from the
- * controller cannot come, and it holds the controller until the wait gives up. What {@code bind()} noted then stays on
- * the thread until a listening instance hears an event of this controller start there; if none was listening when the
- * next one started, a later event on that thread whose start no instance heard is not known either. An event of
- * another controller that has bound this one itself is taken for one of this one's while it has it bound, unless
- * {@code bind()} has noted this one on its thread. Prime-Mover answers the question itself only to a subclass of the
- * controller ({@code isCalledFromEvent()}), which a controller handed in by a caller is not.
+ * No does not promise that no event of the controller is waiting for the caller. An event that waits for a thread it
+ * started, or for a lock or a latch, is not seen. Neither are two waits of Prime-Mover's own, both for the running event
+ * of a controller that is running on its own: an event of this controller closing that controller, and an event of this
+ * controller waiting in that controller's {@code eventLoop()} for its turn. A wait for this controller made in such an
+ * event is not refused. Every wait in this module that asks has a bound ({@link EventChain#awaitEnd}), so it gives up
+ * at its bound, and the waiting events are held until then. Prime-Mover's own waits differ: {@code close()} waits at
+ * most five seconds for the running event, and {@code eventLoop()} waits for its turn without a bound.
  */
-public final class ControllerThreads implements EventListener {
+public final class ControllerThreads {
 
-    /** The class whose frames are under every event. Internal to Prime-Mover: a test fails if it is renamed. */
-    private static final String EVENT_LOOP = "com.hellblazer.primeMover.runtime.EventLoop";
-
-    /**
-     * The controllers {@link #bind()} has bound to this thread from an event of another controller, each until a
-     * listening instance hears one of its own events start here. Shared by all instances: a second user of a
-     * controller, built by that same event, finds the controller bound already.
-     */
-    private static final ThreadLocal<Set<Controller>> BOUND_IN_OTHERS_EVENTS = new ThreadLocal<>();
-
-    private final Controller           controller;
-    private final ThreadLocal<Boolean> ranAnEvent = new ThreadLocal<>();
+    private final Controller controller;
 
     private ControllerThreads(Controller controller) {
-        this.controller = controller;
+        this.controller = Objects.requireNonNull(controller, "controller");
     }
 
-    /** Listen to the controller from now on. */
+    /**
+     * @throws IllegalArgumentException if the controller does not implement {@link Controller#isCalledFromEvent()}, as
+     *                                  Prime-Mover's own controllers do
+     */
     public static ControllerThreads of(Controller controller) {
         var threads = new ControllerThreads(controller);
-        controller.addEventListener(threads);
+        try {
+            controller.isCalledFromEvent(); // asked here so that it is not the first wait that finds it missing
+        } catch (UnsupportedOperationException e) {
+            throw new IllegalArgumentException(controller.getClass().getName()
+                                               + " does not implement Controller.isCalledFromEvent(), so it cannot say"
+                                               + " which threads run its events", e);
+        }
         return threads;
     }
 
     /**
      * Bind the controller to the calling thread and leave it bound, for a user that posts through the binding of the
-     * thread that built it. An event of another controller that does this is not taken for one of this one's.
+     * thread that built it.
      */
     public void bind() {
-        if (Kairos.queryController() != controller && onAnEventLoop()) {
-            var others = BOUND_IN_OTHERS_EVENTS.get();
-            if (others == null) {
-                others = Collections.newSetFromMap(new WeakHashMap<>());
-                BOUND_IN_OTHERS_EVENTS.set(others);
-            }
-            others.add(controller);
-        }
         Kairos.setController(controller);
-    }
-
-    private static boolean onAnEventLoop() {
-        return StackWalker.getInstance()
-                          .walk(frames -> frames.anyMatch(frame -> EVENT_LOOP.equals(frame.getClassName())));
-    }
-
-    @Override
-    public void started(Event event, long time) {
-        ranAnEvent.set(Boolean.TRUE);
-        var others = BOUND_IN_OTHERS_EVENTS.get();
-        if (others != null) {
-            others.remove(controller); // this thread is the controller's: what bind() noted here no longer holds
-        }
     }
 
     /** Whether the calling thread is one the controller's events run on. */
     public boolean isCurrent() {
-        if (ranAnEvent.get() != null) {
-            return true;
-        }
-        // Not remembered: an event of another controller may have this one bound for a while only
-        if (Kairos.queryController() != controller) {
-            return false;
-        }
-        var others = BOUND_IN_OTHERS_EVENTS.get();
-        return (others == null || !others.contains(controller)) && onAnEventLoop();
+        return controller.isCalledFromEvent();
     }
 }

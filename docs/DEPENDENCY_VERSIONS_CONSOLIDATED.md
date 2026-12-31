@@ -33,7 +33,7 @@ Root `pom.xml` `<properties>`:
 | `grpc.version` | 1.77.0 |
 | `protobuf.version` | 4.28.3 |
 | `javafx.version` | `${java.target.version}` (25) |
-| `prime-mover.version` | 1.2.0 |
+| `prime-mover.version` | 1.3.0 |
 | `delos.version` | 0.5.6 |
 | `jmh.version` | 1.37 |
 | `lwjgl.version` | 3.3.6 |
@@ -151,7 +151,7 @@ The root pom does not pin a `protoc` artifact version. The `protobuf-maven-plugi
 | `versions-maven-plugin` | 2.8.1 | `pluginManagement` |
 | `maven-dependency-plugin` | 3.9.0 | `pluginManagement`; 3.7.0 cannot read Java 25 class files |
 | `os-maven-plugin` (extension) | 1.7.1 | root `<build><extensions>` |
-| `primemover-maven-plugin` | `prime-mover.version` (1.2.0) | `pluginManagement`; executed in `simulation/pom.xml` |
+| `primemover-maven-plugin` | `prime-mover.version` (1.3.0) | `pluginManagement`; executed in `simulation/pom.xml` |
 
 The enforcer runs `requireMavenVersion`, `requireJavaVersion` and `dependencyConvergence`. The convergence rule runs during the build, so a conflict fails it.
 
@@ -204,6 +204,7 @@ To add a dependency, put its version in the root `<dependencyManagement>` (using
 - 2026-12-24: `gpu-support.version` raised to 1.0.10. No other row was compared again.
 - 2026-12-25: `gpu-support.version` raised to 1.0.11 (`setFloat3Arg` passes 16 bytes). No other row was compared again.
 - 2026-12-30: `prime-mover.version` raised to 1.2.0. No other row was compared again.
+- 2026-12-30: `prime-mover.version` raised to 1.3.0. No other row was compared again.
 - The enforcer result and build status were not re-run for this revision.
 - 2026-12-26: `delos.version` raised to 0.5.3; the Delos rows said 0.5.1, one release behind the pom before this change. No other row was compared again.
 - 2026-12-28: `delos.version` raised to 0.5.5, in the property table and the Delos rows. No other row was compared again.

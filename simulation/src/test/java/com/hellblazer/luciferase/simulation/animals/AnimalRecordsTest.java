@@ -148,14 +148,15 @@ class AnimalRecordsTest {
     void onlyANodeThatTheOthersHaveSeenIsBack() throws IOException {
         var node = AnimalPlan.node(world, 0);
         try (var records = new AnimalRecords(node, clock)) {
-            assertFalse(records.again(), "it never got as far as the group");
+            assertFalse(AnimalRecords.again(node), "it never got as far as the group");
             records.joined();
-            assertThrows(IllegalStateException.class, records::again, "the animals it had not made would be lost");
+            assertThrows(IllegalStateException.class, () -> AnimalRecords.again(node),
+                         "the animals it had not made would be lost");
             records.peopled();
-            assertTrue(records.again());
+            assertTrue(AnimalRecords.again(node));
         }
         try (var records = new AnimalRecords(node, clock)) {
-            assertTrue(records.again());
+            assertTrue(AnimalRecords.again(node));
         }
     }
 

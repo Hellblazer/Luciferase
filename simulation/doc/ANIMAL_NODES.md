@@ -1,6 +1,6 @@
 # Animal nodes: the predator/prey world on several machines
 
-**Last Updated**: 2026-12-29
+**Last Updated**: 2026-12-30
 **Status**: Current
 
 `AnimalNodeMain` is one node of a predator/prey world that is spread over at least five processes, one to a machine.
@@ -42,16 +42,28 @@ Settings are given to `prepare` as `name=value`; times are in ms:
 | `gossip` | 250 | between two gossip rounds of a CHOAM producer |
 | `broadcast` | 100 | between two rounds in which blocks are passed on |
 | `batch` | 60 | between two batches of a producer; lower costs processor time |
+| `slowestPace` | 0 | how long a producer with nothing to order rests before its next unit; 0 for one that does not rest |
 | `timeout` | 5000 | after which a submission to the log is made again |
 | `saves` | 300000 | between two saves of the running world |
 
 ## Run it
 
-On machine `i`:
+On machine `i`, for the first start of a world:
 
 ```bash
-./animal-node run world 0
+./animal-node run world 0 mode=form
 ```
+
+Each start has to say which it is; a node does not work it out from its directory. A command or a service file that
+runs `run` without `mode=` fails at once. Once a node has joined the others, `mode=form` is refused: what starts it again,
+a service file for one, needs `mode=resume`.
+
+| Option | The start |
+| --- | --- |
+| `mode=form` | the first of a new world, and again of a node whose first start ended before it had joined the others |
+| `mode=resume` | of a node that kept its directory |
+| `mode=join` | of a node whose block store has been set aside; it gets the log from the others |
+| `others-stopped=N` | with `resume` or `join`, after all the nodes have stopped: node `N` starts the view again |
 
 `bind=HOST:PORT` is for a machine that listens at another address than the plan names. `starts=SECONDS` (default 120) is
 how long a node waits for each step of the start, such as for the others to be there. `camera=FILE` opens a camera feed.
@@ -60,15 +72,63 @@ A node writes its births, deaths and a line a second to `world/node-<i>/records-
 
 - **A node that dies:** the others take over its animals once its lease has run out, some 24 seconds after with the
   default. What it did in its last second or two is undone.
-- **A node that comes back** joins the group again and asks the others for its share of the animals. The same goes for a
-  node that has none for another reason, such as one that was taken over because it was too slow.
+- **A node that comes back** is started with `mode=resume`, once the others have left it out (their records' last `view`
+  line no longer names it). It joins the group again and asks the others for its share of the animals. The same goes for
+  a node that has none for another reason, such as one that was taken over because it was too slow. It needs its
+  `blocks`, `blocks.consensus` and `view.votes`. Never start a node from an older copy of its directory, or one that has
+  lost `view.votes`.
+- **A node whose store has to go**, because its records say `behindTheStores` or `blocks` or `blocks.consensus` is lost
+  or damaged: stop it, wait until the others have left it out, move both aside (the two belong together) and start it
+  with `mode=join`. Do this for one node at a time. Nothing in the node removes its store.
+
+  ```bash
+  mkdir world/node-2/set-aside && mv world/node-2/blocks world/node-2/blocks.consensus world/node-2/set-aside/
+  ./animal-node run world 2 mode=join
+  ```
 - **To take a machine out** without a stop, make the file `empty` in its node's directory (`touch world/node-0/empty`).
   The node gives all its animals to the others and writes `phase emptied` to its records when it has none left; then stop
   it. Without the file it asks for animals again.
-- **All nodes stopped:** the group does not form again. Prepare a new world, from a save if there is one. The same is true
-  if the first start fails on some nodes after they have all seen each other.
+- **All nodes stopped:** see "All nodes stopped" below. The group and its log come back, the animals do not.
+- **A first start that fails** (another node was not there in time, say) is made again with `mode=form`. Node 0 is the
+  exception once the others have got past that step (their records say `phase view`): start it with `mode=join`. With
+  `mode=form` it asks nobody, and would start a view of its own. A node that was stopped after it had joined the others
+  and before it had made its animals cannot be run again: prepare a new world.
 - **A node that cannot keep up** leaves ticks out, so its animals go slower. After a long step it also waits a third of the
   time the step took, for its log to keep up. Otherwise its lease would run out and all its animals would stand still.
+
+## All nodes stopped
+
+A stop of all nodes loses what their processes held in memory: the animals, and the backups that each node held of the
+animals of others, from which a node that dies is taken over. The group and its log come back, the world does not. In one
+run of the process test, a world of 82 animals held 4 of them after such a restart.
+
+**If you plan the stop**, stop the world with the file `stop` first, follow the steps under "Save it, stop it and start
+it again" until that save is whole, and start a new world from it. No rule here deletes the parts of such a save.
+
+**If the stop was not planned**, copy every node's `saves` directory to a place of its own before you start the nodes
+again:
+
+```bash
+for i in 0 1 2 3 4; do rsync -a machine-$i:world/node-$i/saves/ before-the-restart/; done
+```
+
+A node keeps its newest 12 parts and those of a world that was stopped with `stop`. After each part that it writes, it
+deletes every other part of its own that is more than 24 hours older than that one. So the parts from before the stop go
+once they are 24 hours older than what the restarted world has written: after a stop of more than a day, all but the
+newest 11 go with the first part written after the restart, and those 11 one by one with the parts that follow.
+
+To start the nodes again, run each with `others-stopped=N`, the same `N` on all of them, a node that kept its store, and
+with `mode=resume`, or `mode=join` for one that lost its store:
+
+```bash
+./animal-node run world 0 mode=join others-stopped=1     # lost its store
+./animal-node run world 1 mode=resume others-stopped=1   # and 2, 3, 4
+```
+
+A node goes on once its view holds more than half of the nodes of the plan. Nodes that were told different `N` can end
+up in different views, and one in a view of half or fewer gives up after `starts` seconds and says why. Give
+`others-stopped` for that start only: a node `N` started with it while the others run starts a view of its own, and gives
+up in the same way.
 
 ## Save it, stop it and start it again
 
@@ -130,7 +190,7 @@ Each machine can have a camera server beside its node, a process of its own, so 
 Together they show the whole world: a browser goes from one server to the next as its camera does. On machine 0:
 
 ```bash
-./animal-node run world 0 camera=/tmp/animals.sock
+./animal-node run world 0 mode=form camera=/tmp/animals.sock
 JAVA_OPTS="-Dcamera.feed=/tmp/animals.sock -Dcamera.areaPort=7100 -Dcamera.areaHost=10.0.0.1 \
   -Dcamera.peers=10.0.0.1:7100,10.0.0.2:7100,10.0.0.3:7100,10.0.0.4:7100,10.0.0.5:7100 \
   -Dcamera.address=wss://zero.example.org" ./camera-server 7082

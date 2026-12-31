@@ -51,6 +51,17 @@ class AnimalPlanTest {
         }
     }
 
+    /** How long a member of the log with nothing to order rests is a setting of the world, and zero if not given. */
+    @Test
+    void theSlowestPaceOfTheLogIsASetting() throws IOException {
+        AnimalPlan.prepare(world, NODES, Map.of("slowestPace", "200"), null);
+        assertEquals(Duration.ofMillis(200), AnimalPlan.read(world).group().choam().slowestPace());
+
+        var usual = Files.createDirectory(world.resolve("usual"));
+        AnimalPlan.prepare(usual, NODES, Map.of(), null);
+        assertEquals(Duration.ZERO, AnimalPlan.read(usual).group().choam().slowestPace());
+    }
+
     @Test
     void aPlanIsNotReplaced() throws IOException {
         AnimalPlan.prepare(world, NODES, Map.of(), null);

@@ -18,6 +18,8 @@ import com.hellblazer.luciferase.simulation.consensus.ownership.Batch;
 import com.hellblazer.luciferase.simulation.consensus.ownership.OwnershipCodec;
 import com.hellblazer.luciferase.simulation.consensus.ownership.OwnershipLog;
 import org.joou.ULong;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.io.File;
 import java.io.IOException;
@@ -39,28 +41,37 @@ import java.util.zip.GZIPOutputStream;
 /**
  * An {@link OwnershipLog} over the CHOAM of one {@link GroupMember}.
  * <p>
- * The batches of a block are collected as CHOAM executes them and handed over together when it ends the block, under
- * {@link #lock}, so that whoever takes the lock sees whole blocks only. A batch that cannot be applied, or a checkpoint
- * that cannot be restored, is reported to the subscriber, and nothing more is delivered.
+ * CHOAM's thread takes {@link #lock} at a block's first batch, holds it through them all, handing each to the subscriber
+ * as it comes, and releases it when the block ends, so that whoever takes the lock sees whole blocks only. A subscriber
+ * that decides on a copy of its maps queues what it has to report meanwhile (see
+ * {@link com.hellblazer.luciferase.simulation.consensus.ownership.SubmitRule}).
+ * <p>
+ * CHOAM only logs what its executor throws, so nothing is thrown to it from the blocks or a restore. A batch that cannot
+ * be applied, a checkpoint that cannot be written or restored, and anything else that is thrown on the way, an
+ * {@link Error} included, is a failure: the subscriber is told, {@link #failed()} completes, nothing more is delivered
+ * and no checkpoint is written of the state. The process is then to exit (RDR-025, "Failures").
  *
  * @author hal.hildebrand
  */
 public final class ChoamOwnershipLog implements NodeLog, ClusterExecutor {
 
-    private record Executed(byte[] batch, CompletableFuture<?> onComplete) {
-    }
+    private static final Logger logger = LoggerFactory.getLogger(ChoamOwnershipLog.class);
 
-    private final ReentrantLock  lock    = new ReentrantLock();
-    private final Path           directory;
-    private final Duration       timeout;
-    private final AtomicInteger  files   = new AtomicInteger();
-    /** Of the block CHOAM is executing. Only CHOAM's thread uses it. */
-    private final List<Executed> block   = new ArrayList<>();
-    private volatile GroupMember  node;
-    private Subscriber           subscriber;
-    private NodeLog.Checkpointed state;
-    private long                 height;
-    private boolean              failed;
+    private final ReentrantLock           lock        = new ReentrantLock();
+    private final Path                    directory;
+    private final Duration                timeout;
+    private final AtomicInteger           files       = new AtomicInteger();
+    private final CompletableFuture<Void> failure     = new CompletableFuture<>();
+    /** The submitters of the block CHOAM is executing. Only CHOAM's thread uses it, and the next two. */
+    private final List<CompletableFuture<?>> submitters = new ArrayList<>();
+    private long                          executing;
+    /** Whether the lock is held for that block; guarded by the lock. */
+    private boolean                       holding;
+    private volatile GroupMember          node;
+    private Subscriber                    subscriber;
+    private NodeLog.Checkpointed          state;
+    private long                          height;
+    private boolean                       failed;
 
     /**
      * @param directory for the files of checkpoints
@@ -113,51 +124,87 @@ public final class ChoamOwnershipLog implements NodeLog, ClusterExecutor {
     }
 
     @Override
+    public CompletableFuture<Void> failed() {
+        return failure;
+    }
+
+    @Override
     public void beginBlock(ULong at, Digest hash) {
-        block.clear();
+        // if the processing of a block throws, CHOAM's thread goes on to the next with the lock still held for that one
+        if (lock.isHeldByCurrentThread() && holding) {
+            try {
+                fail(executing, new IllegalStateException("The block at height " + executing + " never ended"));
+            } finally {
+                holding = false;
+                lock.unlock();
+            }
+        }
+        executing = at.longValue();
+        submitters.clear();
     }
 
     @SuppressWarnings({ "rawtypes", "unchecked" })
     @Override
     public void execute(int index, Digest hash, Transaction tx, CompletableFuture onComplete) {
-        byte[] batch;
-        try {
-            batch = BytesValue.parseFrom(tx.getContent()).getValue().toByteArray();
-        } catch (IOException e) {
-            batch = new byte[0]; // does not decode, so the block's end reports it
+        hold();
+        if (onComplete != null) {
+            submitters.add(onComplete);
         }
-        block.add(new Executed(batch, onComplete));
-    }
-
-    @Override
-    public void endBlock(ULong at, Digest hash) {
-        var executed = List.copyOf(block);
-        block.clear();
-        under(() -> {
-            deliver(executed, at.longValue());
-            return null;
-        });
-        executed.stream().filter(e -> e.onComplete() != null).forEach(e -> e.onComplete().completeAsync(() -> null));
-    }
-
-    private void deliver(List<Executed> executed, long at) {
         if (failed) {
             return;
         }
         try {
-            for (var each : executed) {
-                subscriber.decided(OwnershipCodec.decode(each.batch()), at);
-            }
-            height = at;
-        } catch (RuntimeException e) {
-            fail(at, e);
+            var batch = BytesValue.parseFrom(tx.getContent()).getValue().toByteArray();
+            subscriber.decided(OwnershipCodec.decode(batch), executing);
+        } catch (Throwable e) {
+            fail(executing, e);
         }
     }
 
-    /** Under the lock: nothing more is delivered. */
-    private void fail(long at, Exception e) {
+    @Override
+    public void endBlock(ULong at, Digest hash) {
+        hold();
+        try {
+            if (!failed) {
+                height = at.longValue();
+            }
+        } finally {
+            holding = false;
+            lock.unlock();
+        }
+        submitters.forEach(s -> s.completeAsync(() -> null));
+        submitters.clear();
+    }
+
+    /** Takes the lock for the block that CHOAM is executing, if it has not yet. */
+    private void hold() {
+        if (!(lock.isHeldByCurrentThread() && holding)) {
+            lock.lock();
+            holding = true;
+        }
+    }
+
+    /** Under the lock: nothing more is delivered, and no checkpoint is written. */
+    private void fail(long at, Throwable e) {
+        if (failed) {
+            return;
+        }
         failed = true;
-        subscriber.failed(ApplyFailure.of(at, e));
+        logger.error("Cannot apply the log at height {}: nothing more is delivered, and this process is to exit", at, e);
+        try {
+            subscriber.failed(ApplyFailure.of(at, e));
+        } catch (Throwable again) {
+            logger.error("The subscriber cannot be told of the failure at height {}", at, again);
+        } finally {
+            failure.completeExceptionally(new IllegalStateException("Cannot apply the log at height " + at, e));
+        }
+    }
+
+    private void failUnderLock(long at, Throwable e) {
+        under(() -> {
+            fail(at, e);
+            return null;
+        });
     }
 
     private <T> T under(Supplier<T> action) {
@@ -173,13 +220,31 @@ public final class ChoamOwnershipLog implements NodeLog, ClusterExecutor {
     public Function<ULong, File> checkpointer() {
         return at -> {
             var file = directory.resolve("ownership-" + at.longValue() + "-" + files.getAndIncrement() + ".gz");
-            var bytes = under(() -> state.checkpoint());
-            try (var out = new GZIPOutputStream(Files.newOutputStream(file))) {
-                out.write(bytes);
+            var written = false;
+            try {
+                // the state is read under the lock, and written without it
+                var bytes = under(() -> {
+                    if (failed) {
+                        throw new IllegalStateException("The log has failed; no checkpoint of its state is written");
+                    }
+                    return state.checkpoint();
+                });
+                try (var out = new GZIPOutputStream(Files.newOutputStream(file))) {
+                    out.write(bytes);
+                }
+                written = true;
+                return file.toFile();
             } catch (IOException e) {
+                failUnderLock(at.longValue(), e);
                 throw new UncheckedIOException(e);
+            } catch (RuntimeException | Error e) {
+                failUnderLock(at.longValue(), e);
+                throw e;
+            } finally {
+                if (!written) {
+                    delete(file);
+                }
             }
-            return file.toFile();
         };
     }
 
@@ -191,11 +256,10 @@ public final class ChoamOwnershipLog implements NodeLog, ClusterExecutor {
             try {
                 checkpoint.assemble(file.toFile());
                 restore(Files.readAllBytes(file), at);
-            } catch (IOException | RuntimeException e) {
-                under(() -> {
-                    fail(at, e);
-                    return null;
-                });
+            } catch (Throwable e) {
+                failUnderLock(at, e);
+            } finally {
+                delete(file);
             }
         };
     }
@@ -203,13 +267,24 @@ public final class ChoamOwnershipLog implements NodeLog, ClusterExecutor {
     /** Restores the checkpoint of the block at {@code at} into the subscriber's state. */
     void restore(byte[] checkpoint, long at) {
         under(() -> {
+            if (failed) {
+                return null;
+            }
             try {
                 state.restore(checkpoint, at);
                 height = at;
-            } catch (RuntimeException e) {
+            } catch (Throwable e) {
                 fail(at, e);
             }
             return null;
         });
+    }
+
+    private static void delete(Path file) {
+        try {
+            Files.deleteIfExists(file);
+        } catch (IOException e) {
+            logger.warn("Cannot delete the checkpoint file {}", file, e);
+        }
     }
 }

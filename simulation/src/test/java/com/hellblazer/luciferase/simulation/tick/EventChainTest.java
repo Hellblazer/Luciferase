@@ -73,7 +73,7 @@ class EventChainTest {
         assertFalse(ended.get());
     }
 
-    /** Whose thread it is does not change while it waits, and finding out may walk its stack: a wait asks once. */
+    /** A thread that runs one of the controller's events goes on running it while it waits: a wait asks once. */
     @Test
     void aWaitAsksOnceWhetherItsThreadIsTheControllers() {
         var counts = new AtomicInteger(); // the event is counted by the fifth time the count is read

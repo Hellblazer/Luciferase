@@ -136,11 +136,22 @@ public final class StateMail {
         return ServerServiceDefinition.builder(name).addMethod(method(name), ServerCalls.asyncUnaryCall((message, answer) -> {
             var from = router.getClientIdentityProvider().getFrom();
             routing.evaluate(answer, receiver -> {
-                open(message).forEach(each -> receiver.accept(from, each));
+                hand(receiver, from, message);
                 answer.onNext(RECEIVED);
                 answer.onCompleted();
             });
         })).build();
+    }
+
+    /** Tell the receiver of each message in a call. A message that it cannot take does not lose the ones after it. */
+    static void hand(BiConsumer<Digest, byte[]> receiver, Digest from, byte[] enclosed) {
+        for (var message : open(enclosed)) {
+            try {
+                receiver.accept(from, message);
+            } catch (RuntimeException e) {
+                log.warn("Dropped a message of {} bytes from: {}", message.length, from, e);
+            }
+        }
     }
 
     /** The messages in one array of bytes, each after its length. */
