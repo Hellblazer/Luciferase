@@ -678,6 +678,18 @@ complete runs. In the classes here they change the following:
   has to compare the names with the members that the maps hold at that entry. It
   refuses fewer than two if two others are there, and a pair with a node that
   has been put out.
+- *The keeper's run.* Added on 2026-12-31 after the first gate review of
+  RDR-027's draft. A keeper holds backups in memory, so one that starts again
+  has none, under the same name. Names alone therefore do not show that the
+  copy exists: a keeper can answer, start again empty and be back in the maps
+  before the confirmation reaches the log, and with one keeper the source would
+  then retire what it owes with no copy anywhere. So a keeper's answer says its
+  run, the confirmation names each keeper with that run, and the maps take it
+  only if each named keeper is in that run at that entry. The maps keep the
+  runs with the names, and a keeper whose run ends counts as silent for the
+  backups it held. To be tested with a keeper that starts again empty while the
+  number of members stays the same, with one keeper and with two. Proposed; not
+  in the model and not in the pure logic.
 - *A refused confirmation confirms nothing.* Today a node counts its backup as
   confirmed when the keepers have answered (`Backups.kept`), and on that it
   reports that a region has arrived (`SubmitRule.regionArrivals`), which the
@@ -2603,6 +2615,16 @@ one keeper counts as confirmed as built, when the view has only one other node.
 With direct handover the log takes a confirmation with one keeper only if it
 holds no other member ("Direct handover"), and the world reports that its
 protection is reduced.
+
+What a crash costs is therefore the age of the last confirmed backup, and not
+the second or so of a healthy interval. A node that reaches the log and no
+keeper for a minute and then crashes takes a minute of motion, deaths and
+effects back for its regions. The stop after five seconds needs the log and
+the backups both to fail. Each node reports the age of its last confirmed
+backup, and the test withholds all traffic to the keepers while the lease goes
+on, then crashes the node. A limit on that age, after which a node stops
+although it reaches the log, would be a new allowance or a new stop and is the
+owner's to decide; none is proposed here. From the same review.
 
 Added on 2026-12-29: a member keeps only the newest backup of a run that is open,
 and takes none of a run that is closed. A leader and a new host keep what they
