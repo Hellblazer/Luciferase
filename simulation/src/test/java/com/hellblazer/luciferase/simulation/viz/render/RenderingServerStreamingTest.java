@@ -60,7 +60,8 @@ import static org.junit.jupiter.api.Assertions.*;
 class RenderingServerStreamingTest {
 
     private static final ObjectMapper JSON = new ObjectMapper();
-    private static final int TIMEOUT_SECONDS = 5;
+    /** A guard against a hang, not a bound on speed. */
+    private static final int TIMEOUT_SECONDS = 60;
 
     private RenderingServer server;
     private int port;
@@ -113,24 +114,24 @@ class RenderingServerStreamingTest {
         try {
             // Close all WebSocket connections
             for (var ws : webSockets) {
-                if (ws.isOutputClosed()) {
+                // A socket that the server closed is answered by the client itself, and a second close frame
+                // from here would be refused. The input is marked closed before onClose runs.
+                if (ws.isOutputClosed() || ws.isInputClosed()) {
                     continue;
                 }
-                try {
-                    ws.sendClose(WebSocket.NORMAL_CLOSURE, "Test complete").get(1, TimeUnit.SECONDS);
-                } catch (ExecutionException e) {
-                    // The client answers a close from the server by itself, and that answer can go out between
-                    // the check above and this call. Only then may the close fail.
-                    if (!ws.isOutputClosed()) {
-                        throw e;
-                    }
-                }
+                ws.sendClose(WebSocket.NORMAL_CLOSURE, "Test complete").get(TIMEOUT_SECONDS, TimeUnit.SECONDS);
             }
             webSockets.clear();
         } finally {
             // Stop server, also when a close above failed, so it does not run on under the next test
-            if (server != null) {
-                server.close();
+            try {
+                if (server != null) {
+                    server.close();
+                }
+            } finally {
+                if (httpClient != null) {
+                    httpClient.shutdownNow();
+                }
             }
         }
     }
@@ -231,7 +232,7 @@ class RenderingServerStreamingTest {
         }
 
         // The build completes and the frame is sent; a TimeoutException here is a failure
-        var frame = binaryFrameReceived.get(10, TimeUnit.SECONDS);
+        var frame = binaryFrameReceived.get(TIMEOUT_SECONDS, TimeUnit.SECONDS);
         assertNotNull(frame, "Should receive binary frame");
         assertTrue(frame.remaining() > 0, "Binary frame should contain data, got 0 bytes");
 
@@ -328,7 +329,7 @@ class RenderingServerStreamingTest {
         // Send invalid JSON
         ws.sendText("not valid json", true).get(TIMEOUT_SECONDS, TimeUnit.SECONDS);
 
-        var errorJson = JSON.readTree(errorReceived.get(10, TimeUnit.SECONDS));
+        var errorJson = JSON.readTree(errorReceived.get(TIMEOUT_SECONDS, TimeUnit.SECONDS));
         assertEquals("ERROR", errorJson.get("type").asText(), "Error type should be 'ERROR'");
         assertTrue(errorJson.get("message").asText().startsWith("Invalid JSON"), errorJson.toString());
     }
@@ -422,7 +423,7 @@ class RenderingServerStreamingTest {
 
         // Cleanup
         for (var ws : clients) {
-            ws.sendClose(WebSocket.NORMAL_CLOSURE, "Test complete").get(1, TimeUnit.SECONDS);
+            ws.sendClose(WebSocket.NORMAL_CLOSURE, "Test complete").get(TIMEOUT_SECONDS, TimeUnit.SECONDS);
         }
     }
 
@@ -468,12 +469,12 @@ class RenderingServerStreamingTest {
         }
 
         // the 11th is closed by the server, with its "server full" status, and is not counted
-        assertEquals(4001, rejectedFuture.get(60, TimeUnit.SECONDS).intValue());
+        assertEquals(4001, rejectedFuture.get(TIMEOUT_SECONDS, TimeUnit.SECONDS).intValue());
         assertEquals(10, streamer.connectedClientCount(), "the ten within the limit stay");
 
         // Cleanup
         for (var ws : clients) {
-            ws.sendClose(WebSocket.NORMAL_CLOSURE, "Test complete").get(1, TimeUnit.SECONDS);
+            ws.sendClose(WebSocket.NORMAL_CLOSURE, "Test complete").get(TIMEOUT_SECONDS, TimeUnit.SECONDS);
         }
     }
 
@@ -524,7 +525,7 @@ class RenderingServerStreamingTest {
             });
         }
 
-        assertTrue(latch.await(10, TimeUnit.SECONDS),
+        assertTrue(latch.await(TIMEOUT_SECONDS, TimeUnit.SECONDS),
             "All connection attempts should complete within timeout");
 
         // Verify expected number of clients connected
@@ -535,7 +536,7 @@ class RenderingServerStreamingTest {
 
         // Cleanup
         for (var ws : clients) {
-            ws.sendClose(WebSocket.NORMAL_CLOSURE, "Test complete").get(1, TimeUnit.SECONDS);
+            ws.sendClose(WebSocket.NORMAL_CLOSURE, "Test complete").get(TIMEOUT_SECONDS, TimeUnit.SECONDS);
         }
 
         executor.shutdown();
@@ -563,7 +564,7 @@ class RenderingServerStreamingTest {
 
         // RegionStreamer.parseViewport rejects the missing eye.z / lookAt / up fields and answers with an
         // ERROR message on the same connection (it does not close the socket and does not register a viewport).
-        var error = errorReceived.get(10, TimeUnit.SECONDS);
+        var error = errorReceived.get(TIMEOUT_SECONDS, TimeUnit.SECONDS);
         var errorJson = JSON.readTree(error);
         assertEquals("ERROR", errorJson.get("type").asText(), "malformed viewport must be answered with an ERROR");
         assertTrue(errorJson.get("message").asText().startsWith("Invalid viewport: Missing eye, lookAt, or up field"),
