@@ -635,8 +635,8 @@ were reworded after that to name their sources by file and role (`6cca92060`),
 with no rule changed. The last entry on the text in the revision history of
 RDR-027 is "Align proof sources and ordinary reload", and after it comes the
 record of its second gate round. All of these are on main since the merge of
-pull request 561 (`0d3876488`). What RDR-027 still marks as proposed, or as a proposal for review,
-stays a proposal. The owner accepted this amendment on the same day, and it
+pull request 561 (`0d3876488`). What RDR-027 still marks as proposed, or as a
+proposal for review, stays a proposal. The owner accepted this amendment on the same day, and it
 lands after RDR-027. What
 the owner has decided is marked as decided.
 
@@ -5354,8 +5354,8 @@ The order is: the model, the pure logic, the acceptance of RDR-027 and of this
 amendment, and then the code of the node. RDR-027 is accepted (owner,
 2026-12-31). The pure logic with the keepers' runs is merged (pull request 559,
 `ffe80dc99`), and no run of the model is open that the first code of the node
-waits for. This amendment is accepted ("accept with rewords", owner, 2026-12-31)
-and not merged yet. The author of this amendment writes the code, and the author
+waits for. This amendment is accepted ("accept with rewords", owner, 2026-12-31).
+The author of this amendment writes the code, and the author
 of the model and of the pure logic reviews it. Merging that code is a step of
 its own, which none of these answers covers. Increment 1 is not affected.
 
@@ -7359,7 +7359,7 @@ because the owner decides on them.
   need for that, and the steps of the restart, are proposed here. The pure logic
   is merged (pull requests 557 and 559) with the keepers' runs and with the
   older rule for stopped regions. RDR-026 and RDR-027 were accepted on the same
-  day, and so was this amendment, which is not merged yet. The owner named who
+  day, and so was this amendment. The owner named who
   writes the first code of the node, and the replan is read as approved with
   that. The first code has no saves and no moves of regions, so a world of it
   cannot be reloaded after a full stop. The crossing measured between machines
