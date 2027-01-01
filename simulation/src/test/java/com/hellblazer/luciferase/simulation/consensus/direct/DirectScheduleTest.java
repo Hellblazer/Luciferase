@@ -6,15 +6,20 @@ package com.hellblazer.luciferase.simulation.consensus.direct;
 import com.hellblazer.luciferase.simulation.consensus.direct.LogEntry.Confirm;
 import com.hellblazer.luciferase.simulation.consensus.direct.LogEntry.PutOut;
 import com.hellblazer.luciferase.simulation.consensus.direct.LogEntry.ComeBack;
+import com.hellblazer.luciferase.simulation.consensus.direct.LogEntry.StartAgain;
+import com.hellblazer.luciferase.simulation.consensus.direct.LogEntry.Stop;
 import com.hellblazer.luciferase.simulation.consensus.direct.LogEntry.TakeOver;
 import com.hellblazer.luciferase.simulation.consensus.direct.Message.Handover;
 import com.hellblazer.luciferase.simulation.consensus.direct.Message.Report;
 import com.hellblazer.luciferase.simulation.consensus.direct.Message.Summary;
 import com.hellblazer.luciferase.simulation.consensus.ownership.Backups;
+import com.hellblazer.luciferase.simulation.consensus.ownership.BaseName;
+import com.hellblazer.luciferase.simulation.consensus.ownership.Batch;
 import com.hellblazer.luciferase.simulation.consensus.ownership.DirectHarness;
 import com.hellblazer.luciferase.simulation.consensus.ownership.Handovers;
 import com.hellblazer.luciferase.simulation.consensus.ownership.HandoverRecords;
 import com.hellblazer.luciferase.simulation.consensus.ownership.RegionHandovers;
+import com.hellblazer.luciferase.simulation.consensus.ownership.RegionRestart;
 import com.hellblazer.luciferase.simulation.consensus.ownership.Reports;
 import com.hellblazer.luciferase.simulation.consensus.ownership.Summaries;
 import org.junit.jupiter.api.Test;
@@ -24,7 +29,9 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -51,11 +58,16 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * itself once it is back, which restore them from its last confirmed backup, report to each other and start. Reports are
  * compared as they are put together from their parts, and after each start all lists, before any message.
  * <p>
- * What it cannot see. No backup is ever lost, because a node fails only while another has every backup that a region
- * would start from, so no region is stopped or started again by an operator. Nor does it see
- * how backups are kept and confirmed: it names the keepers and submits the confirming entry itself. While it settles, one
- * node may stay some entries behind in the log, so that what such a node fails to settle shows. With takeovers an entity
- * may be lost or come back, as the backups have it, so that only the agreement of the two says whether that was right.
+ * In the schedules with losses a node fails whatever the others have. The host of a region whose backup nobody has asks
+ * the others, each answer by itself, and asks the log for a stop, which may come late and twice. The operator starts a
+ * stopped region again, also late and twice, and brings the backup from elsewhere if no node has it. Both logs have to
+ * decide every one of these entries alike.
+ * <p>
+ * What it cannot see. Without losses no backup is ever lost, because a node fails only while another has every backup
+ * that a region would start from. Nor does it see how backups are kept and confirmed: it names the keepers and submits the
+ * confirming entry itself, and who has a copy is what the pure logic says. While it settles, one node may stay some
+ * entries behind in the log, so that what such a node fails to settle shows. With takeovers an entity may be lost or come
+ * back, as the backups have it, so that only the agreement of the two says whether that was right.
  */
 @Timeout(60)
 class DirectScheduleTest {
@@ -82,6 +94,12 @@ class DirectScheduleTest {
     private record Pending(Confirm pure, DirectHarness.Pending real) {
     }
 
+    private record Stopping(Stop pure, Batch real) {
+    }
+
+    private record Restarting(StartAgain pure, RegionRestart real) {
+    }
+
     private final Map<Integer, DirectNode<String>> pure      = new TreeMap<>();
     private       DirectHarness                    real      = new DirectHarness(NODES, PER_NODE, LIMIT);
     private final List<LogEntry>                   log       = new ArrayList<>();
@@ -100,12 +118,25 @@ class DirectScheduleTest {
     /** By node, the run that the node code has of it for each run that the pure logic has of it. */
     private final Map<Integer, List<Long>>         runs      = new TreeMap<>();
     private       boolean                          takeovers;
+    /** Nodes fail also if nobody else has a backup. */
+    private       boolean                          losses;
+    /** The name that the node code has for each backup of the pure logic, and every backup of the latter. */
+    private final Map<ImageName, BaseName>         names     = new HashMap<>();
+    private final Map<ImageName, NodeImage<String>> images   = new HashMap<>();
+    /** The backups that the operator has brought from elsewhere. */
+    private final Set<ImageName>                   brought   = new HashSet<>();
+    /** The requests for a stop and the restarts that are on the way to the log, each of which may come to it twice. */
+    private final List<Stopping>                   stopping  = new ArrayList<>();
+    private final List<Restarting>                 restarting = new ArrayList<>();
+    private final Set<Stop>                        decided   = new HashSet<>();
     private final Directory                        head;
     private       Random                           random;
 
     private int crossings, withinNode, waited, heldBack, deathsOfArrivals, lost, reordered, known, accepted,
     readSettled, wentAfterWaiting;
     private int takenOver, ownRuns, cameBack, started, reported, split, startedOwing;
+    private int lostBackups, stopped, stopsRefused, cameAgain, restarted, restartsRefused, heldForAnAnswer,
+    startedBesideAStopped, waitedForStopped;
 
     DirectScheduleTest() {
         var hosts = new TreeMap<Integer, Integer>();
@@ -186,6 +217,38 @@ class DirectScheduleTest {
         assertTrue(startedOwing >= 5, "regions that owed something as they started: " + startedOwing);
         assertTrue(reported >= 100, "reports delivered: " + reported);
         assertTrue(split >= 10, "bundles of reports that went in several messages: " + split);
+    }
+
+    /**
+     * The same, and nodes fail also if nobody else has a backup that a region would start from. Such a region is stopped,
+     * and an operator starts it again.
+     */
+    @ParameterizedTest
+    @ValueSource(longs = { 3, 15, 20, 25 })
+    void theNodeCodeAgreesWithThePureLogicThroughStopsAndRestarts(long seed) {
+        losses = true;
+        withTakeovers(seed);
+        for (int step = 0; step < STEPS; step++) {
+            var what = step();
+            compare("seed " + seed + ", step " + step + ": " + what);
+        }
+        recoverAll("seed " + seed);
+
+        // Each seed reaches each of these with at least half as much again to spare.
+        assertTrue(crossings >= 30, "crossings: " + crossings);
+        assertTrue(takenOver >= 14, "takeovers: " + takenOver);
+        assertTrue(started >= 16, "regions started: " + started);
+        assertTrue(startedOwing >= 2, "regions that owed something as they started: " + startedOwing);
+        assertTrue(lostBackups >= 10, "failures that took the last copy of a backup: " + lostBackups);
+        assertTrue(stopped >= 6, "stops: " + stopped);
+        assertTrue(stopsRefused >= 2, "requests for a stop that the log refused: " + stopsRefused);
+        assertTrue(cameAgain >= 1, "requests that came to the log again: " + cameAgain);
+        assertTrue(restarted >= 6, "restarts by the operator: " + restarted);
+        assertTrue(restartsRefused >= 4, "restarts that the log refused: " + restartsRefused);
+        // The copy is on the node, and the region waits for the decision on its stop.
+        assertTrue(heldForAnAnswer >= 1, "copies that came while a stop was asked for: " + heldForAnAnswer);
+        assertTrue(startedBesideAStopped >= 1, "regions started while another was stopped: " + startedBesideAStopped);
+        assertTrue(waitedForStopped >= 15, "starts put off while a region was stopped: " + waitedForStopped);
     }
 
     /**
@@ -394,6 +457,9 @@ class DirectScheduleTest {
 
     private String step() {
         var n = random.nextInt(NODES);
+        if (losses && random.nextInt(100) < 15) {
+            return lossStep(n);
+        }
         if (takeovers && random.nextInt(100) < 20) {
             return takeoverStep(n);
         }
@@ -455,9 +521,10 @@ class DirectScheduleTest {
 
     /** One node at a time is not there. It is put out, or it starts again at once. */
     private String fail(int n) {
-        if (!down.isEmpty() || !spared(n)) {
+        if (!down.isEmpty() || !losses && !spared(n)) {
             return "nothing";
         }
+        lostBackups += spared(n) ? 0 : 1;
         pending.clear(); // their keepers may be the node that fails, and the log would refuse them
         if (random.nextInt(4) == 0) {
             down.add(n);
@@ -476,6 +543,150 @@ class DirectScheduleTest {
                         .allMatch(base -> IntStream.range(0, NODES)
                                                    .anyMatch(k -> k != n && acts(k)
                                                                   && pure.get(k).kept(base.image()).isPresent()));
+    }
+
+    // Losses, stops and restarts.
+
+    private String lossStep(int n) {
+        var choice = random.nextInt(40);
+        if (choice < 1) {
+            return fail(n);
+        } else if (choice < 19) {
+            return ask(n, true);
+        } else if (choice < 27) {
+            return askToStop(n);
+        } else if (choice < 36) {
+            return submitAStop(random.nextInt(3) == 0);
+        } else if (choice < 37) {
+            return startAgain();
+        }
+        return submitARestart(random.nextInt(3) == 0);
+    }
+
+    /** The node asks the others for the backups that it wants, and those without a copy say so, if that arrives. */
+    private String ask(int n, boolean unreliably) {
+        if (!acts(n)) {
+            return "nothing";
+        }
+        var node = pure.get(n);
+        var actual = real.node(n);
+        var wanted = node.wanted().keySet();
+        assertEquals(wanted.stream().map(names::get).collect(Collectors.toSet()),
+                     actual.recovery().wanted(actual.maps(), actual.run()).keySet(), "what node " + n + " wants");
+        for (var image : wanted.stream().sorted(Comparator.comparing(ImageName::toString)).toList()) {
+            for (int other = 0; other < NODES; other++) {
+                if (other != n && acts(other) && pure.get(other).kept(image).isEmpty()
+                    && !(unreliably && random.nextInt(4) == 0)) {
+                    node.hasNoCopy(image, other, pure.get(other).run());
+                    actual.recovery().hasNoCopy(names.get(image), real.node(other).self(), real.node(other).run());
+                }
+            }
+        }
+        return "node " + n + " asks for " + wanted;
+    }
+
+    /** Whether the node asks for the stop of a region, and of which, both sides have to say alike. */
+    private String askToStop(int n) {
+        if (!acts(n)) {
+            return "nothing";
+        }
+        var node = pure.get(n);
+        var actual = real.node(n);
+        var what = new StringBuilder("node " + n + " asks for a stop of");
+        for (int r = 0; r < REGIONS; r++) {
+            var region = DirectHarness.region(r);
+            var pending = actual.recovery().asked().contains(region);
+            var expected = node.askToStop(r);
+            var stop = actual.recovery()
+                             .askToStop(region, actual.maps(), actual.run(),
+                                        base -> has(node, base));
+            if (pending) {
+                // The pure logic gives a request once, the node code the same one until it has read the decision.
+                assertEquals(Optional.empty(), expected, "node " + n + " has asked for a stop of " + r);
+                assertTrue(stop.isPresent(), "node " + n + " has asked for a stop of " + r);
+                continue;
+            }
+            assertEquals(expected.isPresent(), stop.isPresent(), "node " + n + " asks for a stop of " + r);
+            if (stop.isPresent()) {
+                assertEquals(epoch(expected.get().epoch()), stop.get().epoch(), "region " + r);
+                assertEquals(names.get(expected.get().base()), stop.get().base(), "region " + r);
+                stopping.add(new Stopping(expected.get(), real.asking(n, stop.get())));
+                what.append(' ').append(r);
+            }
+        }
+        return what.toString();
+    }
+
+    /** One of the requests comes to the log, and may come again in the same batch. */
+    private String submitAStop(boolean again) {
+        if (stopping.isEmpty()) {
+            return "nothing";
+        }
+        var at = random.nextInt(stopping.size());
+        var stop = again ? stopping.get(at) : stopping.remove(at);
+        var region = stop.pure().region();
+        var taken = head.apply(stop.pure());
+        log.add(stop.pure());
+        real.submit(stop.real());
+        sameHead(region, stop.pure() + (taken ? " is taken" : " is not"));
+        stopped += taken ? 1 : 0;
+        if (!decided.add(stop.pure())) {
+            assertTrue(!taken, stop.pure() + " is decided once");
+            cameAgain++;
+        } else if (!taken) {
+            stopsRefused++;
+        }
+        return stop.pure() + (taken ? " is taken" : " is not");
+    }
+
+    /** The operator decides for a stopped region. No node need have the backup. */
+    private String startAgain() {
+        var regions = List.copyOf(head.stopped());
+        if (regions.isEmpty()) {
+            return "nothing";
+        }
+        var region = regions.get(random.nextInt(regions.size()));
+        return startAgain(region, random.nextInt(NODES));
+    }
+
+    private String startAgain(int region, int host) {
+        var image = head.base(region).image();
+        restarting.add(new Restarting(new StartAgain(region, head.epoch(region), image, host),
+                                      new RegionRestart(DirectHarness.region(region), epoch(head.epoch(region)),
+                                                        names.get(image), real.node(host).self())));
+        brought.add(image);
+        return "the operator decides to start " + region + " on node " + host;
+    }
+
+    private String submitARestart(boolean again) {
+        var through = IntStream.range(0, NODES).filter(head::open).findFirst();
+        if (restarting.isEmpty() || through.isEmpty()) {
+            return "nothing";
+        }
+        var at = random.nextInt(restarting.size());
+        var restart = again ? restarting.get(at) : restarting.remove(at);
+        var taken = head.apply(restart.pure());
+        log.add(restart.pure());
+        real.submit(through.getAsInt(), restart.real());
+        sameHead(restart.pure().region(), restart.pure() + (taken ? " is taken" : " is not"));
+        restarted += taken ? 1 : 0;
+        restartsRefused += taken ? 0 : 1;
+        return restart.pure() + (taken ? " is taken" : " is not");
+    }
+
+    /** The pure logic counts a region's epochs from 0 on, the node code from 1 on. */
+    private static long epoch(long pure) {
+        return pure + 1;
+    }
+
+    /** The two logs have decided alike: whether the region is stopped, its epoch, its host and its backup. */
+    private void sameHead(int region, String what) {
+        var id = DirectHarness.region(region);
+        var hosting = real.head().placement().hosting(id).orElseThrow();
+        assertEquals(head.stopped(region), hosting.isStopped(), what);
+        assertEquals(epoch(head.epoch(region)), hosting.epoch(), what);
+        assertEquals(head.host(region), real.hostIndex(id), what);
+        assertEquals(names.get(head.base(region).image()), real.head().base(id).orElseThrow().backup(), what);
     }
 
     private String comeBack(int n) {
@@ -533,30 +744,38 @@ class DirectScheduleTest {
         real.submitTakeover(dead, runs.get(dead).get((int) run), to);
     }
 
-    /** The node gets the backups that it wants from whoever keeps them. One keeper at least is there always. */
+    /**
+     * The node gets the backups that it wants from whoever has them, or from the operator. A region whose stop it has
+     * asked for is not restored, but the backup stays here.
+     */
     private String restore(int n) {
         if (!acts(n)) {
             return "nothing";
         }
         var node = pure.get(n);
         for (var name : node.wanted().keySet()) {
-            for (int keeper = 0; keeper < NODES; keeper++) {
-                if (!down.contains(keeper)) {
-                    var image = pure.get(keeper).kept(name);
-                    if (image.isPresent()) {
-                        node.restore(image.get());
-                        break;
-                    }
-                }
-            }
+            IntStream.range(0, NODES)
+                     .filter(keeper -> !down.contains(keeper))
+                     .mapToObj(keeper -> pure.get(keeper).kept(name))
+                     .flatMap(Optional::stream)
+                     .findFirst()
+                     .or(() -> brought.contains(name) ? Optional.of(images.get(name)) : Optional.empty())
+                     .ifPresent(node::restore);
         }
         for (int r = 0; r < REGIONS; r++) {
-            if (node.has(r) && !node.runs(r)) {
-                real.fetch(n, DirectHarness.region(r));
+            var region = DirectHarness.region(r);
+            var base = real.waitsFor(n, region);
+            if (base.isPresent() && has(node, base.get())) {
+                real.fetch(n, region);
+                heldForAnAnswer += node.has(r) ? 0 : 1;
             }
         }
         real.restore(n);
         return "node " + n + " restores";
+    }
+
+    private boolean has(DirectNode<String> node, BaseName base) {
+        return names.entrySet().stream().anyMatch(e -> e.getValue().equals(base) && node.kept(e.getKey()).isPresent());
     }
 
     /** Every region of the node's that may start, on both sides or on neither. */
@@ -570,10 +789,13 @@ class DirectScheduleTest {
             var region = DirectHarness.region(r);
             var may = node.mayStart(r);
             assertEquals(may, real.mayStart(n, region), "node " + n + " may start " + r);
+            // The others keep nobody waiting here for ever, so what waits while a region is stopped mostly waits for it.
+            waitedForStopped += !may && node.has(r) && !node.runs(r) && !head.stopped().isEmpty() ? 1 : 0;
             if (may) {
                 assertEquals(Optional.empty(), node.start(r), "region " + r);
                 assertTrue(real.tryStart(n, region), "region " + r);
                 started++;
+                startedBesideAStopped += head.stopped().isEmpty() ? 0 : 1;
                 startedOwing += real.records(n, region).owed().isEmpty() ? 0 : 1;
                 what.append(' ').append(r);
             }
@@ -589,6 +811,19 @@ class DirectScheduleTest {
             }
             while (!takeOver().equals("nothing")) {
                 // all that is due
+            }
+            readAll();
+            for (int n = 0; losses && n < NODES; n++) {
+                restore(n);
+                ask(n, false);
+                askToStop(n);
+            }
+            while (!submitAStop(false).equals("nothing")) {
+                // all that are on the way
+            }
+            List.copyOf(head.stopped()).forEach(region -> startAgain(region, region % NODES));
+            while (!submitARestart(false).equals("nothing")) {
+                // all that are on the way
             }
             readAll();
             for (int n = 0; n < NODES; n++) {
@@ -939,7 +1174,10 @@ class DirectScheduleTest {
             assertTrue(pure.get(k).keep(image));
             answers.put(k, pure.get(k).run());
         }
-        pending.put(n, new Pending(DirectNode.confirmation(image, answers), real.backup(n, named)));
+        var backup = real.backup(n, named);
+        names.put(image.name(), new BaseName(backup.backup().node(), backup.backup().run(), backup.backup().name()));
+        images.put(image.name(), image);
+        pending.put(n, new Pending(DirectNode.confirmation(image, answers), backup));
     }
 
     private void confirm(int n) {

@@ -412,6 +412,17 @@ public final class DirectHarness {
         node.states.receive(made.get(new BaseName(wait.from(), wait.run(), wait.backup())));
     }
 
+    /** The backup that the region waits for by the maps of this node, if the node hosts it. */
+    public Optional<BaseName> waitsFor(int i, UUID region) {
+        var node = nodes.get(i);
+        return node.maps.placement()
+                        .hosting(region)
+                        .filter(h -> node.maps.placement().hostedBy(node.self, node.run).contains(region))
+                        .map(Hosting::awaited)
+                        .filter(wait -> wait.held() && !wait.isNoBackupYet())
+                        .map(wait -> new BaseName(wait.from(), wait.run(), wait.backup()));
+    }
+
     /**
      * Every region whose host's run is over goes to the node, which restores what it then can: so that all of those that
      * owe a report can make one.
@@ -788,8 +799,17 @@ public final class DirectHarness {
                                       List.of()));
     }
 
+    /** The batch in which the node asks for the stop, for a test that submits it late, or twice. */
+    public Batch asking(int i, RegionStop stop) {
+        var node = nodes.get(i);
+        return new Batch(Batch.DIRECT_FORMAT, new BatchId(node.self, node.run, ++node.sequence), false, List.of(), null,
+                         0, List.of(), List.of(), List.of(), List.of(), List.of(),
+                         new RegionItems(null, Keepers.NONE, List.of(), null, List.of(), List.of(stop), List.of(),
+                                         List.of()), node.maps.height());
+    }
+
     /** The operator's restart of a stopped region, through the node. */
-    ApplyResult submit(int i, RegionRestart restart) {
+    public ApplyResult submit(int i, RegionRestart restart) {
         return say(i, new RegionItems(null, Keepers.NONE, List.of(), null, List.of(), List.of(), List.of(restart),
                                       List.of()));
     }
