@@ -126,6 +126,134 @@ class DirectNodeTest {
         settle();
     }
 
+    @Test
+    void nothingGoesToARegionWhoseHostTheLogHasPutOut() {
+        cross(0, 2);
+        var other = new EntityKey(1, 1);
+        assertTrue(node(0).mayHandOver(1, other, 2));
+        assertTrue(world.submit(new PutOut(1, 0)));
+        assertTrue(node(0).mayHandOver(1, other, 2), "this node has not come to the entry");
+        world.readAll();
+        assertFalse(node(0).mayHandOver(1, other, 2));
+        assertTrue(node(0).mayHandOver(1, other, 0), "its own other region");
+        assertEquals(1, node(0).owed().size(), "what is owed stays owed");
+    }
+
+    /** The one that waits first, and for a backup that never comes, goes with its run, or no other could wait. */
+    @Test
+    void aWaitingSummaryIsDroppedWithItsRun() {
+        cross(0, 2);
+        var never = new ImageName(0, 0, Long.MAX_VALUE);
+        node(1).take(new Summary<>(world.head.world(), never, 0, 0, 2, 0, Set.of(), Set.of(), null, Set.of()));
+        fail(0, Map.of(0, 2, 1, 3));
+        recover();
+        // Node 1 does not read the entry that confirms the new host's backup before the summary of it comes.
+        world.backup(2);
+        world.deliverBackup(2);
+        world.confirm(2);
+        var later = world.head.base(4).image();
+        node(1).take(new Summary<>(world.head.world(), later, 0, world.head.epoch(0), 2, 0, Set.of(), Set.of(), null,
+                                   Set.of()));
+        assertEquals(1, node(1).remembered(2));
+        world.readAll();
+        assertEquals(0, node(1).remembered(2), "the one of the new host could wait");
+    }
+
+    @Test
+    void aWaitingSummaryGoesWithTheEpochAndTheRunOfItsSender() {
+        cross(0, 2);
+        backup(1);
+        summaries(1, 0);
+        node(1).take(ofABackupThatIsNeverConfirmed());
+        assertEquals(1, node(1).waiting());
+        world.crash(0);
+        world.submit(new PutOut(0, 0));
+        world.readAll();
+        assertEquals(0, node(1).waiting(), "the run is over");
+        node(1).take(ofABackupThatIsNeverConfirmed());
+        assertEquals(0, node(1).waiting());
+        world.submit(new LogEntry.TakeOver(0, 0, Map.of(0, 2, 1, 3)));
+        world.readAll();
+        recover();
+        var later = new ImageName(2, 0, 1000);
+        node(1).take(new Summary<>(world.head.world(), later, 0, 0, 2, 0, Set.of(), Set.of(), null, Set.of()));
+        assertEquals(0, node(1).waiting(), "the epoch is over, and the run is not");
+        node(1).take(new Summary<>(world.head.world(), later, 0, 1, 2, 0, Set.of(), Set.of(), null, Set.of()));
+        assertEquals(1, node(1).waiting());
+    }
+
+    private Summary<String> ofABackupThatIsNeverConfirmed() {
+        return new Summary<>(world.head.world(), new ImageName(0, 0, 1000), 0, 0, 2, 0, Set.of(), Set.of(), null,
+                             Set.of());
+    }
+
+    /** A takeover is in the log ahead of the receiver: what the new host says of the region waits for the receiver. */
+    @Test
+    void aSummaryOfALaterEpochWaitsForTheReceiver() {
+        cross(0, 2);
+        world.crash(1);
+        world.takeOver(1, Map.of(2, 2, 3, 2));
+        while (world.read(2)) {
+            // node 2 has the takeover, node 0 has not
+        }
+        var later = new Summary<String>(world.head.world(), new ImageName(2, 0, 1000), 2, world.head.epoch(2), 0, 0,
+                                        Set.of(), Set.of(), null, Set.of());
+        node(0).take(later);
+        assertEquals(1, node(0).waiting());
+        world.readAll();
+        assertEquals(1, node(0).waiting(), "its backup may still be confirmed");
+    }
+
+    @Test
+    void aSummaryListsOnlyArrivalsFromBeforeTheLastTakeover() {
+        cross(0, 2);
+        backup(1);
+        assertEquals(Set.of(), toRegion0().accepted(), "the slot says it");
+        assertTrue(toRegion0().got().covers(1));
+        fail(0, Map.of(0, 2, 1, 3));
+        assertEquals(Set.of(new Crossing(E, 2)), toRegion0().accepted());
+    }
+
+    private Summary<String> toRegion0() {
+        return node(1).summaries().stream().filter(s -> s.from() == 2 && s.to() == 0).findFirst().orElseThrow();
+    }
+
+    @Test
+    void anArrivalNeverReplacesAnotherEntity() {
+        var there = node(1).entities(2).keySet().iterator().next();
+        var before = node(1).view(2).orElseThrow();
+        var epoch = world.head.epoch(0);
+        var id = world.head.world();
+        assertEquals(Outcome.CONFLICT,
+                     node(1).take(new Handover<>(id, 0, epoch, 2, 1, new Crossing(there, 2), "other", false)));
+        assertEquals(before, node(1).view(2).orElseThrow());
+        cross(0, 2);
+        assertEquals(Outcome.CONFLICT,
+                     node(1).take(new Handover<>(id, 4, world.head.epoch(4), 2, 1, new Crossing(E, 2), "other", false)),
+                     "another region under the same epoch");
+        assertEquals(Outcome.CONFLICT,
+                     node(1).take(new Handover<>(id, 0, epoch, 2, 2, new Crossing(E, 2), "other", false)),
+                     "the same region under the same epoch");
+        fail(2, Map.of(4, 3, 5, 0));
+        assertEquals(Outcome.CONFLICT,
+                     node(1).take(new Handover<>(id, 4, world.head.epoch(4), 2, 1, new Crossing(E, 2), "other", false)),
+                     "another region under a later epoch");
+    }
+
+    @Test
+    void aSummaryOfAnotherNodesOrRunsBackupNeverCounts() {
+        cross(0, 2);
+        var claim = Set.of(new Crossing(E, 2));
+        for (var image : List.of(new ImageName(1, 1, 0), new ImageName(3, 0, 0))) {
+            node(0).take(new Summary<>(world.head.world(), image, 2, 0, 0, 0, Set.of(), Set.of(), null, claim));
+            assertEquals(1, node(0).owed().size(), image.toString());
+        }
+        // The same of an earlier backup of the node and run that hold region 2.
+        node(0).take(new Summary<>(world.head.world(), new ImageName(1, 0, 0), 2, 0, 0, 0, Set.of(), Set.of(), null,
+                                   claim));
+        assertEquals(0, node(0).owed().size());
+    }
+
     // What is owed and what was accepted
 
     @Test
@@ -1080,18 +1208,63 @@ class DirectNodeTest {
     }
 
     @Test
-    void anOutdatedSummaryChangesNothing() {
+    void aSummaryOfAnEarlierBackupCounts() {
         cross(0, 2);
         backup(1);
         summaries(1, 0);
         backup(0); // it owes the entity no more
-        var outdated = node(0).summaries();
+        var earlier = node(0).summaries();
         backup(0);
-        outdated.forEach(node(1)::take);
-        assertEquals(1, node(1).remembered(2));
-        summaries(0, 1);
+        earlier.forEach(node(1)::take);
         assertEquals(0, node(1).remembered(2));
         settle();
+    }
+
+    @Test
+    void aSummaryFromBeforeATakeoverChangesNothing() {
+        cross(0, 2);
+        backup(1);
+        summaries(1, 0);
+        backup(0); // it owes the entity no more
+        var earlier = node(0).summaries();
+        fail(0, Map.of(0, 2, 1, 3));
+        recover();
+        var child = node(2).expect(0);
+        node(2).bear(0, child, "child");
+        assertEquals(Outcome.ACCEPTED, take(node(2).handOver(0, child, 2)));
+        var before = node(1).view(2).orElseThrow();
+        assertEquals(1, before.got().get(0).epoch());
+        earlier.forEach(node(1)::take); // the last confirmed backup of region 0 is still that one
+        assertEquals(before, node(1).view(2).orElseThrow());
+    }
+
+    /** Node 1 is never nearer to the end of the log than two rounds of backups. */
+    @Test
+    void aNodeThatStaysBehindTheLogSettles() {
+        for (int round = 0; round < 40; round++) {
+            for (var pair : List.of(List.of(0, 2), List.of(2, 0))) {
+                var from = pair.getFirst();
+                var child = hostOf(from).expect(from);
+                hostOf(from).bear(from, child, "child");
+                assertEquals(Outcome.ACCEPTED, take(hostOf(from).handOver(from, child, pair.getLast())));
+            }
+            for (int n = 0; n < 4; n++) {
+                world.backup(n);
+                world.deliverBackup(n);
+                world.confirm(n);
+            }
+            for (int n = 0; n < 4; n++) {
+                for (int i = 0; i < 4 && (n != 1 || round > 1); i++) {
+                    world.read(n);
+                }
+            }
+            summaries(0, 1);
+            summaries(1, 0);
+        }
+        assertTrue(node(0).owed().size() < 10, node(0).owed().size() + " owed by the one that it has to do with");
+        assertTrue(node(1).owed().size() < 10, node(1).owed().size() + " owed by the one that is behind");
+        assertTrue(node(0).remembered(0) < 10);
+        assertTrue(node(1).remembered(2) < 10);
     }
 
     @Test
@@ -1109,6 +1282,26 @@ class DirectNodeTest {
         assertEquals(1, node(1).remembered(2));
         world.readAll();
         assertEquals(0, node(1).remembered(2));
+    }
+
+    /** Node 3 names region 0, which node 0 hosts, and a backup of its own that is never confirmed. */
+    @Test
+    void aNodeTakesOnlyItsOwnPlaceAmongTheSummariesThatWait() {
+        cross(0, 2);
+        backup(1);
+        summaries(1, 0);
+        var never = new ImageName(3, 0, Long.MAX_VALUE);
+        node(1).take(new Summary<>(world.head.world(), never, 0, 0, 2, 0, Set.of(), Set.of(), null, Set.of()));
+        assertEquals(1, node(1).waiting());
+        world.backup(0);
+        world.deliverBackup(0);
+        world.confirm(0);
+        while (world.read(0)) {
+            // node 1 is behind
+        }
+        summaries(0, 1);
+        world.readAll();
+        assertEquals(0, node(1).remembered(2), "that of the host could wait too");
     }
 
     // Others

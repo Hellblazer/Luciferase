@@ -77,6 +77,7 @@ class DirectWorldTest {
         int crossings = 0;
         int takeovers = 0;
         int cutOff = 0;
+        int putOutFirst = 0;
         int deadSent = 0;
         for (long seed = 0; seed < SEEDS; seed++) {
             try {
@@ -84,6 +85,7 @@ class DirectWorldTest {
                 crossings += world.crossings;
                 takeovers += world.takeovers;
                 cutOff += world.cutOff;
+                putOutFirst += world.putOutFirst;
                 deadSent += world.deadSent;
             } catch (DirectWorld.Fault | IllegalStateException e) {
                 throw new AssertionError("seed " + seed + ": " + e.getMessage(), e);
@@ -92,6 +94,8 @@ class DirectWorldTest {
         assertTrue(crossings > 30 * SEEDS, "only " + crossings + " crossings");
         assertTrue(takeovers > SEEDS, "only " + takeovers + " takeovers");
         assertTrue(cutOff > SEEDS / 4, "only " + cutOff + " nodes put out that still act");
+        assertTrue(putOutFirst > SEEDS / 4,
+                   "only " + putOutFirst + " nodes put out before their regions were taken over");
         assertTrue(deadSent > SEEDS / 20, "only " + deadSent + " deaths sent on");
     }
 

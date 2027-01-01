@@ -72,7 +72,7 @@ public record Hosting(SourceRun run, long epoch, Wait awaited, Wait stopped) {
          * <p>
          * The log treats a region with this wait as without a base ({@link OwnershipMaps#base}) until its arrival is
          * applied, and such a region must not run, bear or accept before that arrival. {@link RegionStates#has} means
-         * that the node holds the region's state; the gate for running in a direct world is set by a later increment.
+         * that the node holds the region's state; whether it runs in a direct world is {@link RegionHandovers#runs}.
          */
         public static Wait noBackupYet() {
             return new Wait(null, 0, 0, 0, false, null, Keepers.NONE);

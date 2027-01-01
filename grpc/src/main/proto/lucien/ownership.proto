@@ -309,6 +309,7 @@ message RegionStateRecord {
     BubbleId region = 1;
     uint64 epoch = 2;
     repeated ResidentRecord entities = 3;
+    HandoverRecordsRecord handovers = 4;    // direct worlds only, and absent if the region has nothing of the kind
 }
 
 // The confirmed backup from which a region could be started when a backup was made (format 7).
@@ -364,6 +365,91 @@ message RegionAskRecord {
     repeated RegionEpoch regions = 2;
 }
 
+// One change of region of one entity of a direct world (RDR-027, "Direct handover").
+message CrossingRecord {
+    string entity_id = 1;
+    uint64 number = 2;                      // from 1 on
+}
+
+message OwedRecord {
+    CrossingRecord crossing = 1;
+    BubbleId to = 2;
+    uint64 slot = 3;
+    EntityStateRecord state = 4;            // absent exactly if dead
+    bool dead = 5;
+}
+
+message AcceptedRecord {
+    CrossingRecord crossing = 1;
+    BubbleId from = 2;
+    uint64 epoch = 3;
+    uint64 slot = 4;
+}
+
+message SlotRunRecord {
+    uint64 first = 1;
+    uint64 last = 2;                        // not below first
+}
+
+message SlotsRecord {
+    uint64 epoch = 1;
+    uint64 up_to = 2;
+    // The runs of slots done with above up_to, in order, each with at least one open slot below it.
+    repeated SlotRunRecord beyond = 3;
+}
+
+message GotRecord {
+    BubbleId from = 1;
+    SlotsRecord slots = 2;
+}
+
+message GivenRecord {
+    BubbleId to = 1;
+    uint64 count = 2;
+}
+
+// What a region of a direct world has of its handovers, in its backup.
+message HandoverRecordsRecord {
+    repeated OwedRecord owed = 1;
+    repeated AcceptedRecord accepted = 2;
+    repeated GotRecord got = 3;
+    repeated GivenRecord given = 4;
+    repeated string died = 5;
+}
+
+message HandoverRecord {
+    BubbleId from = 1;
+    uint64 epoch = 2;
+    BubbleId to = 3;
+    uint64 slot = 4;
+    CrossingRecord crossing = 5;
+    EntityStateRecord state = 6;            // absent exactly if dead
+    bool dead = 7;
+}
+
+message HandoversRecord {
+    repeated HandoverRecord handovers = 1;
+}
+
+message SummaryRecord {
+    MemberDigest node = 1;                  // with run and name, the backup that this is a summary of
+    fixed64 run = 2;
+    BackupRecord name = 3;
+    BubbleId from = 4;
+    uint64 epoch = 5;
+    BubbleId to = 6;
+    uint64 given = 7;
+    repeated uint64 owed_slots = 8;
+    repeated CrossingRecord owed = 9;
+    SlotsRecord got = 10;                   // absent if the backup has got none from `to`
+    repeated CrossingRecord accepted = 11;
+}
+
+message SummariesRecord {
+    repeated SummaryRecord summaries = 1;
+    repeated BubbleId remembered = 2;
+}
+
 // What one node sends another beside the log. `format` is that of the batches.
 message NodeMessageRecord {
     uint32 format = 1;
@@ -375,6 +461,8 @@ message NodeMessageRecord {
         BackupAnswerRecord answer = 6;
         RegionGivenRecord given = 7;
         RegionAskRecord give = 8;
+        HandoversRecord handovers = 10;     // format 7 only
+        SummariesRecord summaries = 11;     // format 7 only
     }
     WorldId world = 9;                      // format 7 only: the world that the message is of
 }

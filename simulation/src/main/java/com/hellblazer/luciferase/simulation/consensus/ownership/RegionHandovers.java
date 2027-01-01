@@ -1,0 +1,694 @@
+/*
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ */
+package com.hellblazer.luciferase.simulation.consensus.ownership;
+
+import com.hellblazer.delos.cryptography.Digest;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.OptionalLong;
+import java.util.SortedSet;
+import java.util.TreeMap;
+import java.util.TreeSet;
+import java.util.UUID;
+import java.util.function.Function;
+
+/**
+ * The handovers of one node of a direct world (RDR-027, "Direct handover"): what each region that it runs has given away
+ * and still owes, what it has accepted, which slots are done with, and the number of each resident's last handover. The
+ * entities' states are the caller's, in its stores; this class sees one only as it leaves and as it arrives. Like
+ * {@link RegionStates} it decides nothing about who hosts a region: that is read from the maps.
+ * <p>
+ * <b>One lock.</b> The stores and these lists change together. A caller takes an entity out of its store and calls
+ * {@link #handOver}, or calls {@link #take(Digest, Handover, OwnershipMaps)} and puts the state into its store, under one
+ * lock, and reads the stores for a backup and calls {@link #annotate} under the same. {@link #born} and {@link #remove}
+ * are called under it too, with the store changed in the same hold. So no backup has an entity both as a resident and as
+ * owed, and none misses one that is on its way.
+ * <p>
+ * <b>An entity id is never used again.</b> That is the caller's contract, and the rule for which summary counts holds only
+ * under it. A summary counts also when a later backup is the base by then, and it lists what came before the last takeover
+ * of its target by entity id and number. Were an id born again after such a takeover, that list would settle the new
+ * entity's handover of the same number, and the entity would be lost. What is remembered, a repeated removal and what the
+ * reports of a takeover take out go by the id too. {@link #born} refuses an id that a region of the node still knows
+ * of: a resident, one that it still owes, one whose death it keeps. An arrival is a {@link Outcome#CONFLICT} if the
+ * receiving region has a resident of the id, or has accepted the same crossing from another region or under an epoch
+ * that is not before this one. An id that the region only owes, or knows to be dead, is accepted, as it has to be for
+ * an entity that comes back. No more than that is caught.
+ * <p>
+ * <b>No clock.</b> Nothing here repeats by itself, and nothing here knows of time. The caller asks for {@link #handovers}
+ * and {@link #summaries} from time to time, and each call gives all that is owed and all there is to say, to the hosts
+ * that the maps name then. A node has to drive that from a clock that goes on while the simulated time stands: a receiver
+ * that is behind refuses, and a source that repeats only as its simulated time advances would then wait for it for ever.
+ * <p>
+ * Of a region that the node has taken over with a backup nothing is done here yet: it does not run ({@link #runs}), and
+ * {@link #annotate} refuses a backup that has it, since that backup would say that the region owes nothing. Increment 5
+ * restores the records of its last backup here, and leaves a region that still waits for reports out of the node's
+ * backup, so that the node can go on backing up its other regions; that region's confirmed backup stays the old one.
+ * <p>
+ * For later increments:
+ * <ul>
+ * <li>Before this runs in a node, a backup that is too big for one message is split for sending, and a receiver that would
+ * go over a set size refuses. Two full nodes that owe each other then never move, so it has to be reported, and the
+ * largest backup has to be a setting that a person can raise.</li>
+ * <li>What is accepted, and the deaths noted with it, grow for as long as the sender confirms no backup. The slots given
+ * since the sender's own confirmed backup are to count against the limit.</li>
+ * <li>{@link #take(Digest, Summaries, OwnershipMaps)} replaces what a node remembers with each message: if one is split,
+ * a later part with nothing in it must not wipe what an earlier one said.</li>
+ * </ul>
+ * <p>
+ * The caller tells it of each applied batch ({@link #applied}). Not thread-safe.
+ */
+public final class RegionHandovers {
+
+    /** What a node may owe, in bytes of its backup, unless set otherwise. */
+    public static final int OWED_BYTES = 1 << 20;
+
+    /** Why an entity may not go now. */
+    public enum Refused {
+        /** The region does not run here. */
+        NOT_RUNNING,
+        /** The entity is not a resident of the region. */
+        NOT_HERE,
+        /** The target is the region itself, or no region. */
+        NO_SUCH_TARGET,
+        /** An operator has to start the target again. */
+        TARGET_STOPPED,
+        /** The run that hosts the target is over in this node's maps, so that nobody runs it until a takeover. */
+        TARGET_HOST_GONE,
+        /** The target has never had a confirmed backup, so nothing may be in it yet. */
+        TARGET_WITHOUT_BACKUP,
+        /** No confirmed backup of the region has the entity under its present number. */
+        NOT_CONFIRMED,
+        /** The node owes too much already. */
+        OVER_LIMIT
+    }
+
+    /** What came of a departure: the handover, or why there is none. */
+    public record Departure(Handover handover, Refused refused) {
+    }
+
+    public enum Outcome {
+        /** It is new: it is recorded, and the caller puts the state into its store, if it is not dead. */
+        ACCEPTED,
+        /** It is recorded already, or long done with. */
+        KNOWN,
+        /** Nothing is recorded. The source keeps it and sends it again. */
+        REFUSED,
+        /**
+         * Another entity has this identifier here, or came with this crossing: identifiers were used twice. Nothing is
+         * recorded and the slot stays open, so the source keeps the entity and goes on sending. No repeat will help: from
+         * increment 6 the node reports it, once for each crossing. Only the receiving region is looked at, so an
+         * identifier that is forgotten there is not caught.
+         */
+        CONFLICT
+    }
+
+    /**
+     * What came of a removal. Only a resident is removed here, by a call on its node. A removal is done once a region has
+     * reported it and a backup of that region made afterwards is confirmed under the same epoch; if the region is taken
+     * over before that, the entity may be back and the caller tries again. This record carries no epoch and no tick, so a
+     * caller cannot see that before increment 6.
+     * <p>
+     * For an entity on its way the answer names the region that it is owed to, and removes nothing. The caller tries
+     * again on the node of that region: nothing carries the call there. That an entity is not found proves no removal, and
+     * a repeated call does not say whether an earlier one removed it. A caller that has lost an answer may give up, and
+     * then reports "not found".
+     *
+     * @param removed whether the entity was a resident and is one no more: the caller takes it out of its store
+     * @param owedTo  if not removed, the region that it is owed to, if this region owes it
+     */
+    public record Removed(boolean removed, Optional<UUID> owedTo) {
+    }
+
+    /** What a confirmed backup of this node's has of a region. */
+    private record Base(BaseName name, Map<String, Long> numbers, HandoverRecords records) {
+    }
+
+    private static final class Region {
+        private final UUID                                      id;
+        private final long                                      epoch;
+        private final TreeMap<String, Long>                     numbers  = new TreeMap<>();
+        private final TreeMap<Crossing, HandoverRecords.Owed>   owed     = new TreeMap<>();
+        private final TreeMap<Crossing, HandoverRecords.Accepted> accepted = new TreeMap<>();
+        private final TreeMap<UUID, Slots>                      got      = new TreeMap<>();
+        private final TreeMap<UUID, Long>                       given    = new TreeMap<>();
+        private final TreeSet<String>                           died     = new TreeSet<>();
+        private       Base                                      base;
+
+        private Region(UUID id, long epoch) {
+            this.id = id;
+            this.epoch = epoch;
+        }
+
+        private HandoverRecords records() {
+            return new HandoverRecords(owed, accepted, got, given, died);
+        }
+    }
+
+    /**
+     * The place of a summary that waits: the sender's region, the receiver's, and the node that sent it. That node is
+     * not always the region's host as the maps here have it, since they may be behind. With a place for each node, one
+     * that names a region of another takes only its own.
+     */
+    private record Place(UUID from, UUID to, Digest sender) implements Comparable<Place> {
+        @Override
+        public int compareTo(Place other) {
+            var byFrom = from.compareTo(other.from);
+            var byTo = byFrom != 0 ? byFrom : to.compareTo(other.to);
+            return byTo != 0 ? byTo : OwnershipMap.NODE_ORDER.compare(sender, other.sender);
+        }
+    }
+
+    private final Digest                   self;
+    private final long                     limit;
+    private final TreeMap<UUID, Region>    regions      = new TreeMap<>();
+    /** By pair of regions and sender: a summary whose entry this node has not come to in the log. */
+    private final TreeMap<Place, Summary>  early        = new TreeMap<>();
+    /** By node: the regions of this node's of which it remembers something, until the next summaries go out. */
+    private final Map<Digest, SortedSet<UUID>> rememberedBy = new TreeMap<>(OwnershipMap.NODE_ORDER);
+    /** By target region, what is owed to it in bytes: a running sum. */
+    private final TreeMap<UUID, Long>      owedBytes    = new TreeMap<>();
+    private       long                     run;
+
+    public RegionHandovers(Digest self) {
+        this(self, OWED_BYTES);
+    }
+
+    /**
+     * @param self  the node's member digest
+     * @param limit how much the node may owe, in bytes of its backup. Only departures ask for it, and with nothing owed
+     *              any one may go. What is owed to a stopped region does not count. It does not bound the backup
+     */
+    public RegionHandovers(Digest self, int limit) {
+        this.self = Objects.requireNonNull(self, "self");
+        this.limit = limit;
+    }
+
+    /**
+     * The node applied a batch, or took a checkpoint. A region that is new here and never had a backup is empty; one that
+     * is no longer here, or no longer at the same epoch, takes what this class had of it with it, and so does the end of
+     * the node's run.
+     *
+     * @param maps    the node's, with the batch applied
+     * @param run     the node's run
+     * @param backups the backups of its own that the node holds, by name
+     */
+    public void applied(OwnershipMaps maps, long run, Function<BaseName, Optional<Backup>> backups) {
+        if (run != this.run || !maps.ownership().isCurrent(self, run)) {
+            clear();
+            this.run = run;
+            if (!maps.ownership().isCurrent(self, run)) {
+                return;
+            }
+        }
+        var hosted = maps.placement().hostedBy(self, run);
+        for (var held : List.copyOf(regions.values())) {
+            if (!hosted.contains(held.id) || maps.placement().hosting(held.id).orElseThrow().epoch() != held.epoch) {
+                List.copyOf(held.owed.keySet()).forEach(c -> settled(held, c));
+                regions.remove(held.id);
+            }
+        }
+        for (var id : hosted) {
+            var hosting = maps.placement().hosting(id).orElseThrow();
+            if (!regions.containsKey(id) && maps.base(id).isEmpty()) {
+                regions.put(id, new Region(id, hosting.epoch()));
+            }
+        }
+        for (var region : regions.values()) {
+            var confirmed = maps.base(region.id)
+                                .map(base -> base.backup())
+                                .filter(name -> name.node().equals(self) && name.run() == run);
+            if (confirmed.isPresent() && (region.base == null || !region.base.name().equals(confirmed.get()))) {
+                region.base = backups.apply(confirmed.get())
+                                     .flatMap(backup -> backup.region(region.id, region.epoch))
+                                     .map(state -> new Base(confirmed.get(), numbers(state), state.handovers()))
+                                     .orElse(null);
+            }
+        }
+        var waiting = List.copyOf(early.values());
+        early.clear();
+        waiting.forEach(s -> take(s, maps));
+    }
+
+    private static Map<String, Long> numbers(RegionState state) {
+        var numbers = new TreeMap<String, Long>();
+        state.entities().forEach(e -> numbers.put(e.entityId(), e.version()));
+        return numbers;
+    }
+
+    /**
+     * Whether the region runs here. Only then are entities born, handed over and accepted in it. One that has never had a
+     * confirmed backup does not run, and in this build neither does one that was taken over with a backup.
+     */
+    public boolean runs(UUID region, OwnershipMaps maps) {
+        var held = regions.get(region);
+        return held != null && runs(held, maps);
+    }
+
+    private static boolean runs(Region region, OwnershipMaps maps) {
+        return maps.placement()
+                   .hosting(region.id)
+                   .map(hosting -> hosting.epoch() == region.epoch && RegionStates.mayRun(hosting))
+                   .orElse(false);
+    }
+
+    private Region running(UUID region, OwnershipMaps maps) {
+        var held = regions.get(region);
+        if (held == null || !runs(held, maps)) {
+            throw new IllegalStateException("the region " + region + " does not run on " + self);
+        }
+        return held;
+    }
+
+    /**
+     * An entity is born in the region. The caller puts its state into its store.
+     * <p>
+     * The caller's contract is an id that was newly minted ({@link CreatedEntities#create}) and was never used for another
+     * entity. The node refuses one that it still knows of: of a resident of any of its regions, of one that a region
+     * still owes, or of one whose death a region keeps. An id that all have forgotten, or that another node has, it cannot
+     * catch, and the rule for which summary counts holds only if the id is never used again.
+     *
+     * @throws IllegalStateException the region does not run, or a region here knows of the id
+     */
+    public void born(UUID region, String entityId, OwnershipMaps maps) {
+        var held = running(region, maps);
+        EntityIds.require(entityId);
+        if (regions.values().stream().anyMatch(r -> knows(r, entityId))) {
+            throw new IllegalStateException(entityId + " is known on " + self + " already");
+        }
+        held.numbers.put(entityId, 0L);
+    }
+
+    /** It is a resident of the region, or owed by it, or has died in it. */
+    private static boolean knows(Region region, String entityId) {
+        var owed = region.owed.ceilingKey(new Crossing(entityId, 1));
+        return region.numbers.containsKey(entityId) || region.died.contains(entityId)
+               || owed != null && owed.entityId().equals(entityId);
+    }
+
+    /** The number of the resident's last handover, 0 for one born here. */
+    public OptionalLong numberOf(UUID region, String entityId) {
+        var held = regions.get(region);
+        var number = held == null ? null : held.numbers.get(entityId);
+        return number == null ? OptionalLong.empty() : OptionalLong.of(number);
+    }
+
+    /**
+     * A resident leaves the world, or dies. One that came here and whose arrival is still remembered leaves its death with
+     * the region. It is final only with the next confirmed backup: a crash before that brings the entity back.
+     */
+    public Removed remove(UUID region, String entityId, OwnershipMaps maps) {
+        var held = regions.get(region);
+        if (held == null) {
+            return new Removed(false, Optional.empty());
+        }
+        if (runs(held, maps)) {
+            var number = held.numbers.remove(entityId);
+            if (number != null) {
+                if (number > 0 && held.accepted.containsKey(new Crossing(entityId, number))) {
+                    held.died.add(entityId);
+                }
+                return new Removed(true, Optional.empty());
+            }
+        }
+        // The highest number is the last departure: earlier ones that are still owed have gone on.
+        return new Removed(false, held.owed.entrySet()
+                                           .stream()
+                                           .filter(e -> e.getKey().entityId().equals(entityId))
+                                           .reduce((earlier, later) -> later)
+                                           .map(e -> e.getValue().to()));
+    }
+
+    /**
+     * Whether the entity may start for the other region now. It waits for a confirmed backup of its arrival, between two
+     * regions of one node as well; one that was born here and never came does not wait.
+     * <p>
+     * A target whose host's run is over in these maps is refused, so that the entity stays where it is seen, and not in a
+     * list. Before the maps have that, it goes. What is owed already stays owed, and goes to the host that a takeover
+     * gives the region.
+     *
+     * @param state what the entity is now, which the limit is measured by
+     * @return why not, or empty
+     */
+    public Optional<Refused> mayHandOver(UUID region, String entityId, EntityState state, UUID to, OwnershipMaps maps) {
+        var held = regions.get(region);
+        if (held == null || !runs(held, maps)) {
+            return Optional.of(Refused.NOT_RUNNING);
+        }
+        var number = held.numbers.get(entityId);
+        if (number == null || state == null) {
+            return Optional.of(Refused.NOT_HERE);
+        }
+        var target = maps.placement().hosting(to);
+        if (to.equals(region) || target.isEmpty()) {
+            return Optional.of(Refused.NO_SUCH_TARGET);
+        }
+        if (target.get().isStopped()) {
+            return Optional.of(Refused.TARGET_STOPPED);
+        }
+        var targetRun = target.get().run().run();
+        if (targetRun.isPresent()
+            && maps.ownership().isClosed(maps.placement().get(to).orElseThrow().node(), targetRun.getAsLong())) {
+            return Optional.of(Refused.TARGET_HOST_GONE);
+        }
+        if (maps.base(to).isEmpty()) {
+            return Optional.of(Refused.TARGET_WITHOUT_BACKUP);
+        }
+        if (number != 0 && (held.base == null || !number.equals(held.base.numbers().get(entityId)))) {
+            return Optional.of(Refused.NOT_CONFIRMED);
+        }
+        var owed = owedBytes(maps);
+        var size = OwnershipCodec.sizeOf(new Crossing(entityId, number + 1),
+                                         new HandoverRecords.Owed(to, held.given.getOrDefault(to, 0L) + 1, state, false));
+        return owed > 0 && owed + size > limit ? Optional.of(Refused.OVER_LIMIT) : Optional.empty();
+    }
+
+    /**
+     * The entity stops here and is owed to the other region, and never runs here again under this number. The caller takes
+     * it out of its store, if it may go.
+     */
+    public Departure handOver(UUID region, String entityId, EntityState state, UUID to, OwnershipMaps maps) {
+        var refused = mayHandOver(region, entityId, state, to, maps);
+        if (refused.isPresent()) {
+            return new Departure(null, refused.get());
+        }
+        var held = regions.get(region);
+        var crossing = new Crossing(entityId, held.numbers.remove(entityId) + 1);
+        var owed = new HandoverRecords.Owed(to, held.given.merge(to, 1L, Long::sum), state, false);
+        held.owed.put(crossing, owed);
+        owedBytes.merge(to, (long) OwnershipCodec.sizeOf(crossing, owed), Long::sum);
+        return new Departure(handover(held, crossing, owed), null);
+    }
+
+    private static Handover handover(Region region, Crossing crossing, HandoverRecords.Owed owed) {
+        return new Handover(region.id, region.epoch, owed.to(), owed.slot(), crossing, owed.state(), owed.dead());
+    }
+
+    private void settled(Region region, Crossing crossing) {
+        var owed = region.owed.remove(crossing);
+        owedBytes.merge(owed.to(), (long) -OwnershipCodec.sizeOf(crossing, owed),
+                        (sum, less) -> sum + less == 0 ? null : sum + less);
+    }
+
+    /** What the node owes that the limit counts: all but what is owed to a stopped region. */
+    public long owedBytes(OwnershipMaps maps) {
+        return owedBytes.entrySet()
+                        .stream()
+                        .filter(e -> !stopped(e.getKey(), maps))
+                        .mapToLong(Map.Entry::getValue)
+                        .sum();
+    }
+
+    private static boolean stopped(UUID region, OwnershipMaps maps) {
+        return maps.placement().hosting(region).map(Hosting::isStopped).orElse(false);
+    }
+
+    /**
+     * All that is owed, to be sent again from time to time: one message for each node that hosts a target. What is owed to
+     * a stopped region is kept, but not sent.
+     */
+    public List<Backups.Send> handovers(OwnershipMaps maps) {
+        var byNode = new TreeMap<Digest, List<Handover>>(OwnershipMap.NODE_ORDER);
+        for (var region : regions.values()) {
+            if (!runs(region, maps)) {
+                continue;
+            }
+            region.owed.forEach((crossing, owed) -> {
+                if (!stopped(owed.to(), maps)) {
+                    maps.placement()
+                        .get(owed.to())
+                        .ifPresent(target -> byNode.computeIfAbsent(target.node(), n -> new ArrayList<>())
+                                                   .add(handover(region, crossing, owed)));
+                }
+            });
+        }
+        return byNode.entrySet().stream().map(e -> new Backups.Send(e.getKey(), new Handovers(e.getValue()))).toList();
+    }
+
+    /**
+     * A handover came in. It is accepted only where its target runs, from the node that hosts the region that it comes
+     * from, and under that region's present epoch as the maps here have it.
+     *
+     * @param from the sender, from its TLS identity
+     */
+    public Outcome take(Digest from, Handover handover, OwnershipMaps maps) {
+        var region = regions.get(handover.to());
+        if (region == null || !runs(region, maps) || handover.from().equals(handover.to())) {
+            return Outcome.REFUSED;
+        }
+        var source = maps.placement().get(handover.from());
+        if (source.isEmpty() || !source.get().node().equals(from)
+            || maps.placement().hosting(handover.from()).orElseThrow().epoch() != handover.epoch()) {
+            return Outcome.REFUSED;
+        }
+        var got = got(region, handover.from(), handover.epoch());
+        if (got.covers(handover.slot())) {
+            return Outcome.KNOWN;
+        }
+        var crossing = handover.crossing();
+        var earlier = region.accepted.get(crossing);
+        // An honest repeat under another slot comes from the same region, under a later epoch than the accepted one.
+        if (earlier == null ? region.numbers.containsKey(crossing.entityId())
+                            : !earlier.from().equals(handover.from()) || earlier.epoch() >= handover.epoch()) {
+            return Outcome.CONFLICT;
+        }
+        region.got.put(handover.from(), got.with(handover.slot()));
+        if (earlier != null) { // under a slot of an earlier epoch
+            return Outcome.KNOWN;
+        }
+        region.accepted.put(crossing, new HandoverRecords.Accepted(handover.from(), handover.epoch(), handover.slot()));
+        if (handover.dead()) {
+            region.died.add(crossing.entityId());
+        } else {
+            region.numbers.put(crossing.entityId(), crossing.number());
+        }
+        return Outcome.ACCEPTED;
+    }
+
+    private static Slots got(Region region, UUID from, long epoch) {
+        var got = region.got.get(from);
+        return got == null || got.epoch() != epoch ? Slots.none(epoch) : got;
+    }
+
+    /**
+     * What the confirmed backups of the regions here say of their dealings with other regions, and of which regions the
+     * regions here remember an arrival: one message for each node that it is for, this node included. A pair with nothing
+     * to say is left out, unless the receiver has said that it remembers something of the sender's.
+     */
+    public List<Backups.Send> summaries(OwnershipMaps maps) {
+        var summaries = new TreeMap<Digest, List<Summary>>(OwnershipMap.NODE_ORDER);
+        var remembered = new TreeMap<Digest, TreeSet<UUID>>(OwnershipMap.NODE_ORDER);
+        for (var region : regions.values()) {
+            if (!runs(region, maps)) {
+                continue;
+            }
+            for (var accepted : region.accepted.values()) {
+                maps.placement()
+                    .get(accepted.from())
+                    .ifPresent(source -> remembered.computeIfAbsent(source.node(), n -> new TreeSet<>())
+                                                   .add(accepted.from()));
+            }
+            if (region.base == null) {
+                continue;
+            }
+            for (var to : partners(region, maps)) {
+                var target = maps.placement().get(to);
+                if (to.equals(region.id) || target.isEmpty() || stopped(to, maps)) {
+                    continue;
+                }
+                var epoch = maps.placement().hosting(to).orElseThrow().epoch();
+                summaries.computeIfAbsent(target.get().node(), n -> new ArrayList<>()).add(summary(region, to, epoch));
+            }
+        }
+        rememberedBy.clear();
+        var nodes = new TreeSet<Digest>(OwnershipMap.NODE_ORDER);
+        nodes.addAll(summaries.keySet());
+        nodes.addAll(remembered.keySet());
+        return nodes.stream()
+                    .map(node -> new Backups.Send(node, new Summaries(summaries.getOrDefault(node, List.of()),
+                                                                      remembered.getOrDefault(node, new TreeSet<>()))))
+                    .toList();
+    }
+
+    /** The regions that the region's base has something to say to, and those of the nodes that ask. */
+    private SortedSet<UUID> partners(Region region, OwnershipMaps maps) {
+        var partners = new TreeSet<UUID>();
+        var records = region.base.records();
+        records.owed().values().forEach(o -> partners.add(o.to()));
+        records.accepted().values().forEach(a -> partners.add(a.from()));
+        partners.addAll(records.got().keySet());
+        partners.addAll(records.given().keySet());
+        rememberedBy.forEach((node, set) -> {
+            if (set.contains(region.id)) {
+                maps.placement()
+                    .entries()
+                    .stream()
+                    .filter(e -> e.node().equals(node))
+                    .forEach(e -> partners.add(e.bubble()));
+            }
+        });
+        return partners;
+    }
+
+    /**
+     * @param epoch the present one of {@code to}. Of the arrivals only those from before it are listed: what came under it
+     *              is in the slots, and another entity that leaves with the same crossing is not taken for it
+     */
+    private static Summary summary(Region region, UUID to, long epoch) {
+        var records = region.base.records();
+        var slots = new TreeSet<Long>();
+        var owed = new TreeSet<Crossing>();
+        records.owed().forEach((crossing, o) -> {
+            if (o.to().equals(to)) {
+                slots.add(o.slot());
+                owed.add(crossing);
+            }
+        });
+        var accepted = new TreeSet<Crossing>();
+        records.accepted().forEach((crossing, a) -> {
+            if (a.from().equals(to) && a.epoch() < epoch) {
+                accepted.add(crossing);
+            }
+        });
+        return new Summary(region.base.name(), region.id, region.epoch, to, records.given().getOrDefault(to, 0L), slots,
+                           owed, records.got().get(to), accepted);
+    }
+
+    /**
+     * Summaries came in. Each counts once this node has come to the entry that confirms its backup, and also when a later
+     * backup of the same run and epoch is confirmed by then: what it says is as true of that one. One that is ahead of the
+     * log here waits for it. Of those that wait the first is kept for each pair of regions and sending node: if it were
+     * the newest, a node that stays behind the log would never come to the entry of any. The one that waits has no
+     * effect, and goes once its backup is confirmed, or its epoch or its run is over; then the next one can wait. All
+     * of this holds only if an entity id is never used again (see the class). What a node says that it remembers takes
+     * the place of what it said before, so one message has all of it.
+     *
+     * @param from the sender, from its TLS identity
+     */
+    public void take(Digest from, Summaries summaries, OwnershipMaps maps) {
+        if (summaries.remembered().isEmpty()) {
+            rememberedBy.remove(from);
+        } else {
+            rememberedBy.put(from, summaries.remembered());
+        }
+        summaries.summaries().stream().filter(s -> s.image().node().equals(from)).forEach(s -> take(s, maps));
+    }
+
+    private void take(Summary summary, OwnershipMaps maps) {
+        var region = regions.get(summary.to());
+        if (region == null || !runs(region, maps)) {
+            return;
+        }
+        var base = maps.base(summary.from());
+        if (base.isPresent() && holds(base.get().backup(), summary.image())
+            && maps.placement().hosting(summary.from()).orElseThrow().epoch() == summary.epoch()) {
+            settle(region, summary);
+        } else if (maps.placement().hosting(summary.from()).map(now -> summary.epoch() >= now.epoch()).orElse(false)
+                   && mayStillBeConfirmed(summary.image(), maps)) {
+            // Only one that can still count waits: none of an epoch that is over, none of a node that the maps do not
+            // name, and none of a region that is placed nowhere, of which a sender may name any number. So there is at
+            // most one for each node that the maps name and each pair of a placed region and one that runs here.
+            early.putIfAbsent(new Place(summary.from(), summary.to(), summary.image().node()), summary);
+        }
+    }
+
+    /** It is this backup, or a later one of the same run. */
+    private static boolean holds(BaseName confirmed, BaseName image) {
+        return confirmed.node().equals(image.node()) && confirmed.run() == image.run()
+               && confirmed.name().tick() >= image.name().tick();
+    }
+
+    private static boolean mayStillBeConfirmed(BaseName image, OwnershipMaps maps) {
+        return maps.ownership().nodes().containsKey(image.node())
+               && !maps.ownership().isClosed(image.node(), image.run())
+               && maps.ownership()
+                      .confirmed(image.node(), image.run())
+                      .map(last -> last.tick() < image.name().tick())
+                      .orElse(true);
+    }
+
+    private void settle(Region region, Summary summary) {
+        var done = region.owed.entrySet()
+                              .stream()
+                              .filter(e -> e.getValue().to().equals(summary.from())
+                                           && (summary.accepted().contains(e.getKey()) || summary.got() != null
+                                                                                          && summary.got().epoch()
+                                                                                          == region.epoch
+                                                                                          && summary.got()
+                                                                                                    .covers(e.getValue()
+                                                                                                             .slot())))
+                              .map(Map.Entry::getKey)
+                              .toList();
+        done.forEach(c -> settled(region, c));
+        var closed = got(region, summary.from(), summary.epoch()).closed(summary.given(), summary.owedSlots());
+        if (closed.isEmpty()) {
+            region.got.remove(summary.from());
+        } else {
+            region.got.put(summary.from(), closed);
+        }
+        region.accepted.entrySet().removeIf(e -> {
+            var accepted = e.getValue();
+            var gone = summary.epoch() > accepted.epoch()
+                       || summary.epoch() == accepted.epoch() && summary.given() >= accepted.slot();
+            return accepted.from().equals(summary.from()) && gone && !summary.owed().contains(e.getKey());
+        });
+        region.died.removeIf(id -> region.accepted.keySet().stream().noneMatch(c -> c.entityId().equals(id)));
+    }
+
+    /**
+     * The node's backup with what this class has of each of its regions: the number of each resident and the lists.
+     *
+     * @param backup as {@link RegionStates#backup} made it, from stores that have not changed since
+     * @throws IllegalStateException a store and the lists do not agree on who is in a region, or the backup has a region
+     *                               of which there are no lists here: one that was taken over with a backup
+     */
+    public Backup annotate(Backup backup) {
+        var annotated = backup.regions().stream().map(state -> {
+            var region = regions.get(state.region());
+            // Every region of a backup is hosted here, and applied() has lists for each that never had a backup.
+            if (region == null || region.epoch != state.epoch()) {
+                throw new IllegalStateException(
+                "no lists of the region " + state.region() + " at epoch " + state.epoch() + " on " + self
+                + ": a backup would say that it owes nothing");
+            }
+            var residents = state.entities().stream().map(e -> {
+                var number = region.numbers.get(e.entityId());
+                if (number == null) {
+                    throw new IllegalStateException(
+                    e.entityId() + " is in the store of " + region.id + " and not in its lists");
+                }
+                return new RegionState.Resident(e.entityId(), number, e.state(), e.removing());
+            }).toList();
+            if (residents.size() != region.numbers.size()) {
+                throw new IllegalStateException(
+                "the store of " + region.id + " has " + residents.size() + " of its " + region.numbers.size()
+                + " residents");
+            }
+            return new RegionState(state.region(), state.epoch(), residents, region.records());
+        }).toList();
+        return new Backup(backup.node(), backup.run(), backup.name(), annotated, backup.given(), backup.states(),
+                          backup.bases());
+    }
+
+    /** How many summaries are ahead of the log here and wait for it. */
+    int waiting() {
+        return early.size();
+    }
+
+    HandoverRecords records(UUID region) {
+        var held = regions.get(region);
+        return held == null ? HandoverRecords.NONE : held.records();
+    }
+
+    /** The run is over: nothing that it held counts any more. */
+    public void clear() {
+        regions.clear();
+        early.clear();
+        rememberedBy.clear();
+        owedBytes.clear();
+    }
+}

@@ -16,8 +16,11 @@ import javax.vecmath.Vector3f;
 import java.util.HashMap;
 import java.util.List;
 import java.util.OptionalLong;
+import java.util.TreeMap;
+import java.util.TreeSet;
 import java.util.UUID;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /**
  * The wire form of {@code ownership.proto}. The same values give the same bytes: no message holds a protobuf map, and
@@ -110,6 +113,7 @@ public final class OwnershipCodec {
 
     /** The bytes of what one node sends another beside the log, in a world whose entities go through it. */
     public static byte[] encodeMessage(NodeMessage message) {
+        requireLogged(message);
         return message(NodeMessageRecord.newBuilder().setFormat(Batch.FORMAT), message).toByteArray();
     }
 
@@ -151,6 +155,17 @@ public final class OwnershipCodec {
             case RegionGiven given -> record.setGiven(RegionGivenRecord.newBuilder()
                                                                        .setRun(given.run())
                                                                        .setState(region(given.state())));
+            case Handovers handovers -> {
+                var sent = HandoversRecord.newBuilder();
+                handovers.handovers().forEach(h -> sent.addHandovers(handover(h)));
+                record.setHandovers(sent);
+            }
+            case Summaries summaries -> {
+                var sent = SummariesRecord.newBuilder();
+                summaries.summaries().forEach(x -> sent.addSummaries(summary(x)));
+                summaries.remembered().forEach(r -> sent.addRemembered(bubble(r)));
+                record.setSummaries(sent);
+            }
             case RegionAsk ask -> {
                 var asked = RegionAskRecord.newBuilder().setTarget(digest(ask.target()));
                 ask.regions()
@@ -172,7 +187,30 @@ public final class OwnershipCodec {
         if (record.getFormat() != Batch.FORMAT) {
             throw new UnknownBatchFormatException(record.getFormat());
         }
-        return message(record);
+        var message = message(record);
+        requireLogged(message);
+        return message;
+    }
+
+    /** What only a direct world has is of no world whose entities go through the log. */
+    private static void requireLogged(NodeMessage message) {
+        var direct = switch (message) {
+            case Handovers it -> true;
+            case Summaries it -> true;
+            case Backup backup -> hasHandovers(backup);
+            case BackupAnswer answer -> answer.backup() != null && hasHandovers(answer.backup());
+            case RegionGiven given -> !given.state().handovers().isEmpty();
+            case HandoverState it -> false;
+            case BackupKept it -> false;
+            case BackupAsk it -> false;
+            case RegionAsk it -> false;
+        };
+        require(!direct, "a message of a direct world in one whose entities go through the log");
+    }
+
+    private static boolean hasHandovers(Backup backup) {
+        return Stream.concat(backup.regions().stream(), backup.given().stream())
+                     .anyMatch(r -> !r.handovers().isEmpty());
     }
 
     /**
@@ -225,6 +263,12 @@ public final class OwnershipCodec {
                                              .stream()
                                              .map(r -> new RegionMove.Given(bubble(r.getRegion()), r.getEpoch()))
                                              .toList());
+            case HANDOVERS -> new Handovers(record.getHandovers()
+                                                  .getHandoversList()
+                                                  .stream()
+                                                  .map(OwnershipCodec::handover)
+                                                  .toList());
+            case SUMMARIES -> summaries(record.getSummaries());
             case MESSAGE_NOT_SET -> throw new IllegalArgumentException("an empty message");
         };
     }
@@ -265,6 +309,11 @@ public final class OwnershipCodec {
                           record.getRegionsList().stream().map(OwnershipCodec::region).toList(),
                           record.getGivenList().stream().map(OwnershipCodec::region).toList(),
                           record.getStatesList().stream().map(OwnershipCodec::handover).toList(), bases);
+    }
+
+    /** What an entry that is owed takes of a backup. */
+    static int sizeOf(Crossing crossing, HandoverRecords.Owed owed) {
+        return owed(crossing, owed).getSerializedSize();
     }
 
     /** The bytes that a message with this backup has at least: the backup's own. */
@@ -308,6 +357,9 @@ public final class OwnershipCodec {
                                                              .setVersion(e.version())
                                                              .setState(state(e.state()))
                                                              .setRemoving(e.removing())));
+        if (!region.handovers().isEmpty()) {
+            record.setHandovers(handovers(region.handovers()));
+        }
         return record.build();
     }
 
@@ -317,7 +369,161 @@ public final class OwnershipCodec {
                                      .stream()
                                      .map(e -> new RegionState.Resident(e.getEntityId(), e.getVersion(),
                                                                         state(e.getState()), e.getRemoving()))
-                                     .toList());
+                                     .toList(),
+                               record.hasHandovers() ? handovers(record.getHandovers()) : HandoverRecords.NONE);
+    }
+
+    private static HandoverRecordsRecord handovers(HandoverRecords records) {
+        var record = HandoverRecordsRecord.newBuilder();
+        records.owed().forEach((crossing, owed) -> record.addOwed(owed(crossing, owed)));
+        records.accepted()
+               .forEach((crossing, accepted) -> record.addAccepted(AcceptedRecord.newBuilder()
+                                                                                 .setCrossing(crossing(crossing))
+                                                                                 .setFrom(bubble(accepted.from()))
+                                                                                 .setEpoch(accepted.epoch())
+                                                                                 .setSlot(accepted.slot())));
+        records.got()
+               .forEach((from, slots) -> record.addGot(GotRecord.newBuilder()
+                                                                .setFrom(bubble(from))
+                                                                .setSlots(slots(slots))));
+        records.given()
+               .forEach((to, count) -> record.addGiven(GivenRecord.newBuilder().setTo(bubble(to)).setCount(count)));
+        records.died().forEach(record::addDied);
+        return record.build();
+    }
+
+    private static HandoverRecords handovers(HandoverRecordsRecord record) {
+        var owed = new TreeMap<Crossing, HandoverRecords.Owed>();
+        for (var it : record.getOwedList()) {
+            require(it.hasCrossing() && it.hasTo(), "an owed entry with a part missing");
+            var entry = new HandoverRecords.Owed(bubble(it.getTo()), it.getSlot(),
+                                                 it.hasState() ? state(it.getState()) : null, it.getDead());
+            require(owed.put(crossing(it.getCrossing()), entry) == null, "a crossing owed twice");
+        }
+        var accepted = new TreeMap<Crossing, HandoverRecords.Accepted>();
+        for (var it : record.getAcceptedList()) {
+            require(it.hasCrossing() && it.hasFrom(), "an arrival with a part missing");
+            var entry = new HandoverRecords.Accepted(bubble(it.getFrom()), it.getEpoch(), it.getSlot());
+            require(accepted.put(crossing(it.getCrossing()), entry) == null, "a crossing accepted twice");
+        }
+        var got = new TreeMap<UUID, Slots>();
+        for (var it : record.getGotList()) {
+            require(it.hasFrom() && it.hasSlots(), "slots with a part missing");
+            require(got.put(bubble(it.getFrom()), slots(it.getSlots())) == null, "two streams from one region");
+        }
+        var given = new TreeMap<UUID, Long>();
+        for (var it : record.getGivenList()) {
+            require(it.hasTo(), "slots given to no region");
+            require(given.put(bubble(it.getTo()), it.getCount()) == null, "two streams to one region");
+        }
+        var died = new TreeSet<String>(record.getDiedList());
+        require(died.size() == record.getDiedCount(), "a death twice");
+        return new HandoverRecords(owed, accepted, got, given, died);
+    }
+
+    private static CrossingRecord crossing(Crossing crossing) {
+        return CrossingRecord.newBuilder().setEntityId(crossing.entityId()).setNumber(crossing.number()).build();
+    }
+
+    private static Crossing crossing(CrossingRecord record) {
+        return new Crossing(record.getEntityId(), record.getNumber());
+    }
+
+    private static OwedRecord owed(Crossing crossing, HandoverRecords.Owed owed) {
+        var record = OwedRecord.newBuilder()
+                               .setCrossing(crossing(crossing))
+                               .setTo(bubble(owed.to()))
+                               .setSlot(owed.slot())
+                               .setDead(owed.dead());
+        if (owed.state() != null) {
+            record.setState(state(owed.state()));
+        }
+        return record.build();
+    }
+
+    private static SlotsRecord slots(Slots slots) {
+        var record = SlotsRecord.newBuilder().setEpoch(slots.epoch()).setUpTo(slots.upTo());
+        slots.beyond()
+             .forEach((first, last) -> record.addBeyond(SlotRunRecord.newBuilder().setFirst(first).setLast(last)));
+        return record.build();
+    }
+
+    private static Slots slots(SlotsRecord record) {
+        var beyond = new TreeMap<Long, Long>();
+        for (var run : record.getBeyondList()) {
+            require(beyond.isEmpty() || run.getFirst() > beyond.lastKey(), "runs of slots out of order");
+            beyond.put(run.getFirst(), run.getLast());
+        }
+        return new Slots(record.getEpoch(), record.getUpTo(), beyond);
+    }
+
+    private static HandoverRecord handover(Handover handover) {
+        var record = HandoverRecord.newBuilder()
+                                   .setFrom(bubble(handover.from()))
+                                   .setEpoch(handover.epoch())
+                                   .setTo(bubble(handover.to()))
+                                   .setSlot(handover.slot())
+                                   .setCrossing(crossing(handover.crossing()))
+                                   .setDead(handover.dead());
+        if (handover.state() != null) {
+            record.setState(state(handover.state()));
+        }
+        return record.build();
+    }
+
+    private static Handover handover(HandoverRecord record) {
+        require(record.hasFrom() && record.hasTo() && record.hasCrossing(), "a handover with a part missing");
+        return new Handover(bubble(record.getFrom()), record.getEpoch(), bubble(record.getTo()), record.getSlot(),
+                            crossing(record.getCrossing()), record.hasState() ? state(record.getState()) : null,
+                            record.getDead());
+    }
+
+    private static SummaryRecord summary(Summary summary) {
+        var record = SummaryRecord.newBuilder()
+                                  .setNode(digest(summary.image().node()))
+                                  .setRun(summary.image().run())
+                                  .setName(backup(summary.image().name()))
+                                  .setFrom(bubble(summary.from()))
+                                  .setEpoch(summary.epoch())
+                                  .setTo(bubble(summary.to()))
+                                  .setGiven(summary.given())
+                                  .addAllOwedSlots(summary.owedSlots());
+        summary.owed().forEach(c -> record.addOwed(crossing(c)));
+        if (summary.got() != null) {
+            record.setGot(slots(summary.got()));
+        }
+        summary.accepted().forEach(c -> record.addAccepted(crossing(c)));
+        return record.build();
+    }
+
+    private static Summaries summaries(SummariesRecord record) {
+        return new Summaries(record.getSummariesList().stream().map(OwnershipCodec::summary).toList(),
+                             record.getRememberedList()
+                                   .stream()
+                                   .map(OwnershipCodec::bubble)
+                                   .collect(Collectors.toCollection(TreeSet::new)));
+    }
+
+    private static Summary summary(SummaryRecord record) {
+        require(record.hasNode() && record.hasName() && record.hasFrom() && record.hasTo(),
+                "a summary with a part missing");
+        var slots = new TreeSet<Long>(record.getOwedSlotsList());
+        var owed = record.getOwedList()
+                         .stream()
+                         .map(OwnershipCodec::crossing)
+                         .collect(Collectors.toCollection(TreeSet::new));
+        require(record.getGiven() >= 0, "fewer than no slots given");
+        require(slots.size() == record.getOwedSlotsCount() && owed.size() == record.getOwedCount()
+                && slots.size() == owed.size(), "the owed slots and the owed handovers are not one for one");
+        require(slots.isEmpty() || slots.first() >= 1 && slots.last() <= record.getGiven(),
+                "an owed slot that was not given");
+        return new Summary(new BaseName(digest(record.getNode()), record.getRun(), backup(record.getName())),
+                           bubble(record.getFrom()), record.getEpoch(), bubble(record.getTo()), record.getGiven(),
+                           slots, owed, record.hasGot() ? slots(record.getGot()) : null,
+                           record.getAcceptedList()
+                                 .stream()
+                                 .map(OwnershipCodec::crossing)
+                                 .collect(Collectors.toCollection(TreeSet::new)));
     }
 
     /** The bytes of a state message: what a source sends to the owner, beside the log. */
