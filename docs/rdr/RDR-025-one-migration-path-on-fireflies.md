@@ -797,18 +797,29 @@ complete runs. In the classes here they change the following:
   confirmed backup only. Other tests from the review of RDR-027: a keeper that
   comes back is asked at once and is named again only after a fresh answer; when
   a keeper's run ends before the confirmation, the earlier base is unchanged.
-- *How much a keeper holds* is open. While the log confirms nothing, a node goes
-  on making a backup a second, its keepers answer for each, and none may go. So
-  a keeper of a busy node holds one more full backup each second until its
-  memory is gone, and neither this document nor RDR-027 has a bound. The
-  candidate, proposed here and not modelled: a node sends a keeper no new backup
-  while a fixed number of those that it has sent there are not yet replaced by a
-  confirmed one. It names another member then if the keeper's answers are
-  missing. If the answers came and only the confirmations are missing, the log
-  is slow, and the node makes no new backup for the while. The last confirmed
-  backup then gets older, as it does anyway while nothing is confirmed, and the
-  node reports its age. The reviewed plan for the first code has four, as a
-  setting. The owner has not decided it. The review of the plan also proposes
+- *How much a keeper holds.* While the log confirms nothing, a node goes on
+  making a backup a second, its keepers answer for each, and none may go.
+  Without a bound a keeper of a busy node would hold one more full backup each
+  second until its memory is gone. The owner decided the bound on 2027-01-01
+  (UTC), with four as a setting. A keeper is silent when it has left a backup
+  unanswered for two intervals and has answered nothing of the node's since. The
+  next backup names keepers that are not silent. If there are too few of those,
+  the node adds the silent one that it sent something to longest ago. A keeper
+  that was sent four backups of a node's run that are not confirmed gets one
+  more only with a partner with which it has none; otherwise the newest that the
+  two have is sent again, also to a later run of theirs, whose answer then
+  counts. While a complete backup only waits for the log, nothing is sent again
+  and a full keeper gets nothing new. So a keeper holds at most the confirmed
+  backup of the run, four more, and one for each further partner, however often
+  nodes start again and however far the node is behind the log. If for a time
+  the log had only one other node, it can be one more. The node itself holds a
+  copy of each of its unconfirmed backups: with n other nodes and two keepers at
+  most n(n + 2) / 2. If fewer nodes can be reached than the log asks for as
+  keepers, the node waits, and reports the age of its last confirmed backup.
+  While connections keep failing, that age can reach tens of seconds even while
+  two other nodes can be reached at any moment, since these change (at most 43 s
+  in some 70,000 simulated courses). RDR-027 has the same bound under "How many
+  unconfirmed images a keeper is sent". The review of the plan also proposes
   that the keepers may drop the unconfirmed backups of a run that is over, since
   these can never be confirmed. That is not in force. It relaxes the rule above,
   by which only a newer confirmation lets a backup go, and would need a sentence
@@ -2674,10 +2685,12 @@ ask the log to stop the region once three things hold:
   run that is named, the log refuses the stop.
 - It has found no copy of its own.
 - Every other node with an open run has answered, in that run, that it has no
-  copy. Another new host of the same dead node may have fetched one. The host
-  asks the nodes that the maps name and not those of its view, or the log would
-  refuse again and again. A padding member is no keeper, and it has to answer
-  like any other node.
+  copy. Another new host of the same dead node may have fetched one. Such a host
+  keeps the fetched backup whole for as long as its maps name that run, also
+  when its own regions no longer need it, and answers with it. Its copy does not
+  make it a keeper. The host asks the nodes that the maps name and not those of
+  its view, or the log would refuse again and again. A padding member is no
+  keeper, and it has to answer like any other node.
 
 A node that does not answer is put out in the end, and then no longer counts.
 The entry names the region, its epoch, its base and the runs that answered. The
@@ -7824,3 +7837,12 @@ because the owner decides on them.
   without a backup runs on the confirmation alone. The page on a node that
   never opens a run is cited by the sum of its corrected text, in which one
   line on the cost changed. No code changes with it.
+- 2027-01-01 (UTC): Amended for the owner's decision of that day on how much a
+  keeper holds: four unconfirmed backups for each keeper as a setting, a silent
+  keeper passed over and tried again, the same backup sent again to a full
+  keeper and to a later run of it, and one more only with a partner with which
+  it has none. A new host that has fetched a dead node's backup keeps it whole
+  while its maps name that run and answers with it. The rule is the model
+  author's, changed four times under review by courses that two reviewers and
+  the author ran; the code is in the pull request for the keepers of a direct
+  world.
