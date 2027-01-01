@@ -9,7 +9,8 @@ import java.util.Objects;
  * The sender keeps the backup of this name, of the receiver's run.
  *
  * @param keeperRun in a direct world, the sender's run: the backup is gone with that run, and before that once the log
- *                  has confirmed a newer one or the maps name the run of its node no more. Else 0
+ *                  has confirmed a newer one and no base names this one, or once the run that it is of is closed and the
+ *                  maps name it no more. Else 0
  */
 public record BackupKept(long run, BackupName name, long keeperRun) implements NodeMessage {
 

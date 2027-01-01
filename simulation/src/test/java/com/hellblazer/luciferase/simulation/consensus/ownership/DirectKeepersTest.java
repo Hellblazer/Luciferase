@@ -1091,7 +1091,7 @@ class DirectKeepersTest {
     }
 
     @Test
-    void withoutTwoThatAnswerTheBackupNamesTheSamePairAsBefore() {
+    void withoutTwoThatAnswerTheSilentOneThatWasSentToLongestAgoIsTriedAgain() {
         start(B, C, D);
         var k = ranked(B, C, D);
         mute.add(k.get(1));
@@ -1103,8 +1103,29 @@ class DirectKeepersTest {
         for (int i = 0; i < 2; i++) {
             later(A);
         }
-        clock.advance(BackupTimes.DEFAULT.interval().toMillis());
-        assertEquals(Set.of(k.get(0), k.get(2)), targets(make(A)), "not the first two of the order");
+        assertEquals(Set.of(k.get(0), k.get(1)), targets(later(A)), "all are silent, and the second has waited longest");
+        assertEquals(Set.of(k.get(0), k.get(2)), targets(later(A)), "then the third has");
+    }
+
+    /**
+     * Two pairs in turn until all four keepers have four. The log puts the fourth out: only the third has room, and the
+     * newest that could be confirmed is sent to the first two again. The third was sent something before that.
+     */
+    @Test
+    void aRepeatCountsAsTheLastThingThatAKeeperWasSent() {
+        start(B, C, D, E);
+        var k = ranked(B, C, D, E);
+        mute.addAll(k);
+        send(A);
+        for (int i = 0; i < 7; i++) {
+            later(A);
+        }
+        evict(k.get(3));
+        for (int i = 0; i < 2; i++) {
+            assertEquals(Set.of(k.get(0), k.get(1)), targets(later(A)), "a repeat");
+        }
+        restart(k.get(0));
+        assertEquals(Set.of(k.get(0), k.get(2)), targets(later(A)), "the third has waited longer than the second");
     }
 
     @Test
@@ -1371,11 +1392,12 @@ class DirectKeepersTest {
         var k = ranked(B, C, D);
         mute.addAll(k);
         send(A);
-        for (int i = 0; i < 3; i++) {
-            later(A); // to the same pair, since no two answer
+        for (int i = 0; i < 4; i++) {
+            later(A); // the three pairs in turn, until two of the keepers have four
         }
+        assertEquals(List.of(4, 4, 2), k.stream().map(m -> node(A).backups.outstanding(m, maps)).toList());
         var next = later(A);
-        assertEquals(4, tickOf(next));
+        assertEquals(5, tickOf(next), "the newest again");
         assertEquals(Set.of(k.get(0), k.get(1)), targets(next), "not a new one to the third alone");
     }
 
@@ -1394,6 +1416,46 @@ class DirectKeepersTest {
             assertEquals(4, tickOf(later(A)), "a repeat");
         }
         assertTrue(a.backups.silent(C, maps));
+    }
+
+    /**
+     * A stall that the bound leaves: a keeper that joins only once the one that answers is full changes nothing, until
+     * the log puts the silent one out.
+     */
+    @Test
+    void aThirdMemberThatJoinsOnlyWhenTheAnsweringKeeperIsFullRestoresNothing() {
+        start(B, C);
+        mute.add(C);
+        send(A);
+        for (int i = 0; i < 5; i++) {
+            later(A);
+        }
+        join(D);
+        var repeated = later(A);
+        assertEquals(4, tickOf(repeated));
+        assertEquals(Set.of(C), targets(repeated), "the third has room, and one is not enough");
+        evict(C);
+        assertEquals(Set.of(B, D), targets(later(A)));
+    }
+
+    /** The same with a third that was out of view for a while; here it ends when the silent keeper answers. */
+    @Test
+    void aThirdMemberThatIsSeenAgainOnlyWhenTheAnsweringKeeperIsFullRestoresNothing() {
+        start(B, C, D);
+        view.remove(D);
+        mute.add(C);
+        send(A);
+        for (int i = 0; i < 5; i++) {
+            later(A); // out of view for six intervals
+        }
+        view.add(D);
+        var repeated = later(A);
+        assertEquals(4, tickOf(repeated));
+        assertEquals(Set.of(C), targets(repeated));
+        mute.remove(C);
+        later(A);
+        submit(A);
+        assertEquals(4, maps.ownership().confirmed(A, RUN_A).orElseThrow().tick());
     }
 
     // Messages.

@@ -13,7 +13,6 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -32,11 +31,19 @@ import java.util.stream.Stream;
  * return what is to be sent.
  * <p>
  * A new backup names two keepers in rendezvous order, passing over one that is silent: one that has left a backup
- * unanswered for two intervals and has answered nothing of this node's in that time. A keeper gets no new backup while
- * {@link #UNCONFIRMED} that it was sent are not confirmed and could still be, and while that leaves the node without
- * keepers it sends the newest that could be confirmed again to those that have not answered it. The sender applies
- * this bound: while no run ends and none opens, a keeper so holds no more than the confirmed backup of a node and that
- * many others. A keeper bounds only what comes of a run that its maps do not have yet.
+ * unanswered for two intervals and has answered nothing of this node's in that time. With too few that are not silent,
+ * the silent one that was sent something longest ago is named too, so that each is tried again. A keeper gets no new
+ * backup while {@link #UNCONFIRMED} that it was sent are not confirmed and could still be, and while that leaves the
+ * node without keepers it sends the newest that could be confirmed again to those that have not answered it. The sender
+ * applies this bound: while no run ends and none opens, and the keeper has applied the log as far as the sender has, a
+ * keeper so holds no more than the confirmed backup of a node and that many others. A keeper bounds only what comes of
+ * a run that its maps do not have yet.
+ * <p>
+ * The bound leaves cases in which nothing new is confirmed until a silent keeper answers or the log puts it out. A
+ * member that joins, or is seen again, only once the keeper that answers is full changes nothing: a new backup needs
+ * two with room, and what is sent again is for the silent one. And where two keepers are full of backups that name a
+ * third that cannot be reached, what is sent again is the newest, which lacks only the third, also when an older one
+ * lacks only a member that could answer.
  * <p>
  * A keeper drops a backup when the log has confirmed a newer one and no base of the maps names it, and all that it has
  * of a closed run when the maps name that run no more. The sender drops its own copy when the log has confirmed a
@@ -79,8 +86,14 @@ public final class DirectBackups {
     private record Own(Backup backup, long made, Map<Digest, Long> sent, Map<Digest, Long> answered) {
     }
 
-    /** What a keeper has not answered: its run, and since when, with no answer from it after that. */
-    private record Unanswered(long run, long since) {
+    /**
+     * What a keeper has not answered.
+     *
+     * @param run   its run
+     * @param since when it was sent the first of what it has answered nothing of
+     * @param last  when it was sent something last, a backup sent again included
+     */
+    private record Unanswered(long run, long since, long last) {
     }
 
     /**
@@ -216,24 +229,24 @@ public final class DirectBackups {
     }
 
     /**
-     * Of these, in rendezvous order: the first that are not silent; if there are not so many, the keepers of the last
-     * backup, if all of them are among these; else those that are not silent and then others.
+     * Of these, in rendezvous order, the first that are not silent; if there are not so many, all of those and then the
+     * silent ones that were sent something longest ago.
      */
     private List<Digest> pick(List<Digest> from, int wanted, OwnershipMaps maps) {
         var answering = from.stream().filter(k -> !silent(k, maps)).toList();
         if (answering.size() >= wanted) {
             return answering.subList(0, wanted);
         }
-        if (sentTo.size() == wanted && new HashSet<>(from).containsAll(sentTo.keySet())) {
-            return from.stream().filter(sentTo::containsKey).toList();
-        }
-        return Stream.concat(answering.stream(), from.stream().filter(k -> !answering.contains(k)))
-                     .limit(wanted)
-                     .toList();
+        long now = clock.nanoTime();
+        var tried = from.stream()
+                        .filter(k -> !answering.contains(k))
+                        .sorted(Comparator.comparingLong((Digest k) -> now - unanswered.get(k).last()).reversed());
+        return Stream.concat(answering.stream(), tried).limit(wanted).toList();
     }
 
     private void awaits(Digest keeper, long keeperRun, long now) {
-        unanswered.merge(keeper, new Unanswered(keeperRun, now), (was, is) -> was.run() == is.run() ? was : is);
+        unanswered.merge(keeper, new Unanswered(keeperRun, now, now),
+                         (was, is) -> was.run() == is.run() ? new Unanswered(is.run(), was.since(), is.last()) : is);
     }
 
     /** Whether the keeper has left what it was sent unanswered for so long that a new backup passes over it. */
