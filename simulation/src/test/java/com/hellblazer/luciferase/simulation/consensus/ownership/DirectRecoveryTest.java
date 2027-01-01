@@ -516,6 +516,28 @@ class DirectRecoveryTest {
         assertTrue(ask(h).isPresent());
     }
 
+    /**
+     * The same after a stop that the log took: if the operator starts the region again on the node that had asked for the
+     * stop, it asks the others anew, one of which may have come by a copy. What they said before would have the region
+     * stopped again at once.
+     */
+    @Test
+    void aRegionThatIsStartedAgainWhereItWasStoppedIsAskedForAnew() {
+        var h = withTheKeepersGone();
+        says(h, 0);
+        says(h, 5);
+        assertEquals(List.of(), h.submit(2, ask(h).orElseThrow()).regionsSkipped());
+        h.readAll();
+        assertTrue(hosting(h, B).isStopped());
+        h.startAgain(B, 2);
+
+        assertEquals(Optional.empty(), ask(h), "what the others said before the stop is gone");
+        says(h, 0);
+        assertEquals(Optional.empty(), ask(h), "node 5 may have a copy by now");
+        says(h, 5);
+        assertTrue(ask(h).isPresent());
+    }
+
     /** A request goes with its region: another node has it before the log has seen the request. */
     @Test
     void aRequestForARegionThatHasGoneToAnotherNodeIsOver() {

@@ -26,7 +26,7 @@ import java.util.function.Predicate;
  * <p>
  * <b>One request, and its answer.</b> From the request until the node has read what the log decided, it does not restore
  * the region ({@link #asked}), so that no region runs that the log may stop. The same request is handed out until then,
- * so that one that got lost on the way is made up for. After a refusal all have to be asked again.
+ * so that one that got lost on the way is made up for. Once it is decided, either way, all have to be asked again.
  * <p>
  * Not thread-safe.
  */
@@ -110,7 +110,8 @@ public final class RegionRecovery {
 
     /**
      * The node applied a batch, or took a checkpoint. A request that the log refused is over, and what was said of its
-     * backup with it; so is one whose region is no longer as it was then; and the end of the node's run ends all.
+     * backup with it; so is one whose region is no longer as it was then, above all one that the log took: an operator may
+     * start the region again on this same node. The end of the node's run ends all.
      *
      * @param result what came of the batch
      * @param maps   the node's, with the batch applied
@@ -129,9 +130,15 @@ public final class RegionRecovery {
             }
         }
         // One that is stopped, or has gone to another node, is not among the regions of this run.
-        asked.values()
-             .removeIf(stop -> !maps.placement().hostedBy(self, run).contains(stop.region())
-                               || maps.placement().hosting(stop.region()).orElseThrow().epoch() != stop.epoch());
+        // What was said is over with it: after a restart another node may have the copy, or the operator has brought one.
+        asked.values().removeIf(stop -> {
+            var over = !maps.placement().hostedBy(self, run).contains(stop.region())
+                       || maps.placement().hosting(stop.region()).orElseThrow().epoch() != stop.epoch();
+            if (over) {
+                without.remove(stop.base());
+            }
+            return over;
+        });
         without.keySet().removeIf(base -> !maps.names(base.node(), base.run()));
     }
 
