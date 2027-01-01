@@ -488,6 +488,19 @@ class MeshSolidsTest {
     }
 
     /**
+     * Two corners of open sides are alike where on each axis they are within the wider of their two tolerances, which
+     * may be the one's on one axis and the other's on the next: then neither is within the other's own. This noisy house
+     * lists 480 pairs; searched for only within each corner's own tolerance it lists 477.
+     */
+    @Test
+    void aPairAlikeOnlyByBothItsTolerancesIsFound() {
+        var data = SolidFixtures.noisyHouse(2, 3L, 4, 0).mesh();
+        var budget = Budget.forTriangles(data.getTriangleCount());
+        assertThat(MeshSolids.of(data, budget).fallback()).isEqualTo(MeshSolids.Fallback.NONE);
+        assertThat(budget.listed(Budget.Listed.PAIRS)).isEqualTo(480);
+    }
+
+    /**
      * A corner may cut a side by the rounding of the side's ends, which can be more than its own: a side is searched
      * about by that too. This noisy house has 14 solids; searched about by the corners' tolerances alone it has 15.
      */
@@ -499,24 +512,68 @@ class MeshSolidsTest {
     }
 
     /**
-     * The index gives corners a little farther off than the widest tolerance, since two corners' boxes are each drawn
-     * out by their own; those are not charged for. Two triangles with a corner of each two and a half times the tolerance
-     * apart, which the index gives, cost as many steps as with them three and a half times as far, which it does not.
+     * The search for alike corners goes about a corner of wide tolerance by what that exceeds the narrowest by, so it is
+     * given corners up to about twice the widest tolerance off. Only those within the widest are charged for: two wide
+     * corners cost as many steps one and a half tolerances apart, where the index gives them, as two apart.
      */
     @Test
     void aCornerFartherThanTheWidestToleranceIsNotChargedFor() {
-        var tolerance = 2 * (double) Math.ulp(1f);
-        assertThat(stepsForTwoTrianglesApart(2.5 * tolerance)).isEqualTo(stepsForTwoTrianglesApart(3.5 * tolerance));
+        var tolerance = 2 * (double) Math.ulp(1024f);
+        assertThat(stepsForWideCornersApart(1.5 * tolerance)).isEqualTo(stepsForWideCornersApart(2 * tolerance));
     }
 
-    private static long stepsForTwoTrianglesApart(double gap) {
+    /** Two triangles far from the origin, a corner of each {@code gap} apart, and one near it, which is narrow. */
+    private static long stepsForWideCornersApart(double gap) {
         var mesh = new Mesh();
-        mesh.triangle(mesh.corner(1, 1, 1), mesh.corner(1.25, 1, 1), mesh.corner(1, 1.25, 1));
-        var x = 1.25 + gap;
-        mesh.triangle(mesh.corner(x, 1, 1), mesh.corner(x + .25, 1, 1.25), mesh.corner(x, 1, 1.25));
-        var budget = Budget.forTriangles(2);
+        mesh.triangle(mesh.corner(1024, 1024, 1024), mesh.corner(1280, 1024, 1024), mesh.corner(1024, 1280, 1024));
+        var x = 1280 + gap;
+        mesh.triangle(mesh.corner(x, 1024, 1024), mesh.corner(x + 256, 1024, 1280), mesh.corner(x, 1024, 1280));
+        mesh.triangle(mesh.corner(.125, .125, .125), mesh.corner(.25, .125, .125), mesh.corner(.125, .25, .125));
+        var budget = Budget.forTriangles(3);
         assertThat(MeshSolids.of(mesh.data(), budget).fallback()).isEqualTo(MeshSolids.Fallback.NONE);
         return budget.steps();
+    }
+
+    /**
+     * A corner inside a sheet is searched for as a point, and found by a corner of an open side that comes before it
+     * only from its own side of the search: the pair is listed from there.
+     */
+    @Test
+    void aPairIsListedThatOnlyTheLaterOfItsTwoFinds() {
+        var mesh = new Mesh();
+        int c = mesh.corner(1, 1, 1), e = mesh.corner(2, 1, 1), n = mesh.corner(1, 2, 1);
+        int w = mesh.corner(0, 1, 1), s = mesh.corner(1, 0, 1);
+        mesh.triangle(c, e, n);
+        mesh.triangle(c, n, w);
+        mesh.triangle(c, w, s);
+        mesh.triangle(c, s, e);
+        var x = 1 - (double) Math.ulp(.5f);
+        mesh.triangle(mesh.corner(x, 1, 1), mesh.corner(x, 1.25, 2), mesh.corner(x - .25, 1, 2));
+        var budget = Budget.forTriangles(5);
+        assertThat(MeshSolids.of(mesh.data(), budget).fallback()).isEqualTo(MeshSolids.Fallback.NONE);
+        assertThat(budget.listed(Budget.Listed.PAIRS)).isEqualTo(1);
+    }
+
+    /**
+     * Every triangle on one side: what the side holds is gone through once, and costs what is charged for it, however
+     * many other sides there are. A map kept from that side and cleared for each of the others took 88 s to give up on
+     * this mesh, against 10 s.
+     */
+    @Test
+    @Tag("performance")
+    @Timeout(value = 120, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+    void aFanOnOneSideGivesUpInTimeItsBudgetAllows() {
+        var mesh = new TriangleMeshData();
+        mesh.addVertex(new Point3f(0, 0, 0));
+        mesh.addVertex(new Point3f(0, 1, 0));
+        var n = 40_000;
+        for (var i = 0; i < n; i++) {
+            mesh.addVertex(new Point3f((float) Math.cos(i * 6.28 / n), .5f, (float) Math.sin(i * 6.28 / n)));
+            mesh.addTriangle(0, 1, 2 + i);
+        }
+        var start = System.nanoTime();
+        assertThat(MeshSolids.of(mesh).fallback()).isEqualTo(MeshSolids.Fallback.OVER_BUDGET);
+        assertThat((System.nanoTime() - start) / 1e9).as("seconds").isLessThan(30);
     }
 
     /** A box with nothing in it, its corners crossed, is met by nothing and stops nothing else from being found. */

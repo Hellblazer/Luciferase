@@ -437,19 +437,22 @@ final class Cells {
             var patches = patches(set, sides);
             var shut = new boolean[patches.groups.size()];
             Arrays.fill(shut, true);
-            var sum = new HashMap<Integer, Integer>();
+            // by patch, what goes one way along the side in hand less what goes the other; nothing between sides. An
+            // array, so that a side costs what is on it and no more, whatever another side held
+            var sum = new int[shut.length];
             for (var e = 0; e < sides.count(); e++) {
-                sum.clear();
+                budget.steps(sides.many(e));
                 for (var x = sides.from(e); x < sides.to(e); x++) {
                     var i = sides.ring(x);
-                    sum.merge(patches.patch[i], sides.way(x) * patches.lie[i], Integer::sum);
+                    sum[patches.patch[i]] += sides.way(x) * patches.lie[i];
                 }
-                budget.steps(sides.many(e));
-                sum.forEach((p, total) -> {
-                    if (total != 0) {
+                for (var x = sides.from(e); x < sides.to(e); x++) {
+                    var p = patches.patch[sides.ring(x)];
+                    if (sum[p] != 0) {
                         shut[p] = false;
+                        sum[p] = 0;
                     }
-                });
+                }
             }
             var taken = new IntList();
             var left = new IntList();
@@ -801,10 +804,10 @@ final class Cells {
             rank[order[i]] = i;
         }
         var index = new Boxes(low, high);
-        cluster(set, order, rim, most, index);
+        cluster(set, order, rim, most);
         renameCuts();
         if (cutting) {
-            cutSides(set, order, rim, most, index, rank);
+            cutSides(set, order, rim, index, rank);
         }
     }
 
@@ -874,23 +877,69 @@ final class Cells {
         return true;
     }
 
+    /** Whether the box from {@code low} to {@code high} meets or touches the one from {@code from} to {@code to}. */
+    private static boolean overlap(double[] low, double[] high, double[] from, double[] to) {
+        for (var k = 0; k < 3; k++) {
+            if (low[k] > to[k] || high[k] < from[k]) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     /** Make one corner of corners that are alike, nearest first. */
-    private void cluster(int[] set, int[] order, BitSet rim, double[] most, Boxes index) {
+    private void cluster(int[] set, int[] order, BitSet rim, double[] most) {
+        // Two corners are alike only where one is on the rim, and on each axis within the wider of their tolerances. So a
+        // rim corner is put in a tree with its tolerance about it, and searched for with what that exceeds the narrowest
+        // tolerance of the rim by, which is nothing where all are alike; the others are points, and are searched for as
+        // points. Every pair is then found from one of its two at the least
+        var narrowest = new double[] { Double.MAX_VALUE, Double.MAX_VALUE, Double.MAX_VALUE };
+        for (var c : order) {
+            for (var k = 0; k < 3 && rim.get(c); k++) {
+                narrowest[k] = Math.min(narrowest[k], tolerance[c][k]);
+            }
+        }
+        var low = new double[order.length][];
+        var high = new double[order.length][];
+        var from = new double[order.length][];
+        var to = new double[order.length][];
+        for (var i = 0; i < order.length; i++) {
+            var p = corners.at(order[i]);
+            if (!rim.get(order[i])) {
+                low[i] = high[i] = from[i] = to[i] = p;
+                continue;
+            }
+            var t = tolerance[order[i]];
+            low[i] = new double[3];
+            high[i] = new double[3];
+            from[i] = new double[3];
+            to[i] = new double[3];
+            for (var k = 0; k < 3; k++) {
+                var wider = Math.nextUp(t[k] - narrowest[k]);
+                low[i][k] = Math.nextDown(p[k] - t[k]);
+                high[i][k] = Math.nextUp(p[k] + t[k]);
+                from[i][k] = Math.nextDown(p[k] - wider);
+                to[i][k] = Math.nextUp(p[k] + wider);
+            }
+        }
+        var index = new Boxes(low, high);
         var near = new ArrayList<Near>();
         for (var i = 0; i < order.length; i++) {
             var p = corners.at(order[i]);
-            var t = tolerance[order[i]];
-            var from = new double[] { p[0] - t[0], p[1] - t[1], p[2] - t[2] };
-            var to = new double[] { p[0] + t[0], p[1] + t[1], p[2] + t[2] };
             var self = i;
-            index.meeting(from, to, j -> {
+            index.meeting(from[i], to[i], j -> {
                 // charged for a corner within the widest tolerance of any, which is all that could be charged for
                 if (within(corners.at(order[j]), p, most)) {
                     budget.step();
                 }
-                if (j > self && alike(order[self], order[j], rim)) {
+                // one found from both is listed by the first of the two
+                if (j == self || j < self && overlap(low[self], high[self], from[j], to[j])) {
+                    return;
+                }
+                int a = order[Math.min(self, j)], b = order[Math.max(self, j)];
+                if (alike(a, b, rim)) {
                     budget.list(Budget.Listed.PAIRS, near.size() + 1L);
-                    near.add(new Near(Tris.distance2(p, corners.at(order[j])), order[self], order[j]));
+                    near.add(new Near(Tris.distance2(corners.at(a), corners.at(b)), a, b));
                 }
             });
         }
@@ -946,7 +995,7 @@ final class Cells {
      * Cut the sides that corners lie on. A corner on the rim may cut any side; any corner may cut a side that one
      * triangle has.
      */
-    private void cutSides(int[] set, int[] order, BitSet rim, double[] most, Boxes index, int[] rank) {
+    private void cutSides(int[] set, int[] order, BitSet rim, Boxes index, int[] rank) {
         var ofRim = new BitSet();
         rim.stream().forEach(c -> ofRim.set(rep[c]));
         var sides = new Sides(rings(set), ring);
@@ -959,12 +1008,12 @@ final class Cells {
             }
         }
         for (var key : all) {
-            cutSide(key, open.contains(key), order, ofRim, most, index, rank);
+            cutSide(key, open.contains(key), order, ofRim, index, rank);
         }
         cutBetweenCuts(all);
     }
 
-    private void cutSide(long key, boolean free, int[] order, BitSet ofRim, double[] most, Boxes index, int[] rank) {
+    private void cutSide(long key, boolean free, int[] order, BitSet ofRim, Boxes index, int[] rank) {
         int a = Sides.low(key), b = Sides.high(key);
         double[] p = corners.at(a), q = corners.at(b);
         var side = Tris.minus(q, p);
