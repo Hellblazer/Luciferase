@@ -305,7 +305,7 @@ public final class RegionStates {
     }
 
     /** That backup, if it has been fetched. */
-    Optional<Backup> fetched(BaseName name) {
+    public Optional<Backup> fetched(BaseName name) {
         return fetched(name.node(), name.run()).stream().filter(b -> b.name().equals(name.name())).findFirst();
     }
 

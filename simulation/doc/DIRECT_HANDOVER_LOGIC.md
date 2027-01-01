@@ -111,6 +111,25 @@ backup and has reported from it, also before the restarted region runs.
 **A region that waits is in no new backup**, so its old keepers are not replaced: if they
 fail one after the other and then its host does, it is lost as well.
 
+**A region that needs the report of a lost, stopped region waits** until an operator starts
+that one again. Where nobody has the stopped one's backup, both stay as they are.
+
+**A node's backup goes in one call of at most 4 MiB.** One that is bigger is not sent, so
+that no backup of that node is confirmed until it is smaller. That stops confirmation for
+every region of the node, not only for the one that grew. Splitting a backup comes later.
+
+**A region that never reports** holds every region that waits for its report. The node code
+names two causes, and they are not equally final:
+
+- The confirmed backup that the region waits for lacks it. This is for good: with a copy of
+  the backup no stop is asked for the region, and every new host of it is given the same
+  backup.
+- One item of its report is too big for a message. This cannot happen without a fault in
+  the code: a new entity's identifier is at most 256 bytes and its content at most 4,096,
+  and the largest entity fits in a hand-over, a summary, a report and a backup
+  (`DirectEntitySizeTest`). If it does happen, a takeover of either region makes the report
+  anew, from a newer state or from the last confirmed backup. Until then both wait.
+
 **Nothing lives in a region before its first backup is confirmed.** Nothing runs, is born or
 is accepted there, and it is empty in that first backup. If its host fails before, the new
 host starts it empty, without reports, and under the same rule. A region that had no

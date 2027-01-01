@@ -412,7 +412,10 @@ public final class DirectBackups {
         return this.run != null && this.run == run ? confirmed : SubmitRule.Confirmed.NOTHING;
     }
 
-    /** The node's own copy of a backup of this run, held until the log has confirmed a newer one. */
+    /**
+     * The node's own copy of a backup of this run, held until the log has confirmed a newer one.
+     * {@link RegionHandovers#applied} needs it: the caller hands it this, by the name that the maps confirm.
+     */
     public Optional<Backup> own(long run, long tick) {
         return this.run != null && this.run == run ? Optional.ofNullable(own.get(tick)).map(Own::backup)
                                                    : Optional.empty();

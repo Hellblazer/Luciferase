@@ -534,7 +534,7 @@ public final class RegionHandovers {
     }
 
     /** Whether a restored region may be started: a whole report is here from every region that owes it one. */
-    boolean mayStart(UUID region, OwnershipMaps maps) {
+    public boolean mayStart(UUID region, OwnershipMaps maps) {
         var may = mayStart(region, maps, whole(region)::containsKey);
         if (!may) {
             say(region, maps);
@@ -576,7 +576,7 @@ public final class RegionHandovers {
      * @return who is in the region, or empty for a fault
      * @throws IllegalStateException the region may not start
      */
-    Optional<List<RegionState.Resident>> start(UUID region, OwnershipMaps maps) {
+    public Optional<List<RegionState.Resident>> start(UUID region, OwnershipMaps maps) {
         var held = regions.get(region);
         if (!mayStart(region, maps)) {
             throw new IllegalStateException("the region " + region + " may not start on " + self
@@ -824,7 +824,7 @@ public final class RegionHandovers {
     }
 
     /** Whether there are lists of the region here: it was never without a backup, or it has been restored. */
-    boolean hasLists(UUID region) {
+    public boolean hasLists(UUID region) {
         return regions.containsKey(region);
     }
 
