@@ -170,16 +170,7 @@ class DirectScheduleTest {
     @ParameterizedTest
     @ValueSource(longs = { 1, 2, 3, 4 })
     void theNodeCodeAgreesWithThePureLogicThroughTakeovers(long seed) {
-        random = new Random(seed);
-        takeovers = true;
-        real = new DirectHarness(NODES, PER_NODE, 4000, SHORT);
-        for (int n = 0; n < NODES; n++) {
-            runs.put(n, new ArrayList<>(List.of(real.node(n).run())));
-            backup(n);
-            confirm(n);
-        }
-        readAll();
-        compare("at the start");
+        withTakeovers(seed);
         for (int step = 0; step < STEPS; step++) {
             var what = step();
             compare("seed " + seed + ", step " + step + ": " + what);
@@ -195,6 +186,80 @@ class DirectScheduleTest {
         assertTrue(startedOwing >= 5, "regions that owed something as they started: " + startedOwing);
         assertTrue(reported >= 100, "reports delivered: " + reported);
         assertTrue(split >= 10, "bundles of reports that went in several messages: " + split);
+    }
+
+    /**
+     * A node is put out with one arrival confirmed and one still on the way to it, returns, and takes over its own
+     * regions from its earlier run. What its backup has is there again, and what was on the way arrives.
+     */
+    @Test
+    void aNodeThatWasPutOutReturnsAndTakesItsOwnRegionsBack() {
+        withTakeovers(1);
+        var stayer = bear(2);
+        var confirmed = bear(0);
+        var late = bear(0);
+        for (int n = 0; n < NODES; n++) {
+            backup(n);
+            confirm(n);
+        }
+        readAll();
+        handOver(0, confirmed, 2, "to the node that is put out");
+        send(0);
+        deliverAll();
+        backup(1);
+        confirm(1);
+        readAll();
+        handOver(0, late, 3, "not there yet");
+        send(0);
+        compare("before the node is put out");
+
+        evict(1);
+        down.add(1);
+        readAll();
+        deliverAll();
+        compare("while it is put out");
+        assertTrue(!real.records(0, DirectHarness.region(0)).owed().isEmpty(), "something is on the way to it");
+
+        comeBack(1);
+        takeOver(1, 0, Map.of(2, 1, 3, 1));
+        readAll();
+        compare("taken over");
+        restore(1);
+        compare("restored");
+        for (int n = 0; n < NODES; n++) {
+            reports(n);
+        }
+        deliverAll();
+        start(1);
+        compare("right after the start");
+
+        assertTrue(pure.get(1).runs(2) && pure.get(1).runs(3), "both regions run");
+        assertEquals(Set.of(id(stayer), id(confirmed)), real.node(1).store(DirectHarness.region(2)).keySet());
+        assertEquals(Set.of(), real.node(1).store(DirectHarness.region(3)).keySet());
+
+        send(0);
+        deliverAll();
+        compare("at the end");
+        assertEquals(Set.of(id(late)), real.node(1).store(DirectHarness.region(3)).keySet());
+    }
+
+    private void withTakeovers(long seed) {
+        random = new Random(seed);
+        takeovers = true;
+        real = new DirectHarness(NODES, PER_NODE, 4000, SHORT);
+        for (int n = 0; n < NODES; n++) {
+            runs.put(n, new ArrayList<>(List.of(real.node(n).run())));
+            backup(n);
+            confirm(n);
+        }
+        readAll();
+        compare("at the start");
+    }
+
+    private void deliverAll() {
+        while (!net.isEmpty()) {
+            deliver(false);
+        }
     }
 
     /**
@@ -452,16 +517,20 @@ class DirectScheduleTest {
                 for (var region : head.regionsOf(dead, run)) {
                     to.put(region, open.get(random.nextInt(open.size())));
                 }
-                var entry = new TakeOver(dead, run, to);
-                assertTrue(head.apply(entry), "the pure log takes " + entry);
-                log.add(entry);
-                real.submitTakeover(dead, runs.get(dead).get((int) (long) run), to);
+                takeOver(dead, run, to);
                 takenOver++;
                 ownRuns += to.containsValue(dead) ? 1 : 0;
                 return "the run " + run + " of node " + dead + " goes to " + to;
             }
         }
         return "nothing";
+    }
+
+    private void takeOver(int dead, long run, Map<Integer, Integer> to) {
+        var entry = new TakeOver(dead, run, to);
+        assertTrue(head.apply(entry), "the pure log takes " + entry);
+        log.add(entry);
+        real.submitTakeover(dead, runs.get(dead).get((int) run), to);
     }
 
     /** The node gets the backups that it wants from whoever keeps them. One keeper at least is there always. */
@@ -529,9 +598,7 @@ class DirectScheduleTest {
                 reports(n);
                 send(n);
             }
-            while (!net.isEmpty()) {
-                deliver(false);
-            }
+            deliverAll();
             for (int n = 0; n < NODES; n++) {
                 start(n);
                 compare(seed + ", round " + round + ", right after node " + n + " started");
@@ -542,9 +609,7 @@ class DirectScheduleTest {
             for (int n = 0; n < NODES; n++) {
                 summaries(n);
             }
-            while (!net.isEmpty()) {
-                deliver(false);
-            }
+            deliverAll();
             compare(seed + ", recovering, round " + round);
         }
         for (int n = 0; n < NODES; n++) {
