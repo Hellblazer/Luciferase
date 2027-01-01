@@ -20,6 +20,7 @@ import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.UUID;
 import java.util.function.Function;
+import java.util.function.Predicate;
 
 /**
  * The handovers of one node of a direct world (RDR-027, "Direct handover"): what each region that it runs has given away
@@ -55,8 +56,8 @@ import java.util.function.Function;
  * confirmed backup stays the old one. From its start it runs, also before its arrival is applied. It says nothing of
  * that old backup to the regions that it dealt with: its summaries begin with a confirmed backup of its new host's.
  * <p>
- * Not built yet: what has to come before the start of such a region, which is that every other region has reported what
- * it got from it, and what the reports take out, settle and add. Until then nothing starts one but a test.
+ * Not built yet: the reports of the other regions and what they take out, settle and add before the start of such a
+ * region ({@link #mayStart} knows who has to report). Until then nothing starts one but a test.
  * <p>
  * For later increments:
  * <ul>
@@ -140,8 +141,10 @@ public final class RegionHandovers {
      * confirmed, the one that it restored the region from.
      *
      * @param epoch the region's in that backup
+     * @param bases the backup's ({@link Backup#bases}): which backup of each region its maker knew to be the last
      */
-    private record Base(BaseName name, long epoch, Map<String, Long> numbers, HandoverRecords records) {
+    private record Base(BaseName name, long epoch, Map<String, Long> numbers, HandoverRecords records,
+                        Map<UUID, BaseName> bases) {
     }
 
     private static final class Region {
@@ -246,9 +249,10 @@ public final class RegionHandovers {
                                 .filter(name -> name.node().equals(self) && name.run() == run);
             if (confirmed.isPresent() && (region.base == null || !region.base.name().equals(confirmed.get()))) {
                 region.base = backups.apply(confirmed.get())
-                                     .flatMap(backup -> backup.region(region.id, region.epoch))
-                                     .map(state -> new Base(confirmed.get(), region.epoch, numbers(state),
-                                                            state.handovers()))
+                                     .flatMap(backup -> backup.region(region.id, region.epoch)
+                                                              .map(state -> new Base(confirmed.get(), region.epoch,
+                                                                                     numbers(state), state.handovers(),
+                                                                                     backup.bases())))
                                      .orElse(null);
             }
         }
@@ -282,15 +286,15 @@ public final class RegionHandovers {
                 continue;
             }
             var name = new BaseName(wait.from(), wait.run(), wait.backup());
-            fetched.apply(name).flatMap(backup -> backup.region(id, wait.epoch())).ifPresent(state -> {
-                regions.put(id, restoredFrom(id, hosting.epoch(), name, state));
+            fetched.apply(name).ifPresent(backup -> backup.region(id, wait.epoch()).ifPresent(state -> {
+                regions.put(id, restoredFrom(id, hosting.epoch(), name, state, backup.bases()));
                 restored.add(id);
-            });
+            }));
         }
         return restored;
     }
 
-    private Region restoredFrom(UUID id, long epoch, BaseName name, RegionState state) {
+    private Region restoredFrom(UUID id, long epoch, BaseName name, RegionState state, Map<UUID, BaseName> bases) {
         var region = new Region(id, epoch);
         var records = state.handovers();
         region.numbers.putAll(numbers(state));
@@ -299,7 +303,7 @@ public final class RegionHandovers {
         region.got.putAll(records.got());
         region.given.putAll(records.given());
         region.died.addAll(records.died());
-        region.base = new Base(name, state.epoch(), numbers(state), records);
+        region.base = new Base(name, state.epoch(), numbers(state), records, bases);
         region.restored = state.entities();
         records.owed()
                .forEach((crossing, owed) -> owedBytes.merge(owed.to(), (long) OwnershipCodec.sizeOf(crossing, owed),
@@ -308,21 +312,55 @@ public final class RegionHandovers {
     }
 
     /**
+     * Whether a restored region has a report of every region that owes it one (RDR-027, "B. Reconcile on takeover").
+     * Every region that the maps place owes one, except the region itself, those that had no confirmed backup when it was
+     * taken over, and a stopped one whose base by the maps is the one that the region's own backup names for it: whoever
+     * made that backup had read by then which backup of the stopped region is the last, and an entity goes on from a
+     * region only once a confirmed backup has it, so nothing has gone on by way of it since. Where the backup names none,
+     * or another, the report is waited for, which for a stopped region lasts until an operator starts it again. A region
+     * with a fault may not start, whatever is in.
+     *
+     * @param reported whether a report of that region for this takeover is in
+     */
+    boolean mayStart(UUID region, OwnershipMaps maps, Predicate<UUID> reported) {
+        var held = regions.get(region);
+        var hosting = maps.placement().hosting(region).orElse(null);
+        if (held == null || held.restored == null || held.fault != null || hosting == null
+            || hosting.epoch() != held.epoch || hosting.awaited() == null) {
+            return false;
+        }
+        var without = hosting.awaited().without();
+        return maps.placement()
+                   .entries()
+                   .stream()
+                   .map(PlacementEntry::bubble)
+                   .allMatch(other -> other.equals(region) || without.contains(other) || excused(held, other, maps)
+                                      || reported.test(other));
+    }
+
+    private static boolean excused(Region region, UUID other, OwnershipMaps maps) {
+        var known = region.base.bases().get(other);
+        return known != null && stopped(other, maps)
+               && maps.base(other).map(base -> base.backup().equals(known)).orElse(false);
+    }
+
+    /**
      * The last step of the start of a restored region (RDR-027, "B. Reconcile on takeover"): the slots of its new epoch
      * begin at one, with what it owes, and it runs. The caller puts the residents into its store and tells
      * {@link RegionStates#started}, under the one lock.
      * <p>
-     * The steps before this one are not built: that every other region has reported, and what the reports take out,
-     * settle and add. A region that is started without them can have an entity that is also elsewhere, so nothing but a
-     * test may call this until they are.
+     * What the reports take out, settle and add before this is not built. A region that is started without that can have
+     * an entity that is also elsewhere, so nothing but a test may call this until it is.
      *
+     * @param reported as for {@link #mayStart}
      * @return who is in the region
-     * @throws IllegalStateException the region is not a restored one that waits for its start, or it has a fault
+     * @throws IllegalStateException the region may not start
      */
-    List<RegionState.Resident> start(UUID region, OwnershipMaps maps) {
-        var held = unstarted(region, maps);
-        if (held.fault != null) {
-            throw new IllegalStateException("the region " + region + " does not start: " + held.fault);
+    List<RegionState.Resident> start(UUID region, OwnershipMaps maps, Predicate<UUID> reported) {
+        var held = regions.get(region);
+        if (!mayStart(region, maps, reported)) {
+            throw new IllegalStateException("the region " + region + " may not start on " + self
+                                            + (held == null || held.fault == null ? "" : ": " + held.fault));
         }
         held.given.clear();
         for (var entry : held.owed.entrySet()) {
@@ -337,15 +375,6 @@ public final class RegionHandovers {
         held.restored = null;
         held.started = true;
         return residents;
-    }
-
-    private Region unstarted(UUID region, OwnershipMaps maps) {
-        var held = regions.get(region);
-        if (held == null || held.restored == null
-            || maps.placement().hosting(region).map(now -> now.epoch() != held.epoch).orElse(true)) {
-            throw new IllegalStateException("no restored region " + region + " waits for its start on " + self);
-        }
-        return held;
     }
 
     /**

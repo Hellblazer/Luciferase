@@ -559,6 +559,244 @@ class DirectRecoveryTest {
         assertEquals(Set.of("x"), h.node(0).store(B).keySet());
     }
 
+    // Who has to report.
+
+    /** Seven nodes with one region each, none with a backup yet. Nodes 5 and 6 are there to keep the copies of A. */
+    private static DirectHarness seven() {
+        return new DirectHarness(7, 1);
+    }
+
+    /** The copies of A go to nodes 5 and 6, those of the others to two of nodes 1 to 4 that are still there. */
+    private static List<Integer> keepersOf(DirectHarness h, int node) {
+        return node == 0 ? List.of(5, 6)
+                         : IntStream.rangeClosed(1, 4)
+                                    .filter(i -> i != node && h.head()
+                                                              .ownership()
+                                                              .isCurrent(h.node(i).self(), h.node(i).run()))
+                                    .limit(2)
+                                    .boxed()
+                                    .toList();
+    }
+
+    private static Backup backedUp(DirectHarness h, int node) {
+        var pending = h.backup(node, keepersOf(h, node));
+        h.confirm(pending);
+        h.readAll();
+        return pending.backup();
+    }
+
+    private static void die(DirectHarness h, int dead, int target) {
+        h.evict(dead);
+        h.takeOver(dead, target);
+        h.readAll();
+    }
+
+    /** Every other node with an open run says that it has no copy, and the host has the region stopped. */
+    private static void stop(DirectHarness h, UUID region) {
+        var node = h.host(region);
+        var base = h.head().base(region).orElseThrow().backup();
+        for (int i = 0; i < h.size(); i++) {
+            var other = h.node(i);
+            if (other != node && h.head().ownership().isCurrent(other.self(), other.run())) {
+                node.recovery().hasNoCopy(base, other.self(), other.run());
+            }
+        }
+        var stop = node.recovery()
+                       .askToStop(region, node.maps(), node.run(), b -> node.states().fetched(b).isPresent())
+                       .orElseThrow();
+        assertEquals(List.of(), h.submit(h.indexOf(node.self()), stop).regionsSkipped());
+        h.readAll();
+        assertTrue(hosting(h, region).isStopped());
+    }
+
+    /** A's node and its two keepers are gone, and A is on node {@code target}. */
+    private static void loseTheKeepersOfA(DirectHarness h, int target) {
+        die(h, 5, 4);
+        die(h, 6, 4);
+        die(h, 0, target);
+    }
+
+    private static void restore(DirectHarness h, int node, UUID region) {
+        h.fetch(node, region);
+        assertTrue(h.restore(node).contains(region));
+    }
+
+    /** Whether the region may start when just these regions have reported. */
+    private static boolean mayStart(DirectHarness h, int node, UUID region, UUID... reported) {
+        var in = Set.of(reported);
+        return h.node(node).handovers().mayStart(region, h.node(node).maps(), in::contains);
+    }
+
+    /** Whether the region may start when every region but these has reported. */
+    private static boolean mayStartWithout(DirectHarness h, int node, UUID region, UUID... silent) {
+        var out = Set.of(silent);
+        return h.node(node).handovers().mayStart(region, h.node(node).maps(), q -> !out.contains(q));
+    }
+
+    /** Every region that had a backup to be started from when this one was taken over has to report. */
+    @Test
+    void aRegionStartsOnlyOnceAllOthersHaveReported() {
+        var h = seven();
+        for (int i = 0; i < 5; i++) {
+            backedUp(h, i);
+        }
+        die(h, 1, 2);
+        restore(h, 2, B);
+
+        assertFalse(mayStart(h, 2, B));
+        for (var silent : List.of(A, C, region(3), region(4))) {
+            assertFalse(mayStartWithout(h, 2, B, silent), "without " + silent);
+        }
+        assertTrue(mayStart(h, 2, B, A, C, region(3), region(4)), "regions 5 and 6 have no backup");
+        var node = h.node(2);
+        assertThrows(IllegalStateException.class,
+                     () -> node.handovers().start(B, node.maps(), q -> !q.equals(A)));
+        assertFalse(runs(h, 2, B));
+    }
+
+    /** One that had no backup owes no report, also if it gets one in the meantime. */
+    @Test
+    void aRegionWithoutABackupOwesNoReport() {
+        var h = seven();
+        backedUp(h, 1);
+        backedUp(h, 2);
+        backedUp(h, 3);
+        die(h, 1, 2);
+        restore(h, 2, B);
+
+        assertFalse(mayStart(h, 2, B, C));
+        assertTrue(mayStart(h, 2, B, C, region(3)));
+        backedUp(h, 0);
+        assertTrue(mayStart(h, 2, B, C, region(3)), "it accepts something only now, after the takeover");
+    }
+
+    /**
+     * A is stopped. The node that had made the backup of B had read by then which backup of A is the last, so B starts
+     * without A's report. Until A is stopped, its report is waited for.
+     */
+    @Test
+    void aRegionDoesWithoutTheReportOfAStoppedOneWhoseLastBackupWasKnown() {
+        var h = seven();
+        backedUp(h, 0);
+        backedUp(h, 1);
+        backedUp(h, 2);
+        die(h, 1, 3);
+        loseTheKeepersOfA(h, 2);
+        restore(h, 3, B);
+
+        assertFalse(mayStart(h, 3, B, C), "A waits, and is not stopped");
+        stop(h, A);
+
+        assertTrue(mayStart(h, 3, B, C));
+        assertFalse(mayStart(h, 3, B), "C still has to report");
+    }
+
+    /** The same with a backup from after the stop. The last one of the stopped region is still on record. */
+    @Test
+    void aBackupFromAfterTheStopDoesWithoutTheReport() {
+        var h = seven();
+        backedUp(h, 0);
+        backedUp(h, 1);
+        backedUp(h, 2);
+        die(h, 1, 4);
+        loseTheKeepersOfA(h, 2);
+        stop(h, A);
+        backedUp(h, 2);
+        die(h, 2, 4);
+        restore(h, 4, C);
+
+        assertTrue(mayStart(h, 4, C, B));
+        assertFalse(mayStart(h, 4, C));
+    }
+
+    /** A had no backup when that of B was made: something may have gone on by way of it since, which B would not see. */
+    @Test
+    void aBackupThatNamesNoneOfTheStoppedRegionIsNotEnough() {
+        var h = seven();
+        var ofB = backedUp(h, 1);
+        assertFalse(ofB.bases().containsKey(A));
+        backedUp(h, 2);
+        backedUp(h, 0);
+        die(h, 1, 3);
+        loseTheKeepersOfA(h, 2);
+        stop(h, A);
+        restore(h, 3, B);
+
+        assertFalse(mayStart(h, 3, B, C));
+        assertTrue(mayStart(h, 3, B, C, A));
+    }
+
+    /** A confirmed another backup after that of B was made. */
+    @Test
+    void aLaterBackupOfTheStoppedRegionMakesTheOtherWait() {
+        var h = seven();
+        backedUp(h, 0);
+        backedUp(h, 1);
+        backedUp(h, 2);
+        backedUp(h, 0);
+        die(h, 1, 3);
+        loseTheKeepersOfA(h, 2);
+        stop(h, A);
+        restore(h, 3, B);
+
+        assertFalse(mayStart(h, 3, B, C));
+        assertTrue(mayStart(h, 3, B, C, A));
+    }
+
+    /** What counts is what the node had read when it made the backup, not when that was confirmed. */
+    @Test
+    void aBackupThatWasOnlyConfirmedAfterwardsIsNotEnough() {
+        var h = seven();
+        backedUp(h, 2);
+        var pending = h.backup(1, keepersOf(h, 1));
+        backedUp(h, 0);
+        h.confirm(pending);
+        h.readAll();
+        die(h, 1, 3);
+        loseTheKeepersOfA(h, 2);
+        stop(h, A);
+        restore(h, 3, B);
+
+        assertFalse(mayStart(h, 3, B, C));
+    }
+
+    /** Two regions of one new host come from different backups. What one may do without, the other may not. */
+    @Test
+    void eachRegionLooksAtItsOwnBackup() {
+        var h = seven();
+        backedUp(h, 2);
+        backedUp(h, 0);
+        backedUp(h, 1);
+        die(h, 1, 3);
+        loseTheKeepersOfA(h, 4);
+        stop(h, A);
+        die(h, 2, 3);
+        restore(h, 3, B);
+        restore(h, 3, C);
+
+        assertTrue(mayStart(h, 3, B, C));
+        assertFalse(mayStart(h, 3, C, B));
+        assertTrue(mayStart(h, 3, C, B, A));
+    }
+
+    /** B goes to node 3 and on to node 4 before node 3 has confirmed a backup of it. Its base stays that of node 1. */
+    @Test
+    void aBackupOfAnEarlierHostCountsAsItWasMade() {
+        var h = seven();
+        backedUp(h, 0);
+        backedUp(h, 1);
+        backedUp(h, 3);
+        die(h, 1, 3);
+        die(h, 3, 4);
+        loseTheKeepersOfA(h, 4);
+        assertEquals(h.node(1).self(), h.head().base(B).orElseThrow().backup().node());
+        stop(h, A);
+        restore(h, 4, B);
+
+        assertTrue(mayStart(h, 4, B, region(3)));
+        assertFalse(mayStart(h, 4, B));
+    }
+
     // A contradiction in the reports.
 
     /**

@@ -332,10 +332,13 @@ public final class DirectHarness {
         return node.handovers.restore(node.maps, node.states::fetched, node.recovery.asked());
     }
 
-    /** The node starts a restored region: the residents go into its store, and its next backup has the region. */
+    /**
+     * The node starts a restored region, every report being taken to be in: the residents go into its store, and its next
+     * backup has the region.
+     */
     void start(int i, UUID region) {
         var node = nodes.get(i);
-        node.handovers.start(region, node.maps)
+        node.handovers.start(region, node.maps, other -> true)
                       .forEach(e -> node.store(region).put(e.entityId(), e.state()));
         node.states.started(region, node.maps);
     }
