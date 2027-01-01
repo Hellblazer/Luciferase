@@ -237,6 +237,11 @@ without it.
 | A region may leave only with a confirmed backup from this run and from after its border closed | `aRegionMayLeaveOnlyWithABackupFromAfterItsBorderClosed`, `aRegionDoesNotLeaveWithABackupOfAnEarlierRun` |
 | Messages and backups of another load of the world are refused | `messagesOfAnotherLoadAreRefused`, `summariesReportsAndBackupsOfAnotherLoadAreRefusedToo` |
 
+`COUNTS_REPORTED_BIRTHS` has no counterpart in the node code. Here a birth is named by its
+region and a number that the region counts, so a restored region has to learn which numbers
+are taken. The node code counts nothing: the caller gives an entity its identifier when it
+is born and does not use one twice.
+
 ## What the random worlds show
 
 `DirectWorldTest` runs 400 worlds with four nodes, eight regions and two keepers. Up to

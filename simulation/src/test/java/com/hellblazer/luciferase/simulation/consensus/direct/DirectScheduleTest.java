@@ -5,12 +5,17 @@ package com.hellblazer.luciferase.simulation.consensus.direct;
 
 import com.hellblazer.luciferase.simulation.consensus.direct.LogEntry.Confirm;
 import com.hellblazer.luciferase.simulation.consensus.direct.LogEntry.PutOut;
+import com.hellblazer.luciferase.simulation.consensus.direct.LogEntry.ComeBack;
+import com.hellblazer.luciferase.simulation.consensus.direct.LogEntry.TakeOver;
 import com.hellblazer.luciferase.simulation.consensus.direct.Message.Handover;
+import com.hellblazer.luciferase.simulation.consensus.direct.Message.Report;
 import com.hellblazer.luciferase.simulation.consensus.direct.Message.Summary;
 import com.hellblazer.luciferase.simulation.consensus.ownership.Backups;
 import com.hellblazer.luciferase.simulation.consensus.ownership.DirectHarness;
 import com.hellblazer.luciferase.simulation.consensus.ownership.Handovers;
+import com.hellblazer.luciferase.simulation.consensus.ownership.HandoverRecords;
 import com.hellblazer.luciferase.simulation.consensus.ownership.RegionHandovers;
+import com.hellblazer.luciferase.simulation.consensus.ownership.Reports;
 import com.hellblazer.luciferase.simulation.consensus.ownership.Summaries;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -22,12 +27,14 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Random;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 import java.util.stream.LongStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -40,10 +47,15 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * store holds, and what each region owes, has accepted, and has done with. Messages are lost, doubled and reordered, and
  * nodes read the log late.
  * <p>
- * What it cannot see. A node may be put out, but no node crashes, restarts or is taken over, so no epoch or run
- * changes, and nothing of restore, reports or stops runs: those come with takeovers, in a later increment. Nor does it
- * see how backups are kept and confirmed: it names the keepers and submits the confirming entry itself. While it
- * settles, one node may stay some entries behind in the log, so that what such a node fails to settle shows.
+ * In the schedules with takeovers a node is put out or starts again, one at a time: its regions go to others, or to
+ * itself once it is back, which restore them from its last confirmed backup, report to each other and start. Reports are
+ * compared as they are put together from their parts, and after each start all lists, before any message.
+ * <p>
+ * What it cannot see. No backup is ever lost, because a node fails only while another has every backup that a region
+ * would start from, so no region is stopped or started again by an operator. Nor does it see
+ * how backups are kept and confirmed: it names the keepers and submits the confirming entry itself. While it settles, one
+ * node may stay some entries behind in the log, so that what such a node fails to settle shows. With takeovers an entity
+ * may be lost or come back, as the backups have it, so that only the agreement of the two says whether that was right.
  */
 @Timeout(60)
 class DirectScheduleTest {
@@ -57,10 +69,14 @@ class DirectScheduleTest {
     /** The entries that a node which stays behind has not read. */
     private static final int LAG      = 5;
 
+    /** With takeovers, messages are this short, so that reports and summaries are split. */
+    private static final int SHORT = 1200;
+
     /** A message on the way, as each side has it. */
     private record Post(int from, int to, Handover<String> pureHandover,
                         com.hellblazer.luciferase.simulation.consensus.ownership.Handover handover,
-                        List<Summary<String>> pureSummaries, Backups.Send summaries) {
+                        List<Summary<String>> pureSummaries, List<Backups.Send> summaries,
+                        List<Report<String>> pureReports, List<Backups.Send> reports) {
     }
 
     private record Pending(Confirm pure, DirectHarness.Pending real) {
@@ -77,13 +93,19 @@ class DirectScheduleTest {
     private final Set<String>                      dead      = new TreeSet<>();
     /** Entities that were refused for want of a confirmed backup of their arrival, and have not gone since. */
     private final Set<String>                      waiting   = new TreeSet<>();
-    /** The nodes that are put out. Nobody takes their regions over. */
+    /** The nodes that are put out, whose regions nobody takes over. */
     private final Set<Integer>                     putOut    = new TreeSet<>();
+    /** In the schedules with takeovers: the node that has failed and not come back. */
+    private final Set<Integer>                     down      = new TreeSet<>();
+    /** By node, the run that the node code has of it for each run that the pure logic has of it. */
+    private final Map<Integer, List<Long>>         runs      = new TreeMap<>();
+    private       boolean                          takeovers;
     private final Directory                        head;
     private       Random                           random;
 
     private int crossings, withinNode, waited, heldBack, deathsOfArrivals, lost, reordered, known, accepted,
     readSettled, wentAfterWaiting;
+    private int takenOver, ownRuns, cameBack, started, reported, split, startedOwing;
 
     DirectScheduleTest() {
         var hosts = new TreeMap<Integer, Integer>();
@@ -139,6 +161,40 @@ class DirectScheduleTest {
         assertTrue(readSettled >= 10, "entries that a waiting summary acted on: " + readSettled);
         // A death of one that had arrived: it is noted, and forgotten with the arrival (checked at the end).
         assertTrue(deathsOfArrivals >= 20, "deaths after an accepted crossing: " + deathsOfArrivals);
+    }
+
+    /**
+     * The same, and nodes fail and come back, and their regions are taken over and started again. Only the backups are
+     * there for certain.
+     */
+    @ParameterizedTest
+    @ValueSource(longs = { 1, 2, 3, 4 })
+    void theNodeCodeAgreesWithThePureLogicThroughTakeovers(long seed) {
+        random = new Random(seed);
+        takeovers = true;
+        real = new DirectHarness(NODES, PER_NODE, 4000, SHORT);
+        for (int n = 0; n < NODES; n++) {
+            runs.put(n, new ArrayList<>(List.of(real.node(n).run())));
+            backup(n);
+            confirm(n);
+        }
+        readAll();
+        compare("at the start");
+        for (int step = 0; step < STEPS; step++) {
+            var what = step();
+            compare("seed " + seed + ", step " + step + ": " + what);
+        }
+        recoverAll("seed " + seed);
+
+        // Each seed reaches each of these with at least half as much again to spare.
+        assertTrue(crossings >= 150, "crossings: " + crossings);
+        assertTrue(takenOver >= 9, "takeovers: " + takenOver);
+        assertTrue(cameBack >= 10, "returns: " + cameBack);
+        assertTrue(ownRuns >= 2, "takeovers in which a node got a region of its own earlier run: " + ownRuns);
+        assertTrue(started >= 20, "regions started: " + started);
+        assertTrue(startedOwing >= 5, "regions that owed something as they started: " + startedOwing);
+        assertTrue(reported >= 100, "reports delivered: " + reported);
+        assertTrue(split >= 10, "bundles of reports that went in several messages: " + split);
     }
 
     /**
@@ -273,6 +329,9 @@ class DirectScheduleTest {
 
     private String step() {
         var n = random.nextInt(NODES);
+        if (takeovers && random.nextInt(100) < 20) {
+            return takeoverStep(n);
+        }
         var choice = random.nextInt(100);
         if (choice < 4) {
             return born(random.nextInt(REGIONS));
@@ -310,23 +369,217 @@ class DirectScheduleTest {
         return "node " + n + " sends summaries";
     }
 
-    private static int host(int region) {
-        return region / PER_NODE;
+    // Failures and takeovers.
+
+    private String takeoverStep(int n) {
+        var choice = random.nextInt(20);
+        if (choice == 0) {
+            return random.nextInt(3) == 0 ? fail(n) : "nothing";
+        } else if (choice < 4) {
+            return takeOver();
+        } else if (choice < 5) {
+            return down.isEmpty() ? "nothing" : comeBack(down.iterator().next());
+        } else if (choice < 9) {
+            return restore(n);
+        } else if (choice < 15) {
+            reports(n);
+            return "node " + n + " reports";
+        }
+        return start(n);
     }
 
-    /** Those that something can happen to: none on a node that is put out. */
+    /** One node at a time is not there. It is put out, or it starts again at once. */
+    private String fail(int n) {
+        if (!down.isEmpty() || !spared(n)) {
+            return "nothing";
+        }
+        pending.clear(); // their keepers may be the node that fails, and the log would refuse them
+        if (random.nextInt(4) == 0) {
+            down.add(n);
+            return "node " + n + " fails and is back at once: " + comeBack(n);
+        }
+        evict(n);
+        down.add(n);
+        return "node " + n + " is put out";
+    }
+
+    /** Whether some other node that is there would still have every backup from which a region would start. */
+    private boolean spared(int n) {
+        return IntStream.range(0, REGIONS)
+                        .mapToObj(head::base)
+                        .filter(Objects::nonNull)
+                        .allMatch(base -> IntStream.range(0, NODES)
+                                                   .anyMatch(k -> k != n && acts(k)
+                                                                  && pure.get(k).kept(base.image()).isPresent()));
+    }
+
+    private String comeBack(int n) {
+        pending.clear();
+        real.restart(n);
+        runs.get(n).add(real.node(n).run());
+        var back = new ComeBack(n, head.run(n) + 1);
+        assertTrue(head.apply(back));
+        log.add(back);
+        down.remove(n);
+        // It starts with nothing, and has read the log up to its return.
+        var hosts = new TreeMap<Integer, Integer>();
+        var all = new TreeSet<Integer>();
+        for (int i = 0; i < NODES; i++) {
+            all.add(i);
+            for (int r = 0; r < PER_NODE; r++) {
+                hosts.put(i * PER_NODE + r, i);
+            }
+        }
+        var directory = new Directory(DirectWorld.WORLD, 2, all, hosts);
+        log.forEach(directory::apply);
+        pure.put(n, new DirectNode<>(n, directory));
+        read[n] = log.size();
+        real.readAllBut(n, 0);
+        cameBack++;
+        return "node " + n + " is back";
+    }
+
+    /** The regions of one run that is over go to nodes that are there, each to one drawn at random. */
+    private String takeOver() {
+        var open = IntStream.range(0, NODES).filter(head::open).boxed().toList();
+        for (int dead = 0; dead < NODES; dead++) {
+            var over = new TreeSet<>(head.runsToTakeOver(dead));
+            if (down.contains(dead) && !head.regionsOf(dead).isEmpty()) {
+                over.add(head.run(dead));
+            }
+            for (var run : over) {
+                var to = new TreeMap<Integer, Integer>();
+                for (var region : head.regionsOf(dead, run)) {
+                    to.put(region, open.get(random.nextInt(open.size())));
+                }
+                var entry = new TakeOver(dead, run, to);
+                assertTrue(head.apply(entry), "the pure log takes " + entry);
+                log.add(entry);
+                real.submitTakeover(dead, runs.get(dead).get((int) (long) run), to);
+                takenOver++;
+                ownRuns += to.containsValue(dead) ? 1 : 0;
+                return "the run " + run + " of node " + dead + " goes to " + to;
+            }
+        }
+        return "nothing";
+    }
+
+    /** The node gets the backups that it wants from whoever keeps them. One keeper at least is there always. */
+    private String restore(int n) {
+        if (!acts(n)) {
+            return "nothing";
+        }
+        var node = pure.get(n);
+        for (var name : node.wanted().keySet()) {
+            for (int keeper = 0; keeper < NODES; keeper++) {
+                if (!down.contains(keeper)) {
+                    var image = pure.get(keeper).kept(name);
+                    if (image.isPresent()) {
+                        node.restore(image.get());
+                        break;
+                    }
+                }
+            }
+        }
+        for (int r = 0; r < REGIONS; r++) {
+            if (node.has(r) && !node.runs(r)) {
+                real.fetch(n, DirectHarness.region(r));
+            }
+        }
+        real.restore(n);
+        return "node " + n + " restores";
+    }
+
+    /** Every region of the node's that may start, on both sides or on neither. */
+    private String start(int n) {
+        if (!acts(n)) {
+            return "nothing";
+        }
+        var node = pure.get(n);
+        var what = new StringBuilder("node " + n + " starts");
+        for (int r = 0; r < REGIONS; r++) {
+            var region = DirectHarness.region(r);
+            var may = node.mayStart(r);
+            assertEquals(may, real.mayStart(n, region), "node " + n + " may start " + r);
+            if (may) {
+                assertEquals(Optional.empty(), node.start(r), "region " + r);
+                assertTrue(real.tryStart(n, region), "region " + r);
+                started++;
+                startedOwing += real.records(n, region).owed().isEmpty() ? 0 : 1;
+                what.append(' ').append(r);
+            }
+        }
+        return what.toString();
+    }
+
+    /** Every failed node comes back, and everything that a takeover has begun comes to its end. */
+    private void recoverAll(String seed) {
+        for (int round = 0; round < 12; round++) {
+            for (var n : List.copyOf(down)) {
+                comeBack(n);
+            }
+            while (!takeOver().equals("nothing")) {
+                // all that is due
+            }
+            readAll();
+            for (int n = 0; n < NODES; n++) {
+                restore(n);
+            }
+            for (int n = 0; n < NODES; n++) {
+                reports(n);
+                send(n);
+            }
+            while (!net.isEmpty()) {
+                deliver(false);
+            }
+            for (int n = 0; n < NODES; n++) {
+                start(n);
+                compare(seed + ", round " + round + ", right after node " + n + " started");
+                backup(n);
+                confirm(n);
+            }
+            readAll();
+            for (int n = 0; n < NODES; n++) {
+                summaries(n);
+            }
+            while (!net.isEmpty()) {
+                deliver(false);
+            }
+            compare(seed + ", recovering, round " + round);
+        }
+        for (int n = 0; n < NODES; n++) {
+            for (int r = 0; r < REGIONS; r++) {
+                if (head.host(r) == n) {
+                    assertTrue(pure.get(n).runs(r), "region " + r + " runs");
+                    var records = real.records(n, DirectHarness.region(r));
+                    assertEquals(Map.of(), records.owed(), "region " + r + " owes nothing");
+                    assertEquals(Map.of(), records.accepted(), "region " + r + " remembers nothing");
+                }
+            }
+        }
+    }
+
+    private boolean acts(int node) {
+        return !putOut.contains(node) && !down.contains(node);
+    }
+
+    private int host(int region) {
+        return head.host(region);
+    }
+
+    /** Those that something can happen to: those of a region that runs on a node that is there. */
     private List<EntityKey> residents(int region) {
-        return putOut.contains(host(region)) ? List.of()
-                                             : List.copyOf(pure.get(host(region)).entities(region).keySet());
+        return acts(host(region)) ? List.copyOf(pure.get(host(region)).entities(region).keySet()) : List.of();
     }
 
+    /** In the order of the keys, so that both sides count the slots of a start in the same order. */
     private static String id(EntityKey entity) {
-        return "e" + entity.birthRegion() + "-" + entity.ordinal();
+        return String.format("e%d-%06d", entity.birthRegion(), entity.ordinal());
     }
 
     private String born(int region) {
         var node = pure.get(host(region));
-        if (putOut.contains(host(region)) || !node.runs(region) || alive.size() >= 18) {
+        if (!acts(host(region)) || !node.runs(region) || alive.size() >= 18) {
             return "nothing";
         }
         return id(bear(region)) + " is born in " + region;
@@ -351,6 +604,9 @@ class DirectScheduleTest {
         var entity = here.get(random.nextInt(here.size()));
         var to = random.nextInt(REGIONS);
         var node = pure.get(host(region));
+        if (!node.runs(region)) {
+            return "nothing";
+        }
         var may = node.mayHandOver(region, entity, to);
         var refused = real.mayHandOver(DirectHarness.region(region), id(entity), DirectHarness.region(to));
         var what = id(entity) + " goes from " + region + " to " + to;
@@ -416,49 +672,53 @@ class DirectScheduleTest {
     // Messages
 
     private void send(int n) {
-        if (putOut.contains(n)) {
+        if (!acts(n)) {
             return;
         }
         var expected = new TreeMap<String, Handover<String>>();
         pure.get(n).owed().forEach(h -> expected.put(canonical(h), h));
         var sent = new TreeMap<String, com.hellblazer.luciferase.simulation.consensus.ownership.Handover>();
+        var target = new HashMap<String, Integer>();
         var node = real.node(n);
         for (var send : node.handovers().handovers(node.maps())) {
             var to = real.indexOf(send.target());
             for (var handover : ((Handovers) DirectHarness.wire(send.message())).handovers()) {
-                assertEquals(to, host(index(handover.to())));
                 sent.put(canonical(handover), handover);
+                target.put(canonical(handover), to);
             }
         }
         assertEquals(expected.keySet(), sent.keySet(), "what node " + n + " owes");
-        expected.forEach((key, h) -> net.add(new Post(n, host(h.to()), h, sent.get(key), null, null)));
+        expected.forEach(
+        (key, h) -> net.add(new Post(n, target.get(key), h, sent.get(key), null, null, null, null)));
     }
 
     private void summaries(int n) {
-        if (putOut.contains(n)) {
+        if (!acts(n)) {
             return;
         }
         var expected = pure.get(n).summaries();
         var node = real.node(n);
-        var sends = new TreeMap<Integer, Backups.Send>();
+        var sends = new TreeMap<Integer, List<Backups.Send>>();
         var said = new TreeSet<String>();
+        var target = new HashMap<String, Integer>();
         for (var send : node.handovers().summaries(node.maps())) {
-            sends.put(real.indexOf(send.target()), send);
+            var to = real.indexOf(send.target());
+            sends.computeIfAbsent(to, k -> new ArrayList<>()).add(send);
             for (var summary : ((Summaries) DirectHarness.wire(send.message())).summaries()) {
                 var slots = summary.got();
-                said.add(canonical(index(summary.from()), index(summary.to()), summary.given(), summary.owedSlots(),
-                                   summary.owed()
-                                          .stream()
-                                          .map(c -> c.entityId() + "#" + c.number())
-                                          .collect(Collectors.toCollection(TreeSet::new)),
-                                   slots == null ? "-" : doneWith(slots), summary.accepted()
-                                                                                                     .stream()
-                                                                                                     .map(c -> c.entityId()
-                                                                                                               + "#"
-                                                                                                               + c.number())
-                                                                                                     .collect(
-                                                                                                     Collectors.toCollection(
-                                                                                                     TreeSet::new))));
+                var text = canonical(index(summary.from()), index(summary.to()), summary.given(), summary.owedSlots(),
+                                     summary.owed()
+                                            .stream()
+                                            .map(c -> c.entityId() + "#" + c.number())
+                                            .collect(Collectors.toCollection(TreeSet::new)),
+                                     slots == null ? "-" : doneWith(slots), summary.accepted()
+                                                                                   .stream()
+                                                                                   .map(c -> c.entityId() + "#"
+                                                                                             + c.number())
+                                                                                   .collect(Collectors.toCollection(
+                                                                                   TreeSet::new)));
+                said.add(text);
+                target.put(text, to);
             }
         }
         // The pure logic also says of a pair that there is nothing to say; the node code leaves such a pair out, unless
@@ -475,12 +735,73 @@ class DirectScheduleTest {
         assertTrue(said.containsAll(something), "node " + n + " leaves out of " + something + ": " + said);
         assertTrue(anything.containsAll(said), "node " + n + " says " + said + ", the pure logic " + anything);
         for (int to = 0; to < NODES; to++) {
-            var target = to;
-            var pureOnes = expected.stream().filter(s -> host(s.to()) == target && said.contains(text(s))).toList();
+            var receiver = to;
+            var pureOnes = expected.stream()
+                                   .filter(s -> Integer.valueOf(receiver).equals(target.get(text(s))))
+                                   .toList();
             if (!pureOnes.isEmpty() || sends.containsKey(to)) {
-                net.add(new Post(n, to, null, null, pureOnes, sends.get(to)));
+                net.add(new Post(n, to, null, null, pureOnes, sends.getOrDefault(to, List.of()), null, null));
             }
         }
+    }
+
+    /**
+     * The reports of both sides, put together from their parts. Of an arrival that a confirmed backup has, neither the
+     * state that the pure logic fills in counts nor anything else but that it is confirmed.
+     */
+    private void reports(int n) {
+        if (!acts(n)) {
+            return;
+        }
+        var expected = new TreeMap<String, Report<String>>();
+        pure.get(n).reports().forEach(r -> expected.put(r.from() + ">" + r.to(), r));
+        var node = real.node(n);
+        var sends = new TreeMap<Integer, List<Backups.Send>>();
+        var arrivals = new TreeMap<String, TreeSet<String>>();
+        var accepted = new TreeMap<String, TreeSet<String>>();
+        var target = new HashMap<String, Integer>();
+        for (var send : real.reports(n)) {
+            var to = real.indexOf(send.target());
+            sends.computeIfAbsent(to, k -> new ArrayList<>()).add(send);
+            for (var part : ((Reports) DirectHarness.wire(send.message())).reports()) {
+                var pair = index(part.from()) + ">" + index(part.to());
+                target.put(pair, to);
+                part.arrivals()
+                    .forEach(a -> assertTrue(arrivals.computeIfAbsent(pair, k -> new TreeSet<>())
+                                                     .add(arrival(a.crossing().entityId(), a.crossing().number(),
+                                                                  a.confirmed(),
+                                                                  a.state() == null ? null : a.state().content(),
+                                                                  a.dead())), "once"));
+                arrivals.computeIfAbsent(pair, k -> new TreeSet<>());
+                part.accepted()
+                    .forEach(c -> assertTrue(accepted.computeIfAbsent(pair, k -> new TreeSet<>())
+                                                     .add(c.entityId() + "#" + c.number()), "once"));
+                accepted.computeIfAbsent(pair, k -> new TreeSet<>());
+            }
+        }
+        assertEquals(expected.keySet(), arrivals.keySet(), "the pairs that node " + n + " reports");
+        expected.forEach((pair, r) -> {
+            var of = r.arrivals()
+                      .stream()
+                      .map(a -> arrival(id(a.crossing().entity()), a.crossing().number() - 1, a.confirmed(),
+                                        a.confirmed() ? null : a.state(), !a.confirmed() && a.dead()))
+                      .collect(Collectors.toCollection(TreeSet::new));
+            assertEquals(of, arrivals.get(pair), "node " + n + " reports of " + pair);
+            assertEquals(crossings(r.all()), accepted.get(pair), "node " + n + " has accepted, of " + pair);
+        });
+        sends.forEach((to, some) -> {
+            var pureOnes = expected.entrySet()
+                                   .stream()
+                                   .filter(e -> to.equals(target.get(e.getKey())))
+                                   .map(Map.Entry::getValue)
+                                   .toList();
+            split += some.size() > 1 ? 1 : 0;
+            net.add(new Post(n, to, null, null, null, null, pureOnes, some));
+        });
+    }
+
+    private static String arrival(String id, long number, boolean confirmed, String state, boolean dead) {
+        return id + "#" + number + (confirmed ? " confirmed" : " " + (dead ? "dead" : state));
     }
 
     private static String got(Message.Summary<?> s) {
@@ -511,13 +832,13 @@ class DirectScheduleTest {
         if (!unreliably || random.nextInt(6) != 0) {
             net.remove(at);
         }
-        if (putOut.contains(post.to())) {
-            return "a message to a node that is put out";
+        if (!acts(post.to())) {
+            return "a message to a node that is not there";
         }
         var node = pure.get(post.to());
         if (post.pureHandover() != null) {
             var expected = node.take(post.pureHandover());
-            var outcome = real.take(real.node(post.from()).self(), post.handover());
+            var outcome = real.take(post.to(), real.node(post.from()).self(), post.handover());
             assertEquals(expected.name(), outcome.name(), canonical(post.handover()));
             // Here no identifier is used twice, so that there is nothing to conflict.
             assertTrue(expected != DirectNode.Outcome.CONFLICT, canonical(post.handover()));
@@ -525,20 +846,27 @@ class DirectScheduleTest {
             known += expected == DirectNode.Outcome.KNOWN ? 1 : 0;
             return canonical(post.handover()) + " arrives: " + outcome;
         }
-        post.pureSummaries().forEach(node::take);
-        if (post.summaries() != null) {
-            real.deliver(post.from(), post.summaries());
+        if (post.pureReports() != null) {
+            // The node code drops a report of a region that it has not restored, and the reporter sends it again. The
+            // pure logic would keep it, so it is not given one.
+            var kept = post.pureReports().stream().filter(r -> node.has(r.to())).toList();
+            kept.forEach(node::take);
+            post.reports().forEach(send -> real.deliver(post.from(), send));
+            reported += kept.size();
+            return "reports of node " + post.from() + " arrive at node " + post.to();
         }
+        post.pureSummaries().forEach(node::take);
+        post.summaries().forEach(send -> real.deliver(post.from(), send));
         return "summaries of node " + post.from() + " arrive at node " + post.to();
     }
 
     // Backups and the log
 
     private void backup(int n) {
-        if (putOut.contains(n)) {
+        if (!acts(n)) {
             return;
         }
-        var named = real.keepers(n).stream().filter(k -> !putOut.contains(k)).toList();
+        var named = real.keepers(n).stream().filter(this::acts).toList();
         var keepers = Set.copyOf(named);
         var image = pure.get(n).image(keepers);
         var answers = new TreeMap<Integer, Long>();
@@ -551,18 +879,23 @@ class DirectScheduleTest {
 
     private void confirm(int n) {
         var it = pending.remove(n);
-        if (it == null) {
+        // A backup with none of its node's regions in it confirms nothing, and the pure log refuses it.
+        if (it == null || takeovers && head.covers(it.pure()).isEmpty()) {
             return;
         }
         assertTrue(head.apply(it.pure()));
         log.add(it.pure());
-        real.confirm(it.real());
+        if (takeovers) {
+            real.confirmAsItStands(it.real());
+        } else {
+            real.confirm(it.real());
+        }
     }
 
     /** How much the node owes and remembers, in entries. */
     private int kept(int n) {
         var sum = 0;
-        for (int r = n * PER_NODE; r < (n + 1) * PER_NODE; r++) {
+        for (int r = 0; r < REGIONS; r++) {
             var records = real.records(n, DirectHarness.region(r));
             sum += records.owed().size() + records.accepted().size();
         }
@@ -585,6 +918,9 @@ class DirectScheduleTest {
     }
 
     private boolean read(int n) {
+        if (down.contains(n)) {
+            return false;
+        }
         var before = kept(n);
         var more = read[n] < log.size();
         assertEquals(more, real.read(n), "the two logs are of one length");
@@ -606,7 +942,7 @@ class DirectScheduleTest {
 
     /** The node reads all but the last {@code lag} entries. */
     private void readAllBut(int n, int lag) {
-        while (read[n] < log.size() - lag) {
+        while (!down.contains(n) && read[n] < log.size() - lag) {
             read(n);
         }
     }
@@ -697,7 +1033,98 @@ class DirectScheduleTest {
                + accepted;
     }
 
+    /**
+     * With takeovers the host of a region changes, and a region may wait: each node is compared for what it has, and what
+     * it has not. Nothing is said of who is lost: that is what the backups say, on both sides alike.
+     */
+    private void compareByNode(String when) {
+        var residentAt = new HashMap<String, Integer>();
+        for (int n = 0; n < NODES; n++) {
+            if (!acts(n)) {
+                continue;
+            }
+            var node = pure.get(n);
+            var actual = real.node(n);
+            for (int r = 0; r < REGIONS; r++) {
+                var at = when + "; node " + n + ", region " + r;
+                var region = DirectHarness.region(r);
+                var view = node.view(r);
+                var records = real.records(n, region);
+                if (view.isEmpty()) {
+                    assertEquals(HandoverRecords.NONE, records, at + " is not here");
+                    assertTrue(actual.store(region).isEmpty() || !actual.handovers().runs(region, actual.maps()),
+                               at + " is not here");
+                    continue;
+                }
+                assertEquals(node.runs(r), actual.handovers().runs(region, actual.maps()), at + " runs");
+                compareLists(view.get(), records, at);
+                if (!node.runs(r)) {
+                    continue;
+                }
+                compareResidents(view.get(), actual, region, at);
+                for (var id : actual.store(region).keySet()) {
+                    assertEquals(null, residentAt.put(id, r), at + ": " + id + " is a resident twice");
+                }
+            }
+            assertEquals(real.owedAfresh(n), actual.handovers().owedBytes(actual.maps()), when + "; node " + n + " owes");
+        }
+    }
+
+    private void compareResidents(RegionImage<String> image, DirectHarness.Node actual, java.util.UUID region, String at) {
+        var residents = new TreeMap<String, String>();
+        image.entities().forEach((e, x) -> residents.put(id(e), (x.number() - 1) + " " + x.state()));
+        var stored = new TreeMap<String, String>();
+        actual.store(region)
+              .forEach((id, s) -> stored.put(id, actual.handovers().numberOf(region, id).orElse(-1) + " "
+                                                 + s.content()));
+        assertEquals(residents, stored, at + " residents");
+    }
+
+    private void compareLists(RegionImage<String> image, HandoverRecords records, String at) {
+        var owed = new TreeMap<String, String>();
+        image.owed()
+             .forEach((c, o) -> owed.put(id(c.entity()) + "#" + (c.number() - 1),
+                                         o.to() + " " + o.slot() + " " + o.state() + " " + o.dead()));
+        var owes = new TreeMap<String, String>();
+        records.owed()
+               .forEach((c, o) -> owes.put(c.entityId() + "#" + c.number(),
+                                           index(o.to()) + " " + o.slot() + " " + (o.state() == null ? null
+                                                                                                     : o.state()
+                                                                                                        .content())
+                                           + " " + o.dead()));
+        assertEquals(owed, owes, at + " owes");
+
+        var accepted = new TreeMap<String, String>();
+        image.accepted()
+             .forEach((c, a) -> accepted.put(id(c.entity()) + "#" + (c.number() - 1), a.from() + " " + a.slot()));
+        var accepts = new TreeMap<String, String>();
+        records.accepted()
+               .forEach((c, a) -> accepts.put(c.entityId() + "#" + c.number(), index(a.from()) + " " + a.slot()));
+        assertEquals(accepted, accepts, at + " has accepted");
+
+        var got = new TreeMap<Integer, String>();
+        image.got().forEach((from, s) -> {
+            if (s.upTo() > 0 || !s.beyond().isEmpty()) {
+                got.put(from, s.upTo() + "+" + s.beyond());
+            }
+        });
+        var gets = new TreeMap<Integer, String>();
+        records.got().forEach((from, s) -> gets.put(index(from), doneWith(s)));
+        assertEquals(got, gets, at + " slots done with");
+
+        var given = new TreeMap<Integer, Long>(image.given());
+        var gives = new TreeMap<Integer, Long>();
+        records.given().forEach((to, count) -> gives.put(index(to), count));
+        assertEquals(given, gives, at + " slots given");
+        assertEquals(image.died().stream().map(DirectScheduleTest::id).collect(Collectors.toSet()), records.died(),
+                     at + " deaths");
+    }
+
     private void compare(String when) {
+        if (takeovers) {
+            compareByNode(when);
+            return;
+        }
         var residentAt = new HashMap<String, Integer>();
         var numberOf = new HashMap<String, Long>();
         var owedBy = new TreeMap<Integer, Set<com.hellblazer.luciferase.simulation.consensus.ownership.Crossing>>();
@@ -718,55 +1145,9 @@ class DirectScheduleTest {
                 continue;
             }
             assertEquals(node.runs(r), actual.handovers().runs(region, actual.maps()), at + " runs");
-            var image = node.view(r).orElseThrow();
             var records = real.records(host(r), region);
-
-            var residents = new TreeMap<String, String>();
-            image.entities().forEach((e, x) -> residents.put(id(e), (x.number() - 1) + " " + x.state()));
-            var stored = new TreeMap<String, String>();
-            actual.store(region)
-                  .forEach((id, s) -> stored.put(id, actual.handovers().numberOf(region, id).orElse(-1) + " "
-                                                     + s.content()));
-            assertEquals(residents, stored, at + " residents");
-
-            var owed = new TreeMap<String, String>();
-            image.owed()
-                 .forEach((c, o) -> owed.put(id(c.entity()) + "#" + (c.number() - 1),
-                                             o.to() + " " + o.slot() + " " + o.state() + " " + o.dead()));
-            var owes = new TreeMap<String, String>();
-            records.owed()
-                   .forEach((c, o) -> owes.put(c.entityId() + "#" + c.number(),
-                                               index(o.to()) + " " + o.slot() + " " + (o.state() == null ? null
-                                                                                                         : o.state()
-                                                                                                            .content())
-                                               + " " + o.dead()));
-            assertEquals(owed, owes, at + " owes");
-
-            var accepted = new TreeMap<String, String>();
-            image.accepted()
-                 .forEach((c, a) -> accepted.put(id(c.entity()) + "#" + (c.number() - 1), a.from() + " " + a.slot()));
-            var accepts = new TreeMap<String, String>();
-            records.accepted()
-                   .forEach(
-                   (c, a) -> accepts.put(c.entityId() + "#" + c.number(), index(a.from()) + " " + a.slot()));
-            assertEquals(accepted, accepts, at + " has accepted");
-
-            var got = new TreeMap<Integer, String>();
-            image.got().forEach((from, s) -> {
-                if (s.upTo() > 0 || !s.beyond().isEmpty()) {
-                    got.put(from, s.upTo() + "+" + s.beyond());
-                }
-            });
-            var gets = new TreeMap<Integer, String>();
-            records.got().forEach((from, s) -> gets.put(index(from), doneWith(s)));
-            assertEquals(got, gets, at + " slots done with");
-
-            var given = new TreeMap<Integer, Long>(image.given());
-            var gives = new TreeMap<Integer, Long>();
-            records.given().forEach((to, count) -> gives.put(index(to), count));
-            assertEquals(given, gives, at + " slots given");
-            assertEquals(image.died().stream().map(DirectScheduleTest::id).collect(Collectors.toSet()), records.died(),
-                         at + " deaths");
+            compareResidents(node.view(r).orElseThrow(), actual, region, at);
+            compareLists(node.view(r).orElseThrow(), records, at);
 
             for (var id : actual.store(region).keySet()) {
                 assertEquals(null, residentAt.put(id, r), at + ": " + id + " is a resident twice");

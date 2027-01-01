@@ -117,7 +117,7 @@ public final class DirectHarness {
     }
 
     /** With messages cut at {@code messageLimit}, so that a test needs little to have them split. */
-    DirectHarness(int count, int perNode, int owedBytes, int messageLimit) {
+    public DirectHarness(int count, int perNode, int owedBytes, int messageLimit) {
         this(count, perNode, owedBytes, messageLimit, java.util.Set.of());
     }
 
@@ -301,7 +301,12 @@ public final class DirectHarness {
 
     /** Takes a handover to the node that hosts its region, which installs what it accepts. */
     public RegionHandovers.Outcome take(Digest from, Handover handover) {
-        var node = host(handover.to());
+        return take(hostIndex(handover.to()), from, handover);
+    }
+
+    /** The handover arrives at this node, whether or not it still hosts the region that it is for. */
+    public RegionHandovers.Outcome take(int to, Digest from, Handover handover) {
+        var node = nodes.get(to);
         var outcome = node.handovers.take(from, handover, node.maps);
         if (outcome == RegionHandovers.Outcome.ACCEPTED && !handover.dead()) {
             node.store(handover.to()).put(handover.crossing().entityId(), handover.state());
@@ -439,7 +444,7 @@ public final class DirectHarness {
      * The node starts the restored region with the reports that it has. False for a fault. After each start the sum of
      * what the node owes is the one that a fresh count gives.
      */
-    boolean tryStart(int i, UUID region) {
+    public boolean tryStart(int i, UUID region) {
         var node = nodes.get(i);
         var residents = node.handovers.start(region, node.maps);
         residents.ifPresent(all -> {
@@ -448,6 +453,12 @@ public final class DirectHarness {
             assertEquals(owedAfresh(i), node.handovers.owedBytes(node.maps), "what node " + i + " owes");
         });
         return residents.isPresent();
+    }
+
+    /** Whether the node may start the restored region with the reports that it has. */
+    public boolean mayStart(int i, UUID region) {
+        var node = nodes.get(i);
+        return node.handovers.mayStart(region, node.maps);
     }
 
     /** Whether the node's run is the one that the log has open. */
@@ -587,6 +598,25 @@ public final class DirectHarness {
         return result;
     }
 
+    /**
+     * The entry of {@link #confirm}, of a node that may not have read that a region of its backup has arrived already: the
+     * log then leaves that arrival out, and takes the confirmation.
+     */
+    public void confirmAsItStands(Pending pending) {
+        var node = nodes.get(pending.node());
+        var backup = pending.backup();
+        var keepers = new LinkedHashMap<Digest, Long>();
+        pending.keepers().forEach(k -> keepers.put(nodes.get(k).self, nodes.get(k).run));
+        var arrivals = backup.regions()
+                             .stream()
+                             .filter(r -> node.maps.placement().hosting(r.region()).orElseThrow().awaited() != null)
+                             .map(r -> new RegionArrival(r.region(), r.epoch(), backup.name().tick()))
+                             .toList();
+        say(pending.node(), new RegionItems(backup.name(), new Keepers(keepers), arrivals, null, List.of()));
+        assertEquals(Optional.of(backup.name()), head.ownership().confirmed(node.self, backup.run()),
+                     "the log takes it");
+    }
+
     /** The entry that confirms the backup and applies an arrival of this region, whatever the backup has. */
     public ApplyResult confirmAndArrive(Pending pending, UUID region) {
         var keepers = new LinkedHashMap<Digest, Long>();
@@ -658,12 +688,16 @@ public final class DirectHarness {
 
     /** The same entry, which nobody has read yet. */
     void submitTakeover(int dead, Map<Integer, Integer> to) {
+        submitTakeover(dead, nodes.get(dead).run, to);
+    }
+
+    /** The same of a run of the node's that may be an earlier one. */
+    public void submitTakeover(int dead, long run, Map<Integer, Integer> to) {
         var node = nodes.get(dead);
         var taken = new ArrayList<Takeover.Taken>();
         to.forEach((region, target) -> taken.add(new Takeover.Taken(region(region), nodes.get(target).self, false)));
-        var taking = new Takeover(node.self, node.run,
-                                  head.ownership().confirmed(node.self, node.run).orElse(null), taken, List.of(),
-                                  List.of());
+        var taking = new Takeover(node.self, run, head.ownership().confirmed(node.self, run).orElse(null), taken,
+                                  List.of(), List.of());
         var result = say(to.values().iterator().next(),
                          new RegionItems(null, Keepers.NONE, List.of(), null, List.of(taking)));
         assertEquals(List.of(), result.regionsSkipped(), "the log takes it");
