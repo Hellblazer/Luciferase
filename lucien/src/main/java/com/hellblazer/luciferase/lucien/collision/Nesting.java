@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 package com.hellblazer.luciferase.lucien.collision;
 
-import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.BitSet;
 import java.util.Comparator;
@@ -108,26 +107,14 @@ final class Nesting {
             big = Math.max(big, Math.max(Math.abs(h.low[k]), Math.abs(h.high[k])));
         }
         var reach = 8 * Cells.ulp(big);
-        // by triangle of h: the triangles of o whose boxes come within reach of its box
-        var pairs = new ArrayList<int[]>(h.surfaces());
+        // the triangles of h that have triangles of o near; which those are is asked again where it is needed, since all
+        // of them at once can come to the triangles of h times those of o
         var touched = new BitSet();
         var near = new IntList();
-        var pairing = 0L;
         for (var i = 0; i < h.surfaces(); i++) {
-            var from = new double[3];
-            var to = new double[3];
-            Tris.box(h.surface(i), from, to);
-            for (var k = 0; k < 3; k++) {
-                from[k] -= reach;
-                to[k] += reach;
-            }
-            near.clear();
-            o.meeting(from, to, near::add);
-            near.sort();
+            near(o, h.surface(i), reach, near);
             cells.budget.steps(near.size() + 1);
-            pairing += near.size();
-            cells.budget.list(Budget.Listed.TOUCHES, pairing);
-            pairs.add(near.toArray());
+            cells.budget.list(Budget.Listed.TOUCHES, near.size());
             if (near.size() > 0) {
                 touched.set(i);
             }
@@ -142,7 +129,9 @@ final class Nesting {
         }
         // sides of o's triangles going through a triangle of h
         for (var i = touched.nextSetBit(0); i >= 0; i = touched.nextSetBit(i + 1)) {
-            for (var j : pairs.get(i)) {
+            near(o, h.surface(i), reach, near);
+            for (var x = 0; x < near.size(); x++) {
+                var j = near.get(x);
                 if (!o.parts(j)) {
                     continue;
                 }
@@ -158,12 +147,13 @@ final class Nesting {
         // each side of h, between the places where it meets o
         for (var i = touched.nextSetBit(0); i >= 0; i = touched.nextSetBit(i + 1)) {
             var t = h.surface(i);
+            near(o, t, reach, near);
             for (var e = 0; e < 3; e++) {
                 double[] p = Tris.corner(t, e), q = Tris.corner(t, (e + 1) % 3);
                 var cuts = new TreeSet<>(List.of(0.0, 1.0));
-                for (var j : pairs.get(i)) {
+                for (var x = 0; x < near.size(); x++) {
                     cells.budget.step();
-                    meets(p, q, o.surface(j), cuts);
+                    meets(p, q, o.surface(near.get(x)), cuts);
                 }
                 Double previous = null;
                 for (var s : cuts) {
@@ -194,6 +184,20 @@ final class Nesting {
             }
         }
         return found < 0 ? o.outer : found;
+    }
+
+    /** Put in {@code near}, in order, the triangles of o whose boxes come within reach of the box of t. */
+    private static void near(Body o, double[] t, double reach, IntList near) {
+        var from = new double[3];
+        var to = new double[3];
+        Tris.box(t, from, to);
+        for (var k = 0; k < 3; k++) {
+            from[k] -= reach;
+            to[k] += reach;
+        }
+        near.clear();
+        o.meeting(from, to, near::add);
+        near.sort();
     }
 
     private static double[] centre(double[] t) {

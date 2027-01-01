@@ -339,12 +339,73 @@ class MeshSolidsTest {
         assertHeldTo(mesh, Budget.Listed.HOLDERS, 3);
     }
 
+    /**
+     * A ball in a tilted tube: the boxes of the tube's long slanted triangles take in the whole ball, so every triangle of
+     * the ball is near some hundred of the tube's. Those are listed for one triangle at a time and let go; a list of all
+     * of them grows with the ball times the tube.
+     */
     @Test
-    void trianglesNearThoseOfAHoldingBodyAreCounted() {
-        var mesh = new Mesh().box(1, 1, 1, 2, 2, 2); // in a tetrahedron whose slanted face's box is all about it
-        int o = mesh.corner(0, 0, 0), x = mesh.corner(10, 0, 0), y = mesh.corner(0, 10, 0), z = mesh.corner(0, 0, 10);
-        mesh.triangle(o, y, x).triangle(o, x, z).triangle(o, z, y).triangle(x, y, z);
-        assertHeldTo(mesh, Budget.Listed.TOUCHES, 5);
+    void trianglesNearThoseOfAHoldingBodyAreNotAllKept() {
+        var data = SolidFixtures.ballInATiltedTube(20, 0.5).data(); // a ball of 760 triangles in a tube of 256
+        var budget = Budget.forTriangles(data.getTriangleCount()).limit(Budget.Listed.TOUCHES, 256);
+        var solids = MeshSolids.of(data, budget);
+        assertThat(solids.fallback()).isEqualTo(MeshSolids.Fallback.NONE);
+        assertThat(budget.listed(Budget.Listed.TOUCHES)).isBetween(1L, 256L);
+        assertBallIsAHollowOfTheTube(solids);
+    }
+
+    @Test
+    @Tag("performance")
+    void largeBallInATiltedTubeIsWorkedOut() {
+        // 134,936 triangles and 16,856,000 near pairs, which was once over a cap of 16,000,000 on the list of them all
+        var solids = MeshSolids.of(SolidFixtures.ballInATiltedTube(260, 0.5).data());
+        assertThat(solids.fallback()).isEqualTo(MeshSolids.Fallback.NONE);
+        assertBallIsAHollowOfTheTube(solids);
+    }
+
+    private static void assertBallIsAHollowOfTheTube(MeshSolids solids) {
+        assertThat(solids.solids()).isEqualTo(1);
+        assertThat(solids.inside(new Point3d(0, 0, 0))).as("in the ball").isFalse();
+        assertThat(solids.inside(new Point3d(1.4, -1.4, 0))).as("between ball and tube").isTrue();
+        assertThat(solids.inside(new Point3d(2.8, -2.8, 0))).as("outside the tube").isFalse();
+    }
+
+    /** Legitimate lists grow with the mesh: each list's cap is a flat part and a part for each triangle. */
+    @ParameterizedTest
+    @CsvSource({ "PAIRS, 8000000, 16", "CUTS, 4000000, 4", "CORNERS, 1000000, 6", "REACHES, 4000000, 32",
+                 "HOLDERS, 8000000, 32", "TOUCHES, 4000000, 1" })
+    void listCapsGrowWithTheMesh(Budget.Listed what, long flat, long perTriangle) {
+        assertThat(Budget.forTriangles(0).limitOf(what)).isEqualTo(flat);
+        assertThat(Budget.forTriangles(1_000_000).limitOf(what)).isEqualTo(flat + 1_000_000 * perTriangle);
+        assertThat(Budget.forTriangles(1_000_000).again().limitOf(what)).isEqualTo(flat + 1_000_000 * perTriangle);
+    }
+
+    @Test
+    void pairCapTakesALargeJitteredMeshAndNotSliversAllAlike() {
+        // measured: a sphere of 1,477,480 jittered triangles lists 9,180,702 pairs
+        assertThat(Budget.forTriangles(1_477_480).limitOf(Budget.Listed.PAIRS)).isGreaterThan(2 * 9_180_702L);
+        // 10,000 slivers all alike, filled up to 50,000 triangles, would list 49,995,000
+        assertThat(Budget.forTriangles(50_000).limitOf(Budget.Listed.PAIRS)).isLessThan(49_995_000L / 5);
+    }
+
+    /**
+     * A side between two corners of a cut side is cut where that is, and what is noted there counts too: here most of the
+     * cuts are noted so, on a side that two triangles have and that corners off any open side lie on.
+     */
+    @Test
+    void cutsCarriedToASideWithinACutSideAreCounted() {
+        var mesh = new Mesh();
+        int a = mesh.corner(0, 0, 0), b = mesh.corner(1, 0, 0);
+        mesh.triangle(a, b, mesh.corner(.5, -50, 0)); // the long side, open
+        int c = mesh.corner(.1, 0, 0), d = mesh.corner(.9, 0, 0);
+        mesh.triangle(c, d, mesh.corner(.5, 50, 10)).triangle(d, c, mesh.corner(.5, 50, -10)); // the side within it
+        for (var j = 0; j < 20; j++) { // and corners along it, each the middle of a fan
+            var x = .15 + .035 * j;
+            int m = mesh.corner(x, 0, 0), p = mesh.corner(x, -1, 100 + j), q = mesh.corner(x + .01, 1, 100 + j),
+                    r = mesh.corner(x - .01, 0, 101 + j);
+            mesh.triangle(m, p, q).triangle(m, q, r).triangle(m, r, p);
+        }
+        assertHeldTo(mesh, Budget.Listed.CUTS, 35);
     }
 
     /** Pages round a line, each with a side of its own along it or all with one, and small triangles' corners on it. */
@@ -371,7 +432,6 @@ class MeshSolidsTest {
     private static void assertHeldTo(Mesh mesh, Budget.Listed what, long limit) {
         var data = mesh.data();
         var free = Budget.forTriangles(data.getTriangleCount());
-        assertThat(free.limitOf(what)).isEqualTo(what.ceiling);
         assertThat(MeshSolids.of(data, free).fallback()).isEqualTo(MeshSolids.Fallback.NONE);
         assertThat(free.listed(what)).as("entries without a limit").isGreaterThan(limit);
         var held = Budget.forTriangles(data.getTriangleCount()).limit(what, limit);

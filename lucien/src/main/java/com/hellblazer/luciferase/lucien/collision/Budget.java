@@ -33,30 +33,36 @@ class Budget {
     static final long COVERINGS_PER_PIECE = 4;
 
     /**
-     * What a build keeps in lists that grow with its work and are not pieces, each with the most it may hold whatever the
-     * size of the mesh. Without these only the steps bound them, and the steps grow with the number of triangles.
+     * What a build keeps in lists that grow with its work and are not pieces. Without a cap only the steps bound them. A
+     * large mesh lists more than a small one, so each cap is a flat part and a part for each triangle, as the budgets of
+     * pieces and steps are. The sizes of an entry are estimates.
      */
     enum Listed {
         /** Pairs of corners alike enough to be made one, listed at one matching: about 40 bytes each. */
-        PAIRS(8_000_000),
+        PAIRS(8_000_000, 16),
         /** Corners noted as cutting a side, over all matchings: about 64 bytes each, twice that for a while. */
-        CUTS(4_000_000),
+        CUTS(4_000_000, 4),
         /**
          * Corners beyond three in the rings of one set of triangles. Each is a triangle more when the ring is filled, at
          * up to about half a kilobyte.
          */
-        CORNERS(1_000_000),
-        /** Regions with depth found from the regions covered an even number of times: about 50 bytes each. */
-        REACHES(4_000_000),
+        CORNERS(1_000_000, 6),
+        /**
+         * Regions with depth found from the regions covered an even number of times: about 50 bytes each. A large
+         * building that is welded to itself lists some tens of them for each triangle.
+         */
+        REACHES(4_000_000, 32),
         /** Bodies found to lie in other bodies, over all bodies: about 10 bytes each. */
-        HOLDERS(8_000_000),
-        /** Triangles of one body found near triangles of another, at one test of whether it lies in it: 4 bytes each. */
-        TOUCHES(16_000_000);
+        HOLDERS(8_000_000, 32),
+        /** Triangles of one body listed as near one triangle of another, and then let go: 4 bytes each. */
+        TOUCHES(4_000_000, 1);
 
-        final long ceiling;
+        private final long flat;
+        private final long perTriangle;
 
-        Listed(long ceiling) {
-            this.ceiling = ceiling;
+        Listed(long flat, long perTriangle) {
+            this.flat = flat;
+            this.perTriangle = perTriangle;
         }
     }
 
@@ -72,7 +78,7 @@ class Budget {
         this.pieceLimit = pieceLimit;
         this.stepLimit = stepLimit;
         for (var what : Listed.values()) {
-            listLimit[what.ordinal()] = what.ceiling;
+            listLimit[what.ordinal()] = what.flat;
         }
     }
 
@@ -83,8 +89,12 @@ class Budget {
     }
 
     static Budget forTriangles(int triangles) {
-        return new Budget(Math.min(PIECE_CEILING, PIECE_FLOOR + PIECES_PER_TRIANGLE * triangles),
-                          STEP_FLOOR + STEPS_PER_TRIANGLE * triangles);
+        var budget = new Budget(Math.min(PIECE_CEILING, PIECE_FLOOR + PIECES_PER_TRIANGLE * triangles),
+                                STEP_FLOOR + STEPS_PER_TRIANGLE * triangles);
+        for (var what : Listed.values()) {
+            budget.limit(what, what.flat + what.perTriangle * triangles);
+        }
+        return budget;
     }
 
     /** A budget with the same limits and nothing of it spent. */

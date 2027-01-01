@@ -4,6 +4,7 @@ package com.hellblazer.luciferase.lucien.collision;
 import javax.vecmath.Matrix3d;
 import javax.vecmath.Point3d;
 import javax.vecmath.Point3f;
+import javax.vecmath.Vector3d;
 import javax.vecmath.Quat4d;
 import javax.vecmath.Quat4f;
 import java.util.ArrayList;
@@ -37,6 +38,54 @@ final class SolidFixtures {
                                           { 0, 3, 2, 1 }, { 4, 5, 6, 7 } };
 
     /** Triangles over shared corners. */
+    /**
+     * A welded ball of {@code 2 n (n - 1)} triangles at the origin, and about it a closed tube of 256, of radius 3 and
+     * half length 5, its axis along (1, 1, 1).
+     */
+    static Mesh ballInATiltedTube(int n, double radius) {
+        var mesh = new Mesh();
+        int top = mesh.corner(0, 0, radius), bottom = mesh.corner(0, 0, -radius);
+        var ring = new int[n - 1][n];
+        for (var j = 0; j < n - 1; j++) {
+            for (var i = 0; i < n; i++) {
+                double down = Math.PI * (j + 1) / n, round = 2 * Math.PI * i / n;
+                ring[j][i] = mesh.corner(radius * Math.sin(down) * Math.cos(round),
+                                         radius * Math.sin(down) * Math.sin(round), radius * Math.cos(down));
+            }
+        }
+        for (var i = 0; i < n; i++) {
+            var k = (i + 1) % n;
+            mesh.triangle(top, ring[0][i], ring[0][k]).triangle(bottom, ring[n - 2][k], ring[n - 2][i]);
+            for (var j = 0; j + 2 < n; j++) {
+                mesh.triangle(ring[j][i], ring[j + 1][i], ring[j + 1][k])
+                    .triangle(ring[j][i], ring[j + 1][k], ring[j][k]);
+            }
+        }
+        var axis = new Vector3d(1, 1, 1);
+        axis.normalize();
+        var u = new Vector3d(1, -1, 0);
+        u.normalize();
+        var v = new Vector3d();
+        v.cross(axis, u);
+        var side = new int[2][64];
+        var end = new int[2];
+        for (var s = 0; s < 2; s++) {
+            var h = s == 0 ? -5 : 5;
+            end[s] = mesh.corner(axis.x * h, axis.y * h, axis.z * h);
+            for (var i = 0; i < 64; i++) {
+                double c = 3 * Math.cos(Math.PI * i / 32), d = 3 * Math.sin(Math.PI * i / 32);
+                side[s][i] = mesh.corner(axis.x * h + u.x * c + v.x * d, axis.y * h + u.y * c + v.y * d,
+                                         axis.z * h + u.z * c + v.z * d);
+            }
+        }
+        for (var i = 0; i < 64; i++) {
+            var k = (i + 1) % 64;
+            mesh.triangle(side[0][i], side[0][k], side[1][k]).triangle(side[0][i], side[1][k], side[1][i]);
+            mesh.triangle(end[0], side[0][k], side[0][i]).triangle(end[1], side[1][i], side[1][k]);
+        }
+        return mesh;
+    }
+
     static final class Mesh {
         final List<Point3f>                 corners   = new ArrayList<>();
         final List<int[]>                   triangles = new ArrayList<>();
