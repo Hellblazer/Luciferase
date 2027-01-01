@@ -26,7 +26,10 @@ import java.util.function.Predicate;
  * <p>
  * <b>One request, and its answer.</b> From the request until the node has read what the log decided, it does not restore
  * the region ({@link #asked}), so that no region runs that the log may stop. The same request is handed out until then,
- * so that one that got lost on the way is made up for. Once it is decided, either way, all have to be asked again.
+ * so that one that got lost on the way is made up for. It may be submitted again only in the same batch
+ * ({@link BatchId}), which the log decides once. In a new batch a request that the log has refused could be taken later,
+ * when a keeper's or a silent node's run is over, after this node has read the refusal, restored the region and started
+ * it: the log would then stop a region that runs. Once it is decided, either way, all have to be asked again.
  * <p>
  * Not thread-safe.
  */
@@ -72,7 +75,8 @@ public final class RegionRecovery {
 
     /**
      * The request to stop a region of this node's whose backup counts as lost, to be submitted; empty if there is none to
-     * make. While the log's decision of one is not read, that one is returned again.
+     * make. While the log's decision of one is not read, that one is returned again: the same request, which may be
+     * submitted again only in the batch that it went in before (see the class).
      *
      * @param run   the node's run
      * @param holds whether the node has that backup itself, as a keeper or fetched
