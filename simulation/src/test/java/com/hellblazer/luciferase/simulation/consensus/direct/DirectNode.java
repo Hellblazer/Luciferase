@@ -197,6 +197,11 @@ final class DirectNode<S> {
         return r != null && r.runs && begun(region);
     }
 
+    /** All that the node has of the region now, for a test that looks at it. */
+    Optional<RegionImage<S>> view(int region) {
+        return Optional.ofNullable(regions.get(region)).map(Region::image);
+    }
+
     /** The entities that run in the region here, with their states. */
     Map<EntityKey, S> entities(int region) {
         if (!runs(region)) {

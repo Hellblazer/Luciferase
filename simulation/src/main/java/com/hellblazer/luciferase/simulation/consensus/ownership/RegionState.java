@@ -13,11 +13,13 @@ import java.util.UUID;
  * @param region   the region
  * @param epoch    the epoch at which the host had it
  * @param entities the entities in it, those included that never moved and are in no map
+ * @param handovers in a direct world, what the region has of its handovers; else {@link HandoverRecords#NONE}
  */
-public record RegionState(UUID region, long epoch, List<Resident> entities) {
+public record RegionState(UUID region, long epoch, List<Resident> entities, HandoverRecords handovers) {
 
     /**
-     * @param version  the ownership version, 0 for an entity that never moved
+     * @param version  the ownership version, 0 for an entity that never moved; in a direct world the number of its last
+     *                 handover, 0 for one born here
      * @param removing whether its removal was undecided
      */
     public record Resident(String entityId, long version, EntityState state, boolean removing) {
@@ -33,5 +35,11 @@ public record RegionState(UUID region, long epoch, List<Resident> entities) {
     public RegionState {
         Objects.requireNonNull(region, "region");
         entities = List.copyOf(entities);
+        Objects.requireNonNull(handovers, "handovers");
+    }
+
+    /** A region with nothing of handovers. */
+    public RegionState(UUID region, long epoch, List<Resident> entities) {
+        this(region, epoch, entities, HandoverRecords.NONE);
     }
 }

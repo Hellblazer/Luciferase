@@ -296,9 +296,14 @@ public final class RegionStates {
         return List.copyOf(removing.keySet());
     }
 
+    /** Whether the region that is hosted like this may run as far as the log says: it is not stopped and waits for nothing. */
+    static boolean mayRun(Hosting hosting) {
+        return !hosting.isStopped() && hosting.awaited() == null;
+    }
+
     /**
      * Whether this node, the host, holds the region's state. In a world whose entities go through the log it may then run
-     * the region. The gate for running in a direct world is set by a later increment; a region that waits for its first
+     * the region. Whether it runs in a direct world is {@link RegionHandovers#runs}; a region that waits for its first
      * backup must not run before its arrival ({@link Hosting.Wait#noBackupYet}).
      */
     public boolean has(UUID region, Hosting hosting) {
