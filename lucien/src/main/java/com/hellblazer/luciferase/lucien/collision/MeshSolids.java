@@ -13,9 +13,18 @@ import java.util.Arrays;
  * triangles. A hole the shape of one triangle is filled, so a soup that looks closed but for a missing face reads solid,
  * at large sizes as at ordinary ones.
  * <p>
- * Each corner is taken as known only to its float rounding, which grows with its distance from the origin. A tetrahedron
- * two or three of whose corners are on opposite sides of the origin, and the rest near it, can read as holding nothing,
- * with {@link Fallback#NONE}, once the far ones are some 1e7 times as far off as the near ones.
+ * Each corner is taken as known only to its float rounding, which grows with its distance from the origin, and some
+ * meshes with a solid inside read as holding nothing for it, with {@link Fallback#NONE}. Of those measured:
+ * <ul>
+ * <li>A tetrahedron with corners a few tens of units from the origin, others of them pulled out to some 1e7 times as far
+ * off: whole, where two or three are pulled out on opposite sides of the origin; with a face missing, so that the hole is
+ * to be filled, with as few as one pulled out.</li>
+ * <li>A thin closed slab with one rim corner of each face far off, where it is more than about 0.4 of the spacing of its
+ * rim corners thick and the far corners are some 1e16 times that spacing off.</li>
+ * <li>A closed beam of strips of short triangles, a long edge through the origin that its two faces split at a hundred
+ * points each, each working them out in float from its own end: none of 20 such beams, a hundredth as wide as long,
+ * read solid.</li>
+ * </ul>
  * <p>
  * The build is held to a budget of counted work, which grows with the number of triangles. A build that is over it is
  * made again on a second budget of the same size, this time taking out what is whole once corners are matched before any
@@ -39,7 +48,11 @@ public final class MeshSolids {
     public enum Fallback {
         /** It is not: its solids were worked out. */
         NONE,
-        /** Its build was over the budget. */
+        /**
+         * Its build was over the budget, and the whole mesh is answered as open sheets; or finding out whether some
+         * region of it holds anything was, and that region alone is taken to hold nothing, the rest being answered.
+         * {@link #solids()} tells the two apart only where the rest has a solid.
+         */
         OVER_BUDGET,
         /** Its build failed, which is a defect. */
         FAULT
@@ -98,6 +111,11 @@ public final class MeshSolids {
         } catch (RuntimeException | StackOverflowError e) {
             why = Fallback.FAULT;
             log.error("Solids of a mesh of {} triangles could not be worked out: taken as open sheets", faces.length, e);
+        }
+        if (built != null && built.gaveUp) {
+            why = Fallback.OVER_BUDGET;
+            log.warn("Mesh of {} triangles has a region too large and too thin to be looked through: taken to hold nothing",
+                     faces.length);
         }
         fallback = why;
         if (built == null) {
@@ -249,11 +267,12 @@ public final class MeshSolids {
      * The distance from a point to the nearest triangle of the mesh as given; infinite for a mesh with none. Outside every
      * solid this is the distance to the mesh. Inside one it is no more than the way out, and may be less.
      * <p>
-     * It is worked out in doubles from the corners of the nearest triangle, and its error is about 2e-16 of how far the
-     * point is from the nearest of them, however small the distance itself is. A triangle with a corner by the point
-     * costs nothing, however far its others run. One whose corners are all far off, as seen from where it passes the
-     * point, is wrong by more than a part in a million from some 1e10 times the distance, and by more than the distance
-     * from some 1e16 times it.
+     * It is worked out in doubles, and what it is wrong by goes with the size of the coordinates, not of the distance:
+     * no more than 16 last places of the largest among the point's and the triangle's, or 1e-12 of the triangle's
+     * shortest side where that is more. The second is for a triangle so near a line, its two shortest sides within 1e-12
+     * radian of it, that it is answered by its sides alone. So a triangle with corners far off can be wrong by units or
+     * more where it passes the point. Both figures are measured, not proved. From some 1e154 off, the square of the
+     * distance overflows and it is infinite.
      *
      * @throws IllegalArgumentException if the point is not finite
      */

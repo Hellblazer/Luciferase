@@ -416,7 +416,8 @@ final class Body {
      * A large region that is thin all over costs that in full, which is the number of its triangles squared. Past an
      * allowance in proportion to them, each face is asked instead only whether another is within the rounding beside it,
      * which takes those near by; and where that too passes the allowance, as it can where long triangles lie across one
-     * another, the region is taken as thin. It is that region that is given up on, never the build.
+     * another, the region is taken as thin. It is that region that is given up on, never the build, and
+     * {@link Cells#gaveUp} then says that it was not decided.
      */
     private boolean holds(int r) {
         var byPlace = uneven(r);
@@ -482,6 +483,7 @@ final class Body {
             boxes().meeting(from, to, near::add);
             cells.budget.steps(near.size() + 1);
             if ((spent += near.size() + 1) > most) {
+                cells.gaveUp = true; // taken as thin without being found so
                 return false;
             }
             var alone = true;

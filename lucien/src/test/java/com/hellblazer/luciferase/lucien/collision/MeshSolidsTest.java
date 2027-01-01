@@ -20,6 +20,7 @@ import java.lang.management.ManagementFactory;
 import javax.vecmath.Point3f;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Random;
 import java.util.concurrent.Callable;
@@ -619,8 +620,8 @@ class MeshSolidsTest {
 
     /**
      * Where the faces of a thin region are long triangles that all lie across one another, what is beside a face is most
-     * of the region too: that region is given up as thin, and the build goes on. Two fans on one rim, the middle of one
-     * a float step up.
+     * of the region too: that region is given up as thin, and the build goes on. Nothing has decided it, and that is said.
+     * Two fans on one rim, the middle of one a float step up.
      */
     @Test
     void aThinRegionOfTrianglesAcrossOneAnotherIsGivenUpAlone() {
@@ -640,8 +641,78 @@ class MeshSolidsTest {
             data.addTriangle(over, rim[j], rim[i]);
         }
         var solids = MeshSolids.of(data);
-        assertThat(solids.fallback()).isEqualTo(MeshSolids.Fallback.NONE);
+        assertThat(solids.fallback()).isEqualTo(MeshSolids.Fallback.OVER_BUDGET);
         assertThat(solids.solids()).isZero();
+    }
+
+    /**
+     * A box standing on a thin plate of long strips, no face between them, is one region with the plate. It is not thin,
+     * and a face of the box would show it; come to only after the region is given up on, it does not. The region reads as
+     * holding nothing, which depends on the order of the triangles, and that is said.
+     */
+    @Test
+    void aRegionGivenUpOnWithoutBeingDecidedIsReported() {
+        var boxLast = MeshSolids.of(boxOnThinPlate(1000, .5f, false));
+        assertThat(boxLast.solids()).isZero();
+        assertThat(boxLast.fallback()).isEqualTo(MeshSolids.Fallback.OVER_BUDGET);
+
+        var boxFirst = MeshSolids.of(boxOnThinPlate(1000, .5f, true));
+        assertThat(boxFirst.solids()).isEqualTo(1);
+        assertThat(boxFirst.fallback()).isEqualTo(MeshSolids.Fallback.NONE);
+    }
+
+    /**
+     * A slanted plate whose two faces share their rim and are a float step apart, made of long strips, and a box of
+     * {@code height} standing on the middle of it, where the plate's upper face is left out.
+     */
+    private static TriangleMeshData boxOnThinPlate(int strips, float height, boolean boxFirst) {
+        var along = new float[] { 0, .45f, .55f, 1 };
+        var data = new TriangleMeshData();
+        var id = new int[2][along.length][strips + 1];
+        for (var s = 0; s < 2; s++) {
+            for (var i = 0; i < along.length; i++) {
+                for (var j = 0; j <= strips; j++) {
+                    var rim = i == 0 || j == 0 || i == along.length - 1 || j == strips;
+                    float x = 600 + along[i] * 300, z = along[i] * 300 + 300f * j / strips;
+                    var y = s == 1 && !rim ? Math.nextUp(x) : x;
+                    id[s][i][j] = s == 1 && rim ? id[0][i][j] : data.addVertex(new Point3f(x, y, z));
+                }
+            }
+        }
+        int i0 = 1, j0 = strips / 2;
+        var base = new int[] { id[1][i0][j0], id[1][i0 + 1][j0], id[1][i0 + 1][j0 + 1], id[1][i0][j0 + 1] };
+        var up = new int[4];
+        var rise = height / (float) Math.sqrt(2);
+        for (var k = 0; k < 4; k++) {
+            var v = data.getVertex(base[k]);
+            up[k] = data.addVertex(new Point3f(v.x - rise, v.y + rise, v.z));
+        }
+        var plate = new ArrayList<int[]>();
+        for (var s = 0; s < 2; s++) {
+            for (var i = 0; i < along.length - 1; i++) {
+                for (var j = 0; j < strips; j++) {
+                    if (s == 1 && i == i0 && j == j0) {
+                        continue;
+                    }
+                    int p = id[s][i][j], q = id[s][i + 1][j], e = id[s][i + 1][j + 1], f = id[s][i][j + 1];
+                    plate.add(s == 1 ? new int[] { p, e, q } : new int[] { p, q, e });
+                    plate.add(s == 1 ? new int[] { p, f, e } : new int[] { p, e, f });
+                }
+            }
+        }
+        var box = new ArrayList<int[]>(List.of(new int[] { up[0], up[2], up[1] }, new int[] { up[0], up[3], up[2] }));
+        for (var k = 0; k < 4; k++) {
+            int b0 = base[k], b1 = base[(k + 1) % 4], u0 = up[k], u1 = up[(k + 1) % 4];
+            box.add(new int[] { b0, u1, b1 });
+            box.add(new int[] { b0, u0, u1 });
+        }
+        for (var t : boxFirst ? box : plate) {
+            data.addTriangle(t[0], t[1], t[2]);
+        }
+        for (var t : boxFirst ? plate : box) {
+            data.addTriangle(t[0], t[1], t[2]);
+        }
+        return data;
     }
 
     /**
