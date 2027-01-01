@@ -34,10 +34,12 @@ import java.util.function.Function;
  * of its target by entity id and number. Were an id born again after such a takeover, that list would settle the new
  * entity's handover of the same number, and the entity would be lost. What is remembered, a repeated removal and what the
  * reports of a takeover take out go by the id too. {@link #born} refuses an id that a region of the node still knows
- * of: a resident, one that it still owes, one whose death it keeps. An arrival is a {@link Outcome#CONFLICT} if the
- * receiving region has a resident of the id, or has accepted the same crossing from another region or under an epoch
- * that is not before this one. An id that the region only owes, or knows to be dead, is accepted, as it has to be for
- * an entity that comes back. No more than that is caught.
+ * of: a resident, one that it still owes, one whose death it keeps. An arrival in a slot that is not done with is judged
+ * by its crossing first. One that the receiving region has accepted from the same region under an earlier epoch is a
+ * repeat, and {@link Outcome#KNOWN}, also while the entity is a resident; accepted from another region, or under an
+ * epoch that is not before this one, it is a {@link Outcome#CONFLICT}. A crossing that the region has not accepted is a
+ * CONFLICT if the region has a resident of the id. An id that the region only owes, or knows to be dead, is accepted,
+ * as it has to be for an entity that comes back. No more than that is caught.
  * <p>
  * <b>No clock.</b> Nothing here repeats by itself, and nothing here knows of time. The caller asks for {@link #handovers}
  * and {@link #summaries} from time to time, and each call gives all that is owed and all there is to say, to the hosts
