@@ -398,11 +398,15 @@ final class Body {
 
     /**
      * Whether somewhere on a line from a face of the region there is more of it than the rounding. The region is allowed
-     * the rounding of its worst triangle. Where that says no and some triangle about it has corners far off beside the
-     * others, each stretch of line is allowed instead the rounding where it starts and where it ends.
+     * the rounding of its worst triangle. Where some triangle about it has corners far off beside the others, each
+     * stretch of line is allowed instead the rounding where it starts and where it ends, which is no more than that.
+     * <p>
+     * Where no line has, every face is cast against every other. So the finer allowance is not kept for a second pass:
+     * a worst triangle far off can allow more than the region is deep anywhere, and the first pass would then go through
+     * all of it and find nothing.
      */
     private boolean holds(int r) {
-        return deeper(r, false) || uneven(r) && deeper(r, true);
+        return deeper(r, uneven(r));
     }
 
     /** Whether a triangle about the region is known far less well than most of them. */
@@ -436,7 +440,7 @@ final class Body {
                     }
                     var into = (front[y] == r ? crossing.sign() : 0) - (back[y] == r ? crossing.sign() : 0);
                     if (into != 0) {
-                        var w = byPlace ? roundingAt(j, p, n, crossing.depth()) : last[r];
+                        var w = byPlace ? Math.min(last[r], roundingAt(j, p, n, crossing.depth())) : last[r];
                         hits.add(new double[] { crossing.depth(), into, w });
                     }
                 }

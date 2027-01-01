@@ -77,13 +77,28 @@ class FarCornerTest {
                 var wrong = 0;
                 var held = 0;
                 for (var which : chosen) {
-                    var counted = held(ball(which, factor, centre), centre);
+                    var counted = held(ball(which, factor, centre, STACKS, SLICES), centre);
                     held += counted[0];
                     wrong += counted[1];
                 }
                 assertThat(held).as("places inside, factor %s about %s", factor, centre).isGreaterThan(40);
                 assertThat(wrong).as("places read wrong, factor %s about %s", factor, centre).isZero();
             }
+        }
+    }
+
+    /**
+     * The same on a ball of some ten thousand triangles. Telling it from a sheet took every face against every other,
+     * under an allowance nothing could meet, and so more steps than the build has.
+     */
+    @Test
+    void aFineBallWithOneCornerFarOffKeepsItsInside() {
+        var random = new Random(4);
+        for (var k = 0; k < 4; k++) {
+            var which = 2 + random.nextInt(49 * 100);
+            var solids = MeshSolids.of(ball(which, 3e7, 0, 50, 100));
+            assertThat(solids.fallback()).as("corner %s", which).isEqualTo(MeshSolids.Fallback.NONE);
+            assertThat(solids.inside(new Point3d(1, 2, 3))).as("corner %s", which).isTrue();
         }
     }
 
@@ -171,27 +186,27 @@ class FarCornerTest {
         return new int[] { held, wrong };
     }
 
-    private static TriangleMeshData ball(int which, double factor, float centre) {
+    private static TriangleMeshData ball(int which, double factor, float centre, int stacks, int slices) {
         var at = new ArrayList<Point3f>();
         at.add(new Point3f(0, 0, 50));
         at.add(new Point3f(0, 0, -50));
-        for (var j = 1; j < STACKS; j++) {
-            var down = Math.PI * j / STACKS;
-            for (var i = 0; i < SLICES; i++) {
-                var round = 2 * Math.PI * i / SLICES;
+        for (var j = 1; j < stacks; j++) {
+            var down = Math.PI * j / stacks;
+            for (var i = 0; i < slices; i++) {
+                var round = 2 * Math.PI * i / slices;
                 at.add(new Point3f((float) (50 * Math.sin(down) * Math.cos(round)),
                                    (float) (50 * Math.sin(down) * Math.sin(round)), (float) (50 * Math.cos(down))));
             }
         }
         var faces = new ArrayList<int[]>();
-        for (var i = 0; i < SLICES; i++) {
-            var next = (i + 1) % SLICES;
+        for (var i = 0; i < slices; i++) {
+            var next = (i + 1) % slices;
             faces.add(new int[] { 0, 2 + i, 2 + next });
-            faces.add(new int[] { 1, 2 + (STACKS - 2) * SLICES + next, 2 + (STACKS - 2) * SLICES + i });
-            for (var j = 0; j < STACKS - 2; j++) {
-                int a = 2 + j * SLICES + i, b = 2 + j * SLICES + next;
-                faces.add(new int[] { a, a + SLICES, b + SLICES });
-                faces.add(new int[] { a, b + SLICES, b });
+            faces.add(new int[] { 1, 2 + (stacks - 2) * slices + next, 2 + (stacks - 2) * slices + i });
+            for (var j = 0; j < stacks - 2; j++) {
+                int a = 2 + j * slices + i, b = 2 + j * slices + next;
+                faces.add(new int[] { a, a + slices, b + slices });
+                faces.add(new int[] { a, b + slices, b });
             }
         }
         return mesh(at, faces, which, factor, centre);
