@@ -303,6 +303,82 @@ class MeshSolidsTest {
     }
 
     /** Pieces are what fills the heap, so their limit stops growing with the mesh. */
+    // ---- each list that only the steps bounded, held to a small limit on a mesh that is read without one
+
+    @Test
+    void pairsOfAlikeCornersAreCounted() {
+        var mesh = new Mesh(); // slivers on one long side far off, whose tips are within that side's rounding
+        int a = mesh.corner(1e6, 0, 0), b = mesh.corner(1e6, 1, 0);
+        for (var i = 0; i < 300; i++) {
+            mesh.triangle(a, b, mesh.corner((i % 20) * 4e-4, (i / 20) * 4e-4, 0));
+        }
+        assertHeldTo(mesh, Budget.Listed.PAIRS, 10_000);
+    }
+
+    @Test
+    void cornersThatCutSidesAreCounted() {
+        assertHeldTo(pagesWithCornersOnTheSpine(10, 20, true), Budget.Listed.CUTS, 50);
+    }
+
+    @Test
+    void cornersOfLongRingsAreCounted() {
+        assertHeldTo(pagesWithCornersOnTheSpine(10, 50, false), Budget.Listed.CORNERS, 100);
+    }
+
+    @Test
+    void regionsReachedFromEvenOnesAreCounted() {
+        assertHeldTo(new Mesh().box(0, 0, 0, 4, 4, 4).box(0, 0, 0, 6, 4, 4), Budget.Listed.REACHES, 1); // welded: one body
+    }
+
+    @Test
+    void bodiesThatHoldABodyAreCounted() {
+        var mesh = new Mesh(); // five boxes one inside the next: the innermost is held by four
+        for (var i = 0; i < 5; i++) {
+            mesh.box(i, i, i, 11 - i, 11 - i, 11 - i);
+        }
+        assertHeldTo(mesh, Budget.Listed.HOLDERS, 3);
+    }
+
+    @Test
+    void trianglesNearThoseOfAHoldingBodyAreCounted() {
+        var mesh = new Mesh().box(1, 1, 1, 2, 2, 2); // in a tetrahedron whose slanted face's box is all about it
+        int o = mesh.corner(0, 0, 0), x = mesh.corner(10, 0, 0), y = mesh.corner(0, 10, 0), z = mesh.corner(0, 0, 10);
+        mesh.triangle(o, y, x).triangle(o, x, z).triangle(o, z, y).triangle(x, y, z);
+        assertHeldTo(mesh, Budget.Listed.TOUCHES, 5);
+    }
+
+    /** Pages round a line, each with a side of its own along it or all with one, and small triangles' corners on it. */
+    private static Mesh pagesWithCornersOnTheSpine(int pages, int corners, boolean sidesOfTheirOwn) {
+        var mesh = new Mesh();
+        int a = mesh.corner(0, 0, 0), b = mesh.corner(1, 0, 0);
+        for (var i = 0; i < pages; i++) {
+            var turn = 6.2 * i / pages;
+            if (sidesOfTheirOwn) {
+                var out = .5 * (i + 1) / pages;
+                a = mesh.corner(-out, 0, 0);
+                b = mesh.corner(1 + out, 0, 0);
+            }
+            mesh.triangle(a, b, mesh.corner(.5, 50 * Math.cos(turn), 50 * Math.sin(turn)));
+        }
+        for (var j = 0; j < corners; j++) {
+            var x = (j + .5) / corners;
+            mesh.triangle(mesh.corner(x, 0, 0), mesh.corner(x, 100 + j * 1e-3, -100),
+                          mesh.corner(x, 100 + j * 1e-3, -101));
+        }
+        return mesh;
+    }
+
+    private static void assertHeldTo(Mesh mesh, Budget.Listed what, long limit) {
+        var data = mesh.data();
+        var free = Budget.forTriangles(data.getTriangleCount());
+        assertThat(free.limitOf(what)).isEqualTo(what.ceiling);
+        assertThat(MeshSolids.of(data, free).fallback()).isEqualTo(MeshSolids.Fallback.NONE);
+        assertThat(free.listed(what)).as("entries without a limit").isGreaterThan(limit);
+        var held = Budget.forTriangles(data.getTriangleCount()).limit(what, limit);
+        assertThat(MeshSolids.of(data, held).fallback()).isEqualTo(MeshSolids.Fallback.OVER_BUDGET);
+        assertThat(held.listed(what)).isLessThanOrEqualTo(limit);
+    }
+
     @Test
     void pieceLimitHasACeiling() {
         assertThat(Budget.forTriangles(50_000).pieceLimit())

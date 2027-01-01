@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 package com.hellblazer.luciferase.lucien.collision;
 
+import java.util.Arrays;
+import java.util.Locale;
+
 /**
  * How much work one build of {@link MeshSolids} may do, counted and not timed, so that the same mesh is over it or
  * within it on every machine. A mesh of triangles that cross one another all over is cut into pieces by the hundred
@@ -29,15 +32,54 @@ class Budget {
      */
     static final long COVERINGS_PER_PIECE = 4;
 
+    /**
+     * What a build keeps in lists that grow with its work and are not pieces, each with the most it may hold whatever the
+     * size of the mesh. Without these only the steps bound them, and the steps grow with the number of triangles.
+     */
+    enum Listed {
+        /** Pairs of corners alike enough to be made one, listed at one matching: about 40 bytes each. */
+        PAIRS(8_000_000),
+        /** Corners noted as cutting a side, over all matchings: about 64 bytes each, twice that for a while. */
+        CUTS(4_000_000),
+        /**
+         * Corners beyond three in the rings of one set of triangles. Each is a triangle more when the ring is filled, at
+         * up to about half a kilobyte.
+         */
+        CORNERS(1_000_000),
+        /** Regions with depth found from the regions covered an even number of times: about 50 bytes each. */
+        REACHES(4_000_000),
+        /** Bodies found to lie in other bodies, over all bodies: about 10 bytes each. */
+        HOLDERS(8_000_000),
+        /** Triangles of one body found near triangles of another, at one test of whether it lies in it: 4 bytes each. */
+        TOUCHES(16_000_000);
+
+        final long ceiling;
+
+        Listed(long ceiling) {
+            this.ceiling = ceiling;
+        }
+    }
+
     private final long pieceLimit;
     private final long stepLimit;
     private long       pieces;
     private long       steps;
     private long       coverings;
+    private final long[] listLimit = new long[Listed.values().length];
+    private final long[] listed    = new long[Listed.values().length];
 
     Budget(long pieceLimit, long stepLimit) {
         this.pieceLimit = pieceLimit;
         this.stepLimit = stepLimit;
+        for (var what : Listed.values()) {
+            listLimit[what.ordinal()] = what.ceiling;
+        }
+    }
+
+    /** Hold one of the lists to less than its ceiling. */
+    Budget limit(Listed what, long limit) {
+        listLimit[what.ordinal()] = limit;
+        return this;
     }
 
     static Budget forTriangles(int triangles) {
@@ -47,7 +89,27 @@ class Budget {
 
     /** A budget with the same limits and nothing of it spent. */
     Budget again() {
-        return new Budget(pieceLimit, stepLimit);
+        var again = new Budget(pieceLimit, stepLimit);
+        System.arraycopy(listLimit, 0, again.listLimit, 0, listLimit.length);
+        return again;
+    }
+
+    /** One of the lists is about to hold {@code size} entries. */
+    void list(Listed what, long size) {
+        var at = what.ordinal();
+        if (size > listLimit[at]) {
+            throw new Exhausted(what.name().toLowerCase(Locale.ROOT), listLimit[at]);
+        }
+        listed[at] = Math.max(listed[at], size);
+    }
+
+    /** The most one of the lists has held. */
+    long listed(Listed what) {
+        return listed[what.ordinal()];
+    }
+
+    long limitOf(Listed what) {
+        return listLimit[what.ordinal()];
     }
 
     void piece() {
@@ -99,7 +161,7 @@ class Budget {
     @Override
     public String toString() {
         return "pieces " + pieces + " of " + pieceLimit + ", steps " + steps + " of " + stepLimit + ", coverings "
-               + coverings + " of " + coveringLimit();
+               + coverings + " of " + coveringLimit() + ", listed " + Arrays.toString(listed);
     }
 
     /** Thrown to leave a build that is over its budget; it carries no stack trace, being no fault. */

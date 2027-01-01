@@ -506,8 +506,7 @@ final class Body {
         return boxes;
     }
 
-    /** Make ready to be asked from many threads. */
-    /** Make what queries need, and let go of what only the build does. */
+    /** Make ready to be asked from many threads, and let go of what only the build needs. */
     void ready() {
         boxes();
         cells = null;

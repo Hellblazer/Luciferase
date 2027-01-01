@@ -56,6 +56,8 @@ final class Cells {
     private final int[]                    rep;
     private double[][]                     tolerance;
     private final Map<Long, Set<Integer>>  cuts  = new HashMap<>();
+    /** Corners ever noted as cutting a side, which is no fewer than are held. */
+    private long                           cutsKept;
     final List<Body>                       bodies = new ArrayList<>();
     /** By body: whether it is a hollow, and the bodies whose solid it is a hollow in. Told by {@link Nesting}. */
     boolean[]                              hollow;
@@ -143,7 +145,7 @@ final class Cells {
                 flat.set(i);
                 var c = tri[i];
                 var k = longest(c);
-                cuts.computeIfAbsent(Sides.key(c[k], c[(k + 1) % 3]), x -> new LinkedHashSet<>(2)).add(c[(k + 2) % 3]);
+                keepCut(Sides.key(c[k], c[(k + 1) % 3]), c[(k + 2) % 3]);
             } else {
                 rest.add(i);
             }
@@ -161,6 +163,15 @@ final class Cells {
         for (var group : joined(set)) {
             add(new Body(this, group, false));
         }
+    }
+
+    /** Note that a corner cuts a side; whether that is news. */
+    private boolean keepCut(long side, int corner) {
+        var news = cuts.computeIfAbsent(side, x -> new LinkedHashSet<>(2)).add(corner);
+        if (news) {
+            budget.list(Budget.Listed.CUTS, ++cutsKept);
+        }
+        return news;
     }
 
     private int longest(int[] c) {
@@ -281,8 +292,11 @@ final class Cells {
     /** Give each triangle of the set its ring, and answer those that still have one. */
     private int[] rings(int[] set) {
         var kept = new IntList();
+        var beyond = 0L; // corners the rings have past three: each is a triangle more once filled
         for (var i : set) {
             ring[i] = ringOf(tri[i]);
+            beyond += Math.max(0, ring[i].length - 3);
+            budget.list(Budget.Listed.CORNERS, beyond);
             if (ring[i].length >= 3) {
                 kept.add(i);
             }
@@ -672,6 +686,7 @@ final class Cells {
         var cut = new BitSet(); // what those that stay were cut into
         for (var each = bodies.listIterator(bodies0); each.hasNext(); ) {
             var body = each.next();
+            // no input tried reads differently without this: it is what is promised above, and what it drops goes on
             if (open(body.from) || body.hollow()) {
                 each.remove();
                 continue;
@@ -833,6 +848,7 @@ final class Cells {
             index.meeting(from, to, j -> {
                 budget.step();
                 if (j > self && alike(order[self], order[j], rim)) {
+                    budget.list(Budget.Listed.PAIRS, near.size() + 1L);
                     near.add(new Near(Tris.distance2(p, corners.at(order[j])), order[self], order[j]));
                 }
             });
@@ -941,7 +957,7 @@ final class Cells {
                      <= CUT * Math.max(tolerance[c][k], 2 * ((1 - z) * ulp(p[k]) + z * ulp(q[k])));
             }
             if (on) {
-                cuts.computeIfAbsent(key, x -> new LinkedHashSet<>(2)).add(c);
+                keepCut(key, c);
             }
         }
     }
@@ -977,10 +993,10 @@ final class Cells {
                         if (k == key) {
                             continue;
                         }
-                        var had = cuts.computeIfAbsent(k, w -> new LinkedHashSet<>(2));
+                        cuts.computeIfAbsent(k, w -> new LinkedHashSet<>(2));
                         budget.steps(y - x);
                         for (var c : along.subList(x + 1, y)) {
-                            if (!c.equals(along.get(x)) && !c.equals(along.get(y)) && had.add(c)) {
+                            if (!c.equals(along.get(x)) && !c.equals(along.get(y)) && keepCut(k, c)) {
                                 again = true;
                             }
                         }

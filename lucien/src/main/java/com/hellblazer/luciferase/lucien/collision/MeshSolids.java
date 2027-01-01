@@ -16,11 +16,13 @@ import java.util.Arrays;
  * made again on a second budget of the same size, this time taking out what is whole once corners are matched before any
  * side is cut. A mesh over that too is answered as open sheets: nothing is inside it, and distances are as ever. That is
  * logged, and {@link #fallback()} says so. Meshes over both are those whose triangles cross one another all over;
- * buildings whose corners are four or more float steps apart, or one or two steps apart with many triangles missing; and
- * solids nested some hundreds deep.
+ * buildings whose corners are four or more float steps apart, or one or two steps apart with many triangles missing;
+ * solids nested some hundreds deep; and meshes that fill one of the lists below.
  * <p>
- * No finite mesh makes the build throw, given the heap: a build takes up to about 1 GB for what it cuts, and some
- * kilobytes for each triangle besides, and an {@code OutOfMemoryError} is not caught.
+ * No finite mesh makes the build throw, given the heap. What grows with the work of a build is capped, at any size of
+ * mesh: the pieces it cuts, at about 1 GB; the pairs of corners alike enough to be made one, at 8,000,000, about 300 MB;
+ * and its other such lists, each at some hundreds of megabytes ({@code Budget.Listed}). A build needs some kilobytes of
+ * heap for each triangle besides, and an {@code OutOfMemoryError} is not caught.
  * <p>
  * Immutable once built, and may be asked from many threads. It stands beside {@link MeshShape} and changes nothing of how
  * a mesh collides.

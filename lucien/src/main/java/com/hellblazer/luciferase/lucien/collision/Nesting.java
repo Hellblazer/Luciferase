@@ -35,6 +35,7 @@ final class Nesting {
         var high = bodies.stream().map(b -> b.high).toArray(double[][]::new);
         var boxes = new Boxes(low, high);
         var near = new IntList();
+        var holding = 0L; // how many times a body has been found to lie in another
         for (var i = 0; i < count; i++) {
             var h = bodies.get(i);
             var reach = 0.0;
@@ -56,6 +57,7 @@ final class Nesting {
                 }
                 var r = lies(h, o);
                 if (r != o.outer) {
+                    cells.budget.list(Budget.Listed.HOLDERS, ++holding);
                     holds.add(j);
                     at.add(r);
                 }
@@ -110,6 +112,7 @@ final class Nesting {
         var pairs = new ArrayList<int[]>(h.surfaces());
         var touched = new BitSet();
         var near = new IntList();
+        var pairing = 0L;
         for (var i = 0; i < h.surfaces(); i++) {
             var from = new double[3];
             var to = new double[3];
@@ -122,6 +125,8 @@ final class Nesting {
             o.meeting(from, to, near::add);
             near.sort();
             cells.budget.steps(near.size() + 1);
+            pairing += near.size();
+            cells.budget.list(Budget.Listed.TOUCHES, pairing);
             pairs.add(near.toArray());
             if (near.size() > 0) {
                 touched.set(i);

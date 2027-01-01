@@ -176,6 +176,7 @@ final class Covering {
     private Map<Integer, Map<Integer, Integer>> through(List<Integer> even,
                                                         Map<Integer, Map<Integer, Integer>> beside) {
         var out = new HashMap<Integer, Map<Integer, Integer>>();
+        var reaches = 0L;
         for (var r : even) {
             var found = new TreeMap<Integer, Integer>();
             var deep = new HashMap<Integer, Integer>();
@@ -197,6 +198,8 @@ final class Covering {
                     }
                 });
             }
+            reaches += found.size();
+            cells.budget.list(Budget.Listed.REACHES, reaches);
             out.put(r, found);
         }
         return out;
