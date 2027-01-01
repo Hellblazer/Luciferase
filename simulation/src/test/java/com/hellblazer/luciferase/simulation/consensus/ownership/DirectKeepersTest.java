@@ -746,7 +746,10 @@ class DirectKeepersTest {
         var one = k.get(2);
         var name = shareOut(one, k.get(3));
         var fetched = fetch(one, A1);
-        var other = new Backup(A, RUN_A, new BackupName(name.tick() + 1, name.height()), List.of(), List.of(), List.of());
+        // It has the region too, so that only its name keeps the region from starting from it.
+        var region = new RegionState(A1, hosting(A1).awaited().epoch(), List.of());
+        var other = new Backup(A, RUN_A, new BackupName(name.tick() + 1, name.height()), List.of(region), List.of(),
+                               List.of());
         node(one).states.receive(other);
         assertFalse(startWhatItCan(one).contains(A1),
                    "the region waits for the one that it names, and this is another");
