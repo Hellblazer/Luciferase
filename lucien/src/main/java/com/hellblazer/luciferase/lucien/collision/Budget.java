@@ -15,13 +15,25 @@ final class Budget {
     /** Allowed whatever the size of the mesh, so that a small mesh is not held to a few triangles' worth of work. */
     static final long PIECE_FLOOR = 8_192;
     static final long PIECES_PER_TRIANGLE = 64;
+    /**
+     * The most pieces any mesh is allowed, since they are what fills the heap: a piece takes about a quarter of a
+     * kilobyte while the mesh is built, so this many take about 1 GB. A build also needs some kilobytes of heap for each
+     * triangle, whatever it is cut into.
+     */
+    static final long PIECE_CEILING = 4_000_000;
     static final long STEP_FLOOR = 2_000_000;
     static final long STEPS_PER_TRIANGLE = 4_000;
+    /**
+     * How often, for each piece allowed, a triangle may be noted as covering a piece. Pieces in one plane under many
+     * triangles are few and are each noted once for every triangle over it.
+     */
+    static final long COVERINGS_PER_PIECE = 4;
 
     private final long pieceLimit;
     private final long stepLimit;
     private long       pieces;
     private long       steps;
+    private long       coverings;
 
     Budget(long pieceLimit, long stepLimit) {
         this.pieceLimit = pieceLimit;
@@ -29,7 +41,8 @@ final class Budget {
     }
 
     static Budget forTriangles(int triangles) {
-        return new Budget(PIECE_FLOOR + PIECES_PER_TRIANGLE * triangles, STEP_FLOOR + STEPS_PER_TRIANGLE * triangles);
+        return new Budget(Math.min(PIECE_CEILING, PIECE_FLOOR + PIECES_PER_TRIANGLE * triangles),
+                          STEP_FLOOR + STEPS_PER_TRIANGLE * triangles);
     }
 
     /** A budget with the same limits and nothing of it spent. */
@@ -43,6 +56,12 @@ final class Budget {
         }
     }
 
+    void covering() {
+        if (++coverings > coveringLimit()) {
+            throw new Exhausted("coverings", coveringLimit());
+        }
+    }
+
     void step() {
         steps(1);
     }
@@ -51,6 +70,14 @@ final class Budget {
         if ((steps += more) > stepLimit) {
             throw new Exhausted("steps", stepLimit);
         }
+    }
+
+    long coveringLimit() {
+        return pieceLimit > Long.MAX_VALUE / COVERINGS_PER_PIECE ? Long.MAX_VALUE : COVERINGS_PER_PIECE * pieceLimit;
+    }
+
+    long coverings() {
+        return coverings;
     }
 
     long pieceLimit() {
@@ -71,7 +98,8 @@ final class Budget {
 
     @Override
     public String toString() {
-        return "pieces " + pieces + " of " + pieceLimit + ", steps " + steps + " of " + stepLimit;
+        return "pieces " + pieces + " of " + pieceLimit + ", steps " + steps + " of " + stepLimit + ", coverings "
+               + coverings + " of " + coveringLimit();
     }
 
     /** Thrown to leave a build that is over its budget; it carries no stack trace, being no fault. */

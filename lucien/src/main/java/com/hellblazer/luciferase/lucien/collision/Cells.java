@@ -543,7 +543,7 @@ final class Cells {
         var pieces = meet.cut();
         var replaced = meet.replaced();
         // by triangle of the set: what stands in its place
-        var had = new HashMap<Integer, LinkedHashSet<Integer>>();
+        var had = new HashMap<Integer, IntList>();
         for (var piece : pieces) {
             var lead = 0;
             var times = 0;
@@ -563,7 +563,7 @@ final class Cells {
             var k = Math.abs(lead) - 1;
             var made = piece(around, times, src[owner.get(k)], frontOf(triangles[k]));
             for (var x : piece.from()) {
-                had.computeIfAbsent(owner.get(Math.abs(x) - 1), y -> new LinkedHashSet<>()).add(made);
+                addOnce(had.computeIfAbsent(owner.get(Math.abs(x) - 1), y -> new IntList()), made);
             }
         }
         // what was filled out of a ring that was cut, and met nothing, stays as it was filled
@@ -572,7 +572,7 @@ final class Cells {
         for (var k = 0; k < triangles.length; k++) {
             var i = owner.get(k);
             if (!replaced.get(k) && (touched.get(i) || ring[i].length > 3)) {
-                had.computeIfAbsent(i, y -> new LinkedHashSet<>()).add(piece(triangles[k], mult[i], src[i], null));
+                had.computeIfAbsent(i, y -> new IntList()).add(piece(triangles[k], mult[i], src[i], null));
             }
         }
         var out = new LinkedHashSet<Integer>();
@@ -581,10 +581,19 @@ final class Cells {
             if (stands == null) {
                 out.add(i);
             } else {
-                out.addAll(stands);
+                for (var k = 0; k < stands.size(); k++) {
+                    out.add(stands.get(k));
+                }
             }
         }
         return new Cut(out.stream().mapToInt(Integer::intValue).toArray(), meet.places());
+    }
+
+    /** Each piece is made after those before it, so one that is noted twice is the last one noted. */
+    private static void addOnce(IntList list, int made) {
+        if (list.size() == 0 || list.get(list.size() - 1) != made) {
+            list.add(made);
+        }
     }
 
     private double[] frontOf(int[] c) {

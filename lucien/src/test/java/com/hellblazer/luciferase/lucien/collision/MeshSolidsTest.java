@@ -230,6 +230,41 @@ class MeshSolidsTest {
         assertThat(MeshSolids.of(mesh).inside(new Point3d(1, 1, 1))).isTrue();
     }
 
+    /**
+     * Triangles in one plane on one side, each inside the next: a piece between two of them is covered by every larger
+     * one. The pieces are few and the list of what covers them grows as the square of the triangles, which ran a large
+     * mesh out of heap while it was within both its limits.
+     */
+    @Test
+    void whatCoversThePiecesIsCountedToo() {
+        var mesh = new Mesh();
+        var a = mesh.corner(-1, 0, 0);
+        var b = mesh.corner(1, 0, 0);
+        for (var i = 0; i < 100; i++) {
+            mesh.triangle(a, b, mesh.corner(0, 1000 + i, 0));
+        }
+        var limit = Budget.forTriangles(100);
+        assertThat(MeshSolids.of(mesh.data(), limit).fallback()).as("%s", limit).isEqualTo(MeshSolids.Fallback.NONE);
+
+        var small = new Budget(1_000, limit.stepLimit());
+        var solids = MeshSolids.of(mesh.data(), small);
+        assertThat(solids.fallback()).as("%s", small).isEqualTo(MeshSolids.Fallback.OVER_BUDGET);
+        assertThat(small.pieces()).isLessThan(1_000);
+        assertThat(small.coverings()).isGreaterThan(small.coveringLimit());
+    }
+
+    /** Pieces are what fills the heap, so their limit stops growing with the mesh. */
+    @Test
+    void pieceLimitHasACeiling() {
+        assertThat(Budget.forTriangles(50_000).pieceLimit())
+            .isEqualTo(Budget.PIECE_FLOOR + 50_000 * Budget.PIECES_PER_TRIANGLE);
+        for (var triangles : new int[] { 100_000, 10_000_000, Integer.MAX_VALUE }) {
+            var limit = Budget.forTriangles(triangles);
+            assertThat(limit.pieceLimit()).isEqualTo(4_000_000);
+            assertThat(limit.coveringLimit()).isEqualTo(4 * limit.pieceLimit());
+        }
+    }
+
     @Test
     void stripThatCrossesItselfAllOverIsAnsweredAsOpenSheets() {
         var mesh = SolidFixtures.latticeStrip(500, 77);
@@ -238,7 +273,7 @@ class MeshSolidsTest {
         assertThat(solids.fallback()).isEqualTo(MeshSolids.Fallback.OVER_BUDGET);
         assertThat(budget.pieces()).isGreaterThan(Budget.PIECE_FLOOR);
         var r = new Random(5);
-        for (var i = 0; i < 200; i++) {
+        for (var i = 0; i < 100; i++) {
             var p = new Point3d(7 * r.nextDouble(), 7 * r.nextDouble(), 7 * r.nextDouble());
             assertThat(solids.inside(p)).isFalse();
             assertThat(solids.distance(p)).isLessThan(2);

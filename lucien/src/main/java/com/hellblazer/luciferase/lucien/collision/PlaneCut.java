@@ -195,6 +195,7 @@ final class PlaneCut {
         var seen = new HashSet<Integer>();
         queue.add(start);
         seen.add(start);
+        Integer covered = signed; // one object in every list
         while (!queue.isEmpty()) {
             var t = queue.poll();
             var list = covering.get(t);
@@ -202,7 +203,8 @@ final class PlaneCut {
                 list = new ArrayList<>(2);
                 covering.set(t, list);
             }
-            list.add(signed);
+            budget.covering();
+            list.add(covered);
             for (var k = 0; k < 3; k++) {
                 int x = vertex[3 * t + (k + 1) % 3], y = vertex[3 * t + (k + 2) % 3], next = across[3 * t + k];
                 if (next < 0 || seen.contains(next)) {
