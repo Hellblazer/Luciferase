@@ -109,6 +109,24 @@ public final class RegionHandovers {
     /** What a node may owe, in bytes of its backup, unless set otherwise. */
     public static final int OWED_BYTES = 1 << 20;
 
+    /** Why a report that a restored region waits for is not here. */
+    public enum Cause {
+        /** Its region is stopped: it reports once an operator has started it again. */
+        STOPPED,
+        /** It is hosted here and will never report: its backup lacks it, or its report is too big for a message. */
+        FAULTED_HERE,
+        /** Nothing is wrong with it that this node knows of. */
+        NOT_HEARD
+    }
+
+    /** A region whose report a restored region still waits for. */
+    public record MissingReport(UUID region, Cause cause) {
+    }
+
+    /** What was last said of the reports that a region waits for. */
+    private record Said(long epoch, List<MissingReport> missing) {
+    }
+
     /** Why an entity may not go now. */
     public enum Refused {
         /** The region does not run here. */
@@ -267,6 +285,12 @@ public final class RegionHandovers {
      * the region is stopped, changes its epoch or its host, or starts.
      */
     private final TreeMap<UUID, Reported>  reported     = new TreeMap<>();
+    /**
+     * By region whose backup, as it was fetched, lacks it: the epoch at which it was found to. An entry of an epoch that
+     * is over says nothing.
+     */
+    private final TreeMap<UUID, Long>      lacking      = new TreeMap<>();
+    private final TreeMap<UUID, Said>      said         = new TreeMap<>();
     private final int                      messageLimit;
     private final Set<Rule>                leftOut;
     private       long                     run;
@@ -387,10 +411,10 @@ public final class RegionHandovers {
                 continue;
             }
             var name = new BaseName(wait.from(), wait.run(), wait.backup());
-            fetched.apply(name).ifPresent(backup -> backup.region(id, wait.epoch()).ifPresent(state -> {
+            fetched.apply(name).ifPresent(backup -> backup.region(id, wait.epoch()).ifPresentOrElse(state -> {
                 regions.put(id, restoredFrom(id, hosting.epoch(), name, state, backup.bases()));
                 restored.add(id);
-            }));
+            }, () -> lacking.put(id, hosting.epoch())));
         }
         return restored;
     }
@@ -424,19 +448,64 @@ public final class RegionHandovers {
      * @param reported whether a report of that region for this takeover is in
      */
     boolean mayStart(UUID region, OwnershipMaps maps, Predicate<UUID> reported) {
+        var held = waiting(region, maps);
+        return held != null && held.fault == null
+               && (leftOut.contains(Rule.WAITS_FOR_ALL_REPORTS) || unheard(held, maps, reported).isEmpty());
+    }
+
+    /** The region if it is restored here and waits to be started, by these maps; else null. */
+    private Region waiting(UUID region, OwnershipMaps maps) {
         var held = regions.get(region);
         var hosting = maps.placement().hosting(region).orElse(null);
-        if (held == null || held.restored == null || held.fault != null || hosting == null
-            || hosting.epoch() != held.epoch || hosting.awaited() == null) {
-            return false;
-        }
-        var without = hosting.awaited().without();
+        return held == null || held.restored == null || hosting == null || hosting.epoch() != held.epoch
+               || hosting.awaited() == null ? null : held;
+    }
+
+    /** The regions that owe the region a report, and have not. */
+    private List<UUID> unheard(Region held, OwnershipMaps maps, Predicate<UUID> reported) {
+        var without = maps.placement().hosting(held.id).orElseThrow().awaited().without();
         return maps.placement()
                    .entries()
                    .stream()
                    .map(PlacementEntry::bubble)
-                   .allMatch(other -> other.equals(region) || without.contains(other) || excused(held, other, maps)
-                                      || reported.test(other) || leftOut.contains(Rule.WAITS_FOR_ALL_REPORTS));
+                   .filter(other -> !other.equals(held.id) && !without.contains(other) && !excused(held, other, maps)
+                                    && !reported.test(other))
+                   .toList();
+    }
+
+    /**
+     * On whom a region waits that is restored here and not started: the regions whose whole report is not here, each with
+     * what this node knows of why. Empty for any other region.
+     */
+    public List<MissingReport> missingReports(UUID region, OwnershipMaps maps) {
+        var held = waiting(region, maps);
+        if (held == null) {
+            return List.of();
+        }
+        return unheard(held, maps, whole(region)::containsKey).stream().map(other -> {
+            var cause = stopped(other, maps) ? Cause.STOPPED
+                        : neverReports(other, held, maps) ? Cause.FAULTED_HERE : Cause.NOT_HEARD;
+            return new MissingReport(other, cause);
+        }).toList();
+    }
+
+    /** Whether this node hosts the region and its backup lacks it, or its report for the other cannot be sent. */
+    private boolean neverReports(UUID region, Region to, OwnershipMaps maps) {
+        var made = frozen.get(new Reporting(region, to.id));
+        return Long.valueOf(maps.placement().hosting(region).orElseThrow().epoch()).equals(lacking.get(region))
+               || made != null && made.parts().isEmpty();
+    }
+
+    /** Says on whom a region waits, once each time that changes. */
+    private void say(UUID region, OwnershipMaps maps) {
+        var missing = missingReports(region, maps);
+        if (missing.isEmpty()) {
+            return;
+        }
+        var now = new Said(regions.get(region).epoch, missing);
+        if (!now.equals(said.put(region, now))) {
+            log.error("The region {} of {} cannot start: it waits for the reports of {}", region, self, missing);
+        }
     }
 
     private boolean excused(Region region, UUID other, OwnershipMaps maps) {
@@ -448,7 +517,11 @@ public final class RegionHandovers {
 
     /** Whether a restored region may be started: a whole report is here from every region that owes it one. */
     boolean mayStart(UUID region, OwnershipMaps maps) {
-        return mayStart(region, maps, whole(region)::containsKey);
+        var may = mayStart(region, maps, whole(region)::containsKey);
+        if (!may) {
+            say(region, maps);
+        }
+        return may;
     }
 
     /** The reports for the region of which all parts are here, by the region that reports. */
@@ -648,8 +721,8 @@ public final class RegionHandovers {
                                                                                 : OwnershipCodec.sizeOfAccepted((Crossing) item),
                           room, room, tooBig::add);
         if (!tooBig.isEmpty()) {
-            log.error("The report of {} for {} cannot be sent: {} is too big for a message", whole.from(), whole.to(),
-                      tooBig.getFirst());
+            log.error("Fault: the report of {} for {} cannot be sent, {} is too big for a message: {} will never report "
+                      + "for it, and it goes on waiting", whole.from(), whole.to(), tooBig.getFirst(), whole.from());
             return List.of();
         }
         var parts = new ArrayList<Report>();

@@ -3,8 +3,12 @@
  */
 package com.hellblazer.luciferase.simulation.consensus.ownership;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.slf4j.LoggerFactory;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -507,6 +511,154 @@ class DirectReportTest {
         assertEquals(Set.of(), held(h, 3));
         h.reportAll();
         assertEquals(Set.of(), held(h, 3));
+    }
+
+    // On whom a region waits.
+
+    /** What the class logs as an error while the action runs. */
+    private static List<String> errorsOf(Class<?> by, Runnable action) {
+        var logger = (ch.qos.logback.classic.Logger) LoggerFactory.getLogger(by);
+        var events = new ListAppender<ILoggingEvent>();
+        events.start();
+        logger.addAppender(events);
+        try {
+            action.run();
+        } finally {
+            logger.detachAppender(events);
+        }
+        return events.list.stream()
+                          .filter(e -> e.getLevel() == Level.ERROR)
+                          .map(ILoggingEvent::getFormattedMessage)
+                          .toList();
+    }
+
+    private static List<RegionHandovers.MissingReport> missing(DirectHarness h, UUID region) {
+        var node = h.host(region);
+        return node.handovers().missingReports(region, node.maps());
+    }
+
+    private static RegionHandovers.MissingReport missing(UUID region, RegionHandovers.Cause cause) {
+        return new RegionHandovers.MissingReport(region, cause);
+    }
+
+    /**
+     * B waits at mayStart, and says on whom: every region whose report is not in. It says it once, and again when that
+     * changes.
+     */
+    @Test
+    void aRegionThatWaitsSaysOnWhom() {
+        var h = world();
+        crossToC(h, "x");
+        fail(h, 1, 3);
+        var d = DirectHarness.region(3);
+        var e = DirectHarness.region(4);
+        var all = List.of(missing(A, RegionHandovers.Cause.NOT_HEARD), missing(C, RegionHandovers.Cause.NOT_HEARD),
+                          missing(d, RegionHandovers.Cause.NOT_HEARD), missing(e, RegionHandovers.Cause.NOT_HEARD));
+        assertEquals(all, missing(h, B));
+        assertEquals(List.of(), missing(h, C), "C was not taken over");
+
+        var first = errorsOf(RegionHandovers.class, () -> {
+            assertFalse(mayStart(h));
+            assertFalse(mayStart(h));
+        });
+        assertEquals(1, first.size(), first.toString());
+        assertTrue(first.getFirst().contains(B.toString()) && first.getFirst().contains(C.toString()), first.getFirst());
+
+        h.report(2);
+        var second = errorsOf(RegionHandovers.class, () -> {
+            assertFalse(mayStart(h));
+            assertFalse(mayStart(h));
+        });
+        assertEquals(1, second.size(), second.toString());
+        assertFalse(second.getFirst().contains(C.toString()), second.getFirst());
+
+        h.reportAll();
+        assertEquals(List.of(), errorsOf(RegionHandovers.class, () -> assertTrue(mayStart(h))));
+        assertEquals(List.of(), missing(h, B));
+        startB(h);
+        assertEquals(List.of(), missing(h, B));
+    }
+
+    /** As in {@link #aRegionWhoseReporterIsLostBeforeTheBackupComesStartsOnTheReportThatCame}, with no early report. */
+    @Test
+    void aStoppedRegionThatIsWaitedForIsNamedAsStopped() {
+        var h = new DirectHarness(7, 1);
+        h.backupAll();
+        var r = DirectHarness.region(0);
+        var q = DirectHarness.region(1);
+        h.born(0, r, "e", "v0");
+        h.confirm(h.backup(0, List.of(5, 6)));
+        h.readAll();
+        h.confirm(h.backup(1, List.of(2, 3)));
+        h.readAll();
+        h.evict(0);
+        h.takeOver(0, 4);
+        h.readAll();
+        h.fetch(4, r);
+        h.restore(4);
+        for (int i : new int[] { 2, 3, 4, 5, 6 }) {
+            h.report(i);
+        }
+        h.evict(2);
+        h.evict(3);
+        h.evict(1);
+        h.takeOver(1, 5);
+        h.readAll();
+        h.stop(q);
+        h.readAll();
+        h.reportAll();
+
+        assertFalse(h.mayStart(4, r));
+        assertEquals(List.of(missing(q, RegionHandovers.Cause.STOPPED)), missing(h, r));
+    }
+
+    /**
+     * B's backup, as node 3 has it, lacks B, so that B never has lists and never reports. A is taken over after B and
+     * waits for it. The fault report of B says that it will not report, and A names it.
+     */
+    @Test
+    void aRegionWhoseBackupLacksItIsNamedAsFaultedHere() {
+        var h = world();
+        h.evict(1);
+        h.takeOver(1, 3);
+        h.readAll();
+        var node = h.node(3);
+        var wait = node.maps().placement().hosting(B).orElseThrow().awaited();
+        node.states().receive(new Backup(wait.from(), wait.run(), wait.backup(), List.of(), List.of(), List.of()));
+        var reported = errorsOf(RegionStates.class, () -> node.states().takeUp(node.maps(), node.run()));
+        assertTrue(reported.stream().anyMatch(m -> m.contains(B.toString()) && m.contains("will never report")),
+                   reported.toString());
+
+        h.evict(0);
+        h.takeOver(0, 3);
+        h.readAll();
+        h.fetch(3, A);
+        assertEquals(List.of(A), h.restore(3));
+        h.reportAll();
+
+        assertFalse(h.mayStart(3, A));
+        assertEquals(List.of(missing(B, RegionHandovers.Cause.FAULTED_HERE)), missing(h, A));
+    }
+
+    /**
+     * D, which node 3 hosts, has from B an entity that has grown too big for a message. Its report for B cannot be sent,
+     * which is logged, and B names D as one that will not report.
+     */
+    @Test
+    void aRegionWhoseReportCannotBeSentIsNamedAsFaultedHere() {
+        var h = world(SMALL);
+        var d = DirectHarness.region(3);
+        h.born(B, "x", "born");
+        h.confirmed(1);
+        assertEquals(RegionHandovers.Outcome.ACCEPTED, h.take(h.node(1).self(), h.handOver(B, "x", d).handover()));
+        h.host(d).store(d).put("x", DirectHarness.state("x".repeat(2 * SMALL)));
+        fail(h, 1, 3);
+
+        var logged = errorsOf(RegionHandovers.class, h::reportAll);
+
+        assertTrue(logged.stream().anyMatch(m -> m.contains(d + " will never report")), logged.toString());
+        assertFalse(mayStart(h));
+        assertEquals(List.of(missing(d, RegionHandovers.Cause.FAULTED_HERE)), missing(h, B));
     }
 
     // What the start makes of the reports.
