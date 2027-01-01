@@ -842,8 +842,9 @@ class DirectRecoveryTest {
     // The size of one call.
 
     /**
-     * The new host's backup has the taken-over region too. One that no call takes is not sent and is reported, so no
-     * backup of that node is confirmed until it is smaller. Splitting it is a later increment.
+     * The new host's backup has the taken-over region too. One that no call takes is not sent and is reported, so that
+     * no backup of that node is confirmed until it is smaller: the confirmed tick stands, and the base of the region
+     * that it had before stays what it was, until splitting, which is a later increment.
      */
     @Test
     void aBackupThatATakeoverMadeTooBigIsReported() {
@@ -851,17 +852,19 @@ class DirectRecoveryTest {
         IntStream.range(0, 600).forEach(i -> h.born(B, "b" + i, "x".repeat(4000)));
         IntStream.range(0, 600).forEach(i -> h.born(C, "c" + i, "x".repeat(4000)));
         h.confirmed(1);
-        h.confirmed(2);
+        assertTrue(h.backUpOnItsOwn(2), "before the takeover node 2 confirms its backups");
         takeOverB(h);
         restoreB(h);
         h.start(2, B);
         var node = h.node(2);
-        var backups = new DirectBackups(node.self(), BackupTimes.DEFAULT, new TestClock(1000L));
-        var view = IntStream.range(0, h.size()).mapToObj(i -> h.node(i).self()).toList();
-        var big = h.backup(2).backup();
+        var tick = h.head().ownership().confirmed(node.self(), node.run());
+        var baseOfC = h.head().base(C);
 
-        assertEquals(List.of(), backups.made(big, node.maps(), view));
-        assertEquals(Optional.of(big.name()), backups.tooBig());
+        assertFalse(h.backUpOnItsOwn(2));
+
+        assertTrue(node.backups().tooBig().isPresent());
+        assertEquals(tick, h.head().ownership().confirmed(node.self(), node.run()));
+        assertEquals(baseOfC, h.head().base(C));
     }
 
     /** A backup of node 0 with {@code padding} bytes of content, in entities of at most 4000 each. */

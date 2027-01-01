@@ -4,6 +4,7 @@
 package com.hellblazer.luciferase.simulation.consensus.ownership;
 
 import com.hellblazer.delos.cryptography.Digest;
+import com.hellblazer.luciferase.common.time.TestClock;
 
 import javax.vecmath.Point3d;
 import javax.vecmath.Vector3f;
@@ -37,6 +38,7 @@ public final class DirectHarness {
         private RegionHandovers                         handovers;
         private RegionStates                            states;
         private RegionRecovery                          recovery;
+        private DirectBackups                           backups;
         private long                                    run;
         private long                                    sequence;
         private long                                    tick;
@@ -53,6 +55,7 @@ public final class DirectHarness {
             this.handovers = new RegionHandovers(self, owedBytes, messageLimit);
             this.states = new RegionStates(self);
             this.recovery = new RegionRecovery(self, handovers::hasLists);
+            this.backups = new DirectBackups(self, BackupTimes.DEFAULT, new TestClock(1000L));
             store.clear();
             own.clear();
         }
@@ -71,6 +74,10 @@ public final class DirectHarness {
 
         public RegionStates states() {
             return states;
+        }
+
+        DirectBackups backups() {
+            return backups;
         }
 
         public long run() {
@@ -197,6 +204,7 @@ public final class DirectHarness {
         node.states.applied(result, node.maps, node.run, r -> List.of(), new HandoverStates(node.self));
         node.handovers.applied(node.maps, node.run, name -> Optional.ofNullable(node.own.get(name)));
         node.recovery.applied(result, node.maps, node.run);
+        node.backups.applied(node.maps);
         return true;
     }
 
@@ -450,6 +458,37 @@ public final class DirectHarness {
 
     public Pending backup(int i) {
         return backup(i, keepers(i));
+    }
+
+    /**
+     * The node makes a backup and does with it what a node does, by its {@link DirectBackups}: sends it to the keepers
+     * that those name, takes their answers, and submits the confirmation only if those say that this backup is to be
+     * confirmed. All nodes are up to date afterwards. Whether the log has confirmed it.
+     */
+    boolean backUpOnItsOwn(int i) {
+        var node = nodes.get(i);
+        var view = nodes.stream()
+                        .filter(n -> head.ownership().isCurrent(n.self, n.run))
+                        .map(n -> n.self)
+                        .toList();
+        var backup = backup(i, List.of()).backup();
+        for (var send : node.backups.made(backup, node.maps, view)) {
+            var keeper = nodes.get(indexOf(send.target()));
+            for (var answer : keeper.backups.keep(node.self, (Backup) wire(send.message()), keeper.run, keeper.maps)) {
+                node.backups.kept(keeper.self, (BackupKept) wire(answer.message()), node.maps);
+            }
+        }
+        var confirmed = node.backups.confirmed(node.run);
+        if (backup.name().equals(confirmed.name())) {
+            var arrivals = backup.regions()
+                                 .stream()
+                                 .filter(r -> node.maps.placement().hosting(r.region()).orElseThrow().awaited() != null)
+                                 .map(r -> new RegionArrival(r.region(), r.epoch(), backup.name().tick()))
+                                 .toList();
+            say(i, new RegionItems(confirmed.name(), confirmed.keepers(), arrivals, null, List.of()));
+        }
+        readAll();
+        return head.ownership().confirmed(node.self, node.run).equals(Optional.of(backup.name()));
     }
 
     /** The entry that confirms the backup, with the arrivals that rest on it. */
