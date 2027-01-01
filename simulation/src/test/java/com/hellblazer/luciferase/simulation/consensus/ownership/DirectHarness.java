@@ -346,6 +346,18 @@ public final class DirectHarness {
                       .forEach(s -> deliver(from, s));
     }
 
+    /**
+     * All the summaries of the node, each delivered to the one that it is for, if that one's run is open. A call makes
+     * all of them at once, and each says only once what the node has been told that others remember.
+     */
+    void summaries(int from) {
+        var node = nodes.get(from);
+        node.handovers.summaries(node.maps)
+                      .stream()
+                      .filter(s -> isOpen(indexOf(s.target())))
+                      .forEach(s -> deliver(from, s));
+    }
+
     /** What the regions of the node report, as it would send it now. */
     public List<Backups.Send> reports(int from) {
         var node = nodes.get(from);
@@ -423,15 +435,68 @@ public final class DirectHarness {
         assertTrue(tryStart(i, region), "a fault keeps " + region + " from its start");
     }
 
-    /** The node starts the restored region with the reports that it has. False for a fault. */
+    /**
+     * The node starts the restored region with the reports that it has. False for a fault. After each start the sum of
+     * what the node owes is the one that a fresh count gives.
+     */
     boolean tryStart(int i, UUID region) {
         var node = nodes.get(i);
         var residents = node.handovers.start(region, node.maps);
         residents.ifPresent(all -> {
             all.forEach(e -> node.store(region).put(e.entityId(), e.state()));
             node.states.started(region, node.maps);
+            assertEquals(owedAfresh(i), node.handovers.owedBytes(node.maps), "what node " + i + " owes");
         });
         return residents.isPresent();
+    }
+
+    /** Whether the node's run is the one that the log has open. */
+    boolean isOpen(int i) {
+        return head.ownership().isCurrent(nodes.get(i).self, nodes.get(i).run);
+    }
+
+    /**
+     * Every node restores what it can from fetched backups, every node reports, and every restored region that may start
+     * does. All are up to date afterwards. The regions that started.
+     */
+    List<UUID> recover() {
+        readAll();
+        for (int i = 0; i < nodes.size(); i++) {
+            if (!isOpen(i)) {
+                continue;
+            }
+            var node = nodes.get(i);
+            for (var id : node.maps.placement().hostedBy(node.self, node.run)) {
+                var wait = node.maps.placement().hosting(id).orElseThrow().awaited();
+                if (wait != null && wait.held() && !wait.isNoBackupYet() && !node.handovers.hasLists(id)) {
+                    fetch(i, id);
+                }
+            }
+            restore(i);
+        }
+        reportAll();
+        var started = new ArrayList<UUID>();
+        for (int i = 0; i < nodes.size(); i++) {
+            var node = nodes.get(i);
+            if (!isOpen(i)) {
+                continue;
+            }
+            for (var id : node.maps.placement().hostedBy(node.self, node.run)) {
+                if (node.handovers.mayStart(id, node.maps)) {
+                    assertTrue(tryStart(i, id), "a fault keeps " + id + " from its start");
+                    started.add(id);
+                }
+            }
+        }
+        return started;
+    }
+
+    /** The node gets from a keeper the backup that a region waits for: the keeper's own copy, not the harness's. */
+    void fetchFrom(int keeper, int i, UUID region) {
+        var node = nodes.get(i);
+        var wait = node.maps.placement().hosting(region).orElseThrow().awaited();
+        var copy = nodes.get(keeper).backups.kept(wait.from(), wait.run(), wait.backup().tick()).orElseThrow();
+        node.states.receive((Backup) wire(copy));
     }
 
     /** The next two nodes after this one. */
@@ -580,6 +645,37 @@ public final class DirectHarness {
                                   List.of(nodes.get(target).self));
         var result = say(target, new RegionItems(null, Keepers.NONE, List.of(), null, List.of(taking)));
         assertEquals(List.of(), result.regionsSkipped(), "the log takes it");
+    }
+
+    /**
+     * The regions of the node's run go each to the node that is named for it, in one entry. All are up to date
+     * afterwards.
+     */
+    void takeOver(int dead, Map<Integer, Integer> to) {
+        submitTakeover(dead, to);
+        readAll();
+    }
+
+    /** The same entry, which nobody has read yet. */
+    void submitTakeover(int dead, Map<Integer, Integer> to) {
+        var node = nodes.get(dead);
+        var taken = new ArrayList<Takeover.Taken>();
+        to.forEach((region, target) -> taken.add(new Takeover.Taken(region(region), nodes.get(target).self, false)));
+        var taking = new Takeover(node.self, node.run,
+                                  head.ownership().confirmed(node.self, node.run).orElse(null), taken, List.of(),
+                                  List.of());
+        var result = say(to.values().iterator().next(),
+                         new RegionItems(null, Keepers.NONE, List.of(), null, List.of(taking)));
+        assertEquals(List.of(), result.regionsSkipped(), "the log takes it");
+    }
+
+    /** The operator has the stopped region started again at this node. All are up to date afterwards. */
+    void startAgain(UUID region, int target) {
+        var stopped = head.placement().hosting(region).orElseThrow();
+        var base = head.base(region).orElseThrow().backup();
+        var result = submit(target, new RegionRestart(region, stopped.epoch(), base, nodes.get(target).self));
+        assertEquals(List.of(), result.regionsSkipped(), "the log takes it");
+        readAll();
     }
 
     /** The region's host asks for its stop, every other node having said that it has no copy. */
