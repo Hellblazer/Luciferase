@@ -401,7 +401,7 @@ class ESVTShaderSourcePinTest {
      *
      * <p>The OpenCL stack is private per-work-item, so a dedicated struct field is the
      * correct storage for the packed sorted order (count in bits 27-24, eight 3-bit Morton
-     * childIdx slots at bits 23-0). The resume path reads it via
+     * childIdx slots at bits 23-0). A pop reads it from
      * {@code stack[scale].sortedOrder}; without it, resume cannot reconstruct the sorted
      * visit order and would fall back to Morton-order scanning.
      */
@@ -411,7 +411,28 @@ class ESVTShaderSourcePinTest {
                 "esvt_ray_traversal.cl StackEntry must declare 'int sortedOrder;' — the packed "
                 + "sorted visit order the resume path replays after pop");
         assertTrue(clSource.contains("stack[scale].sortedOrder"),
-                "esvt_ray_traversal.cl must read/write 'stack[scale].sortedOrder' on push and resume");
+                "esvt_ray_traversal.cl must read/write 'stack[scale].sortedOrder' on push and pop");
+    }
+
+    /**
+     * Pin 14b: the kernel reads the visit order from the stack at its two pops and nowhere else.
+     *
+     * <p>Most kernels tried that read it in the RESUME branch or at the top of the loop answered some rays wrongly on
+     * an Apple M5 Pro (Luciferase-8znoq.73). CI has no such device, so the place of the read is held here.
+     */
+    @Test
+    void cl_sortedOrder_isReadAtThePopsOnly() {
+        var code = clSource.replaceAll("(?s)/\\*.*?\\*/", " ").replaceAll("//.*", " ").replaceAll("\\s+", " ");
+        var pop = "sortedPos = stack[scale].siblingPos; packedOrder = stack[scale].sortedOrder;";
+        assertEquals(3, code.split(java.util.regex.Pattern.quote(pop), -1).length,
+                     "both pops restore sortedPos and packedOrder together");
+        var rest = code.replace(pop, " ")
+                       .replace("stack[scale].sortedOrder = packedOrder;", " ")
+                       .replace("stack[i].sortedOrder = 0;", " ");
+        assertFalse(rest.contains(".sortedOrder"), "besides the pops, the pushes and the initial clear, nothing touches "
+                                                  + "sortedOrder: read it at the pop, not in RESUME");
+        assertTrue(rest.contains("else { int childCount = (packedOrder >> 24) & 0xF;"),
+                   "RESUME takes the visit order from packedOrder");
     }
 
     /**

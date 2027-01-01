@@ -615,7 +615,7 @@
    "assumes": 0,
    "conditions": 0,
    "reasons": [],
-   "decision": "proposed: needs an OpenCL device that GitHub runners lack. The class carries @EnabledIfEnvironmentVariable(RUN_GPU_TESTS=true) and fails, not skips, when no device opens. It casts seeded, grazing and far-camera rays on the ESVT CPU reader and the OpenCL kernel and requires no mismatch. The comparison rules run in CI with a stand-in device (InspectionParityRuleTest) and the kernel's triangle arithmetic is pinned by source (ESVTShaderSourcePinTest). The weekly GPU job (weekly-gpu.yml, hellmini, Apple GPU) runs it: exactly 7 of its tests must execute there (.github/gpu-test-floors.json). Run on an Apple M4 Max: 0 mismatches."
+   "decision": "proposed: needs an OpenCL device that GitHub runners lack. The class carries @EnabledIfEnvironmentVariable(RUN_GPU_TESTS=true) and fails, not skips, when no device opens. It casts seeded, grazing and far-camera rays on the ESVT CPU reader and the OpenCL kernel and requires no mismatch. The comparison rules run in CI with a stand-in device (InspectionParityRuleTest) and the kernel's triangle arithmetic is pinned by source (ESVTShaderSourcePinTest). The weekly GPU job (weekly-gpu.yml, hellmini, Apple GPU) runs it: exactly 8 of its tests must execute there (.github/gpu-test-floors.json). Run on an Apple M4 Max and an M5 Pro: 0 mismatches."
   },
   "render/src/test/java/com/hellblazer/luciferase/render/tile/TileBasedDispatcherIntegrationTest.java": {
    "annotations": 0,
