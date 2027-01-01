@@ -4,6 +4,7 @@
 package com.hellblazer.luciferase.simulation.consensus.ownership;
 
 import com.hellblazer.delos.cryptography.Digest;
+import com.hellblazer.luciferase.simulation.entity.EntityIdentifiers;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -877,7 +878,7 @@ public final class RegionHandovers {
      */
     public void born(UUID region, String entityId, OwnershipMaps maps) {
         var held = running(region, maps);
-        EntityIds.require(entityId);
+        EntityIdentifiers.requireFits(EntityIds.require(entityId));
         if (regions.values().stream().anyMatch(r -> knows(r, entityId))) {
             throw new IllegalStateException(entityId + " is known on " + self + " already");
         }

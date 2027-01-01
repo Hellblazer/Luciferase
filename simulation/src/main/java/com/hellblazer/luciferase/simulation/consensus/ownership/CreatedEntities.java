@@ -4,6 +4,7 @@
 package com.hellblazer.luciferase.simulation.consensus.ownership;
 
 import com.hellblazer.luciferase.common.time.Clock;
+import com.hellblazer.luciferase.simulation.entity.EntityIdentifiers;
 
 import java.util.Collections;
 import java.util.Objects;
@@ -82,7 +83,7 @@ public final class CreatedEntities {
      * @throws IllegalArgumentException the minter gave an identifier that cannot go on the log
      */
     public String create(OwnershipMaps maps) {
-        var id = EntityIds.require(minter.mint());
+        var id = EntityIdentifiers.requireFits(EntityIds.require(minter.mint()));
         if (maps.ownership().creator(id).isPresent()) {
             throw new IllegalStateException("the minter gave an identifier that the ownership map holds: " + id);
         }

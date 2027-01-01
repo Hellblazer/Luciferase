@@ -3,6 +3,7 @@
  */
 package com.hellblazer.luciferase.simulation.consensus.ownership;
 
+import com.hellblazer.luciferase.simulation.entity.EntityIdentifiers;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
@@ -161,8 +162,12 @@ class DirectHandoversTest {
     @Test
     void aSummaryThatNoMessageHoldsIsLeftOut() {
         var h = small(700);
-        h.born(A0, "long".repeat(200), "c");
-        go(h, A0, "long".repeat(200), region(4));
+        // Three of the longest identifiers, all owed to one region: the one summary that names them is too big.
+        for (var i : List.of("1", "2", "3")) {
+            var longest = i.repeat(EntityIdentifiers.MAX_BYTES);
+            h.born(A0, longest, "c");
+            go(h, A0, longest, region(4));
+        }
         h.born(region(1), "e", "c");
         go(h, region(1), "e", region(5));
         h.send(0);
