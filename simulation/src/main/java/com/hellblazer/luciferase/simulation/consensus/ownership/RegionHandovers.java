@@ -473,6 +473,14 @@ public final class RegionHandovers {
      * there, or removed, and the backup does not owe, is owed to the reporter as the report has it; what the backup owes
      * already it goes on owing with its own state; and the slots of the new epoch begin at one. Then the region runs. The
      * caller puts the residents into its store and tells {@link RegionStates#started}, under the one lock.
+     * <p>
+     * That a resident goes out on what <i>any</i> report has accepted, and not only on the arrivals that came from this
+     * region, is a guard that peers which keep to the rules do not need. An entity that another region has accepted since
+     * the backup left this region for some region Q after it. Q forgets that arrival only once a confirmed backup of this
+     * region no longer has the entity, which this one still has, so Q remembers it and reports it. Q's report is done
+     * without only if Q is stopped and its last confirmed backup is the one that this region's backup names. That one is
+     * older than Q's arrival of the entity, so that no confirmed backup of Q's has it: it did not go on from Q, and no
+     * other region has accepted it.
      *
      * @return who is in the region, or empty for a fault
      * @throws IllegalStateException the region may not start

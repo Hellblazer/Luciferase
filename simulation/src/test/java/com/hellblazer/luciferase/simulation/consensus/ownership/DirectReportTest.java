@@ -565,6 +565,30 @@ class DirectReportTest {
     }
 
     /**
+     * A report has x as accepted under a higher number than B's backup has it under, and says nothing of it as an arrival
+     * from B. x has left B since the backup, by way of some region, and B starts without it. With peers that keep to the
+     * rules another report says so too (see {@link RegionHandovers#start}), so this one is made up.
+     */
+    @Test
+    void aResidentThatAnyRegionHasAcceptedUnderAHigherNumberDoesNotStart() {
+        var h = world();
+        h.born(B, "x", "born");
+        h.confirmed(1);
+        fail(h, 1, 3);
+        reportAllBut(h, C);
+        var hosting = h.head().placement().hosting(C).orElseThrow();
+        var report = new Report(C, h.host(C).run(), hosting.epoch(), B, h.head().placement().hosting(B).orElseThrow()
+                                                                         .epoch(), 0, 1, List.of(),
+                                new TreeSet<>(List.of(new Crossing("x", 1))));
+        h.node(3).handovers().take(h.node(2).self(), new Reports(List.of(report)), h.node(3).maps());
+
+        startB(h);
+
+        assertTrue(h.node(3).store(B).isEmpty());
+        assertTrue(h.node(3).handovers().numberOf(B, "x").isEmpty());
+    }
+
+    /**
      * A report that names one as missing stops nothing if B's backup owes it: there is a state to go on with. No rule
      * allows such a report here, so it is made up.
      */

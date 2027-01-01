@@ -5,6 +5,7 @@ package com.hellblazer.luciferase.simulation.consensus.ownership;
 
 import com.google.protobuf.InvalidProtocolBufferException;
 import com.hellblazer.luciferase.lucien.ownership.proto.NodeMessageRecord;
+import com.hellblazer.luciferase.lucien.ownership.proto.ReportRecord;
 import com.hellblazer.luciferase.lucien.ownership.proto.SlotRunRecord;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -128,6 +129,50 @@ class DirectHandoverCodecTest {
                               .toByteArray();
             refused(() -> OwnershipCodec.decodeMessage(bytes, WORLD));
         }
+    }
+
+    /** A report of B's for A, with an arrival of what came from A, and in the record that is sent. */
+    private static NodeMessageRecord reportRecord() throws InvalidProtocolBufferException {
+        var report = new Report(B, 7, 2, A, 3, 0, 1,
+                                List.of(new Report.Arrived(new Crossing("a", 2), false, state("one"), false)),
+                                new TreeSet<>(Set.of(new Crossing("a", 2))));
+        return NodeMessageRecord.parseFrom(OwnershipCodec.encodeMessage(new Reports(List.of(report)), WORLD));
+    }
+
+    /** Refused, and for this reason. */
+    private static void refusedReport(NodeMessageRecord record, ReportRecord report, String why) {
+        var bytes = record.toBuilder()
+                          .setReports(record.getReports().toBuilder().setReports(0, report))
+                          .build()
+                          .toByteArray();
+        assertEquals(why, assertThrows(IllegalArgumentException.class,
+                                       () -> OwnershipCodec.decodeMessage(bytes, WORLD)).getMessage());
+    }
+
+    @Test
+    void anArrivalOfAReportWithoutItsCrossingIsRefused() throws InvalidProtocolBufferException {
+        var record = reportRecord();
+        var whole = record.getReports().getReports(0);
+        refusedReport(record, whole.toBuilder()
+                                   .setArrivals(0, whole.getArrivals(0).toBuilder().clearCrossing())
+                                   .build(), "an arrival without its crossing");
+    }
+
+    @Test
+    void aReportWithoutItsRegionsIsRefused() throws InvalidProtocolBufferException {
+        var record = reportRecord();
+        var whole = record.getReports().getReports(0);
+        for (var without : List.of(whole.toBuilder().clearFrom(), whole.toBuilder().clearTo())) {
+            refusedReport(record, without.build(), "a report with a part missing");
+        }
+    }
+
+    @Test
+    void aReportThatListsACrossingTwiceIsRefused() throws InvalidProtocolBufferException {
+        var record = reportRecord();
+        var whole = record.getReports().getReports(0);
+        refusedReport(record, whole.toBuilder().addAccepted(whole.getAccepted(0)).build(),
+                      "a crossing that a report lists twice");
     }
 
     @Test
