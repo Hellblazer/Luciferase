@@ -1,0 +1,83 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 698" width="1120" height="698" role="img" aria-labelledby="title desc">
+<title id="title">Three regions on two workers</title>
+<desc id="desc">The Delos directory assigns A and B to worker X and C to worker Y. Each region has a controller. Animals pass directly from A to B and B to C. C sends dated observations back to B.</desc>
+<defs>
+<marker id="m0" markerWidth="10" markerHeight="10" refX="9" refY="5" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 0 L10 5 L0 10 Z" fill="#102c42"/></marker>
+<marker id="m1" markerWidth="10" markerHeight="10" refX="9" refY="5" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 0 L10 5 L0 10 Z" fill="#006e64"/></marker>
+<marker id="m2" markerWidth="10" markerHeight="10" refX="9" refY="5" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 0 L10 5 L0 10 Z" fill="#6344a0"/></marker>
+<marker id="m3" markerWidth="10" markerHeight="10" refX="9" refY="5" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 0 L10 5 L0 10 Z" fill="#235eac"/></marker>
+<marker id="m4" markerWidth="10" markerHeight="10" refX="9" refY="5" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 0 L10 5 L0 10 Z" fill="#a14b12"/></marker>
+</defs>
+<g font-family="Arial, Helvetica, sans-serif">
+<rect x="0" y="0" width="1120" height="698" rx="18" fill="#f6f9fb" stroke="none" stroke-width="1"/>
+<rect x="40" y="34" width="34" height="5" rx="2" fill="#006e64" stroke="none" stroke-width="1"/>
+<text x="87" y="43" font-size="16" font-weight="700" text-anchor="start" letter-spacing="1.5" fill="#3f596c">FIGURE  01     /     DISTRIBUTED SIMULATION</text>
+<text x="40" y="94" font-size="36" font-weight="700" text-anchor="start" letter-spacing="0" fill="#102c42">Three regions on two workers</text>
+<rect x="40" y="123" width="1040" height="87" rx="12" fill="#102c42" stroke="none" stroke-width="1"/>
+<text x="66" y="161" font-size="26" font-weight="700" text-anchor="start" letter-spacing="0" fill="#ffffff">Delos directory</text>
+<text x="66" y="188" font-size="19" font-weight="400" text-anchor="start" letter-spacing="0" fill="#c4dae8">Assignments and epochs</text>
+<rect x="534" y="142" width="144" height="49" rx="8" fill="#20435d" stroke="none" stroke-width="1"/>
+<text x="606" y="174" font-size="22" font-weight="700" text-anchor="middle" letter-spacing="0" fill="#ffffff">A   →   X</text>
+<rect x="722" y="142" width="144" height="49" rx="8" fill="#20435d" stroke="none" stroke-width="1"/>
+<text x="794" y="174" font-size="22" font-weight="700" text-anchor="middle" letter-spacing="0" fill="#ffffff">B   →   X</text>
+<rect x="910" y="142" width="144" height="49" rx="8" fill="#20435d" stroke="none" stroke-width="1"/>
+<text x="982" y="174" font-size="22" font-weight="700" text-anchor="middle" letter-spacing="0" fill="#ffffff">C   →   Y</text>
+<path d="M200 210 V264" fill="none" stroke="#102c42" stroke-width="2.5" stroke-linejoin="round" marker-end="url(#m0)"/>
+<path d="M526 210 V264" fill="none" stroke="#102c42" stroke-width="2.5" stroke-linejoin="round" marker-end="url(#m0)"/>
+<path d="M920 210 V264" fill="none" stroke="#102c42" stroke-width="2.5" stroke-linejoin="round" marker-end="url(#m0)"/>
+<rect x="40" y="266" width="646" height="308" rx="14" fill="#ffffff" stroke="#cbd8df" stroke-width="2"/>
+<text x="60" y="306" font-size="25" font-weight="700" text-anchor="start" letter-spacing="0" fill="#102c42">Worker X</text>
+<text x="666" y="305" font-size="16" font-weight="700" text-anchor="end" letter-spacing="1" fill="#3f596c">MACHINE  1</text>
+<rect x="760" y="266" width="320" height="308" rx="14" fill="#ffffff" stroke="#cbd8df" stroke-width="2"/>
+<text x="780" y="306" font-size="25" font-weight="700" text-anchor="start" letter-spacing="0" fill="#102c42">Worker Y</text>
+<text x="1060" y="305" font-size="16" font-weight="700" text-anchor="end" letter-spacing="1" fill="#3f596c">MACHINE  2</text>
+<rect x="64" y="333" width="272" height="216" rx="10" fill="#e5effd" stroke="none" stroke-width="1"/>
+<path d="M109.3 334 V467" fill="none" stroke="#ffffff" stroke-width="2" stroke-linejoin="round"/>
+<path d="M154.7 334 V467" fill="none" stroke="#ffffff" stroke-width="2" stroke-linejoin="round"/>
+<path d="M200.0 334 V467" fill="none" stroke="#ffffff" stroke-width="2" stroke-linejoin="round"/>
+<path d="M245.3 334 V467" fill="none" stroke="#ffffff" stroke-width="2" stroke-linejoin="round"/>
+<path d="M290.7 334 V467" fill="none" stroke="#ffffff" stroke-width="2" stroke-linejoin="round"/>
+<path d="M64 378 h272" fill="none" stroke="#ffffff" stroke-width="2" stroke-linejoin="round"/>
+<path d="M64 423 h272" fill="none" stroke="#ffffff" stroke-width="2" stroke-linejoin="round"/>
+<rect x="115" y="365" width="170" height="58" rx="8" fill="#ffffff" stroke="none" stroke-width="1"/>
+<text x="200" y="403" font-size="26" font-weight="700" text-anchor="middle" letter-spacing="0" fill="#235eac">Region A</text>
+<rect x="76" y="479" width="248" height="58" rx="8" fill="#235eac" stroke="none" stroke-width="1"/>
+<text x="200" y="516" font-size="22" font-weight="700" text-anchor="middle" letter-spacing="0" fill="#ffffff">Controller A</text>
+<rect x="390" y="333" width="272" height="216" rx="10" fill="#daf3ed" stroke="none" stroke-width="1"/>
+<path d="M435.3 334 V467" fill="none" stroke="#ffffff" stroke-width="2" stroke-linejoin="round"/>
+<path d="M480.7 334 V467" fill="none" stroke="#ffffff" stroke-width="2" stroke-linejoin="round"/>
+<path d="M526.0 334 V467" fill="none" stroke="#ffffff" stroke-width="2" stroke-linejoin="round"/>
+<path d="M571.3 334 V467" fill="none" stroke="#ffffff" stroke-width="2" stroke-linejoin="round"/>
+<path d="M616.7 334 V467" fill="none" stroke="#ffffff" stroke-width="2" stroke-linejoin="round"/>
+<path d="M390 378 h272" fill="none" stroke="#ffffff" stroke-width="2" stroke-linejoin="round"/>
+<path d="M390 423 h272" fill="none" stroke="#ffffff" stroke-width="2" stroke-linejoin="round"/>
+<rect x="441" y="365" width="170" height="58" rx="8" fill="#ffffff" stroke="none" stroke-width="1"/>
+<text x="526" y="403" font-size="26" font-weight="700" text-anchor="middle" letter-spacing="0" fill="#006e64">Region B</text>
+<rect x="402" y="479" width="248" height="58" rx="8" fill="#006e64" stroke="none" stroke-width="1"/>
+<text x="526" y="516" font-size="22" font-weight="700" text-anchor="middle" letter-spacing="0" fill="#ffffff">Controller B</text>
+<rect x="784" y="333" width="272" height="216" rx="10" fill="#eee8fd" stroke="none" stroke-width="1"/>
+<path d="M829.3 334 V467" fill="none" stroke="#ffffff" stroke-width="2" stroke-linejoin="round"/>
+<path d="M874.7 334 V467" fill="none" stroke="#ffffff" stroke-width="2" stroke-linejoin="round"/>
+<path d="M920.0 334 V467" fill="none" stroke="#ffffff" stroke-width="2" stroke-linejoin="round"/>
+<path d="M965.3 334 V467" fill="none" stroke="#ffffff" stroke-width="2" stroke-linejoin="round"/>
+<path d="M1010.7 334 V467" fill="none" stroke="#ffffff" stroke-width="2" stroke-linejoin="round"/>
+<path d="M784 378 h272" fill="none" stroke="#ffffff" stroke-width="2" stroke-linejoin="round"/>
+<path d="M784 423 h272" fill="none" stroke="#ffffff" stroke-width="2" stroke-linejoin="round"/>
+<rect x="835" y="365" width="170" height="58" rx="8" fill="#ffffff" stroke="none" stroke-width="1"/>
+<text x="920" y="403" font-size="26" font-weight="700" text-anchor="middle" letter-spacing="0" fill="#6344a0">Region C</text>
+<rect x="796" y="479" width="248" height="58" rx="8" fill="#6344a0" stroke="none" stroke-width="1"/>
+<text x="920" y="516" font-size="22" font-weight="700" text-anchor="middle" letter-spacing="0" fill="#ffffff">Controller C</text>
+<circle cx="302" cy="391" r="5" fill="#006e64"/>
+<path d="M302 391 H424" fill="none" stroke="#006e64" stroke-width="3" stroke-linejoin="round" marker-end="url(#m1)"/>
+<circle cx="628" cy="391" r="5" fill="#006e64"/>
+<path d="M628 391 H818" fill="none" stroke="#006e64" stroke-width="3" stroke-linejoin="round" marker-end="url(#m1)"/>
+<circle cx="818" cy="445" r="5" fill="#6344a0"/>
+<path d="M818 445 H628" fill="none" stroke="#6344a0" stroke-width="3" stroke-linejoin="round" stroke-dasharray="8 5" marker-end="url(#m2)"/>
+<path d="M42 625 H109" fill="none" stroke="#006e64" stroke-width="3" stroke-linejoin="round" marker-end="url(#m1)"/>
+<text x="124" y="632" font-size="20" font-weight="700" text-anchor="start" letter-spacing="0" fill="#102c42">Direct handover</text>
+<path d="M351 625 H418" fill="none" stroke="#6344a0" stroke-width="3" stroke-linejoin="round" stroke-dasharray="8 5" marker-end="url(#m2)"/>
+<text x="433" y="632" font-size="20" font-weight="700" text-anchor="start" letter-spacing="0" fill="#102c42">Dated observation</text>
+<text x="1079" y="632" font-size="18" font-weight="400" text-anchor="end" letter-spacing="0" fill="#3f596c">Cells shown schematically</text>
+<text x="40" y="670" font-size="20" font-weight="400" text-anchor="start" letter-spacing="0" fill="#3f596c">A controller can read a neighbour’s observations. Only the assigned controller can write its region.</text>
+</g>
+</svg>
