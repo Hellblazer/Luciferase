@@ -80,73 +80,68 @@ final class Tris {
         }
     }
 
-    /** The nearest point of the triangle to p, into {@code out}; a triangle of no area falls to its sides (Ericson). */
+    /**
+     * The nearest point of the triangle to p, into {@code out}. All is worked out from the corner nearest p, so that p is
+     * not lost in the coordinates of a far one. It is the foot of p in the triangle's plane when that is inside all three
+     * sides, else the nearest of the sides the foot is beyond, each walked from its end nearer p. A triangle of no area,
+     * or next to none, has its sides only.
+     */
     static void closest(double[] p, double[] t, double[] out) {
-        double ax = t[0], ay = t[1], az = t[2], bx = t[3], by = t[4], bz = t[5], cx = t[6], cy = t[7], cz = t[8];
-        double abx = bx - ax, aby = by - ay, abz = bz - az, acx = cx - ax, acy = cy - ay, acz = cz - az;
-        double nx = aby * acz - abz * acy, ny = abz * acx - abx * acz, nz = abx * acy - aby * acx;
+        double d0 = squared(p, t, 0), d1 = squared(p, t, 3), d2 = squared(p, t, 6);
+        var a = d0 <= d1 ? (d0 <= d2 ? 0 : 6) : (d1 <= d2 ? 3 : 6);
+        int b = (a + 3) % 9, c = (a + 6) % 9;
+        double ux = t[b] - t[a], uy = t[b + 1] - t[a + 1], uz = t[b + 2] - t[a + 2];
+        double wx = t[c] - t[a], wy = t[c + 1] - t[a + 1], wz = t[c + 2] - t[a + 2];
+        double nx = uy * wz - uz * wy, ny = uz * wx - ux * wz, nz = ux * wy - uy * wx;
         var nn = nx * nx + ny * ny + nz * nz;
-        if (!(nn > 1e-24 * (abx * abx + aby * aby + abz * abz) * (acx * acx + acy * acy + acz * acz))) {
-            closestOfSides(p, t, out);
-            return;
-        }
-        double apx = p[0] - ax, apy = p[1] - ay, apz = p[2] - az;
-        var d1 = abx * apx + aby * apy + abz * apz;
-        var d2 = acx * apx + acy * apy + acz * apz;
-        if (d1 <= 0 && d2 <= 0) {
-            set(out, ax, ay, az);
-            return;
-        }
-        double bpx = p[0] - bx, bpy = p[1] - by, bpz = p[2] - bz;
-        var d3 = abx * bpx + aby * bpy + abz * bpz;
-        var d4 = acx * bpx + acy * bpy + acz * bpz;
-        if (d3 >= 0 && d4 <= d3) {
-            set(out, bx, by, bz);
-            return;
-        }
-        double cpx = p[0] - cx, cpy = p[1] - cy, cpz = p[2] - cz;
-        var d5 = abx * cpx + aby * cpy + abz * cpz;
-        var d6 = acx * cpx + acy * cpy + acz * cpz;
-        if (d6 >= 0 && d5 <= d6) {
-            set(out, cx, cy, cz);
-            return;
-        }
-        var vc = d1 * d4 - d3 * d2;
-        if (vc <= 0 && d1 >= 0 && d3 <= 0) {
-            var s = d1 / (d1 - d3);
-            set(out, ax + s * abx, ay + s * aby, az + s * abz);
-            return;
-        }
-        var vb = d5 * d2 - d1 * d6;
-        if (vb <= 0 && d2 >= 0 && d6 <= 0) {
-            var s = d2 / (d2 - d6);
-            set(out, ax + s * acx, ay + s * acy, az + s * acz);
-            return;
-        }
-        var va = d3 * d6 - d5 * d4;
-        if (va <= 0 && d4 - d3 >= 0 && d5 - d6 >= 0) {
-            var s = (d4 - d3) / (d4 - d3 + (d5 - d6));
-            set(out, bx + s * (cx - bx), by + s * (cy - by), bz + s * (cz - bz));
-            return;
-        }
-        var s = (apx * nx + apy * ny + apz * nz) / nn;
-        set(out, p[0] - s * nx, p[1] - s * ny, p[2] - s * nz);
-    }
-
-    private static void closestOfSides(double[] p, double[] t, double[] out) {
-        var best = Double.POSITIVE_INFINITY;
-        for (var k = 0; k < 3; k++) {
-            var a = corner(t, k);
-            var side = minus(corner(t, (k + 1) % 3), a);
-            var l = dot(side, side);
-            var s = l == 0 ? 0 : Math.max(0, Math.min(1, dot(minus(p, a), side) / l));
-            double[] q = { a[0] + s * side[0], a[1] + s * side[1], a[2] + s * side[2] };
-            var d = distance2(p, q);
-            if (d < best) {
-                best = d;
-                set(out, q[0], q[1], q[2]);
+        // how far the foot is inside each side, times the squared length of the normal
+        double inAb = -1, inCa = -1, inBc = -1;
+        if (nn > 1e-24 * (ux * ux + uy * uy + uz * uz) * (wx * wx + wy * wy + wz * wz)) {
+            double qx = p[0] - t[a], qy = p[1] - t[a + 1], qz = p[2] - t[a + 2];
+            inAb = (ny * uz - nz * uy) * qx + (nz * ux - nx * uz) * qy + (nx * uy - ny * ux) * qz;
+            inCa = (wy * nz - wz * ny) * qx + (wz * nx - wx * nz) * qy + (wx * ny - wy * nx) * qz;
+            inBc = nn - inAb - inCa;
+            if (inAb >= 0 && inCa >= 0 && inBc >= 0) {
+                var h = (qx * nx + qy * ny + qz * nz) / nn;
+                set(out, p[0] - h * nx, p[1] - h * ny, p[2] - h * nz);
+                return;
             }
         }
+        var best = Double.POSITIVE_INFINITY;
+        if (!(inAb >= 0)) {
+            best = side(p, t, a, b, best, out);
+        }
+        if (!(inCa >= 0)) {
+            best = side(p, t, a, c, best, out);
+        }
+        if (!(inBc >= 0)) {
+            var bNearer = squared(p, t, b) <= squared(p, t, c);
+            side(p, t, bNearer ? b : c, bNearer ? c : b, best, out);
+        }
+    }
+
+    /** The squared distance from p to the corner that starts at {@code a}. */
+    private static double squared(double[] p, double[] t, int a) {
+        double x = p[0] - t[a], y = p[1] - t[a + 1], z = p[2] - t[a + 2];
+        return x * x + y * y + z * z;
+    }
+
+    /**
+     * Put into {@code out} the point nearest p of the side between the corners that start at {@code from} and
+     * {@code to}, when it is nearer than {@code best}, a squared distance. The lesser of that and {@code best}.
+     */
+    private static double side(double[] p, double[] t, int from, int to, double best, double[] out) {
+        double ux = t[to] - t[from], uy = t[to + 1] - t[from + 1], uz = t[to + 2] - t[from + 2];
+        double qx = p[0] - t[from], qy = p[1] - t[from + 1], qz = p[2] - t[from + 2];
+        var l = ux * ux + uy * uy + uz * uz;
+        var s = l > 0 ? Math.max(0, Math.min(1, (qx * ux + qy * uy + qz * uz) / l)) : 0;
+        double rx = qx - s * ux, ry = qy - s * uy, rz = qz - s * uz;
+        var d = rx * rx + ry * ry + rz * rz;
+        if (d < best) {
+            set(out, t[from] + s * ux, t[from + 1] + s * uy, t[from + 2] + s * uz);
+            return d;
+        }
+        return best;
     }
 
     private static void set(double[] out, double x, double y, double z) {

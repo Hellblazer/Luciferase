@@ -242,13 +242,9 @@ public final class MeshSolids {
 
     /**
      * The distance from a point to the nearest triangle of the mesh as given; infinite for a mesh with none. Outside every
-     * solid this is the distance to the mesh. Inside one it is no more than the way out, and may be less.
-     * <p>
-     * A triangle with one corner very far from its other two is placed badly, since the closest point on it is worked out
-     * from products of its long sides, and the answer near such a triangle may be too large or too small. Measured with
-     * the point and the near corners within some hundreds of each other, at how many points the distance to such a
-     * triangle is out by more than a thousandth: none with the far corner 1e6 away, a few in ten thousand at 1e7, about
-     * one in five at 1e9, where some are out by all of it or by many times it.
+     * solid this is the distance to the mesh. Inside one it is no more than the way out, and may be less. Where the
+     * point and corners of the mesh are both some 1e15 or more off, doubles no longer hold what is near by, and the
+     * distance may be wrong by far more than rounding.
      *
      * @throws IllegalArgumentException if the point is not finite
      */
