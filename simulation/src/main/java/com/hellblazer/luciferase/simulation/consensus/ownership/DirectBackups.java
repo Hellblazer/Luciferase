@@ -11,7 +11,10 @@ import org.slf4j.LoggerFactory;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -20,6 +23,7 @@ import java.util.Set;
 import java.util.TreeMap;
 import java.util.function.Function;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /**
  * The backups of a direct world (RDR-027, "Direct handover"; RDR-025): those that this node sends, with who has
@@ -27,15 +31,38 @@ import java.util.stream.Collectors;
  * Like {@link Backups}, which serves a world whose entities go through the log, it sends nothing itself: its methods
  * return what is to be sent.
  * <p>
- * Nothing here bounds how many backups a keeper or the sender holds while the log confirms none. A keeper drops one
- * only when the log has confirmed a newer one, and so does the sender with its own copies.
+ * A new backup names two keepers in rendezvous order, passing over one that is silent: one that has left a backup
+ * unanswered for two intervals and has answered nothing of this node's in that time. A keeper gets no new backup while
+ * {@link #UNCONFIRMED} that it was sent are not confirmed and could still be, and while that leaves the node without
+ * keepers it sends the newest that could be confirmed again to those that have not answered it. The sender applies
+ * this bound: while no run ends and none opens, a keeper so holds no more than the confirmed backup of a node and that
+ * many others. A keeper bounds only what comes of a run that its maps do not have yet.
  * <p>
- * It belongs to the thread that decides, like the {@link Outbox}.
+ * A keeper drops a backup when the log has confirmed a newer one and no base of the maps names it, and all that it has
+ * of a closed run when the maps name that run no more. The sender drops its own copy when the log has confirmed a
+ * newer one, and all of them when it makes the first backup of another run.
+ * <p>
+ * Every method, those that only read too, is to be called under the node's log lock, and {@link #applied} from where
+ * batches are applied. Nothing here synchronizes.
  */
 public final class DirectBackups {
 
     /** The most bytes of one message that the connections between members take: gRPC's limit unless it is raised. */
     static final int ONE_CALL = 4 * 1024 * 1024;
+
+    /** So many backups that a keeper was sent, not confirmed and still able to be, and it gets no new one. */
+    static final int UNCONFIRMED = 4;
+
+    /** A rule of the bound that a test leaves out, to show what it is for. */
+    enum Rule {
+        /** A backup that the log would refuse now does not count against its keepers. */
+        UNCONFIRMABLE_DO_NOT_COUNT,
+        /** While the bound allows no new backup, the newest that could be confirmed is sent again. */
+        REPEATS_WHILE_FULL
+    }
+
+    /** So many intervals without an answer, and a keeper is silent. */
+    private static final int SILENT_AFTER = 2;
 
     /** More than a message holds beside its backup. */
     private static final int ENVELOPE = 64;
@@ -43,124 +70,275 @@ public final class DirectBackups {
     private static final Logger log = LoggerFactory.getLogger(DirectBackups.class);
 
     /**
-     * A backup of this node's run.
+     * A backup of this node's run that was sent.
      *
      * @param made     when it was made, on the clock
-     * @param named    the keepers that it was sent to
+     * @param sent     the keepers that it was sent to, each with the run that the maps had then, in rendezvous order
      * @param answered those of them that have said that they have it, each with its run then
      */
-    private record Own(Backup backup, long made, Set<Digest> named, Map<Digest, Long> answered) {
+    private record Own(Backup backup, long made, Map<Digest, Long> sent, Map<Digest, Long> answered) {
+    }
+
+    /** What a keeper has not answered: its run, and since when, with no answer from it after that. */
+    private record Unanswered(long run, long since) {
+    }
+
+    /**
+     * Who is to get a new backup now.
+     *
+     * @param keepers none while no backup can go
+     * @param full    that it is the bound that stands in the way, and not the view or the log
+     */
+    private record Choice(List<Digest> keepers, boolean full) {
+        private static final Choice NONE = new Choice(List.of(), false);
+        private static final Choice FULL = new Choice(List.of(), true);
     }
 
     private final Digest                                        self;
     private final BackupTimes                                   times;
     private final Clock                                         clock;
-    private final TreeMap<Long, Own>                            own       = new TreeMap<>();
+    private final Set<Rule>                                     leftOut;
+    private final TreeMap<Long, Own>                            own        = new TreeMap<>();
+    private final Map<Digest, Unanswered>                       unanswered = new HashMap<>();
     /** What this node keeps, by node, run and tick. */
-    private final Map<Digest, Map<Long, TreeMap<Long, Backup>>> kept      = new HashMap<>();
-    private       SubmitRule.Confirmed                          confirmed = SubmitRule.Confirmed.NOTHING;
-    /** The keepers that the newest backup was sent to, each in the run that the maps had then. */
-    private       Map<Digest, Long>                             sentTo    = Map.of();
+    private final Map<Digest, Map<Long, TreeMap<Long, Backup>>> kept       = new HashMap<>();
+    private       SubmitRule.Confirmed                          confirmed  = SubmitRule.Confirmed.NOTHING;
+    /** The keepers that the newest backup that was sent went to, each in the run that the maps had then. */
+    private       Map<Digest, Long>                             sentTo     = Map.of();
     private       Long                                          run;
     private       Long                                          lastMade;
     private       BackupName                                    tooBig;
 
     public DirectBackups(Digest self, BackupTimes times, Clock clock) {
+        this(self, times, clock, Set.of());
+    }
+
+    DirectBackups(Digest self, BackupTimes times, Clock clock, Set<Rule> leftOut) {
         this.self = Objects.requireNonNull(self, "self");
         this.times = Objects.requireNonNull(times, "times");
         this.clock = Objects.requireNonNull(clock, "clock");
+        this.leftOut = Set.copyOf(leftOut);
     }
 
     // The node's own backups.
 
     /**
      * Whether it is time for the next backup of this run: after the interval, and at once when a keeper of the newest
-     * one is no longer in the run that it was sent to, or when more keepers can be named than it was sent to.
+     * one that was sent has left the view or the run that it was sent to, or when more keepers can be named than that
+     * one had, if a backup can be sent then.
      */
     public boolean due(long run, OwnershipMaps maps, Collection<Digest> view) {
-        is(run);
-        return lastMade == null || clock.nanoTime() - lastMade >= times.interval().toNanos()
-               || !sentTo.entrySet().stream().allMatch(k -> maps.ownership().isCurrent(k.getKey(), k.getValue()))
-               || chosen(maps, view).size() > sentTo.size();
+        if (this.run == null || this.run != run || lastMade == null
+            || clock.nanoTime() - lastMade >= times.interval().toNanos()) {
+            return true;
+        }
+        if (tooBig != null) {
+            return false;
+        }
+        var next = choose(maps, view).keepers();
+        var gone = sentTo.entrySet()
+                         .stream()
+                         .anyMatch(k -> !view.contains(k.getKey()) || !maps.ownership()
+                                                                           .isCurrent(k.getKey(), k.getValue()));
+        return gone && !next.isEmpty() || next.size() > sentTo.size();
     }
 
     /**
      * This is the node's new backup. It is sent to as many keepers as the log asks a confirmation for, or to none while
-     * the view does not have so many, since the log would not take it.
+     * the view does not have so many, since the log would not take it, or while it is too large for one call. While the
+     * bound holds it back, what is returned is the newest that could be confirmed, for those that have not answered it.
      */
     public List<Backups.Send> made(Backup backup, OwnershipMaps maps, Collection<Digest> view) {
         if (!backup.node().equals(self)) {
             throw new IllegalArgumentException("a backup of another node: " + backup.node());
         }
         is(backup.run());
-        lastMade = clock.nanoTime();
-        var keepers = chosen(maps, view);
-        sentTo = keepers.stream()
-                        .collect(Collectors.toMap(Function.identity(),
-                                                  k -> maps.ownership().node(k).orElseThrow().run()));
-        if (!keepers.isEmpty()) {
-            own.put(backup.name().tick(), new Own(backup, lastMade, Set.copyOf(keepers), new HashMap<>()));
-        }
+        long now = clock.nanoTime();
+        lastMade = now;
         measure(backup);
-        return keepers.stream().map(k -> new Backups.Send(k, backup)).toList();
+        var choice = choose(maps, view);
+        if (choice.keepers().isEmpty()) {
+            return choice.full() ? repeats(maps, now) : List.of();
+        }
+        if (tooBig != null) {
+            return List.of();
+        }
+        sentTo = choice.keepers()
+                       .stream()
+                       .collect(Collectors.toMap(Function.identity(),
+                                                 k -> maps.ownership().node(k).orElseThrow().run(), (a, b) -> a,
+                                                 LinkedHashMap::new));
+        own.put(backup.name().tick(), new Own(backup, now, sentTo, new HashMap<>()));
+        sentTo.forEach((keeper, keeperRun) -> awaits(keeper, keeperRun, now));
+        return choice.keepers().stream().map(k -> new Backups.Send(k, backup)).toList();
     }
 
     private void measure(Backup backup) {
         int size = OwnershipCodec.sizeOf(backup);
         tooBig = size > ONE_CALL - ENVELOPE ? backup.name() : null;
         if (tooBig != null) {
-            log.warn("Backup {} of {} has {} bytes, and one call takes {}: no keeper gets it", tooBig, self, size,
+            log.warn("Backup {} of {} has {} bytes, and one call takes {}: it is not sent", tooBig, self, size,
                      ONE_CALL);
         }
     }
 
-    /** The newest backup, if it is too large for one call, so that nobody can keep it. */
+    /** The newest backup, if it is too large for one call: it is not sent, so the keepers have none so new. */
     public Optional<BackupName> tooBig() {
         return Optional.ofNullable(tooBig);
     }
 
     /**
-     * Who is to keep the next backup: other members of the view with an open run that are no padding members, in
-     * rendezvous order, as many as the maps ask for; none if the view has fewer.
+     * Who is to get a new backup: as many as the maps ask for, of the other members of the view with an open run that
+     * are no padding members, and that the bound lets have one. While only the log is awaited for a backup that all its
+     * keepers have answered, a full keeper is not replaced.
      */
-    private List<Digest> chosen(OwnershipMaps maps, Collection<Digest> view) {
+    private Choice choose(OwnershipMaps maps, Collection<Digest> view) {
         int wanted = Math.toIntExact(maps.keepersWanted(self));
-        var eligible = view.stream()
-                           .filter(m -> !m.equals(self))
-                           .filter(m -> maps.ownership()
-                                            .node(m)
-                                            .filter(n -> !n.padding() && maps.ownership().isCurrent(m, n.run()))
-                                            .isPresent())
-                           .toList();
-        return eligible.size() < wanted ? List.of() : Backups.keepers(self, eligible).subList(0, wanted);
+        var eligible = Backups.ranked(self, view)
+                              .stream()
+                              .filter(m -> maps.ownership()
+                                               .node(m)
+                                               .filter(n -> !n.padding() && maps.ownership().isCurrent(m, n.run()))
+                                               .isPresent())
+                              .toList();
+        if (wanted == 0 || eligible.size() < wanted) {
+            return Choice.NONE;
+        }
+        var first = pick(eligible, wanted, maps);
+        if (first.stream().allMatch(k -> outstanding(k, maps) < UNCONFIRMED)) {
+            return new Choice(first, false);
+        }
+        if (awaitsTheLog(maps)) {
+            return Choice.NONE;
+        }
+        var open = eligible.stream().filter(k -> outstanding(k, maps) < UNCONFIRMED).toList();
+        return open.size() < wanted ? Choice.FULL : new Choice(pick(open, wanted, maps), false);
+    }
+
+    /**
+     * Of these, in rendezvous order: the first that are not silent; if there are not so many, the keepers of the last
+     * backup, if all of them are among these; else those that are not silent and then others.
+     */
+    private List<Digest> pick(List<Digest> from, int wanted, OwnershipMaps maps) {
+        var answering = from.stream().filter(k -> !silent(k, maps)).toList();
+        if (answering.size() >= wanted) {
+            return answering.subList(0, wanted);
+        }
+        if (sentTo.size() == wanted && new HashSet<>(from).containsAll(sentTo.keySet())) {
+            return from.stream().filter(sentTo::containsKey).toList();
+        }
+        return Stream.concat(answering.stream(), from.stream().filter(k -> !answering.contains(k)))
+                     .limit(wanted)
+                     .toList();
+    }
+
+    private void awaits(Digest keeper, long keeperRun, long now) {
+        unanswered.merge(keeper, new Unanswered(keeperRun, now), (was, is) -> was.run() == is.run() ? was : is);
+    }
+
+    /** Whether the keeper has left what it was sent unanswered for so long that a new backup passes over it. */
+    boolean silent(Digest keeper, OwnershipMaps maps) {
+        var since = unanswered.get(keeper);
+        return since != null && maps.ownership().isCurrent(keeper, since.run())
+               && clock.nanoTime() - since.since() >= times.interval().multipliedBy(SILENT_AFTER).toNanos();
+    }
+
+    private long confirmedTick(OwnershipMaps maps) {
+        return maps.ownership().confirmed(self, run).map(BackupName::tick).orElse(Long.MIN_VALUE);
+    }
+
+    /** Whether the log would take the backup now, with the keepers that it names. */
+    private boolean couldBeConfirmed(Own backup, OwnershipMaps maps) {
+        var runs = new HashMap<>(backup.sent());
+        runs.putAll(backup.answered());
+        return maps.refusalOfKeepers(self, new Keepers(runs)).isEmpty();
+    }
+
+    /** How many unconfirmed backups that count against the bound the keeper was sent. */
+    int outstanding(Digest keeper, OwnershipMaps maps) {
+        if (run == null) {
+            return 0;
+        }
+        return (int) own.tailMap(confirmedTick(maps), false)
+                        .values()
+                        .stream()
+                        .filter(b -> b.sent().containsKey(keeper))
+                        .filter(b -> leftOut.contains(Rule.UNCONFIRMABLE_DO_NOT_COUNT) || couldBeConfirmed(b, maps))
+                        .count();
+    }
+
+    /** Whether the backup to be confirmed is newer than the log's and the log would take it. */
+    private boolean awaitsTheLog(OwnershipMaps maps) {
+        return confirmed.name() != null && confirmed.name().tick() > confirmedTick(maps)
+               && maps.refusalOfKeepers(self, confirmed.keepers()).isEmpty();
+    }
+
+    /** The newest backup that could be confirmed, again, to those of its keepers that have not answered it. */
+    private List<Backups.Send> repeats(OwnershipMaps maps, long now) {
+        if (leftOut.contains(Rule.REPEATS_WHILE_FULL)) {
+            return List.of();
+        }
+        var newest = own.tailMap(confirmedTick(maps), false)
+                        .descendingMap()
+                        .values()
+                        .stream()
+                        .filter(b -> couldBeConfirmed(b, maps))
+                        .findFirst();
+        if (newest.isEmpty()) {
+            return List.of();
+        }
+        var sends = new ArrayList<Backups.Send>();
+        var backup = newest.get();
+        backup.sent().forEach((keeper, keeperRun) -> {
+            if (!backup.answered().containsKey(keeper)) {
+                awaits(keeper, keeperRun, now);
+                sends.add(new Backups.Send(keeper, backup.backup()));
+            }
+        });
+        return sends;
     }
 
     /**
      * A member says that it keeps a backup of this node's. It counts in the run that it says, and not if that run is
-     * over here.
+     * over here. Any such answer ends the member's silence.
      */
     public void kept(Digest from, BackupKept message, OwnershipMaps maps) {
-        long tick = message.name().tick();
-        var backup = run != null && run == message.run() ? own.get(tick) : null;
-        if (backup == null || !backup.backup().name().equals(message.name()) || !backup.named().contains(from)
-            || maps.ownership().isClosed(from, message.keeperRun())) {
+        if (run == null || run != message.run() || maps.ownership().isClosed(from, message.keeperRun())) {
+            return;
+        }
+        unanswered.remove(from);
+        var backup = own.get(message.name().tick());
+        if (backup == null || !backup.backup().name().equals(message.name()) || !backup.sent().containsKey(from)) {
             return;
         }
         backup.answered().put(from, message.keeperRun());
-        if (backup.answered().size() == backup.named().size()
-            && (confirmed.name() == null || confirmed.name().tick() <= tick)) {
-            confirmed = new SubmitRule.Confirmed(message.name(), SubmitRule.Confirmed.of(backup.backup()).regions(),
-                                                 new Keepers(backup.answered()));
-        }
+        candidate(maps);
+    }
+
+    /**
+     * Takes as the backup to be confirmed the newest that all its keepers have answered and that the log has, or would
+     * take. With none of that kind it stays what it was, and the maps say no to it.
+     */
+    private void candidate(OwnershipMaps maps) {
+        long tick = confirmedTick(maps);
+        own.tailMap(tick, true)
+           .descendingMap()
+           .values()
+           .stream()
+           .filter(b -> b.answered().size() == b.sent().size())
+           .filter(b -> b.backup().name().tick() == tick || couldBeConfirmed(b, maps))
+           .findFirst()
+           .ifPresent(b -> confirmed = new SubmitRule.Confirmed(b.backup().name(),
+                                                                SubmitRule.Confirmed.of(b.backup()).regions(),
+                                                                new Keepers(b.answered())));
     }
 
     /**
      * What {@link SubmitRule.Inputs#confirmed} takes: the newest backup of the run that all its keepers have answered,
-     * with them. The log has confirmed it only once the maps say so.
+     * with them, and that the log would take. The log has confirmed it only once the maps say so.
      */
     public SubmitRule.Confirmed confirmed(long run) {
-        is(run);
-        return confirmed;
+        return this.run != null && this.run == run ? confirmed : SubmitRule.Confirmed.NOTHING;
     }
 
     /** The node's own copy of a backup of this run, held until the log has confirmed a newer one. */
@@ -170,8 +348,10 @@ public final class DirectBackups {
     }
 
     /**
-     * How old the last confirmed backup of the run is: the time since it was made. What the node would lose to a crash
-     * now is no more than that. Empty while the log has confirmed none of the run.
+     * How old the last confirmed backup of the run is: the time since it was made. A crash can lose more than that: a
+     * region whose arrival on that backup is still missing, one that was taken over and has not arrived above all,
+     * starts again from the older base that it has; and a confirmed backup whose keepers have all started again since
+     * is gone. Empty while the log has confirmed none of the run.
      */
     public Optional<Duration> age(long run, OwnershipMaps maps) {
         if (this.run == null || this.run != run) {
@@ -187,6 +367,7 @@ public final class DirectBackups {
         if (this.run == null || this.run != run) {
             this.run = run;
             own.clear();
+            unanswered.clear();
             confirmed = SubmitRule.Confirmed.NOTHING;
             sentTo = Map.of();
             lastMade = null;
@@ -197,8 +378,9 @@ public final class DirectBackups {
     // Those of others.
 
     /**
-     * A backup came in. It is kept unless the run is closed or the log has confirmed a newer one, and answered if this
-     * node has an open run, which the answer names.
+     * A backup came in. It is kept unless the run is closed, the log has confirmed a newer one, or the run is one that
+     * the maps do not have yet and no room is left for such, and answered if this node has an open run, which the answer
+     * names.
      *
      * @param from   the sender, from its TLS identity
      * @param ownRun this node's run
@@ -206,7 +388,8 @@ public final class DirectBackups {
     public List<Backups.Send> keep(Digest from, Backup backup, long ownRun, OwnershipMaps maps) {
         long tick = backup.name().tick();
         if (!from.equals(backup.node()) || from.equals(self) || maps.ownership().isClosed(from, backup.run())
-            || maps.ownership().confirmed(from, backup.run()).filter(n -> n.tick() > tick).isPresent()) {
+            || maps.ownership().confirmed(from, backup.run()).filter(n -> n.tick() > tick).isPresent()
+            || !room(from, backup, maps)) {
             return List.of();
         }
         kept.computeIfAbsent(from, n -> new HashMap<>())
@@ -216,28 +399,49 @@ public final class DirectBackups {
                ? List.of(new Backups.Send(from, new BackupKept(backup.run(), backup.name(), ownRun))) : List.of();
     }
 
+    /**
+     * Whether there is room for the backup. Of a run that the maps have open, its sender bounds what it sends. Of the
+     * runs of a node that the maps do not have yet, no more are taken than a sender may have unconfirmed and one: this
+     * node cannot tell which of them the log has confirmed, so it refuses a further one and drops none that it took.
+     */
+    private boolean room(Digest from, Backup backup, OwnershipMaps maps) {
+        if (maps.ownership().isCurrent(from, backup.run()) || of(from, backup.run()).containsKey(backup.name().tick())) {
+            return true;
+        }
+        return kept.getOrDefault(from, Map.of())
+                   .entrySet()
+                   .stream()
+                   .filter(e -> !maps.ownership().isCurrent(from, e.getKey())
+                                && !maps.ownership().isClosed(from, e.getKey()))
+                   .mapToInt(e -> e.getValue().size())
+                   .sum() <= UNCONFIRMED;
+    }
+
     /** A backup of another node's that this one keeps. */
     public Optional<Backup> kept(Digest node, long run, long tick) {
         return Optional.ofNullable(of(node, run).get(tick));
     }
 
     /**
-     * A member asks for a backup of a closed run. It gets any that is held here, by name, and the newest without one.
-     * No answer before the end of the run is applied here, or without an open run of this node's to name.
+     * A member asks for a backup of a closed run. It gets any that is held here, by name, and the newest without one,
+     * whether this node keeps it for the other or has fetched it for a region of its own. No answer before the end of the
+     * run is applied here, or without an open run of this node's to name.
      */
-    public List<Backups.Send> asked(Digest from, BackupAsk ask, long ownRun, OwnershipMaps maps) {
+    public List<Backups.Send> asked(Digest from, BackupAsk ask, long ownRun, OwnershipMaps maps, RegionStates fetched) {
         if (!maps.ownership().isClosed(ask.node(), ask.run()) || !maps.ownership().isCurrent(self, ownRun)) {
             return List.of();
         }
-        var ofRun = of(ask.node(), ask.run());
-        Backup backup = null;
-        if (ask.name() == null) {
-            backup = ofRun.isEmpty() ? null : ofRun.lastEntry().getValue();
-        } else {
-            var held = ofRun.get(ask.name().tick());
-            backup = held != null && held.name().equals(ask.name()) ? held : null;
-        }
+        var backup = Stream.concat(of(ask.node(), ask.run()).values().stream(),
+                                   fetched.fetched(ask.node(), ask.run()).stream())
+                           .filter(b -> ask.name() == null || ask.name().equals(b.name()))
+                           .max(Comparator.comparingLong(b -> b.name().tick()))
+                           .orElse(null);
         return List.of(new Backups.Send(from, new BackupAnswer(ask, backup, ownRun)));
+    }
+
+    /** How many backups of that run of another node's are kept here. */
+    int held(Digest node, long run) {
+        return of(node, run).size();
     }
 
     private TreeMap<Long, Backup> of(Digest node, long run) {
@@ -245,17 +449,27 @@ public final class DirectBackups {
     }
 
     /**
-     * To be called when a batch has been applied, or a checkpoint restored: drops what is behind a confirmed backup,
-     * and what is kept of closed runs that the maps name no more.
+     * To be called when a batch has been applied, or a checkpoint restored: drops what is behind a confirmed backup and
+     * named by no base, and what is kept of closed runs that the maps name no more.
      */
     public void applied(OwnershipMaps maps) {
+        applied(maps, maps.bases().values());
+    }
+
+    /** {@link #applied(OwnershipMaps)}, with the backups that are in use given. */
+    void applied(OwnershipMaps maps, Collection<BaseName> inUse) {
         if (run != null) {
-            maps.ownership().confirmed(self, run).ifPresent(n -> own.headMap(n.tick(), false).clear());
+            own.headMap(confirmedTick(maps), false).clear();
+            candidate(maps);
         }
+        var named = Set.copyOf(inUse);
         kept.forEach((node, runs) -> {
             runs.forEach((r, ofRun) -> maps.ownership()
                                            .confirmed(node, r)
-                                           .ifPresent(n -> ofRun.headMap(n.tick(), false).clear()));
+                                           .ifPresent(n -> ofRun.headMap(n.tick(), false)
+                                                                .values()
+                                                                .removeIf(b -> !named.contains(
+                                                                new BaseName(node, r, b.name())))));
             runs.entrySet()
                 .removeIf(e -> e.getValue().isEmpty()
                                || maps.ownership().isClosed(node, e.getKey()) && !maps.names(node, e.getKey()));

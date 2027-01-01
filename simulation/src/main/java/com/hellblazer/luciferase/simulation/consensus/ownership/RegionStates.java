@@ -6,6 +6,7 @@ package com.hellblazer.luciferase.simulation.consensus.ownership;
 import com.hellblazer.delos.cryptography.Digest;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -35,7 +36,9 @@ public final class RegionStates {
     private final TreeMap<UUID, RegionState>          held     = new TreeMap<>();
     /** By region and sender: until the move is applied nobody can tell which sender owes the state. */
     private final TreeMap<UUID, Map<Digest, Received>> received = new TreeMap<>();
-    private final Map<Digest, TreeMap<Long, Backup>>  backups  = new TreeMap<>(OwnershipMap.NODE_ORDER);
+    /** The backups that this node has fetched, whole, by node, run and tick. */
+    private final Map<Digest, TreeMap<Long, TreeMap<Long, Backup>>> backups =
+    new TreeMap<>(OwnershipMap.NODE_ORDER);
     /** The epoch at which this node has each region's state. */
     private final TreeMap<UUID, Long>                 taken    = new TreeMap<>();
     /** Entities that came with the mark that they are to leave the world, and their versions. */
@@ -54,7 +57,8 @@ public final class RegionStates {
         var copy = new RegionStates(self);
         copy.held.putAll(held);
         received.forEach((region, from) -> copy.received.computeIfAbsent(region, r -> senders()).putAll(from));
-        backups.forEach((node, runs) -> copy.backups.put(node, new TreeMap<>(runs)));
+        backups.forEach((node, runs) -> runs.forEach(
+        (run, ofRun) -> copy.backups.computeIfAbsent(node, n -> new TreeMap<>()).put(run, new TreeMap<>(ofRun))));
         copy.taken.putAll(taken);
         copy.removing.putAll(removing);
         return copy;
@@ -188,7 +192,20 @@ public final class RegionStates {
 
     /** A backup that a member keeps came in: the node asked for it, because a region waits for it. */
     public void receive(Backup backup) {
-        backups.computeIfAbsent(backup.node(), n -> new TreeMap<>()).put(backup.run(), backup);
+        backups.computeIfAbsent(backup.node(), n -> new TreeMap<>())
+               .computeIfAbsent(backup.run(), r -> new TreeMap<>())
+               .put(backup.name().tick(), backup);
+    }
+
+    /**
+     * The backups of that run that this node has fetched. It holds each whole for as long as its maps name the run, also
+     * when its own regions need it no more: another host of a region of the same run may ask for it. Such a copy does
+     * not make it a keeper.
+     */
+    Collection<Backup> fetched(Digest node, long run) {
+        var runs = backups.get(node);
+        var ofRun = runs == null ? null : runs.get(run);
+        return ofRun == null ? List.of() : List.copyOf(ofRun.values());
     }
 
     /** The backups that this node needs and does not have: what it is to ask the members for. */
@@ -248,10 +265,11 @@ public final class RegionStates {
         if (wait.backup() == null) {
             return nothing;
         }
-        var backup = backups.getOrDefault(wait.from(), new TreeMap<>()).get(wait.run());
-        return backup == null || !backup.name().equals(wait.backup()) ? null
-                                                                      : backup.region(region, wait.epoch())
-                                                                              .orElse(nothing);
+        return fetched(wait.from(), wait.run()).stream()
+                                               .filter(b -> b.name().equals(wait.backup()))
+                                               .findFirst()
+                                               .map(b -> b.region(region, wait.epoch()).orElse(nothing))
+                                               .orElse(null);
     }
 
     /**
@@ -331,9 +349,7 @@ public final class RegionStates {
         received.values().forEach(from -> from.entrySet().removeIf(
         e -> !useful(e.getKey(), e.getValue().run(), e.getValue().state(), maps)));
         received.values().removeIf(Map::isEmpty);
-        backups.forEach((node, runs) -> runs.keySet().removeIf(r -> placement.awaitedFrom(node, r).isEmpty()
-                                                                    && placement.hostedBy(node, r).isEmpty()
-                                                                    && placement.stoppedFrom(node, r).isEmpty()));
+        backups.forEach((node, runs) -> runs.keySet().removeIf(r -> !maps.names(node, r)));
         backups.values().removeIf(Map::isEmpty);
         taken.entrySet().removeIf(e -> {
             var now = placement.hosting(e.getKey()).orElseThrow();

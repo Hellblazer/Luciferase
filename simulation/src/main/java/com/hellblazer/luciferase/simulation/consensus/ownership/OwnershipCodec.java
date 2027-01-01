@@ -187,7 +187,11 @@ public final class OwnershipCodec {
             throw new UnknownBatchFormatException(record.getFormat(), Batch.DIRECT_FORMAT);
         }
         require(record.hasWorld() && world(record.getWorld()).equals(world), "a message of another world");
-        return message(record);
+        var message = message(record);
+        require(!(message instanceof BackupKept kept && kept.keeperRun() == 0) && !(
+                message instanceof BackupAnswer answer && answer.keeperRun() == 0),
+                "an answer of a direct world without the run of its sender");
+        return message;
     }
 
     private static NodeMessageRecord messageRecord(byte[] bytes) {
