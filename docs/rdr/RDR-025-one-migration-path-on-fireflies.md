@@ -814,7 +814,8 @@ complete runs. In the classes here they change the following:
   full, nothing goes out while a backup that all its keepers have answered only
   waits for the log. Otherwise the newest unconfirmed backup that went to
   exactly these keepers, two or a single one, is sent again to those that have
-  not answered it or whose answer names a run that is over; so a later run of a
+  not answered it, or whose answer names a run that is over or that the node's
+  maps do not know yet; so a later run of a
   keeper can answer for it too. Only if there is no such backup does a new one
   go to them. So of one run of the node a keeper that has applied the log as far
   as the node has holds at most, beside those that a base of the maps names, the
