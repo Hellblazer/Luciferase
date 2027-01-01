@@ -581,6 +581,111 @@ class MeshSolidsTest {
     }
 
     /**
+     * Two faces on one rim, a float step or two apart inside, some ten thousand triangles: a region as thin as that is
+     * found out face by face, and every face against every other is more steps than the build has. It is still taken as
+     * thin, and the box beside it as solid.
+     */
+    @ParameterizedTest
+    @CsvSource({ "1, true", "2, true", "1, false" })
+    void aThinLensDoesNotCostTheBoxBesideIt(int steps, boolean slanted) {
+        var data = lens(72, steps, slanted);
+        var at = data.getVertexCount();
+        for (var i = 0; i < 8; i++) {
+            data.addVertex(new Point3f((i & 1) == 0 ? 0 : 10, (i & 2) == 0 ? 0 : 10, (i & 4) == 0 ? 0 : 10));
+        }
+        for (var f : new int[][] { { 0, 2, 3, 1 }, { 4, 5, 7, 6 }, { 0, 1, 5, 4 }, { 2, 6, 7, 3 }, { 0, 4, 6, 2 },
+                                   { 1, 3, 7, 5 } }) {
+            data.addTriangle(at + f[0], at + f[1], at + f[2]);
+            data.addTriangle(at + f[0], at + f[2], at + f[3]);
+        }
+        var solids = MeshSolids.of(data);
+        assertThat(solids.fallback()).isEqualTo(MeshSolids.Fallback.NONE);
+        assertThat(solids.solids()).isEqualTo(1);
+        assertThat(solids.inside(new Point3d(5, 5, 5))).isTrue();
+    }
+
+    /**
+     * A thin region with one thick place in it is not thin. Its faces there come late, after the allowance for lines
+     * through the whole of it is gone, and are found by asking each face for what is beside it.
+     */
+    @Test
+    void aThinLensWithOneThickPlaceHoldsSomething() {
+        var solids = MeshSolids.of(lens(72, 1, true, .1f));
+        assertThat(solids.fallback()).isEqualTo(MeshSolids.Fallback.NONE);
+        assertThat(solids.solids()).isEqualTo(1);
+        var x = 600 + 300 * 70 / 72.0;
+        assertThat(solids.inside(new Point3d(x - .01, x - .01 + .05, 300 * 70 / 72.0 - .01))).isTrue();
+    }
+
+    /**
+     * Where the faces of a thin region are long triangles that all lie across one another, what is beside a face is most
+     * of the region too: that region is given up as thin, and the build goes on. Two fans on one rim, the middle of one
+     * a float step up.
+     */
+    @Test
+    void aThinRegionOfTrianglesAcrossOneAnotherIsGivenUpAlone() {
+        var n = 16_000;
+        var data = new TriangleMeshData();
+        var under = data.addVertex(new Point3f(600, 600, 0));
+        var over = data.addVertex(new Point3f(600, Math.nextUp(600f), 0));
+        var rim = new int[n];
+        for (var i = 0; i < n; i++) {
+            var turn = 2 * Math.PI * i / n;
+            var x = (float) (600 + 150 * Math.cos(turn));
+            rim[i] = data.addVertex(new Point3f(x, x, (float) (150 * Math.sin(turn))));
+        }
+        for (var i = 0; i < n; i++) {
+            var j = (i + 1) % n;
+            data.addTriangle(under, rim[i], rim[j]);
+            data.addTriangle(over, rim[j], rim[i]);
+        }
+        var solids = MeshSolids.of(data);
+        assertThat(solids.fallback()).isEqualTo(MeshSolids.Fallback.NONE);
+        assertThat(solids.solids()).isZero();
+    }
+
+    /**
+     * Two faces of n by n squares, 300 across, that share their rim and are {@code steps} float steps of y apart inside;
+     * flat, or at 45 degrees.
+     */
+    private static TriangleMeshData lens(int n, int steps, boolean slanted) {
+        return lens(n, steps, slanted, 0);
+    }
+
+    /** The same, the corner of the upper face two squares in from its far corner raised by {@code bump}. */
+    private static TriangleMeshData lens(int n, int steps, boolean slanted, float bump) {
+        var data = new TriangleMeshData();
+        var id = new int[2][n + 1][n + 1];
+        for (var s = 0; s < 2; s++) {
+            for (var i = 0; i <= n; i++) {
+                for (var j = 0; j <= n; j++) {
+                    float x = 600 + 300f * i / n, z = 300f * j / n;
+                    var y = slanted ? x : 700f;
+                    var rim = i == 0 || j == 0 || i == n || j == n;
+                    for (var k = 0; k < s * steps && !rim; k++) {
+                        y = Math.nextUp(y);
+                    }
+                    if (s == 1 && i == n - 2 && j == n - 2) {
+                        y += bump;
+                    }
+                    id[s][i][j] = s == 1 && rim ? id[0][i][j] : data.addVertex(new Point3f(x, y, z));
+                }
+            }
+        }
+        for (var i = 0; i < n; i++) {
+            for (var j = 0; j < n; j++) {
+                var f = id[0];
+                data.addTriangle(f[i][j], f[i + 1][j], f[i + 1][j + 1]);
+                data.addTriangle(f[i][j], f[i + 1][j + 1], f[i][j + 1]);
+                var b = id[1];
+                data.addTriangle(b[i][j], b[i + 1][j + 1], b[i + 1][j]);
+                data.addTriangle(b[i][j], b[i][j + 1], b[i + 1][j + 1]);
+            }
+        }
+        return data;
+    }
+
+    /**
      * The search for alike corners goes about a corner of wide tolerance by what that exceeds the narrowest by, so it is
      * given corners up to about twice the widest tolerance off. Only those within the widest are charged for: two wide
      * corners cost as many steps one and a half tolerances apart, where the index gives them, as two apart.

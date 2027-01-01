@@ -58,6 +58,13 @@ final class Body {
      */
     private static final double UNEVEN = 64;
 
+    /**
+     * How many triangles the lines through a region's faces may be held to before its faces are asked one by one for
+     * what is beside them: these at least, and so many for each triangle about it.
+     */
+    private static final long LINES_LEAST = 1 << 20;
+    private static final long LINES_EACH  = 256;
+
     /** Triangles {@code from}; {@code shut} says that they are closed by themselves and turned one way. */
     Body(Cells cells, int[] from, boolean shut) {
         this.cells = cells;
@@ -405,9 +412,96 @@ final class Body {
      * Where no line has, every face is cast against every other. So the finer allowance is not kept for a second pass:
      * a worst triangle far off can allow more than the region is deep anywhere, and the first pass would then go through
      * all of it and find nothing.
+     * <p>
+     * A large region that is thin all over costs that in full, which is the number of its triangles squared. Past an
+     * allowance in proportion to them, each face is asked instead only whether another is within the rounding beside it,
+     * which takes those near by; and where that too passes the allowance, as it can where long triangles lie across one
+     * another, the region is taken as thin. It is that region that is given up on, never the build.
      */
     private boolean holds(int r) {
-        return deeper(r, uneven(r));
+        var byPlace = uneven(r);
+        var pieces = 0L;
+        for (var x : bounding[r]) {
+            pieces += first[x + 1] - first[x];
+        }
+        var most = LINES_LEAST + LINES_EACH * pieces;
+        var spent = 0L;
+        for (var x : bounding[r]) {
+            var n = cells.normal(set[x]);
+            if (Tris.length(n) == 0) {
+                continue;
+            }
+            if (spent > most) {
+                return beside(r, byPlace, most);
+            }
+            // from beside its best known corner first: a face that runs far off may be sampled where nothing is known
+            // well, though the region has depth next to where it starts
+            if (byPlace) {
+                spent += pieces;
+                if (deeper(r, besideOf(set[x]), n, true)) {
+                    return true;
+                }
+            }
+            spent += pieces;
+            if (deeper(r, sampleOf(set[x]), n, byPlace)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Whether some face of region r has no other within the rounding of it, across it: then the region has depth there.
+     * False when finding that out takes more than {@code most} triangles.
+     */
+    private boolean beside(int r, boolean byPlace, long most) {
+        var spent = 0L;
+        var near = new IntList();
+        for (var x : bounding[r]) {
+            var n = cells.normal(set[x]);
+            if (Tris.length(n) == 0) {
+                continue;
+            }
+            var p = sampleOf(set[x]);
+            var own = last[r];
+            for (var j = first[x]; j < first[x + 1]; j++) {
+                var crossing = byPlace ? Tris.crossing(surface[j], p, n) : null;
+                if (crossing != null) {
+                    own = roundingAt(j, p, n, crossing.depth());
+                    break;
+                }
+            }
+            var reach = 3 * Math.max(own, last[r]);
+            var from = new double[3];
+            var to = new double[3];
+            for (var k = 0; k < 3; k++) {
+                from[k] = p[k] - reach * Math.abs(n[k]) - reach;
+                to[k] = p[k] + reach * Math.abs(n[k]) + reach;
+            }
+            near.clear();
+            boxes().meeting(from, to, near::add);
+            cells.budget.steps(near.size() + 1);
+            if ((spent += near.size() + 1) > most) {
+                return false;
+            }
+            var alone = true;
+            for (var z = 0; z < near.size() && alone; z++) {
+                var j = near.get(z);
+                var y = owner[j];
+                if (y == x || front[y] == back[y] || front[y] != r && back[y] != r) {
+                    continue;
+                }
+                var crossing = Tris.crossing(surface[j], p, n);
+                if (crossing != null) {
+                    var other = byPlace ? roundingAt(j, p, n, crossing.depth()) : last[r];
+                    alone = Math.abs(crossing.depth()) > 1.5 * Math.max(own, other);
+                }
+            }
+            if (alone) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -430,21 +524,6 @@ final class Body {
                 side = Math.min(side, Tris.distance2(p, cells.corners.at(c[(k + 1) % 3])));
             }
             if (Cells.ulp(far) > UNEVEN * Cells.ulp(Math.max(near, Math.sqrt(side)))) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    private boolean deeper(int r, boolean byPlace) {
-        for (var x : bounding[r]) {
-            var n = cells.normal(set[x]);
-            if (Tris.length(n) == 0) {
-                continue;
-            }
-            // from beside its best known corner first: a face that runs far off may be sampled where nothing is known
-            // well, though the region has depth next to where it starts
-            if (byPlace && deeper(r, besideOf(set[x]), n, true) || deeper(r, sampleOf(set[x]), n, byPlace)) {
                 return true;
             }
         }
