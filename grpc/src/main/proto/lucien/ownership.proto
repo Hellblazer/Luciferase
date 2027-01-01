@@ -448,6 +448,7 @@ message SummaryRecord {
 message SummariesRecord {
     repeated SummaryRecord summaries = 1;
     repeated BubbleId remembered = 2;
+    bool says_nothing_of_remembered = 3;    // another of the sender's messages lists it; this one leaves it as it is
 }
 
 // What has become of one that a region got from a region that was taken over (format 7). At most one of `confirmed`,

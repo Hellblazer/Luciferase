@@ -70,8 +70,6 @@ import java.util.stream.Collectors;
  * largest backup has to be a setting that a person can raise.</li>
  * <li>What is accepted, and the deaths noted with it, grow for as long as the sender confirms no backup. The slots given
  * since the sender's own confirmed backup are to count against the limit.</li>
- * <li>{@link #take(Digest, Summaries, OwnershipMaps)} replaces what a node remembers with each message: if one is split,
- * a later part with nothing in it must not wipe what an earlier one said.</li>
  * </ul>
  * <p>
  * The caller tells it of each applied batch ({@link #applied}). Not thread-safe.
@@ -521,10 +519,16 @@ public final class RegionHandovers {
             }
         }
         var sends = new ArrayList<Backups.Send>();
-        byNode.forEach((node, parts) -> pack(parts, OwnershipCodec::sizeOf, room(new Reports(List.of())),
-                                             part -> log.error("A part of a report is too big to send: {} for {}",
-                                                               part.from(), part.to())).forEach(
-        some -> sends.add(new Backups.Send(node, new Reports(some)))));
+        var room = room(new Reports(List.of()));
+        byNode.forEach((node, parts) -> {
+            for (var some : pack(parts, OwnershipCodec::sizeOf, room, room,
+                                 part -> log.error("A part of a report is too big to send: {} for {}", part.from(),
+                                                   part.to()))) {
+                if (!some.isEmpty()) {
+                    sends.add(new Backups.Send(node, new Reports(some)));
+                }
+            }
+        });
         return sends;
     }
 
@@ -576,16 +580,14 @@ public final class RegionHandovers {
         var bare = new Report(whole.from(), whole.run(), whole.fromEpoch(), whole.to(), whole.epoch(), 0, 1, List.of(),
                               new TreeSet<>());
         var tooBig = new ArrayList<Object>();
+        var room = room(new Reports(List.of())) - OwnershipCodec.sizeOf(bare) - SLACK;
         var packed = pack(items, item -> item instanceof Report.Arrived arrived ? OwnershipCodec.sizeOf(arrived)
                                                                                 : OwnershipCodec.sizeOfAccepted((Crossing) item),
-                          room(new Reports(List.of())) - OwnershipCodec.sizeOf(bare) - SLACK, tooBig::add);
+                          room, room, tooBig::add);
         if (!tooBig.isEmpty()) {
             log.error("The report of {} for {} cannot be sent: {} is too big for a message", whole.from(), whole.to(),
                       tooBig.getFirst());
             return List.of();
-        }
-        if (packed.isEmpty()) {
-            return List.of(bare);
         }
         var parts = new ArrayList<Report>();
         for (var some : packed) {
@@ -608,10 +610,15 @@ public final class RegionHandovers {
         return messageLimit - OwnershipCodec.sizeOfMessage(empty) - SLACK;
     }
 
-    /** The items in order, in groups that each fit in the room; one that is bigger than the room alone is left out. */
-    private static <T> List<List<T>> pack(List<T> items, ToIntFunction<T> size, int room, Consumer<T> tooBig) {
+    /**
+     * The items in order, in groups that each fit: the first in {@code first}, which may leave it empty, the others in
+     * {@code room}. One that is bigger than the room is left out. There is always a first group.
+     */
+    private static <T> List<List<T>> pack(List<T> items, ToIntFunction<T> size, int first, int room,
+                                          Consumer<T> tooBig) {
         var packed = new ArrayList<List<T>>();
-        var free = 0;
+        packed.add(new ArrayList<>());
+        var free = first;
         for (var item : items) {
             var bytes = size.applyAsInt(item);
             if (bytes > room) {
@@ -846,8 +853,9 @@ public final class RegionHandovers {
     }
 
     /**
-     * All that is owed, to be sent again from time to time: one message for each node that hosts a target. What is owed to
-     * a stopped region is kept, but not sent.
+     * All that is owed, to be sent again from time to time: to each node that hosts a target, in as many messages as the
+     * size of a message asks for. What is owed to a stopped region is kept, but not sent, and neither is a handover that
+     * no message holds.
      */
     public List<Backups.Send> handovers(OwnershipMaps maps) {
         var byNode = new TreeMap<Digest, List<Handover>>(OwnershipMap.NODE_ORDER);
@@ -864,7 +872,18 @@ public final class RegionHandovers {
                 }
             });
         }
-        return byNode.entrySet().stream().map(e -> new Backups.Send(e.getKey(), new Handovers(e.getValue()))).toList();
+        var sends = new ArrayList<Backups.Send>();
+        byNode.forEach((node, handovers) -> {
+            var room = room(new Handovers(List.of()));
+            for (var some : pack(handovers, OwnershipCodec::sizeOf, room, room,
+                                 h -> log.error("What {} owes {} of {} is too big to send", h.from(), h.to(),
+                                                h.crossing()))) {
+                if (!some.isEmpty()) {
+                    sends.add(new Backups.Send(node, new Handovers(some)));
+                }
+            }
+        });
+        return sends;
     }
 
     /**
@@ -914,8 +933,10 @@ public final class RegionHandovers {
 
     /**
      * What the confirmed backups of the regions here say of their dealings with other regions, and of which regions the
-     * regions here remember an arrival: one message for each node that it is for, this node included. A pair with nothing
-     * to say is left out, unless the receiver has said that it remembers something of the sender's.
+     * regions here remember an arrival: to each node that it is for, this node included, in as many messages as the size
+     * of a message asks for, cut between summaries. One of them says what is remembered. A pair with nothing to say is
+     * left out, unless the receiver has said that it remembers something of the sender's, and so is a summary that no
+     * message holds.
      */
     public List<Backups.Send> summaries(OwnershipMaps maps) {
         var summaries = new TreeMap<Digest, List<Summary>>(OwnershipMap.NODE_ORDER);
@@ -947,10 +968,34 @@ public final class RegionHandovers {
         var nodes = new TreeSet<Digest>(OwnershipMap.NODE_ORDER);
         nodes.addAll(summaries.keySet());
         nodes.addAll(remembered.keySet());
-        return nodes.stream()
-                    .map(node -> new Backups.Send(node, new Summaries(summaries.getOrDefault(node, List.of()),
-                                                                      remembered.getOrDefault(node, new TreeSet<>()))))
-                    .toList();
+        var sends = new ArrayList<Backups.Send>();
+        for (var node : nodes) {
+            messages(summaries.getOrDefault(node, List.of()), remembered.getOrDefault(node, new TreeSet<>()))
+            .forEach(message -> sends.add(new Backups.Send(node, message)));
+        }
+        return sends;
+    }
+
+    /** What is for one node, as the messages that it goes in: the first says what is remembered. */
+    private List<Summaries> messages(List<Summary> summaries, SortedSet<UUID> remembered) {
+        var room = room(new Summaries(List.of(), new TreeSet<>()));
+        var first = room - (OwnershipCodec.sizeOfMessage(new Summaries(List.of(), remembered))
+                            - OwnershipCodec.sizeOfMessage(new Summaries(List.of(), new TreeSet<>())));
+        var says = first >= 0;
+        if (!says) {
+            log.error("What is remembered of {} regions is too much for one message", remembered.size());
+        }
+        var packed = pack(summaries, OwnershipCodec::sizeOf, says ? first : room, room,
+                          s -> log.error("The summary of {} for {} is too big to send", s.from(), s.to()));
+        var messages = new ArrayList<Summaries>();
+        for (var some : packed) {
+            if (messages.isEmpty() && says) {
+                messages.add(new Summaries(some, remembered));
+            } else if (!some.isEmpty()) {
+                messages.add(new Summaries(some, new TreeSet<>(), false));
+            }
+        }
+        return messages;
     }
 
     /** The regions that the region's base has something to say to, and those of the nodes that ask. */
@@ -1004,15 +1049,17 @@ public final class RegionHandovers {
      * the newest, a node that stays behind the log would never come to the entry of any. The one that waits has no
      * effect, and goes once its backup is confirmed, or its epoch or its run is over; then the next one can wait. All
      * of this holds only if an entity id is never used again (see the class). What a node says that it remembers takes
-     * the place of what it said before, so one message has all of it.
+     * the place of what it said before, so one message has all of it, and the others of that call say nothing of it.
      *
      * @param from the sender, from its TLS identity
      */
     public void take(Digest from, Summaries summaries, OwnershipMaps maps) {
-        if (summaries.remembered().isEmpty()) {
-            rememberedBy.remove(from);
-        } else {
-            rememberedBy.put(from, summaries.remembered());
+        if (summaries.saysRemembered()) {
+            if (summaries.remembered().isEmpty()) {
+                rememberedBy.remove(from);
+            } else {
+                rememberedBy.put(from, summaries.remembered());
+            }
         }
         summaries.summaries().stream().filter(s -> s.image().node().equals(from)).forEach(s -> take(s, maps));
     }
@@ -1115,6 +1162,11 @@ public final class RegionHandovers {
         }).toList();
         return new Backup(backup.node(), backup.run(), backup.name(), annotated, backup.given(), backup.states(),
                           backup.bases());
+    }
+
+    /** The regions here of which the node has said that it remembers something, until the next summaries go out. */
+    SortedSet<UUID> rememberedBy(Digest node) {
+        return rememberedBy.getOrDefault(node, new TreeSet<>());
     }
 
     /** How many summaries are ahead of the log here and wait for it. */

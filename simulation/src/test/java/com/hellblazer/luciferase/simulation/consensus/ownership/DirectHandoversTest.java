@@ -17,6 +17,7 @@ import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.UUID;
+import java.util.stream.IntStream;
 
 import static com.hellblazer.luciferase.simulation.consensus.ownership.DirectHarness.WORLD;
 import static com.hellblazer.luciferase.simulation.consensus.ownership.DirectHarness.region;
@@ -62,6 +63,132 @@ class DirectHandoversTest {
 
     private static int owed(DirectHarness h, UUID region) {
         return records(h, region).owed().size();
+    }
+
+    // One message has only so much room.
+
+    /** Three nodes with four regions each, with messages that hold little. */
+    private static DirectHarness small(int messageLimit) {
+        var h = new DirectHarness(3, 4, RegionHandovers.OWED_BYTES, messageLimit);
+        h.backupAll();
+        return h;
+    }
+
+    private static int length(Backups.Send send) {
+        return OwnershipCodec.encodeMessage(send.message(), DirectHarness.WORLD).length;
+    }
+
+    /** One entity from each region of node 0 to each region of node 1, accepted and in a backup of node 1's. */
+    private static void crossAll(DirectHarness h, String content) {
+        for (int from = 0; from < 4; from++) {
+            for (int to = 4; to < 8; to++) {
+                h.born(region(from), "e" + from + to, content);
+                go(h, region(from), "e" + from + to, region(to));
+            }
+        }
+    }
+
+    /**
+     * What is owed to one node goes in as many messages as its size asks for, none over the limit. One handover that no
+     * message holds is left out, and the others go.
+     */
+    @Test
+    void handoversAreSplitByTheSizeOfAMessage() {
+        var h = small(600);
+        crossAll(h, "c");
+        h.born(A0, "big", "x".repeat(1000));
+        go(h, A0, "big", region(4));
+
+        var sends = h.node(0).handovers().handovers(h.node(0).maps());
+
+        assertTrue(sends.size() > 2, "split: " + sends.size());
+        assertTrue(sends.stream().allMatch(s -> length(s) <= 600), "each fits");
+        sends.forEach(s -> h.deliver(0, s));
+        assertEquals(16, IntStream.range(4, 8).mapToObj(DirectHarness::region).mapToInt(r -> h.host(r).store(r).size())
+                                  .sum(), "all but the one that is too big");
+    }
+
+    /**
+     * Summaries are cut only between one summary and the next. What the sender's regions remember goes in one of the
+     * messages, which says so, and the others leave alone what the receiver has of it. Delivered in any order, they
+     * settle all that is owed.
+     */
+    @Test
+    void summariesAreSplitBetweenSummaries() {
+        var h = small(700);
+        crossAll(h, "c");
+        h.send(0);
+        h.confirmed(1);
+
+        var sends = h.node(1)
+                     .handovers()
+                     .summaries(h.node(1).maps())
+                     .stream()
+                     .filter(s -> s.target().equals(h.node(0).self()))
+                     .toList();
+
+        assertTrue(sends.size() > 2, "split: " + sends.size());
+        assertTrue(sends.stream().allMatch(s -> length(s) <= 700), "each fits");
+        var messages = sends.stream().map(s -> (Summaries) s.message()).toList();
+        assertEquals(16, messages.stream().mapToInt(m -> m.summaries().size()).sum(), "every pair has one");
+        assertEquals(1, messages.stream().filter(Summaries::saysRemembered).count());
+        assertEquals(4, messages.stream().filter(Summaries::saysRemembered).findFirst().orElseThrow().remembered()
+                                .size());
+        var remembered = messages.stream().filter(Summaries::saysRemembered).findFirst().orElseThrow().remembered();
+        sends.forEach(s -> h.deliver(1, s));
+        assertEquals(remembered, h.node(0).handovers().rememberedBy(h.node(1).self()),
+                     "the messages that say nothing of it, which come after, change nothing");
+        sends.reversed().forEach(s -> h.deliver(1, s));
+        assertEquals(remembered, h.node(0).handovers().rememberedBy(h.node(1).self()));
+        IntStream.range(0, 4).forEach(r -> assertEquals(0, owed(h, region(r))));
+    }
+
+    /** At any limit the message that says what is remembered has room for it, besides its summaries. */
+    @Test
+    void theMessageThatSaysWhatIsRememberedFitsAtAnyLimit() {
+        for (int limit = 600; limit <= 900; limit += 7) {
+            var h = small(limit);
+            crossAll(h, "c");
+            h.send(0);
+            h.confirmed(1);
+            for (var send : h.node(1).handovers().summaries(h.node(1).maps())) {
+                assertTrue(length(send) <= limit, length(send) + " over " + limit);
+            }
+        }
+    }
+
+    /** A summary that no message holds is left out, and the others go; the message that says what is remembered too. */
+    @Test
+    void aSummaryThatNoMessageHoldsIsLeftOut() {
+        var h = small(700);
+        h.born(A0, "long".repeat(200), "c");
+        go(h, A0, "long".repeat(200), region(4));
+        h.born(region(1), "e", "c");
+        go(h, region(1), "e", region(5));
+        h.send(0);
+        h.confirmed(1);
+        h.confirmed(0);
+
+        var sends = h.node(0).handovers().summaries(h.node(0).maps()).stream()
+                     .filter(s -> s.target().equals(h.node(1).self()))
+                     .toList();
+
+        var summaries = sends.stream().flatMap(s -> ((Summaries) s.message()).summaries().stream()).toList();
+        assertTrue(summaries.stream().anyMatch(s -> s.from().equals(region(1))));
+        assertTrue(summaries.stream().noneMatch(s -> s.from().equals(A0) && s.to().equals(region(4))));
+        assertTrue(sends.stream().allMatch(s -> length(s) <= 700));
+    }
+
+    /** A message says what is remembered, or says nothing of it. */
+    @Test
+    void aMessageThatSaysNothingOfWhatIsRememberedComesBackAsThat() {
+        var silent = new Summaries(List.of(), new TreeSet<>(), false);
+
+        assertEquals(silent, DirectHarness.wire(silent));
+        assertEquals(new Summaries(List.of(), new TreeSet<>(List.of(A0))),
+                     DirectHarness.wire(new Summaries(List.of(), new TreeSet<>(List.of(A0)))));
+        assertThrows(IllegalArgumentException.class,
+                     () -> new Summaries(List.of(), new TreeSet<>(List.of(A0)), false));
     }
 
     private static int remembered(DirectHarness h, UUID region) {

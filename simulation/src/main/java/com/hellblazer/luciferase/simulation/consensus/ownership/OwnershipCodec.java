@@ -165,6 +165,7 @@ public final class OwnershipCodec {
                 var sent = SummariesRecord.newBuilder();
                 summaries.summaries().forEach(x -> sent.addSummaries(summary(x)));
                 summaries.remembered().forEach(r -> sent.addRemembered(bubble(r)));
+                sent.setSaysNothingOfRemembered(!summaries.saysRemembered());
                 record.setSummaries(sent);
             }
             case Reports reports -> {
@@ -374,6 +375,16 @@ public final class OwnershipCodec {
     /** What a crossing takes of a report's list of what is accepted. */
     static int sizeOfAccepted(Crossing crossing) {
         return CodedOutputStream.computeMessageSize(ReportRecord.ACCEPTED_FIELD_NUMBER, crossing(crossing));
+    }
+
+    /** What a handover takes of a message. */
+    static int sizeOf(Handover handover) {
+        return CodedOutputStream.computeMessageSize(HandoversRecord.HANDOVERS_FIELD_NUMBER, handover(handover));
+    }
+
+    /** What a summary takes of a message. */
+    static int sizeOf(Summary summary) {
+        return CodedOutputStream.computeMessageSize(SummariesRecord.SUMMARIES_FIELD_NUMBER, summary(summary));
     }
 
     /** What a report, or a part of one, takes of a message. */
@@ -592,7 +603,8 @@ public final class OwnershipCodec {
                              record.getRememberedList()
                                    .stream()
                                    .map(OwnershipCodec::bubble)
-                                   .collect(Collectors.toCollection(TreeSet::new)));
+                                   .collect(Collectors.toCollection(TreeSet::new)),
+                             !record.getSaysNothingOfRemembered());
     }
 
     private static Summary summary(SummaryRecord record) {
