@@ -287,6 +287,21 @@ class MeshSolidsTest {
         assertThat(budget.steps()).isPositive().isLessThan(limit.stepLimit() / 2);
     }
 
+    /**
+     * Corners a float step apart are not welded, so no solid is whole until corners are matched, and sides cut then weld
+     * the solids of a building to one another: every one is cut wherever two of them meet, which is more than the budget
+     * holds, and the building was answered as holding nothing. It is to be read no worse than the same house with its
+     * corners exact.
+     */
+    @ParameterizedTest
+    @CsvSource({ "16, 0, 0", "16, 2, 0", "16, 0, 1", "16, 2, 1", "16, 0, 5" })
+    void noisyBuildingIsReadNotGivenUp(int rooms, long seed, int holes) {
+        var exact = wrong(SolidFixtures.noisyHouse(rooms, seed, 0, holes));
+        var noisy = wrong(SolidFixtures.noisyHouse(rooms, seed, 1, holes));
+        assertThat(noisy).isLessThanOrEqualTo(exact);
+        assertThat(exact).as("places read wrongly of 600 with exact corners").isLessThanOrEqualTo(12);
+    }
+
     @Test
     void sameMeshIsTheSameWorkAndTheSameAnswers() {
         var c = SolidFixtures.further("fins-30", 7);

@@ -320,6 +320,66 @@ final class SolidFixtures {
         return new Case(name, mesh.scrambled(r), anyOf(boxes), ask, 1e-5);
     }
 
+    /**
+     * A house as a modelling tool may hand it over (the critic's probe B5): every room a floor, a roof and four walls of
+     * their own, the walls running past the corners, every triangle with corners of its own, and every coordinate moved
+     * by at most {@code ulps} places of the float that holds it. {@code holes} triangles are left out; the opening each
+     * leaves is filled, so what is solid is still the union of the boxes.
+     */
+    static Case noisyHouse(int rooms, long seed, int ulps, int holes) {
+        var r = new Random(1000 + seed);
+        var boxes = new ArrayList<double[]>();
+        var span = (int) Math.ceil(Math.sqrt(rooms) * 3);
+        for (var i = 0; i < rooms; i++) {
+            int x = r.nextInt(span + 2), z = r.nextInt(span + 2);
+            int w = 2 + r.nextInt(4), d = 2 + r.nextInt(4), h = 2 + r.nextInt(2);
+            boxes.add(b(x, 0, z, x + w + 2, 1, z + d + 2));
+            boxes.add(b(x, h, z, x + w + 2, h + 1, z + d + 2));
+            boxes.add(b(x - r.nextInt(2), 0, z, x + w + 2 + r.nextInt(2), h + 1, z + 1));
+            boxes.add(b(x - r.nextInt(2), 0, z + d + 1, x + w + 2 + r.nextInt(2), h + 1, z + d + 2));
+            boxes.add(b(x, 0, z - r.nextInt(2), x + 1, h + 1, z + d + 2 + r.nextInt(2)));
+            boxes.add(b(x + w + 1, 0, z - r.nextInt(2), x + w + 2, h + 1, z + d + 2 + r.nextInt(2)));
+        }
+        var welded = new Mesh();
+        for (var box : boxes) {
+            welded.box(box[0], box[1], box[2], box[3], box[4], box[5]);
+        }
+        var mesh = new Mesh();
+        for (var t : welded.triangles) {
+            var id = new int[3];
+            for (var i = 0; i < 3; i++) {
+                var from = welded.corners.get(t[i]);
+                var to = new float[] { from.x, from.y, from.z };
+                for (var k = 0; k < 3; k++) {
+                    var n = r.nextInt(2 * ulps + 1) - ulps;
+                    for (; n > 0; n--) {
+                        to[k] = Math.nextUp(to[k]);
+                    }
+                    for (; n < 0; n++) {
+                        to[k] = Math.nextDown(to[k]);
+                    }
+                }
+                id[i] = mesh.apart(new Point3f(to));
+            }
+            mesh.triangle(id[0], id[1], id[2]);
+        }
+        var out = new Random(seed);
+        for (var i = 0; i < holes; i++) {
+            mesh.triangles.remove(out.nextInt(mesh.triangles.size()));
+        }
+        var ask = new ArrayList<Point3d>();
+        for (var i = 0; i < 600; i++) {
+            var box = boxes.get(r.nextInt(boxes.size()));
+            var p = new double[3];
+            for (var k = 0; k < 3; k++) {
+                p[k] = box[k] + (box[k + 3] - box[k]) * (1.6 * r.nextDouble() - .3);
+            }
+            ask.add(new Point3d(p));
+        }
+        return new Case("noisy house " + rooms + "/" + seed + ", " + holes + " out", mesh.data(), anyOf(boxes), ask,
+                        1e-3);
+    }
+
     /** The critic's buildings (probe K4): houses, thick walls, tall walls, beams and tables. */
     static Case building(String kind, long seed) {
         var r = new Random(seed);

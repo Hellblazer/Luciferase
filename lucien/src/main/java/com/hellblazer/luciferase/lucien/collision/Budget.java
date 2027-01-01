@@ -32,6 +32,11 @@ final class Budget {
         return new Budget(PIECE_FLOOR + PIECES_PER_TRIANGLE * triangles, STEP_FLOOR + STEPS_PER_TRIANGLE * triangles);
     }
 
+    /** A budget with the same limits and nothing of it spent. */
+    Budget again() {
+        return new Budget(pieceLimit, stepLimit);
+    }
+
     void piece() {
         if (++pieces > pieceLimit) {
             throw new Exhausted("pieces", pieceLimit);

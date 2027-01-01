@@ -45,6 +45,19 @@ public final class MeshSolids {
     private final double[][] given;
     private final Boxes      nearby;
 
+    /**
+     * The mesh cut into bodies. A build that runs out of its budget is made once more, on a second budget of the same
+     * size, with what is whole after corners are matched taken out before any side is cut. Only a mesh that the first
+     * way cannot finish is answered by the second, so the second way changes no other answer.
+     */
+    private static Cells cells(double[][] vertices, int[][] faces, Budget budget) {
+        try {
+            return new Cells(vertices, faces, budget, false);
+        } catch (Budget.Exhausted e) {
+            return new Cells(vertices, faces, budget.again(), true);
+        }
+    }
+
     private MeshSolids(double[][] vertices, int[][] faces, Budget budget) {
         given = new double[faces.length][9];
         var low = new double[faces.length][3];
@@ -60,7 +73,7 @@ public final class MeshSolids {
         Cells built = null;
         var why = Fallback.NONE;
         try {
-            built = new Cells(vertices, faces, budget);
+            built = cells(vertices, faces, budget);
         } catch (Budget.Exhausted e) {
             why = Fallback.OVER_BUDGET;
             log.warn("Mesh of {} triangles is {}: taken as open sheets, with nothing inside it", faces.length,

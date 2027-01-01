@@ -36,6 +36,8 @@ final class Cells {
     private static final int    DEPTH = 40;
 
     final Budget                           budget;
+    /** Whether what is whole once corners are matched is taken out before any side is cut. */
+    private final boolean                  wholeFirst;
     final Corners                          corners;
     /** The mesh's vertices and triangles as given. */
     private final double[][]               raw;
@@ -63,8 +65,16 @@ final class Cells {
     private byte[]                         lie   = new byte[0];
     private int[]                          local = new int[0];
 
-    Cells(double[][] vertices, int[][] faces, Budget budget) {
+    /**
+     * @param wholeFirst take out what is whole once corners are matched, before any side is cut. Sides cut at once weld
+     *                   to one another the solids that only touch, so that none of them is whole and each is cut
+     *                   wherever two of them meet; a mesh with corners welded as given has its whole solids taken out
+     *                   before matching and never pays that. Where the welding is by the matching only, as in a building
+     *                   whose triangles have corners of their own a float step apart, it is more than a budget holds.
+     */
+    Cells(double[][] vertices, int[][] faces, Budget budget, boolean wholeFirst) {
         this.budget = budget;
+        this.wholeFirst = wholeFirst;
         raw = vertices;
         given = faces;
         var placed = new HashMap<Position, Integer>(vertices.length * 2);
@@ -585,11 +595,24 @@ final class Cells {
 
     /** Match what is open, and take out what that closes. */
     private int[] close(int[] set, boolean turned) {
-        match(set, turned);
+        if (wholeFirst) {
+            set = matched(set, turned, false);
+        }
+        return set.length == 0 ? set : matched(set, turned, true);
+    }
+
+    /** Match the corners of a set, cut its sides if {@code cutting}, and take out what is then whole. */
+    private int[] matched(int[] set, boolean turned, boolean cutting) {
+        match(set, turned, cutting);
+        return whole(merged(renamed(set)));
+    }
+
+    /** Give each triangle of a set the corners as they are now, and its ring. */
+    private int[] renamed(int[] set) {
         for (var i : set) {
             tri[i] = new int[] { rep[tri[i][0]], rep[tri[i][1]], rep[tri[i][2]] };
         }
-        return whole(merged(rings(set)));
+        return rings(set);
     }
 
     private boolean open(int[] set) {
@@ -691,7 +714,7 @@ final class Cells {
 
     // ---- open sides: corners and sides there are matched within the rounding of their own coordinates
 
-    private void match(int[] set, boolean turned) {
+    private void match(int[] set, boolean turned, boolean cutting) {
         tolerance = new double[originals][];
         var rim = new BitSet();
         var here = new BitSet();
@@ -728,7 +751,31 @@ final class Cells {
         }
         var index = new Boxes(positions, positions);
         cluster(set, order, rim, most, index);
-        cutSides(set, order, rim, most, index, rank);
+        renameCuts();
+        if (cutting) {
+            cutSides(set, order, rim, most, index, rank);
+        }
+    }
+
+    /** Carry what is known to be cut over to the corners as they are now. */
+    private void renameCuts() {
+        for (var c = 0; c < originals; c++) {
+            rep[c] = rep[rep[c]];
+        }
+        var known = new HashMap<>(cuts);
+        cuts.clear();
+        known.forEach((key, on) -> {
+            int a = rep[Sides.low(key)], b = rep[Sides.high(key)];
+            if (a == b) {
+                return;
+            }
+            for (var c : on) {
+                var had = cuts.computeIfAbsent(Sides.key(a, b), x -> new LinkedHashSet<>(2));
+                if (rep[c] != a && rep[c] != b) {
+                    had.add(rep[c]);
+                }
+            }
+        });
     }
 
     /** Give each corner of a side that one triangle has its tolerance, by axis. */
@@ -836,21 +883,6 @@ final class Cells {
     private void cutSides(int[] set, int[] order, BitSet rim, double[] most, Boxes index, int[] rank) {
         var ofRim = new BitSet();
         rim.stream().forEach(c -> ofRim.set(rep[c]));
-        // what was known to be cut, by the corners as they are now
-        var known = new HashMap<>(cuts);
-        cuts.clear();
-        known.forEach((key, on) -> {
-            int a = rep[Sides.low(key)], b = rep[Sides.high(key)];
-            if (a == b) {
-                return;
-            }
-            for (var c : on) {
-                var had = cuts.computeIfAbsent(Sides.key(a, b), x -> new LinkedHashSet<>(2));
-                if (rep[c] != a && rep[c] != b) {
-                    had.add(rep[c]);
-                }
-            }
-        });
         var sides = new Sides(rings(set), ring);
         var open = new HashSet<Long>();
         var all = new TreeSet<Long>();
