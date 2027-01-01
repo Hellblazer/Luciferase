@@ -35,6 +35,7 @@ public final class DirectHarness {
         final   OwnershipMaps                           maps  = new OwnershipMaps(WorldKind.DIRECT);
         final   Map<UUID, TreeMap<String, EntityState>> store = new TreeMap<>();
         final   Map<BaseName, Backup>                   own   = new LinkedHashMap<>();
+        private final Map<BaseName, RegionHandovers.Annotated> listed = new LinkedHashMap<>();
         private RegionHandovers                         handovers;
         private RegionStates                            states;
         private RegionRecovery                          recovery;
@@ -58,6 +59,7 @@ public final class DirectHarness {
             this.backups = new DirectBackups(self, BackupTimes.DEFAULT, new TestClock(1000L));
             store.clear();
             own.clear();
+            listed.clear();
         }
 
         public OwnershipMaps maps() {
@@ -95,7 +97,7 @@ public final class DirectHarness {
     }
 
     /** A backup that was made and is not confirmed, and who is to keep it. */
-    public record Pending(int node, Backup backup, List<Integer> keepers) {
+    public record Pending(int node, Backup backup, List<Integer> keepers, RegionHandovers.Annotated annotated) {
     }
 
     private final int           owedBytes;
@@ -587,13 +589,18 @@ public final class DirectHarness {
                                                       .map(e -> new RegionState.Resident(e.getKey(), 0, e.getValue(),
                                                                                          false))
                                                       .toList(), new HandoverStates(node.self));
+        RegionHandovers.Annotated listed = null;
         if (annotated) {
-            backup = node.handovers.annotate(backup);
+            listed = node.handovers.annotate(backup);
+            backup = listed.backup();
         }
         backup = (Backup) wire(backup);
         node.own.put(new BaseName(node.self, node.run, backup.name()), backup);
+        if (listed != null) {
+            node.listed.put(new BaseName(node.self, node.run, backup.name()), listed);
+        }
         made.put(new BaseName(node.self, node.run, backup.name()), backup);
-        return new Pending(i, backup, keepers);
+        return new Pending(i, backup, keepers, listed);
     }
 
     public Pending backup(int i) {
@@ -611,8 +618,9 @@ public final class DirectHarness {
                         .filter(n -> head.ownership().isCurrent(n.self, n.run))
                         .map(n -> n.self)
                         .toList();
-        var backup = backup(i, List.of()).backup();
-        for (var send : node.backups.made(backup, node.maps, view)) {
+        var pending = backup(i, List.of());
+        var backup = pending.backup();
+        for (var send : node.backups.made(pending.annotated(), node.maps, view)) {
             var keeper = nodes.get(indexOf(send.target()));
             for (var answer : keeper.backups.keep(node.self, (Backup) wire(send.message()), keeper.run, keeper.maps)) {
                 node.backups.kept(keeper.self, (BackupKept) wire(answer.message()), node.maps);
@@ -620,12 +628,7 @@ public final class DirectHarness {
         }
         var confirmed = node.backups.confirmed(node.run);
         if (backup.name().equals(confirmed.name())) {
-            var arrivals = backup.regions()
-                                 .stream()
-                                 .filter(r -> node.maps.placement().hosting(r.region()).orElseThrow().awaited() != null)
-                                 .map(r -> new RegionArrival(r.region(), r.epoch(), backup.name().tick()))
-                                 .toList();
-            say(i, new RegionItems(confirmed.name(), confirmed.keepers(), arrivals, null, List.of()));
+            say(i, DirectBackups.confirmation(pending.annotated(), confirmed.keepers(), node.maps));
         }
         readAll();
         return head.ownership().confirmed(node.self, node.run).equals(Optional.of(backup.name()));
@@ -633,19 +636,7 @@ public final class DirectHarness {
 
     /** The entry that confirms the backup, with the arrivals that rest on it. */
     public ApplyResult confirm(Pending pending) {
-        var node = nodes.get(pending.node());
-        var backup = pending.backup();
-        var keepers = new LinkedHashMap<Digest, Long>();
-        pending.keepers().forEach(k -> keepers.put(nodes.get(k).self, nodes.get(k).run));
-        var arrivals = new ArrayList<RegionArrival>();
-        for (var region : backup.regions()) {
-            var hosting = node.maps.placement().hosting(region.region()).orElseThrow();
-            if (hosting.awaited() != null) {
-                arrivals.add(new RegionArrival(region.region(), region.epoch(), backup.name().tick()));
-            }
-        }
-        var result = say(pending.node(), new RegionItems(backup.name(), new Keepers(keepers), arrivals, null,
-                                                         List.of()));
+        var result = say(pending.node(), entryFor(pending));
         assertEquals(List.of(), result.regionsSkipped(), "the log takes it");
         return result;
     }
@@ -657,16 +648,16 @@ public final class DirectHarness {
     public void confirmAsItStands(Pending pending) {
         var node = nodes.get(pending.node());
         var backup = pending.backup();
-        var keepers = new LinkedHashMap<Digest, Long>();
-        pending.keepers().forEach(k -> keepers.put(nodes.get(k).self, nodes.get(k).run));
-        var arrivals = backup.regions()
-                             .stream()
-                             .filter(r -> node.maps.placement().hosting(r.region()).orElseThrow().awaited() != null)
-                             .map(r -> new RegionArrival(r.region(), r.epoch(), backup.name().tick()))
-                             .toList();
-        say(pending.node(), new RegionItems(backup.name(), new Keepers(keepers), arrivals, null, List.of()));
+        say(pending.node(), entryFor(pending));
         assertEquals(Optional.of(backup.name()), head.ownership().confirmed(node.self, backup.run()),
                      "the log takes it");
+    }
+
+    /** What the node's entry says that confirms this backup, with these keepers in the runs that they are in. */
+    private RegionItems entryFor(Pending pending) {
+        var keepers = new LinkedHashMap<Digest, Long>();
+        pending.keepers().forEach(k -> keepers.put(nodes.get(k).self, nodes.get(k).run));
+        return DirectBackups.confirmation(pending.annotated(), new Keepers(keepers), nodes.get(pending.node()).maps);
     }
 
     /** The entry that confirms the backup and applies an arrival of this region, whatever the backup has. */
@@ -703,12 +694,8 @@ public final class DirectHarness {
             return Optional.empty();
         }
         var backup = node.own.get(new BaseName(node.self, node.run, name));
-        var arrivals = backup.regions()
-                             .stream()
-                             .filter(r -> node.maps.placement().hosting(r.region()).orElseThrow().awaited() != null)
-                             .map(r -> new RegionArrival(r.region(), r.epoch(), name.tick()))
-                             .toList();
-        say(i, new RegionItems(name, confirmed.keepers(), arrivals, null, List.of()));
+        say(i, DirectBackups.confirmation(node.listed.get(new BaseName(node.self, node.run, name)), confirmed.keepers(),
+                                          node.maps));
         return head.ownership().confirmed(node.self, node.run).equals(Optional.of(name)) ? Optional.of(backup)
                                                                                         : Optional.empty();
     }

@@ -1206,13 +1206,30 @@ public final class RegionHandovers {
     }
 
     /**
+     * A backup that {@link #annotate} has been through: it has the lists of its regions. Only such a one is sent to
+     * keepers ({@link DirectBackups#made(Annotated, OwnershipMaps, Collection)}) and confirmed
+     * ({@link DirectBackups#confirmation}). Nothing else makes one.
+     */
+    public static final class Annotated {
+        private final Backup backup;
+
+        private Annotated(Backup backup) {
+            this.backup = backup;
+        }
+
+        public Backup backup() {
+            return backup;
+        }
+    }
+
+    /**
      * The node's backup with what this class has of each of its regions: the number of each resident and the lists.
      *
      * @param backup as {@link RegionStates#backup} made it, from stores that have not changed since
      * @throws IllegalStateException a store and the lists do not agree on who is in a region, or the backup has a region
      *                               of which there are no lists here, or a restored one that has not started
      */
-    public Backup annotate(Backup backup) {
+    public Annotated annotate(Backup backup) {
         var annotated = backup.regions().stream().map(state -> {
             var region = regions.get(state.region());
             // Every region of a backup is hosted here, and applied() has lists for each that never had a backup.
@@ -1240,8 +1257,8 @@ public final class RegionHandovers {
             }
             return new RegionState(state.region(), state.epoch(), residents, region.records());
         }).toList();
-        return new Backup(backup.node(), backup.run(), backup.name(), annotated, backup.given(), backup.states(),
-                          backup.bases());
+        return new Annotated(new Backup(backup.node(), backup.run(), backup.name(), annotated, backup.given(),
+                                        backup.states(), backup.bases()));
     }
 
     /** The regions here of which the node has said that it remembers something, until the next summaries go out. */

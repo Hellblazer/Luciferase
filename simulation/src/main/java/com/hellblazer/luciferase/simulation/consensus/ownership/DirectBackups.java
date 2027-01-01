@@ -164,12 +164,40 @@ public final class DirectBackups {
     }
 
     /**
+     * This is the node's new backup, with its lists. It is sent to its keepers ({@link #made(Backup, OwnershipMaps,
+     * Collection)} says how).
+     */
+    public List<Backups.Send> made(RegionHandovers.Annotated backup, OwnershipMaps maps, Collection<Digest> view) {
+        return made(backup.backup(), maps, view);
+    }
+
+    /**
+     * What the entry says that confirms a backup: its name, who keeps it, and the arrival of each region of it that the
+     * node still waits for by these maps. A region of the backup without its arrival would be started again, after the
+     * node's failure, from a backup of before; an arrival of a region that the backup lacks would end the wait for a
+     * state that no copy has. So both come from the backup.
+     * <p>
+     * The log cannot see what a backup holds. It takes the arrivals that the host says, and trusts them.
+     *
+     * @param maps the node's
+     */
+    public static RegionItems confirmation(RegionHandovers.Annotated backup, Keepers keepers, OwnershipMaps maps) {
+        var made = backup.backup();
+        var arrivals = made.regions()
+                           .stream()
+                           .filter(r -> maps.placement().hosting(r.region()).orElseThrow().awaited() != null)
+                           .map(r -> new RegionArrival(r.region(), r.epoch(), made.name().tick()))
+                           .toList();
+        return new RegionItems(made.name(), keepers, arrivals, null, List.of());
+    }
+
+    /**
      * This is the node's new backup. It is sent to as many keepers as the log asks a confirmation for, or to none while
      * the view does not have so many, since the log would not take it, or while it is too large for one call. Where one
      * of the keepers is full and the two have a backup together, it is that one which is returned, for those of them that
      * have not answered it in a run that could still count; and while only the log is awaited, nothing is.
      */
-    public List<Backups.Send> made(Backup backup, OwnershipMaps maps, Collection<Digest> view) {
+    List<Backups.Send> made(Backup backup, OwnershipMaps maps, Collection<Digest> view) {
         if (!backup.node().equals(self)) {
             throw new IllegalArgumentException("a backup of another node: " + backup.node());
         }

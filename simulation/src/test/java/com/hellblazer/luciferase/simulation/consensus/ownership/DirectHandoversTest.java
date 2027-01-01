@@ -752,7 +752,7 @@ class DirectHandoversTest {
         var h = withTheSendersRegionTakenOver();
         h.fetch(2, B0);
         h.node(2).states().started(B0, h.node(2).maps());
-        h.confirm(h.backupWithoutLists(2, List.of(0)));
+        h.confirmAndArrive(h.backupWithoutLists(2, List.of(0)), B0); // made up: no node can make it
         h.readAll();
         var node = h.node(0);
         var base = node.maps().base(B0).orElseThrow();

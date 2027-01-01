@@ -3,11 +3,15 @@
  */
 package com.hellblazer.luciferase.simulation.consensus.ownership;
 
+import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.luciferase.common.time.TestClock;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
+import java.lang.reflect.Modifier;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -606,6 +610,94 @@ class DirectRecoveryTest {
         h.takeOverTheRest(0);
         h.start(0, B);
         assertEquals(Set.of("x"), h.node(0).store(B).keySet());
+    }
+
+    // The entry that confirms a backup, built from the backup. The log cannot see what a backup holds.
+
+    /** R's first host dies, and node 1 has R, restored from a backup that has e in it. */
+    private static DirectHarness restoredOnNode1() {
+        var h = new DirectHarness(5, 1);
+        h.backupAll();
+        h.born(0, DirectHarness.region(0), "e", "v0");
+        h.confirmed(0);
+        h.evict(0);
+        h.takeOver(0, 1);
+        h.readAll();
+        h.fetch(1, DirectHarness.region(0));
+        h.restore(1);
+        return h;
+    }
+
+    private static RegionItems confirmation(DirectHarness h, DirectHarness.Pending pending) {
+        var keepers = new LinkedHashMap<Digest, Long>();
+        pending.keepers().forEach(k -> keepers.put(h.node(k).self(), h.node(k).run()));
+        return DirectBackups.confirmation(pending.annotated(), new Keepers(keepers), h.node(pending.node()).maps());
+    }
+
+    /** Node 1 dies too, and node 2 recovers all that it can. */
+    private static Set<String> afterTheNextTakeover(DirectHarness h) {
+        var r = DirectHarness.region(0);
+        h.evict(1);
+        h.takeOver(1, 2);
+        h.readAll();
+        assertTrue(h.recover().contains(r));
+        return h.node(2).store(r).keySet();
+    }
+
+    /**
+     * The backup has a region that the node has taken over and started, so the entry says its arrival. Without that the
+     * next takeover would start the region from the backup before, without what was born since.
+     */
+    @Test
+    void theEntryThatConfirmsABackupHasTheArrivalOfEachRegionOfItThatIsAwaited() {
+        var r = DirectHarness.region(0);
+        var h = restoredOnNode1();
+        h.start(1, r);
+        h.born(1, r, "x", "v0");
+        var pending = h.backup(1);
+
+        var entry = confirmation(h, pending);
+
+        assertEquals(pending.backup().name(), entry.confirmed());
+        assertEquals(List.of(new RegionArrival(r, hosting(h, r).epoch(), pending.backup().name().tick())),
+                     entry.arrivals());
+        h.confirm(pending);
+        h.readAll();
+        assertEquals(Set.of("e", "x"), afterTheNextTakeover(h));
+    }
+
+    /**
+     * A backup that was made before the region started does not have it, and its entry says no arrival of it: the region
+     * goes on waiting, and the next takeover starts it from the backup that does have it.
+     */
+    @Test
+    void theEntryThatConfirmsABackupHasNoArrivalOfARegionThatItLacks() {
+        var r = DirectHarness.region(0);
+        var h = restoredOnNode1();
+        var before = h.backup(1);
+        h.start(1, r);
+
+        var entry = confirmation(h, before);
+
+        assertEquals(List.of(), entry.arrivals());
+        h.confirm(before);
+        h.readAll();
+        assertNotNull(hosting(h, r).awaited());
+        assertEquals(Set.of("e"), afterTheNextTakeover(h));
+    }
+
+    /** No one outside the crossing logic can make the type, and nothing public takes a bare backup to send. */
+    @Test
+    void onlyABackupThatHasItsListsCanBeSentAndConfirmed() {
+        assertTrue(Arrays.stream(RegionHandovers.Annotated.class.getDeclaredConstructors())
+                         .allMatch(c -> Modifier.isPrivate(c.getModifiers())));
+        assertTrue(Arrays.stream(DirectBackups.class.getMethods())
+                         .filter(m -> m.getName().equals("made") || m.getName().equals("confirmation"))
+                         .noneMatch(m -> Arrays.asList(m.getParameterTypes()).contains(Backup.class)));
+        assertEquals(2, Arrays.stream(DirectBackups.class.getMethods())
+                              .filter(m -> Arrays.asList(m.getParameterTypes())
+                                                 .contains(RegionHandovers.Annotated.class))
+                              .count(), "made and confirmation");
     }
 
     // Who has to report.
