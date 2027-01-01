@@ -117,6 +117,9 @@ public final class RegionRecovery {
      * The node applied a batch, or took a checkpoint. A request that the log refused is over, and what was said of its
      * backup with it; so is one whose region is no longer as it was then, above all one that the log took: an operator may
      * start the region again on this same node. The end of the node's run ends all.
+     * <p>
+     * A refusal that is only in a checkpoint would not be seen here, and the request would stay open. That cannot happen
+     * today, since Delos gives a checkpoint only to a node without state.
      *
      * @param result what came of the batch
      * @param maps   the node's, with the batch applied

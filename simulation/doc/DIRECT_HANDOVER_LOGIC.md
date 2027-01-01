@@ -71,8 +71,9 @@ backup is confirmed until it is put out. RDR-025 accepts that cost.
 only that a region has a confirmed backup, not whether anybody still has it. So the takeover
 is accepted, and the new host looks for the backup. If there is none, it asks for a stop
 (`Stop`): the region runs nowhere, and nobody sends to it. The host needs no person and no
-time limit for that, but a dead node has to be put out first, also one without regions, since
-until then its answer is missing. The log takes the request only from the host in its present
+time limit for that, but a dead node's run has to be over first, since until then its answer
+is missing. A takeover ends it, so only a node with nothing to take over has to be put out
+for this. The log takes the request only from the host in its present
 run, while the region has the epoch and the backup that the request names, and the host has
 confirmed none of its own. It also refuses it unless
 
@@ -124,11 +125,15 @@ names two causes, and they are not equally final:
 - The confirmed backup that the region waits for lacks it. This is for good: with a copy of
   the backup no stop is asked for the region, and every new host of it is given the same
   backup.
-- One item of its report is too big for a message. This cannot happen without a fault in
-  the code: a new entity's identifier is at most 256 bytes and its content at most 4,096,
-  and the largest entity fits in a hand-over, a summary, a report and a backup
-  (`DirectEntitySizeTest`). If it does happen, a takeover of either region makes the report
-  anew, from a newer state or from the last confirmed backup. Until then both wait.
+- Its report cannot be sent: one item of it is too big for a message, or it would take more
+  than 4,096 parts. Neither can happen without a fault in the code. A report of real messages
+  stays far below that many parts. A new entity's identifier is at most 256 bytes and its
+  content at most 4,096, and the largest entity fits in a hand-over, a summary, a report and a
+  backup (`DirectEntitySizeTest`). If it does happen, a takeover of either region makes the
+  report anew, from a newer state or from the last confirmed backup. Until then both wait.
+
+The node code names both causes only on the node that hosts the reporter. Every other node
+reads that no report has come (`NOT_HEARD`), as it does while one is on its way.
 
 **Nothing lives in a region before its first backup is confirmed.** Nothing runs, is born or
 is accepted there, and it is empty in that first backup. If its host fails before, the new
@@ -192,14 +197,14 @@ And for a node that was taken over:
   owed.
 - A takeover that is refused has to be submitted again, also for a node that is out already
   and still has regions. `DirectWorld` does that only for nodes that are not out. Until then
-  nobody runs these regions, and nobody can ask for their stop.
+  these regions have no new host, and nobody can ask for their stop.
 
 For the requests for a stop:
 
 - Here each entry stands alone. A node submits batches, and the log takes a batch once. An
   undecided request goes out again only in the same batch, never in a new one: there is no
-  number in the maps by which the log would know a second copy. When the two are compared, the
-  number of a request has to be the identity of its batch.
+  number in the maps by which the log would know a second copy. When this logic and the node's
+  code are compared, the number of a request has to be the identity of its batch.
 - A stop that is refused skips only itself and not the rest of its batch. The first batch of a
   run is refused as a whole if it has a stop, because it can open a run that is over by then.
 - There must never be two live processes with one identity. The log ends the run of the first,
@@ -294,7 +299,8 @@ backup at the start, and nodes fail before the first one is confirmed. A last 40
 of this and nodes that come back. The same holds in all of them, and here an entity counts
 as running also on a node that has not read yet that its region is stopped. The random worlds
 do not show that a request has to be decided once, nor that a restart has to name epoch and
-backup. For these there are the single courses, and the model.
+backup. For these there are the single courses, and the model. They also miss a missing entry
+that lets the region start, and a late copy that is thrown away. Single courses cover both.
 
 Once, outside the build, 117,631 worlds with three to seven nodes and one to three keepers ran
 with the present rules without a fault, two thirds of them with an operator and one third
