@@ -115,6 +115,10 @@ final class DirectWorld {
     int returns;
     /** Returns of a node that was taken over but not put out. */
     int returnsWithoutPutOut;
+    /** Returns of a node whose regions nobody had taken over. */
+    int returnsWithRegions;
+    /** Takeovers of what an earlier run had, in which its own node got some of it. */
+    int ownRuns;
     /** Nodes that the log put out some time before it gave their regions to others. */
     int putOutFirst;
     /** Returns while a region was stopped. */
@@ -333,13 +337,14 @@ final class DirectWorld {
         offered.remove(n);
     }
 
-    /** A node that has failed, and has no regions any more, starts again with nothing. It has read the log up to its return. */
+    /** A node that has failed starts again with nothing. What it had, others or itself take over later. It has read the log up to its return. */
     void comeBack(int n) {
         var putOut = out.contains(n);
         if (!submit(new ComeBack(n, head.run(n) + 1))) {
             throw new IllegalStateException("node " + n + " may not come back yet");
         }
         returnsWithoutPutOut += putOut ? 0 : 1;
+        returnsWithRegions += head.runsToTakeOver(n).isEmpty() ? 0 : 1;
         returnsBesideStopped += head.stopped().isEmpty() ? 0 : 1;
         var directory = new Directory(WORLD, keep, all, hosts);
         log.forEach(directory::apply);
@@ -370,6 +375,23 @@ final class DirectWorld {
             submit(new PutOut(dead, head.run(dead)));
         } else {
             takeOver(dead);
+        }
+    }
+
+    /** What a node had before it came back goes to nodes drawn at random, or to itself. */
+    private void takeOverEarlierRuns(boolean allOfThem) {
+        for (var node : all) {
+            for (var run : head.runsToTakeOver(node)) {
+                var hosts = nodes.keySet().stream().filter(head::open).toList();
+                if (hosts.isEmpty() || !allOfThem && random.nextInt(4) != 0) {
+                    continue;
+                }
+                var itself = hosts.contains(node) && random.nextBoolean();
+                var to = new TreeMap<Integer, Integer>();
+                head.regionsOf(node, run).forEach(region -> to.put(region, itself ? node : hosts.get(random.nextInt(hosts.size()))));
+                ownRuns += to.containsValue(node) ? 1 : 0;
+                submit(new TakeOver(node, run, to));
+            }
         }
     }
 
@@ -585,6 +607,15 @@ final class DirectWorld {
                 }
                 case 16 -> {
                     takeOverLate(false);
+                    takeOverEarlierRuns(false);
+                    if (comeBacks > 0 && random.nextInt(3) == 0) {
+                        // It comes back at once, before or after its regions are taken over.
+                        var back = all.stream().filter(d -> !nodes.containsKey(d)).findFirst();
+                        if (back.isPresent()) {
+                            comeBacks--;
+                            comeBack(back.get());
+                        }
+                    }
                     if (random.nextInt(operator ? 3 : 15) == 0 && !out.contains(n) && nodes.keySet().stream().filter(o -> !out.contains(o)).count() > 2) {
                         cutOff++;
                         putOutOrTakeOver(n);
@@ -686,6 +717,7 @@ final class DirectWorld {
     void settle() {
         for (int round = 0; round < 25; round++) {
             takeOverLate(true);
+            takeOverEarlierRuns(true);
             for (var d : all) {
                 if (!nodes.containsKey(d) && !out.contains(d)) {
                     takeOver(d);

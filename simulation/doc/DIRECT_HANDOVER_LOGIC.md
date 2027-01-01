@@ -42,15 +42,16 @@ a node only after a confirmed backup from after its border was closed
 A closed border refuses nothing here: each crossing has a number and waits anyway.
 
 **A node that starts again keeps its number and has a new run.** It holds backups in memory,
-so it comes back with nothing. The log takes its return (`ComeBack`) once it has no
-regions any more. A backup is named by node, run and number, and each run counts from 1. A
-keeper's answer says its run, and the entry that confirms a backup names each keeper with
-that run. The log refuses the entry if one of these runs, or the run of the node that made
-the backup, is over. Then the earlier confirmed backup stays, and the sender goes on
-owing. The entries that take a node's regions over and put it out name the run that has
-ended, so that late ones do nothing to a node that is back. A takeover ends the run: from
-that entry on nothing counts that the node says it keeps, and it gets no region until it
-has come back.
+so it comes back with nothing. The log takes its return (`ComeBack`) also while it still has
+regions with the earlier run. They run nowhere until the log gives them to others or to the
+node itself, which then fetches the backup and waits for reports like any other. A backup is
+named by node, run and number, and each run counts from 1. A keeper's answer says its run,
+and the entry that confirms a backup names each keeper with that run. The log refuses the
+entry if one of these runs, or the run of the node that made the backup, is over. Then the
+earlier confirmed backup stays, and the sender goes on owing. The entries that take a node's
+regions over and put it out name the run that has ended, so that late ones do nothing to a
+node that is back. A takeover ends the run: from that entry on nothing counts that the node
+says it keeps, and it gets no region until it has come back.
 
 **What a confirmation does not promise.** The log can refuse only what it knows. If a
 keeper has failed and no entry says so yet, the confirmation is taken. With two keepers the
@@ -61,13 +62,10 @@ is stopped, and with it is lost what came to it and what no sender owes any more
 
 **Where this differs from RDR-025 and RDR-027:** there the end of a run is recorded apart
 from the return. Here the log learns that a run is over from a takeover, from the entry that
-puts the node out, or from `ComeBack`, which is refused while the node has regions. So a
-keeper that has regions of its own and starts again still counts with its old answers until
-its regions are taken over. **The node code has to record the end of a run by itself, before
-the return.** Here a takeover can also come before the entry that puts the node out, while
-in RDR-025 that entry comes first. In between, the node counts towards the keepers that a
-backup has to name, but cannot be one. So with few nodes no backup is confirmed until it is
-put out. RDR-025 accepts that cost.
+puts the node out, or from `ComeBack`. Here a takeover can also come before the entry that
+puts the node out, while in RDR-025 that entry comes first. In between, the node counts
+towards the keepers that a backup has to name, but cannot be one. So with few nodes no
+backup is confirmed until it is put out. RDR-025 accepts that cost.
 
 **A region whose backup is lost is stopped at the request of its new host.** The log knows
 only that a region has a confirmed backup, not whether anybody still has it. So the takeover
@@ -214,7 +212,7 @@ without it.
 | What a receiver has, but no confirmed backup of it, is owed again with its state, or with its death (`OWES_WHAT_IS_REPORTED`) | `theNewHostOwesWhatAReporterLosesLater`, `aDeathThatIsOwedAgainStaysADeath` |
 | A region does not start if a report says that an entity went on unconfirmed. The result names the crossing and the reporter, and nothing has changed | `aRegionDoesNotStartOnAContradiction` |
 | Only the confirmed backup is used, never a later one | `onlyTheConfirmedBackupIsUsed` |
-| A region is stopped only for its present host, and only if its backup counts as lost. It runs nowhere, and nobody sends to it | `aRegionIsStoppedOnlyIfItsBackupCountsAsLost`, `aStopComesTooLate`, `aTakeoverLeavesAStoppedRegionOut`, `nobodySendsToAStoppedRegion` |
+| A region is stopped only for its present host, and only if its backup counts as lost. It runs nowhere, and nobody sends to it | `aRegionIsStoppedOnlyIfItsBackupCountsAsLost`, `aStopComesTooLate`, `aNewRunAsksForNoStopOfWhatTheEarlierOneHad`, `aTakeoverLeavesAStoppedRegionOut`, `nobodySendsToAStoppedRegion` |
 | A host that has asked for a stop does not start the region before it has read the answer (`WAITS_FOR_THE_ANSWER_TO_A_STOP`) | `aHostThatHasAskedForAStopDoesNotStartTheRegion`, `aCopyThatComesAfterTheAnswerServesTheOperator`, `aCopyThatCameBeforeTheRefusalStartsTheRegion`, `aCopyThatCameBeforeTheStopServesTheOperator` |
 | A request for a stop is decided once, and after a refusal there can be a new one | `aRequestIsDecidedOnce`, `aRefusedStopDoesNotCountLater`, `aRefusedStopIsAskedForAgain` |
 | The report of a stopped region is done without only if its last confirmed backup was known when the own backup was made (`EXCUSES_ONLY_WHOSE_LAST_BACKUP_WAS_KNOWN`) | `aRegionDoesWithoutTheReportOfAStoppedOneWhoseLastBackupWasKnown`, `aBackupFromAfterTheStopDoesWithoutTheReport`, `aLaterBackupOfTheStoppedRegionMakesTheOtherWait`, `aBackupThatNamesNoneOfTheStoppedRegionIsNotEnough`, `aBackupThatWasOnlyConfirmedAfterwardsIsNotEnough`, `eachRegionLooksAtItsOwnBackup`, `aBackupOfAnEarlierHostCountsAsItWasMade` |
@@ -231,9 +229,10 @@ without it.
 | A backup names two other nodes that the log has not put out, or all of them if there are fewer | `fewerKeepersOnlyOnceTheLogHasPutNodesOut`, `aBackupNamesTwoOtherNodes` |
 | An older backup never replaces a later one, nor one from before a takeover | `anOlderBackupDoesNotReplaceALaterOne`, `aBackupFromBeforeATakeoverIsRefused` |
 | One entry takes all regions of a dead node over | `aTakeoverNamesAllRegionsOfTheNode` |
-| It names the run that has ended, and so does the entry that puts the node out. Both are refused once the node has a later run. For the takeover that holds only here, because here a node comes back only when it has no regions. **The rule for a node is that a takeover takes nothing that the named run does not have.** One that arrives after the return can still take what the earlier run has | `lateEntriesAgainstAnEarlierRunAreRefused` |
+| It names the run that has ended, and so does the entry that puts the node out. A takeover takes only what the named run has, also after the return, and the node itself can get it then | `lateEntriesAgainstAnEarlierRunAreRefused`, `aNodeMayTakeOverItsOwnEarlierRun`, `aNodeTakesOverItsOwnEarlierRun` |
+| A region makes its report for a takeover once and repeats it as it is. It counts only under the present epoch of the region that reports | `aReportIsRepeatedAsItWasFirstMade`, `aReportCountsOnlyUnderThePresentEpochOfItsRegion` |
 | A takeover ends the run: the node is no keeper and gets no region, also before it is put out. Until then it still counts towards how many keepers a backup has to name | `aTakeoverEndsTheRun`, `aNodeThatWasTakenOverCountsUntilItIsPutOut` |
-| `ComeBack` is refused for a node that there is not, for one that has a region, and for any run but the next | `aConfirmationNamesTheRunsOfItsKeepers` |
+| `ComeBack` is refused for a node that there is not, and for any run but the next | `aConfirmationNamesTheRunsOfItsKeepers` |
 | A takeover picks the backup by node, run and number | `aTakeoverTakesNoBackupOfAnotherRun` |
 | A region may leave only with a confirmed backup from this run and from after its border closed | `aRegionMayLeaveOnlyWithABackupFromAfterItsBorderClosed`, `aRegionDoesNotLeaveWithABackupOfAnEarlierRun` |
 | Messages and backups of another load of the world are refused | `messagesOfAnotherLoadAreRefused`, `summariesReportsAndBackupsOfAnotherLoadAreRefusedToo` |
@@ -254,9 +253,10 @@ ever in them or on the way to them. Nothing else is lost, and nothing runs twice
 
 400 more have five nodes and one or two keepers. Up to six times a node crashes, and up to
 six times one that crashed or was put out comes back with nothing, some without having been
-put out. Entries are submitted again, also late. No node fails that has the last copy of a
-confirmed backup. The same holds as in the first ones, and a keeper that is in the run that
-the log names always has the confirmed backup.
+put out, and some before their regions were taken over. Entries are submitted again, also
+late. No node fails that has the last copy of a confirmed backup. The same holds as in the
+first ones, and a keeper that is in the run that the log names always has the confirmed
+backup.
 
 In 400 more like these the last copy may be lost too, so nodes also come back while a region
 is stopped, and confirmations may reach the log late, also after their node has come back.

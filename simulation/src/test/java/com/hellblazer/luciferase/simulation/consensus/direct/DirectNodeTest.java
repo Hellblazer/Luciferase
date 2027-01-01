@@ -11,6 +11,7 @@ import com.hellblazer.luciferase.simulation.consensus.direct.DirectNode.Outcome;
 import com.hellblazer.luciferase.simulation.consensus.direct.LogEntry.ComeBack;
 import com.hellblazer.luciferase.simulation.consensus.direct.LogEntry.PutOut;
 import com.hellblazer.luciferase.simulation.consensus.direct.LogEntry.Stop;
+import com.hellblazer.luciferase.simulation.consensus.direct.LogEntry.TakeOver;
 import com.hellblazer.luciferase.simulation.consensus.direct.Message.Arrival;
 import com.hellblazer.luciferase.simulation.consensus.direct.Message.Handover;
 import com.hellblazer.luciferase.simulation.consensus.direct.Message.Report;
@@ -355,6 +356,63 @@ class DirectNodeTest {
         settle();
     }
 
+    /** The reporter's backup comes between the two rounds. What it says first already is enough. */
+    @Test
+    void aReportIsRepeatedAsItWasFirstMade() {
+        cross(0, 2);
+        fail(0, Map.of(0, 3, 1, 3));
+        var first = List.copyOf(node(1).reports());
+        assertTrue(first.stream().anyMatch(r -> r.to() == 0 && r.arrivals().stream().anyMatch(a -> !a.confirmed())));
+        hostOf(2).change(2, E, "state of " + E + " later");
+        backup(1);
+        assertEquals(first, node(1).reports());
+        hostOf(2).change(2, E, "state of " + E);
+        recover();
+        assertTrue(runs(2, E));
+        assertFalse(runs(0, E));
+        settle();
+    }
+
+    /** Node 1 reports and fails. Its successor reports from the backup, which has nothing of the arrival. */
+    @Test
+    void aReportCountsOnlyUnderThePresentEpochOfItsRegion() {
+        cross(0, 2);
+        fail(0, Map.of(0, 3, 1, 3));
+        world.nodes.keySet().forEach(world::restore);
+        var late = node(1).reports().stream().filter(r -> r.from() == 2 && r.to() == 0).findFirst().orElseThrow();
+        fail(1, Map.of(2, 2, 3, 2));
+        node(3).take(late);
+        node(3).reports().forEach(r -> hostOf(r.to()).take(r));
+        world.restore(2);
+        node(2).reports().stream().filter(r -> r.from() != 2).forEach(r -> hostOf(r.to()).take(r));
+        assertFalse(node(3).mayStart(0), "the host that region 2 has now has not reported");
+        recover();
+        assertTrue(runs(0, E));
+        settle();
+    }
+
+    /** A node is back before anybody took its regions over, and starts them from its backup like any other. */
+    @Test
+    void aNodeTakesOverItsOwnEarlierRun() {
+        cross(0, 2);
+        world.crash(0);
+        world.comeBack(0);
+        world.readAll();
+        assertFalse(node(0).has(0));
+        assertFalse(node(1).mayHandOver(2, E, 0));
+        assertFalse(node(1).mayHandOver(2, bornIn(2), 0), "nobody has region 0");
+        assertTrue(world.submit(new TakeOver(0, 0, Map.of(0, 0, 1, 0))));
+        world.readAll();
+        assertFalse(node(0).runs(0));
+        world.restore(0);
+        assertFalse(node(0).mayStart(0), "the others have not reported");
+        recover();
+        assertTrue(node(0).runs(0));
+        assertFalse(runs(0, E));
+        assertTrue(runs(2, E));
+        settle();
+    }
+
     /** A keeper has a later backup, but no entry of the log confirms it. */
     @Test
     void onlyTheConfirmedBackupIsUsed() {
@@ -396,7 +454,7 @@ class DirectNodeTest {
         fail(0, Map.of(0, 3, 1, 3));
         world.nodes.keySet().forEach(world::restore);
         var crossing = new Crossing(E, 2);
-        node(3).take(new Report<>(DirectWorld.WORLD, 2, 0, 1, List.of(new Arrival<>(crossing, false, null, false)), Set.of(crossing)));
+        node(3).take(new Report<>(DirectWorld.WORLD, 2, 0, 0, 1, List.of(new Arrival<>(crossing, false, null, false)), Set.of(crossing)));
         world.nodes.values().forEach(n -> n.reports().forEach(r -> hostOf(r.to()).take(r)));
         assertTrue(node(3).mayStart(0));
         var contradiction = node(3).start(0).orElseThrow();
@@ -1339,7 +1397,7 @@ class DirectNodeTest {
         assertTrue(node(3).has(0));
         node(3).reports().forEach(node(3)::take);
         for (var n : List.of(node(1), node(2))) {
-            n.reports().forEach(r -> node(3).take(new Report<>(world8, r.from(), r.to(), r.epoch(), r.arrivals(), r.all())));
+            n.reports().forEach(r -> node(3).take(new Report<>(world8, r.from(), r.fromEpoch(), r.to(), r.epoch(), r.arrivals(), r.all())));
         }
         assertFalse(node(3).mayStart(0));
         recover();
