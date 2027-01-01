@@ -380,6 +380,88 @@ final class SolidFixtures {
                         1e-3);
     }
 
+    /**
+     * One to three boxes on a grid of two, and among their triangles some split at the middle of a side, with or without
+     * the flat triangle that closes the split, some with a flat triangle added on a side, and a few left out.
+     */
+    static Case tJunctions(long seed) {
+        var r = new Random(seed);
+        var mesh = new Mesh();
+        var n = 1 + r.nextInt(3);
+        var boxes = new ArrayList<double[]>();
+        for (var i = 0; i < n; i++) {
+            int x = r.nextInt(4) * 2, y = r.nextInt(4) * 2, z = r.nextInt(4) * 2;
+            var box = b(x, y, z, x + 2 + 2 * r.nextInt(2), y + 2 + 2 * r.nextInt(2), z + 2 + 2 * r.nextInt(2));
+            boxes.add(box);
+            mesh.box(box[0], box[1], box[2], box[3], box[4], box[5]);
+        }
+        var triangles = new ArrayList<>(mesh.triangles);
+        mesh.triangles.clear();
+        for (var t : triangles) {
+            var k = r.nextInt(3);
+            int a = t[k], b = t[(k + 1) % 3], c = t[(k + 2) % 3];
+            var what = r.nextInt(8);
+            var p = mesh.corners.get(a);
+            var q = mesh.corners.get(b);
+            if (what == 0) {
+                var m = mesh.corner((p.x + q.x) / 2, (p.y + q.y) / 2, (p.z + q.z) / 2);
+                mesh.triangle(a, m, c).triangle(m, b, c);
+                if (r.nextBoolean()) {
+                    mesh.triangle(a, b, m);
+                }
+            } else if (what == 1) {
+                var m = mesh.corner((p.x + q.x) / 2, (p.y + q.y) / 2, (p.z + q.z) / 2);
+                mesh.triangle(a, b, c).triangle(a, b, m);
+            } else if (!(what == 2 && r.nextBoolean())) {
+                mesh.triangle(a, b, c);
+            }
+        }
+        var ask = places(new Random(seed), 600, -1.0, 11.0);
+        return new Case("T junctions " + seed, mesh.data(), anyOf(boxes), ask, 1e-3);
+    }
+
+    /**
+     * A box of side 16 far along x with one or two hollows in it, every triangle with corners of its own, and the corners
+     * of all the triangles, of the box's or of the hollows' moved by as much as a float step of the far coordinate: on y
+     * and z that is a step of that size where the floats are fine.
+     */
+    static Case farHollow(long seed) {
+        var r = new Random(seed);
+        var far = new float[] { 1_000_000, 2_000_000, 1e5f, 16_777_216f }[r.nextInt(4)];
+        var step = Math.ulp(far);
+        var welded = new Mesh();
+        welded.box(far, 0, 0, far + 16, 16, 16);
+        var hollows = new ArrayList<double[]>();
+        var inner = 1 + r.nextInt(2);
+        for (var i = 0; i < inner; i++) {
+            var x = far + 2 + 7 * i;
+            var box = b(x, 2, 2, x + 2 + 2 * r.nextInt(2), 2 + 2 + r.nextInt(8), 2 + 2 + r.nextInt(8));
+            hollows.add(box);
+            welded.box(box[0], box[1], box[2], box[3], box[4], box[5]);
+        }
+        var out = new Mesh();
+        var which = r.nextInt(3);
+        var triangle = 0;
+        for (var t : welded.triangles) {
+            var noisy = which == 0 || (which == 1) == (triangle++ >= 12);
+            var id = new int[3];
+            for (var k = 0; k < 3; k++) {
+                var p = new Point3f(welded.corners.get(t[k]));
+                if (noisy) {
+                    p.x += step * (r.nextInt(3) - 1);
+                    p.y += (float) (step * (r.nextInt(3) - 1) * r.nextDouble());
+                    p.z += (float) (step * (r.nextInt(3) - 1) * r.nextDouble());
+                }
+                id[k] = out.apart(p);
+            }
+            out.triangle(id[0], id[1], id[2]);
+        }
+        var outer = b(far, 0, 0, far + 16, 16, 16);
+        Predicate<Point3d> solid = p -> in(p, outer) && hollows.stream().noneMatch(h -> in(p, h));
+        var ask = places(new Random(seed), 600, new double[] { far - 1, -1, -1 }, new double[] { far + 17, 17, 17 });
+        return new Case("far hollow " + seed, out.data(), solid, ask, 1e-3);
+    }
+
     /** The critic's buildings (probe K4): houses, thick walls, tall walls, beams and tables. */
     static Case building(String kind, long seed) {
         var r = new Random(seed);

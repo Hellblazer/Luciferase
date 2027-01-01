@@ -19,7 +19,7 @@ import static org.assertj.core.api.Assertions.within;
  * {@code mesh-side-test-r3-owner-decision-2026-12-31}). Falling back to open sheets over budget is in
  * {@link MeshSolidsTest}.
  */
-@Timeout(60)
+@Timeout(value = 60, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
 class MeshSolidsChoicesTest {
 
     /** A box given across the joint of two touching blocks reads solid, however it is cut. */
@@ -82,5 +82,67 @@ class MeshSolidsChoicesTest {
         var inside = new Point3d(far + 2, thickness / 2, 2);
         assertThat(solids.inside(inside)).isEqualTo(solid);
         assertThat(solids.distance(new Point3d(far + 2, thickness + 1, 2))).isCloseTo(1, within(1e-6));
+    }
+
+    @Test
+    void boxWithAnyOneTriangleGoneReadsSolid() {
+        for (var gone = 0; gone < 12; gone++) {
+            var mesh = new Mesh().box(0, 0, 0, 2, 2, 2);
+            mesh.triangles.remove(gone);
+            assertThat(MeshSolids.of(mesh.data()).inside(new Point3d(1.1, .9, 1.2)))
+                .as("without triangle %d", gone)
+                .isTrue();
+        }
+    }
+
+    /** A slab flush against the ceiling of a hollow room is solid, not part of the room's air. */
+    @Test
+    void solidFlushAgainstTheWallOfAHollowIsSolid() {
+        var mesh = new Mesh().box(0, 0, 0, 7, 7, 7).box(1, 1, 1, 6, 6, 6).box(1, 1, 5, 6, 6, 6);
+        var solids = MeshSolids.of(mesh.data());
+        assertThat(solids.inside(new Point3d(3.1, 3.2, 5.5))).as("in the slab").isTrue();
+        assertThat(solids.inside(new Point3d(3.1, 3.2, 3.3))).as("in the room").isFalse();
+    }
+
+    // ---- rules of the reading that no shape above turns on: each of these inputs is read differently without its rule
+
+    /**
+     * Small noisy houses read entirely right. Without one of these they are not: a region against the outside being
+     * weighed as one, regions three deep, a region with nothing on any side of it but going on beyond an even one, the
+     * sides a region keeps, thin regions told apart, and rings without spikes.
+     */
+    @ParameterizedTest
+    @CsvSource({ "4, 34, 1, 1", "4, 290, 1, 2", "4, 483, 1, 0", "4, 404, 1, 2", "2, 189, 2, 0" })
+    void noisyHouseThatOneRuleDecidesIsReadRight(int rooms, long seed, int ulps, int holes) {
+        var c = SolidFixtures.noisyHouse(rooms, seed, ulps, holes);
+        assertThat(wrong(c)).as("places read wrongly in %s", c.name()).isZero();
+    }
+
+    /** A flat triangle says where its longest side is cut. */
+    @ParameterizedTest
+    @CsvSource({ "5983", "17683", "11296" })
+    void flatTriangleSaysWhereItsLongestSideIsCut(long seed) {
+        var c = SolidFixtures.tJunctions(seed);
+        assertThat(wrong(c)).as("places read wrongly in %s", c.name()).isZero();
+    }
+
+    /**
+     * A side is walked from its lower corner, so that the two triangles of it are cut at the same places. These are
+     * misread in places either way; walked from where each triangle happens to start, three or four times as many.
+     */
+    @ParameterizedTest
+    @CsvSource({ "31971, 105", "96741, 91", "68403, 97" })
+    void sideIsWalkedTheSameWayFromBothItsTriangles(long seed, int ceiling) {
+        var c = SolidFixtures.farHollow(seed);
+        assertThat(wrong(c)).as("places read wrongly in %s", c.name()).isLessThanOrEqualTo(ceiling);
+    }
+
+    private static int wrong(SolidFixtures.Case c) {
+        var solids = MeshSolids.of(c.mesh());
+        assertThat(solids.fallback()).as(c.name()).isEqualTo(MeshSolids.Fallback.NONE);
+        return (int) c.ask()
+                      .stream()
+                      .filter(p -> solids.distance(p) > c.clear() && solids.inside(p) != c.solid().test(p))
+                      .count();
     }
 }

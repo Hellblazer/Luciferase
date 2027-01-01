@@ -14,7 +14,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * a tolerance. Each input runs under a watchdog, so that one the build does not end on fails and names its seed.
  * {@code -Dmeshsolids.fuzz=100} runs a hundred times as many.
  */
-@Timeout(60)
+@Timeout(value = 60, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
 class MeshSolidsFuzzTest {
 
     private static final int TIMES = Integer.getInteger("meshsolids.fuzz", 1);

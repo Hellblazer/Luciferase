@@ -17,8 +17,11 @@ import org.slf4j.LoggerFactory;
 
 import javax.vecmath.Point3d;
 import javax.vecmath.Point3f;
+import java.util.Collections;
 import java.util.List;
 import java.util.Random;
+import java.util.concurrent.Callable;
+import java.util.concurrent.Executors;
 import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -28,7 +31,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  * {@link MeshSolids} against what each mesh is known to enclose, on fixed seeds, with the probes of the design's third
  * review: garbage (M1), lattice strips (H1), buildings (K4), further kinds (K1) and damaged buildings (G4).
  */
-@Timeout(60)
+@Timeout(value = 60, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
 class MeshSolidsTest {
 
     /** How many of the places asked about are read wrongly. */
@@ -171,6 +174,52 @@ class MeshSolidsTest {
         return best;
     }
 
+    /** A corner far off leaves the index no room to tell the rest apart: it may cost time, never the answer. */
+    @ParameterizedTest
+    @ValueSource(floats = { 1e9f, 1e20f, 3e38f })
+    void strayCornerDoesNotChangeTheDistance(float stray) {
+        var mesh = new Mesh();
+        for (var i = 0; i < 20; i++) {
+            for (var j = 0; j < 20; j++) {
+                var y = .01 * Math.sin(i * j);
+                mesh.quad(mesh.corner(i / 20.0, y, j / 20.0), mesh.corner((i + 1) / 20.0, y, j / 20.0),
+                          mesh.corner((i + 1) / 20.0, y, (j + 1) / 20.0), mesh.corner(i / 20.0, y, (j + 1) / 20.0),
+                          false);
+            }
+        }
+        // in the plane y = z, which the places asked about are off to one side of
+        mesh.triangle(mesh.corner(0, 0, 0), mesh.corner(1, 0, 0), mesh.corner(stray, stray, stray));
+        var data = mesh.data();
+        var solids = MeshSolids.of(data);
+        var r = new Random(11);
+        for (var i = 0; i < 300; i++) {
+            var p = new Point3d(r.nextDouble(), -.045, r.nextDouble());
+            var distance = solids.distance(p);
+            assertThat(distance).as("from %s", p).isGreaterThanOrEqualTo(.03);
+            assertThat(distance).as("from %s", p).isCloseTo(byEveryTriangle(data, p),
+                                                            org.assertj.core.data.Offset.offset(1e-12));
+        }
+    }
+
+    @Test
+    void queriesFromManyThreadsAnswerAsOne() throws Exception {
+        var c = SolidFixtures.further("fins-30", 7);
+        var solids = MeshSolids.of(c.mesh());
+        Callable<List<Double>> ask = () -> c.ask()
+                                            .stream()
+                                            .map(p -> solids.inside(p) ? -solids.distance(p) : solids.distance(p))
+                                            .toList();
+        var alone = ask.call();
+        var pool = Executors.newFixedThreadPool(8);
+        try {
+            for (var each : pool.invokeAll(Collections.nCopies(32, ask))) {
+                assertThat(each.get()).isEqualTo(alone);
+            }
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
     @Test
     void cornerThatIsNotFiniteIsRefused() {
         for (var bad : new float[] { Float.NaN, Float.POSITIVE_INFINITY, Float.NEGATIVE_INFINITY }) {
@@ -262,6 +311,34 @@ class MeshSolidsTest {
             var limit = Budget.forTriangles(triangles);
             assertThat(limit.pieceLimit()).isEqualTo(4_000_000);
             assertThat(limit.coveringLimit()).isEqualTo(4 * limit.pieceLimit());
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = { false, true })
+    void faultInTheBuildIsAnsweredAsOpenSheetsAndThatIsLogged(boolean overflow) {
+        var faulty = new Budget(1_000_000, 1_000_000) {
+            @Override
+            void steps(long more) {
+                if (overflow) {
+                    throw new StackOverflowError("planted");
+                }
+                throw new IllegalStateException("planted");
+            }
+        };
+        var logger = (ch.qos.logback.classic.Logger) LoggerFactory.getLogger(MeshSolids.class);
+        var seen = new ListAppender<ILoggingEvent>();
+        seen.start();
+        logger.addAppender(seen);
+        try {
+            var solids = MeshSolids.of(new Mesh().box(0, 0, 0, 2, 2, 2).data(), faulty);
+            assertThat(solids.fallback()).isEqualTo(MeshSolids.Fallback.FAULT);
+            assertThat(solids.solids()).isZero();
+            assertThat(solids.inside(new Point3d(1, 1, 1))).isFalse();
+            assertThat(solids.distance(new Point3d(1, 1, 1))).isEqualTo(1.0);
+            assertThat(seen.list).singleElement().satisfies(e -> assertThat(e.getLevel()).isEqualTo(Level.ERROR));
+        } finally {
+            logger.detachAppender(seen);
         }
     }
 
@@ -360,11 +437,14 @@ class MeshSolidsTest {
     @ParameterizedTest
     @MethodSource("garbage")
     void garbageIsAnsweredWithoutAFault(String kind) {
-        for (var seed = 1; seed <= 300; seed++) {
-            var solids = MeshSolids.of(SolidFixtures.garbage(kind, seed));
-            assertThat(solids.fallback()).as("%s seed %d", kind, seed).isNotEqualTo(MeshSolids.Fallback.FAULT);
-            assertThat(solids.distance(new Point3d(1, 1, 1))).as("%s seed %d", kind, seed).isFinite();
-            solids.inside(new Point3d(1, 1, 1));
+        try (var watchdog = new Watchdog()) {
+            for (var seed = 1; seed <= 300; seed++) {
+                var mesh = SolidFixtures.garbage(kind, seed);
+                var solids = watchdog.run(20, kind + " seed " + seed, () -> MeshSolids.of(mesh));
+                assertThat(solids.fallback()).as("%s seed %d", kind, seed).isNotEqualTo(MeshSolids.Fallback.FAULT);
+                assertThat(solids.distance(new Point3d(1, 1, 1))).as("%s seed %d", kind, seed).isFinite();
+                solids.inside(new Point3d(1, 1, 1));
+            }
         }
     }
 

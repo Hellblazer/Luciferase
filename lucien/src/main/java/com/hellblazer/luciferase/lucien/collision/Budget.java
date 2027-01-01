@@ -10,7 +10,7 @@ package com.hellblazer.luciferase.lucien.collision;
  * Steps are the turns of every loop that a mesh can make long: pairs of triangles compared, walks over a plane's
  * triangles, corners tried against a side, crossings of a line, and the weighing of regions.
  */
-final class Budget {
+class Budget {
 
     /** Allowed whatever the size of the mesh, so that a small mesh is not held to a few triangles' worth of work. */
     static final long PIECE_FLOOR = 8_192;

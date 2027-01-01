@@ -15,7 +15,7 @@ import java.util.Random;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /** {@link Meet} alone, checked in whole numbers by {@link MeetCheck}. */
-@Timeout(60)
+@Timeout(value = 60, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
 class MeetTest {
 
     /** Corners at distinct places and triangles over them, as {@link Cells} hands them on. */
