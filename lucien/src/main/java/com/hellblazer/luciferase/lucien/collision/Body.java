@@ -36,6 +36,7 @@ final class Body {
     private double[]    last;
     /** A region with no depth. */
     boolean[]           thin;
+    private boolean     hollow;
     boolean[]           solid;
     /** What stands against the outside from within: solid whether this is a solid or a hollow in one. */
     boolean[]           flush;
@@ -132,6 +133,7 @@ final class Body {
         join(sides, orders, shut, sheet, lies, volumes, areas);
         bound();
         thinness();
+        hollow = noDepth();
         label(sides, orders, areas);
     }
 
@@ -154,6 +156,11 @@ final class Body {
 
     /** Whether no region but the outer one has depth. */
     boolean hollow() {
+        return hollow;
+    }
+
+    /** Found once the thin regions are known: it is asked of each body that a smaller one lies near. */
+    private boolean noDepth() {
         for (var r = 0; r < regions; r++) {
             if (r != outer && !thin[r]) {
                 return false;
@@ -718,10 +725,11 @@ final class Body {
         boxes().meeting(from, to, each);
     }
 
-    /** Whether the surface comes within {@code reach} of p. */
-    boolean within(double[] p, double reach) {
+    /** Whether the surface comes within {@code reach} of p; {@code budget} is charged for each triangle measured. */
+    boolean within(double[] p, double reach, Budget budget) {
         var q = new double[3];
         return boxes().nearest(p, reach, j -> {
+            budget.step();
             Tris.closest(p, surface[j], q);
             return Math.sqrt(Tris.distance2(p, q));
         }) >= 0;

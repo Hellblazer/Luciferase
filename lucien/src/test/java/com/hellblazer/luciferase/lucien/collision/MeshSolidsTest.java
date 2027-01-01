@@ -662,6 +662,43 @@ class MeshSolidsTest {
     }
 
     /**
+     * A sphere whose angles are worked out in float does not close at its seam, and resting near the origin it is not
+     * matched there. Bodies of a few of its triangles are then placed against one of tens of thousands of pieces, and
+     * each place asked about looks at most of them. That is counted against the budget, so the build ends.
+     */
+    @ParameterizedTest
+    @ValueSource(floats = { 1, 5 })
+    void placingOneBodyAgainstAnotherIsChargedForWhatItLooksAt(float bottom) {
+        var solids = MeshSolids.of(floatSphere(48, 64, 1, bottom));
+        assertThat(solids.fallback()).isEqualTo(MeshSolids.Fallback.OVER_BUDGET);
+        assertThat(solids.solids()).isZero();
+    }
+
+    /** A sphere resting on {@code y = bottom}, angles and sines taken in float as graphics code takes them. */
+    private static TriangleMeshData floatSphere(int sectors, int rings, float radius, float bottom) {
+        var data = new TriangleMeshData();
+        var id = new int[rings + 1][sectors + 1];
+        for (var i = 0; i <= rings; i++) {
+            var down = (float) Math.PI * i / rings;
+            var sin = (float) Math.sin(down);
+            for (var j = 0; j <= sectors; j++) {
+                var round = 2f * (float) Math.PI * j / sectors;
+                var p = new Point3f(radius * sin * (float) Math.cos(round), radius - radius * (float) Math.cos(down),
+                                    radius * sin * (float) Math.sin(round));
+                p.add(new Point3f(0, bottom, 0));
+                id[i][j] = data.addVertex(p);
+            }
+        }
+        for (var i = 0; i < rings; i++) {
+            for (var j = 0; j < sectors; j++) {
+                data.addTriangle(id[i][j], id[i + 1][j], id[i + 1][j + 1]);
+                data.addTriangle(id[i][j], id[i + 1][j + 1], id[i][j + 1]);
+            }
+        }
+        return data;
+    }
+
+    /**
      * A slanted plate whose two faces share their rim and are a float step apart, made of long strips, and a box of
      * {@code height} standing on the middle of it, where the plate's upper face is left out.
      */

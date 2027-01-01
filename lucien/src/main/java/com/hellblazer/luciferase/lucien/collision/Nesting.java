@@ -208,7 +208,7 @@ final class Nesting {
     private int ask(Body o, double[] p) {
         cells.budget.step();
         var w = 4 * Cells.ulp(Math.max(Math.abs(p[0]), Math.max(Math.abs(p[1]), Math.abs(p[2]))));
-        return o.within(p, w) ? -1 : o.region(p, cells.budget);
+        return o.within(p, w, cells.budget) ? -1 : o.region(p, cells.budget);
     }
 
     /** How surely the plane of a triangle with front n is known, and a point against it. */

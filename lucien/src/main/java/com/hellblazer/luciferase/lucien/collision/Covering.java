@@ -364,7 +364,8 @@ final class Covering {
         var over = 0.0;
         var apart = new HashMap<Integer, Set<Integer>>(); // regions on either hand where the outside is opposite
         var here = turns.getOrDefault(r, List.of());
-        cells.budget.steps(here.size() + 1);
+        var along = goesOn.getOrDefault(r, Set.of());
+        cells.budget.steps(here.size() + along.size() + 1);
         for (var turn : here) {
             if (turn.over == outer) {
                 if (turn.a != turn.b) {
@@ -378,7 +379,7 @@ final class Covering {
             }
         }
         var lies = false;
-        for (var o : goesOn.getOrDefault(r, Set.of())) {
+        for (var o : along) {
             lies |= !odd[o] && many.getOrDefault(o, 2) == 2;
         }
         var none = over == 0 && gap == 0;
