@@ -8,9 +8,11 @@ import javax.vecmath.Point3d;
 import javax.vecmath.Point3f;
 import java.math.BigDecimal;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Random;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Function;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -406,6 +408,221 @@ class FarCornerTest {
         }
         faces.forEach(f -> data.addTriangle(f[0], f[1], f[2]));
         return data;
+    }
+
+    /**
+     * A sphere as a generator makes it has a corner of its own at each pole for every slice, and the pole it reaches
+     * through sin(pi) is a ring of corners some 1e-16 of the radius across. Resting on the origin, those are far closer
+     * to one another than the last places of anything else there. It is closed and solid.
+     */
+    @Test
+    void aRestingSphereWithUnmergedPoleCornersIsSolid() {
+        for (var radius : new double[] { .5, 1, 20 }) {
+            for (var slices : new int[] { 8, 24 }) {
+                var solids = MeshSolids.of(restingSphere(radius, slices));
+                var as = "radius " + radius + ", " + slices + " slices";
+                assertThat(solids.fallback()).as(as).isEqualTo(MeshSolids.Fallback.NONE);
+                assertThat(solids.solids()).as(as).isEqualTo(1);
+                assertThat(solids.inside(new Point3d(0, radius, 0))).as(as).isTrue();
+                assertThat(solids.inside(new Point3d(0, 2.5 * radius, 0))).as(as).isFalse();
+            }
+        }
+    }
+
+    private static TriangleMeshData restingSphere(double radius, int slices) {
+        var stacks = Math.max(4, slices / 2);
+        var data = new TriangleMeshData();
+        var id = new int[stacks + 1][slices + 1];
+        for (var i = 0; i <= stacks; i++) {
+            var down = Math.PI * i / stacks;
+            for (var j = 0; j <= slices; j++) {
+                var round = 2 * Math.PI * j / slices;
+                id[i][j] = data.addVertex(new Point3f((float) (radius * Math.sin(down) * Math.cos(round)),
+                                                      (float) (radius * Math.cos(down) + radius),
+                                                      (float) (radius * Math.sin(down) * Math.sin(round))));
+            }
+        }
+        for (var i = 0; i < stacks; i++) {
+            for (var j = 0; j < slices; j++) {
+                data.addTriangle(id[i][j], id[i + 1][j], id[i + 1][j + 1]);
+                data.addTriangle(id[i][j], id[i + 1][j + 1], id[i][j + 1]);
+            }
+        }
+        return data;
+    }
+
+    /**
+     * A closed beam, one long edge through the origin, split there twice by both faces that share it, each face working
+     * its points out in float from its own end. The two do not land on the same floats: they are some rounding steps of
+     * the beam's length apart, which near the origin is far more than the last places of the corners themselves. They are
+     * to be matched.
+     */
+    @Test
+    void aBeamSplitBesideTheOriginByEachFaceForItselfIsSolid() {
+        var length = 10f;
+        var across = 1f;
+        var lost = new ArrayList<Integer>();
+        for (var seed = 0; seed < 40; seed++) {
+            var random = new Random(seed * 131L + 7);
+            var u = direction(random);
+            var v = direction(random);
+            var dot = u[0] * v[0] + u[1] * v[1] + u[2] * v[2];
+            for (var k = 0; k < 3; k++) {
+                v[k] -= dot * u[k];
+            }
+            var long2 = Math.sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+            for (var k = 0; k < 3; k++) {
+                v[k] /= long2;
+            }
+            var q = new double[] { u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0] };
+            var where = .2 + .6 * random.nextDouble();
+            var ends = new float[4][2][3];
+            for (var e = 0; e < 4; e++) {
+                for (var end = 0; end < 2; end++) {
+                    for (var k = 0; k < 3; k++) {
+                        ends[e][end][k] = (float) (u[k] * length * (end - where)
+                                                   + v[k] * (e == 1 || e == 2 ? across : 0)
+                                                   + q[k] * (e >= 2 ? across : 0));
+                    }
+                }
+            }
+            var first = (float) where;
+            var second = (float) (where + 1e-4 * (1 + random.nextDouble()));
+            var data = new TriangleMeshData();
+            var ids = new HashMap<List<Float>, Integer>();
+            Function<float[], Integer> id = p -> ids.computeIfAbsent(List.of(p[0], p[1], p[2]),
+                                                                     x -> data.addVertex(new Point3f(p)));
+            var c = new int[4][2];
+            for (var e = 0; e < 4; e++) {
+                for (var end = 0; end < 2; end++) {
+                    c[e][end] = id.apply(ends[e][end]);
+                }
+            }
+            var back = new float[][] { ends[0][1], ends[0][0] };
+            int a0 = id.apply(between(ends[0], first)), a1 = id.apply(between(ends[0], second));
+            int b0 = id.apply(between(back, 1 - first)), b1 = id.apply(between(back, 1 - second));
+            var faces = new ArrayList<int[]>(List.of(
+            new int[] { c[0][0], a0, c[1][1] }, new int[] { a0, a1, c[1][1] }, new int[] { a1, c[0][1], c[1][1] },
+            new int[] { c[0][0], c[1][1], c[1][0] }, new int[] { b0, c[0][0], c[3][1] },
+            new int[] { b1, b0, c[3][1] }, new int[] { c[0][1], b1, c[3][1] }, new int[] { c[3][1], c[0][0], c[3][0] },
+            new int[] { c[0][0], c[2][0], c[1][0] }, new int[] { c[0][0], c[3][0], c[2][0] },
+            new int[] { c[0][1], c[1][1], c[2][1] }, new int[] { c[0][1], c[2][1], c[3][1] }));
+            for (var f = 1; f < 3; f++) {
+                faces.add(new int[] { c[f][0], c[f][1], c[f + 1][1] });
+                faces.add(new int[] { c[f][0], c[f + 1][1], c[f + 1][0] });
+            }
+            faces.forEach(f -> data.addTriangle(f[0], f[1], f[2]));
+
+            var solids = MeshSolids.of(data);
+            var along = length * (.5 - where);
+            var middle = new Point3d(u[0] * along + (v[0] + q[0]) * across / 2,
+                                     u[1] * along + (v[1] + q[1]) * across / 2,
+                                     u[2] * along + (v[2] + q[2]) * across / 2);
+            if (solids.fallback() != MeshSolids.Fallback.NONE || !solids.inside(middle)) {
+                lost.add(seed);
+            }
+        }
+        assertThat(lost).as("seeds of 40 whose beam does not read solid").isEmpty();
+    }
+
+    private static double[] direction(Random random) {
+        var d = new double[] { random.nextGaussian(), random.nextGaussian(), random.nextGaussian() };
+        var length = Math.sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+        return new double[] { d[0] / length, d[1] / length, d[2] / length };
+    }
+
+    private static float[] between(float[][] ends, float t) {
+        var p = new float[3];
+        for (var k = 0; k < 3; k++) {
+            p[k] = ends[0][k] + (ends[1][k] - ends[0][k]) * t;
+        }
+        return p;
+    }
+
+    /**
+     * A thin closed slab with a rim corner of each face drawn far off in its own plane. The sides at the far corner are
+     * flat to within their rounding, and the hole they leave is closed only by matching corners of the top rim with those
+     * of the bottom one, the thickness apart: up to about 0.3 of the rim's spacing here.
+     */
+    @Test
+    void aSlabWithARimCornerFarOffKeepsItsInside() {
+        slabKeepsItsInside(8, 100_000, 1e18f);
+        slabKeepsItsInside(8, 4_000_000, 1e20f);
+        slabKeepsItsInside(32, 100_000, 1e16f);
+        slabKeepsItsInside(32, 4_000_000, 1e16f);
+    }
+
+    private static void slabKeepsItsInside(int n, int steps, float far) {
+        var below = 2f;
+        var above = below;
+        for (var i = 0; i < steps; i++) {
+            above = Math.nextUp(above);
+        }
+        var data = new TriangleMeshData();
+        var id = new int[2][n + 1][n + 1];
+        for (var s = 0; s < 2; s++) {
+            for (var i = 0; i <= n; i++) {
+                for (var j = 0; j <= n; j++) {
+                    var x = i == n && j == n / 2 ? 100 * far : 100f * i / n;
+                    id[s][i][j] = data.addVertex(new Point3f(x, s == 0 ? below : above, 100f * j / n));
+                }
+            }
+        }
+        for (var s = 0; s < 2; s++) {
+            for (var i = 0; i < n; i++) {
+                for (var j = 0; j < n; j++) {
+                    int p = id[s][i][j], q = id[s][i + 1][j], e = id[s][i + 1][j + 1], f = id[s][i][j + 1];
+                    data.addTriangle(p, s == 1 ? e : q, s == 1 ? q : e);
+                    data.addTriangle(p, s == 1 ? f : e, s == 1 ? e : f);
+                }
+            }
+        }
+        for (var i = 0; i < n; i++) {
+            for (var side : new int[][] { { i, 0, i + 1, 0 }, { i + 1, n, i, n }, { n, i, n, i + 1 },
+                                          { 0, i + 1, 0, i } }) {
+                int p = id[0][side[0]][side[1]], q = id[0][side[2]][side[3]];
+                int e = id[1][side[2]][side[3]], f = id[1][side[0]][side[1]];
+                data.addTriangle(p, f, e);
+                data.addTriangle(p, e, q);
+            }
+        }
+        var solids = MeshSolids.of(data);
+        var as = n + " squares a side, " + steps + " steps thick, far " + far;
+        var thick = (double) above - below;
+        var random = new Random(2);
+        var within = 0;
+        var beside = 0;
+        for (var k = 0; k < 100; k++) {
+            double x = 5 + 40 * random.nextDouble(), z = 5 + 90 * random.nextDouble();
+            if (solids.inside(new Point3d(x, below + thick / 2, z))) {
+                within++;
+            }
+            if (solids.inside(new Point3d(x, below - 2 * thick, z)) || solids.inside(new Point3d(x, above + 2 * thick, z))) {
+                beside++;
+            }
+        }
+        assertThat(solids.fallback()).as(as).isEqualTo(MeshSolids.Fallback.NONE);
+        assertThat(within).as("places of 100 inside, %s", as).isEqualTo(100);
+        assertThat(beside).as("places beside that read inside, %s", as).isZero();
+    }
+
+    /**
+     * A tetrahedron short of a face, one corner pulled out to 1e7 times as far off. The hole is filled: the corners near
+     * the origin are 50 apart, and are not taken for one by a share of the size of the surface about them.
+     */
+    @Test
+    void aTetrahedronShortOfAFaceWithOneCornerFarOffIsFilled() {
+        float[][] at = { { -2e8f, -2e8f, -2e8f }, { 30, 0, 0 }, { 0, 30, 0 }, { 1, 1, 1 } };
+        var data = new TriangleMeshData();
+        for (var c : at) {
+            data.addVertex(new Point3f(c));
+        }
+        data.addTriangle(0, 1, 3);
+        data.addTriangle(1, 2, 3);
+        data.addTriangle(2, 0, 3);
+        var solids = MeshSolids.of(data);
+        assertThat(solids.fallback()).isEqualTo(MeshSolids.Fallback.NONE);
+        assertThat(solids.solids()).isEqualTo(1);
     }
 
     private static double[] turned(double[] t, int i) {

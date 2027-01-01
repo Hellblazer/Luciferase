@@ -40,13 +40,21 @@ final class Cells {
      */
     private static final double FLAT  = 8;
     /**
-     * How many times the last place of what is about a corner of an open side its tolerance may be, whatever the rounding
-     * of the side it is on. Last places are powers of two, so this is six of them.
+     * The tolerance of a corner of an open side is no more than this share of the size of the surface about it, however
+     * coarsely the side it is on is known. At a quarter, a thin closed slab with a far corner is still shut where it is
+     * up to 0.4 of its rim's spacing thick; at an eighth one 0.3 of it thick is not.
+     */
+    private static final double SHARE = .25;
+    /**
+     * Or this many last places of the corner's own coordinates, where that is more. Last places are powers of two, so
+     * this is six of them.
      */
     private static final double LOCAL = 64;
     private static final int    DEPTH = 40;
 
     final Budget                           budget;
+    /** Whether some region was taken as thin because finding out took too much, not because it was found to be. */
+    boolean                                gaveUp;
     /** Whether what is whole once corners are matched is taken out before any side is cut. */
     private final boolean                  wholeFirst;
     final Corners                          corners;
@@ -839,20 +847,24 @@ final class Cells {
 
     /**
      * Give each corner of a side that one triangle has its tolerance, by axis: the rounding of that side, but no more
-     * than {@link #LOCAL} last places of what is about the corner, its own coordinates or the shortest side of a
-     * triangle there. A side that runs to a corner far off is known by that corner's rounding, which is nothing to go by
-     * next to the near one: corners an opening apart would be taken for one and the opening welded shut.
+     * than {@link #SHARE} of the size of the surface about the corner, or {@link #LOCAL} last places of its coordinates.
+     * A side that runs to a corner far off is known by that corner's rounding, which is nothing to go by next to the near
+     * one: corners an opening apart would be taken for one and the opening welded shut. The size about a corner is the
+     * least, over its triangles, of the middle one of the three sides, so that a side shut up to nothing, as at a pole,
+     * does not count.
      */
     private void rimTolerances(int[] set, boolean turned, BitSet rim) {
         var sides = new Sides(set, ring);
-        var shortest = new double[originals]; // of the sides of the triangles at each corner, squared
-        Arrays.fill(shortest, Double.MAX_VALUE);
+        var about = new double[originals]; // squared
+        Arrays.fill(about, Double.MAX_VALUE); // a corner of no triangle here is not capped
         for (var i : set) {
+            var l = new double[3];
             for (var x = 0; x < 3; x++) {
-                int a = tri[i][x], b = tri[i][(x + 1) % 3];
-                var l = Tris.distance2(corners.at(a), corners.at(b));
-                shortest[a] = Math.min(shortest[a], l);
-                shortest[b] = Math.min(shortest[b], l);
+                l[x] = Tris.distance2(corners.at(tri[i][x]), corners.at(tri[i][(x + 1) % 3]));
+            }
+            var middle = Math.max(Math.min(l[0], l[1]), Math.min(Math.max(l[0], l[1]), l[2]));
+            for (var c : tri[i]) {
+                about[c] = Math.min(about[c], middle);
             }
         }
         for (var e = 0; e < sides.count(); e++) {
@@ -877,7 +889,7 @@ final class Cells {
                 }
                 var p = corners.at(c);
                 var here = Math.max(Math.abs(p[0]), Math.max(Math.abs(p[1]), Math.abs(p[2])));
-                var most = LOCAL * ulp(Math.max(here, Math.sqrt(shortest[c])));
+                var most = Math.max(SHARE * Math.sqrt(about[c]), LOCAL * ulp(here));
                 for (var k = 0; k < 3; k++) {
                     var side = Math.max(wide, Math.max(ulp(corners.at(a)[k]), ulp(corners.at(b)[k])));
                     tolerance[c][k] = Math.max(tolerance[c][k], 2 * Math.min(most, side));
