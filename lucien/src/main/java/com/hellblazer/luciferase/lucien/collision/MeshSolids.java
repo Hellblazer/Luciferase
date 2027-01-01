@@ -16,15 +16,27 @@ import java.util.Arrays;
  * Each corner is taken as known only to its float rounding, which grows with its distance from the origin, and some
  * meshes with a solid inside read as holding nothing for it, with {@link Fallback#NONE}. Of those measured:
  * <ul>
- * <li>A tetrahedron with corners a few tens of units from the origin, others of them pulled out to some 1e7 times as far
- * off: whole, where two or three are pulled out on opposite sides of the origin; with a face missing, so that the hole is
- * to be filled, with as few as one pulled out.</li>
- * <li>A thin closed slab with one rim corner of each face far off, where it is more than about 0.4 of the spacing of its
- * rim corners thick and the far corners are some 1e16 times that spacing off.</li>
+ * <li>A sphere whose angles were worked out in float, resting on or centred at the origin. Its last column of corners
+ * does not land on its first: they are up to 3 float steps of their largest coordinate apart, or up to 11 where
+ * {@code 2f * (float) PI * n / n} is not {@code 2f * (float) PI}, as at 11, 22 or 23 sectors, and 2 steps are matched.
+ * Of 855 spheres of 8 to 64 sectors, 375 read solid centred at the origin, 412 resting on it and 835 at (10, 10, 10). A
+ * large one may be over the budget instead.</li>
+ * <li>A tetrahedron with corners a few tens of units from the origin, others of them pulled out to a million times as
+ * far off or more. With a face missing, so that the hole is to be filled: of 100 with one or two corners pulled out, 6
+ * to 11 at a million times and 87 or more at ten million. Whole, seldom, and from some ten million: where two or three
+ * are pulled out on opposite sides of the origin, 28 of the 180 choices tried on one tetrahedron, and none of 100,000
+ * random ones.</li>
+ * <li>A thin closed slab with one rim corner of each face far off, where it is more than about half the spacing of its
+ * rim corners thick and the far corners are some 1e16 times that spacing off or more.</li>
  * <li>A closed beam of strips of short triangles, a long edge through the origin that its two faces split at a hundred
  * points each, each working them out in float from its own end: none of 20 such beams, a hundredth as wide as long,
  * read solid.</li>
  * </ul>
+ * <p>
+ * And some openings beside a far corner are taken shut, and read solid, the corners of the opening being allowed the
+ * rounding of the far one: a unit octahedron with one corner pulled far off and another beside it split apart, for all
+ * of 100 with the corner 1e5 off and split by 0.01, all with 1e6 and 0.1, and 68 with 1e7 and 0.3; a box with a slit
+ * down one face, beside a corner 1e7 box widths out or more, with the slit up to half the side.
  * <p>
  * The build is held to a budget of counted work, which grows with the number of triangles. A build that is over it is
  * made again on a second budget of the same size, this time taking out what is whole once corners are matched before any
@@ -267,11 +279,14 @@ public final class MeshSolids {
      * The distance from a point to the nearest triangle of the mesh as given; infinite for a mesh with none. Outside every
      * solid this is the distance to the mesh. Inside one it is no more than the way out, and may be less.
      * <p>
-     * It is worked out in doubles, and what it is wrong by goes with the size of the coordinates, not of the distance:
-     * no more than 16 last places of the largest among the point's and the triangle's, or 1e-12 of the triangle's
-     * shortest side where that is more. The second is for a triangle so near a line, its two shortest sides within 1e-12
-     * radian of it, that it is answered by its sides alone. So a triangle with corners far off can be wrong by units or
-     * more where it passes the point. Both figures are measured, not proved. From some 1e154 off, the square of the
+     * It is worked out in doubles, triangle by triangle, and the least is answered. What one triangle's distance is
+     * wrong by goes with the size of the coordinates, not of the distance: no more than 16 last places of the largest
+     * among the point's and the triangle's, or 1e-12 of the triangle's shortest side where that is more. The second is
+     * for a triangle so near a line, its two shortest sides within 1e-12 radian of it, that it is answered by its sides
+     * alone. The answer is wrong by no more than the largest of these figures over the triangles that come near: the
+     * nearest, and any that passes farther than it by less than their two figures together. So one triangle with
+     * corners far off can make the answer wrong by units or more wherever it passes about as near as the nearest does,
+     * however small the nearest is. The figures are measured, not proved. From some 1e154 off, the square of the
      * distance overflows and it is infinite.
      *
      * @throws IllegalArgumentException if the point is not finite

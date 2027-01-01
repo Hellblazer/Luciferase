@@ -216,9 +216,32 @@ class TrisClosestTest {
         assertThat(most).isGreaterThan(1e-9); // a distance of about .01 known to a part in a million or worse
     }
 
+    /**
+     * The answer is the least over all the triangles, each worked out in doubles. A triangle with corners far off
+     * counts in what the answer may be wrong by wherever it passes about as near as the nearest does.
+     */
+    @Test
+    void theBoundGoesWithTheLargestCornerOfAnyTriangleThatComesNear() {
+        double[] far = { 0x1p50, 0, -0x1p50, 0, 0x1p51, -0x1p51, -0x1p50, -0x1p51, 3 * 0x1p50 };
+        double[] near = { 0, 0, 2, 1, 0, 2, 0, 1, 2 };
+        var p = new double[] { .5, .25, 1 };
+        var data = new TriangleMeshData();
+        for (var t : new double[][] { far, near }) {
+            var id = new int[3];
+            for (var c = 0; c < 3; c++) {
+                id[c] = data.addVertex(new Point3f((float) t[3 * c], (float) t[3 * c + 1], (float) t[3 * c + 2]));
+            }
+            data.addTriangle(id[0], id[1], id[2]);
+        }
+        assertThat(exact(p, near)).isEqualTo(1);
+        var truth = Math.min(exact(p, near), exact(p, far));
+        var distance = MeshSolids.of(data).distance(new Point3d(p[0], p[1], p[2]));
+        assertThat(distance).isCloseTo(truth, within(Math.max(bound(p, near), bound(p, far))));
+    }
+
     /** A triangle with two corners far off is answered by its sides, units off where it passes the point. */
     @Test
-    void aTriangleWithFarCornersIsUnitsOffWithinTheBound() {
+    void aTriangleWithFarCornersIsWithinTheBound() {
         double[] t = { 60.36f, -26.02f, 35.64f, -31.3f, -1e14f, 1e14f, 47.0f, 1e14f, -1e14f };
         var p = new double[] { 43.0f, -26.0f, 25.3f };
         var data = new TriangleMeshData();
@@ -229,14 +252,18 @@ class TrisClosestTest {
         data.addTriangle(id[0], id[1], id[2]);
         var distance = MeshSolids.of(data).distance(new Point3d(p[0], p[1], p[2]));
         assertThat(exact(p, t)).isCloseTo(5.02, within(.02));
-        assertThat(distance).isCloseTo(18.83, within(.02));
-        assertThat(overTheBound(p, t)).isLessThanOrEqualTo(1);
+        assertThat(distance).isCloseTo(exact(p, t), within(bound(p, t)));
     }
 
     /** How far off the distance is, as a share of the most {@link MeshSolids#distance} says it may be. */
     private static double overTheBound(double[] p, double[] t) {
         var out = new double[3];
         Tris.closest(p, t, out);
+        return Math.abs(Math.sqrt(Tris.distance2(p, out)) - exact(p, t)) / bound(p, t);
+    }
+
+    /** What {@link MeshSolids#distance} says it may be wrong by for one triangle. */
+    private static double bound(double[] p, double[] t) {
         var largest = 0.0;
         for (var x : t) {
             largest = Math.max(largest, Math.abs(x));
@@ -252,8 +279,7 @@ class TrisClosestTest {
             var z = t[3 * c + 2] - t[3 * d + 2];
             shortest = Math.min(shortest, Math.sqrt(x * x + y * y + z * z));
         }
-        var bound = Math.max(16 * 0x1p-52 * largest, 1e-12 * shortest);
-        return Math.abs(Math.sqrt(Tris.distance2(p, out)) - exact(p, t)) / bound;
+        return Math.max(16 * 0x1p-52 * largest, 1e-12 * shortest);
     }
 
     /**
