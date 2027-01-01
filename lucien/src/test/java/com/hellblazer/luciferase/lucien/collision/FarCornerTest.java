@@ -115,6 +115,31 @@ class FarCornerTest {
     }
 
     /**
+     * Four triangles, three of them out to the far corner, or, with two corners far, all four: the allowance for one
+     * cannot be found by looking at how the others are off, when most are.
+     */
+    @Test
+    void aTetrahedronWithMostFacesAtAFarCornerKeepsItsInside() {
+        var at = List.of(new float[] { -20, -20, -20 }, new float[] { 30, 0, 0 }, new float[] { 0, 30, 0 },
+                         new float[] { 1, 1, 1 });
+        var faces = List.of(new int[] { 0, 2, 1 }, new int[] { 0, 1, 3 }, new int[] { 1, 2, 3 }, new int[] { 2, 0, 3 });
+        for (var factor : new float[] { 1e8f, 1e13f, 1e20f, 1e30f }) {
+            for (var two : new boolean[] { false, true }) {
+                var data = new TriangleMeshData();
+                for (var i = 0; i < at.size(); i++) {
+                    var c = at.get(i);
+                    var f = i == 3 || two && i == 1 ? factor : 1;
+                    data.addVertex(new Point3f(c[0] * f, c[1] * f, c[2] * f));
+                }
+                faces.forEach(f -> data.addTriangle(f[0], f[1], f[2]));
+                var counted = held(data, 0, 600);
+                assertThat(counted[0]).as("places inside, %s corners at %s", two ? 2 : 1, factor).isGreaterThan(2);
+                assertThat(counted[1]).as("places read wrong, %s corners at %s", two ? 2 : 1, factor).isZero();
+            }
+        }
+    }
+
+    /**
      * A tilted square and, from a far corner in the same plane, a cone to its rim: all of it one flat thing, out of the
      * plane by no more than its corners are rounded. The finer test, which this far corner sends it to, finds no depth
      * in it either.
@@ -158,6 +183,11 @@ class FarCornerTest {
 
     /** Of sixty places about the centre, how many are inside the mesh, and how many of all are read wrong. */
     private static int[] held(TriangleMeshData data, float centre) {
+        return held(data, centre, 60);
+    }
+
+    /** As {@link #held(TriangleMeshData, float)}, of {@code many} places. */
+    private static int[] held(TriangleMeshData data, float centre, int many) {
         var faces = new ArrayList<BigDecimal[][]>();
         for (var face : data.getTriangles()) {
             faces.add(new BigDecimal[][] { decimals(data.getVertex(face.v0)), decimals(data.getVertex(face.v1)),
@@ -168,7 +198,7 @@ class FarCornerTest {
         var places = new Random(11);
         var held = 0;
         var wrong = 0;
-        for (var i = 0; i < 60; i++) {
+        for (var i = 0; i < many; i++) {
             var p = new double[] { centre + 90 * places.nextDouble() - 45, centre + 90 * places.nextDouble() - 45,
                                    centre + 90 * places.nextDouble() - 45 };
             var count = 0;

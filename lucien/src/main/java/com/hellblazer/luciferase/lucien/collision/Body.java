@@ -398,8 +398,9 @@ final class Body {
 
     /**
      * Whether somewhere on a line from a face of the region there is more of it than the rounding. The region is allowed
-     * the rounding of its worst triangle. Where some triangle about it has corners far off beside the others, each
-     * stretch of line is allowed instead the rounding where it starts and where it ends, which is no more than that.
+     * the rounding of its worst triangle. Where some triangle about it has a corner far off beside its others, each
+     * stretch of line is allowed instead the rounding where it starts and where it ends, and lines are cast from beside
+     * each face's best known corner as well.
      * <p>
      * Where no line has, every face is cast against every other. So the finer allowance is not kept for a second pass:
      * a worst triangle far off can allow more than the region is deep anywhere, and the first pass would then go through
@@ -409,53 +410,98 @@ final class Body {
         return deeper(r, uneven(r));
     }
 
-    /** Whether a triangle about the region is known far less well than most of them. */
+    /**
+     * Whether a triangle about the region has a corner far off beside its nearest corner and its shortest side: a
+     * corner known far less well than what is next to the others. It is asked of each triangle by itself, not of how it
+     * compares with the rest, so that it does not matter how many of the triangles about the region run to that corner.
+     * A mesh that is far from the origin all over, or has fine triangles beside coarse ones, has no such triangle.
+     */
     private boolean uneven(int r) {
-        var places = new double[bounding[r].length];
-        for (var z = 0; z < places.length; z++) {
-            for (var q : cells.tri[set[bounding[r][z]]]) {
-                for (var x : cells.corners.at(q)) {
-                    places[z] = Math.max(places[z], Cells.ulp(x));
-                }
+        for (var x : bounding[r]) {
+            var c = cells.tri[set[x]];
+            var far = 0.0;
+            var near = Double.MAX_VALUE;
+            var side = Double.MAX_VALUE;
+            for (var k = 0; k < 3; k++) {
+                var p = cells.corners.at(c[k]);
+                var out = Math.max(Math.abs(p[0]), Math.max(Math.abs(p[1]), Math.abs(p[2])));
+                far = Math.max(far, out);
+                near = Math.min(near, out);
+                side = Math.min(side, Tris.distance2(p, cells.corners.at(c[(k + 1) % 3])));
+            }
+            if (Cells.ulp(far) > UNEVEN * Cells.ulp(Math.max(near, Math.sqrt(side)))) {
+                return true;
             }
         }
-        Arrays.sort(places);
-        return places.length > 0 && places[places.length - 1] > UNEVEN * places[places.length / 4];
+        return false;
     }
 
     private boolean deeper(int r, boolean byPlace) {
         for (var x : bounding[r]) {
-            var p = sampleOf(set[x]);
             var n = cells.normal(set[x]);
             if (Tris.length(n) == 0) {
                 continue;
             }
-            var hits = new ArrayList<double[]>();
-            for (var y : bounding[r]) {
-                cells.budget.steps(first[y + 1] - first[y]);
-                for (var j = first[y]; j < first[y + 1]; j++) {
-                    var crossing = Tris.crossing(surface[j], p, n);
-                    if (crossing == null) {
-                        continue;
-                    }
-                    var into = (front[y] == r ? crossing.sign() : 0) - (back[y] == r ? crossing.sign() : 0);
-                    if (into != 0) {
-                        var w = byPlace ? Math.min(last[r], roundingAt(j, p, n, crossing.depth())) : last[r];
-                        hits.add(new double[] { crossing.depth(), into, w });
-                    }
-                }
-            }
-            hits.sort(Comparator.comparingDouble(h -> h[0]));
-            var sum = 0.0;
-            for (var h = 0; h + 1 < hits.size(); h++) {
-                sum += hits.get(h)[1];
-                var w = 1.5 * Math.max(hits.get(h)[2], hits.get(h + 1)[2]);
-                if (sum != 0 && hits.get(h + 1)[0] - hits.get(h)[0] > w) {
-                    return true;
-                }
+            // from beside its best known corner first: a face that runs far off may be sampled where nothing is known
+            // well, though the region has depth next to where it starts
+            if (byPlace && deeper(r, besideOf(set[x]), n, true) || deeper(r, sampleOf(set[x]), n, byPlace)) {
+                return true;
             }
         }
         return false;
+    }
+
+    /** Whether the line from p along n has more of region r on it than the rounding, somewhere. */
+    private boolean deeper(int r, double[] p, double[] n, boolean byPlace) {
+        var hits = new ArrayList<double[]>();
+        for (var y : bounding[r]) {
+            cells.budget.steps(first[y + 1] - first[y]);
+            for (var j = first[y]; j < first[y + 1]; j++) {
+                var crossing = Tris.crossing(surface[j], p, n);
+                if (crossing == null) {
+                    continue;
+                }
+                var into = (front[y] == r ? crossing.sign() : 0) - (back[y] == r ? crossing.sign() : 0);
+                if (into != 0) {
+                    var w = byPlace ? roundingAt(j, p, n, crossing.depth()) : last[r];
+                    hits.add(new double[] { crossing.depth(), into, w });
+                }
+            }
+        }
+        hits.sort(Comparator.comparingDouble(h -> h[0]));
+        var sum = 0.0;
+        for (var h = 0; h + 1 < hits.size(); h++) {
+            sum += hits.get(h)[1];
+            var w = 1.5 * Math.max(hits.get(h)[2], hits.get(h + 1)[2]);
+            if (sum != 0 && hits.get(h + 1)[0] - hits.get(h)[0] > w) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * A place in triangle {@code i} near its corner nearest the origin, which is the one known best: no farther from it,
+     * along each of the sides there, than a share of the shortest side.
+     */
+    private double[] besideOf(int i) {
+        var c = cells.tri[i];
+        var at = 0;
+        var least = Double.MAX_VALUE;
+        var side = Double.MAX_VALUE;
+        for (var k = 0; k < 3; k++) {
+            var p = cells.corners.at(c[k]);
+            var out = Math.max(Math.abs(p[0]), Math.max(Math.abs(p[1]), Math.abs(p[2])));
+            if (out < least) {
+                least = out;
+                at = k;
+            }
+            side = Math.min(side, Tris.distance2(p, cells.corners.at(c[(k + 1) % 3])));
+        }
+        double[] a = cells.corners.at(c[at]), b = cells.corners.at(c[(at + 1) % 3]);
+        var d = cells.corners.at(c[(at + 2) % 3]);
+        return Tris.at(a, b, d, .2137 * Math.sqrt(side / Tris.distance2(a, b)),
+                       .3391 * Math.sqrt(side / Tris.distance2(a, d)));
     }
 
     /**
@@ -471,7 +517,7 @@ final class Body {
         double[] u = { t[b] - t[a], t[b + 1] - t[a + 1], t[b + 2] - t[a + 2] };
         double[] v = { t[c] - t[a], t[c + 1] - t[a + 1], t[c + 2] - t[a + 2] };
         double[] q = { at[0] - t[a], at[1] - t[a + 1], at[2] - t[a + 2] };
-        var n = Tris.cross(u, v);
+        var n = Tris.normal(t);
         var nn = Tris.dot(n, n);
         var ofB = Math.max(0, Math.min(1, Tris.dot(Tris.cross(q, v), n) / nn));
         var ofC = Math.max(0, Math.min(1, Tris.dot(Tris.cross(u, q), n) / nn));

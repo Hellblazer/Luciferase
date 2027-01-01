@@ -18,6 +18,7 @@ import org.slf4j.LoggerFactory;
 import javax.vecmath.Point3d;
 import java.lang.management.ManagementFactory;
 import javax.vecmath.Point3f;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Random;
@@ -509,6 +510,74 @@ class MeshSolidsTest {
         var solids = MeshSolids.of(SolidFixtures.noisyHouse(5, 208L, 2, 2).mesh());
         assertThat(solids.fallback()).isEqualTo(MeshSolids.Fallback.NONE);
         assertThat(solids.solids()).isEqualTo(14);
+    }
+
+    /**
+     * A side finds the corners that may cut it in an index of each corner with twice its tolerance about it, as a corner
+     * is found by the wider of its own and the side's. This noisy house has 7 solids; with the corners in that index as
+     * points it has 6.
+     */
+    @Test
+    void aSideFindsACornerByThatCornersToleranceToo() {
+        var solids = MeshSolids.of(SolidFixtures.noisyHouse(2, 11L, 2, 0).mesh());
+        assertThat(solids.fallback()).isEqualTo(MeshSolids.Fallback.NONE);
+        assertThat(solids.solids()).isEqualTo(7);
+    }
+
+    /**
+     * The allowance by place is for a region with a corner far off. A sheet both ways round whose corners are a few
+     * float steps off has none, and is allowed the rounding of its worst triangle all over: by place, each of these
+     * reads as holding something.
+     */
+    @Test
+    void aNoisySheetWithNoCornerFarOffHoldsNothing() {
+        for (var at : new int[][] { { 1, 4, 2, 1, 1 }, { 2, 1, 1, 0, 2 }, { 2, 1, 2, 1, 0 } }) {
+            var solids = MeshSolids.of(noisyDoubleSheet(at[0], at[1], at[2], at[3], at[4]));
+            assertThat(solids.fallback()).isEqualTo(MeshSolids.Fallback.NONE);
+            assertThat(solids.solids()).as("sheet %s", Arrays.toString(at)).isZero();
+        }
+    }
+
+    /**
+     * A grid of n by n squares and another over it the other way round, on corners of its own {@code apart} float steps
+     * higher, every coordinate off by up to {@code ulps} steps; flat, or tilted.
+     */
+    private static TriangleMeshData noisyDoubleSheet(int n, int ulps, int apart, int tilted, long seed) {
+        var random = new Random(seed);
+        var data = new TriangleMeshData();
+        var layer = new int[2][n + 1][n + 1];
+        for (var s = 0; s < 2; s++) {
+            for (var i = 0; i <= n; i++) {
+                for (var j = 0; j <= n; j++) {
+                    float x = 10f * i / n, z = 10f * j / n;
+                    var c = new float[] { x, tilted == 0 ? 3 : .3f * x + .2f * z, z };
+                    for (var k = 0; k < s * apart; k++) {
+                        c[1] = Math.nextUp(c[1]);
+                    }
+                    for (var a = 0; a < 3; a++) {
+                        var m = random.nextInt(2 * ulps + 1) - ulps;
+                        for (; m > 0; m--) {
+                            c[a] = Math.nextUp(c[a]);
+                        }
+                        for (; m < 0; m++) {
+                            c[a] = Math.nextDown(c[a]);
+                        }
+                    }
+                    layer[s][i][j] = data.addVertex(new Point3f(c[0], c[1], c[2]));
+                }
+            }
+        }
+        for (var i = 0; i < n; i++) {
+            for (var j = 0; j < n; j++) {
+                var f = layer[0];
+                data.addTriangle(f[i][j], f[i + 1][j], f[i + 1][j + 1]);
+                data.addTriangle(f[i][j], f[i + 1][j + 1], f[i][j + 1]);
+                var b = layer[1];
+                data.addTriangle(b[i][j], b[i + 1][j + 1], b[i + 1][j]);
+                data.addTriangle(b[i][j], b[i][j + 1], b[i + 1][j + 1]);
+            }
+        }
+        return data;
     }
 
     /**
