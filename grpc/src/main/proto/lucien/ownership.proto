@@ -334,6 +334,7 @@ message BackupStateRecord {
 message BackupKeptRecord {
     fixed64 run = 1;
     BackupRecord name = 2;
+    fixed64 keeper_run = 3;                 // format 7: the sender's run, in which it has the backup
 }
 
 // Who has a backup of the closed run: that of the name, or without one the newest?
@@ -348,6 +349,7 @@ message BackupAnswerRecord {
     fixed64 run = 2;
     BackupRecord name = 3;                  // as asked
     BackupStateRecord backup = 4;           // absent: the sender has none
+    fixed64 keeper_run = 5;                 // format 7: the sender's run
 }
 
 // What the sender had of a region that the log has given to the receiver. `run` is the sender's.
@@ -374,6 +376,7 @@ message NodeMessageRecord {
         RegionGivenRecord given = 7;
         RegionAskRecord give = 8;
     }
+    WorldId world = 9;                      // format 7 only: the world that the message is of
 }
 
 // The owner waits for the state that `from` owes it. `version` is the handover version.
