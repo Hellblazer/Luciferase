@@ -123,6 +123,80 @@ class DirectConfirmationTest {
         assertEquals(before, confirmation(node));
     }
 
+    /** Gives the backup to the node's backups. */
+    private static List<Backups.Send> give(DirectHarness h, Backup backup) {
+        var node = h.node(0);
+        return node.backups().made(backup, node.maps(), view(h));
+    }
+
+    /** Each keeper that was sent the backup keeps it and answers. */
+    private static void answer(DirectHarness h, List<Backups.Send> sends) {
+        var node = h.node(0);
+        for (var send : sends) {
+            var keeper = h.node(h.indexOf(send.target()));
+            for (var reply : keeper.backups()
+                                   .keep(node.self(), (Backup) send.message(), keeper.run(), keeper.maps())) {
+                node.backups().kept(keeper.self(), (BackupKept) reply.message(), node.maps());
+            }
+        }
+    }
+
+    /**
+     * A keeper's answer names a backup by its tick and height only. So a second backup under a tick that was taken is
+     * refused, and so is one under an earlier tick: the answers for the first would count for it. A refused one changes
+     * neither what is confirmed nor which answers are awaited.
+     */
+    @Test
+    void anotherBackupUnderATickThatIsNotAboveTheLastIsRefused() {
+        var h = world();
+        var full = h.backup(0).backup();
+        var lacking = new Backup(full.node(), full.run(), full.name(), List.of(), full.given(), full.states(),
+                                 full.bases());
+        var node = h.node(0);
+        var before = node.backups().confirmed(node.run());
+        var sends = give(h, lacking);
+
+        assertThrows(IllegalArgumentException.class, () -> give(h, full));
+        assertEquals(before, node.backups().confirmed(node.run()), "the confirmed one stays");
+        answer(h, sends);
+
+        assertEquals(Map.of(), node.backups().confirmed(node.run()).regions(), "what the keepers have");
+        assertEquals(full.name(), node.backups().confirmed(node.run()).name());
+
+        var later = h.backup(0).backup();
+        give(h, later);
+        assertThrows(IllegalArgumentException.class, () -> give(h, lacking));
+    }
+
+    /** The same backup given again is sent again, and an answer to either sending counts. */
+    @Test
+    void theSameBackupGivenAgainIsSentAgain() {
+        var h = world();
+        var backup = h.backup(0).backup();
+        var first = give(h, backup);
+
+        var again = give(h, backup);
+
+        assertFalse(again.isEmpty());
+        assertEquals(first, again);
+        answer(h, again);
+        var node = h.node(0);
+        assertEquals(backup.name(), node.backups().confirmed(node.run()).name());
+    }
+
+    /** The tick has to rise within a run only: the next run of the same instance counts from one again. */
+    @Test
+    void theNextRunCountsItsTicksAfresh() {
+        var h = world();
+        var backup = h.backup(0).backup();
+        give(h, backup);
+        var first = new Backup(backup.node(), backup.run() + 1, new BackupName(1, backup.name().height()), List.of(),
+                               List.of(), List.of());
+        assertTrue(backup.name().tick() > first.name().tick());
+
+        assertFalse(give(h, first).isEmpty());
+    }
+
     /**
      * The rule for the arrivals, which {@link SubmitRule} takes too: a region that the backup has at another epoch than
      * the node hosts it at gets none.

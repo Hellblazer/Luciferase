@@ -122,6 +122,8 @@ public final class DirectBackups {
     /** What this node keeps, by node, run and tick. */
     private final Map<Digest, Map<Long, TreeMap<Long, Backup>>> kept       = new HashMap<>();
     private       SubmitRule.Confirmed                          confirmed  = SubmitRule.Confirmed.NOTHING;
+    /** The last backup of the run that {@link #made} took, sent or not. */
+    private       Backup                                        last;
     /** The keepers that the newest backup that was sent went to, each in the run that the maps had then. */
     private       Map<Digest, Long>                             sentTo     = Map.of();
     private       Long                                          run;
@@ -177,6 +179,14 @@ public final class DirectBackups {
      * of the keepers is full and the two have a backup together, it is that one which is returned, for those of them that
      * have not answered it in a run that could still count; and while only the log is awaited, nothing is. Nothing is
      * done with a backup of a run that is over by these maps.
+     * <p>
+     * Within a run the tick has to rise. A keeper's answer is counted for the backup that this class has under its tick,
+     * and the arrivals that rest on a backup, like what the log and the other nodes are told of it from then on, go by
+     * the tick. So another backup under a tick that is not above the last one given is refused, with an exception and
+     * nothing changed: a caller whose tick stands still hears of it. The last one may be given again, and is sent again.
+     *
+     * @throws IllegalArgumentException for a backup of another node, and for one whose tick is not above that of the
+     *                                  last one given in this run, unless it is that one
      */
     List<Backups.Send> made(Backup backup, OwnershipMaps maps, Collection<Digest> view) {
         if (!backup.node().equals(self)) {
@@ -186,6 +196,12 @@ public final class DirectBackups {
             return List.of();
         }
         is(backup.run());
+        if (last != null && backup.name().tick() <= last.name().tick() && !backup.equals(last)) {
+            throw new IllegalArgumentException(
+            "a backup under tick " + backup.name().tick() + ", which is not above that of the last one, "
+            + last.name().tick());
+        }
+        last = backup;
         long now = clock.nanoTime();
         lastMade = now;
         measure(backup);
@@ -399,9 +415,10 @@ public final class DirectBackups {
     /**
      * What the entry says that confirms the backup that the keepers have answered for ({@link #confirmed}): its name,
      * who keeps it, and the arrivals that rest on it ({@link SubmitRule.Confirmed#arrivals}). Empty while there is no
-     * such backup, and when the maps have ended its run. All of it is what this class has from {@link #made} and from the
-     * keepers' answers, so a backup that was not sent, or that is of another run or node, cannot be named, and no name
-     * goes with the keepers of another backup.
+     * such backup, and when the maps have ended its run. {@link RegionItems} carries no run, so what this returns goes
+     * into a batch at once. All of it is what this class has from {@link #made} and from the keepers' answers, so a
+     * backup that was not sent, or that is of another run or node, cannot be named, and no name goes with the keepers of
+     * another backup.
      * <p>
      * {@link SubmitRule} builds its batches from the same two things, {@link #confirmed} and the arrivals of it.
      * <p>
@@ -450,6 +467,7 @@ public final class DirectBackups {
             unanswered.clear();
             confirmed = SubmitRule.Confirmed.NOTHING;
             sentTo = Map.of();
+            last = null;
             lastMade = null;
             tooBig = null;
         }
