@@ -501,31 +501,39 @@ failures, multiple affected regions or entities, or loads.
 **Proposed takeover procedure.** The following steps apply to a failed
 run and require model checks.
 
-1. On applying the takeover, fence the failed run before reporting.
-   Fix the roster at the takeover log entry. Every region reports, even
-   if its report is empty, subject to the two exceptions in step 3.
-   Reconcile all inherited bases together as described below.
-   Bind each report to the takeover, reporter epoch and image used. Include
-   accepted handovers, full original payloads for unconfirmed arrivals,
-   creation IDs, stream prefixes and gaps. Include surviving buffers if
-   the design persists them. Discard fenced volatile buffers. Keep the
-   evidence needed to repeat reconciliation. If a reporter fails before
-   supplying its report, obtain equivalent evidence
-   from its successor or stop and identify what is missing. A timeout
-   cannot substitute for a negative report.
-2. Before running anything, collect the complete set. Suppress every
-   departed copy proved by reports, including a copy a pending creation
-   would produce. A returning entity needs a higher handover number.
-   Rebuild owed entries with the reported payloads until destination
-   confirmation. Retain each acceptance, even after death, until a
-   **confirmed source backup taken after departure no longer owes it**.
-   Install rejection evidence before forgetting. The rejected
-   unnumbered alternative below shows why the wait matters. Retain
-   the original payload until destination confirmation. Preserve creation
-   evidence and include the originating epoch
-   in strike IDs. Fence old traffic, reconcile streams as below and
-   recheck authority before activation. If interrupted, repeat using
-   the retained evidence under the current takeover decision.
+1. On applying the takeover, fence the failed run before reporting. Fix the roster at that log entry. For each recovering region, collect a report from every other region, even one with nothing to report. Apply the exceptions for a first confirmation and a load in step 3 and the stopped-region rule below separately to each recovery base. A recovering reporter may report from its restored base before it starts. It need not wait for reports of its own. A timeout never counts as an empty report.
+
+   In the first real-time node implementation, identify a report by world incarnation, reporting region and epoch, and recovering region and epoch. The latter epoch identifies the takeover or operator restart. For each part, check the authenticated sender, its run and the reporting epoch against the receiver’s applied directory. Accept it only for the recovery pending here at the named target epoch. Drop a part that fails any of these checks. Do not hold it until the directory catches up. The reporter repeats it. A part that passes these checks is kept even if the host has not yet restored the region. It counts once the region is restored. Even a host taking over its own earlier run needs a new region epoch.
+
+   After applying the takeover, the reporter freezes one report for that pair of regions and epochs. Repeat the frozen report on a wall-clock timer while both epochs hold and the directory still shows the recovery pending. Stop repeating when the reporter applies the recovering region’s arrival. The receiver ignores reports once it starts. The log fixes the image to restore. The report describes what the reporter knows when it first makes the report. What is owed anew from it has the state of that moment. If the reporter changes or removes the entity afterwards and is lost before a confirmed backup has that, the change is lost, and a removed entity comes back. It names no separate reporter image.
+
+   If split, freeze the division into parts as well. Each part names the report, its index and the part count. Count each index once and require all indices with one count. Never combine different reports. If the reporting region changes epoch before completion, discard the partial report and obtain a new one from its successor unless an exception applies. Keep the first complete report even if the reporter later changes epoch. It was made after the failed run was fenced. So the reporter's successor can have accepted nothing from that run that the report lacks, and what the successor lacks is owed to it again from the report. If the recovering region changes epoch or is stopped, discard all reports collected for it. Collect again once it has a new epoch. Keep them while a stop is only asked for. While evidence is missing, keep the region inactive and report what is missing. A region that needs the report of a stopped region that its base does not excuse waits until an operator restarts that region. A region that cannot report, because its named backup lacks it or one item of its report exceeds a message, holds every region that needs its report, also those taken over later. Running regions go on. Report which region each waiting region waits for, and name a region that cannot report as a fault. The first node implementation has no command that clears such a fault, so these regions can stay inactive for good. A way out for the operator is designed later. Limit the length of entity identifiers where an entity is taken in, so that every item of a report fits a message.
+
+   Include every accepted handover that the reporter still remembers. For each one that came from the failed region, say which of these holds when the report is made:
+
+   - **Confirmed.** A confirmed backup of the reporting region has the arrival. No state goes along. An entity that was handed on is always in this case, because it may go on only once its arrival is confirmed.
+   - **Here, not confirmed.** The entity is still in the reporting region under that handover number. Its state goes along as it stands there now. The reporter does not keep the payload that the entity came with.
+   - **Removed, not confirmed.** The entity was removed there, or came already dead, before a confirmed backup had its arrival. The report says so, without a state.
+   - **Missing.** None of these holds. The rules exclude it. The report names the handover without a state, so that the new host finds the fault.
+
+   Each report lists the entity ID and handover number of every remembered acceptance, regardless of source. Only arrivals from the recovering region need the details above. The first node implementation uses fresh entity IDs that must never be reused. It has no pending creation reservations or ordinal allocator to reconcile and sends no separate creation IDs. It sends no stream prefixes or gaps in reports. Restore received slots and gaps from the named base, fence old streams and reconcile by logical handover. Discard fenced volatile buffers. Where pending creations, persistent buffers or strict streams exist, retain the corresponding creation IDs, allocator state, surviving buffers, image bindings, prefixes and gaps needed to repeat reconciliation as specified below.
+
+2. For each region with a kept base, restore its exact confirmed image and collect every report required for that region. In the first numbered real-time trial, the joint inventory described under **Recovery bases** consists, for that region, of its restored image and the complete reports from all other regions that owe it one. Check all of that evidence together before starting the region. It need not wait for the other regions to start. This changes neither the single log entry that fences the failed run nor the evidence required for any other region. If a named backup lacks the region, report the region and backup as a fault and leave the region inactive. Never substitute an empty region.
+
+   Look at all reports before changing anything. If one names a missing entity, and the image does not owe that handover, the region does not start. The new host reports the handover and the reporter as a fault. Otherwise rebuild what the region owes, by handover:
+
+   - **Confirmed:** nothing is owed. If the image still owes it, that entry is settled.
+   - **Not confirmed, and the image still owes it:** the entry stays owed with its own payload, whatever the report says of the entity's state or removal.
+   - **Here, and the image does not owe it:** it is owed with the reported state.
+   - **Removed, and the image does not owe it:** the removal is owed. The destination takes it as an arrival that is already dead, and the entity does not return.
+
+   Each entry is owed until a confirmed backup of the destination has the arrival.
+
+   Check for contradictions across the complete set before applying any change. On a fault leave the restored state untouched and the region inactive. Suppress every departed copy proved by the reports, including one a pending creation would produce. Compare each restored resident with all reported acceptances of that entity. A higher handover number suppresses the older resident, even if the acceptance was from another region. With correct peers the report of the region that got it from this one already shows this; the others are a second guard. A returning entity needs a higher handover number.
+
+   Retain each acceptance, even after death, until a **confirmed source backup taken after departure no longer owes it**. Install rejection evidence before forgetting. The rejected unnumbered alternative below shows why the wait matters. At the source, retain the original payload of each existing obligation until destination confirmation. For a reconstructed obligation retain the state or removal established above. Preserve creation evidence where creations are scheduled. Where strikes have IDs, include the originating epoch in them. The first node implementation has no strike IDs.
+
+   Fence old traffic. For the first real-time node implementation, number outgoing slots anew from one per destination in the new epoch, starting with surviving obligations. Preserve their logical handover identities. Reconcile streams as below and recheck authority and lease before activation. If interrupted, repeat using retained evidence under the current takeover decision.
 3. **When a region's backup counts as confirmed.** If the log records the
    confirmation of a backup and the regions in it in separate entries, a
    region's backup counts as confirmed only once both have been applied:
