@@ -805,25 +805,29 @@ complete runs. In the classes here they change the following:
   unanswered for two intervals and has answered nothing of the node's since. The
   next backup names keepers that are not silent. If there are too few of those,
   the node adds the silent one that it sent something to longest ago. A keeper
-  that was sent four backups of a node's run that are not confirmed gets one
-  more only with a partner with which it has none; otherwise the newest that the
-  two have is sent again, also to a later run of theirs, whose answer then
-  counts. While a complete backup only waits for the log, nothing is sent again
-  and a full keeper gets nothing new. So a keeper holds at most the confirmed
+  that was sent four backups of a node's run that are newer than its last
+  confirmed one gets one more only with a partner with which it has none;
+  otherwise the newest that the two have is sent again, also to a later run of
+  theirs, whose answer then counts. While a complete backup only waits for the
+  log, nothing is sent again and a full keeper gets nothing new. So a keeper
+  that has applied the log as far as the node has holds at most the confirmed
   backup of the run, four more, and one for each further partner, however often
-  nodes start again and however far the node is behind the log. If for a time
-  the log had only one other node, it can be one more. The node itself holds a
-  copy of each of its unconfirmed backups: with n other nodes and two keepers at
-  most n(n + 2) / 2. If fewer nodes can be reached than the log asks for as
-  keepers, the node waits, and reports the age of its last confirmed backup.
-  While connections keep failing, that age can reach tens of seconds even while
-  two other nodes can be reached at any moment, since these change (at most 43 s
-  in some 70,000 simulated courses). RDR-027 has the same bound under "How many
-  unconfirmed images a keeper is sent". The review of the plan also proposes
-  that the keepers may drop the unconfirmed backups of a run that is over, since
-  these can never be confirmed. That is not in force. It relaxes the rule above,
-  by which only a newer confirmation lets a backup go, and would need a sentence
-  in RDR-027.
+  nodes start again and however far the node is behind the log. A keeper that is
+  behind the log itself holds one more for each backup that was confirmed since,
+  about one a second, because it drops none before its own maps show a newer one
+  confirmed. If for a time the log had only one other node, it can be one more.
+  The node itself holds a copy of each of its unconfirmed backups: with n other
+  nodes and two keepers at most n(n + 2) / 2. The backups of an earlier run of
+  the node come on top until no region needs that run any more. If fewer nodes
+  can be reached than the log asks for as keepers, the node waits, and reports
+  the age of its last confirmed backup. While connections keep failing, that age
+  can reach tens of seconds even while two other nodes can be reached at any
+  moment, since these change (at most 43 s in some 70,000 simulated courses).
+  RDR-027 has the same bound under "How many unconfirmed images a keeper is
+  sent". The review of the plan also proposes that the keepers may drop the
+  unconfirmed backups of a run that is over, since these can never be confirmed.
+  That is not in force. It relaxes the rule above, by which only a newer
+  confirmation lets a backup go, and would need a sentence in RDR-027.
 - *A refused confirmation confirms nothing.* Today a node counts its backup as
   confirmed when the keepers have answered (`Backups.kept`), and on that it
   reports that a region has arrived (`SubmitRule.regionArrivals`), which the
