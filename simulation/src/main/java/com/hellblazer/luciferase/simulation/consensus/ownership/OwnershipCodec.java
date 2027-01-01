@@ -321,6 +321,19 @@ public final class OwnershipCodec {
         return backup(backup).getSerializedSize();
     }
 
+    /**
+     * The bytes of the longest message that carries the backup between the nodes of a direct world: a keeper's answer to
+     * a takeover, which names the backup asked for beside it. A backup that is sent to keepers has to fit in this one.
+     */
+    static int sizeOfAnswer(Backup backup) {
+        var ask = new BackupAsk(backup.node(), backup.run(), backup.name());
+        // The world and the keeper's run are fixed fields, whose length does not depend on their value unless it is 0.
+        var record = NodeMessageRecord.newBuilder()
+                                      .setFormat(Batch.DIRECT_FORMAT)
+                                      .setWorld(world(new UUID(-1, -1)));
+        return message(record, new BackupAnswer(ask, backup, -1)).getSerializedSize();
+    }
+
     static WorldId world(UUID world) {
         return WorldId.newBuilder()
                       .setMost(world.getMostSignificantBits())

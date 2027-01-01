@@ -4,8 +4,11 @@
 package com.hellblazer.luciferase.simulation.consensus.ownership;
 
 import com.hellblazer.delos.cryptography.Digest;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -46,10 +49,13 @@ import java.util.function.Function;
  * that the maps name then. A node has to drive that from a clock that goes on while the simulated time stands: a receiver
  * that is behind refuses, and a source that repeats only as its simulated time advances would then wait for it for ever.
  * <p>
- * Of a region that the node has taken over with a backup nothing is done here yet: it does not run ({@link #runs}), and
- * {@link #annotate} refuses a backup that has it, since that backup would say that the region owes nothing. Increment 5
- * restores the records of its last backup here, and leaves a region that still waits for reports out of the node's
- * backup, so that the node can go on backing up its other regions; that region's confirmed backup stays the old one.
+ * <b>A region that was taken over.</b> {@link #restore} gives it the lists of its last backup. Until it is started it
+ * does not run, it is in no backup of the node's, so that the node can go on backing up its other regions, and its
+ * confirmed backup stays the old one. From its start it runs, also before its arrival is applied. It says nothing of
+ * that old backup to the regions that it dealt with: its summaries begin with a confirmed backup of its new host's.
+ * <p>
+ * Not built yet: what has to come before the start of such a region, which is that every other region has reported what
+ * it got from it, and what the reports take out, settle and add. Until then nothing starts one but a test.
  * <p>
  * For later increments:
  * <ul>
@@ -65,6 +71,8 @@ import java.util.function.Function;
  * The caller tells it of each applied batch ({@link #applied}). Not thread-safe.
  */
 public final class RegionHandovers {
+
+    private static final Logger log = LoggerFactory.getLogger(RegionHandovers.class);
 
     /** What a node may owe, in bytes of its backup, unless set otherwise. */
     public static final int OWED_BYTES = 1 << 20;
@@ -126,8 +134,13 @@ public final class RegionHandovers {
     public record Removed(boolean removed, Optional<UUID> owedTo) {
     }
 
-    /** What a confirmed backup of this node's has of a region. */
-    private record Base(BaseName name, Map<String, Long> numbers, HandoverRecords records) {
+    /**
+     * What a confirmed backup has of a region: one of this node's, or, of a region that it has taken over and has not yet
+     * confirmed, the one that it restored the region from.
+     *
+     * @param epoch the region's in that backup
+     */
+    private record Base(BaseName name, long epoch, Map<String, Long> numbers, HandoverRecords records) {
     }
 
     private static final class Region {
@@ -140,6 +153,12 @@ public final class RegionHandovers {
         private final TreeMap<UUID, Long>                       given    = new TreeMap<>();
         private final TreeSet<String>                           died     = new TreeSet<>();
         private       Base                                      base;
+        /** Of a region that was taken over and not started: who was in it, as its backup has them. Null otherwise. */
+        private       List<RegionState.Resident>                restored;
+        /** It was taken over and has been started here: it runs before its arrival is applied too. */
+        private       boolean                                   started;
+        /** Why it will not be started, or null. */
+        private       RecoveryFault.Contradiction               fault;
 
         private Region(UUID id, long epoch) {
             this.id = id;
@@ -227,13 +246,133 @@ public final class RegionHandovers {
             if (confirmed.isPresent() && (region.base == null || !region.base.name().equals(confirmed.get()))) {
                 region.base = backups.apply(confirmed.get())
                                      .flatMap(backup -> backup.region(region.id, region.epoch))
-                                     .map(state -> new Base(confirmed.get(), numbers(state), state.handovers()))
+                                     .map(state -> new Base(confirmed.get(), region.epoch, numbers(state),
+                                                            state.handovers()))
                                      .orElse(null);
             }
         }
         var waiting = List.copyOf(early.values());
         early.clear();
         waiting.forEach(s -> take(s, maps));
+    }
+
+    /**
+     * The regions of this node's that wait for a kept backup and have no lists yet get them from that backup, where the
+     * caller has it: the numbers of the residents and the lists, as the backup has the region at the epoch that it had
+     * then. A backup that lacks the region gives nothing here, and {@link RegionStates#faults} reports it. What such a
+     * region owes counts against the limit at once, and nobody asks the limit whether it may. The residents' states are
+     * held here until the start. To be called after {@link #applied}, and again when a backup has been fetched.
+     *
+     * @param fetched the backups of other runs that the node has
+     * @return the regions that this call restored
+     */
+    public List<UUID> restore(OwnershipMaps maps, Function<BaseName, Optional<Backup>> fetched) {
+        var restored = new ArrayList<UUID>();
+        if (!maps.ownership().isCurrent(self, run)) {
+            return restored;
+        }
+        for (var id : maps.placement().hostedBy(self, run)) {
+            var hosting = maps.placement().hosting(id).orElseThrow();
+            var wait = hosting.awaited();
+            if (regions.containsKey(id) || wait == null || !wait.held() || wait.isNoBackupYet()) {
+                continue;
+            }
+            var name = new BaseName(wait.from(), wait.run(), wait.backup());
+            fetched.apply(name).flatMap(backup -> backup.region(id, wait.epoch())).ifPresent(state -> {
+                regions.put(id, restoredFrom(id, hosting.epoch(), name, state));
+                restored.add(id);
+            });
+        }
+        return restored;
+    }
+
+    private Region restoredFrom(UUID id, long epoch, BaseName name, RegionState state) {
+        var region = new Region(id, epoch);
+        var records = state.handovers();
+        region.numbers.putAll(numbers(state));
+        region.owed.putAll(records.owed());
+        region.accepted.putAll(records.accepted());
+        region.got.putAll(records.got());
+        region.given.putAll(records.given());
+        region.died.addAll(records.died());
+        region.base = new Base(name, state.epoch(), numbers(state), records);
+        region.restored = state.entities();
+        records.owed()
+               .forEach((crossing, owed) -> owedBytes.merge(owed.to(), (long) OwnershipCodec.sizeOf(crossing, owed),
+                                                            Long::sum));
+        return region;
+    }
+
+    /**
+     * The last step of the start of a restored region (RDR-027, "B. Reconcile on takeover"): the slots of its new epoch
+     * begin at one, with what it owes, and it runs. The caller puts the residents into its store and tells
+     * {@link RegionStates#started}, under the one lock.
+     * <p>
+     * The steps before this one are not built: that every other region has reported, and what the reports take out,
+     * settle and add. A region that is started without them can have an entity that is also elsewhere, so nothing but a
+     * test may call this until they are.
+     *
+     * @return who is in the region
+     * @throws IllegalStateException the region is not a restored one that waits for its start, or it has a fault
+     */
+    List<RegionState.Resident> start(UUID region, OwnershipMaps maps) {
+        var held = unstarted(region, maps);
+        if (held.fault != null) {
+            throw new IllegalStateException("the region " + region + " does not start: " + held.fault);
+        }
+        held.given.clear();
+        for (var entry : held.owed.entrySet()) {
+            var was = entry.getValue();
+            var now = new HandoverRecords.Owed(was.to(), held.given.merge(was.to(), 1L, Long::sum), was.state(),
+                                               was.dead());
+            owedBytes.merge(was.to(), (long) OwnershipCodec.sizeOf(entry.getKey(), now)
+                                      - OwnershipCodec.sizeOf(entry.getKey(), was), Long::sum);
+            entry.setValue(now);
+        }
+        var residents = held.restored;
+        held.restored = null;
+        held.started = true;
+        return residents;
+    }
+
+    private Region unstarted(UUID region, OwnershipMaps maps) {
+        var held = regions.get(region);
+        if (held == null || held.restored == null
+            || maps.placement().hosting(region).map(now -> now.epoch() != held.epoch).orElse(true)) {
+            throw new IllegalStateException("no restored region " + region + " waits for its start on " + self);
+        }
+        return held;
+    }
+
+    /**
+     * Looks at what a report says against a restored region, and changes none of its lists. A crossing that came from the
+     * region, that no confirmed backup of the reporter's has, and that the reporter has no more, has to be one that the
+     * region's backup still owes. If one is not, the region will not be started: it is logged, {@link #faults} has it,
+     * and it waits until an operator can do something about it, which comes with increment 7.
+     *
+     * @param reporter the region that reports
+     * @param gone     the crossings from the region that the reporter has no confirmed backup of and has no more
+     * @return the first that the region does not owe, or empty
+     */
+    Optional<RecoveryFault.Contradiction> contradiction(UUID region, UUID reporter, Collection<Crossing> gone) {
+        var held = regions.get(region);
+        if (held == null || held.restored == null) {
+            return Optional.empty();
+        }
+        var first = gone.stream().filter(c -> !held.owed.containsKey(c)).sorted().findFirst();
+        first.ifPresent(crossing -> {
+            if (held.fault == null) {
+                held.fault = new RecoveryFault.Contradiction(region, held.epoch, reporter, crossing);
+                log.warn("The region {} does not start: {} got {} from it, has it no more and has no confirmed backup of "
+                         + "it, and the backup of {} does not owe it", region, reporter, crossing, region);
+            }
+        });
+        return first.map(crossing -> new RecoveryFault.Contradiction(region, held.epoch, reporter, crossing));
+    }
+
+    /** The restored regions that will not be started, and why. */
+    public List<RecoveryFault.Contradiction> faults() {
+        return regions.values().stream().map(r -> r.fault).filter(Objects::nonNull).toList();
     }
 
     private static Map<String, Long> numbers(RegionState state) {
@@ -244,7 +383,8 @@ public final class RegionHandovers {
 
     /**
      * Whether the region runs here. Only then are entities born, handed over and accepted in it. One that has never had a
-     * confirmed backup does not run, and in this build neither does one that was taken over with a backup.
+     * confirmed backup does not run until its arrival is applied. One that was taken over with a backup runs from its
+     * start here, and not before.
      */
     public boolean runs(UUID region, OwnershipMaps maps) {
         var held = regions.get(region);
@@ -252,10 +392,12 @@ public final class RegionHandovers {
     }
 
     private static boolean runs(Region region, OwnershipMaps maps) {
-        return maps.placement()
-                   .hosting(region.id)
-                   .map(hosting -> hosting.epoch() == region.epoch && RegionStates.mayRun(hosting))
-                   .orElse(false);
+        return region.restored == null
+               && maps.placement()
+                      .hosting(region.id)
+                      .map(hosting -> hosting.epoch() == region.epoch
+                                      && (region.started ? !hosting.isStopped() : RegionStates.mayRun(hosting)))
+                      .orElse(false);
     }
 
     private Region running(UUID region, OwnershipMaps maps) {
@@ -494,7 +636,8 @@ public final class RegionHandovers {
                     .ifPresent(source -> remembered.computeIfAbsent(source.node(), n -> new TreeSet<>())
                                                    .add(accepted.from()));
             }
-            if (region.base == null) {
+            // Of a region that was taken over, the base is the old one until its host has confirmed a backup of it.
+            if (region.base == null || region.base.epoch() != region.epoch) {
                 continue;
             }
             for (var to : partners(region, maps)) {
@@ -646,7 +789,7 @@ public final class RegionHandovers {
      *
      * @param backup as {@link RegionStates#backup} made it, from stores that have not changed since
      * @throws IllegalStateException a store and the lists do not agree on who is in a region, or the backup has a region
-     *                               of which there are no lists here: one that was taken over with a backup
+     *                               of which there are no lists here, or a restored one that has not started
      */
     public Backup annotate(Backup backup) {
         var annotated = backup.regions().stream().map(state -> {
@@ -656,6 +799,10 @@ public final class RegionHandovers {
                 throw new IllegalStateException(
                 "no lists of the region " + state.region() + " at epoch " + state.epoch() + " on " + self
                 + ": a backup would say that it owes nothing");
+            }
+            if (region.restored != null) {
+                throw new IllegalStateException(
+                "the region " + region.id + " has not started on " + self + ": no backup may have it yet");
             }
             var residents = state.entities().stream().map(e -> {
                 var number = region.numbers.get(e.entityId());

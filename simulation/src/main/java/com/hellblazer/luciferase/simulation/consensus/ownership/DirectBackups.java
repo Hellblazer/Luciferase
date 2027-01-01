@@ -80,9 +80,6 @@ public final class DirectBackups {
     /** So many intervals without an answer, and a keeper is silent. */
     private static final int SILENT_AFTER = 2;
 
-    /** More than a message holds beside its backup. */
-    private static final int ENVELOPE = 64;
-
     private static final Logger log = LoggerFactory.getLogger(DirectBackups.class);
 
     /**
@@ -206,11 +203,11 @@ public final class DirectBackups {
     }
 
     private void measure(Backup backup) {
-        int size = OwnershipCodec.sizeOf(backup);
-        tooBig = size > ONE_CALL - ENVELOPE ? backup.name() : null;
+        int size = OwnershipCodec.sizeOfAnswer(backup);
+        tooBig = size > ONE_CALL ? backup.name() : null;
         if (tooBig != null) {
-            log.warn("Backup {} of {} has {} bytes, and one call takes {}: it is not sent", tooBig, self, size,
-                     ONE_CALL);
+            log.warn("A message that answers with backup {} of {} has {} bytes, and one call takes {}: it is not sent",
+                     tooBig, self, size, ONE_CALL);
         }
     }
 

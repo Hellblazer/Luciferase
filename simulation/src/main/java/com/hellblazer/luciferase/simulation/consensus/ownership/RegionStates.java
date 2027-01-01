@@ -5,11 +5,15 @@ package com.hellblazer.luciferase.simulation.consensus.ownership;
 
 import com.hellblazer.delos.cryptography.Digest;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.TreeMap;
 import java.util.UUID;
 import java.util.function.Function;
@@ -24,9 +28,15 @@ import java.util.function.Function;
  * it receives, and then asks {@link #takeUp}. Between a change that makes this node the host and that answer the region
  * does not run ({@link #has}).
  * <p>
+ * In a direct world a region that was taken over with a backup is not taken up by {@code takeUp}: its lists are restored
+ * and it is started by {@link RegionHandovers}, which says so by {@link #started}. The backups that it is restored from
+ * are fetched and held here.
+ * <p>
  * Not thread-safe.
  */
 public final class RegionStates {
+
+    private static final Logger log = LoggerFactory.getLogger(RegionStates.class);
 
     /** A state to send, and the host to send it to. */
     public record Send(Digest target, RegionState state) {
@@ -43,6 +53,8 @@ public final class RegionStates {
     private final TreeMap<UUID, Long>                 taken    = new TreeMap<>();
     /** Entities that came with the mark that they are to leave the world, and their versions. */
     private final TreeMap<String, Long>               removing = new TreeMap<>();
+    /** By region, the epoch at which its lacking backup has been logged. */
+    private final TreeMap<UUID, Long>                 warned   = new TreeMap<>();
 
     private record Received(long run, RegionState state) {
     }
@@ -61,6 +73,7 @@ public final class RegionStates {
         (run, ofRun) -> copy.backups.computeIfAbsent(node, n -> new TreeMap<>()).put(run, new TreeMap<>(ofRun))));
         copy.taken.putAll(taken);
         copy.removing.putAll(removing);
+        copy.warned.putAll(warned);
         return copy;
     }
 
@@ -225,7 +238,8 @@ public final class RegionStates {
      * The regions that this node can go on with from now, each returned once. The caller puts the entities into its
      * stores, over what these have. One that the maps give to this node in such a region and that is not among them
      * starts from the snapshot in the map, or from the state that the map awaits. One that is
-     * {@link RegionState.Resident#removing} does not run and is to be removed.
+     * {@link RegionState.Resident#removing} does not run and is to be removed. A region of a direct world that waits for
+     * a kept backup is none of these (see the class).
      */
     public List<RegionState> takeUp(OwnershipMaps maps, long run) {
         var ready = new ArrayList<RegionState>();
@@ -233,6 +247,9 @@ public final class RegionStates {
             var now = maps.placement().hosting(region).orElseThrow();
             if (has(region, now)) {
                 continue;
+            }
+            if (maps.kind() == WorldKind.DIRECT && keptBackup(now.awaited())) {
+                continue; // RegionHandovers restores it, and started() takes it
             }
             var state = state(region, now.awaited());
             if (state != null) {
@@ -244,8 +261,73 @@ public final class RegionStates {
                 ready.add(new RegionState(region, now.epoch(), entities));
             }
         }
+        faults(maps, run).forEach(this::warn);
         prune(maps, run);
         return ready;
+    }
+
+    /**
+     * The regions of a direct world that wait for a backup which this node has and which lacks them. The backup is the
+     * confirmed one that the maps name, so it ought to have the region; such a region is not started empty and not run.
+     * It is logged, reported here and left waiting: no stop is asked for it, and an operator's command for it comes with
+     * increment 7.
+     */
+    public List<RecoveryFault.LacksRegion> faults(OwnershipMaps maps, long run) {
+        var faults = new ArrayList<RecoveryFault.LacksRegion>();
+        if (maps.kind() != WorldKind.DIRECT) {
+            return faults; // there a region that the backup lacks goes on from what the maps hold
+        }
+        for (var region : maps.placement().hostedBy(self, run)) {
+            var now = maps.placement().hosting(region).orElseThrow();
+            var wait = now.awaited();
+            if (has(region, now) || !keptBackup(wait)) {
+                continue;
+            }
+            named(wait).filter(b -> b.region(region, wait.epoch()).isEmpty())
+                       .ifPresent(b -> faults.add(new RecoveryFault.LacksRegion(
+                       region, now.epoch(), new BaseName(wait.from(), wait.run(), wait.backup()))));
+        }
+        return faults;
+    }
+
+    /** Once for each region and epoch. */
+    private void warn(RecoveryFault.LacksRegion fault) {
+        if (!Long.valueOf(fault.epoch()).equals(warned.put(fault.region(), fault.epoch()))) {
+            log.warn("The confirmed backup {} lacks the region {}, which this node hosts at epoch {}: it is left waiting",
+                     fault.backup(), fault.region(), fault.epoch());
+        }
+    }
+
+    /** The backup that the wait names, if it has been fetched. */
+    private Optional<Backup> named(Hosting.Wait wait) {
+        return fetched(new BaseName(wait.from(), wait.run(), wait.backup()));
+    }
+
+    /** That backup, if it has been fetched. */
+    Optional<Backup> fetched(BaseName name) {
+        return fetched(name.node(), name.run()).stream().filter(b -> b.name().equals(name.name())).findFirst();
+    }
+
+    private static boolean keptBackup(Hosting.Wait wait) {
+        return wait != null && wait.held() && !wait.isNoBackupYet();
+    }
+
+    /**
+     * A region of a direct world that was taken over with a backup has been started here ({@link RegionHandovers}): from
+     * now on the node has it, its backups hold it and {@link #arrived} says so.
+     *
+     * @throws IllegalStateException the region is not this node's, it waits for no kept backup, or the node has not
+     *                               fetched the one that it waits for, or that one lacks it
+     */
+    public void started(UUID region, OwnershipMaps maps) {
+        var now = maps.placement().hosting(region).orElse(null);
+        var mine = maps.placement().get(region).map(entry -> entry.node().equals(self)).orElse(false);
+        if (!mine || !keptBackup(now.awaited())
+            || named(now.awaited()).flatMap(b -> b.region(region, now.awaited().epoch())).isEmpty()) {
+            throw new IllegalStateException(
+            "the region " + region + " is none that " + self + " can have taken over with a backup that it has");
+        }
+        taken.put(region, now.epoch());
     }
 
     /** What there is for the wait. A region that a closed run's backup does not have goes on from what the maps hold. */
@@ -265,11 +347,7 @@ public final class RegionStates {
         if (wait.backup() == null) {
             return nothing;
         }
-        return fetched(wait.from(), wait.run()).stream()
-                                               .filter(b -> b.name().equals(wait.backup()))
-                                               .findFirst()
-                                               .map(b -> b.region(region, wait.epoch()).orElse(nothing))
-                                               .orElse(null);
+        return named(wait).map(b -> b.region(region, wait.epoch()).orElse(nothing)).orElse(null);
     }
 
     /**

@@ -63,6 +63,10 @@ public final class DirectHarness {
             return handovers;
         }
 
+        public RegionStates states() {
+            return states;
+        }
+
         public long run() {
             return run;
         }
@@ -313,6 +317,20 @@ public final class DirectHarness {
         var wait = node.maps.placement().hosting(region).orElseThrow().awaited();
         var maker = nodes.get(indexOf(wait.from()));
         node.states.receive(maker.own.get(new BaseName(wait.from(), wait.run(), wait.backup())));
+    }
+
+    /** The node restores what it can from the backups that it has fetched. */
+    public List<UUID> restore(int i) {
+        var node = nodes.get(i);
+        return node.handovers.restore(node.maps, node.states::fetched);
+    }
+
+    /** The node starts a restored region: the residents go into its store, and its next backup has the region. */
+    void start(int i, UUID region) {
+        var node = nodes.get(i);
+        node.handovers.start(region, node.maps)
+                      .forEach(e -> node.store(region).put(e.entityId(), e.state()));
+        node.states.started(region, node.maps);
     }
 
     /** The next two nodes after this one. */

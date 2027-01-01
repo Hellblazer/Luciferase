@@ -624,6 +624,7 @@ class DirectHandoversTest {
     void aLaterEpochOfTheSenderForgetsWhatCameUnderAnEarlierOne() {
         var h = withTheSendersRegionTakenOver();
         h.fetch(2, B0);
+        h.node(2).states().started(B0, h.node(2).maps());
         h.confirm(h.backupWithoutLists(2, List.of(0)));
         h.readAll();
         var node = h.node(0);
@@ -939,6 +940,7 @@ class DirectHandoversTest {
         // With the dead node's backup here, the node code makes no backup that has the region without its records. The
         // one below is as it would be once they are restored.
         h.fetch(1, target);
+        h.node(1).states().started(target, h.node(1).maps());
         assertThrows(IllegalStateException.class, () -> h.backup(1, List.of(0, 3)));
         var pending = h.backupWithoutLists(1, List.of(0, 3)); // node 2, a keeper by default, is gone
         assertTrue(pending.backup().region(target, epoch(h, target)).isPresent(), "its backup has the region");
@@ -1128,6 +1130,9 @@ class DirectHandoversTest {
         assertEquals(Optional.empty(), h.backup(2, List.of(1)).backup().region(A0, epoch(h, A0)),
                      "until the backup of the dead node is here, the new host's says nothing of the region");
         h.fetch(2, A0);
+        assertEquals(Optional.empty(), h.backup(2, List.of(1)).backup().region(A0, epoch(h, A0)),
+                     "nor while the region has not been started");
+        h.node(2).states().started(A0, h.node(2).maps()); // as a node would that had started it without its lists
         var refused = assertThrows(IllegalStateException.class, () -> h.backup(2, List.of(1)));
         assertTrue(refused.getMessage().contains(A0.toString()) || refused.getMessage().contains(A1.toString()),
                    refused.getMessage());

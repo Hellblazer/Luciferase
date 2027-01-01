@@ -978,8 +978,11 @@ class DirectRulesTest {
         var taken = OwnershipMaps.restore(takenByB(Checkpoint.parseFrom(maps.checkpoint())).toByteArray(), height,
                                           WorldKind.DIRECT);
         var states = new RegionStates(B);
-        states.receive(new Backup(A, RUN_A, new BackupName(1, 1), List.of(), List.of(), List.of()));
-        assertEquals(List.of(new RegionState(A1, 2, List.of())), states.takeUp(taken, RUN_B));
+        var wait = taken.placement().hosting(A1).orElseThrow().awaited();
+        states.receive(new Backup(A, RUN_A, new BackupName(1, 1),
+                                  List.of(new RegionState(A1, wait.epoch(), List.of())), List.of(), List.of()));
+        assertEquals(List.of(), states.takeUp(taken, RUN_B), "the crossing logic restores it, and starts it");
+        states.started(A1, taken);
         assertEquals(List.of(new RegionArrival(A1, 2)), states.arrived(taken, RUN_B));
 
         var view = new RunRule.NodeView(true, B, taken, Outbox.start(RUN_B), new HandoverStates(B), states, Set.of(),
