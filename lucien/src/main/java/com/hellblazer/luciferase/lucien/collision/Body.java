@@ -52,6 +52,12 @@ final class Body {
     /** By region: the places in the set that have it on one side and another region on the other. */
     private int[][]          bounding;
 
+    /**
+     * How many times as far off as the others about a region a triangle must be before they are told apart by place.
+     * Last places are powers of two, so this is six of them.
+     */
+    private static final double UNEVEN = 64;
+
     /** Triangles {@code from}; {@code shut} says that they are closed by themselves and turned one way. */
     Body(Cells cells, int[] from, boolean shut) {
         this.cells = cells;
@@ -385,13 +391,35 @@ final class Body {
             }
             var w = 1.5 * last[r];
             if (Math.abs(volume[r]) * 2 <= w * faced[r]) {
-                thin[r] = !holds(r, w);
+                thin[r] = !holds(r);
             }
         }
     }
 
-    /** Whether somewhere on a line from a face of the region there is more of it than the rounding. */
-    private boolean holds(int r, double w) {
+    /**
+     * Whether somewhere on a line from a face of the region there is more of it than the rounding. The region is allowed
+     * the rounding of its worst triangle. Where that says no and some triangle about it has corners far off beside the
+     * others, each stretch of line is allowed instead the rounding where it starts and where it ends.
+     */
+    private boolean holds(int r) {
+        return deeper(r, false) || uneven(r) && deeper(r, true);
+    }
+
+    /** Whether a triangle about the region is known far less well than most of them. */
+    private boolean uneven(int r) {
+        var places = new double[bounding[r].length];
+        for (var z = 0; z < places.length; z++) {
+            for (var q : cells.tri[set[bounding[r][z]]]) {
+                for (var x : cells.corners.at(q)) {
+                    places[z] = Math.max(places[z], Cells.ulp(x));
+                }
+            }
+        }
+        Arrays.sort(places);
+        return places.length > 0 && places[places.length - 1] > UNEVEN * places[places.length / 4];
+    }
+
+    private boolean deeper(int r, boolean byPlace) {
         for (var x : bounding[r]) {
             var p = sampleOf(set[x]);
             var n = cells.normal(set[x]);
@@ -408,7 +436,8 @@ final class Body {
                     }
                     var into = (front[y] == r ? crossing.sign() : 0) - (back[y] == r ? crossing.sign() : 0);
                     if (into != 0) {
-                        hits.add(new double[] { crossing.depth(), into });
+                        var w = byPlace ? roundingAt(j, p, n, crossing.depth()) : last[r];
+                        hits.add(new double[] { crossing.depth(), into, w });
                     }
                 }
             }
@@ -416,12 +445,40 @@ final class Body {
             var sum = 0.0;
             for (var h = 0; h + 1 < hits.size(); h++) {
                 sum += hits.get(h)[1];
+                var w = 1.5 * Math.max(hits.get(h)[2], hits.get(h + 1)[2]);
                 if (sum != 0 && hits.get(h + 1)[0] - hits.get(h)[0] > w) {
                     return true;
                 }
             }
         }
         return false;
+    }
+
+    /**
+     * How far off surface triangle {@code j} may be, across itself, where the line from p along d crosses it: the
+     * rounding of its corners, each by how near the crossing is to it. A corner far off is known far less well than the
+     * others, and says little about a place next to them.
+     */
+    private double roundingAt(int j, double[] p, double[] d, double depth) {
+        var t = surface[j];
+        double[] at = { p[0] + depth * d[0], p[1] + depth * d[1], p[2] + depth * d[2] };
+        var a = Tris.nearest(at, t);
+        int b = (a + 3) % 9, c = (a + 6) % 9;
+        double[] u = { t[b] - t[a], t[b + 1] - t[a + 1], t[b + 2] - t[a + 2] };
+        double[] v = { t[c] - t[a], t[c + 1] - t[a + 1], t[c + 2] - t[a + 2] };
+        double[] q = { at[0] - t[a], at[1] - t[a + 1], at[2] - t[a + 2] };
+        var n = Tris.cross(u, v);
+        var nn = Tris.dot(n, n);
+        var ofB = Math.max(0, Math.min(1, Tris.dot(Tris.cross(q, v), n) / nn));
+        var ofC = Math.max(0, Math.min(1, Tris.dot(Tris.cross(u, q), n) / nn));
+        var ofA = Math.max(0, 1 - ofB - ofC);
+        var length = Math.sqrt(nn);
+        var w = 1e-12 * Math.max(Math.abs(q[0]), Math.max(Math.abs(q[1]), Math.abs(q[2])));
+        for (var k = 0; k < 3; k++) {
+            w += Math.abs(n[k]) / length * (ofA * Cells.ulp(t[a + k]) + ofB * Cells.ulp(t[b + k])
+                                            + ofC * Cells.ulp(t[c + k]));
+        }
+        return w;
     }
 
     // ---- which are solid

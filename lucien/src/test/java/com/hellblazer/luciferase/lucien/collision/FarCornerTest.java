@@ -1,0 +1,279 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+package com.hellblazer.luciferase.lucien.collision;
+
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+
+import javax.vecmath.Point3d;
+import javax.vecmath.Point3f;
+import java.math.BigDecimal;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Random;
+import java.util.concurrent.TimeUnit;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+/**
+ * A ball, or a cube, with one corner pulled out along its own direction, by factors up to the end of floats. It stays a
+ * simple closed surface, and what is inside it is held to a parity cast worked out exactly.
+ */
+@Timeout(value = 60, unit = TimeUnit.SECONDS, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+class FarCornerTest {
+
+    private static final int STACKS = 12;
+    private static final int SLICES = 20;
+
+    /** A cast from a place to a triangle's crossing is worked out from its near corners, not lost in its far one. */
+    @Test
+    void aRayCrossesATriangleWithAFarCornerWhereItDoes() {
+        var random = new Random(8);
+        for (var size : new double[] { 1e9, 1e12, 1e15, 1e20, 1e30 }) {
+            var wrongAlongX = 0;
+            var wrongOnALine = 0;
+            for (var i = 0; i < 2000; i++) {
+                var t = new double[9];
+                for (var corner = 0; corner < 3; corner++) {
+                    for (var k = 0; k < 3; k++) {
+                        t[3 * corner + k] = (float) (corner == 0 ? size * (2 * random.nextDouble() - 1)
+                                                                 : 100 * random.nextDouble() - 50);
+                    }
+                }
+                // a place a little off a point of the triangle near its near side, along x
+                double u = .45 * random.nextDouble() + .02, w = .45 * random.nextDouble() + .02;
+                var p = new double[3];
+                for (var k = 0; k < 3; k++) {
+                    p[k] = t[3 + k] + u * (t[6 + k] - t[3 + k]) + w * 1e-3 * (t[k] - t[3 + k]) / size * 50;
+                }
+                p[0] += random.nextBoolean() ? .5 : -.5;
+                var turned = turned(t, i);
+                var truth = crossesAlongX(decimals(turned), p);
+                if (Tris.crossingAlongX(turned, p) != truth) {
+                    wrongAlongX++;
+                }
+                var on = Tris.crossing(turned, p, new double[] { 1, 0, 0 });
+                if ((on != null && on.depth() > 0 ? on.sign() : 0) != truth) {
+                    wrongOnALine++;
+                }
+            }
+            assertThat(wrongAlongX).as("crossings along x, far corner at %s", size).isZero();
+            assertThat(wrongOnALine).as("crossings of a line, far corner at %s", size).isZero();
+        }
+    }
+
+    /**
+     * The solid is still there and no bigger, at the origin and far from it, where a corner's last place is 1/16. Three
+     * things lost it: one allowance for rounding for a whole body, taken from its worst triangle; a triangle taken as
+     * flat for being thin beside its length; and casts worked out from a far corner.
+     */
+    @Test
+    void aBallWithOneCornerFarOffKeepsItsInside() {
+        var random = new Random(4);
+        var corners = (STACKS - 1) * SLICES + 2;
+        var chosen = new int[] { 0, 2 + random.nextInt(corners - 2), 2 + random.nextInt(corners - 2),
+                                 2 + random.nextInt(corners - 2) };
+        for (var centre : new float[] { 0, 1e6f }) {
+            for (var factor : new double[] { 3e7, 1e8, 1e11, 1e13, 1e17, 1e30 }) {
+                var wrong = 0;
+                var held = 0;
+                for (var which : chosen) {
+                    var counted = held(ball(which, factor, centre), centre);
+                    held += counted[0];
+                    wrong += counted[1];
+                }
+                assertThat(held).as("places inside, factor %s about %s", factor, centre).isGreaterThan(40);
+                assertThat(wrong).as("places read wrong, factor %s about %s", factor, centre).isZero();
+            }
+        }
+    }
+
+    /** Twelve triangles, of which as many as half run out to the far corner. */
+    @Test
+    void aCubeWithOneCornerFarOffKeepsItsInside() {
+        for (var factor : new double[] { 1e8, 1e13, 1e30 }) {
+            for (var which = 0; which < 8; which++) {
+                var counted = held(cube(which, factor), 0);
+                assertThat(counted[0]).as("places inside, corner %s at %s", which, factor).isGreaterThan(10);
+                assertThat(counted[1]).as("places read wrong, corner %s at %s", which, factor).isZero();
+            }
+        }
+    }
+
+    /**
+     * A tilted square and, from a far corner in the same plane, a cone to its rim: all of it one flat thing, out of the
+     * plane by no more than its corners are rounded. The finer test, which this far corner sends it to, finds no depth
+     * in it either.
+     */
+    @Test
+    void aFlatThingWithOneCornerFarOffHoldsNothing() {
+        for (var far : new double[] { 1e4, 1e7, 1e10 }) {
+            var at = new ArrayList<Point3f>();
+            var n = 4;
+            for (var i = 0; i <= n; i++) {
+                for (var j = 0; j <= n; j++) {
+                    at.add(onThePlane(i * 2.5, j * 2.5));
+                }
+            }
+            at.add(onThePlane(far, 1.3 * far));
+            var apex = at.size() - 1;
+            var data = new TriangleMeshData();
+            at.forEach(data::addVertex);
+            for (var i = 0; i < n; i++) {
+                for (var j = 0; j < n; j++) {
+                    var a = i * (n + 1) + j;
+                    data.addTriangle(a, a + n + 1, a + n + 2);
+                    data.addTriangle(a, a + n + 2, a + 1);
+                }
+            }
+            for (var i = 0; i < n; i++) {
+                data.addTriangle(apex, (i + 1) * (n + 1), i * (n + 1));
+                data.addTriangle(apex, i * (n + 1) + n, (i + 1) * (n + 1) + n);
+                data.addTriangle(apex, i, i + 1);
+                data.addTriangle(apex, n * (n + 1) + i + 1, n * (n + 1) + i);
+            }
+            var solids = MeshSolids.of(data);
+            assertThat(solids.fallback()).isEqualTo(MeshSolids.Fallback.NONE);
+            assertThat(solids.solids()).as("far corner at %s", far).isZero();
+        }
+    }
+
+    private static Point3f onThePlane(double x, double y) {
+        return new Point3f((float) x, (float) y, (float) (.3 * x + .7 * y + 1));
+    }
+
+    /** Of sixty places about the centre, how many are inside the mesh, and how many of all are read wrong. */
+    private static int[] held(TriangleMeshData data, float centre) {
+        var faces = new ArrayList<BigDecimal[][]>();
+        for (var face : data.getTriangles()) {
+            faces.add(new BigDecimal[][] { decimals(data.getVertex(face.v0)), decimals(data.getVertex(face.v1)),
+                                           decimals(data.getVertex(face.v2)) });
+        }
+        var solids = MeshSolids.of(data);
+        assertThat(solids.fallback()).isEqualTo(MeshSolids.Fallback.NONE);
+        var places = new Random(11);
+        var held = 0;
+        var wrong = 0;
+        for (var i = 0; i < 60; i++) {
+            var p = new double[] { centre + 90 * places.nextDouble() - 45, centre + 90 * places.nextDouble() - 45,
+                                   centre + 90 * places.nextDouble() - 45 };
+            var count = 0;
+            for (var face : faces) {
+                count += Math.abs(crossesAlongX(face, p));
+            }
+            var truth = count % 2 == 1;
+            if (truth) {
+                held++;
+            }
+            if (solids.inside(new Point3d(p[0], p[1], p[2])) != truth) {
+                wrong++;
+            }
+        }
+        return new int[] { held, wrong };
+    }
+
+    private static TriangleMeshData ball(int which, double factor, float centre) {
+        var at = new ArrayList<Point3f>();
+        at.add(new Point3f(0, 0, 50));
+        at.add(new Point3f(0, 0, -50));
+        for (var j = 1; j < STACKS; j++) {
+            var down = Math.PI * j / STACKS;
+            for (var i = 0; i < SLICES; i++) {
+                var round = 2 * Math.PI * i / SLICES;
+                at.add(new Point3f((float) (50 * Math.sin(down) * Math.cos(round)),
+                                   (float) (50 * Math.sin(down) * Math.sin(round)), (float) (50 * Math.cos(down))));
+            }
+        }
+        var faces = new ArrayList<int[]>();
+        for (var i = 0; i < SLICES; i++) {
+            var next = (i + 1) % SLICES;
+            faces.add(new int[] { 0, 2 + i, 2 + next });
+            faces.add(new int[] { 1, 2 + (STACKS - 2) * SLICES + next, 2 + (STACKS - 2) * SLICES + i });
+            for (var j = 0; j < STACKS - 2; j++) {
+                int a = 2 + j * SLICES + i, b = 2 + j * SLICES + next;
+                faces.add(new int[] { a, a + SLICES, b + SLICES });
+                faces.add(new int[] { a, b + SLICES, b });
+            }
+        }
+        return mesh(at, faces, which, factor, centre);
+    }
+
+    private static TriangleMeshData cube(int which, double factor) {
+        var at = new ArrayList<Point3f>();
+        for (var i = 0; i < 8; i++) {
+            at.add(new Point3f((i & 1) == 0 ? -40 : 40, (i & 2) == 0 ? -40 : 40, (i & 4) == 0 ? -40 : 40));
+        }
+        var faces = new ArrayList<int[]>();
+        for (var q : new int[][] { { 0, 2, 3, 1 }, { 4, 5, 7, 6 }, { 0, 1, 5, 4 }, { 2, 6, 7, 3 }, { 0, 4, 6, 2 },
+                                   { 1, 3, 7, 5 } }) {
+            faces.add(new int[] { q[0], q[1], q[2] });
+            faces.add(new int[] { q[0], q[2], q[3] });
+        }
+        return mesh(at, faces, which, factor, 0);
+    }
+
+    /** The mesh about {@code centre}, its corner {@code which} first pulled out by {@code factor}. */
+    private static TriangleMeshData mesh(List<Point3f> at, List<int[]> faces, int which, double factor, float centre) {
+        at.get(which).scale((float) factor);
+        var data = new TriangleMeshData();
+        for (var p : at) {
+            data.addVertex(new Point3f(p.x + centre, p.y + centre, p.z + centre));
+        }
+        faces.forEach(f -> data.addTriangle(f[0], f[1], f[2]));
+        return data;
+    }
+
+    private static double[] turned(double[] t, int i) {
+        var order = new int[][] { { 0, 1, 2 }, { 1, 2, 0 }, { 2, 0, 1 }, { 0, 2, 1 }, { 2, 1, 0 }, { 1, 0, 2 } }[i % 6];
+        var turned = new double[9];
+        for (var corner = 0; corner < 3; corner++) {
+            System.arraycopy(t, 3 * order[corner], turned, 3 * corner, 3);
+        }
+        return turned;
+    }
+
+    private static BigDecimal[] decimals(Point3f p) {
+        return new BigDecimal[] { new BigDecimal(p.x), new BigDecimal(p.y), new BigDecimal(p.z) };
+    }
+
+    private static BigDecimal[][] decimals(double[] t) {
+        var corners = new ArrayList<BigDecimal[]>(3);
+        for (var c = 0; c < 3; c++) {
+            corners.add(new BigDecimal[] { new BigDecimal(t[3 * c]), new BigDecimal(t[3 * c + 1]),
+                                           new BigDecimal(t[3 * c + 2]) });
+        }
+        return corners.toArray(BigDecimal[][]::new);
+    }
+
+    /**
+     * 1 or -1 as the triangle faces along or against +x where the ray from p crosses it, else 0. The places the tests
+     * take are on no side's line, seen along x.
+     */
+    private static int crossesAlongX(BigDecimal[][] t, double[] point) {
+        var p = new BigDecimal[] { new BigDecimal(point[0]), new BigDecimal(point[1]), new BigDecimal(point[2]) };
+        var sides = new ArrayList<Integer>(3);
+        for (var e = 0; e < 3; e++) {
+            var a = t[e];
+            var b = t[(e + 1) % 3];
+            sides.add(a[1].subtract(p[1]).multiply(b[2].subtract(p[2]))
+                          .compareTo(a[2].subtract(p[2]).multiply(b[1].subtract(p[1]))));
+        }
+        var s = Integer.signum(sides.get(0));
+        if (s == 0 || Integer.signum(sides.get(1)) != s || Integer.signum(sides.get(2)) != s) {
+            return 0;
+        }
+        var u = new BigDecimal[3];
+        var w = new BigDecimal[3];
+        var q = new BigDecimal[3];
+        for (var k = 0; k < 3; k++) {
+            u[k] = t[1][k].subtract(t[0][k]);
+            w[k] = t[2][k].subtract(t[0][k]);
+            q[k] = p[k].subtract(t[0][k]);
+        }
+        var nx = u[1].multiply(w[2]).subtract(u[2].multiply(w[1]));
+        var ny = u[2].multiply(w[0]).subtract(u[0].multiply(w[2]));
+        var nz = u[0].multiply(w[1]).subtract(u[1].multiply(w[0]));
+        var off = nx.multiply(q[0]).add(ny.multiply(q[1])).add(nz.multiply(q[2]));
+        // the crossing is ahead of p when p is on the side of the plane that the ray leaves
+        return off.signum() * nx.signum() < 0 ? s : 0;
+    }
+}

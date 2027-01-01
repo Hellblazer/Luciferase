@@ -33,6 +33,12 @@ final class Cells {
 
     /** How far off a side, in tolerances, a corner may lie and cut it. */
     private static final double CUT   = 1.25;
+    /**
+     * How many last places of its corners a triangle flat beside its length may still stand clear of a line. One whose
+     * corners are of like size is never flat beside its length and this far clear: that takes corners that differ in
+     * size some million times.
+     */
+    private static final double FLAT  = 8;
     private static final int    DEPTH = 40;
 
     final Budget                           budget;
@@ -184,7 +190,20 @@ final class Cells {
     private boolean isFlat(int[] c) {
         var k = longest(c);
         var front = Tris.front(corners.at(c[0]), corners.at(c[1]), corners.at(c[2]));
-        return Tris.length(front) <= 1e-13 * Tris.distance2(corners.at(c[k]), corners.at(c[(k + 1) % 3]));
+        if (Tris.length(front) > 1e-13 * Tris.distance2(corners.at(c[k]), corners.at(c[(k + 1) % 3]))) {
+            return false;
+        }
+        // flat beside its length; but a triangle with a corner very far off can be that and still stand well clear of a
+        // line beside the corners it has close together, which are known far more closely than it is long
+        double[] p = corners.at(c[(k + 2) % 3]), a = corners.at(c[k]), b = corners.at(c[(k + 1) % 3]);
+        var side = Tris.minus(b, a);
+        var s = Math.max(0, Math.min(1, Tris.dot(Tris.minus(p, a), side) / Tris.dot(side, side)));
+        var height = Tris.length(Tris.front(p, a, b)) / Tris.length(side);
+        var known = 0.0;
+        for (var x = 0; x < 3; x++) {
+            known += ulp(p[x]) + (1 - s) * ulp(a[x]) + s * ulp(b[x]);
+        }
+        return !(height > FLAT * known);
     }
 
     /** The last place of a coordinate as the mesh has it. */

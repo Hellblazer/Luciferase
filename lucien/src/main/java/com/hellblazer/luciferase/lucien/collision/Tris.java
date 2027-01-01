@@ -87,8 +87,7 @@ final class Tris {
      * or next to none, has its sides only.
      */
     static void closest(double[] p, double[] t, double[] out) {
-        double d0 = squared(p, t, 0), d1 = squared(p, t, 3), d2 = squared(p, t, 6);
-        var a = d0 <= d1 ? (d0 <= d2 ? 0 : 6) : (d1 <= d2 ? 3 : 6);
+        var a = nearest(p, t);
         int b = (a + 3) % 9, c = (a + 6) % 9;
         double ux = t[b] - t[a], uy = t[b + 1] - t[a + 1], uz = t[b + 2] - t[a + 2];
         double wx = t[c] - t[a], wy = t[c + 1] - t[a + 1], wz = t[c + 2] - t[a + 2];
@@ -118,6 +117,15 @@ final class Tris {
             var bNearer = squared(p, t, b) <= squared(p, t, c);
             side(p, t, bNearer ? b : c, bNearer ? c : b, best, out);
         }
+    }
+
+    /**
+     * Where the corner nearest p starts. A plane worked out from it, with its sides taken in the order they have, is not
+     * lost in the coordinates of a corner far off.
+     */
+    static int nearest(double[] p, double[] t) {
+        double d0 = squared(p, t, 0), d1 = squared(p, t, 3), d2 = squared(p, t, 6);
+        return d0 <= d1 ? (d0 <= d2 ? 0 : 6) : (d1 <= d2 ? 3 : 6);
     }
 
     /** The squared distance from p to the corner that starts at {@code a}. */
@@ -160,13 +168,15 @@ final class Tris {
         if (sideSeenAlongX(t, 3, 6, p) != s || sideSeenAlongX(t, 6, 0, p) != s) {
             return 0;
         }
-        var nx = (t[4] - t[1]) * (t[8] - t[2]) - (t[5] - t[2]) * (t[7] - t[1]);
+        var a = nearest(p, t);
+        int b = (a + 3) % 9, c = (a + 6) % 9;
+        var nx = (t[b + 1] - t[a + 1]) * (t[c + 2] - t[a + 2]) - (t[b + 2] - t[a + 2]) * (t[c + 1] - t[a + 1]);
         if (nx == 0) {
             return 0;
         }
-        var ny = (t[5] - t[2]) * (t[6] - t[0]) - (t[3] - t[0]) * (t[8] - t[2]);
-        var nz = (t[3] - t[0]) * (t[7] - t[1]) - (t[4] - t[1]) * (t[6] - t[0]);
-        var x = t[0] - (ny * (p[1] - t[1]) + nz * (p[2] - t[2])) / nx;
+        var ny = (t[b + 2] - t[a + 2]) * (t[c] - t[a]) - (t[b] - t[a]) * (t[c + 2] - t[a + 2]);
+        var nz = (t[b] - t[a]) * (t[c + 1] - t[a + 1]) - (t[b + 1] - t[a + 1]) * (t[c] - t[a]);
+        var x = t[a] - (ny * (p[1] - t[a + 1]) + nz * (p[2] - t[a + 2])) / nx;
         return x > p[0] ? s : 0;
     }
 
@@ -205,9 +215,11 @@ final class Tris {
         if (passes(t, 3, 6, p, d) != s || passes(t, 6, 0, p, d) != s) {
             return null;
         }
-        double[] a = { t[0] - p[0], t[1] - p[1], t[2] - p[2] };
-        double[] u = { t[3] - t[0], t[4] - t[1], t[5] - t[2] };
-        double[] v = { t[6] - t[0], t[7] - t[1], t[8] - t[2] };
+        var o = nearest(p, t);
+        int b = (o + 3) % 9, c = (o + 6) % 9;
+        double[] a = { t[o] - p[0], t[o + 1] - p[1], t[o + 2] - p[2] };
+        double[] u = { t[b] - t[o], t[b + 1] - t[o + 1], t[b + 2] - t[o + 2] };
+        double[] v = { t[c] - t[o], t[c + 1] - t[o + 1], t[c + 2] - t[o + 2] };
         var n = cross(u, v);
         var along = dot(n, d);
         return along == 0 ? null : new Crossing(s, dot(n, a) / along);
