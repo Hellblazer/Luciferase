@@ -442,16 +442,18 @@ public final class OwnershipCodec {
     }
 
     private static SlotsRecord slots(Slots slots) {
-        return SlotsRecord.newBuilder()
-                          .setEpoch(slots.epoch())
-                          .setUpTo(slots.upTo())
-                          .addAllBeyond(slots.beyond())
-                          .build();
+        var record = SlotsRecord.newBuilder().setEpoch(slots.epoch()).setUpTo(slots.upTo());
+        slots.beyond()
+             .forEach((first, last) -> record.addBeyond(SlotRunRecord.newBuilder().setFirst(first).setLast(last)));
+        return record.build();
     }
 
     private static Slots slots(SlotsRecord record) {
-        var beyond = new TreeSet<Long>(record.getBeyondList());
-        require(beyond.size() == record.getBeyondCount(), "a slot twice");
+        var beyond = new TreeMap<Long, Long>();
+        for (var run : record.getBeyondList()) {
+            require(beyond.isEmpty() || run.getFirst() > beyond.lastKey(), "runs of slots out of order");
+            beyond.put(run.getFirst(), run.getLast());
+        }
         return new Slots(record.getEpoch(), record.getUpTo(), beyond);
     }
 

@@ -25,15 +25,30 @@ import java.util.function.Function;
  * <p>
  * <b>One lock.</b> The stores and these lists change together. A caller takes an entity out of its store and calls
  * {@link #handOver}, or calls {@link #take(Digest, Handover, OwnershipMaps)} and puts the state into its store, under one
- * lock, and reads the stores for a backup and calls {@link #annotate} under the same. So no backup has an entity both as
- * a resident and as owed, and none misses one that is on its way.
+ * lock, and reads the stores for a backup and calls {@link #annotate} under the same. {@link #born} and {@link #remove}
+ * are called under it too, with the store changed in the same hold. So no backup has an entity both as a resident and as
+ * owed, and none misses one that is on its way.
  * <p>
  * <b>No clock.</b> Nothing here repeats by itself, and nothing here knows of time. The caller asks for {@link #handovers}
  * and {@link #summaries} from time to time, and each call gives all that is owed and all there is to say, to the hosts
  * that the maps name then. A node has to drive that from a clock that goes on while the simulated time stands: a receiver
  * that is behind refuses, and a source that repeats only as its simulated time advances would then wait for it for ever.
  * <p>
- * Of a region that the node has taken over with a backup nothing is done here yet: it does not run ({@link #runs}).
+ * Of a region that the node has taken over with a backup nothing is done here yet: it does not run ({@link #runs}), and
+ * {@link #annotate} refuses a backup that has it, since that backup would say that the region owes nothing. The records
+ * of its last backup have to be restored here before the node makes its first.
+ * <p>
+ * Open with the model's author, for the increments that restore a region and that run this in a node:
+ * <ul>
+ * <li>A receiver accepts without bound, and the limit counts only what is owed, so a backup can grow past the 4 MiB that a
+ * message may have.</li>
+ * <li>An arrival that was accepted, and a death noted with it, are remembered for ever if the sender never confirms a
+ * backup again.</li>
+ * <li>A removal has no route to another node: {@link #remove} names the region that the entity is owed to, and nothing
+ * takes the removal there.</li>
+ * <li>A handover to a region whose host is evicted is taken, and counts against the node's limit until a new host settles
+ * it.</li>
+ * </ul>
  * <p>
  * The caller tells it of each applied batch ({@link #applied}). Not thread-safe.
  */
@@ -499,7 +514,8 @@ public final class RegionHandovers {
 
     private void take(Summary summary, OwnershipMaps maps) {
         var region = regions.get(summary.to());
-        if (region == null || !runs(region, maps)) {
+        // One of a region that is placed nowhere is not kept: a sender may name any number of them.
+        if (region == null || !runs(region, maps) || maps.placement().get(summary.from()).isEmpty()) {
             return;
         }
         var base = maps.base(summary.from());
@@ -554,13 +570,17 @@ public final class RegionHandovers {
      * The node's backup with what this class has of each of its regions: the number of each resident and the lists.
      *
      * @param backup as {@link RegionStates#backup} made it, from stores that have not changed since
-     * @throws IllegalStateException a store and the lists do not agree on who is in a region
+     * @throws IllegalStateException a store and the lists do not agree on who is in a region, or the backup has a region
+     *                               of which there are no lists here: one that was taken over with a backup
      */
     public Backup annotate(Backup backup) {
         var annotated = backup.regions().stream().map(state -> {
             var region = regions.get(state.region());
+            // Every region of a backup is hosted here, and applied() has lists for each that never had a backup.
             if (region == null || region.epoch != state.epoch()) {
-                return state;
+                throw new IllegalStateException(
+                "no lists of the region " + state.region() + " at epoch " + state.epoch() + " on " + self
+                + ": a backup would say that it owes nothing");
             }
             var residents = state.entities().stream().map(e -> {
                 var number = region.numbers.get(e.entityId());
@@ -579,6 +599,11 @@ public final class RegionHandovers {
         }).toList();
         return new Backup(backup.node(), backup.run(), backup.name(), annotated, backup.given(), backup.states(),
                           backup.bases());
+    }
+
+    /** How many summaries are ahead of the log here and wait for it. */
+    int waiting() {
+        return early.size();
     }
 
     HandoverRecords records(UUID region) {

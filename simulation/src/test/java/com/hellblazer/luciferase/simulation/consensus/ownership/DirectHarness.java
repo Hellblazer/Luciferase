@@ -292,6 +292,17 @@ public final class DirectHarness {
 
     // Backups.
 
+    /**
+     * The node that a takeover gave the region gets the backup that the region waits for, through the entry that a node
+     * takes a fetched backup by. Here it comes from the node that made it, which still has it.
+     */
+    public void fetch(int i, UUID region) {
+        var node = nodes.get(i);
+        var wait = node.maps.placement().hosting(region).orElseThrow().awaited();
+        var maker = nodes.get(indexOf(wait.from()));
+        node.states.receive(maker.own.get(new BaseName(wait.from(), wait.run(), wait.backup())));
+    }
+
     /** The next two nodes after this one. */
     public List<Integer> keepers(int i) {
         return List.of((i + 1) % nodes.size(), (i + 2) % nodes.size());
@@ -299,6 +310,15 @@ public final class DirectHarness {
 
     /** A backup of all that the node has, as at one instant: its stores and its handovers. */
     public Pending backup(int i, List<Integer> keepers) {
+        return backup(i, keepers, true);
+    }
+
+    /** One with nothing of the handovers, which the node code refuses to make of a region that it has taken over. */
+    Pending backupWithoutLists(int i, List<Integer> keepers) {
+        return backup(i, keepers, false);
+    }
+
+    private Pending backup(int i, List<Integer> keepers, boolean annotated) {
         var node = nodes.get(i);
         node.states.takeUp(node.maps, node.run);
         var backup = node.states.backup(++node.tick, node.maps, node.run,
@@ -308,7 +328,9 @@ public final class DirectHarness {
                                                       .map(e -> new RegionState.Resident(e.getKey(), 0, e.getValue(),
                                                                                          false))
                                                       .toList(), new HandoverStates(node.self));
-        backup = node.handovers.annotate(backup);
+        if (annotated) {
+            backup = node.handovers.annotate(backup);
+        }
         backup = (Backup) wire(backup);
         node.own.put(new BaseName(node.self, node.run, backup.name()), backup);
         return new Pending(i, backup, keepers);

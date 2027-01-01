@@ -9,9 +9,12 @@ import org.junit.jupiter.api.Timeout;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalLong;
+import java.util.Random;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.UUID;
 
@@ -153,6 +156,9 @@ class DirectHandoversTest {
                                   .refused()));
         var refused = h.handOver(A0, "a", B0);
         assertEquals(Refused.TARGET_WITHOUT_BACKUP, refused.refused());
+        var node = h.host(A0);
+        assertEquals(Optional.of(Refused.NOT_HERE),
+                     node.handovers().mayHandOver(A0, "a", null, A1, node.maps()), "with no state");
         assertEquals(state("one"), h.host(A0).store(A0).get("a"), "a refused one stays");
         assertEquals(0, owed(h, A0));
     }
@@ -271,14 +277,14 @@ class DirectHandoversTest {
         var handover = go(h, A0, "a", B0);
         h.confirmed(1);
         var latest = h.node(1).maps().base(B0).orElseThrow().backup();
-        var claim = new Slots(epoch(h, A0), 1, new TreeSet<>());
+        var claim = new Slots(epoch(h, A0), 1, new TreeMap<>());
         var outdated = summary(before, B0, epoch(h, B0), A0, claim);
         h.node(0).handovers().take(h.node(1).self(), outdated, h.node(0).maps());
         assertEquals(1, owed(h, A0));
         var wrongEpoch = summary(latest, B0, epoch(h, B0) + 1, A0, claim);
         h.node(0).handovers().take(h.node(1).self(), wrongEpoch, h.node(0).maps());
         assertEquals(1, owed(h, A0));
-        var ofAnotherEpoch = new Slots(epoch(h, A0) + 1, 1, new TreeSet<>());
+        var ofAnotherEpoch = new Slots(epoch(h, A0) + 1, 1, new TreeMap<>());
         h.node(0)
          .handovers()
          .take(h.node(1).self(), summary(latest, B0, epoch(h, B0), A0, ofAnotherEpoch), h.node(0).maps());
@@ -380,6 +386,23 @@ class DirectHandoversTest {
         assertTrue(h.host(B0).store(B0).isEmpty());
     }
 
+    @Test
+    void aLaterEpochOfTheSenderForgetsWhatCameUnderAnEarlierOne() {
+        var h = world();
+        h.born(B0, "x", "one");
+        assertEquals(ACCEPTED, take(h, go(h, B0, "x", A0)));
+        var before = epoch(h, B0);
+        h.evict(1);
+        h.takeOver(1, 2);
+        h.readAll();
+        var node = h.node(0);
+        var base = node.maps().base(B0).orElseThrow().backup();
+        assertEquals(1, remembered(h, A0));
+        // Crafted: the new host of B0 says nothing of its own yet. Under the new epoch it has given no slot.
+        node.handovers().take(h.node(1).self(), summary(base, B0, before + 1, A0, null), node.maps());
+        assertEquals(0, remembered(h, A0));
+    }
+
     // Refusals
 
     @Test
@@ -408,6 +431,56 @@ class DirectHandoversTest {
         var message = new Handovers(List.of(go(h, A0, "a", B0)));
         var ofAnother = OwnershipCodec.encodeMessage(message, new UUID(8, 8));
         assertThrows(IllegalArgumentException.class, () -> OwnershipCodec.decodeMessage(ofAnother, WORLD));
+    }
+
+    // Numbers that a message names
+
+    /**
+     * B0 has a summary of A0's that says that A0 has given it {@code given} slots and still owes the first. What that
+     * closes costs no more than what stays open, in memory and in the backup.
+     */
+    private static void closesWithoutCost(long given) {
+        var h = world();
+        h.born(A0, "a", "one");
+        var lost = go(h, A0, "a", B0);
+        var base = h.node(1).maps().base(A0).orElseThrow().backup();
+        var closing = new Summaries(List.of(new Summary(base, A0, epoch(h, A0), B0, given, new TreeSet<>(Set.of(1L)),
+                                                        new TreeSet<>(Set.of(lost.crossing())), null,
+                                                        new TreeSet<>())), new TreeSet<>());
+        h.node(1).handovers().take(h.node(0).self(), closing, h.node(1).maps());
+        assertEquals(KNOWN, take(h, new Handover(A0, epoch(h, A0), B0, 2, new Crossing("b", 1), state("one"), false)));
+        assertEquals(KNOWN,
+                     take(h, new Handover(A0, epoch(h, A0), B0, given, new Crossing("c", 1), state("one"), false)));
+        assertEquals(new Slots(epoch(h, A0), 0, new TreeMap<>(Map.of(2L, given))), records(h, B0).got().get(A0),
+                     "all but the first, as one run");
+        var size = bytes(h.backup(1).backup()).length;
+        assertTrue(size < 2000, "the backup has " + size + " bytes");
+        assertEquals(ACCEPTED, take(h, lost), "what is owed stays open");
+    }
+
+    @Test
+    void closingFourMillionSlotsCostsNothing() {
+        closesWithoutCost(4_000_000);
+    }
+
+    @Test
+    void closingUpToTheHighestSlotCostsNothing() {
+        closesWithoutCost(Long.MAX_VALUE);
+    }
+
+    @Test
+    void aSummaryFromNoPlacedRegionIsNotKept() {
+        var h = world();
+        var node = h.node(0);
+        var ahead = new BaseName(h.node(1).self(), h.node(1).run(), new BackupName(1_000, 1_000));
+        var random = new Random(27);
+        for (int i = 0; i < 100; i++) {
+            var from = new UUID(random.nextLong(), random.nextLong());
+            node.handovers().take(h.node(1).self(), summary(ahead, from, 1, A0, null), node.maps());
+        }
+        assertEquals(0, node.handovers().waiting());
+        node.handovers().take(h.node(1).self(), summary(ahead, B0, epoch(h, B0), A0, null), node.maps());
+        assertEquals(1, node.handovers().waiting(), "one of a region that is placed waits for its entry");
     }
 
     // The limit in bytes
@@ -551,7 +624,13 @@ class DirectHandoversTest {
         var h = withAStoppedRegion(1 << 20);
         var target = region(2);
         lose(h);
-        h.confirmAndArrive(h.backup(1, List.of(0, 3)), target); // node 2, a keeper by default, is gone
+        // With the dead node's backup here, the node code makes no backup that has the region without its records. The
+        // one below is as it would be once they are restored.
+        h.fetch(1, target);
+        assertThrows(IllegalStateException.class, () -> h.backup(1, List.of(0, 3)));
+        var pending = h.backupWithoutLists(1, List.of(0, 3)); // node 2, a keeper by default, is gone
+        assertTrue(pending.backup().region(target, epoch(h, target)).isPresent(), "its backup has the region");
+        h.confirmAndArrive(pending, target);
         h.readAll();
         assertEquals(null, h.head().placement().hosting(target).orElseThrow().awaited());
         var node = h.host(target);
@@ -664,6 +743,15 @@ class DirectHandoversTest {
     }
 
     @Test
+    void whatANodeSaysItRemembersTakesThePlaceOfWhatItSaidBefore() {
+        var h = world();
+        var node = h.node(0);
+        node.handovers().take(h.node(1).self(), new Summaries(List.of(), new TreeSet<>(Set.of(A0))), node.maps());
+        node.handovers().take(h.node(1).self(), new Summaries(List.of(), new TreeSet<>()), node.maps());
+        assertEquals(List.of(), node.handovers().summaries(node.maps()));
+    }
+
+    @Test
     void theReceiverSaysWhatItRemembers() {
         var h = world();
         h.born(A0, "a", "one");
@@ -714,6 +802,33 @@ class DirectHandoversTest {
         h.backup(0);
         h.node(0).store(A0).remove("a");
         assertThrows(IllegalStateException.class, () -> h.backup(0));
+    }
+
+    @Test
+    void aRegionThatWasTakenOverIsNotBackedUpWithoutWhatItOwed() {
+        var h = world();
+        h.born(A0, "a", "one");
+        go(h, A0, "a", B0);
+        assertEquals(1, h.confirmed(0).region(A0, epoch(h, A0)).orElseThrow().handovers().owed().size());
+        h.evict(0);
+        h.takeOver(0, 2);
+        h.readAll();
+        assertEquals(Optional.empty(), h.backup(2, List.of(1)).backup().region(A0, epoch(h, A0)),
+                     "until the backup of the dead node is here, the new host's says nothing of the region");
+        h.fetch(2, A0);
+        var refused = assertThrows(IllegalStateException.class, () -> h.backup(2, List.of(1)));
+        assertTrue(refused.getMessage().contains(A0.toString()) || refused.getMessage().contains(A1.toString()),
+                   refused.getMessage());
+    }
+
+    @Test
+    void listsOfAnotherEpochAreNotThoseOfTheRegion() {
+        var h = world();
+        var node = h.node(0);
+        var stale = new Backup(node.self(), node.run(), new BackupName(9, 9),
+                               List.of(new RegionState(A0, epoch(h, A0) + 1, List.of())), List.of(), List.of(),
+                               Map.of());
+        assertThrows(IllegalStateException.class, () -> node.handovers().annotate(stale));
     }
 
     @Test

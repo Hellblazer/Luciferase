@@ -25,6 +25,7 @@ import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.stream.Collectors;
+import java.util.stream.LongStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -38,7 +39,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * <p>
  * What it cannot see. No node crashes, restarts or is taken over, so no epoch or run changes, and nothing of restore,
  * reports or stops runs: those come with takeovers, in a later increment. Nor does it see how backups are kept and
- * confirmed: it names the keepers and submits the confirming entry itself.
+ * confirmed: it names the keepers and submits the confirming entry itself. And its settling reads every node's log
+ * before any summary is sent, so it cannot see what a node that is behind in the log fails to settle.
  */
 @Timeout(60)
 class DirectScheduleTest {
@@ -293,7 +295,7 @@ class DirectScheduleTest {
                                           .stream()
                                           .map(c -> c.entityId() + "#" + c.number())
                                           .collect(Collectors.toCollection(TreeSet::new)),
-                                   slots == null ? "-" : slots.upTo() + "+" + slots.beyond(), summary.accepted()
+                                   slots == null ? "-" : doneWith(slots), summary.accepted()
                                                                                                      .stream()
                                                                                                      .map(c -> c.entityId()
                                                                                                                + "#"
@@ -472,6 +474,13 @@ class DirectScheduleTest {
                + h.crossing().number() + " " + (h.dead() ? "dead" : h.state().content());
     }
 
+    /** The slots done with, each by itself: the node code keeps runs of them, the pure logic single ones. */
+    private static String doneWith(com.hellblazer.luciferase.simulation.consensus.ownership.Slots slots) {
+        var each = new TreeSet<Long>();
+        slots.beyond().forEach((first, last) -> LongStream.rangeClosed(first, last).forEach(each::add));
+        return slots.upTo() + "+" + each;
+    }
+
     private static String canonical(int from, int to, long given, Set<Long> owedSlots, Set<String> owed, String got,
                                     Set<String> accepted) {
         return from + ">" + to + " given " + given + " owes " + owedSlots + " " + owed + " got " + got + " accepted "
@@ -480,7 +489,8 @@ class DirectScheduleTest {
 
     private void compare(String when) {
         var residentAt = new HashMap<String, Integer>();
-        var owedSomewhere = new TreeSet<String>();
+        var numberOf = new HashMap<String, Long>();
+        var owedBy = new TreeMap<Integer, Set<com.hellblazer.luciferase.simulation.consensus.ownership.Crossing>>();
         for (int r = 0; r < REGIONS; r++) {
             var node = pure.get(host(r));
             var at = when + "; region " + r;
@@ -527,7 +537,7 @@ class DirectScheduleTest {
                 }
             });
             var gets = new TreeMap<Integer, String>();
-            records.got().forEach((from, s) -> gets.put(index(from), s.upTo() + "+" + s.beyond()));
+            records.got().forEach((from, s) -> gets.put(index(from), doneWith(s)));
             assertEquals(got, gets, at + " slots done with");
 
             var given = new TreeMap<Integer, Long>(image.given());
@@ -539,16 +549,25 @@ class DirectScheduleTest {
 
             for (var id : actual.store(region).keySet()) {
                 assertEquals(null, residentAt.put(id, r), at + ": " + id + " is a resident twice");
-                var number = actual.handovers().numberOf(region, id).orElseThrow();
-                assertTrue(records.owed()
-                                  .keySet()
-                                  .stream()
-                                  .noneMatch(c -> c.entityId().equals(id) && c.number() >= number),
-                           at + " has " + id + " and owes it too");
+                numberOf.put(id, actual.handovers().numberOf(region, id).orElseThrow());
                 assertTrue(!dead.contains(id), at + ": " + id + " is back from the dead");
             }
-            records.owed().keySet().forEach(c -> owedSomewhere.add(c.entityId()));
+            owedBy.put(r, Set.copyOf(records.owed().keySet()));
         }
+        // Resident and owed, over all regions. A crossing has the number that the entity has after it. So no region may
+        // owe a later one than the resident's. The region that it is in may not owe that number either, while the source
+        // of its arrival does, until it hears of the arrival.
+        var owedSomewhere = new TreeSet<String>();
+        owedBy.forEach((r, owed) -> owed.forEach(c -> {
+            owedSomewhere.add(c.entityId());
+            var at = residentAt.get(c.entityId());
+            if (at != null) {
+                var number = numberOf.get(c.entityId());
+                assertTrue(c.number() < number || c.number() == number && !at.equals(r),
+                           when + ": region " + at + " has " + c.entityId() + " under number " + number
+                           + " and region " + r + " owes it under " + c.number());
+            }
+        }));
         for (int n = 0; n < NODES; n++) {
             var node = real.node(n);
             assertEquals(real.owedAfresh(n), node.handovers().owedBytes(node.maps()), when + "; node " + n + " owes");

@@ -365,7 +365,6 @@ message RegionAskRecord {
     repeated RegionEpoch regions = 2;
 }
 
-// What one node sends another beside the log. `format` is that of the batches.
 // One change of region of one entity of a direct world (RDR-027, "Direct handover").
 message CrossingRecord {
     string entity_id = 1;
@@ -387,10 +386,16 @@ message AcceptedRecord {
     uint64 slot = 4;
 }
 
+message SlotRunRecord {
+    uint64 first = 1;
+    uint64 last = 2;                        // not below first
+}
+
 message SlotsRecord {
     uint64 epoch = 1;
     uint64 up_to = 2;
-    repeated uint64 beyond = 3;             // in order, all above up_to + 1
+    // The runs of slots done with above up_to, in order, each with at least one open slot below it.
+    repeated SlotRunRecord beyond = 3;
 }
 
 message GotRecord {
@@ -445,6 +450,7 @@ message SummariesRecord {
     repeated BubbleId remembered = 2;
 }
 
+// What one node sends another beside the log. `format` is that of the batches.
 message NodeMessageRecord {
     uint32 format = 1;
     oneof message {
