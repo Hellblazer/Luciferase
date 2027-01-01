@@ -266,14 +266,34 @@ margin is a fixed distance in model space.
    side of the margin. With no live host wait at the boundary, at the
    latest L beyond it. Do not send to a stopped region. Retain outstanding
    work until reconciliation or an explicit operator disposition.
-2. Accept only under current domain authority. Buffer a newer epoch until
-   the directory catches up and refuse obsolete runs. Reconcile pending
-   work under the new route. Return a retained outcome on retry. After
+2. Accept only under current domain authority and refuse obsolete runs.
+   Buffer a handover of a newer epoch until the directory catches up, or
+   refuse it. Such a refusal records nothing, closes no slot and sends no
+   receipt. The source keeps the obligation and repeats it by the wall
+   clock, never by simulated time. The first trial refuses and has no
+   buffer.
+   Reconcile pending work under the new route. Return a retained outcome on retry. After
    safe retirement reject a closed slot without reinstalling anything. Never advance a received sequence through
    a gap. A transport acknowledgement or stable view proves no installation.
 3. A removal in transit follows the entity as a numbered input after its
    arrival. Record death and duplicate suppression in the domain state.
    Neither death nor a second crossing may erase an outstanding obligation.
+
+   The first node code removes residents only, by a call on the region's
+   own node. A region that still owes the entity names the region it is
+   owed to. That answer reports no removal, and the caller tries again at
+   that region's node, which may be another machine. A removal is done
+   once a region has reported it and a backup of that region made
+   afterwards is confirmed under the same epoch. The first node code
+   cannot tell the caller yet when that is. If the region is taken over
+   before, the entity may be back and the caller tries again. That an
+   entity is not found proves no removal. A repeated call does not say
+   whether an earlier one removed the entity, so a caller that has lost
+   the answer may give up; it then reports "not found", and the entity may
+   still be alive. Removals over the network need an identity and a saved
+   outcome first. The caller must never use an entity ID again; a repeated
+   removal is harmless only on that condition.
+
 4. The source clears its obligation only on the evidence specified below.
    Keep the history needed for retries and saves. A failed or partitioned
    owner cannot choose its successor.
@@ -738,8 +758,18 @@ the original obligations and reports or stop.
 ordered pair and current sender epoch, the sender supplies the count
 allocated and exact set still owed from one confirmed backup. Bind both
 to its image and confirmation entry. The receiver waits until it applies
-that entry. Reject stale epochs and older summaries. Mark every slot
-through that count closed except those still owed. Merge monotonically.
+that entry. Reject stale epochs. A summary of an earlier confirmed backup
+counts like one of the last, if the sending node made both in the same run
+and under the same epoch of the sending region: as long as entity IDs are
+never used again, what it says is done stays done in every later one. Of
+the summaries that wait for their entry keep the first for each ordered
+pair and sending node, not the newest. Otherwise a receiver that stays
+behind the log settles nothing, or one node's summary keeps out those of
+another. A waiting summary has no effect. Drop it when its epoch or its
+run ends. No other summary undoes what one has settled or closed.
+
+Mark every slot through that count closed except those still owed.
+Merge monotonically.
 An exception never reopens an installed or closed slot. This closes
 unused numbers without pretending an input was installed.
 
