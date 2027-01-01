@@ -129,6 +129,12 @@ final class Tris {
         int b = (a + 3) % 9, c = (a + 6) % 9;
         double ux = t[b] - t[a], uy = t[b + 1] - t[a + 1], uz = t[b + 2] - t[a + 2];
         double wx = t[c] - t[a], wy = t[c + 1] - t[a + 1], wz = t[c + 2] - t[a + 2];
+        double qx = p[0] - t[a], qy = p[1] - t[a + 1], qz = p[2] - t[a + 2];
+        if (qx * ux + qy * uy + qz * uz <= 0 && qx * wx + qy * wy + qz * wz <= 0) {
+            // p is beyond that corner, as seen along both its sides: nothing of the triangle is nearer
+            set(out, t[a], t[a + 1], t[a + 2]);
+            return;
+        }
         double nx = normal(t, 0), ny = normal(t, 1), nz = normal(t, 2);
         var nn = nx * nx + ny * ny + nz * nz;
         // how far the foot is inside each side, times the squared length of the normal
@@ -137,7 +143,6 @@ final class Tris {
         // the product of the two shortest sides
         var least = ab >= bc ? (ab >= ca ? bc * ca : ab * bc) : (bc >= ca ? ab * ca : ab * bc);
         if (nn > 1e-24 * least) {
-            double qx = p[0] - t[a], qy = p[1] - t[a + 1], qz = p[2] - t[a + 2];
             inAb = (ny * uz - nz * uy) * qx + (nz * ux - nx * uz) * qy + (nx * uy - ny * ux) * qz;
             inCa = (wy * nz - wz * ny) * qx + (wz * nx - wx * nz) * qy + (wx * ny - wy * nx) * qz;
             inBc = nn - inAb - inCa;
