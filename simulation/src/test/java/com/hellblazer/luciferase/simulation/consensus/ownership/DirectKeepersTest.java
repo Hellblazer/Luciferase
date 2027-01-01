@@ -11,9 +11,13 @@ import com.hellblazer.luciferase.lucien.ownership.proto.BackupRecord;
 import com.hellblazer.luciferase.lucien.ownership.proto.NodeMessageRecord;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -24,6 +28,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
+import java.util.stream.LongStream;
 
 import static com.hellblazer.luciferase.simulation.consensus.ownership.World.*;
 import static org.junit.jupiter.api.Assertions.*;
@@ -51,6 +56,8 @@ class DirectKeepersTest {
     private final Set<Digest>                mute   = new HashSet<>();
     private final Set<Digest>                padded = new HashSet<>(Set.of(P));
     private       long                       height;
+    /** The maps of the nodes that have applied less of the log than the others. */
+    private final Map<Digest, OwnershipMaps> behind = new HashMap<>();
 
     private final class Node {
         final Digest        self;
@@ -60,8 +67,12 @@ class DirectKeepersTest {
         long                tick;
 
         Node(Digest self, long run) {
+            this(self, run, new DirectBackups(self, BackupTimes.DEFAULT, clock));
+        }
+
+        Node(Digest self, long run, DirectBackups backups) {
             this.self = self;
-            this.backups = new DirectBackups(self, BackupTimes.DEFAULT, clock);
+            this.backups = backups;
             this.states = new RegionStates(self);
             this.outbox = Outbox.start(run);
         }
@@ -108,7 +119,20 @@ class DirectKeepersTest {
 
     /** The node's process starts again: it holds nothing of what it had, and opens its next run. */
     private Node restart(Digest self) {
-        var node = new Node(self, maps.ownership().node(self).orElseThrow().run() + 1);
+        return restart(self, maps.ownership().node(self).orElseThrow().run() + 1);
+    }
+
+    /** The same with a run of that number: runs are drawn by chance, and a later one need not be higher. */
+    private Node restart(Digest self, long run) {
+        var node = new Node(self, run);
+        nodes.put(self, node);
+        open(node);
+        return node;
+    }
+
+    /** The node's run ends and it opens another, and its process still holds the backups that it had. */
+    private Node reopen(Digest self) {
+        var node = new Node(self, maps.ownership().node(self).orElseThrow().run() + 1, node(self).backups);
         nodes.put(self, node);
         open(node);
         return node;
@@ -118,13 +142,27 @@ class DirectKeepersTest {
         return nodes.get(self);
     }
 
+    private OwnershipMaps mapsOf(Digest self) {
+        return behind.getOrDefault(self, maps);
+    }
+
+    /** From here on the node has the maps as they are now, until it catches up. */
+    private void fallBehind(Digest self) {
+        behind.put(self, OwnershipMaps.restore(maps.checkpoint(), height, WorldKind.DIRECT));
+    }
+
+    private void catchUp(Digest self) {
+        behind.remove(self);
+        node(self).backups.applied(maps);
+    }
+
     private ApplyResult apply(Batch batch) {
         var result = maps.apply(OwnershipCodec.decode(OwnershipCodec.encode(batch), WorldKind.DIRECT), ++height);
         var restored = OwnershipMaps.restore(maps.checkpoint(), height, WorldKind.DIRECT);
         assertArrayEquals(maps.checkpoint(), restored.checkpoint(), "a checkpoint holds all of the maps");
         for (var node : nodes.values()) {
             node.states.applied(result, maps, node.run(), r -> List.of(), new HandoverStates(node.self));
-            node.backups.applied(maps);
+            node.backups.applied(mapsOf(node.self));
         }
         return result;
     }
@@ -166,7 +204,7 @@ class DirectKeepersTest {
         var node = node(self);
         node.states.takeUp(maps, node.run());
         var backup = node.states.backup(++node.tick, maps, node.run(), r -> List.of(), new HandoverStates(self));
-        deliver(self, node.backups.made(backup, maps, view));
+        deliver(self, node.backups.made(backup, mapsOf(self), view));
         return backup;
     }
 
@@ -179,12 +217,12 @@ class DirectKeepersTest {
             var message = OwnershipCodec.decodeMessage(OwnershipCodec.encodeMessage(send.message(), WORLD), WORLD);
             switch (message) {
                 case Backup backup -> {
-                    var answers = to.backups.keep(from, backup, to.run(), maps);
+                    var answers = to.backups.keep(from, backup, to.run(), mapsOf(to.self));
                     if (!mute.contains(to.self)) {
                         deliver(to.self, answers);
                     }
                 }
-                case BackupKept kept -> to.backups.kept(from, kept, maps);
+                case BackupKept kept -> to.backups.kept(from, kept, mapsOf(to.self));
                 default -> fail("not expected: " + message);
             }
         }
@@ -1052,7 +1090,7 @@ class DirectKeepersTest {
         var node = node(self);
         node.states.takeUp(maps, node.run());
         var backup = node.states.backup(++node.tick, maps, node.run(), r -> List.of(), new HandoverStates(self));
-        return node.backups.made(backup, maps, view);
+        return node.backups.made(backup, mapsOf(self), view);
     }
 
     private List<Backups.Send> send(Digest self) {
@@ -1073,7 +1111,7 @@ class DirectKeepersTest {
 
     private void answer(Digest keeper, List<Backups.Send> sends) {
         var name = ((Backup) sends.getFirst().message()).name();
-        node(A).backups.kept(keeper, new BackupKept(RUN_A, name, node(keeper).run()), maps);
+        node(A).backups.kept(keeper, new BackupKept(RUN_A, name, node(keeper).run()), mapsOf(A));
     }
 
     @Test
@@ -1309,22 +1347,21 @@ class DirectKeepersTest {
     }
 
     /**
-     * What one keeper holds of a node, with no confirmation in between: four, and one more for every run of the other
-     * keeper that ends, since those sent with it can no longer be confirmed and the new run has none. What was sent to
-     * the earlier run of a keeper does not count against its present one.
+     * What one keeper holds of a node, with no confirmation in between: four, however many runs of the other keeper end,
+     * since the newest that the two have is sent again to its new run.
      */
     @Test
-    void aKeeperHoldsOneMoreForEveryRunOfTheOtherKeeperThatEnds() {
+    void aKeeperHoldsNoMoreWhenRunsOfTheOtherKeeperEnd() {
         start(B, C);
         mute.add(C);
         for (int ends = 0; ends < 3; ends++) {
             for (int i = 0; i < 6; i++) {
                 later(A);
             }
-            assertEquals(4 + ends, node(B).backups.held(A, RUN_A));
-            assertEquals(4 + ends, node(A).backups.outstanding(B, maps));
+            assertEquals(4, node(B).backups.held(A, RUN_A));
+            assertEquals(4, node(A).backups.outstanding(B, maps));
             restart(C);
-            assertEquals(0, node(A).backups.outstanding(C, maps), "its new run was sent nothing");
+            assertEquals(4, node(A).backups.outstanding(C, maps), "what its earlier runs were sent counts too");
         }
     }
 
@@ -1350,9 +1387,9 @@ class DirectKeepersTest {
         assertEquals(5, a.backups.outstanding(B, maps));
     }
 
-    /** A backup that names the two but an earlier run of one is not repeated: the log would refuse it. */
+    /** The newest that the two have goes to the new run of one of them too, and is confirmed with that run. */
     @Test
-    void whereNoBackupOfThePairCouldBeConfirmedAFullKeeperGetsANewOne() {
+    void theNewestBackupOfThePairServesForANewRunOfAKeeper() {
         start(B, C);
         mute.addAll(List.of(B, C));
         send(A);
@@ -1360,11 +1397,13 @@ class DirectKeepersTest {
             later(A);
         }
         restart(C);
+        mute.clear();
         var next = later(A);
         assertEquals(Set.of(B, C), targets(next));
-        assertEquals(5, tickOf(next));
-        assertEquals(5, node(A).backups.outstanding(B, maps));
-        assertEquals(1, node(A).backups.outstanding(C, maps));
+        assertEquals(4, tickOf(next));
+        assertEquals(4, node(A).backups.outstanding(B, maps));
+        submit(A);
+        assertEquals(4, maps.ownership().confirmed(A, RUN_A).orElseThrow().tick());
     }
 
     @Test
@@ -1401,7 +1440,7 @@ class DirectKeepersTest {
     }
 
     @Test
-    void afterAStretchWithNothingSentTheEndOfAKeeperRunStillMakesABackupDueAtOnce() {
+    void whileAKeeperIsFullTheEndOfAKeeperRunMakesNothingDueAtOnce() {
         start(B, C);
         var a = node(A);
         mute.addAll(List.of(B, C));
@@ -1411,8 +1450,8 @@ class DirectKeepersTest {
         }
         assertFalse(a.backups.due(RUN_A, maps, view));
         restart(C);
-        assertTrue(a.backups.due(RUN_A, maps, view));
-        assertTrue(tickOf(send(A)) > 5);
+        assertFalse(a.backups.due(RUN_A, maps, view), "what goes is the one that they have, after the interval");
+        assertEquals(4, tickOf(later(A)));
     }
 
     @Test
@@ -1586,6 +1625,321 @@ class DirectKeepersTest {
         assertEquals(tickOf(next), maps.ownership().confirmed(A, RUN_A).orElseThrow().tick());
     }
 
+    // Keeper runs: a run that ends, one that keeps its memory, and a sender that is behind the log.
+
+    private long ownCopies(Digest self) {
+        var node = node(self);
+        return LongStream.rangeClosed(1, node.tick)
+                         .filter(t -> node.backups.own(node.run(), t).isPresent())
+                         .count();
+    }
+
+    /** Four backups of A's, none of which C answered, then the fourth again, which it does answer. */
+    private void aFullPairWhoseFourthIsAnsweredByBoth() {
+        start(B, C);
+        mute.add(C);
+        send(A);
+        for (int i = 0; i < 3; i++) {
+            later(A);
+        }
+        mute.remove(C);
+        assertEquals(4, tickOf(later(A)));
+    }
+
+    /**
+     * The end of a keeper's run ends what it has said, not the copy of the node: the same backup goes to the new run,
+     * which holds it and says so afresh, and the log takes that.
+     */
+    @Test
+    void aRunThatEndsVoidsWhatTheKeeperSaidAndNotTheBackup() {
+        aFullPairWhoseFourthIsAnsweredByBoth();
+        restart(C); // before the log has it: it names a run of C's that is over
+        assertNull(next(A), "nothing to say");
+        var again = later(A);
+        assertEquals(Set.of(C), targets(again), "what B said still holds");
+        assertEquals(4, tickOf(again));
+        assertTrue(holds(C, A, RUN_A, 4), "its new run holds it");
+        submit(A);
+        assertEquals(4, maps.ownership().confirmed(A, RUN_A).orElseThrow().tick());
+        assertEquals(RUN_C + 1, keepersOf(A).runs().get(C));
+    }
+
+    /**
+     * What the log has confirmed stays, on the node and on its keepers, until the log has taken a newer one: a
+     * confirmation that names a run that is over is none.
+     */
+    @Test
+    void theLastConfirmedBackupStaysUntilAConfirmationIsApplied() {
+        start(B, C);
+        confirmed(A);
+        var stale = new Keepers(runsOf(List.of(B, C)));
+        var second = backup(A);
+        restart(C);
+        assertFalse(say(A, new RegionItems(second.name(), stale, List.of(), null, List.of())).regionsSkipped()
+                                                                                            .isEmpty());
+        assertEquals(1, maps.ownership().confirmed(A, RUN_A).orElseThrow().tick());
+        assertTrue(holds(B, A, RUN_A, 1));
+        assertTrue(node(A).backups.own(RUN_A, 1).isPresent());
+        later(A);
+        submit(A);
+        assertEquals(3, maps.ownership().confirmed(A, RUN_A).orElseThrow().tick());
+        assertFalse(holds(B, A, RUN_A, 1));
+        assertEquals(Optional.empty(), node(A).backups.own(RUN_A, 1));
+    }
+
+    /**
+     * A keeper that has started again answers in a run that the sender, which is behind the log, does not have. It has
+     * answered all the same: nothing goes to it, and neither it nor the sender holds more however long that lasts.
+     */
+    @Test
+    void whileTheSenderIsBehindARestartedKeeperNothingMoreIsHeld() {
+        start(B, C);
+        send(A);
+        submit(A);
+        fallBehind(A);
+        restart(B);
+        for (int i = 0; i < 60; i++) {
+            later(A);
+        }
+        assertTrue(node(B).backups.held(A, RUN_A) <= 5, () -> "held " + node(B).backups.held(A, RUN_A));
+        assertTrue(node(C).backups.held(A, RUN_A) <= 5, () -> "held " + node(C).backups.held(A, RUN_A));
+        assertTrue(ownCopies(A) <= 5, () -> "own " + ownCopies(A));
+        assertEquals(List.of(), later(A), "both have answered, one in a run that the sender has not seen");
+        catchUp(A);
+        var again = later(A);
+        submit(A);
+        assertTrue(maps.ownership().confirmed(A, RUN_A).orElseThrow().tick() > 1, () -> "sent " + targets(again));
+    }
+
+    /**
+     * The sender is behind a keeper's new run, and answers of both runs reach it. Runs are random values, so the later
+     * one may have the lower number. The answer in the later run stays, whichever of the two comes last.
+     */
+    @ParameterizedTest
+    @CsvSource({ "7, true", "101, true", "7, false", "101, false" })
+    void anAnswerInARunThatTheSenderHasNotSeenStays(long later, boolean earlierComesLast) {
+        start(B, C);
+        mute.add(C);
+        var name = ((Backup) send(A).getFirst().message()).name();
+        fallBehind(A);
+        restart(C, later);
+        var answers = new ArrayList<>(List.of(RUN_C, later));
+        if (earlierComesLast) {
+            Collections.reverse(answers);
+        }
+        answers.forEach(run -> node(A).backups.kept(C, new BackupKept(RUN_A, name, run), mapsOf(A)));
+        catchUp(A);
+        var batch = next(A);
+        assertNotNull(batch, "no second round is needed");
+        assertEquals(later, batch.regions().keepers().runs().get(C));
+    }
+
+    /**
+     * Two runs of a keeper's, one after the other, that the sender has not seen, and their answers come in reverse order:
+     * it cannot tell which is the later, and the answer that came last stays, that of the earlier run. Once the sender
+     * has caught up the log's maps refuse it, and one round heals it: where the keeper is full the same backup goes to it
+     * again, and else the next backup does what it always does.
+     */
+    @ParameterizedTest
+    @CsvSource({ "7, 5, true", "5, 7, true", "7, 5, false", "5, 7, false" })
+    void answersOfTwoRunsThatTheSenderHasNotSeenInReverseOrderCostOneRound(long first, long second, boolean full) {
+        start(B, C);
+        mute.add(C);
+        send(A);
+        for (int i = 0; i < (full ? 3 : 0); i++) {
+            later(A);
+        }
+        var name = ((Backup) later(A).getFirst().message()).name();
+        fallBehind(A);
+        restart(C, first);
+        restart(C, second);
+        node(A).backups.kept(C, new BackupKept(RUN_A, name, second), mapsOf(A));
+        node(A).backups.kept(C, new BackupKept(RUN_A, name, first), mapsOf(A));
+        catchUp(A);
+        assertNull(next(A), "it names a run that is over");
+        mute.clear();
+        var again = later(A);
+        if (full) {
+            assertEquals(Set.of(C), targets(again), "what B said still holds");
+            assertEquals(name.tick(), tickOf(again));
+        } else {
+            assertTrue(tickOf(again) > name.tick());
+        }
+        var batch = submit(A);
+        assertEquals(tickOf(again), batch.regions().confirmed().tick(), "one round");
+        assertEquals(second, batch.regions().keepers().runs().get(C));
+        var next = later(A);
+        submit(A);
+        assertEquals(tickOf(next), maps.ownership().confirmed(A, RUN_A).orElseThrow().tick(), "and they go on");
+    }
+
+    /**
+     * An answer in a run that is over by the maps gives way to one of the keeper's new run, before any repeat has taken
+     * it out. The keeper is one keeper of the two that the log asks for, however many of its runs have answered.
+     */
+    @Test
+    void anAnswerInARunThatIsOverGivesWayToOneInTheOpenRun() {
+        start(B, C);
+        mute.addAll(List.of(B, C));
+        var sends = send(A);
+        answer(C, sends);
+        restart(C);
+        answer(C, sends);
+        assertNull(node(A).backups.confirmed(RUN_A).name(), "one keeper, in two of its runs");
+        answer(B, sends);
+        assertEquals(RUN_C + 1, node(A).backups.confirmed(RUN_A).keepers().runs().get(C));
+    }
+
+    /** A late answer counts for nothing, and it is an answer: the keeper that gives it is not silent. */
+    @Test
+    void anAnswerThatComesTooLateToCountStillEndsTheSilence() {
+        start(B, C);
+        mute.add(C);
+        var name = ((Backup) send(A).getFirst().message()).name();
+        fallBehind(A);
+        restart(C, 7);
+        node(A).backups.kept(C, new BackupKept(RUN_A, name, 7), mapsOf(A));
+        for (int i = 0; i < 3; i++) {
+            later(A);
+        }
+        assertTrue(node(A).backups.silent(C, mapsOf(A)));
+        node(A).backups.kept(C, new BackupKept(RUN_A, name, RUN_C), mapsOf(A));
+        assertFalse(node(A).backups.silent(C, mapsOf(A)));
+    }
+
+    /**
+     * The bound is on what a sender has sent and has no confirmation of. A keeper drops a copy only when its own maps
+     * show a newer one confirmed, so one that is behind the log, while the sender goes on confirming, holds one more for
+     * each backup. It does not refuse any of them, which would leave the node longer without a confirmed backup, and
+     * none is lost: once it has the log, it holds the one that is confirmed.
+     */
+    @ParameterizedTest
+    @ValueSource(ints = { 10, 60, 300 })
+    void aKeeperThatIsBehindTheLogHoldsOneMoreForEachConfirmedSinceAndRefusesNone(int intervals) {
+        start(B, C);
+        confirmed(A);
+        fallBehind(B);
+        for (int i = 0; i < intervals; i++) {
+            later(A);
+            submit(A);
+        }
+        long last = intervals + 1;
+        assertEquals(last, maps.ownership().confirmed(A, RUN_A).orElseThrow().tick(), "every one was confirmed");
+        assertTrue(keepersOf(A).runs().containsKey(B), "with the keeper that is behind");
+        assertTrue(LongStream.rangeClosed(1, last).allMatch(t -> holds(B, A, RUN_A, t)), "it refused none");
+        assertEquals(last, node(B).backups.held(A, RUN_A));
+        assertEquals(1, node(C).backups.held(A, RUN_A), "the keeper that has the log");
+        assertEquals(1, ownCopies(A));
+        catchUp(B);
+        assertEquals(1, node(B).backups.held(A, RUN_A));
+        assertTrue(holds(B, A, RUN_A, last), "the confirmed one");
+    }
+
+    /**
+     * An answer from a run that is over, which comes after one from the run that is open, does not take its place: the
+     * backup is confirmed with the open run as soon as the other keeper has answered.
+     */
+    @Test
+    void aDelayedAnswerFromARunThatIsOverDisplacesNone() {
+        start(B, C);
+        mute.addAll(List.of(B, C));
+        restart(C);
+        var sends = send(A);
+        var name = ((Backup) sends.getFirst().message()).name();
+        answer(C, sends);
+        node(A).backups.kept(C, new BackupKept(RUN_A, name, RUN_C), maps);
+        answer(B, sends);
+        var batch = next(A);
+        assertNotNull(batch);
+        assertEquals(RUN_C + 1, batch.regions().keepers().runs().get(C));
+    }
+
+    /** What goes again to a keeper's new run is waited for in that run. */
+    @Test
+    void aKeeperThatLeavesARepeatToItsNewRunUnansweredIsSilent() {
+        start(B, C);
+        mute.add(C);
+        send(A);
+        for (int i = 0; i < 3; i++) {
+            later(A);
+        }
+        restart(C);
+        assertFalse(node(A).backups.silent(C, maps), "its new run has been sent nothing");
+        for (int i = 0; i < 3; i++) {
+            assertEquals(Set.of(C), targets(later(A)));
+        }
+        assertTrue(node(A).backups.silent(C, maps));
+    }
+
+    /**
+     * A keeper that is put out and opens run after run, with what it held still there, holds no more for it: it is the
+     * only one that the node reaches.
+     */
+    @Test
+    void aKeeperThatReopensWithItsMemoryHoldsNoMoreForIt() {
+        start(B, C);
+        deaf.add(C);
+        for (int reopenings = 0; reopenings <= 5; reopenings++) {
+            for (int i = 0; i < 22; i++) {
+                later(A);
+            }
+            assertTrue(node(B).backups.held(A, RUN_A) <= 5,
+                       reopenings + " reopenings: held " + node(B).backups.held(A, RUN_A));
+            reopen(B);
+        }
+    }
+
+    /** A new backup that no call takes does not stop the repeat of one that a call took. */
+    @Test
+    void aFullKeeperIsRepeatedToWhileTheNewBackupIsTooLarge() {
+        start(B, C);
+        mute.addAll(List.of(B, C));
+        send(A);
+        for (int i = 0; i < 3; i++) {
+            later(A);
+        }
+        clock.advance(BackupTimes.DEFAULT.interval().toMillis());
+        var big = new Backup(A, RUN_A, new BackupName(100, height),
+                             List.of(new RegionState(A1, 0, residents(80_000))), List.of(), List.of());
+        var sends = node(A).backups.made(big, maps, view);
+        assertEquals(Set.of(B, C), targets(sends));
+        assertEquals(4, tickOf(sends));
+        assertEquals(Optional.of(big.name()), node(A).backups.tooBig());
+    }
+
+    /**
+     * After a repeat that went to a new run of a keeper, the log takes the backup and neither keeper is full. Nothing is
+     * due at once: what was sent last went to the runs that are open.
+     */
+    @Test
+    void afterARepeatToANewRunNothingIsDueBeforeTheInterval() {
+        start(B, C);
+        mute.addAll(List.of(B, C));
+        send(A);
+        for (int i = 0; i < 3; i++) {
+            later(A);
+        }
+        restart(C);
+        mute.clear();
+        later(A);
+        submit(A);
+        assertEquals(0, node(A).backups.outstanding(B, maps));
+        assertFalse(node(A).backups.due(RUN_A, maps, view));
+    }
+
+    /** What goes again goes to those that have not answered, and only they are waited for. */
+    @Test
+    void aKeeperThatHasAnsweredIsNotSilentForWhatIsRepeatedToTheOther() {
+        start(B, C);
+        mute.add(C);
+        send(A);
+        for (int i = 0; i < 8; i++) {
+            later(A);
+        }
+        assertTrue(node(A).backups.silent(C, maps));
+        assertFalse(node(A).backups.silent(B, maps));
+    }
+
     // Messages.
 
     @Test
@@ -1643,7 +1997,9 @@ class DirectKeepersTest {
             node = restart(B);
         }
         var closed = maps.ownership().node(B).orElseThrow().closed();
-        assertEquals(IntStream.range(0, 12).mapToObj(i -> RUN_B + i).collect(Collectors.toSet()),
-                     Set.copyOf(closed));
+        var all = IntStream.range(0, 12).mapToObj(i -> RUN_B + i).collect(Collectors.toSet());
+        assertEquals(all, Set.copyOf(closed));
+        var restored = OwnershipMaps.restore(maps.checkpoint(), height, WorldKind.DIRECT);
+        assertEquals(all, Set.copyOf(restored.ownership().node(B).orElseThrow().closed()), "nor by a checkpoint");
     }
 }

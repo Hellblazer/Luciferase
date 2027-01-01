@@ -11,6 +11,7 @@ import org.junit.jupiter.api.Timeout;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.HashMap;
@@ -21,15 +22,16 @@ import java.util.PriorityQueue;
 import java.util.Random;
 import java.util.Set;
 import java.util.UUID;
+import java.util.stream.LongStream;
 
 import static com.hellblazer.luciferase.simulation.consensus.ownership.World.*;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
  * Random courses of one node that backs up to two of two to four other members, with links cut and healed, members that
- * die, are put out and come back, and answers that take up to six seconds. The log is never late. After everything is
- * back, a new backup of the node's has to be confirmed. The repeat to a full keeper is needed for that: without it
- * courses stand still for good.
+ * die, are put out and come back, and answers that take up to six seconds. Where a course says so, the log reaches the
+ * node late, and a member that comes back still holds what it held. After everything is back, a new backup of the node's
+ * has to be confirmed. The repeat to a full keeper is needed for that: without it courses stand still for good.
  */
 @Timeout(60)
 class DirectKeeperCoursesTest {
@@ -47,8 +49,10 @@ class DirectKeeperCoursesTest {
      * @param slowest     the longest wait for it among the others, in milliseconds
      * @param outstanding the most backups that counted against one keeper at once
      * @param held        the most backups of the node that one keeper held at once
+     * @param overHeld    the most by which a keeper held more than the other members and four more
+     * @param overOwn     the most by which the node held more copies than its bound where one keeper may be wanted
      */
-    private record Courses(int still, long slowest, int outstanding, int held) {
+    private record Courses(int still, long slowest, int outstanding, int held, int overHeld, long overOwn) {
     }
 
     private record Letter(long at, long order, Digest from, Digest to, int process, NodeMessage message)
@@ -79,6 +83,14 @@ class DirectKeeperCoursesTest {
         private final boolean                 deaths;
         private final TestClock               clock   = new TestClock(1000);
         private final OwnershipMaps           maps    = new OwnershipMaps(WorldKind.DIRECT);
+        /** The maps that the node has: the log's, or older ones while the log is late. */
+        private final OwnershipMaps           mine    = new OwnershipMaps(WorldKind.DIRECT);
+        private final ArrayDeque<Batch>       unread  = new ArrayDeque<>();
+        private       long                    read, lateUntil, own;
+        /** Up to so many seconds the log reaches the node late. */
+        private       int                     late;
+        /** A member that comes back holds what it held. */
+        private       boolean                 memory;
         private final Map<Digest, Member>     others  = new HashMap<>();
         private final List<Member>            order   = new ArrayList<>();
         private final PriorityQueue<Letter>   letters = new PriorityQueue<>();
@@ -114,12 +126,24 @@ class DirectKeeperCoursesTest {
 
         private void apply(Batch batch) {
             maps.apply(batch, ++height);
-            node.applied(maps);
+            unread.add(batch);
+            read();
             order.forEach(m -> {
                 if (m.backups != null) {
                     m.backups.applied(maps);
                 }
             });
+        }
+
+        /** The node applies what the log has, unless the log is late for it. */
+        private void read() {
+            if (now < lateUntil) {
+                return;
+            }
+            while (!unread.isEmpty()) {
+                mine.apply(unread.poll(), ++read);
+                node.applied(mine);
+            }
         }
 
         private Set<Digest> view() {
@@ -148,7 +172,9 @@ class DirectKeeperCoursesTest {
 
         private void die(Member member) {
             member.alive = false;
-            member.backups = null;
+            if (!memory) {
+                member.backups = null;
+            }
             member.outAt = now + 2000 + random.nextInt(18000);
         }
 
@@ -156,7 +182,9 @@ class DirectKeeperCoursesTest {
             member.alive = true;
             member.process++;
             member.run++;
-            member.backups = new DirectBackups(member.self, BackupTimes.DEFAULT, clock, leftOut);
+            if (!memory) {
+                member.backups = new DirectBackups(member.self, BackupTimes.DEFAULT, clock, leftOut);
+            }
             open(member.self, member.run, List.of());
         }
 
@@ -197,7 +225,7 @@ class DirectKeeperCoursesTest {
                             post(now + delay, other.self, A, other, send.message());
                         }
                     }
-                    case BackupKept kept -> node.kept(l.from(), kept, maps);
+                    case BackupKept kept -> node.kept(l.from(), kept, mine);
                     default -> fail("not expected: " + l.message());
                 }
             }
@@ -206,29 +234,38 @@ class DirectKeeperCoursesTest {
         private void step() {
             now += STEP;
             clock.advance(STEP);
+            if (late > 0 && now >= lateUntil && random.nextInt(40) == 0) {
+                lateUntil = now + 1000L * (1 + random.nextInt(late));
+            }
+            read();
             deliver();
-            if (node.due(1, maps, view())) {
-                var backup = new Backup(A, 1, new BackupName(++tick, height), List.of(), List.of(), List.of());
-                for (var send : node.made(backup, maps, view())) {
+            if (node.due(1, mine, view())) {
+                var backup = new Backup(A, 1, new BackupName(++tick, read), List.of(), List.of(), List.of());
+                for (var send : node.made(backup, mine, view())) {
                     post(now + STEP, A, send.target(), others.get(send.target()), send.message());
                 }
             }
             var candidate = node.confirmed(1);
-            if (candidate.name() != null
-                && maps.ownership().confirmed(A, 1).filter(n -> n.tick() >= candidate.name().tick()).isEmpty()
-                && maps.refusalOfKeepers(A, candidate.keepers()).isEmpty()) {
+            if (candidate.name() != null && takes(mine, candidate) && takes(maps, candidate)) {
                 apply(new Batch(Batch.DIRECT_FORMAT, new BatchId(A, 1, ++sequence), false, List.of(), null, 0, List.of(),
                                 List.of(), List.of(), List.of(), List.of(),
                                 new RegionItems(candidate.name(), candidate.keepers(), List.of(), null, List.of()), 0));
                 confirmedAt = now;
             }
             gap = Math.max(gap, now - confirmedAt);
+            own = Math.max(own, LongStream.rangeClosed(1, tick).filter(t -> node.own(1, t).isPresent()).count());
             for (var member : order) {
-                most = Math.max(most, node.outstanding(member.self, maps));
+                most = Math.max(most, node.outstanding(member.self, mine));
                 if (member.backups != null) {
                     held = Math.max(held, member.backups.held(A, 1));
                 }
             }
+        }
+
+        /** Whether these maps take a confirmation of that candidate, and have none so new. */
+        private boolean takes(OwnershipMaps of, SubmitRule.Confirmed candidate) {
+            return of.ownership().confirmed(A, 1).filter(n -> n.tick() >= candidate.name().tick()).isEmpty()
+                   && of.refusalOfKeepers(A, candidate.keepers()).isEmpty();
         }
 
         private void pass(int steps) {
@@ -247,6 +284,9 @@ class DirectKeeperCoursesTest {
                 trouble();
                 step();
             }
+            late = 0;
+            lateUntil = 0;
+            read();
             for (var member : order) {
                 member.linked = true;
                 if (!member.alive) {
@@ -265,10 +305,17 @@ class DirectKeeperCoursesTest {
     }
 
     private static Courses courses(int count, boolean deaths, Set<DirectBackups.Rule> leftOut) {
-        int still = 0, most = 0, held = 0;
-        long slowest = 0;
+        return courses(count, deaths, 0, false, leftOut);
+    }
+
+    private static Courses courses(int count, boolean deaths, int late, boolean memory,
+                                   Set<DirectBackups.Rule> leftOut) {
+        int still = 0, most = 0, held = 0, overHeld = Integer.MIN_VALUE;
+        long slowest = 0, overOwn = Long.MIN_VALUE;
         for (int seed = 0; seed < COURSES; seed++) {
             var course = new Course(seed, count, deaths, leftOut);
+            course.late = late;
+            course.memory = memory;
             long took = course.run();
             if (took < 0) {
                 still++;
@@ -276,10 +323,13 @@ class DirectKeeperCoursesTest {
             slowest = Math.max(slowest, took);
             most = Math.max(most, course.most);
             held = Math.max(held, course.held);
+            int n = course.order.size();
+            overHeld = Math.max(overHeld, course.held - (n + 4));
+            overOwn = Math.max(overOwn, course.own - (n * (n + 7) / 2 + 1));
         }
-        var courses = new Courses(still, slowest, most, held);
-        log.info("{} courses, {} others, deaths {}, without {}: {}", COURSES, count == 0 ? "2-4" : count, deaths,
-                 leftOut, courses);
+        var courses = new Courses(still, slowest, most, held, overHeld, overOwn);
+        log.info("{} courses, {} others, deaths {}, log late up to {} s, memory kept {}, without {}: {}", COURSES,
+                 count == 0 ? "2-4" : count, deaths, late, memory, leftOut, courses);
         return courses;
     }
 
@@ -322,6 +372,54 @@ class DirectKeeperCoursesTest {
     @Test
     void aKeeperHoldsAtMostSevenBackupsOfANodeWithFourOtherMembers() {
         heldWhileNoRunEnds(4);
+    }
+
+    /**
+     * The log reaches the node up to a minute late, and the keepers have it at once. No run ends: a keeper holds no more
+     * than while the log is in time.
+     */
+    private static void heldWhileTheLogIsLate(int others) {
+        var courses = courses(others, false, 60, false, all());
+        assertEquals(0, courses.still());
+        assertTrue(courses.held() <= 3 + others, () -> "held " + courses.held());
+    }
+
+    @Test
+    void aKeeperHoldsNoMoreOfANodeWithTwoOtherMembersForALateLog() {
+        heldWhileTheLogIsLate(2);
+    }
+
+    @Test
+    void aKeeperHoldsNoMoreOfANodeWithFourOtherMembersForALateLog() {
+        heldWhileTheLogIsLate(4);
+    }
+
+    /**
+     * Members die, are put out and come back, some or all of the time with what they held, with the log in time or late
+     * for the node. However many runs end, a keeper holds at most the confirmed backup, four more and one for each
+     * further member, and one more where only one keeper was wanted at times.
+     */
+    private static void heldThroughRunsThatEnd(int late, boolean memory) {
+        var courses = courses(0, true, late, memory, all());
+        assertEquals(0, courses.still());
+        assertTrue(courses.slowest() <= 20_000, () -> "slowest " + courses.slowest());
+        assertTrue(courses.overHeld() <= 0, () -> "a keeper held " + courses.overHeld() + " too many");
+        assertTrue(courses.overOwn() <= 0, () -> "the node held " + courses.overOwn() + " too many");
+    }
+
+    @Test
+    void membersThatComeBackWithTheirMemoryAddNothingToWhatIsHeld() {
+        heldThroughRunsThatEnd(0, true);
+    }
+
+    @Test
+    void membersThatComeBackAddNothingToWhatIsHeldForALateLog() {
+        heldThroughRunsThatEnd(60, false);
+    }
+
+    @Test
+    void membersThatComeBackWithTheirMemoryAddNothingToWhatIsHeldForALateLog() {
+        heldThroughRunsThatEnd(60, true);
     }
 
     /**
