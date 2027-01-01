@@ -1750,6 +1750,20 @@ source runs it up to the crossing and stops it there.
   changed nodes or not. Nothing is frozen for it. An entity that has been handed
   over is no longer the source's to remove. A request to remove it follows it as
   a numbered record (RDR-027, "Direct handover").
+  The first node code removes residents only, by a call on the region's own
+  node. A region that still owes the entity names the region it is owed to. That
+  answer reports no removal, and the caller tries again at that region's node,
+  which may be another machine. A removal is done once a region has reported it
+  and a backup of that region made afterwards is confirmed under the same epoch.
+  The first node code cannot tell the caller yet when that is. If the region is
+  taken over before, the entity may be back and the caller tries again. That an
+  entity is not found proves no removal. A repeated call does not say whether an
+  earlier one removed the entity, so a caller that has lost the answer may give
+  up; it then reports "not found", and the entity may still be alive. Removals
+  over the network need an identity and a saved outcome first. The caller must
+  never use an entity ID again; a repeated removal is harmless only on that
+  condition. A request that follows the entity as a numbered record comes with
+  removals over the network.
 - *The table of pauses* is that of the path through the log.
 
 The text below describes the path through the log.
