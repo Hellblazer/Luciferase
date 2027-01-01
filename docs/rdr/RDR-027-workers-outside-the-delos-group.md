@@ -357,8 +357,11 @@ A live lease does not limit the age of a backup.
   that run ends before confirmation, the acknowledgement is void. The
   worker may send the same image to the same keeper again, and only an
   acknowledgement in the keeper's open run counts. At confirmation the log
-  checks this tuple and the acknowledging runs against the open runs and
-  eligibility at that entry (research-4).
+  checks, as of that entry, that the owner's run and the acknowledging
+  runs are open, that as many keepers are named as it asks for, and that
+  none of them is the owner or a padding member (research-4). It cannot
+  check that they are the keepers the image was made for. The worker
+  ensures that.
   Reject a replaced run even when the machine count is unchanged.
   Use log order (RDR-025 at `8ee7bebce`, research-6). If a keeper run
   ends before confirmation, retain the obligation and previous base.
@@ -379,8 +382,10 @@ A live lease does not limit the age of a backup.
 **Keeper retention (erratum, 2026-12-31).** Each named keeper run must
 retain the last confirmed image and every later image it has acknowledged.
 It may drop an image only when the log confirms a newer one for that run,
-even if the keeper configuration is unchanged. If n is confirmed and the
-keeper acknowledges n+1, receiving n+2 cannot retire either n or n+1.
+even if the keeper configuration is unchanged. Once the owner's run has
+ended and the maps no longer name it, the keeper may drop all images of
+that run, as RDR-025 has it. If n is confirmed and the keeper
+acknowledges n+1, receiving n+2 cannot retire either n or n+1.
 The log may still confirm n+1 alone. This requires
 changing `Backups`, which currently replaces the previous image on
 receipt. Today's `BackupRecord` in `ownership.proto` contains only tick
@@ -392,8 +397,9 @@ the keepers of its next image by the rule for a silent keeper in RDR-025,
 than the last image of the worker's current run that the log has
 confirmed. For each keeper, count all unconfirmed images sent by this
 worker in its current run across all runs of that keeper. The threshold is
-configurable and defaults to four. If every chosen keeper is below the
-threshold, send the new image.
+configurable and defaults to four. In the first code it is fixed at four.
+It becomes configurable when a worker first runs the keepers. If every
+chosen keeper is below the threshold, send the new image.
 
 If any chosen keeper is at or above the threshold and a complete image
 awaits only the log, send nothing. Otherwise, when a chosen keeper is at
