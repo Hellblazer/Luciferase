@@ -320,7 +320,11 @@ public final class DirectHarness {
     public long owedAfresh(int i) {
         var node = nodes.get(i);
         var sum = 0L;
+        var faulted = node.handovers.faults().stream().map(RecoveryFault.Contradiction::region).toList();
         for (int r = 0; r < regions(); r++) {
+            if (faulted.contains(region(r))) {
+                continue; // what it owes is never sent
+            }
             for (var owed : node.handovers.records(region(r)).owed().entrySet()) {
                 if (!node.maps.placement().hosting(owed.getValue().to()).orElseThrow().isStopped()) {
                     sum += OwnershipCodec.sizeOf(owed.getKey(), owed.getValue());

@@ -340,7 +340,9 @@ public final class RegionHandovers {
         var hosted = maps.placement().hostedBy(self, run);
         for (var held : List.copyOf(regions.values())) {
             if (!hosted.contains(held.id) || maps.placement().hosting(held.id).orElseThrow().epoch() != held.epoch) {
-                List.copyOf(held.owed.keySet()).forEach(c -> settled(held, c));
+                if (held.fault == null) { // what a faulted one owes came off when it faulted
+                    held.owed.forEach(this::uncount);
+                }
                 regions.remove(held.id);
             }
         }
@@ -575,6 +577,7 @@ public final class RegionHandovers {
                         log.error("Fault: the region {} does not start: {} got {} from it, which is missing there, "
                                   + "and the backup of {} does not owe it", region, report.getKey(),
                                   arrived.crossing(), region);
+                        held.owed.forEach(this::uncount); // it never runs, so what it owes is never sent
                         return Optional.empty();
                     }
                 }
@@ -991,7 +994,11 @@ public final class RegionHandovers {
     }
 
     private void settled(Region region, Crossing crossing) {
-        var owed = region.owed.remove(crossing);
+        uncount(crossing, region.owed.remove(crossing));
+    }
+
+    /** Takes a handover off what the node owes. */
+    private void uncount(Crossing crossing, HandoverRecords.Owed owed) {
         owedBytes.merge(owed.to(), (long) -OwnershipCodec.sizeOf(crossing, owed),
                         (sum, less) -> sum + less == 0 ? null : sum + less);
     }

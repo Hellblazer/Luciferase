@@ -975,6 +975,47 @@ class DirectRecoveryTest {
         assertEquals(wait, hosting(h, B).awaited());
     }
 
+    /**
+     * What a faulted region's backup owes is never sent, so it takes nothing of what its node may owe. It is not taken
+     * off a second time when the region goes. Node 2, which faults, keeps no copy of B's backup, so that the log takes
+     * a stop of B. No node asks for one of a region that it has restored.
+     */
+    @Test
+    void whatAFaultedRegionOwesDoesNotCountAgainstTheNode() {
+        var h = new DirectHarness(5, 1);
+        h.backupAll();
+        h.born(B, "g", "g");
+        go(h, B, "g", A);
+        h.confirm(h.backup(1, List.of(3, 4)));
+        h.readAll();
+        h.evict(1);
+        h.takeOver(1, 2);
+        h.readAll();
+        restoreB(h);
+        var node = h.node(2);
+        assertTrue(node.handovers().owedBytes(node.maps()) > 0);
+        var gone = new Crossing("never", 1);
+        node.handovers()
+            .take(h.node(0).self(),
+                  new Reports(List.of(new Report(A, h.node(0).run(), hosting(h, A).epoch(), B, hosting(h, B).epoch(), 0,
+                                                 1, List.of(new Report.Arrived(gone, false, null, false)),
+                                                 new TreeSet<>(List.of(gone))))), node.maps());
+        h.reportAll();
+
+        assertFalse(h.tryStart(2, B));
+
+        assertEquals(0, node.handovers().owedBytes(node.maps()));
+        assertEquals(0, h.owedAfresh(2), "counted again");
+        h.evict(3);
+        h.evict(4);
+        h.readAll();
+        h.stop(B);
+        h.readAll();
+        assertTrue(hosting(h, B).isStopped());
+        assertEquals(List.of(), node.handovers().faults(), "the region has gone");
+        assertEquals(0, node.handovers().owedBytes(node.maps()));
+    }
+
     // The size of one call.
 
     /**
