@@ -351,11 +351,14 @@ A live lease does not limit the age of a backup.
   separate from itself. Require fresh presence under “Who is there”.
   It can substitute a freshly observed keeper for a silent one on a **new** image without a prior log entry.
   Never change the set for an existing image or credit a silent keeper.
-- Bind the image and its acknowledgements to the world incarnation,
-  owner identity and run, image number and immutable set of keeper
-  identities and runs. Each keeper acknowledges its own retained copy.
-  At confirmation the log checks this tuple and the acknowledging
-  runs against the open runs and eligibility at that entry (research-4).
+- Bind the image and its acknowledgements to the world incarnation, owner
+  identity and run, image number and immutable set of keeper identities.
+  Each keeper acknowledges its own retained copy and names its run. If
+  that run ends before confirmation, the acknowledgement is void. The
+  worker may send the same image to the same keeper again, and only an
+  acknowledgement in the keeper's open run counts. At confirmation the log
+  checks this tuple and the acknowledging runs against the open runs and
+  eligibility at that entry (research-4).
   Reject a replaced run even when the machine count is unchanged.
   Use log order (RDR-025 at `8ee7bebce`, research-6). If a keeper run
   ends before confirmation, retain the obligation and previous base.
@@ -382,6 +385,23 @@ The log may still confirm n+1 alone. This requires
 changing `Backups`, which currently replaces the previous image on
 receipt. Today's `BackupRecord` in `ownership.proto` contains only tick
 and height. Naming the set in the confirmation changes the log format.
+
+**How many unconfirmed images a keeper is sent.** A worker first chooses
+the keepers of its next image by the rule for a silent keeper in RDR-025,
+"How much a keeper holds". For each keeper, count all unconfirmed images
+sent by this worker in its current run across all runs of that keeper. The
+threshold is configurable and defaults to four. If every chosen keeper is
+below the threshold, send the new image.
+
+If any chosen keeper is at or above the threshold and a complete image
+awaits only the log, send nothing. Otherwise, when a chosen keeper is at
+or above the threshold, find the newest unconfirmed image naming exactly
+the chosen keepers. Resend that same image only to keepers that have not
+acknowledged it or whose acknowledging run has ended. If no such image
+exists, send the new image. This allows a full keeper at most one
+additional image per new partner, however often runs end. The threshold
+never permits dropping an acknowledged image. A keeper may refuse an image
+before acknowledging it if its maps do not yet know the owner's run.
 
 **First fixed-region real-time trial.** The pure transfer logic assumes
 one receiver per region, ordered application of the log and volatile
@@ -1629,3 +1649,6 @@ in place before extending the deployment.
   require tests on both sides of the last region's fill.
 - 2026-12-31 UTC. Allow an operator to request takeover of seeded
   regions whose assigned node has never opened a run.
+- 2027-01-01 UTC. Keep the keeper identities fixed for each image.
+  Require a fresh acknowledgement after a keeper restarts and count
+  outstanding images across keeper runs.
