@@ -19,6 +19,11 @@ final class BandPublisher {
     private final Map<Long, Reader> readers = new HashMap<>();
     private final Map<Long, Copy> latest = new HashMap<>();
 
+    /**
+     * Slack bounds the observer's actual distance outside its cells. For departure at the
+     * first whole millisecond past a margin, include one quantum of observer travel beyond
+     * that margin. A waiting observer may require a larger bound.
+     */
     BandPublisher(Grid grid, Map<Long, List<Long>> readerCells, double reach, double slack,
                   double maxSpeed, long latency) {
         if (latency <= 0) throw new IllegalArgumentException("nonpositive observation latency");
@@ -34,7 +39,7 @@ final class BandPublisher {
             scale = Math.max(scale,Math.max(Math.abs(point.x()),Math.max(Math.abs(point.y()),Math.abs(point.z()))));
         }
         // An ending contact reads through t - latency - 1 ms, then extrapolates to t.
-        double expanded = reach + slack + maxSpeed * ((latency + 1.0) / 1000.0);
+        double expanded = reach + slack + maxSpeed * (((double) latency + DatedView.QUANTUM_MS) / 1000.0);
         radius = reach >= 0 && slack >= 0
                  ? Math.nextUp(expanded + 64 * Math.ulp(Math.max(scale,expanded))) : Double.NaN;
         readerCells.forEach((id, cells) -> readers.put(id, new Reader(List.copyOf(cells))));

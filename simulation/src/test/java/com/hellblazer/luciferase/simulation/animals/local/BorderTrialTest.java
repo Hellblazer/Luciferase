@@ -86,7 +86,15 @@ class BorderTrialTest {
         try (var a=domain(A)) {
             a.open(false);
             a.start(ID,new Leg(START,new Vec3(21,0,0),0,300,1,List.of()),"p");
-            a.through(200);
+            a.through(70);
+            try (var copy = domain(A)) {
+                copy.restore(a.image());
+                assertFalse(copy.image().open());
+                copy.through(200);
+                a.through(200);
+                assertEquals(a.state(), copy.state());
+                assertEquals(a.trace(), copy.trace());
+            }
             views(a,200);
             var state=a.state();
             assertEquals(95,state.leg().end());
@@ -123,6 +131,7 @@ class BorderTrialTest {
             assertEquals(2,packet.number());
             assertEquals("payload",packet.payload());
             assertEquals(List.of(0L,10L),packet.work().stream().map(Work::delay).toList());
+            assertFalse(a.hasPendingWork());
             var before = a.trace();
             assertEquals(1,views(a,100).size());
             a.through(149);
@@ -152,6 +161,11 @@ class BorderTrialTest {
             a.through(100);
             var packet=a.owed().orElseThrow();
             assertFalse(c.accept(packet));
+            try (var late = domain(B)) {
+                late.through(packet.cut());
+                assertFalse(late.accept(packet));
+                assertTrue(late.trace().isEmpty());
+            }
             b.through(99);
             assertTrue(b.accept(packet));
             assertTrue(b.local(START,10).isEmpty());
@@ -245,6 +259,11 @@ class BorderTrialTest {
         try (var a=source(); var b=domain(B)) {
             a.through(70);
             var child=a.reserve(37,120,"child");
+            try (var copy = domain(A)) {
+                copy.restore(a.image());
+                assertEquals(child, copy.image().reservation());
+                assertThrows(IllegalStateException.class, () -> copy.reserve(38, 121, "other"));
+            }
             a.turn(75,BACK,100);
             a.through(120);
             assertTrue(a.owed().isEmpty());

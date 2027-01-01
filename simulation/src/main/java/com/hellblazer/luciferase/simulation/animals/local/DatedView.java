@@ -18,6 +18,8 @@ import java.util.TreeMap;
 
 /** One observer region's history. Only its controller admits copies and reads the view. */
 final class DatedView {
+    static final long QUANTUM_MS = 1;
+
     /** Date is source time. Zero denotes initial state. A null leg withdraws the copy. */
     record Copy(long id, long owner, long epoch, long generation, long sequence, long date, Leg leg) {
         Copy {
@@ -81,7 +83,7 @@ final class DatedView {
 
     /** Resolve contact at time t against the view just before visibility changes at t. */
     List<Sighting> ending(long time, Vec3 eye, double radius, Set<Long> localIds) {
-        return query(time, Math.max(0, time - latency - 1), eye, radius, localIds);
+        return query(time, Math.max(0, time - latency - QUANTUM_MS), eye, radius, localIds);
     }
 
     private List<Sighting> query(long time, long cutoff, Vec3 eye, double radius, Set<Long> localIds) {

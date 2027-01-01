@@ -9,10 +9,10 @@ tick path and production ownership unchanged.
 
 The comparison holds the seed, partition, coordinate frame, time origin
 and external input fixed. A different partition changes what is local
-and can change the trace. Time is integral with a 1 ms quantum. The
-default trial uses 50 ms for remote observation latency S and for the
-separate reaction delay R. The former determines what a reader sees.
-The latter determines when an effect can settle.
+and can change the trace. Time is integral with a 1 ms quantum. The controller
+comparison uses a proposed partition and remote observation latency
+S of 50 ms. These are trial choices. The proposed reaction delay R of
+50 ms first applies in L4e.
 
 At t, use the latest applicable source record dated through t − S.
 Initial copies are visible from the start. Extrapolate to t and clamp
@@ -25,8 +25,9 @@ Local execution suppresses the entity's remote copy.
 only closed dates. An unchanged leg can enter or leave a reader's band.
 The band includes sensing reach, holding slack and maximum travel in S
 plus one millisecond for the prior observation, with outward rounding
-at coordinate scale. An uncertified speed sends
-the copy to every reader. `DatedView` retains the whole trial history.
+at coordinate scale. Slack includes any travel beyond the margin before
+the next whole millisecond. An uncertified speed sends the copy to every
+reader. `DatedView` retains the whole trial history.
 The epoch in this fixture orders the entity's successive owners. It is
 distinct from the version of a leg and from a live directory assignment.
 A live adapter must fence assignment and run separately.
@@ -57,6 +58,16 @@ occurrence counter. A reserved child starts with its own ID in its own
 cell. There is no confirmation channel in this fixture. The obligation
 remains outstanding, and an arrival cannot cross again.
 
+## Coverage limits
+
+The controller comparison has one sensor and one beacon per region.
+A turn visible at 227 ms must cancel the prediction for 243 ms. A
+contact already due at the visibility boundary still resolves against
+the prior view. The comparison does not transfer an entity. The
+separate border fixture does not test simultaneous opposite crossings,
+random decision counters, or the complete D5 steps 3 and 4. Neither
+fixture sends remote effects or strikes or tests settlement after R.
+
 ## Integration boundary
 
 L4d needs the reviewed shared node and its identity, slot, lease,
@@ -67,6 +78,11 @@ destination and deliver a removal and delayed strike along the old route.
 Check both executors and the submission log. An ordinary crossing or
 retry must produce zero CHOAM transactions.
 
+On takeover, fence observations by region and assignment epoch before
+comparing leg versions. A restored leg may have a lower version than a
+discarded prediction. Bound slack for waiting arrivals by the larger
+of the travel limit L and the margin including rounding travel.
+
 L4e will exercise the following trial settings on that path.
 
 - Real time advances without waiting. Record admission and skew. Apply
@@ -76,7 +92,9 @@ L4e will exercise the following trial settings on that path.
   fixture. Record a timeout once and continue without changing ownership.
 - Replay includes mode, run, epoch, sender, sequence, event ID, payload,
   admission order, original and applied dates, delay, skew, timeout and
-  overload response. No overdue event is silently discarded. Report the
+  overload response. Record when confirmation permits another crossing
+  by entity, crossing number and application date. Preserve rebased dates
+  across retries. No overdue event is silently discarded. Report the
   rollback interval after a crash and exclude that history from exact
   settlement claims.
 

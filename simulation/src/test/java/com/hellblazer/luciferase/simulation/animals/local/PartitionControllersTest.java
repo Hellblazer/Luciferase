@@ -38,18 +38,18 @@ class PartitionControllersTest {
     }
 
     // The shared model slows on approach and retreats on its second encounter.
-    private static Copy decide(Copy self, long time, List<Sighting> seen, int score, boolean hit) {
+    private static Copy decide(Copy self, long time, List<Sighting> seen, int score, boolean hit, int factor) {
         long side = self.id();
         if (time == 100 || (hit && score == 2)) {
             double gap = Math.abs(seen.getFirst().position().x() - eye(side).x()) - RANGE;
-            return beacon(side, self.generation() + 1, time, self.leg().at(time), hit ? -100 : gap * 10);
+            return beacon(side, self.generation() + 1, time, self.leg().at(time), hit ? -100 : gap * factor);
         }
         return self;
     }
 
-    // For these monotone approaches every entry is integral. Scan each millisecond without
+    // For these approaches each entry lasts through its delivery. Scan each millisecond without
     // Contact, Agenda, a publication filter or an index. The old cutoff includes the endpoint.
-    private static Map<Long, List<Step>> serial() {
+    private static Map<Long, List<Step>> serial(Map<Long, Integer> factors) {
         var history = new ArrayList<>(List.of(initial(1), initial(-1)));
         Map<Long, List<Step>> traces = Map.of(1L, new ArrayList<>(), -1L, new ArrayList<>());
         var inside = new HashSet<Long>();
@@ -66,7 +66,7 @@ class PartitionControllersTest {
                 boolean switchDue = date > 0 && history.stream().anyMatch(c -> c.id() != side && c.date() == date);
                 if (!switchDue && hits.isEmpty() && !INPUTS.contains(t)) continue;
                 int score = (trace.isEmpty() ? 0 : trace.getLast().score()) + hits.size();
-                var next = decide(self, t, seen, score, !hits.isEmpty());
+                var next = decide(self, t, seen, score, !hits.isEmpty(), factors.get(side));
                 if (next != self) history.add(next);
                 trace.add(new Step(t, hits, seen, score, next));
             }
@@ -76,6 +76,7 @@ class PartitionControllersTest {
 
     private static final class Region implements AutoCloseable {
         final long side;
+        final int factor;
         final Leg sensor;
         final BandPublisher publisher;
         final DatedView view = new DatedView(GRID, S);
@@ -85,7 +86,8 @@ class PartitionControllersTest {
         Copy mover;
         int score;
 
-        Region(long side) {
+        Region(long side, int factor) {
+            this.factor = factor;
             this.side = side;
             sensor = new Leg(eye(side), ZERO, 0, STOP, 1, List.of());
             publisher = new BandPublisher(GRID, Map.of(-side, List.of(GRID.key(eye(-side)))), REACH, 0, 100, S);
@@ -111,6 +113,7 @@ class PartitionControllersTest {
                 }
             }
             agenda.runThrough(random.nextLong(agenda.now() + 1, limit + 1));
+            assertTrue(agenda.now() <= peer.agenda.now() + S);
         }
 
         void resolve(List<Item<Contact>> batch) {
@@ -120,16 +123,21 @@ class PartitionControllersTest {
                 if (item.phase() == 0) {
                     var contact = item.payload();
                     hits = view.ending(t, eye(side), RANGE, Set.of(side));
-                    assertEquals(List.of(new Sighting(-side, -side, contact.targetPoint())), hits);
+                    assertEquals(List.of(new Sighting(-side, -side, contact.target().at(t))), hits);
                     score++;
                 } else if (item.phase() == 1 || t == 1) {
+                    // This fixture has one pair. Phase 0 at t has already resolved
+                    // against the old view. Only future predictions are superseded.
+                    for (var pending : agenda.pending()) {
+                        if (pending.phase() == 0) assertTrue(agenda.cancel(pending.key()));
+                    }
                     var leg = view.visible(-side, t).orElseThrow().leg();
                     Contact.predict(side, sensor, leg, t, RANGE, score == 0).ifPresent(contact ->
                         agenda.post(new Item<>(contact.due(), 0, side, new Key(side, 0, leg.version()), contact)));
                 }
             }
             var seen = view.observe(t, eye(side), REACH, Set.of(side));
-            var next = decide(mover, t, seen, score, !hits.isEmpty());
+            var next = decide(mover, t, seen, score, !hits.isEmpty(), factor);
             if (next != mover) publisher.replace(next);
             mover = next;
             trace.add(new Step(t, hits, seen, score, mover));
@@ -142,15 +150,32 @@ class PartitionControllersTest {
 
     @Test
     void independentControllersMatchSerialHistoryAcrossVisibilityChanges() throws Exception {
-        var expected = serial();
+        var expected = compareControllers(Map.of(1L, 10, -1L, 10));
         for (var trace : expected.values()) {
-            assertEquals(List.of(150L, 200L), trace.stream().filter(s -> !s.endingHits().isEmpty())
-                                                    .map(Step::time).toList());
+            assertEquals(List.of(150L, 200L), hitDates(trace));
             assertEquals(3, trace.getLast().mover().generation());
         }
+    }
+
+    @Test
+    void visibleRetreatCancelsTheOtherControllersPendingContact() throws Exception {
+        // The faster approach triggers a retreat at 177 ms. Its publication at 227 ms
+        // invalidates the other sensor's prediction for 243 ms.
+        var traces = compareControllers(Map.of(1L, 13, -1L, 7));
+        assertEquals(List.of(150L, 177L), hitDates(traces.get(-1L)));
+        assertEquals(List.of(150L), hitDates(traces.get(1L)));
+        assertTrue(traces.get(1L).stream().anyMatch(s -> s.time() == 227));
+    }
+
+    private static List<Long> hitDates(List<Step> trace) {
+        return trace.stream().filter(s -> !s.endingHits().isEmpty()).map(Step::time).toList();
+    }
+
+    private static Map<Long, List<Step>> compareControllers(Map<Long, Integer> factors) throws Exception {
+        var expected = serial(factors);
         var random = new Random(97);
         for (int trial = 0; trial < 8; trial++) {
-            try (var left = new Region(1); var right = new Region(-1)) {
+            try (var left = new Region(1, factors.get(1L)); var right = new Region(-1, factors.get(-1L))) {
                 while (left.agenda.now() < STOP || right.agenda.now() < STOP) {
                     long a = left.agenda.now(), b = right.agenda.now();
                     if (b == STOP || b - a == S || (a < STOP && a - b < S && random.nextBoolean())) {
@@ -162,9 +187,10 @@ class PartitionControllersTest {
                 for (var region : List.of(left, right)) {
                     String at = "trial " + trial + ", region " + region.side;
                     assertIterableEquals(expected.get(region.side), region.trace, at);
-                    assertEquals(2, region.score, at);
+                    assertEquals(expected.get(region.side).getLast().score(), region.score, at);
                 }
             }
         }
+        return expected;
     }
 }

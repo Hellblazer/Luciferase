@@ -58,6 +58,7 @@ final class BorderTrial<T> implements AutoCloseable {
     MotionIndex.State state() { return index.state(key()); }
     List<Step> trace() { return List.copyOf(steps); }
     List<Copy> history() { return List.copyOf(changes); }
+    boolean hasPendingWork() { return !agenda.pending().isEmpty(); }
     Optional<Packet<T>> owed() { return Optional.ofNullable(departing); }
     Optional<Packet<T>> retry() {
         if (departing==null || clock.currentTimeMillis()-lastSend<500) return Optional.empty();
