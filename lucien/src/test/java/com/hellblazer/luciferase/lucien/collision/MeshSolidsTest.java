@@ -380,7 +380,10 @@ class MeshSolidsTest {
         assertThat(solids.solids()).isPositive();
     }
 
-    /** The budget stops what crosses itself all over, not a large mesh that is merely much cut: here, half is spare. */
+    /**
+     * These 400 boxes, welded as given, use less than half of each limit. That is not a margin every mesh has: welded to
+     * itself everywhere by the matching, as a building with noisy corners is, a smaller mesh can use all of both.
+     */
     @Test
     void largeMeshThatIsMuchCutStaysWellWithinItsBudget() {
         var mesh = new Mesh();

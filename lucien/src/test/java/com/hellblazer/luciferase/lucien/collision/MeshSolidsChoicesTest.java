@@ -104,6 +104,25 @@ class MeshSolidsChoicesTest {
         assertThat(solids.inside(new Point3d(3.1, 3.2, 3.3))).as("in the room").isFalse();
     }
 
+    /**
+     * Crates flush against the walls of a hollow room can be read partly as the room's air: a flush crate is left as it
+     * is, by the owner's choice. The design harness reads these the same. This pins the read, so that a change to it is
+     * seen.
+     */
+    @Test
+    void flushCrateIsLeftAsItIs() {
+        var solids = MeshSolids.of(new Mesh().box(0, 0, 0, 7, 7, 7)
+                                             .box(1, 1, 1, 6, 6, 6)
+                                             .box(1, 5, 5, 3, 6, 6)
+                                             .box(3, 5, 5, 5, 6, 6)
+                                             .box(4, 1, 1, 6, 6, 6)
+                                             .data());
+        assertThat(solids.fallback()).isEqualTo(MeshSolids.Fallback.NONE);
+        assertThat(solids.inside(new Point3d(0.5, 3.5, 3.5))).as("the wall").isTrue();
+        assertThat(solids.inside(new Point3d(2.5, 3.5, 3.5))).as("the air of the room").isFalse();
+        assertThat(solids.inside(new Point3d(3.85, 5.9, 5.95))).as("in the second crate, read as air").isFalse();
+    }
+
     // ---- rules of the reading that no shape above turns on: each of these inputs is read differently without its rule
 
     /**

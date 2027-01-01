@@ -207,7 +207,7 @@ final class ExactPlaces {
                 continue;
             }
             double f = to[k] - o[k], h = p[k] - o[k];
-            var e = 0x1p-51 * Math.max(Math.abs(o[k]), Math.max(Math.abs(to[k]), Math.abs(p[k])));
+            var e = 0x1p-49 * Math.max(Math.abs(o[k]), Math.max(Math.abs(to[k]), Math.abs(p[k])));
             sum += f * h;
             bound += e * (Math.abs(f) + Math.abs(h)) + e * e + 1e-15 * Math.abs(f * h);
         }

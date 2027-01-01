@@ -18,7 +18,8 @@ import java.util.function.IntConsumer;
  */
 final class Body {
 
-    private final Cells cells;
+    /** What the body is built from; let go of once it is built. */
+    private Cells       cells;
     /** The triangles the body was made of, before cutting. */
     final int[]         from;
     /** Its triangles. */
@@ -506,8 +507,10 @@ final class Body {
     }
 
     /** Make ready to be asked from many threads. */
+    /** Make what queries need, and let go of what only the build does. */
     void ready() {
         boxes();
+        cells = null;
     }
 
     int surfaces() {

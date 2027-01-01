@@ -12,9 +12,15 @@ import java.util.Arrays;
  * it is from the nearest triangle. The mesh need not be closed, turned one way or free of doubled, crossing or unwelded
  * triangles.
  * <p>
- * The build is held to a budget of counted work. A mesh that is over it, which takes triangles crossing one another all
- * over, is answered as open sheets: nothing is inside it, and distances are as ever. That is logged, and
- * {@link #fallback()} says so. No finite mesh makes the build throw.
+ * The build is held to a budget of counted work, which grows with the number of triangles. A build that is over it is
+ * made again on a second budget of the same size, this time taking out what is whole once corners are matched before any
+ * side is cut. A mesh over that too is answered as open sheets: nothing is inside it, and distances are as ever. That is
+ * logged, and {@link #fallback()} says so. Meshes over both are those whose triangles cross one another all over;
+ * buildings whose corners are four or more float steps apart, or one or two steps apart with many triangles missing; and
+ * solids nested some hundreds deep.
+ * <p>
+ * No finite mesh makes the build throw, given the heap: a build takes up to about 1 GB for what it cuts, and some
+ * kilobytes for each triangle besides, and an {@code OutOfMemoryError} is not caught.
  * <p>
  * Immutable once built, and may be asked from many threads. It stands beside {@link MeshShape} and changes nothing of how
  * a mesh collides.
@@ -34,7 +40,10 @@ public final class MeshSolids {
     private static final Logger log = LoggerFactory.getLogger(MeshSolids.class);
 
     private final Fallback   fallback;
-    private final Cells      cells;
+    /** The bodies asked about, the solid ones and the hollows in them; nothing else of the build is kept. */
+    private final Body[]     bodies;
+    /** By solid body: which of its regions are solid. */
+    private final boolean[][] solidIn;
     /** The solid bodies, each by its box. */
     private final int[]      solids;
     private final Boxes      reach;
@@ -83,22 +92,25 @@ public final class MeshSolids {
             log.error("Solids of a mesh of {} triangles could not be worked out: taken as open sheets", faces.length, e);
         }
         fallback = why;
-        cells = built;
         if (built == null) {
+            bodies = new Body[0];
+            solidIn = new boolean[0][];
             solids = new int[0];
             within = new int[0][];
             hollows = new Boxes[0];
             reach = null;
             return;
         }
-        var bodies = built.bodies;
+        var all = built.bodies;
+        bodies = new Body[all.size()];
+        solidIn = new boolean[all.size()][];
         var found = new IntList();
-        var holes = new IntList[bodies.size()];
-        for (var b = 0; b < bodies.size(); b++) {
+        var holes = new IntList[all.size()];
+        for (var b = 0; b < all.size(); b++) {
             holes[b] = new IntList();
         }
-        for (var b = 0; b < bodies.size(); b++) {
-            var body = bodies.get(b);
+        for (var b = 0; b < all.size(); b++) {
+            var body = all.get(b);
             if (built.hollow[b] && body.hollow()) {
                 continue;
             }
@@ -116,14 +128,19 @@ public final class MeshSolids {
         }
         solids = found.toArray();
         within = Arrays.stream(holes).map(IntList::toArray).toArray(int[][]::new);
-        hollows = new Boxes[bodies.size()];
+        hollows = new Boxes[all.size()];
         var from = new double[solids.length][];
         var to = new double[solids.length][];
         for (var i = 0; i < solids.length; i++) {
             var b = solids[i];
-            from[i] = bodies.get(b).low;
-            to[i] = bodies.get(b).high;
-            bodies.get(b).ready();
+            bodies[b] = all.get(b);
+            bodies[b].ready();
+            from[i] = bodies[b].low;
+            to[i] = bodies[b].high;
+            solidIn[b] = new boolean[bodies[b].regions];
+            for (var r = 0; r < bodies[b].regions; r++) {
+                solidIn[b][r] = built.solid(b, r);
+            }
             var held = within[b];
             if (held.length == 0) {
                 continue;
@@ -131,7 +148,8 @@ public final class MeshSolids {
             var lows = new double[held.length][];
             var highs = new double[held.length][];
             for (var h = 0; h < held.length; h++) {
-                var hole = bodies.get(held[h]);
+                var hole = all.get(held[h]);
+                bodies[held[h]] = hole;
                 hole.ready();
                 lows[h] = hole.low;
                 highs[h] = hole.high;
@@ -191,9 +209,9 @@ public final class MeshSolids {
         reach.meeting(p, p, near::add);
         for (var x = 0; x < near.size(); x++) {
             var b = solids[near.get(x)];
-            var body = cells.bodies.get(b);
+            var body = bodies[b];
             var r = body.region(p);
-            if (r == body.outer || !cells.solid(b, r)) {
+            if (r == body.outer || !solidIn[b][r]) {
                 continue;
             }
             if (!inHollow(b, p)) {
@@ -211,7 +229,7 @@ public final class MeshSolids {
         var near = new IntList();
         hollows[b].meeting(p, p, near::add);
         for (var x = 0; x < near.size(); x++) {
-            var hole = cells.bodies.get(within[b][near.get(x)]);
+            var hole = bodies[within[b][near.get(x)]];
             if (hole.region(p) != hole.outer) {
                 return true;
             }

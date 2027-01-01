@@ -3,7 +3,6 @@ package com.hellblazer.luciferase.lucien.collision;
 
 import com.hellblazer.luciferase.lucien.collision.ExactPlaces.Place;
 
-import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.BitSet;
 import java.util.HashMap;
