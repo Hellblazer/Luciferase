@@ -450,6 +450,32 @@ message SummariesRecord {
     repeated BubbleId remembered = 2;
 }
 
+// What has become of one that a region got from a region that was taken over (format 7). At most one of `confirmed`,
+// `state` and `dead` is there; none is a fault, which the receiver reports.
+message ArrivedRecord {
+    CrossingRecord crossing = 1;
+    bool confirmed = 2;
+    EntityStateRecord state = 3;            // only of one that is there and not confirmed
+    bool dead = 4;
+}
+
+// What one region has accepted, for the new host of a region that was taken over, or one part of it (format 7).
+message ReportRecord {
+    BubbleId from = 1;
+    fixed64 run = 2;
+    uint64 from_epoch = 3;
+    BubbleId to = 4;
+    uint64 epoch = 5;
+    uint32 part = 6;                        // from 0
+    uint32 parts = 7;
+    repeated ArrivedRecord arrivals = 8;    // from `to`
+    repeated CrossingRecord accepted = 9;   // from anywhere
+}
+
+message ReportsRecord {
+    repeated ReportRecord reports = 1;
+}
+
 // What one node sends another beside the log. `format` is that of the batches.
 message NodeMessageRecord {
     uint32 format = 1;
@@ -463,6 +489,7 @@ message NodeMessageRecord {
         RegionAskRecord give = 8;
         HandoversRecord handovers = 10;     // format 7 only
         SummariesRecord summaries = 11;     // format 7 only
+        ReportsRecord reports = 12;         // format 7 only
     }
     WorldId world = 9;                      // format 7 only: the world that the message is of
 }

@@ -1,0 +1,447 @@
+/*
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ */
+package com.hellblazer.luciferase.simulation.consensus.ownership;
+
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.TreeSet;
+import java.util.UUID;
+import java.util.stream.IntStream;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+/**
+ * The reports of a takeover in a direct world, and what the start of the taken-over region makes of them (RDR-027, "B.
+ * Reconcile on takeover"). Five nodes with one region each, A to E on nodes 0 to 4, all backed up. In most courses B
+ * gives entities to C and node 1 dies, and node 3 has B from then on. The states of the entities change between the
+ * steps, so that it shows which one a report has.
+ */
+@Timeout(60)
+class DirectReportTest {
+
+    private static final UUID A = DirectHarness.region(0);
+    private static final UUID B = DirectHarness.region(1);
+    private static final UUID C = DirectHarness.region(2);
+    /** Small enough that a report of {@link #MANY} handovers goes in parts, also when no states go along. */
+    private static final int  SMALL = 320;
+
+    private static final String[] MANY = IntStream.range(0, 12).mapToObj(i -> "x" + i).toArray(String[]::new);
+
+    private static DirectHarness world() {
+        return world(DirectBackups.ONE_CALL);
+    }
+
+    private static DirectHarness world(int messageLimit) {
+        var h = new DirectHarness(5, 1, RegionHandovers.OWED_BYTES, messageLimit);
+        h.backupAll();
+        return h;
+    }
+
+    /** Born in B, in a confirmed backup of B's, and then handed to C, which accepts it. */
+    private static void crossToC(DirectHarness h, String... ids) {
+        for (var id : ids) {
+            h.born(B, id, "born");
+        }
+        h.confirmed(1);
+        for (var id : ids) {
+            assertEquals(RegionHandovers.Outcome.ACCEPTED,
+                         h.take(h.node(1).self(), h.handOver(B, id, C).handover()));
+        }
+    }
+
+    /** The node dies, and the target has its regions, restored. */
+    private static void fail(DirectHarness h, int dead, int target) {
+        h.evict(dead);
+        h.takeOverTheRest(target);
+    }
+
+    /** C's state of the entity changes. */
+    private static void move(DirectHarness h, String id, String to) {
+        var store = h.host(C).store(C);
+        assertNotNull(store.get(id), id + " is not in C");
+        store.put(id, DirectHarness.state(to));
+    }
+
+    private static List<Report> reportsIn(List<Backups.Send> sends, UUID from, UUID to) {
+        return sends.stream()
+                    .flatMap(s -> ((Reports) s.message()).reports().stream())
+                    .filter(r -> r.from().equals(from) && r.to().equals(to))
+                    .toList();
+    }
+
+    /** The parts of what C has for B, as the node that has C would send them now: one message each. */
+    private static List<Backups.Send> partsOfC(DirectHarness h) {
+        var node = h.hostIndex(C);
+        var host = h.host(B).self();
+        return reportsIn(h.reports(node), C, B).stream()
+                                               .map(r -> new Backups.Send(host, new Reports(List.of(r))))
+                                               .toList();
+    }
+
+    private static List<String> bytes(List<Backups.Send> sends) {
+        return sends.stream()
+                    .map(s -> s.target() + Arrays.toString(OwnershipCodec.encodeMessage(s.message(),
+                                                                                       DirectHarness.WORLD)))
+                    .toList();
+    }
+
+    /** Every report but those of these regions. */
+    private static void reportAllBut(DirectHarness h, UUID... withheld) {
+        var out = Set.of(withheld);
+        for (int i = 0; i < h.size(); i++) {
+            if (!h.head().ownership().isCurrent(h.node(i).self(), h.node(i).run())) {
+                continue;
+            }
+            for (var send : h.reports(i)) {
+                var some = ((Reports) send.message()).reports().stream().filter(r -> !out.contains(r.from())).toList();
+                h.deliver(i, new Backups.Send(send.target(), new Reports(some)));
+            }
+        }
+    }
+
+    private static boolean mayStart(DirectHarness h) {
+        var node = h.host(B);
+        return node.handovers().mayStart(B, node.maps());
+    }
+
+    private static void startB(DirectHarness h) {
+        assertTrue(h.tryStart(h.hostIndex(B), B), "no fault");
+    }
+
+    private static Map<Crossing, HandoverRecords.Owed> owedByB(DirectHarness h) {
+        return h.records(h.hostIndex(B), B).owed();
+    }
+
+    private static HandoverRecords.Owed owes(UUID to, long slot, String state) {
+        return new HandoverRecords.Owed(to, slot, state == null ? null : DirectHarness.state(state), state == null);
+    }
+
+    private static Crossing first(String id) {
+        return new Crossing(id, 1);
+    }
+
+    // What a report says, and when it says it.
+
+    /**
+     * x goes from B to C, and changes there. B's host dies. C makes its report once it has read the takeover: it has x
+     * with the state of that moment, not with the one that it came with. B starts and owes x to C with that state.
+     */
+    @Test
+    void aReportHasTheStateAsItIsWhenItIsMade() {
+        var h = world();
+        crossToC(h, "x");
+        move(h, "x", "a while in C");
+        fail(h, 1, 3);
+        move(h, "x", "when the report is made");
+
+        var report = reportsIn(h.reports(2), C, B).getFirst();
+
+        assertEquals(List.of(new Report.Arrived(first("x"), false, DirectHarness.state("when the report is made"),
+                                                false)), report.arrivals());
+        assertEquals(new TreeSet<>(List.of(first("x"))), report.accepted());
+        h.reportAll();
+        startB(h);
+        assertEquals(Map.of(first("x"), owes(C, 1, "when the report is made")), owedByB(h));
+        assertTrue(h.node(3).store(B).isEmpty(), "x, which B's backup still had, is taken out of B");
+    }
+
+    /**
+     * Twelve entities go from B to C, and B's host dies. C's report goes in parts. Then the states change in C, and one more
+     * entity comes to C from A. What C sends again is the first report, byte for byte, its parts and their division
+     * included.
+     */
+    @Test
+    void aRepeatIsTheFirstReportByteForByte() {
+        var h = world(SMALL);
+        crossToC(h, MANY);
+        fail(h, 1, 3);
+        var first = bytes(partsOfC(h));
+        assertTrue(first.size() > 2, "the report is split: " + first.size());
+
+        Arrays.stream(MANY).forEach(id -> move(h, id, "later"));
+        h.born(A, "y", "born");
+        assertEquals(RegionHandovers.Outcome.ACCEPTED, h.take(h.node(0).self(), h.handOver(A, "y", C).handover()));
+
+        assertEquals(first, bytes(partsOfC(h)));
+    }
+
+    /**
+     * B's host dies. Of C's report, which has two parts or more, one reaches B's new host, and then C's host dies too.
+     * The part is of a report that will never be whole. C's new host makes a report of its own from C's backup, and that
+     * one counts.
+     */
+    @Test
+    void aReportThatIsNotWholeWhenItsRegionIsTakenOverIsDroppedAndTheSuccessorsCounts() {
+        var h = world(SMALL);
+        crossToC(h, MANY);
+        h.confirmed(2);
+        fail(h, 1, 3);
+        var parts = partsOfC(h);
+        h.deliver(2, parts.getFirst());
+        reportAllBut(h, C);
+        assertFalse(mayStart(h));
+
+        fail(h, 2, 4);
+        assertFalse(mayStart(h), "the part that came does not count");
+        h.report(4);
+
+        startB(h);
+        assertEquals(Map.of(), owedByB(h), "C's backup has all of them, so that B owes nothing");
+        assertTrue(h.node(3).store(B).isEmpty());
+    }
+
+    /**
+     * x and y go from B to C, which removes y again. C's whole report reaches B's new host, and then C's host dies before
+     * any backup of C's. The report stays. B starts, and owes C's successor x as the report has it and the removal of y:
+     * the successor accepts y as one that has died, which it never had alive.
+     */
+    @Test
+    void aWholeReportStaysWhenItsRegionIsTakenOver() {
+        var h = world();
+        crossToC(h, "x", "y");
+        assertTrue(h.remove(C, "y").removed());
+        move(h, "x", "in the report");
+        fail(h, 1, 3);
+        h.reportAll();
+
+        fail(h, 2, 4);
+        h.report(4);
+        startB(h);
+
+        assertEquals(Map.of(first("x"), owes(C, 1, "in the report"), first("y"), owes(C, 2, null)), owedByB(h));
+        h.start(4, C);
+        assertEquals(List.of(RegionHandovers.Outcome.ACCEPTED, RegionHandovers.Outcome.ACCEPTED), h.send(3));
+        assertEquals(Map.of("x", DirectHarness.state("in the report")), h.node(4).store(C));
+        assertEquals(Set.of("y"), h.records(4, C).died());
+    }
+
+    /**
+     * C reports x as there. Then x is removed in C, and C's host dies before a confirmed backup has the removal. B owes x
+     * as the report has it, and C's successor takes it: x is back. That is the cost of freezing the report, and the same
+     * loss as that of any removal which no confirmed backup has.
+     */
+    @Test
+    void anEntityThatIsRemovedAfterTheReportComesBackIfTheRemovalIsInNoBackup() {
+        var h = world();
+        crossToC(h, "x");
+        move(h, "x", "in the report");
+        fail(h, 1, 3);
+        h.reportAll();
+        assertTrue(h.remove(C, "x").removed());
+
+        fail(h, 2, 4);
+        startB(h);
+        h.start(4, C);
+        h.send(3);
+
+        assertEquals(Map.of("x", DirectHarness.state("in the report")), h.node(4).store(C), "x is alive again");
+    }
+
+    // Whose part counts.
+
+    /**
+     * A part counts only from the host that B's new host has for C by its own log. One from another node is dropped. So is
+     * one from C's new host while B's host has not read that C was taken over: it is not kept for later, and the next
+     * repeat counts.
+     */
+    @Test
+    void aPartCountsOnlyFromTheHostThatTheReceiverHasForTheRegion() {
+        var h = world();
+        crossToC(h, "x");
+        h.confirmed(2);
+        fail(h, 1, 3);
+        reportAllBut(h, C);
+        var real = partsOfC(h).getFirst();
+        h.deliver(0, real);
+        assertFalse(mayStart(h), "node 0 does not have C");
+
+        var read = h.logSize();
+        h.evict(2);
+        h.takeOver(2, 4);
+        h.readAllBut(4, 0);
+        h.fetch(4, C);
+        h.restore(4);
+        h.report(4);
+        h.readAll();
+        assertTrue(h.logSize() > read);
+        assertFalse(mayStart(h), "what came while node 3 was behind is not kept");
+
+        h.report(4);
+        assertTrue(mayStart(h));
+    }
+
+    /**
+     * Parts add up only if they are of one report. C is taken over between them: a part of the old host's and one of the
+     * new host's make none. Then B is taken over again: a part that was made for the takeover before does not count for
+     * this one.
+     */
+    @Test
+    void aRegionNeverStartsOnPartsOfTwoReports() {
+        var h = world(SMALL);
+        crossToC(h, MANY);
+        h.confirmed(2);
+        fail(h, 1, 3);
+        reportAllBut(h, C);
+        var old = partsOfC(h);
+        h.deliver(2, old.getFirst());
+
+        fail(h, 2, 4);
+        var successor = partsOfC(h);
+        assertTrue(successor.size() > 1);
+        successor.stream().skip(1).forEach(p -> h.deliver(4, p));
+        assertFalse(mayStart(h), "a part of the old report does not stand in for one of the new");
+        h.deliver(4, successor.getFirst());
+        assertTrue(mayStart(h));
+
+        // B's host dies before it has started B: the parts for its takeover are of no use to the next.
+        var forTheFirstTakeover = reportsIn(h.reports(4), C, B);
+        fail(h, 3, 0);
+        reportAllBut(h, C);
+        var now = partsOfC(h);
+        now.stream().skip(1).forEach(p -> h.deliver(4, p));
+        h.deliver(4, new Backups.Send(h.host(B).self(), new Reports(List.of(forTheFirstTakeover.getFirst()))));
+        assertFalse(mayStart(h));
+        h.deliver(4, now.getFirst());
+        assertTrue(mayStart(h));
+    }
+
+    // What the start makes of the reports.
+
+    /**
+     * B's backup still owes x, and C has x with a confirmed backup of the arrival, which B's host had not heard of. The
+     * report says so, and B owes nothing.
+     */
+    @Test
+    void whatAReportHasConfirmedIsNoLongerOwed() {
+        var h = world();
+        h.born(B, "x", "born");
+        h.confirmed(1);
+        var departure = h.handOver(B, "x", C);
+        h.confirmed(1);
+        h.take(h.node(1).self(), departure.handover());
+        h.confirmed(2);
+        move(h, "x", "in C");
+        fail(h, 1, 3);
+        assertEquals(Set.of(first("x")), h.records(3, B).owed().keySet(), "B's backup owes it");
+
+        h.reportAll();
+        assertEquals(List.of(new Report.Arrived(first("x"), true, null, false)),
+                     reportsIn(h.reports(2), C, B).getFirst().arrivals());
+        startB(h);
+
+        assertEquals(Map.of(), owedByB(h));
+        assertEquals(0, h.node(3).handovers().owedBytes(h.node(3).maps()));
+    }
+
+    /**
+     * B's backup owes x, and C has accepted it without a confirmed backup, and has changed it, or removed it. B goes on
+     * owing x alive with the state of its backup. C, if it keeps running, knows the crossing and does not take it again.
+     */
+    @Test
+    void whatTheBackupStillOwesKeepsItsOwnStateWhateverTheReportSaysOfIt() {
+        var h = world();
+        h.born(B, "x", "born");
+        h.born(B, "y", "born");
+        h.confirmed(1);
+        var x = h.handOver(B, "x", C);
+        var y = h.handOver(B, "y", C);
+        h.confirmed(1);
+        h.take(h.node(1).self(), x.handover());
+        h.take(h.node(1).self(), y.handover());
+        move(h, "x", "changed in C");
+        assertTrue(h.remove(C, "y").removed());
+        fail(h, 1, 3);
+
+        h.reportAll();
+        startB(h);
+
+        assertEquals(Map.of(first("x"), owes(C, 1, "born"), first("y"), owes(C, 2, "born")), owedByB(h));
+        assertEquals(List.of(RegionHandovers.Outcome.KNOWN, RegionHandovers.Outcome.KNOWN), h.send(3));
+        assertEquals(Map.of("x", DirectHarness.state("changed in C")), h.node(2).store(C));
+    }
+
+    /**
+     * A report that names one as missing stops nothing if B's backup owes it: there is a state to go on with. No rule
+     * allows such a report here, so it is made up.
+     */
+    @Test
+    void aMissingEntityThatTheBackupOwesStopsNothing() {
+        var h = world();
+        h.born(B, "x", "born");
+        h.confirmed(1);
+        h.handOver(B, "x", C);
+        h.confirmed(1);
+        fail(h, 1, 3);
+        reportAllBut(h, C);
+        h.node(3).handovers()
+         .take(h.node(2).self(), new Reports(List.of(report(h, new Report.Arrived(first("x"), false, null, false)))),
+               h.node(3).maps());
+
+        startB(h);
+
+        assertEquals(List.of(), h.node(3).handovers().faults());
+        assertEquals(Map.of(first("x"), owes(C, 1, "born")), owedByB(h));
+    }
+
+    /** What C would report for B now, with these arrivals in place of its own. */
+    private static Report report(DirectHarness h, Report.Arrived... arrivals) {
+        var accepted = Arrays.stream(arrivals).map(Report.Arrived::crossing).toList();
+        var hosting = h.head().placement().hosting(C).orElseThrow();
+        return new Report(C, h.host(C).run(), hosting.epoch(), B, h.head().placement().hosting(B).orElseThrow().epoch(),
+                          0, 1, List.of(arrivals), new TreeSet<>(accepted));
+    }
+
+    /**
+     * B owes C a removal, which it has from the report of C's first host; C's second host takes it, as one that arrives
+     * dead. B's host dies again before any backup of its own, and C reports: x never lived there, and it is not missing.
+     * B starts and owes the removal.
+     */
+    @Test
+    void aRemovalThatArrivedDeadIsReportedAsRemovedAndNotAsMissing() {
+        var h = world();
+        crossToC(h, "x");
+        assertTrue(h.remove(C, "x").removed());
+        fail(h, 1, 3);
+        h.reportAll();
+        fail(h, 2, 4);
+        startB(h);
+        h.start(4, C);
+        assertEquals(List.of(RegionHandovers.Outcome.ACCEPTED), h.send(3), "C takes the removal");
+        assertTrue(h.node(4).store(C).isEmpty());
+
+        fail(h, 3, 0);
+        assertEquals(List.of(new Report.Arrived(first("x"), false, null, true)),
+                     reportsIn(h.reports(4), C, B).getFirst().arrivals());
+        h.reportAll();
+        startB(h);
+
+        assertEquals(Map.of(first("x"), owes(C, 1, null)), owedByB(h));
+        assertTrue(h.node(0).store(B).isEmpty(), "x does not come back to B");
+    }
+
+    /** A report comes back from its bytes, and one that says two things of one arrival is none. */
+    @Test
+    void aReportComesBackFromItsBytes() {
+        var arrivals = List.of(new Report.Arrived(first("a"), true, null, false),
+                               new Report.Arrived(first("b"), false, DirectHarness.state("here"), false),
+                               new Report.Arrived(first("c"), false, null, true),
+                               new Report.Arrived(first("d"), false, null, false));
+        var sent = new Reports(List.of(new Report(C, 102, 3, B, 1, 1, 2, arrivals,
+                                                  new TreeSet<>(List.of(first("a"), first("z"))))));
+
+        assertEquals(sent, DirectHarness.wire(sent));
+        assertThrows(IllegalArgumentException.class, () -> OwnershipCodec.encodeMessage(sent));
+        assertThrows(IllegalArgumentException.class,
+                     () -> new Report.Arrived(first("a"), true, DirectHarness.state("here"), false));
+        assertThrows(IllegalArgumentException.class, () -> new Report.Arrived(first("a"), true, null, true));
+        assertThrows(IllegalArgumentException.class,
+                     () -> new Report.Arrived(first("a"), false, DirectHarness.state("here"), true));
+    }
+}

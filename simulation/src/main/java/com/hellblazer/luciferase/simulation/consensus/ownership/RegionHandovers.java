@@ -19,8 +19,12 @@ import java.util.SortedSet;
 import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.UUID;
+import java.util.function.BiFunction;
+import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Predicate;
+import java.util.function.ToIntFunction;
+import java.util.stream.Collectors;
 
 /**
  * The handovers of one node of a direct world (RDR-027, "Direct handover"): what each region that it runs has given away
@@ -56,8 +60,8 @@ import java.util.function.Predicate;
  * confirmed backup stays the old one. From its start it runs, also before its arrival is applied. It says nothing of
  * that old backup to the regions that it dealt with: its summaries begin with a confirmed backup of its new host's.
  * <p>
- * Not built yet: the reports of the other regions and what they take out, settle and add before the start of such a
- * region ({@link #mayStart} knows who has to report). Until then nothing starts one but a test.
+ * Before that, every other region that owes a report has to have sent one ({@link #reports},
+ * {@link #take(Digest, Reports, OwnershipMaps)}), and {@link #start} reconciles its lists with what they say.
  * <p>
  * For later increments:
  * <ul>
@@ -75,6 +79,9 @@ import java.util.function.Predicate;
 public final class RegionHandovers {
 
     private static final Logger log = LoggerFactory.getLogger(RegionHandovers.class);
+
+    /** What is left free of a message for the lengths that grow with what is in it. */
+    private static final int SLACK = 32;
 
     /** What a node may owe, in bytes of its backup, unless set otherwise. */
     public static final int OWED_BYTES = 1 << 20;
@@ -163,6 +170,8 @@ public final class RegionHandovers {
         private       boolean                                   started;
         /** Why it will not be started, or null. */
         private       RecoveryFault.Contradiction               fault;
+        /** Of a region that was taken over and not started: the reports that have come, by the region that reports. */
+        private final TreeMap<UUID, Collected>                  reports  = new TreeMap<>();
 
         private Region(UUID id, long epoch) {
             this.id = id;
@@ -172,6 +181,35 @@ public final class RegionHandovers {
         private HandoverRecords records() {
             return new HandoverRecords(owed, accepted, got, given, died);
         }
+    }
+
+    /** The parts of one region's report that are here. All are of one epoch of the reporter, and so of one report. */
+    private static final class Collected {
+        private final long                     fromEpoch;
+        private final int                      parts;
+        private final TreeMap<Integer, Report> got = new TreeMap<>();
+
+        private Collected(Report first) {
+            this.fromEpoch = first.fromEpoch();
+            this.parts = first.parts();
+        }
+
+        private boolean complete() {
+            return got.size() == parts;
+        }
+    }
+
+    /** The reporting region and the region that it reports for. */
+    private record Reporting(UUID from, UUID to) implements Comparable<Reporting> {
+        @Override
+        public int compareTo(Reporting other) {
+            var byFrom = from.compareTo(other.from);
+            return byFrom != 0 ? byFrom : to.compareTo(other.to);
+        }
+    }
+
+    /** A report as it was first made, in its parts, and the epochs of the two regions then. */
+    private record Frozen(long fromEpoch, long epoch, List<Report> parts) {
     }
 
     /**
@@ -197,6 +235,8 @@ public final class RegionHandovers {
     private final Map<Digest, SortedSet<UUID>> rememberedBy = new TreeMap<>(OwnershipMap.NODE_ORDER);
     /** By target region, what is owed to it in bytes: a running sum. */
     private final TreeMap<UUID, Long>      owedBytes    = new TreeMap<>();
+    private final TreeMap<Reporting, Frozen> frozen     = new TreeMap<>();
+    private final int                      messageLimit;
     private       long                     run;
 
     public RegionHandovers(Digest self) {
@@ -209,8 +249,14 @@ public final class RegionHandovers {
      *              any one may go. What is owed to a stopped region does not count. It does not bound the backup
      */
     public RegionHandovers(Digest self, int limit) {
+        this(self, limit, DirectBackups.ONE_CALL);
+    }
+
+    /** @param messageLimit how long a message may be; only a test sets it */
+    RegionHandovers(Digest self, int limit, int messageLimit) {
         this.self = Objects.requireNonNull(self, "self");
         this.limit = limit;
+        this.messageLimit = messageLimit;
     }
 
     /**
@@ -256,6 +302,19 @@ public final class RegionHandovers {
                                      .orElse(null);
             }
         }
+        // Parts of a report whose reporter has gone to another epoch never become one. A report that is whole stays.
+        for (var region : regions.values()) {
+            region.reports.entrySet()
+                          .removeIf(e -> !e.getValue().complete()
+                                         && maps.placement().hosting(e.getKey()).orElseThrow().epoch()
+                                            != e.getValue().fromEpoch);
+        }
+        frozen.entrySet().removeIf(e -> {
+            var reporting = regions.get(e.getKey().from());
+            var to = e.getKey().to();
+            return reporting == null || reporting.epoch != e.getValue().fromEpoch() || !recovering(to, maps)
+                   || maps.placement().hosting(to).orElseThrow().epoch() != e.getValue().epoch();
+        });
         var waiting = List.copyOf(early.values());
         early.clear();
         waiting.forEach(s -> take(s, maps));
@@ -344,23 +403,74 @@ public final class RegionHandovers {
                && maps.base(other).map(base -> base.backup().equals(known)).orElse(false);
     }
 
+    /** Whether a restored region may be started: a whole report is here from every region that owes it one. */
+    boolean mayStart(UUID region, OwnershipMaps maps) {
+        var held = regions.get(region);
+        return held != null && mayStart(region, maps, other -> {
+            var collected = held.reports.get(other);
+            return collected != null && collected.complete();
+        });
+    }
+
     /**
-     * The last step of the start of a restored region (RDR-027, "B. Reconcile on takeover"): the slots of its new epoch
-     * begin at one, with what it owes, and it runs. The caller puts the residents into its store and tells
-     * {@link RegionStates#started}, under the one lock.
-     * <p>
-     * What the reports take out, settle and add before this is not built. A region that is started without that can have
-     * an entity that is also elsewhere, so nothing but a test may call this until it is.
+     * The last step of the start of a restored region (RDR-027, "B. Reconcile on takeover"). All reports are looked at
+     * before anything is changed: one that names an entity as missing, of a handover that the region's backup does not
+     * owe either, is a fault in the code ({@link #faults}), and the region stays as it was. Otherwise a resident that any
+     * report has under a higher number is taken out; what a report has confirmed is owed no more; what a report has as
+     * there, or removed, and the backup does not owe, is owed to the reporter as the report has it; what the backup owes
+     * already it goes on owing with its own state; and the slots of the new epoch begin at one. Then the region runs. The
+     * caller puts the residents into its store and tells {@link RegionStates#started}, under the one lock.
      *
-     * @param reported as for {@link #mayStart}
-     * @return who is in the region
+     * @return who is in the region, or empty for a fault
      * @throws IllegalStateException the region may not start
      */
-    List<RegionState.Resident> start(UUID region, OwnershipMaps maps, Predicate<UUID> reported) {
+    Optional<List<RegionState.Resident>> start(UUID region, OwnershipMaps maps) {
         var held = regions.get(region);
-        if (!mayStart(region, maps, reported)) {
+        if (!mayStart(region, maps)) {
             throw new IllegalStateException("the region " + region + " may not start on " + self
                                             + (held == null || held.fault == null ? "" : ": " + held.fault));
+        }
+        var reports = held.reports.entrySet().stream().filter(e -> e.getValue().complete()).toList();
+        for (var report : reports) {
+            for (var part : report.getValue().got.values()) {
+                for (var arrived : part.arrivals()) {
+                    if (!arrived.confirmed() && arrived.state() == null && !arrived.dead()
+                        && !held.owed.containsKey(arrived.crossing())) {
+                        held.fault = new RecoveryFault.Contradiction(region, held.epoch, report.getKey(),
+                                                                     arrived.crossing());
+                        log.error("Fault: the region {} does not start: {} got {} from it, which is missing there, "
+                                  + "and the backup of {} does not owe it", region, report.getKey(),
+                                  arrived.crossing(), region);
+                        return Optional.empty();
+                    }
+                }
+            }
+        }
+        var later = new TreeMap<String, Long>();
+        reports.forEach(report -> report.getValue().got.values()
+                                                       .forEach(part -> part.accepted()
+                                                                            .forEach(c -> later.merge(c.entityId(),
+                                                                                                      c.number(),
+                                                                                                      Math::max))));
+        var residents = held.restored.stream()
+                                     .filter(e -> later.getOrDefault(e.entityId(), 0L) <= e.version())
+                                     .toList();
+        held.numbers.entrySet().removeIf(e -> later.getOrDefault(e.getKey(), 0L) > e.getValue());
+        for (var report : reports) {
+            for (var part : report.getValue().got.values()) {
+                for (var arrived : part.arrivals()) {
+                    var crossing = arrived.crossing();
+                    if (arrived.confirmed()) {
+                        if (held.owed.containsKey(crossing)) {
+                            settled(held, crossing);
+                        }
+                    } else if (!held.owed.containsKey(crossing)) {
+                        var owed = new HandoverRecords.Owed(report.getKey(), 0, arrived.state(), arrived.dead());
+                        held.owed.put(crossing, owed);
+                        owedBytes.merge(owed.to(), (long) OwnershipCodec.sizeOf(crossing, owed), Long::sum);
+                    }
+                }
+            }
         }
         held.given.clear();
         for (var entry : held.owed.entrySet()) {
@@ -371,36 +481,186 @@ public final class RegionHandovers {
                                       - OwnershipCodec.sizeOf(entry.getKey(), was), Long::sum);
             entry.setValue(now);
         }
-        var residents = held.restored;
+        held.reports.clear();
         held.restored = null;
         held.started = true;
-        return residents;
+        return Optional.of(residents);
+    }
+
+    /** The region was taken over with a kept backup, and the maps still show it waiting: it wants reports. */
+    private static boolean recovering(UUID region, OwnershipMaps maps) {
+        return maps.placement()
+                   .hosting(region)
+                   .map(Hosting::awaited)
+                   .filter(wait -> wait.held() && !wait.isNoBackupYet())
+                   .isPresent();
     }
 
     /**
-     * Looks at what a report says against a restored region, and changes none of its lists. A crossing that came from the
-     * region, that no confirmed backup of the reporter's has, and that the reporter has no more, has to be one that the
-     * region's backup still owes. If one is not, the region will not be started: it is logged, {@link #faults} has it,
-     * and it waits until an operator can do something about it, which comes with increment 7.
+     * The reports of the regions here, for each region that was taken over, to be sent again from time to time until the
+     * maps show its arrival. Each is made once for a takeover and an epoch of the reporting region, and handed out again
+     * as it was, its parts and their division included: parts of two that were made at different times don't make one,
+     * because an entity can have come in between. This node has read the takeover when it makes one, so nothing that it
+     * accepts afterwards can come from the host that failed. A region that was itself taken over reports from its backup
+     * as soon as it is restored, so that two such regions do not wait for each other.
      *
-     * @param reporter the region that reports
-     * @param gone     the crossings from the region that the reporter has no confirmed backup of and has no more
-     * @return the first that the region does not owe, or empty
+     * @param stateOf the state of a resident of a region that runs here, from the caller's store, under the one lock
      */
-    Optional<RecoveryFault.Contradiction> contradiction(UUID region, UUID reporter, Collection<Crossing> gone) {
-        var held = regions.get(region);
-        if (held == null || held.restored == null) {
-            return Optional.empty();
-        }
-        var first = gone.stream().filter(c -> !held.owed.containsKey(c)).sorted().findFirst();
-        first.ifPresent(crossing -> {
-            if (held.fault == null) {
-                held.fault = new RecoveryFault.Contradiction(region, held.epoch, reporter, crossing);
-                log.warn("The region {} does not start: {} got {} from it, has it no more and has no confirmed backup of "
-                         + "it, and the backup of {} does not owe it", region, reporter, crossing, region);
+    public List<Backups.Send> reports(OwnershipMaps maps, BiFunction<UUID, String, EntityState> stateOf) {
+        var takenOver = maps.placement().entries().stream().filter(e -> recovering(e.bubble(), maps)).toList();
+        var byNode = new TreeMap<Digest, List<Report>>(OwnershipMap.NODE_ORDER);
+        for (var region : regions.values()) {
+            if (region.restored == null && region.base == null && !runs(region, maps)) {
+                continue;
             }
-        });
-        return first.map(crossing -> new RecoveryFault.Contradiction(region, held.epoch, reporter, crossing));
+            for (var to : takenOver) {
+                if (!to.bubble().equals(region.id)) {
+                    byNode.computeIfAbsent(to.node(), n -> new ArrayList<>())
+                          .addAll(report(region, to.bubble(), maps, stateOf));
+                }
+            }
+        }
+        var sends = new ArrayList<Backups.Send>();
+        byNode.forEach((node, parts) -> pack(parts, OwnershipCodec::sizeOf, room(new Reports(List.of())),
+                                             part -> log.error("A part of a report is too big to send: {} for {}",
+                                                               part.from(), part.to())).forEach(
+        some -> sends.add(new Backups.Send(node, new Reports(some)))));
+        return sends;
+    }
+
+    private List<Report> report(Region region, UUID to, OwnershipMaps maps,
+                                BiFunction<UUID, String, EntityState> stateOf) {
+        var epoch = maps.placement().hosting(to).orElseThrow().epoch();
+        var key = new Reporting(region.id, to);
+        var made = frozen.get(key);
+        if (made == null || made.fromEpoch() != region.epoch || made.epoch() != epoch) {
+            var arrivals = region.accepted.entrySet()
+                                          .stream()
+                                          .filter(e -> e.getValue().from().equals(to))
+                                          .map(e -> arrived(region, e.getKey(), stateOf))
+                                          .toList();
+            made = new Frozen(region.epoch, epoch, parts(new Report(region.id, run, region.epoch, to, epoch, 0, 1,
+                                                                    arrivals,
+                                                                    new TreeSet<>(region.accepted.keySet()))));
+            frozen.put(key, made);
+        }
+        return made.parts();
+    }
+
+    private static Report.Arrived arrived(Region region, Crossing crossing,
+                                          BiFunction<UUID, String, EntityState> stateOf) {
+        if (region.base != null && region.base.records().accepted().containsKey(crossing)) {
+            return new Report.Arrived(crossing, true, null, false);
+        }
+        // Not a resident under this number: it was removed here, or came dead, and if neither it is missing.
+        var id = crossing.entityId();
+        if (!Long.valueOf(crossing.number()).equals(region.numbers.get(id))) {
+            return new Report.Arrived(crossing, false, null, region.died.contains(id));
+        }
+        var state = region.restored == null ? stateOf.apply(region.id, id)
+                                            : region.restored.stream()
+                                                             .filter(e -> e.entityId().equals(id))
+                                                             .map(RegionState.Resident::state)
+                                                             .findFirst()
+                                                             .orElse(null);
+        if (state == null) {
+            throw new IllegalStateException(id + " is in the lists of " + region.id + " and not in its store");
+        }
+        return new Report.Arrived(crossing, false, state, false);
+    }
+
+    /** The report in as many parts as its size asks for, or none if one thing of it is too big for a message. */
+    private List<Report> parts(Report whole) {
+        var items = new ArrayList<Object>(whole.arrivals());
+        items.addAll(whole.accepted());
+        var bare = new Report(whole.from(), whole.run(), whole.fromEpoch(), whole.to(), whole.epoch(), 0, 1, List.of(),
+                              new TreeSet<>());
+        var tooBig = new ArrayList<Object>();
+        var packed = pack(items, item -> item instanceof Report.Arrived arrived ? OwnershipCodec.sizeOf(arrived)
+                                                                                : OwnershipCodec.sizeOfAccepted((Crossing) item),
+                          room(new Reports(List.of())) - OwnershipCodec.sizeOf(bare) - SLACK, tooBig::add);
+        if (!tooBig.isEmpty()) {
+            log.error("The report of {} for {} cannot be sent: {} is too big for a message", whole.from(), whole.to(),
+                      tooBig.getFirst());
+            return List.of();
+        }
+        if (packed.isEmpty()) {
+            return List.of(bare);
+        }
+        var parts = new ArrayList<Report>();
+        for (var some : packed) {
+            parts.add(new Report(whole.from(), whole.run(), whole.fromEpoch(), whole.to(), whole.epoch(), parts.size(),
+                                 packed.size(),
+                                 some.stream()
+                                     .filter(Report.Arrived.class::isInstance)
+                                     .map(Report.Arrived.class::cast)
+                                     .toList(),
+                                 some.stream()
+                                     .filter(Crossing.class::isInstance)
+                                     .map(Crossing.class::cast)
+                                     .collect(Collectors.toCollection(TreeSet::new))));
+        }
+        return parts;
+    }
+
+    /** What a message of this kind has room for. */
+    private int room(NodeMessage empty) {
+        return messageLimit - OwnershipCodec.sizeOfMessage(empty) - SLACK;
+    }
+
+    /** The items in order, in groups that each fit in the room; one that is bigger than the room alone is left out. */
+    private static <T> List<List<T>> pack(List<T> items, ToIntFunction<T> size, int room, Consumer<T> tooBig) {
+        var packed = new ArrayList<List<T>>();
+        var free = 0;
+        for (var item : items) {
+            var bytes = size.applyAsInt(item);
+            if (bytes > room) {
+                tooBig.accept(item);
+                continue;
+            }
+            if (bytes > free) {
+                packed.add(new ArrayList<>());
+                free = room;
+            }
+            packed.getLast().add(item);
+            free -= bytes;
+        }
+        return packed;
+    }
+
+    /**
+     * Reports came in, or parts of them. One counts only for a region that is restored here and not started, under its
+     * present epoch, and from the host that the reporting region has by these maps, at the epoch and in the run that they
+     * have for it; anything else is dropped, and the reporter sends it again. A report that is whole stays, whatever
+     * becomes of its reporter.
+     *
+     * @param from the sender, from its TLS identity
+     */
+    public void take(Digest from, Reports reports, OwnershipMaps maps) {
+        for (var report : reports.reports()) {
+            var region = regions.get(report.to());
+            if (region == null || region.restored == null || region.epoch != report.epoch()
+                || report.from().equals(report.to())) {
+                continue;
+            }
+            var source = maps.placement().get(report.from());
+            if (source.isEmpty() || !source.get().node().equals(from)
+                || maps.placement()
+                       .hosting(report.from())
+                       .filter(h -> h.epoch() == report.fromEpoch() && h.isOf(report.run()))
+                       .isEmpty()) {
+                continue;
+            }
+            var collected = region.reports.get(report.from());
+            if (collected == null || !collected.complete()
+                                     && (collected.fromEpoch != report.fromEpoch() || collected.parts != report.parts())) {
+                collected = new Collected(report);
+                region.reports.put(report.from(), collected);
+            }
+            if (!collected.complete() && collected.fromEpoch == report.fromEpoch()) {
+                collected.got.putIfAbsent(report.part(), report);
+            }
+        }
     }
 
     /** Whether there are lists of the region here: it was never without a backup, or it has been restored. */
@@ -877,5 +1137,6 @@ public final class RegionHandovers {
         early.clear();
         rememberedBy.clear();
         owedBytes.clear();
+        frozen.clear();
     }
 }

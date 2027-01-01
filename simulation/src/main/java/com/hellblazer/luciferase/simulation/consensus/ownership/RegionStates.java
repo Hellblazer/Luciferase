@@ -293,7 +293,7 @@ public final class RegionStates {
     /** Once for each region and epoch. */
     private void warn(RecoveryFault.LacksRegion fault) {
         if (!Long.valueOf(fault.epoch()).equals(warned.put(fault.region(), fault.epoch()))) {
-            log.warn("The confirmed backup {} lacks the region {}, which this node hosts at epoch {}: it is left waiting",
+            log.error("Fault: the confirmed backup {} lacks the region {}, which this node hosts at epoch {}",
                      fault.backup(), fault.region(), fault.epoch());
         }
     }

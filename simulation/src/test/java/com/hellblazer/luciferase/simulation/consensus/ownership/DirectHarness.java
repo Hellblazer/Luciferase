@@ -50,7 +50,7 @@ public final class DirectHarness {
         private void start(long run) {
             this.run = run;
             this.sequence = 0;
-            this.handovers = new RegionHandovers(self, owedBytes);
+            this.handovers = new RegionHandovers(self, owedBytes, messageLimit);
             this.states = new RegionStates(self);
             this.recovery = new RegionRecovery(self, handovers::hasLists);
             store.clear();
@@ -92,9 +92,12 @@ public final class DirectHarness {
     }
 
     private final int           owedBytes;
+    private final int           messageLimit;
     private final int           perNode;
     private final List<Node>    nodes = new ArrayList<>();
     private final OwnershipMaps head  = new OwnershipMaps(WorldKind.DIRECT);
+    /** Every backup that was made: a keeper would have it when the node that made it does not any more. */
+    private final Map<BaseName, Backup> made = new LinkedHashMap<>();
     private final List<byte[]>  log   = new ArrayList<>();
 
     public DirectHarness(int count, int perNode) {
@@ -102,6 +105,12 @@ public final class DirectHarness {
     }
 
     public DirectHarness(int count, int perNode, int owedBytes) {
+        this(count, perNode, owedBytes, DirectBackups.ONE_CALL);
+    }
+
+    /** With messages cut at {@code messageLimit}, so that a test needs little to have them split. */
+    DirectHarness(int count, int perNode, int owedBytes, int messageLimit) {
+        this.messageLimit = messageLimit;
         this.owedBytes = owedBytes;
         this.perNode = perNode;
         for (int i = 0; i < count; i++) {
@@ -291,6 +300,10 @@ public final class DirectHarness {
                 var node = nodes.get(target);
                 node.handovers.take(sender, summaries, node.maps);
             }
+            case Reports reports -> {
+                var node = nodes.get(target);
+                node.handovers.take(sender, reports, node.maps);
+            }
             default -> throw new AssertionError("not of a crossing: " + send.message());
         }
         return outcomes;
@@ -313,17 +326,66 @@ public final class DirectHarness {
                       .forEach(s -> deliver(from, s));
     }
 
+    /** What the regions of the node report, as it would send it now. */
+    public List<Backups.Send> reports(int from) {
+        var node = nodes.get(from);
+        return node.handovers.reports(node.maps, (region, id) -> node.store(region).get(id));
+    }
+
+    /** The node's reports, delivered. */
+    public void report(int from) {
+        reports(from).forEach(s -> deliver(from, s));
+    }
+
+    /** The reports of every node whose run is open, delivered. */
+    public void reportAll() {
+        for (int i = 0; i < nodes.size(); i++) {
+            if (head.ownership().isCurrent(nodes.get(i).self, nodes.get(i).run)) {
+                report(i);
+            }
+        }
+    }
+
     // Backups.
 
     /**
      * The node that a takeover gave the region gets the backup that the region waits for, through the entry that a node
-     * takes a fetched backup by. Here it comes from the node that made it, which still has it.
+     * takes a fetched backup by. Here it comes from the harness, as it would from a keeper.
      */
     public void fetch(int i, UUID region) {
         var node = nodes.get(i);
         var wait = node.maps.placement().hosting(region).orElseThrow().awaited();
-        var maker = nodes.get(indexOf(wait.from()));
-        node.states.receive(maker.own.get(new BaseName(wait.from(), wait.run(), wait.backup())));
+        node.states.receive(made.get(new BaseName(wait.from(), wait.run(), wait.backup())));
+    }
+
+    /**
+     * Every region whose host's run is over goes to the node, which restores what it then can: so that all of those that
+     * owe a report can make one.
+     */
+    void takeOverTheRest(int target) {
+        var due = new java.util.LinkedHashSet<Takeovers.Due>();
+        for (var entry : head.placement().entries()) {
+            var hosting = head.placement().hosting(entry.bubble()).orElseThrow();
+            var run = hosting.run().run();
+            if (!hosting.isStopped() && run.isPresent()
+                && !head.ownership().isCurrent(entry.node(), run.getAsLong())) {
+                due.add(new Takeovers.Due(entry.node(), run.getAsLong()));
+            }
+        }
+        for (var over : due) {
+            var taking = Takeovers.of(over, head, null, List.of(nodes.get(target).self));
+            var result = say(target, new RegionItems(null, Keepers.NONE, List.of(), null, List.of(taking)));
+            assertEquals(List.of(), result.regionsSkipped(), "the log takes it");
+        }
+        readAll();
+        var node = nodes.get(target);
+        for (var id : node.maps.placement().hostedBy(node.self, node.run)) {
+            var wait = node.maps.placement().hosting(id).orElseThrow().awaited();
+            if (wait != null && wait.held() && !wait.isNoBackupYet() && !node.handovers.hasLists(id)) {
+                fetch(target, id);
+            }
+        }
+        restore(target);
     }
 
     /** The node restores what it can from the backups that it has fetched. */
@@ -333,14 +395,23 @@ public final class DirectHarness {
     }
 
     /**
-     * The node starts a restored region, every report being taken to be in: the residents go into its store, and its next
-     * backup has the region.
+     * Every node reports, and the node starts the restored region: the residents go into its store, and its next backup
+     * has the region.
      */
     void start(int i, UUID region) {
+        reportAll();
+        assertTrue(tryStart(i, region), "a fault keeps " + region + " from its start");
+    }
+
+    /** The node starts the restored region with the reports that it has. False for a fault. */
+    boolean tryStart(int i, UUID region) {
         var node = nodes.get(i);
-        node.handovers.start(region, node.maps, other -> true)
-                      .forEach(e -> node.store(region).put(e.entityId(), e.state()));
-        node.states.started(region, node.maps);
+        var residents = node.handovers.start(region, node.maps);
+        residents.ifPresent(all -> {
+            all.forEach(e -> node.store(region).put(e.entityId(), e.state()));
+            node.states.started(region, node.maps);
+        });
+        return residents.isPresent();
     }
 
     /** The next two nodes after this one. */
@@ -373,6 +444,7 @@ public final class DirectHarness {
         }
         backup = (Backup) wire(backup);
         node.own.put(new BaseName(node.self, node.run, backup.name()), backup);
+        made.put(new BaseName(node.self, node.run, backup.name()), backup);
         return new Pending(i, backup, keepers);
     }
 

@@ -16,6 +16,7 @@ import java.util.Set;
 import java.util.TreeSet;
 import java.util.UUID;
 import java.util.stream.IntStream;
+import java.util.stream.Stream;
 
 import static com.hellblazer.luciferase.simulation.consensus.ownership.DirectHarness.WORLD;
 import static com.hellblazer.luciferase.simulation.consensus.ownership.DirectHarness.region;
@@ -316,6 +317,7 @@ class DirectRecoveryTest {
         h.fetch(0, B);
         assertEquals(List.of(B), h.restore(0));
         assertFalse(runs(h, 0, B));
+        h.takeOverTheRest(0);
         h.start(0, B);
         assertEquals(Set.of("e"), h.node(0).store(B).keySet());
     }
@@ -475,6 +477,7 @@ class DirectRecoveryTest {
         h.readAll();
 
         assertEquals(List.of(B), h.restore(2));
+        h.takeOverTheRest(0);
         h.start(2, B);
         assertEquals(Set.of("x"), h.node(2).store(B).keySet());
     }
@@ -484,6 +487,7 @@ class DirectRecoveryTest {
     void aHostThatHasStartedTheRegionNeverAsks() {
         var h = withTheKeepersGone();
         restoreB(h);
+        h.takeOverTheRest(0);
         h.start(2, B);
         says(h, 0);
         says(h, 5);
@@ -555,6 +559,7 @@ class DirectRecoveryTest {
         h.readAll();
         h.fetch(0, B);
         assertEquals(List.of(B), h.restore(0));
+        h.takeOverTheRest(0);
         h.start(0, B);
         assertEquals(Set.of("x"), h.node(0).store(B).keySet());
     }
@@ -649,9 +654,11 @@ class DirectRecoveryTest {
         }
         assertTrue(mayStart(h, 2, B, A, C, region(3), region(4)), "regions 5 and 6 have no backup");
         var node = h.node(2);
-        assertThrows(IllegalStateException.class,
-                     () -> node.handovers().start(B, node.maps(), q -> !q.equals(A)));
+        List.of(2, 3, 4).forEach(h::report);
+        assertThrows(IllegalStateException.class, () -> node.handovers().start(B, node.maps()), "not without A");
         assertFalse(runs(h, 2, B));
+        h.start(2, B);
+        assertTrue(runs(h, 2, B));
     }
 
     /** One that had no backup owes no report, also if it gets one in the meantime. */
@@ -797,33 +804,37 @@ class DirectRecoveryTest {
         assertFalse(mayStart(h, 4, B));
     }
 
-    // A contradiction in the reports.
+    // A fault in the reports.
 
     /**
-     * A region that says it got an entity from B, that no confirmed backup of its own has it, and that it has it no
-     * more, is owed that crossing by B's backup or else the two cannot both be right. Nothing is changed by it: the
-     * region is reported and does not run.
+     * A region says it got two entities from B, that no confirmed backup of its own has them, and that it has neither:
+     * both are missing. One of them B's backup still owes, and that one alone would stop nothing. The other it does not
+     * owe, which the rules exclude. It is reported as a fault that names the region and the crossing, the region does not
+     * run, and nothing of it changes.
      */
     @Test
-    void aRegionWithAContradictionIsReportedAndDoesNotRun() {
+    void aRegionWithAMissingEntityThatItDoesNotOweIsAFaultAndDoesNotRun() {
         var h = crossedToBWhichOwes();
         var wait = takeOverB(h);
         restoreB(h);
         var node = h.node(2);
         var records = h.records(2, B);
+        var owed = records.owed().firstKey();
         var gone = new Crossing("never", 1);
+        var arrivals = Stream.of(owed, gone).map(c -> new Report.Arrived(c, false, null, false)).toList();
+        h.report(2);
+        node.handovers()
+            .take(h.node(0).self(),
+                  new Reports(List.of(new Report(A, h.node(0).run(), hosting(h, A).epoch(), B, hosting(h, B).epoch(), 0,
+                                                 1, arrivals, new TreeSet<>(List.of(owed, gone))))), node.maps());
 
-        assertEquals(Optional.empty(), node.handovers().contradiction(B, A, List.of(new Crossing("g", 1))),
-                     "one that it owes is none");
-        assertEquals(List.of(), node.handovers().faults());
+        assertFalse(h.tryStart(2, B));
+
         var fault = new RecoveryFault.Contradiction(B, hosting(h, B).epoch(), A, gone);
-        assertEquals(Optional.of(fault),
-                     node.handovers().contradiction(B, A, new TreeSet<>(List.of(new Crossing("g", 1), gone))));
-
         assertEquals(List.of(fault), node.handovers().faults());
         assertEquals(records, h.records(2, B));
         assertFalse(runs(h, 2, B));
-        assertThrows(IllegalStateException.class, () -> h.start(2, B));
+        assertThrows(IllegalStateException.class, () -> h.start(2, B), "nothing that comes later helps");
         assertTrue(h.backup(2).backup().region(B, hosting(h, B).epoch()).isEmpty());
         assertEquals(wait, hosting(h, B).awaited());
     }
