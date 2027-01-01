@@ -86,6 +86,21 @@ final class SolidFixtures {
         return mesh;
     }
 
+    /** {@code count} triangles of their own, of side 1 and ten apart in a plane: every corner is on an open side. */
+    static Mesh loose(Mesh mesh, int count, double at) {
+        for (var i = 0; i < count; i++) {
+            double x = at + 10 * (i % 160), y = at + 10 * (i / 160);
+            mesh.triangle(mesh.corner(x, y, at), mesh.corner(x + 1, y, at), mesh.corner(x, y + 1, at));
+        }
+        return mesh;
+    }
+
+    /** A triangle of its own with a corner at (x, y, z), large enough that a float tells its corners apart. */
+    static Mesh stray(Mesh mesh, double x, double y, double z) {
+        var side = 1 + 1e-6 * (Math.abs(x) + Math.abs(y) + Math.abs(z));
+        return mesh.triangle(mesh.corner(x, y, z), mesh.corner(x + side, y, z), mesh.corner(x, y + side, z));
+    }
+
     static final class Mesh {
         final List<Point3f>                 corners   = new ArrayList<>();
         final List<int[]>                   triangles = new ArrayList<>();

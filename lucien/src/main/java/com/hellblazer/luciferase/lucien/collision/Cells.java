@@ -767,13 +767,21 @@ final class Cells {
                                           .thenComparingInt(Integer::intValue))
                         .mapToInt(Integer::intValue)
                         .toArray();
-        var positions = new double[order.length][];
+        // Each corner is put in the index with its own tolerance about it, and searched for with its own: a corner far
+        // off, whose tolerance is wide, does not widen the search about the others
+        var low = new double[order.length][3];
+        var high = new double[order.length][3];
         var rank = new int[originals];
         for (var i = 0; i < order.length; i++) {
-            positions[i] = corners.at(order[i]);
+            var p = corners.at(order[i]);
+            var t = tolerance[order[i]];
+            for (var k = 0; k < 3; k++) {
+                low[i][k] = p[k] - 2 * t[k];
+                high[i][k] = p[k] + 2 * t[k];
+            }
             rank[order[i]] = i;
         }
-        var index = new Boxes(positions, positions);
+        var index = new Boxes(low, high);
         cluster(set, order, rim, most, index);
         renameCuts();
         if (cutting) {
@@ -837,16 +845,30 @@ final class Cells {
     private record Near(double distance, int a, int b) {
     }
 
+    /** Whether r is within {@code times} {@code most}, by axis, of the box of p and q. */
+    private static boolean inReach(double[] r, double[] p, double[] q, double[] most, int times) {
+        for (var k = 0; k < 3; k++) {
+            if (r[k] < Math.min(p[k], q[k]) - times * most[k] || r[k] > Math.max(p[k], q[k]) + times * most[k]) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     /** Make one corner of corners that are alike, nearest first. */
     private void cluster(int[] set, int[] order, BitSet rim, double[] most, Boxes index) {
         var near = new ArrayList<Near>();
         for (var i = 0; i < order.length; i++) {
             var p = corners.at(order[i]);
-            var from = new double[] { p[0] - most[0], p[1] - most[1], p[2] - most[2] };
-            var to = new double[] { p[0] + most[0], p[1] + most[1], p[2] + most[2] };
+            var t = tolerance[order[i]];
+            var from = new double[] { p[0] - t[0], p[1] - t[1], p[2] - t[2] };
+            var to = new double[] { p[0] + t[0], p[1] + t[1], p[2] + t[2] };
             var self = i;
             index.meeting(from, to, j -> {
-                budget.step();
+                // charged for a corner within the widest tolerance of any, which is all that could be charged for
+                if (inReach(corners.at(order[j]), p, p, most, 1)) {
+                    budget.step();
+                }
                 if (j > self && alike(order[self], order[j], rim)) {
                     budget.list(Budget.Listed.PAIRS, near.size() + 1L);
                     near.add(new Near(Tris.distance2(p, corners.at(order[j])), order[self], order[j]));
@@ -931,14 +953,17 @@ final class Cells {
         var from = new double[3];
         var to = new double[3];
         for (var k = 0; k < 3; k++) {
-            from[k] = Math.min(p[k], q[k]) - 4 * most[k];
-            to[k] = Math.max(p[k], q[k]) + 4 * most[k];
+            var ends = 4 * Math.max(ulp(p[k]), ulp(q[k]));
+            from[k] = Math.min(p[k], q[k]) - ends;
+            to[k] = Math.max(p[k], q[k]) + ends;
         }
         var found = new IntList();
         budget.step();
         index.meeting(from, to, j -> {
-            budget.step();
             var c = order[j];
+            if (inReach(corners.at(c), p, q, most, 4)) {
+                budget.step();
+            }
             if (rep[c] == c && c != a && c != b && (ofRim.get(c) || free)) {
                 found.add(j);
             }

@@ -16,6 +16,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.slf4j.LoggerFactory;
 
 import javax.vecmath.Point3d;
+import java.lang.management.ManagementFactory;
 import javax.vecmath.Point3f;
 import java.util.Collections;
 import java.util.List;
@@ -406,6 +407,71 @@ class MeshSolidsTest {
             mesh.triangle(m, p, q).triangle(m, q, r).triangle(m, r, p);
         }
         assertHeldTo(mesh, Budget.Listed.CUTS, 35);
+    }
+
+    /** 25,000 loose triangles and a closed box beside them, all {@code at} from the origin; and then some strays. */
+    private static Mesh looseAndABox(double at, String strays) {
+        var mesh = SolidFixtures.loose(new Mesh().box(at - 50, at - 50, at - 50, at - 40, at - 40, at - 40), 25_000,
+                                       at);
+        switch (strays) {
+            case "none" -> {
+            }
+            case "one" -> SolidFixtures.stray(mesh, 2e6, 0, 0);
+            case "offset" -> SolidFixtures.stray(mesh, -1e6, 0, 0);
+            case "several" -> {
+                SolidFixtures.stray(mesh, 2e4, 0, 0);
+                SolidFixtures.stray(mesh, 0, 1e6, 0);
+                SolidFixtures.stray(mesh, -1e7, -1e7, 0);
+                SolidFixtures.stray(mesh, 0, 0, 1e9);
+                SolidFixtures.stray(mesh, 3e30, -3e30, 1e30);
+            }
+            default -> throw new IllegalArgumentException(strays);
+        }
+        return mesh;
+    }
+
+    /** Build the mesh, which is to be read as the one box, and give how many bytes this thread allocated to do so. */
+    private static long allocatedToBuildTheBox(Mesh mesh, double at) {
+        var data = mesh.data();
+        var threads = (com.sun.management.ThreadMXBean) ManagementFactory.getThreadMXBean();
+        var before = threads.getCurrentThreadAllocatedBytes();
+        var solids = MeshSolids.of(data);
+        var allocated = threads.getCurrentThreadAllocatedBytes() - before;
+        assertThat(solids.fallback()).isEqualTo(MeshSolids.Fallback.NONE);
+        assertThat(solids.solids()).isEqualTo(1);
+        assertThat(solids.inside(new Point3d(at - 45, at - 45, at - 45))).isTrue();
+        assertThat(solids.inside(new Point3d(at - 35, at - 45, at - 45))).isFalse();
+        return allocated;
+    }
+
+    /**
+     * A few triangles very far off take nearly all of any grid over the mesh, and once left the rest in one cell of it,
+     * each put among all the others. Work is told here by what is allocated, which does not turn on how fast the host
+     * is: with strays it is no more than twice what it is without.
+     */
+    @ParameterizedTest
+    @CsvSource({ "one, 0", "several, 0", "offset, 1000000" })
+    void strayTrianglesDoNotMakeTheBuildQuadratic(String strays, double at) {
+        allocatedToBuildTheBox(looseAndABox(at, "none"), at); // once, for what is allocated the first time only
+        var without = allocatedToBuildTheBox(looseAndABox(at, "none"), at);
+        var with = allocatedToBuildTheBox(looseAndABox(at, strays), at);
+        assertThat(with).as("bytes allocated; without strays " + without).isLessThan(2 * without);
+    }
+
+    @Test
+    @Tag("performance")
+    void strayTriangleCostsLittleTime() {
+        MeshSolids.of(looseAndABox(0, "none").data());
+        var without = millisToBuild(looseAndABox(0, "none"));
+        var with = millisToBuild(looseAndABox(0, "one"));
+        assertThat(with).as("ms; without the stray " + without).isLessThan(2 * without + 1_000);
+    }
+
+    private static long millisToBuild(Mesh mesh) {
+        var data = mesh.data();
+        var start = System.nanoTime();
+        MeshSolids.of(data);
+        return (System.nanoTime() - start) / 1_000_000;
     }
 
     /** Pages round a line, each with a side of its own along it or all with one, and small triangles' corners on it. */
