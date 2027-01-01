@@ -152,7 +152,10 @@ final class DirectNode<S> {
     private final Set<Rule>                            leftOut;
     private final Map<Integer, Region>                 regions = new TreeMap<>();
     private final Map<ImageName, NodeImage<S>>         kept    = new HashMap<>();
-    /** By sender and receiver: a summary whose entry this node has not come to in the log. */
+    /**
+     * By the sending region, the receiving one and the node that made the backup: a summary whose entry this node has
+     * not come to in the log.
+     */
     private final Map<List<Integer>, Summary<S>>       early   = new HashMap<>();
     /** What others have said, by backup: they have no copy, in this run. */
     private final Map<ImageName, Map<Integer, Long>>   without = new HashMap<>();
@@ -398,12 +401,12 @@ final class DirectNode<S> {
     }
 
     /**
-     * A summary. It counts once this node has come to the entry that confirms its backup, and also when a later backup of the
-     * same run and epoch is confirmed by then: what it says is as true of that one. Of those that wait the first is kept. If it
-     * were the newest, a node that stays behind the log would never come to the entry of any. The one that waits goes once its
-     * backup is confirmed, or its epoch or its run is over. No entity is named again once it has died ({@link #expect}), and
-     * the rule needs that: what a summary lists of the time before a takeover would settle a handover of the new one under the
-     * same number.
+     * A summary. It counts once this node has come to the entry that confirms its backup, and also when a later backup
+     * of the same run and epoch is confirmed by then: what it says is as true of that one. Of those that wait the first
+     * is kept for each pair of regions and sending node. If it were the newest, a node that stays behind the log would
+     * never come to the entry of any. The one that waits goes once its backup is confirmed, or its epoch or its run is
+     * over. No entity is named again once it has died ({@link #expect}), and the rule needs that: what a summary lists
+     * of the time before a takeover would settle a handover of the new one under the same number.
      */
     void take(Summary<S> s) {
         if (!s.world().equals(directory.world()) || !runs(s.to())) {
@@ -414,7 +417,7 @@ final class DirectNode<S> {
             settle(regions.get(s.to()), s);
         } else if (s.epoch() >= directory.epoch(s.from()) && !directory.isOver(s.image())
                    && directory.mayStillBeConfirmed(s.image())) {
-            early.putIfAbsent(List.of(s.from(), s.to()), s);
+            early.putIfAbsent(List.of(s.from(), s.to(), s.image().node()), s);
         }
     }
 

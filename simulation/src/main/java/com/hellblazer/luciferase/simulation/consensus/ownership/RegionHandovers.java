@@ -33,9 +33,11 @@ import java.util.function.Function;
  * under it. A summary counts also when a later backup is the base by then, and it lists what came before the last takeover
  * of its target by entity id and number. Were an id born again after such a takeover, that list would settle the new
  * entity's handover of the same number, and the entity would be lost. What is remembered, a repeated removal and what the
- * reports of a takeover take out go by the id too. {@link #born} refuses an id that
- * the node still knows of, and an arrival of one that the receiving region knows is a {@link Outcome#CONFLICT}; no more
- * than that is caught.
+ * reports of a takeover take out go by the id too. {@link #born} refuses an id that a region of the node still knows
+ * of: a resident, one that it still owes, one whose death it keeps. An arrival is a {@link Outcome#CONFLICT} if the
+ * receiving region has a resident of the id, or has accepted the same crossing from another region or under an epoch
+ * that is not before this one. An id that the region only owes, or knows to be dead, is accepted, as it has to be for
+ * an entity that comes back. No more than that is caught.
  * <p>
  * <b>No clock.</b> Nothing here repeats by itself, and nothing here knows of time. The caller asks for {@link #handovers}
  * and {@link #summaries} from time to time, and each call gives all that is owed and all there is to say, to the hosts
@@ -147,20 +149,25 @@ public final class RegionHandovers {
         }
     }
 
-    /** The sender's region and the receiver's: one stream of handovers and of summaries. */
-    private record Pair(UUID from, UUID to) implements Comparable<Pair> {
+    /**
+     * The place of a summary that waits: the sender's region, the receiver's, and the node that sent it. That node is
+     * not always the region's host as the maps here have it, since they may be behind. With a place for each node, one
+     * that names a region of another takes only its own.
+     */
+    private record Place(UUID from, UUID to, Digest sender) implements Comparable<Place> {
         @Override
-        public int compareTo(Pair other) {
+        public int compareTo(Place other) {
             var byFrom = from.compareTo(other.from);
-            return byFrom != 0 ? byFrom : to.compareTo(other.to);
+            var byTo = byFrom != 0 ? byFrom : to.compareTo(other.to);
+            return byTo != 0 ? byTo : OwnershipMap.NODE_ORDER.compare(sender, other.sender);
         }
     }
 
     private final Digest                   self;
     private final long                     limit;
     private final TreeMap<UUID, Region>    regions      = new TreeMap<>();
-    /** By pair: a summary whose entry this node has not come to in the log. */
-    private final TreeMap<Pair, Summary>   early        = new TreeMap<>();
+    /** By pair of regions and sender: a summary whose entry this node has not come to in the log. */
+    private final TreeMap<Place, Summary>  early        = new TreeMap<>();
     /** By node: the regions of this node's of which it remembers something, until the next summaries go out. */
     private final Map<Digest, SortedSet<UUID>> rememberedBy = new TreeMap<>(OwnershipMap.NODE_ORDER);
     /** By target region, what is owed to it in bytes: a running sum. */
@@ -554,11 +561,11 @@ public final class RegionHandovers {
     /**
      * Summaries came in. Each counts once this node has come to the entry that confirms its backup, and also when a later
      * backup of the same run and epoch is confirmed by then: what it says is as true of that one. One that is ahead of the
-     * log here waits for it. Of those that wait the first is kept for each pair of regions: if it were the newest, a node
-     * that stays behind the log would never come to the entry of any. The one that waits has no effect, and goes once its
-     * backup is confirmed, or its epoch or its run is over; then the next one can wait. All of this holds only if an entity id is never used
-     * again (see the class). What a node says that it remembers takes the place of what it said before, so one message has
-     * all of it.
+     * log here waits for it. Of those that wait the first is kept for each pair of regions and sending node: if it were
+     * the newest, a node that stays behind the log would never come to the entry of any. The one that waits has no
+     * effect, and goes once its backup is confirmed, or its epoch or its run is over; then the next one can wait. All
+     * of this holds only if an entity id is never used again (see the class). What a node says that it remembers takes
+     * the place of what it said before, so one message has all of it.
      *
      * @param from the sender, from its TLS identity
      */
@@ -582,9 +589,10 @@ public final class RegionHandovers {
             settle(region, summary);
         } else if (maps.placement().hosting(summary.from()).map(now -> summary.epoch() >= now.epoch()).orElse(false)
                    && mayStillBeConfirmed(summary.image(), maps)) {
-            // Only one that can still count waits: none of an epoch that is over, and none of a region that is placed
-            // nowhere, of which a sender may name any number.
-            early.putIfAbsent(new Pair(summary.from(), summary.to()), summary);
+            // Only one that can still count waits: none of an epoch that is over, none of a node that the maps do not
+            // name, and none of a region that is placed nowhere, of which a sender may name any number. So there is at
+            // most one for each node that the maps name and each pair of a placed region and one that runs here.
+            early.putIfAbsent(new Place(summary.from(), summary.to(), summary.image().node()), summary);
         }
     }
 
@@ -595,11 +603,12 @@ public final class RegionHandovers {
     }
 
     private static boolean mayStillBeConfirmed(BaseName image, OwnershipMaps maps) {
-        return !maps.ownership().isClosed(image.node(), image.run()) && maps.ownership()
-                                                                           .confirmed(image.node(), image.run())
-                                                                           .map(last -> last.tick() < image.name()
-                                                                                                           .tick())
-                                                                           .orElse(true);
+        return maps.ownership().nodes().containsKey(image.node())
+               && !maps.ownership().isClosed(image.node(), image.run())
+               && maps.ownership()
+                      .confirmed(image.node(), image.run())
+                      .map(last -> last.tick() < image.name().tick())
+                      .orElse(true);
     }
 
     private void settle(Region region, Summary summary) {

@@ -187,6 +187,23 @@ class DirectNodeTest {
                              Set.of());
     }
 
+    /** A takeover is in the log ahead of the receiver: what the new host says of the region waits for the receiver. */
+    @Test
+    void aSummaryOfALaterEpochWaitsForTheReceiver() {
+        cross(0, 2);
+        world.crash(1);
+        world.takeOver(1, Map.of(2, 2, 3, 2));
+        while (world.read(2)) {
+            // node 2 has the takeover, node 0 has not
+        }
+        var later = new Summary<String>(world.head.world(), new ImageName(2, 0, 1000), 2, world.head.epoch(2), 0, 0,
+                                        Set.of(), Set.of(), null, Set.of());
+        node(0).take(later);
+        assertEquals(1, node(0).waiting());
+        world.readAll();
+        assertEquals(1, node(0).waiting(), "its backup may still be confirmed");
+    }
+
     @Test
     void aSummaryListsOnlyArrivalsFromBeforeTheLastTakeover() {
         cross(0, 2);
@@ -1265,6 +1282,26 @@ class DirectNodeTest {
         assertEquals(1, node(1).remembered(2));
         world.readAll();
         assertEquals(0, node(1).remembered(2));
+    }
+
+    /** Node 3 names region 0, which node 0 hosts, and a backup of its own that is never confirmed. */
+    @Test
+    void aNodeTakesOnlyItsOwnPlaceAmongTheSummariesThatWait() {
+        cross(0, 2);
+        backup(1);
+        summaries(1, 0);
+        var never = new ImageName(3, 0, Long.MAX_VALUE);
+        node(1).take(new Summary<>(world.head.world(), never, 0, 0, 2, 0, Set.of(), Set.of(), null, Set.of()));
+        assertEquals(1, node(1).waiting());
+        world.backup(0);
+        world.deliverBackup(0);
+        world.confirm(0);
+        while (world.read(0)) {
+            // node 1 is behind
+        }
+        summaries(0, 1);
+        world.readAll();
+        assertEquals(0, node(1).remembered(2), "that of the host could wait too");
     }
 
     // Others

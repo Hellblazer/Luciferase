@@ -272,6 +272,29 @@ class DirectHandoversTest {
         assertEquals(0, remembered(h, B0));
     }
 
+    /** Node 2 names region A0, which node 0 hosts, and a backup of its own that is never confirmed. */
+    @Test
+    void aNodeTakesOnlyItsOwnPlaceAmongTheSummariesThatWait() {
+        var h = world();
+        h.born(A0, "a", "one");
+        assertEquals(ACCEPTED, take(h, go(h, A0, "a", B0)));
+        h.confirmed(1);
+        h.summaries(1, 0);
+        var ofNode2 = h.head().base(C0).orElseThrow().backup();
+        var never = new BaseName(ofNode2.node(), ofNode2.run(), new BackupName(Long.MAX_VALUE, 0));
+        h.node(1)
+         .handovers()
+         .take(h.node(2).self(), summary(never, A0, epoch(h, A0), B0, null), h.node(1).maps());
+        assertEquals(1, h.node(1).handovers().waiting());
+        h.confirm(h.backup(0));
+        while (h.read(0)) {
+            // node 1 is behind
+        }
+        h.summaries(0, 1);
+        h.readAll();
+        assertEquals(0, remembered(h, B0), "that of the host could wait too");
+    }
+
     @Test
     void ofTheSummariesThatWaitTheFirstIsKept() {
         var h = world();
@@ -536,6 +559,39 @@ class DirectHandoversTest {
         assertEquals(0, node.handovers().waiting(), "the epoch is over, and the run is not");
         node.handovers().take(h.node(2).self(), summary(later, A0, epoch(h, A0), B0, null), node.maps());
         assertEquals(1, node.handovers().waiting());
+    }
+
+    @Test
+    void nothingWaitsOfANodeThatTheMapsDoNotName() {
+        var h = world();
+        var node = h.node(1);
+        var ofAStranger = new BaseName(World.digest("stranger"), 0, new BackupName(1000, 0));
+        node.handovers().take(ofAStranger.node(), summary(ofAStranger, A0, epoch(h, A0), B0, null), node.maps());
+        assertEquals(0, node.handovers().waiting());
+    }
+
+    /** A takeover is in the log ahead of the receiver: what the new host says of the region waits for the receiver. */
+    @Test
+    void aSummaryOfALaterEpochWaitsForTheReceiver() {
+        var h = world();
+        h.born(B0, "x", "one");
+        assertEquals(ACCEPTED, take(h, go(h, B0, "x", A0)));
+        var node = h.node(0);
+        var old = epoch(h, B0);
+        h.evict(1);
+        h.takeOver(1, 2);
+        h.readAllBut(2, 0);
+        var pending = h.backup(2, List.of(0));
+        h.confirmAndArrive(pending, B0);
+        var third = h.node(2);
+        var image = new BaseName(third.self(), third.run(), pending.backup().name());
+        assertEquals(1, records(h, A0).accepted().size());
+
+        node.handovers().take(third.self(), summary(image, B0, old + 1, A0, null), node.maps());
+        assertEquals(1, node.handovers().waiting(), "the node has not come to the takeover");
+        h.readAll();
+        assertEquals(0, node.handovers().waiting());
+        assertEquals(0, records(h, A0).accepted().size(), "it counted: the region owes nothing of what came");
     }
 
     @Test

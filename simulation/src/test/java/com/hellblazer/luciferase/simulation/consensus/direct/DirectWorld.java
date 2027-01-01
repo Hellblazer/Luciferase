@@ -115,6 +115,8 @@ final class DirectWorld {
     int returns;
     /** Returns of a node that was taken over but not put out. */
     int returnsWithoutPutOut;
+    /** Nodes that the log put out some time before it gave their regions to others. */
+    int putOutFirst;
     /** Returns while a region was stopped. */
     int returnsBesideStopped;
     /** Confirmations that the log refused although all keepers had answered. */
@@ -361,6 +363,25 @@ final class DirectWorld {
         takeOver(dead, to, putOut);
     }
 
+    /** The log puts the node out, and its regions go to others at once or some time later. */
+    private void putOutOrTakeOver(int dead) {
+        if (!head.regionsOf(dead).isEmpty() && random.nextBoolean()) {
+            putOutFirst++;
+            submit(new PutOut(dead, head.run(dead)));
+        } else {
+            takeOver(dead);
+        }
+    }
+
+    /** The regions whose host was put out and that nobody has taken over yet. */
+    private void takeOverLate(boolean allOfThem) {
+        for (var dead : all) {
+            if (out.contains(dead) && !head.regionsOf(dead).isEmpty() && (allOfThem || random.nextInt(4) == 0)) {
+                takeOver(dead);
+            }
+        }
+    }
+
     void takeOver(int dead, Map<Integer, Integer> to) {
         takeOver(dead, to, true);
     }
@@ -563,12 +584,19 @@ final class DirectWorld {
                     }
                 }
                 case 16 -> {
+                    takeOverLate(false);
                     if (random.nextInt(operator ? 3 : 15) == 0 && !out.contains(n) && nodes.keySet().stream().filter(o -> !out.contains(o)).count() > 2) {
                         cutOff++;
-                        takeOver(n);
+                        putOutOrTakeOver(n);
                     }
                     all.stream().filter(d -> !nodes.containsKey(d) && !out.contains(d)).findFirst()
-                       .ifPresent(d -> takeOver(d, !returning || random.nextBoolean()));
+                       .ifPresent(d -> {
+                           if (returning && random.nextBoolean()) {
+                               takeOver(d, false);
+                           } else {
+                               putOutOrTakeOver(d);
+                           }
+                       });
                     if (operator && random.nextInt(4) == 0) {
                         operate(true);
                     }
@@ -581,7 +609,8 @@ final class DirectWorld {
                     }
                     if (comeBacks > 0 && random.nextInt(4) == 0) {
                         var back = all.stream()
-                                      .filter(d -> nodes.containsKey(d) ? out.contains(d) && spared(d) : head.regionsOf(d).isEmpty())
+                                      .filter(d -> head.regionsOf(d).isEmpty()
+                                                   && (!nodes.containsKey(d) || out.contains(d) && spared(d)))
                                       .findFirst();
                         if (back.isPresent()) {
                             comeBacks--;
@@ -656,6 +685,7 @@ final class DirectWorld {
     /** No more faults and no more news: everything that is on the way comes to its end. */
     void settle() {
         for (int round = 0; round < 25; round++) {
+            takeOverLate(true);
             for (var d : all) {
                 if (!nodes.containsKey(d) && !out.contains(d)) {
                     takeOver(d);

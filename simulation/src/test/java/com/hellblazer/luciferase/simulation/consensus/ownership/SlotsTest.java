@@ -14,6 +14,7 @@ import java.util.TreeSet;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /** Which slots of a stream are done with. */
 @Timeout(60)
@@ -41,6 +42,15 @@ class SlotsTest {
         // Runs that begin inside one that reaches the highest slot join it.
         var fromThree = new Slots(1, 0, new TreeMap<>(Map.of(3L, max)));
         assertEquals(new Slots(1, 0, new TreeMap<>(Map.of(2L, max))), fromThree.closed(8, Set.of(1L, 5L)));
+    }
+
+    @Test
+    void noRunBeginsWithinTheSlotsDoneWithOrBelowThem() {
+        // Far enough below, the distance from there to a run wraps round and looks like a gap.
+        for (var first : new long[] { Long.MIN_VALUE, -1, 0, 3 }) {
+            assertThrows(IllegalArgumentException.class, () -> new Slots(1, 3, new TreeMap<>(Map.of(first, 10L))),
+                         "a run from " + first);
+        }
     }
 
     @Test
