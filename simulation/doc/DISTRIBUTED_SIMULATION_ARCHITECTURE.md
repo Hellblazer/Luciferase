@@ -38,23 +38,7 @@ A spatial address identifies a cell. In the hierarchical design a cell can conta
 | Worker | A process that can host several regions. The initial RDR-027 layout uses one worker per machine. |
 | Stretch | A consecutive group of whole placement regions along the space-filling curve, used to assign work to machines. |
 
-```mermaid
-flowchart TB
-    D["Delos directory · assignments and epochs"]
-    subgraph X["Worker X"]
-        A["Region A · controller A"]
-        B["Region B · controller B"]
-    end
-    subgraph Y["Worker Y"]
-        C["Region C · controller C"]
-    end
-    D --> A
-    D --> B
-    D --> C
-    A -->|direct handover| B
-    B -->|direct handover| C
-    C -.->|dated observations| B
-```
+![Delos assigns A and B to worker X and C to worker Y. Controllers exchange animals directly and read dated observations.](figures/region-placement.svg)
 
 This example shows three regions on two workers on separate machines. It omits the keepers and control members. Even the A-to-B transfer inside one worker observes the first implementation's confirmation rule.
 
@@ -109,24 +93,7 @@ Suppose animal 17 leaves A for B at simulation time 100 ms. Its next decision is
 
 When departure is due, verify the leg and destination, reserve room for the full outgoing record and stop execution at the cut. The source replaces the resident with the outgoing record under the same lock used for backup capture. A backup sees exactly one of them. If the route or space is unavailable, constrain travel to the allowed distance **L** beyond the boundary. An entity waiting there must remain visible as waiting.
 
-```mermaid
-sequenceDiagram
-    participant A as Source A
-    participant B as Destination B
-    participant K as Keepers of B
-    participant D as Delos log
-    A->>A: Stop animal 17 and record transfer 8
-    A->>B: Send 17, number 8, state and remaining delays
-    B->>B: Check authority and install once
-    A->>B: Retry 17, number 8
-    B-->>A: Return the existing outcome
-    B->>K: Periodic image covering the arrival
-    K-->>B: Acknowledge that image in each keeper run
-    B->>D: Submit image confirmation
-    D-->>B: Confirmation decided
-    B-->>A: Evidence that confirmation covers transfer 8
-    A->>A: Retire the outgoing obligation
-```
+![Animal 17 starts on B after installation. A retains transfer 8 until a confirmed backup covers the arrival.](figures/handover-confirmation.svg)
 
 The log records **periodic backup confirmations**. An ordinary crossing, retry or receipt generates **zero consensus submissions** of its own. Where the log orders image confirmation and region inclusion separately, both entries must be applied before that image counts for B. This governs both A’s cleanup and B’s permission to hand the animal on. A lost response never lets A resume execution.
 

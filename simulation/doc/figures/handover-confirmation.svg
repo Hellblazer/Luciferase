@@ -1,0 +1,65 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 885" width="1120" height="885" role="img" aria-labelledby="title desc">
+<title id="title">One crossing, two milestones</title>
+<desc id="desc">Animal 17 is installed once at B. The retry returns the same outcome. After keeper acknowledgements and log confirmation covering the arrival, A can clear its obligation and B can hand the animal on.</desc>
+<defs>
+<marker id="m0" markerWidth="10" markerHeight="10" refX="9" refY="5" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 0 L10 5 L0 10 Z" fill="#102c42"/></marker>
+<marker id="m1" markerWidth="10" markerHeight="10" refX="9" refY="5" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 0 L10 5 L0 10 Z" fill="#006e64"/></marker>
+<marker id="m2" markerWidth="10" markerHeight="10" refX="9" refY="5" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 0 L10 5 L0 10 Z" fill="#6344a0"/></marker>
+<marker id="m3" markerWidth="10" markerHeight="10" refX="9" refY="5" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 0 L10 5 L0 10 Z" fill="#235eac"/></marker>
+<marker id="m4" markerWidth="10" markerHeight="10" refX="9" refY="5" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 0 L10 5 L0 10 Z" fill="#a14b12"/></marker>
+</defs>
+<g font-family="Arial, Helvetica, sans-serif">
+<rect x="0" y="0" width="1120" height="885" rx="18" fill="#f6f9fb" stroke="none" stroke-width="1"/>
+<rect x="40" y="34" width="34" height="5" rx="2" fill="#006e64" stroke="none" stroke-width="1"/>
+<text x="87" y="43" font-size="16" font-weight="700" text-anchor="start" letter-spacing="1.5" fill="#3f596c">FIGURE  02     /     DISTRIBUTED SIMULATION</text>
+<text x="40" y="94" font-size="36" font-weight="700" text-anchor="start" letter-spacing="0" fill="#102c42">One crossing, two milestones</text>
+<rect x="34" y="126" width="192" height="58" rx="10" fill="#235eac" stroke="none" stroke-width="1"/>
+<text x="130" y="163" font-size="22" font-weight="700" text-anchor="middle" letter-spacing="0" fill="#ffffff">Source A</text>
+<path d="M130 184 V795" fill="none" stroke="#cbd8df" stroke-width="2.5" stroke-linejoin="round" stroke-dasharray="6 6"/>
+<rect x="356" y="126" width="192" height="58" rx="10" fill="#006e64" stroke="none" stroke-width="1"/>
+<text x="452" y="163" font-size="22" font-weight="700" text-anchor="middle" letter-spacing="0" fill="#ffffff">Destination B</text>
+<path d="M452 184 V795" fill="none" stroke="#cbd8df" stroke-width="2.5" stroke-linejoin="round" stroke-dasharray="6 6"/>
+<rect x="659" y="126" width="192" height="58" rx="10" fill="#6344a0" stroke="none" stroke-width="1"/>
+<text x="755" y="163" font-size="22" font-weight="700" text-anchor="middle" letter-spacing="0" fill="#ffffff">B’s keepers</text>
+<path d="M755 184 V795" fill="none" stroke="#cbd8df" stroke-width="2.5" stroke-linejoin="round" stroke-dasharray="6 6"/>
+<rect x="886" y="126" width="192" height="58" rx="10" fill="#102c42" stroke="none" stroke-width="1"/>
+<text x="982" y="163" font-size="22" font-weight="700" text-anchor="middle" letter-spacing="0" fill="#ffffff">Delos log</text>
+<path d="M982 184 V795" fill="none" stroke="#cbd8df" stroke-width="2.5" stroke-linejoin="round" stroke-dasharray="6 6"/>
+<rect x="40" y="209" width="396" height="46" rx="7" fill="#e5effd" stroke="none" stroke-width="1"/>
+<text x="54" y="239" font-size="20" font-weight="700" text-anchor="start" letter-spacing="0" fill="#235eac">Stop 17 and record transfer 8</text>
+<circle cx="130" cy="305" r="5" fill="#235eac"/>
+<path d="M130 305 H452" fill="none" stroke="#235eac" stroke-width="3" stroke-linejoin="round" marker-end="url(#m3)"/>
+<text x="291.0" y="293" font-size="19" font-weight="700" text-anchor="middle" letter-spacing="0" fill="#235eac">17  /  8   ·   state + delays</text>
+<rect x="360" y="327" width="430" height="46" rx="7" fill="#daf3ed" stroke="none" stroke-width="1"/>
+<text x="374" y="357" font-size="20" font-weight="700" text-anchor="start" letter-spacing="0" fill="#006e64">1    Install once. B may now run 17.</text>
+<circle cx="130" cy="417" r="5" fill="#235eac"/>
+<path d="M130 417 H452" fill="none" stroke="#235eac" stroke-width="3" stroke-linejoin="round" marker-end="url(#m3)"/>
+<text x="291.0" y="405" font-size="19" font-weight="700" text-anchor="middle" letter-spacing="0" fill="#235eac">Retry the same transfer</text>
+<circle cx="452" cy="468" r="5" fill="#102c42"/>
+<path d="M452 468 H130" fill="none" stroke="#102c42" stroke-width="3" stroke-linejoin="round" stroke-dasharray="7 5" marker-end="url(#m0)"/>
+<text x="291.0" y="456" font-size="19" font-weight="700" text-anchor="middle" letter-spacing="0" fill="#102c42">Existing outcome</text>
+<rect x="506" y="400" width="422" height="79" rx="8" fill="#fff2df" stroke="none" stroke-width="1"/>
+<text x="532" y="433" font-size="21" font-weight="700" text-anchor="start" letter-spacing="0" fill="#a14b12">A still owes the transfer.</text>
+<text x="532" y="461" font-size="20" font-weight="400" text-anchor="start" letter-spacing="0" fill="#3f596c">B must wait before handing 17 on.</text>
+<path d="M40 499 H1080" fill="none" stroke="#cbd8df" stroke-width="1.5" stroke-linejoin="round"/>
+<circle cx="452" cy="552" r="5" fill="#6344a0"/>
+<path d="M452 552 H755" fill="none" stroke="#6344a0" stroke-width="3" stroke-linejoin="round" marker-end="url(#m2)"/>
+<text x="603.5" y="540" font-size="19" font-weight="700" text-anchor="middle" letter-spacing="0" fill="#6344a0">Periodic backup</text>
+<circle cx="755" cy="604" r="5" fill="#6344a0"/>
+<path d="M755 604 H452" fill="none" stroke="#6344a0" stroke-width="3" stroke-linejoin="round" stroke-dasharray="7 5" marker-end="url(#m2)"/>
+<text x="603.5" y="592" font-size="19" font-weight="700" text-anchor="middle" letter-spacing="0" fill="#6344a0">Image acknowledgements</text>
+<circle cx="452" cy="657" r="5" fill="#102c42"/>
+<path d="M452 657 H982" fill="none" stroke="#102c42" stroke-width="3" stroke-linejoin="round" marker-end="url(#m0)"/>
+<rect x="540" y="624" width="354" height="29" rx="0" fill="#f6f9fb" stroke="none" stroke-width="1"/>
+<text x="717.0" y="645" font-size="19" font-weight="700" text-anchor="middle" letter-spacing="0" fill="#102c42">Submit backup confirmation</text>
+<circle cx="982" cy="711" r="5" fill="#102c42"/>
+<path d="M982 711 H452" fill="none" stroke="#102c42" stroke-width="3" stroke-linejoin="round" stroke-dasharray="7 5" marker-end="url(#m0)"/>
+<rect x="540" y="678" width="354" height="29" rx="0" fill="#f6f9fb" stroke="none" stroke-width="1"/>
+<text x="717.0" y="699" font-size="19" font-weight="700" text-anchor="middle" letter-spacing="0" fill="#102c42">Confirmation covers B’s arrival</text>
+<circle cx="452" cy="769" r="5" fill="#006e64"/>
+<path d="M452 769 H130" fill="none" stroke="#006e64" stroke-width="3" stroke-linejoin="round" stroke-dasharray="7 5" marker-end="url(#m1)"/>
+<text x="291.0" y="757" font-size="19" font-weight="700" text-anchor="middle" letter-spacing="0" fill="#006e64">Evidence of coverage</text>
+<rect x="40" y="801" width="1040" height="46" rx="7" fill="#daf3ed" stroke="none" stroke-width="1"/>
+<text x="54" y="831" font-size="20" font-weight="700" text-anchor="start" letter-spacing="0" fill="#006e64">2    A can retire transfer 8. B may now hand 17 to another region.</text>
+</g>
+</svg>
