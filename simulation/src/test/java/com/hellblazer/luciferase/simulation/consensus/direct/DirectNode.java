@@ -159,6 +159,8 @@ final class DirectNode<S> {
     private final Map<List<Integer>, Summary<S>>       early   = new HashMap<>();
     /** What others have said, by backup: they have no copy, in this run. */
     private final Map<ImageName, Map<Integer, Long>>   without = new HashMap<>();
+    /** What each region here has reported, by the other region. Nothing in it changes while both keep their epochs. */
+    private final Map<List<Integer>, Report<S>>        reported = new HashMap<>();
     /** The requests for a stop that this node has not read the decision of, by region. */
     private final Map<Integer, Stop>                   asked   = new TreeMap<>();
     private       long                                 requests;
@@ -280,7 +282,7 @@ final class DirectNode<S> {
         if (!runs(region) || to == region || !directory.regions().contains(to) || !r.entities.containsKey(entity)) {
             return false;
         }
-        if (directory.stopped(to) || !directory.open(directory.host(to)) || !begun(to)) {
+        if (directory.stopped(to) || !directory.hostIsOpen(to) || !begun(to)) {
             return false;
         }
         return leftOut.contains(Rule.WAITS_UNTIL_CONFIRMED) || r.confirmed(entity);
@@ -545,6 +547,8 @@ final class DirectNode<S> {
                 }
             });
         }
+        reported.values().removeIf(r -> !regions.containsKey(r.from()) || regions.get(r.from()).epoch != r.fromEpoch()
+                                        || !directory.recovering(r.to()) || directory.epoch(r.to()) != r.epoch());
         kept.keySet().removeIf(name -> !mayBeNeeded(name));
         without.keySet().removeIf(name -> !directory.inUse(name));
         var waiting = List.copyOf(early.values());
@@ -619,6 +623,8 @@ final class DirectNode<S> {
     /**
      * What the regions here have accepted, for each region that was taken over. A region that was taken over itself reports
      * from its backup. This node has come to the takeover in the log, so nothing from before it is accepted after the report.
+     * So the first report says enough, and is repeated as it is. Parts of two that were made at different times don't make one:
+     * an entity can have come in between.
      */
     List<Report<S>> reports() {
         var messages = new ArrayList<Report<S>>();
@@ -628,7 +634,7 @@ final class DirectNode<S> {
             }
             for (var to : directory.regions()) {
                 if (to != q.id && directory.recovering(to)) {
-                    messages.add(report(q, to));
+                    messages.add(reported.computeIfAbsent(List.of(q.id, to), k -> report(q, to)));
                 }
             }
         }
@@ -646,12 +652,17 @@ final class DirectNode<S> {
             var stands = here != null && here.number() == crossing.number();
             arrivals.add(new Arrival<>(crossing, confirmed, stands ? here.state() : null, !stands && q.died.contains(crossing.entity())));
         });
-        return new Report<>(directory.world(), q.id, to, directory.epoch(to), List.copyOf(arrivals), copy(q.accepted.keySet()));
+        return new Report<>(directory.world(), q.id, q.epoch, to, directory.epoch(to), List.copyOf(arrivals), copy(q.accepted.keySet()));
     }
 
+    /**
+     * A report counts only from the host that the reporting region has by this node's directory. One that is here stays if that
+     * region is taken over later.
+     */
     void take(Report<S> report) {
         var r = regions.get(report.to());
-        if (report.world().equals(directory.world()) && r != null && !r.runs && report.epoch() == r.epoch) {
+        if (report.world().equals(directory.world()) && r != null && !r.runs && report.epoch() == r.epoch
+            && report.fromEpoch() == directory.epoch(report.from())) {
             r.reports.putIfAbsent(report.from(), report);
         }
     }

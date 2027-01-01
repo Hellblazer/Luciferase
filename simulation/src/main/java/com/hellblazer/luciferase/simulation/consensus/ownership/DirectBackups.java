@@ -80,9 +80,6 @@ public final class DirectBackups {
     /** So many intervals without an answer, and a keeper is silent. */
     private static final int SILENT_AFTER = 2;
 
-    /** More than a message holds beside its backup. */
-    private static final int ENVELOPE = 64;
-
     private static final Logger log = LoggerFactory.getLogger(DirectBackups.class);
 
     /**
@@ -125,6 +122,8 @@ public final class DirectBackups {
     /** What this node keeps, by node, run and tick. */
     private final Map<Digest, Map<Long, TreeMap<Long, Backup>>> kept       = new HashMap<>();
     private       SubmitRule.Confirmed                          confirmed  = SubmitRule.Confirmed.NOTHING;
+    /** The last backup of the run that {@link #made} took, sent or not. */
+    private       Backup                                        last;
     /** The keepers that the newest backup that was sent went to, each in the run that the maps had then. */
     private       Map<Digest, Long>                             sentTo     = Map.of();
     private       Long                                          run;
@@ -167,16 +166,42 @@ public final class DirectBackups {
     }
 
     /**
+     * This is the node's new backup, with its lists. It is sent to its keepers ({@link #made(Backup, OwnershipMaps,
+     * Collection)} says how).
+     */
+    public List<Backups.Send> made(RegionHandovers.Annotated backup, OwnershipMaps maps, Collection<Digest> view) {
+        return made(backup.backup(), maps, view);
+    }
+
+    /**
      * This is the node's new backup. It is sent to as many keepers as the log asks a confirmation for, or to none while
      * the view does not have so many, since the log would not take it, or while it is too large for one call. Where one
      * of the keepers is full and the two have a backup together, it is that one which is returned, for those of them that
-     * have not answered it in a run that could still count; and while only the log is awaited, nothing is.
+     * have not answered it in a run that could still count; and while only the log is awaited, nothing is. Nothing is
+     * done with a backup of a run that is over by these maps.
+     * <p>
+     * Within a run the tick has to rise. A keeper's answer is counted for the backup that this class has under its tick,
+     * and the arrivals that rest on a backup, like what the log and the other nodes are told of it from then on, go by
+     * the tick. So another backup under a tick that is not above the last one given is refused, with an exception and
+     * nothing changed: a caller whose tick stands still hears of it. The last one may be given again, and is sent again.
+     *
+     * @throws IllegalArgumentException for a backup of another node, and for one whose tick is not above that of the
+     *                                  last one given in this run, unless it is that one
      */
-    public List<Backups.Send> made(Backup backup, OwnershipMaps maps, Collection<Digest> view) {
+    List<Backups.Send> made(Backup backup, OwnershipMaps maps, Collection<Digest> view) {
         if (!backup.node().equals(self)) {
             throw new IllegalArgumentException("a backup of another node: " + backup.node());
         }
+        if (maps.ownership().isClosed(self, backup.run())) {
+            return List.of();
+        }
         is(backup.run());
+        if (last != null && backup.name().tick() <= last.name().tick() && !backup.equals(last)) {
+            throw new IllegalArgumentException(
+            "a backup under tick " + backup.name().tick() + ", which is not above that of the last one, "
+            + last.name().tick());
+        }
+        last = backup;
         long now = clock.nanoTime();
         lastMade = now;
         measure(backup);
@@ -206,11 +231,11 @@ public final class DirectBackups {
     }
 
     private void measure(Backup backup) {
-        int size = OwnershipCodec.sizeOf(backup);
-        tooBig = size > ONE_CALL - ENVELOPE ? backup.name() : null;
+        int size = OwnershipCodec.sizeOfAnswer(backup);
+        tooBig = size > ONE_CALL ? backup.name() : null;
         if (tooBig != null) {
-            log.warn("Backup {} of {} has {} bytes, and one call takes {}: it is not sent", tooBig, self, size,
-                     ONE_CALL);
+            log.warn("A message that answers with backup {} of {} has {} bytes, and one call takes {}: it is not sent",
+                     tooBig, self, size, ONE_CALL);
         }
     }
 
@@ -387,7 +412,33 @@ public final class DirectBackups {
         return this.run != null && this.run == run ? confirmed : SubmitRule.Confirmed.NOTHING;
     }
 
-    /** The node's own copy of a backup of this run, held until the log has confirmed a newer one. */
+    /**
+     * What the entry says that confirms the backup that the keepers have answered for ({@link #confirmed}): its name,
+     * who keeps it, and the arrivals that rest on it ({@link SubmitRule.Confirmed#arrivals}). Empty while there is no
+     * such backup, and when the maps have ended its run. {@link RegionItems} carries no run, so what this returns goes
+     * into a batch at once. All of it is what this class has from {@link #made} and from the keepers' answers, so a
+     * backup that was not sent, or that is of another run or node, cannot be named, and no name goes with the keepers of
+     * another backup.
+     * <p>
+     * {@link SubmitRule} builds its batches from the same two things, {@link #confirmed} and the arrivals of it.
+     * <p>
+     * The log cannot see what a backup holds or who has it. It takes what the host says, and trusts it. So
+     * {@link RegionItems} stays open to build: it is what the log is told, read from bytes like any entry.
+     *
+     * @param maps the node's
+     */
+    public Optional<RegionItems> confirmation(OwnershipMaps maps) {
+        if (confirmed.name() == null || !maps.ownership().isCurrent(self, run)) {
+            return Optional.empty();
+        }
+        return Optional.of(new RegionItems(confirmed.name(), confirmed.keepers(), confirmed.arrivals(maps),
+                                           null, List.of()));
+    }
+
+    /**
+     * The node's own copy of a backup of this run, held until the log has confirmed a newer one.
+     * {@link RegionHandovers#applied} needs it: the caller hands it this, by the name that the maps confirm.
+     */
     public Optional<Backup> own(long run, long tick) {
         return this.run != null && this.run == run ? Optional.ofNullable(own.get(tick)).map(Own::backup)
                                                    : Optional.empty();
@@ -416,6 +467,7 @@ public final class DirectBackups {
             unanswered.clear();
             confirmed = SubmitRule.Confirmed.NOTHING;
             sentTo = Map.of();
+            last = null;
             lastMade = null;
             tooBig = null;
         }

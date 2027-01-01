@@ -42,11 +42,13 @@ sealed interface Message<S> {
 
     /**
      * What region {@code from} has accepted, for the new host of region {@code to}, which was taken over under {@code epoch}.
+     * It is made once and then repeated as it is.
      *
-     * @param arrivals what came from {@code to}
-     * @param all      what came from anywhere
+     * @param fromEpoch the epoch of the region that reports. It names one run of one host
+     * @param arrivals  what came from {@code to}
+     * @param all       what came from anywhere
      */
-    record Report<S>(UUID world, int from, int to, long epoch, List<Arrival<S>> arrivals, Set<Crossing> all)
+    record Report<S>(UUID world, int from, long fromEpoch, int to, long epoch, List<Arrival<S>> arrivals, Set<Crossing> all)
     implements Message<S> {
     }
 

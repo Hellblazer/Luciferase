@@ -65,12 +65,13 @@ public final class RegionsToGive {
      * @param epoch at which the node hosts it
      * @param tick  the node's, of which the step is over
      * @param view  the members of the present view
-     * @return whether it will, as things are: it hosts the region at that epoch, and the target can have it
+     * @return whether it will, as things are: it hosts the region at that epoch, and the target can have it. Never in a
+     *         direct world, whose log refuses a move of a region: the border would close and stay closed
      */
     public boolean ask(UUID region, long epoch, Digest target, OwnershipMaps maps, long run, long tick,
                        Collection<Digest> view) {
-        if (target.equals(self) || !hosts(region, epoch, maps, run) || !Takeovers.receivers(maps, Set.copyOf(view))
-                                                                                 .contains(target)) {
+        if (maps.kind() == WorldKind.DIRECT || target.equals(self) || !hosts(region, epoch, maps, run)
+            || !Takeovers.receivers(maps, Set.copyOf(view)).contains(target)) {
             return false;
         }
         asked.putIfAbsent(region, new Asked(target, epoch, tick));

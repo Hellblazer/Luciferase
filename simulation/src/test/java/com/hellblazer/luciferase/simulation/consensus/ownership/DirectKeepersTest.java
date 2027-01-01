@@ -199,10 +199,34 @@ class DirectKeepersTest {
         return batch;
     }
 
+    /**
+     * The node takes up what it can, and starts every region that waits for a backup that it has fetched, here without
+     * the lists of the crossing logic, which these tests are not about.
+     *
+     * @return the regions that it started
+     */
+    private List<UUID> startWhatItCan(Digest self) {
+        var node = node(self);
+        node.states.takeUp(maps, node.run());
+        var started = new ArrayList<UUID>();
+        for (var region : maps.placement().hostedBy(self, node.run())) {
+            var hosting = maps.placement().hosting(region).orElseThrow();
+            var wait = hosting.awaited();
+            if (wait != null && wait.held() && !wait.isNoBackupYet() && !node.states.has(region, hosting)
+                && node.states.fetched(new BaseName(wait.from(), wait.run(), wait.backup()))
+                              .flatMap(b -> b.region(region, wait.epoch()))
+                              .isPresent()) {
+                node.states.started(region, maps);
+                started.add(region);
+            }
+        }
+        return started;
+    }
+
     /** One backup of the node, sent, and its keepers' answers back. */
     private Backup backup(Digest self) {
         var node = node(self);
-        node.states.takeUp(maps, node.run());
+        startWhatItCan(self);
         var backup = node.states.backup(++node.tick, maps, node.run(), r -> List.of(), new HandoverStates(self));
         deliver(self, node.backups.made(backup, mapsOf(self), view));
         return backup;
@@ -686,7 +710,7 @@ class DirectKeepersTest {
         var copy = fetch(two, A2);
         assertEquals(name, copy.name());
         node(two).states.receive(copy);
-        assertTrue(node(two).states.takeUp(maps, node(two).run()).stream().anyMatch(r -> r.region().equals(A2)));
+        assertTrue(startWhatItCan(two).contains(A2));
     }
 
     /**
@@ -722,14 +746,17 @@ class DirectKeepersTest {
         var one = k.get(2);
         var name = shareOut(one, k.get(3));
         var fetched = fetch(one, A1);
-        var other = new Backup(A, RUN_A, new BackupName(name.tick() + 1, name.height()), List.of(), List.of(), List.of());
+        // It has the region too, so that only its name keeps the region from starting from it.
+        var region = new RegionState(A1, hosting(A1).awaited().epoch(), List.of());
+        var other = new Backup(A, RUN_A, new BackupName(name.tick() + 1, name.height()), List.of(region), List.of(),
+                               List.of());
         node(one).states.receive(other);
-        assertTrue(node(one).states.takeUp(maps, node(one).run()).stream().noneMatch(r -> r.region().equals(A1)),
+        assertFalse(startWhatItCan(one).contains(A1),
                    "the region waits for the one that it names, and this is another");
         node(one).states.receive(fetched);
         assertEquals(fetched, answerOf(one, name));
         assertEquals(other, answerOf(one, null), "the newest without a name");
-        assertTrue(node(one).states.takeUp(maps, node(one).run()).stream().anyMatch(r -> r.region().equals(A1)),
+        assertTrue(startWhatItCan(one).contains(A1),
                    "and the region waits for the one that it names");
     }
 
@@ -1043,8 +1070,7 @@ class DirectKeepersTest {
         takeOver(keeper, A, RUN_A, target);
         var t = node(target);
         t.states.receive(fetch(target, A1));
-        var ready = t.states.takeUp(maps, t.run());
-        assertEquals(Set.of(A1, A2), ready.stream().map(RegionState::region).collect(Collectors.toSet()));
+        assertEquals(Set.of(A1, A2), Set.copyOf(startWhatItCan(target)));
         assertNotNull(hosting(A1).awaited(), "it still waits");
         var backup = backup(target);
         assertTrue(backup.region(A1, hosting(A1).epoch()).isPresent());

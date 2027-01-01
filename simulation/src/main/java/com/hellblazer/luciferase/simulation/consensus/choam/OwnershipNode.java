@@ -50,6 +50,7 @@ import com.hellblazer.luciferase.simulation.consensus.ownership.SaveTimes;
 import com.hellblazer.luciferase.simulation.consensus.ownership.SavedWorld;
 import com.hellblazer.luciferase.simulation.consensus.ownership.SilenceWatch;
 import com.hellblazer.luciferase.simulation.consensus.ownership.SubmitRule;
+import com.hellblazer.luciferase.simulation.consensus.ownership.Reports;
 import com.hellblazer.luciferase.simulation.consensus.ownership.Summaries;
 import com.hellblazer.luciferase.simulation.consensus.ownership.Takeover;
 import com.hellblazer.luciferase.simulation.consensus.ownership.Takeovers;
@@ -772,6 +773,7 @@ public final class OwnershipNode implements OwnershipLog.Subscriber, NodeLog.Che
                 // of a direct world, whose messages this node refuses for their format before they are letters
                 case Handovers it -> throw new IllegalStateException("no letter: " + it);
                 case Summaries it -> throw new IllegalStateException("no letter: " + it);
+                case Reports it -> throw new IllegalStateException("no letter: " + it);
             }
         }
         return answers;

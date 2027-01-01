@@ -8,6 +8,8 @@
  */
 package com.hellblazer.luciferase.simulation.behavior;
 
+import com.hellblazer.luciferase.simulation.entity.EntityIdentifiers;
+
 /**
  * What one entity carries from one tick to the next, beyond its position and velocity (Luciferase-rfxk9).
  * <p>
@@ -64,6 +66,11 @@ public record BehaviourMemory(String target, int held, int effort, int recovery,
 
     /** As {@link #of(String, int, int, int)}, for a chase {@code chase} ticks old and {@code energy} left. */
     static BehaviourMemory of(String target, int held, int effort, int recovery, int chase, int energy) {
+        // Only an entity of before the limit has a longer identifier. It is hunted and not remembered.
+        if (target != null && !EntityIdentifiers.fits(target)) {
+            target = null;
+            held = 0;
+        }
         if (target == null && held == 0 && effort == 0 && recovery == 0 && chase == 0 && energy == UNSET_ENERGY) {
             return NONE;
         }

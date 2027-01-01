@@ -3,6 +3,7 @@
  */
 package com.hellblazer.luciferase.simulation.consensus.ownership;
 
+import com.google.protobuf.CodedOutputStream;
 import com.google.protobuf.InvalidProtocolBufferException;
 import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
@@ -164,7 +165,13 @@ public final class OwnershipCodec {
                 var sent = SummariesRecord.newBuilder();
                 summaries.summaries().forEach(x -> sent.addSummaries(summary(x)));
                 summaries.remembered().forEach(r -> sent.addRemembered(bubble(r)));
+                sent.setSaysNothingOfRemembered(!summaries.saysRemembered());
                 record.setSummaries(sent);
+            }
+            case Reports reports -> {
+                var sent = ReportsRecord.newBuilder();
+                reports.reports().forEach(r -> sent.addReports(report(r)));
+                record.setReports(sent);
             }
             case RegionAsk ask -> {
                 var asked = RegionAskRecord.newBuilder().setTarget(digest(ask.target()));
@@ -197,6 +204,7 @@ public final class OwnershipCodec {
         var direct = switch (message) {
             case Handovers it -> true;
             case Summaries it -> true;
+            case Reports it -> true;
             case Backup backup -> hasHandovers(backup);
             case BackupAnswer answer -> answer.backup() != null && hasHandovers(answer.backup());
             case RegionGiven given -> !given.state().handovers().isEmpty();
@@ -268,6 +276,11 @@ public final class OwnershipCodec {
                                                   .stream()
                                                   .map(OwnershipCodec::handover)
                                                   .toList());
+            case REPORTS -> new Reports(record.getReports()
+                                         .getReportsList()
+                                         .stream()
+                                         .map(OwnershipCodec::report)
+                                         .toList());
             case SUMMARIES -> summaries(record.getSummaries());
             case MESSAGE_NOT_SET -> throw new IllegalArgumentException("an empty message");
         };
@@ -311,6 +324,82 @@ public final class OwnershipCodec {
                           record.getStatesList().stream().map(OwnershipCodec::handover).toList(), bases);
     }
 
+    private static ArrivedRecord arrived(Report.Arrived arrived) {
+        var record = ArrivedRecord.newBuilder()
+                                  .setCrossing(crossing(arrived.crossing()))
+                                  .setConfirmed(arrived.confirmed())
+                                  .setDead(arrived.dead());
+        if (arrived.state() != null) {
+            record.setState(state(arrived.state()));
+        }
+        return record.build();
+    }
+
+    private static Report.Arrived arrived(ArrivedRecord record) {
+        require(record.hasCrossing(), "an arrival without its crossing");
+        return new Report.Arrived(crossing(record.getCrossing()), record.getConfirmed(),
+                                  record.hasState() ? state(record.getState()) : null, record.getDead());
+    }
+
+    private static ReportRecord report(Report report) {
+        var record = ReportRecord.newBuilder()
+                                 .setFrom(bubble(report.from()))
+                                 .setRun(report.run())
+                                 .setFromEpoch(report.fromEpoch())
+                                 .setTo(bubble(report.to()))
+                                 .setEpoch(report.epoch())
+                                 .setPart(report.part())
+                                 .setParts(report.parts());
+        report.arrivals().forEach(a -> record.addArrivals(arrived(a)));
+        report.accepted().forEach(c -> record.addAccepted(crossing(c)));
+        return record.build();
+    }
+
+    private static Report report(ReportRecord record) {
+        require(record.hasFrom() && record.hasTo(), "a report with a part missing");
+        var accepted = record.getAcceptedList()
+                             .stream()
+                             .map(OwnershipCodec::crossing)
+                             .collect(Collectors.toCollection(TreeSet::new));
+        require(accepted.size() == record.getAcceptedCount(), "a crossing that a report lists twice");
+        return new Report(bubble(record.getFrom()), record.getRun(), record.getFromEpoch(), bubble(record.getTo()),
+                          record.getEpoch(), record.getPart(), record.getParts(),
+                          record.getArrivalsList().stream().map(OwnershipCodec::arrived).toList(), accepted);
+    }
+
+    /** What an arrival takes of a report. */
+    static int sizeOf(Report.Arrived arrived) {
+        return CodedOutputStream.computeMessageSize(ReportRecord.ARRIVALS_FIELD_NUMBER, arrived(arrived));
+    }
+
+    /** What a crossing takes of a report's list of what is accepted. */
+    static int sizeOfAccepted(Crossing crossing) {
+        return CodedOutputStream.computeMessageSize(ReportRecord.ACCEPTED_FIELD_NUMBER, crossing(crossing));
+    }
+
+    /** What a handover takes of a message. */
+    static int sizeOf(Handover handover) {
+        return CodedOutputStream.computeMessageSize(HandoversRecord.HANDOVERS_FIELD_NUMBER, handover(handover));
+    }
+
+    /** What a summary takes of a message. */
+    static int sizeOf(Summary summary) {
+        return CodedOutputStream.computeMessageSize(SummariesRecord.SUMMARIES_FIELD_NUMBER, summary(summary));
+    }
+
+    /** What a report, or a part of one, takes of a message. */
+    static int sizeOf(Report report) {
+        return CodedOutputStream.computeMessageSize(ReportsRecord.REPORTS_FIELD_NUMBER, report(report));
+    }
+
+    /** The bytes of a message of a direct world; the world's own take the same whatever it is. */
+    static int sizeOfMessage(NodeMessage message) {
+        var record = NodeMessageRecord.newBuilder()
+                                      .setFormat(Batch.DIRECT_FORMAT)
+                                      .setWorld(world(new UUID(-1, -1)));
+        return message(record, message).getSerializedSize();
+    }
+
     /** What an entry that is owed takes of a backup. */
     static int sizeOf(Crossing crossing, HandoverRecords.Owed owed) {
         return owed(crossing, owed).getSerializedSize();
@@ -319,6 +408,19 @@ public final class OwnershipCodec {
     /** The bytes that a message with this backup has at least: the backup's own. */
     static int sizeOf(Backup backup) {
         return backup(backup).getSerializedSize();
+    }
+
+    /**
+     * The bytes of the longest message that carries the backup between the nodes of a direct world: a keeper's answer to
+     * a takeover, which names the backup asked for beside it. A backup that is sent to keepers has to fit in this one.
+     */
+    static int sizeOfAnswer(Backup backup) {
+        var ask = new BackupAsk(backup.node(), backup.run(), backup.name());
+        // The world and the keeper's run are fixed fields, whose length does not depend on their value unless it is 0.
+        var record = NodeMessageRecord.newBuilder()
+                                      .setFormat(Batch.DIRECT_FORMAT)
+                                      .setWorld(world(new UUID(-1, -1)));
+        return message(record, new BackupAnswer(ask, backup, -1)).getSerializedSize();
     }
 
     static WorldId world(UUID world) {
@@ -501,7 +603,8 @@ public final class OwnershipCodec {
                              record.getRememberedList()
                                    .stream()
                                    .map(OwnershipCodec::bubble)
-                                   .collect(Collectors.toCollection(TreeSet::new)));
+                                   .collect(Collectors.toCollection(TreeSet::new)),
+                             !record.getSaysNothingOfRemembered());
     }
 
     private static Summary summary(SummaryRecord record) {

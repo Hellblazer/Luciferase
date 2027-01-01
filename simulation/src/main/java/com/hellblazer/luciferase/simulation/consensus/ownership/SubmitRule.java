@@ -8,6 +8,7 @@ import com.hellblazer.luciferase.lucien.tetree.TetreeKey;
 
 import java.util.*;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /**
  * What does the node submit now? (RDR-025, "Submitting until it is decided", "Per tick: batching and back-pressure",
@@ -172,6 +173,27 @@ public final class SubmitRule {
 
         long height() {
             return name == null ? 0 : name.height();
+        }
+
+        /**
+         * In a direct world, the arrivals that rest on this backup of the node's run: of each region of it that the maps
+         * still wait for, and that the backup has at the epoch of the present hosting, in the order of the regions. An
+         * epoch is of one host, so the node hosts these. A region of the backup without its arrival would be started
+         * again, after the node's failure, from a backup of before; an arrival of a region that the backup lacks would
+         * end the wait for a state that no copy has. So both come from the backup. The one rule for it: {@link SubmitRule}
+         * and {@link DirectBackups#confirmation} take it from here.
+         */
+        List<RegionArrival> arrivals(OwnershipMaps maps) {
+            return regions.entrySet()
+                          .stream()
+                          .sorted(Map.Entry.comparingByKey())
+                          .flatMap(region -> {
+                              var hosting = maps.placement().hosting(region.getKey()).orElseThrow();
+                              return hosting.awaited() != null && hosting.epoch() == region.getValue()
+                                     ? Stream.of(new RegionArrival(region.getKey(), hosting.epoch(), name.tick()))
+                                     : Stream.empty();
+                          })
+                          .toList();
         }
     }
 
@@ -594,14 +616,10 @@ public final class SubmitRule {
                                 .flatMap(b -> b.regions().arrivals().stream())
                                 .map(a -> Map.entry(a.region(), a.epoch()))
                                 .collect(Collectors.toSet());
-            return in.node()
-                     .regions()
-                     .arrived(maps, run)
-                     .stream()
-                     .filter(a -> Long.valueOf(a.epoch()).equals(candidate.regions().get(a.region())))
-                     .filter(a -> !said.contains(Map.entry(a.region(), a.epoch())))
-                     .map(a -> new RegionArrival(a.region(), a.epoch(), candidate.name().tick()))
-                     .toList();
+            return candidate.arrivals(maps)
+                            .stream()
+                            .filter(a -> !said.contains(Map.entry(a.region(), a.epoch())))
+                            .toList();
         }
 
         /** The regions whose state this node has, and a confirmed backup of its own: no undecided batch says so yet. */

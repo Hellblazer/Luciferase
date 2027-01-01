@@ -93,7 +93,21 @@ class DirectTakeoverRulesTest {
         assertArrayEquals(maps.checkpoint(), restored.checkpoint(), "a checkpoint holds all of the maps");
         assertArrayEquals(maps.checkpoint(), maps.copy().checkpoint(), "and so does a copy");
         assertEquals(maps.bases(), restored.bases());
+        assertEveryKeptBackupIsNamed();
         return result;
+    }
+
+    /**
+     * A wait, also a stopped region's, is for a first backup or names the one that is kept. {@link OwnershipMaps#base}
+     * and what is made of it rest on that.
+     */
+    private void assertEveryKeptBackupIsNamed() {
+        for (var entry : maps.placement().entries()) {
+            var hosting = hosting(entry.bubble());
+            var wait = hosting.isStopped() ? hosting.stopped() : hosting.awaited();
+            assertTrue(wait == null || wait.isNoBackupYet() || wait.backup() != null, () -> "no backup: " + wait);
+            maps.base(entry.bubble()); // and so the base can be read, as the takeover of another region does
+        }
     }
 
     private long run(Digest node) {
@@ -510,6 +524,27 @@ class DirectTakeoverRulesTest {
      * aRegionIsStoppedOnlyIfItsBackupCountsAsLost). The stop takes the host, the run and the wait, and keeps the epoch,
      * the base with its keepers, and the epoch at which the base's run had the region.
      */
+    /**
+     * Placement is fixed in a direct world (RDR-027): a batch with a region move is not one of its log. Taken, it would
+     * leave a wait that names no backup.
+     */
+    @Test
+    void aRegionDoesNotMoveInADirectWorld() {
+        start(B, C);
+        settle(B, 7, B1);
+        var before = maps.checkpoint();
+        var move = batch(B, run(B), new RegionItems(null, Keepers.NONE, List.of(),
+                                                    new RegionMove(C, List.of(new RegionMove.Given(
+                                                    B1, hosting(B1).epoch())), List.of()), List.of()));
+
+        assertThrows(IllegalArgumentException.class, () -> maps.apply(move, height + 1));
+        assertThrows(IllegalArgumentException.class,
+                     () -> OwnershipCodec.decode(OwnershipCodec.encode(move), WorldKind.DIRECT));
+
+        assertArrayEquals(before, maps.checkpoint());
+        assertEveryKeptBackupIsNamed();
+    }
+
     @Test
     void aStopTakesHostRunAndWaitAndKeepsTheBase() {
         lost();

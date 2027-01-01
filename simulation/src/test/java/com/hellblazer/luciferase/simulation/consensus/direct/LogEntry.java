@@ -31,7 +31,8 @@ sealed interface LogEntry {
      * all late messages from the dead node from the same entry on. It ends the run: from here on nothing counts that the node says
      * it keeps.
      *
-     * @param run the one that has ended, so that a late entry does nothing to a node that has come back
+     * @param run the one that has ended, so that a late entry does nothing to what a node has that has come back. What the named run
+     *            still has can be taken over after the return too, also by the node itself
      */
     record TakeOver(int dead, long run, Map<Integer, Integer> hosts) implements LogEntry {
     }
@@ -67,8 +68,8 @@ sealed interface LogEntry {
     }
 
     /**
-     * The node has started again under its old name, with nothing, and its earlier runs are over. It is refused as long as the
-     * node has regions by the log: they have to be taken over first.
+     * The node has started again under its old name, with nothing, and its earlier runs are over. Regions that the log
+     * still has with an earlier run run nowhere until they are taken over.
      *
      * @param run the next one of this node, so that an entry that comes twice counts once
      */

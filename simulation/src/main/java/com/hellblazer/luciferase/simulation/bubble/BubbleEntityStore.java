@@ -4,6 +4,7 @@ import com.hellblazer.luciferase.lucien.Constants;
 import com.hellblazer.luciferase.lucien.Spatial;
 import com.hellblazer.luciferase.lucien.tetree.Tetree;
 import com.hellblazer.luciferase.simulation.behavior.BehaviourMemory;
+import com.hellblazer.luciferase.simulation.entity.EntityIdentifiers;
 import com.hellblazer.luciferase.simulation.entity.EntityType;
 import com.hellblazer.luciferase.simulation.entity.StringEntityID;
 import com.hellblazer.luciferase.simulation.entity.StringEntityIDGenerator;
@@ -110,7 +111,8 @@ public class BubbleEntityStore {
      * @param entityId Entity identifier
      * @param position Entity position
      * @param content  Entity content
-     * @throws IllegalArgumentException if the position has a NaN, infinite or negative coordinate, or the spatial index
+     * @throws IllegalArgumentException if the id is longer than {@link EntityIdentifiers#MAX_BYTES}, the position has
+     *                                  a NaN, infinite or negative coordinate, or the spatial index
      *                                  refuses it; the store is unchanged, and an entity the store already holds under
      *                                  this id stays as it was (Luciferase-bh09s). If the index also refuses to take
      *                                  that held entry back, the entity is dropped, the listeners get
@@ -118,6 +120,7 @@ public class BubbleEntityStore {
      *                                  suppressed
      */
     public void addEntity(String entityId, Point3f position, Object content) {
+        EntityIdentifiers.requireFits(entityId); // a new entity: one that arrives comes by putRecord
         // Use simulation time instead of wall-clock time for determinism
         insert(new BubbleEntityRecord(entityId, position, content, realTimeController.getSimulationTime(),
                                       new Vector3f(), content instanceof EntityType t ? t : null, 0f));

@@ -121,12 +121,16 @@ class DirectWorldTest {
     @Test
     void nothingIsLostOrRunTwiceWhenNodesComeBack() {
         int returns = 0;
+        int withRegions = 0;
+        int ownRuns = 0;
         int withoutPutOut = 0;
         int refused = 0;
         for (long seed = 0; seed < SEEDS; seed++) {
             try {
                 var world = runWithReturns(seed, 1 + (int) (seed % 2), Set.of());
                 returns += world.returns;
+                withRegions += world.returnsWithRegions;
+                ownRuns += world.ownRuns;
                 withoutPutOut += world.returnsWithoutPutOut;
                 refused += world.refusedForAKeepersRun;
                 assertEquals(0, world.stops, "seed " + seed);
@@ -135,6 +139,8 @@ class DirectWorldTest {
             }
         }
         assertTrue(returns > SEEDS, "only " + returns + " nodes came back");
+        assertTrue(withRegions > SEEDS / 4, "only " + withRegions + " nodes came back before their regions were taken over");
+        assertTrue(ownRuns > SEEDS / 4, "only " + ownRuns + " nodes took over what their earlier run had");
         assertTrue(withoutPutOut > SEEDS / 20, "only " + withoutPutOut + " nodes came back that were not put out");
         assertTrue(refused > SEEDS / 20, "only " + refused + " confirmations were refused for the run of a keeper");
     }
