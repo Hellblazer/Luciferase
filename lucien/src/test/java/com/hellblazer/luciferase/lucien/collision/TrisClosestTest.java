@@ -4,12 +4,15 @@ package com.hellblazer.luciferase.lucien.collision;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
+import javax.vecmath.Point3d;
+import javax.vecmath.Point3f;
 import java.math.BigDecimal;
 import java.math.MathContext;
 import java.util.Random;
 import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.within;
 
 /**
  * {@link Tris#closest} against the distance worked out in decimals of many places, on triangles with float corners that
@@ -103,6 +106,154 @@ class TrisClosestTest {
                 assertThat(wrongOnALine).as("on a line, length %s width %s", length, width).isZero();
             }
         }
+    }
+
+    /**
+     * Two corners close together by the origin, off a line through it by a few of their last places, and the third far
+     * along that line, the point on the triangle. The normal of such a needle is sound, but how far its foot is inside
+     * each side is not to be had from it: every side is walked as well. Walked by their signs alone, one of some of
+     * these came back units off a point lying on it.
+     */
+    @Test
+    void needlesWithThePointOnThem() {
+        var random = new Random(477);
+        for (var low : new int[] { 26, 30, 36 }) {
+            var worst = 0.0;
+            for (var i = 0; i < 3000; i++) {
+                var d = new double[3];
+                for (var k = 0; k < 3; k++) {
+                    d[k] = (random.nextBoolean() ? 1 : -1) * (1 + random.nextInt(5));
+                }
+                var at = Math.scalb(1.0, -low - random.nextInt(4));
+                var step = Math.scalb(1.0, -1 - random.nextInt(12));
+                var far = (1 + random.nextInt(2048)) / 256.0 * (i % 2 == 0 ? 1 : -1);
+                var t = new double[9];
+                for (var k = 0; k < 3; k++) {
+                    t[k] = (float) (at * d[k]);
+                    t[3 + k] = (float) (at * (1 + step) * d[k]);
+                    t[6 + k] = (float) (far * d[k]);
+                }
+                var moved = random.nextInt(3);
+                for (var n = random.nextInt(3); n >= 0; n--) {
+                    t[moved] = Math.nextUp((float) t[moved]);
+                }
+                var w = random.nextDouble();
+                var v = i % 4 < 2 ? 0 : (1 - w) * random.nextDouble();
+                var p = new double[3];
+                for (var k = 0; k < 3; k++) {
+                    p[k] = t[k] + v * (t[3 + k] - t[k]) + w * (t[6 + k] - t[k]);
+                }
+                worst = Math.max(worst, error(p, turned(t, i)));
+            }
+            assertThat(worst).as("near corners about 2^-%s", low).isLessThan(1e-9);
+        }
+    }
+
+    /**
+     * What {@link MeshSolids#distance} says it is wrong by, on triangles and points of many shapes and sizes: ones of one
+     * size, needles, and long sides running past a point by a near corner.
+     */
+    @Test
+    void theErrorIsWithinWhatDistanceSays() {
+        var random = new Random(14);
+        for (var kind = 0; kind < 4; kind++) {
+            var beyond = 0.0; // the most a case is over the bound, as a share of the bound
+            for (var i = 0; i < 1500; i++) {
+                var size = Math.pow(10, 16 * random.nextDouble());
+                var u = unit(random);
+                var t = new double[9];
+                for (var k = 0; k < 9; k++) {
+                    t[k] = (float) switch (kind) {
+                        case 0 -> size * (2 * random.nextDouble() - 1);
+                        case 1 -> (k < 3 ? 0 : k < 6 ? 1 : size) * u[k % 3]
+                                  + (2 * random.nextDouble() - 1) * Math.pow(10, -8 * random.nextDouble());
+                        case 2 -> k < 6 ? 10 * random.nextDouble() : size * (2 * random.nextDouble() - 1);
+                        default -> 60 * (2 * random.nextDouble() - 1);
+                    };
+                }
+                var w = random.nextDouble();
+                var v = (1 - w) * random.nextDouble();
+                if (kind == 3) { // two corners far off on opposite sides, the point by the third
+                    t[4] = (float) -size;
+                    t[5] = (float) size;
+                    t[7] = (float) size;
+                    t[8] = (float) -size;
+                    w *= Math.min(1, 40 / size);
+                    v = (1 - w) * Math.min(1, 40 / size) * random.nextDouble();
+                }
+                var away = i % 2 == 0 ? 0 : Math.pow(10, -8 + 12 * random.nextDouble());
+                var p = new double[3];
+                for (var k = 0; k < 3; k++) {
+                    p[k] = t[k] + v * (t[3 + k] - t[k]) + w * (t[6 + k] - t[k]) + away * random.nextGaussian();
+                }
+                beyond = Math.max(beyond, overTheBound(p, turned(t, i)));
+            }
+            assertThat(beyond).as("kind %s", kind).isLessThanOrEqualTo(1);
+        }
+    }
+
+    /** At coordinates near 3e8 it is wrong by their rounding, which is far more than that of the distance. */
+    @Test
+    void theErrorGoesWithTheCoordinates() {
+        var random = new Random(15);
+        var most = 0.0;
+        for (var i = 0; i < 1500; i++) {
+            var t = new double[9];
+            for (var k = 0; k < 9; k++) {
+                t[k] = (float) (3e8 + 1000 * random.nextDouble());
+            }
+            var w = random.nextDouble();
+            var v = (1 - w) * random.nextDouble();
+            var p = new double[3];
+            for (var k = 0; k < 3; k++) {
+                p[k] = t[k] + v * (t[3 + k] - t[k]) + w * (t[6 + k] - t[k]) + .02 * random.nextDouble();
+            }
+            var out = new double[3];
+            Tris.closest(p, t, out);
+            most = Math.max(most, Math.abs(Math.sqrt(Tris.distance2(p, out)) - exact(p, t)));
+            assertThat(overTheBound(p, t)).isLessThanOrEqualTo(1);
+        }
+        assertThat(most).isGreaterThan(1e-9); // a distance of about .01 known to a part in a million or worse
+    }
+
+    /** A triangle with two corners far off is answered by its sides, units off where it passes the point. */
+    @Test
+    void aTriangleWithFarCornersIsUnitsOffWithinTheBound() {
+        double[] t = { 60.36f, -26.02f, 35.64f, -31.3f, -1e14f, 1e14f, 47.0f, 1e14f, -1e14f };
+        var p = new double[] { 43.0f, -26.0f, 25.3f };
+        var data = new TriangleMeshData();
+        var id = new int[3];
+        for (var c = 0; c < 3; c++) {
+            id[c] = data.addVertex(new Point3f((float) t[3 * c], (float) t[3 * c + 1], (float) t[3 * c + 2]));
+        }
+        data.addTriangle(id[0], id[1], id[2]);
+        var distance = MeshSolids.of(data).distance(new Point3d(p[0], p[1], p[2]));
+        assertThat(exact(p, t)).isCloseTo(5.02, within(.02));
+        assertThat(distance).isCloseTo(18.83, within(.02));
+        assertThat(overTheBound(p, t)).isLessThanOrEqualTo(1);
+    }
+
+    /** How far off the distance is, as a share of the most {@link MeshSolids#distance} says it may be. */
+    private static double overTheBound(double[] p, double[] t) {
+        var out = new double[3];
+        Tris.closest(p, t, out);
+        var largest = 0.0;
+        for (var x : t) {
+            largest = Math.max(largest, Math.abs(x));
+        }
+        for (var x : p) {
+            largest = Math.max(largest, Math.abs(x));
+        }
+        var shortest = Double.MAX_VALUE;
+        for (var c = 0; c < 3; c++) {
+            var d = (c + 1) % 3;
+            var x = t[3 * c] - t[3 * d];
+            var y = t[3 * c + 1] - t[3 * d + 1];
+            var z = t[3 * c + 2] - t[3 * d + 2];
+            shortest = Math.min(shortest, Math.sqrt(x * x + y * y + z * z));
+        }
+        var bound = Math.max(16 * 0x1p-52 * largest, 1e-12 * shortest);
+        return Math.abs(Math.sqrt(Tris.distance2(p, out)) - exact(p, t)) / bound;
     }
 
     /**

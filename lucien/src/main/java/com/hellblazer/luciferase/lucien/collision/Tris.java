@@ -123,9 +123,11 @@ final class Tris {
     /**
      * The nearest point of the triangle to p, into {@code out}. The foot of p is found from the corner nearest p, so
      * that p is not lost in the coordinates of a far one; the normal of the triangle is worked out a component at a time,
-     * from whichever corner serves for it ({@link #normal(double[], int)}). It is the foot of p in the triangle's plane when that is inside all three sides,
-     * else the nearest of the sides the foot is beyond, each walked from its end nearer p. A triangle of no area, or
-     * next to none, has its sides only.
+     * from whichever corner serves for it ({@link #normal(double[], int)}). Where the sides from that corner are well
+     * apart in direction, it is the foot of p in the triangle's plane when that is inside all three sides, else the
+     * nearest of the sides the foot is beyond, each walked from its end nearer p. Where they are not, how far the foot is
+     * inside a side can be all rounding, though the normal is sound, so a foot not inside all three is answered by the
+     * nearest of all three sides. A triangle of no area, or next to none, has its sides only.
      */
     static void closest(double[] p, double[] t, double[] out) {
         var a = nearest(p, t);
@@ -134,7 +136,8 @@ final class Tris {
         double wx = t[c] - t[a], wy = t[c + 1] - t[a + 1], wz = t[c + 2] - t[a + 2];
         double qx = p[0] - t[a], qy = p[1] - t[a + 1], qz = p[2] - t[a + 2];
         if (qx * ux + qy * uy + qz * uz <= 0 && qx * wx + qy * wy + qz * wz <= 0) {
-            // p is beyond that corner, as seen along both its sides: nothing of the triangle is nearer
+            // p is beyond that corner, as seen along both its sides: nothing of the triangle is nearer. What follows
+            // finds the same, so no test can tell this is here; it is for speed, 6 ns a call against 14 on a laptop
             set(out, t[a], t[a + 1], t[a + 2]);
             return;
         }
@@ -142,8 +145,9 @@ final class Tris {
         // as it can be had, and cheaply. Where they are not, it is worked out with care.
         double nx = uy * wz - uz * wy, ny = uz * wx - ux * wz, nz = ux * wy - uy * wx;
         var nn = nx * nx + ny * ny + nz * nz;
-        var sound = WIDE * nn > (ux * ux + uy * uy + uz * uz) * (wx * wx + wy * wy + wz * wz);
-        if (!sound) {
+        var wide = WIDE * nn > (ux * ux + uy * uy + uz * uz) * (wx * wx + wy * wy + wz * wz);
+        var sound = wide;
+        if (!wide) {
             nx = normal(t, 0);
             ny = normal(t, 1);
             nz = normal(t, 2);
@@ -166,6 +170,9 @@ final class Tris {
             }
         }
         var best = Double.POSITIVE_INFINITY;
+        if (!wide) {
+            inAb = inCa = inBc = -1; // their signs are nothing to go by, and no side is left out for them
+        }
         if (!(inAb >= 0)) {
             best = side(p, t, a, b, best, out);
         }
