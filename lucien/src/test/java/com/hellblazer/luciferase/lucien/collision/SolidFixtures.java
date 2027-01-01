@@ -37,7 +37,6 @@ final class SolidFixtures {
     private static final int[][] QUAD = { { 0, 4, 7, 3 }, { 1, 2, 6, 5 }, { 0, 1, 5, 4 }, { 3, 7, 6, 2 },
                                           { 0, 3, 2, 1 }, { 4, 5, 6, 7 } };
 
-    /** Triangles over shared corners. */
     /**
      * A welded ball of {@code 2 n (n - 1)} triangles at the origin, and about it a closed tube of 256, of radius 3 and
      * half length 5, its axis along (1, 1, 1).
@@ -101,6 +100,7 @@ final class SolidFixtures {
         return mesh.triangle(mesh.corner(x, y, z), mesh.corner(x + side, y, z), mesh.corner(x, y + side, z));
     }
 
+    /** Triangles over shared corners. */
     static final class Mesh {
         final List<Point3f>                 corners   = new ArrayList<>();
         final List<int[]>                   triangles = new ArrayList<>();

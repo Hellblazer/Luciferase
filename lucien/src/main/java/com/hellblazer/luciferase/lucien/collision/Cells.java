@@ -845,10 +845,10 @@ final class Cells {
     private record Near(double distance, int a, int b) {
     }
 
-    /** Whether r is within {@code times} {@code most}, by axis, of the box of p and q. */
-    private static boolean inReach(double[] r, double[] p, double[] q, double[] most, int times) {
+    /** Whether r is within {@code most} of p, by axis. */
+    private static boolean within(double[] r, double[] p, double[] most) {
         for (var k = 0; k < 3; k++) {
-            if (r[k] < Math.min(p[k], q[k]) - times * most[k] || r[k] > Math.max(p[k], q[k]) + times * most[k]) {
+            if (Math.abs(r[k] - p[k]) > most[k]) {
                 return false;
             }
         }
@@ -866,7 +866,7 @@ final class Cells {
             var self = i;
             index.meeting(from, to, j -> {
                 // charged for a corner within the widest tolerance of any, which is all that could be charged for
-                if (inReach(corners.at(order[j]), p, p, most, 1)) {
+                if (within(corners.at(order[j]), p, most)) {
                     budget.step();
                 }
                 if (j > self && alike(order[self], order[j], rim)) {
@@ -960,10 +960,10 @@ final class Cells {
         var found = new IntList();
         budget.step();
         index.meeting(from, to, j -> {
+            // every corner given is charged: one is given only where two of its tolerances and four last places of the
+            // side's ends bring it to the side's box, so there is no corner far off among them
+            budget.step();
             var c = order[j];
-            if (inReach(corners.at(c), p, q, most, 4)) {
-                budget.step();
-            }
             if (rep[c] == c && c != a && c != b && (ofRim.get(c) || free)) {
                 found.add(j);
             }

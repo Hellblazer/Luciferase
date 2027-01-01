@@ -124,6 +124,44 @@ class BoxTreeTest {
         assertThat(measured / 200).as("boxes measured for one search, of 20,004").isLessThan(200);
     }
 
+    /** A box without an end has no middle; it is ordered by its other axes, and so are the rest. */
+    @Test
+    void boxesWithoutEndsAreStillOrdered() {
+        var random = new Random(14);
+        var boxes = boxes(random, 20_000, 100);
+        for (var i = 0; i < 20_000; i++) {
+            boxes[6 * i + 2] = Float.NEGATIVE_INFINITY;
+            boxes[6 * i + 5] = Float.POSITIVE_INFINITY;
+        }
+        var tree = BoxTree.of(boxes);
+        var measured = 0L;
+        for (var query = 0; query < 200; query++) {
+            float x = random.nextFloat() * 100, y = random.nextFloat() * 100;
+            measured += tree.nearest(x, y, 0, Double.POSITIVE_INFINITY, i -> distance(boxes, i, x, y, 0),
+                                     Integer::compare).measured();
+        }
+        assertThat(measured / 200).as("boxes measured for one search, of 20,000").isLessThan(200);
+    }
+
+    /** As {@link AbstractSpatialIndex#nearestEntity} refuses them. */
+    @Test
+    void aSearchFromNoPlaceOrWithNoLimitThatIsOneIsRefused() {
+        var tree = BoxTree.of(new float[] { 0, 0, 0, Float.POSITIVE_INFINITY, 1, 1 });
+        for (var bad : new float[] { Float.POSITIVE_INFINITY, Float.NEGATIVE_INFINITY, Float.NaN }) {
+            for (var axis = 0; axis < 3; axis++) {
+                var at = new float[3];
+                at[axis] = bad;
+                assertThatThrownBy(() -> tree.nearest(at[0], at[1], at[2], 1, i -> 0))
+                .isInstanceOf(IllegalArgumentException.class);
+                assertThatThrownBy(() -> BoxTree.of(new float[0]).nearest(at[0], at[1], at[2], 1, i -> 0))
+                .isInstanceOf(IllegalArgumentException.class);
+            }
+        }
+        for (var bad : new double[] { Double.NaN, -1, Double.NEGATIVE_INFINITY }) {
+            assertThatThrownBy(() -> tree.nearest(0, 0, 0, bad, i -> 0)).isInstanceOf(IllegalArgumentException.class);
+        }
+    }
+
     @Test
     void boxesAllAlikeAreAllFound() {
         var boxes = new float[6 * 5_000];

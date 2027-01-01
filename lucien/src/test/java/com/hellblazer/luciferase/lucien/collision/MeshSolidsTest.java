@@ -474,6 +474,67 @@ class MeshSolidsTest {
         return (System.nanoTime() - start) / 1_000_000;
     }
 
+    /**
+     * Each corner's box in the index has its own tolerance about it: without that, a search from a corner of small
+     * tolerance passes by one of wider tolerance that reaches it. This noisy house lists 874 pairs of alike corners; with
+     * the boxes drawn in to their corners it lists 813.
+     */
+    @Test
+    void aCornerIsFoundFromOneWhoseToleranceIsNarrower() {
+        var data = SolidFixtures.noisyHouse(2, 1L, 2, 0).mesh();
+        var budget = Budget.forTriangles(data.getTriangleCount());
+        assertThat(MeshSolids.of(data, budget).fallback()).isEqualTo(MeshSolids.Fallback.NONE);
+        assertThat(budget.listed(Budget.Listed.PAIRS)).isEqualTo(874);
+    }
+
+    /**
+     * A corner may cut a side by the rounding of the side's ends, which can be more than its own: a side is searched
+     * about by that too. This noisy house has 14 solids; searched about by the corners' tolerances alone it has 15.
+     */
+    @Test
+    void aSideIsSearchedAboutByTheRoundingOfItsEnds() {
+        var solids = MeshSolids.of(SolidFixtures.noisyHouse(5, 208L, 2, 2).mesh());
+        assertThat(solids.fallback()).isEqualTo(MeshSolids.Fallback.NONE);
+        assertThat(solids.solids()).isEqualTo(14);
+    }
+
+    /**
+     * The index gives corners a little farther off than the widest tolerance, since two corners' boxes are each drawn
+     * out by their own; those are not charged for. Two triangles with a corner of each two and a half times the tolerance
+     * apart, which the index gives, cost as many steps as with them three and a half times as far, which it does not.
+     */
+    @Test
+    void aCornerFartherThanTheWidestToleranceIsNotChargedFor() {
+        var tolerance = 2 * (double) Math.ulp(1f);
+        assertThat(stepsForTwoTrianglesApart(2.5 * tolerance)).isEqualTo(stepsForTwoTrianglesApart(3.5 * tolerance));
+    }
+
+    private static long stepsForTwoTrianglesApart(double gap) {
+        var mesh = new Mesh();
+        mesh.triangle(mesh.corner(1, 1, 1), mesh.corner(1.25, 1, 1), mesh.corner(1, 1.25, 1));
+        var x = 1.25 + gap;
+        mesh.triangle(mesh.corner(x, 1, 1), mesh.corner(x + .25, 1, 1.25), mesh.corner(x, 1, 1.25));
+        var budget = Budget.forTriangles(2);
+        assertThat(MeshSolids.of(mesh.data(), budget).fallback()).isEqualTo(MeshSolids.Fallback.NONE);
+        return budget.steps();
+    }
+
+    /** A box with nothing in it, its corners crossed, is met by nothing and stops nothing else from being found. */
+    @Test
+    void aBoxWithNothingInItIsMetByNothing() {
+        var low = new double[40][];
+        var high = new double[40][];
+        for (var i = 0; i < 40; i++) {
+            low[i] = new double[] { i, 0, 0 };
+            high[i] = new double[] { i + .5, 1, 1 };
+        }
+        low[7] = new double[] { Double.POSITIVE_INFINITY, Double.POSITIVE_INFINITY, Double.POSITIVE_INFINITY };
+        high[7] = new double[] { Double.NEGATIVE_INFINITY, Double.NEGATIVE_INFINITY, Double.NEGATIVE_INFINITY };
+        var found = new IntList();
+        new Boxes(low, high).meeting(new double[] { -1e30, -1e30, -1e30 }, new double[] { 1e30, 1e30, 1e30 }, found::add);
+        assertThat(found.size()).isEqualTo(39);
+    }
+
     /** Pages round a line, each with a side of its own along it or all with one, and small triangles' corners on it. */
     private static Mesh pagesWithCornersOnTheSpine(int pages, int corners, boolean sidesOfTheirOwn) {
         var mesh = new Mesh();

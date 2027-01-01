@@ -7,10 +7,14 @@ import java.util.function.IntConsumer;
 import java.util.function.IntToDoubleFunction;
 
 /**
- * A fixed set of axis-aligned boxes, searched through lucien's {@link BoxTree}. The tree holds floats, so each box is
- * put in it rounded outwards and in the coordinates it has: nothing is moved or scaled, and a box very far off costs the
- * others nothing. What a search gives is every box it must and no other. A handful of boxes is gone through one by one,
- * with no tree built.
+ * A fixed set of axis-aligned boxes, searched through lucien's {@link BoxTree}, in the coordinates they have: nothing is
+ * moved or scaled, and a box very far off costs the others nothing. What a search gives is every box it must and no
+ * other. A handful of boxes is gone through one by one, with no tree built.
+ * <p>
+ * The tree holds floats, and the boxes and the searches are cast to them as they are, not rounded outwards: a cast to
+ * float keeps the order of numbers, so boxes that meet as doubles meet as floats, and {@link #meets} then tells exactly.
+ * In {@link #nearest} a box may come out farther than its content by half the last place of a float, well inside the
+ * margin the tree allows for that.
  */
 final class Boxes {
 
@@ -30,23 +34,13 @@ final class Boxes {
         var corners = new float[6 * low.length];
         for (var i = 0; i < low.length; i++) {
             for (var k = 0; k < 3; k++) {
-                float from = down(low[i][k]), to = up(high[i][k]);
+                float from = (float) low[i][k], to = (float) high[i][k];
                 // a box with nothing in it has its corners crossed: the tree takes none such, and meets() passes it by
                 corners[6 * i + k] = Math.min(from, to);
                 corners[6 * i + 3 + k] = Math.max(from, to);
             }
         }
         tree = BoxTree.of(corners);
-    }
-
-    /** A float no greater than x. */
-    private static float down(double x) {
-        return Math.nextDown((float) x);
-    }
-
-    /** A float no less than x. */
-    private static float up(double x) {
-        return Math.nextUp((float) x);
     }
 
     /** Give every box that meets or touches the box from {@code from} to {@code to}, in no particular order. */
@@ -59,7 +53,7 @@ final class Boxes {
             }
             return;
         }
-        tree.visit(down(from[0]), down(from[1]), down(from[2]), up(to[0]), up(to[1]), up(to[2]), i -> {
+        tree.visit((float) from[0], (float) from[1], (float) from[2], (float) to[0], (float) to[1], (float) to[2], i -> {
             if (meets(i, from, to)) {
                 each.accept(i);
             }

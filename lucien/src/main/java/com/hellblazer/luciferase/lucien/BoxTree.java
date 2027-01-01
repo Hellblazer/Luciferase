@@ -246,6 +246,10 @@ public final class BoxTree {
      * The box whose content is nearest to (x, y, z) by {@code distance}, and of equals the first given; -1 when none is
      * within {@code maxDistance}. The distance to a box's content is no less than the distance to the box, which is how
      * the search passes boxes by, and is not negative.
+     *
+     * @param maxDistance the farthest an answer may be, itself included; infinite for no limit
+     * @throws IllegalArgumentException for a point that is not finite, a {@code maxDistance} that is negative or no
+     *                                  number, or a negative distance
      */
     public int nearest(float x, float y, float z, double maxDistance, IntToDoubleFunction distance) {
         var found = nearest(x, y, z, maxDistance, distance, Integer::compare);
@@ -259,6 +263,13 @@ public final class BoxTree {
     /** As {@link #nearest}, with {@code order} to say which of two boxes at one distance is the answer. */
     Found nearest(float x, float y, float z, double maxDistance, IntToDoubleFunction distance,
                   IntBinaryOperator order) {
+        // from a point without end the distance to a box without end is no number, and the box would be passed by
+        if (!Float.isFinite(x) || !Float.isFinite(y) || !Float.isFinite(z)) {
+            throw new IllegalArgumentException("query point is not finite: " + x + ", " + y + ", " + z);
+        }
+        if (!(maxDistance >= 0)) {
+            throw new IllegalArgumentException("maxDistance must be at least zero: " + maxDistance);
+        }
         if (size == 0) {
             return null;
         }
