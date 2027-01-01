@@ -10,7 +10,12 @@ import java.util.Arrays;
 /**
  * What a triangle mesh encloses, worked out from its triangles alone: whether a point is in something solid, and how far
  * it is from the nearest triangle. The mesh need not be closed, turned one way or free of doubled, crossing or unwelded
- * triangles.
+ * triangles. A hole the shape of one triangle is filled, so a soup that looks closed but for a missing face reads solid,
+ * at large sizes as at ordinary ones.
+ * <p>
+ * Each corner is taken as known only to its float rounding, which grows with its distance from the origin. A tetrahedron
+ * two or three of whose corners are on opposite sides of the origin, and the rest near it, can read as holding nothing,
+ * with {@link Fallback#NONE}, once the far ones are some 1e7 times as far off as the near ones.
  * <p>
  * The build is held to a budget of counted work, which grows with the number of triangles. A build that is over it is
  * made again on a second budget of the same size, this time taking out what is whole once corners are matched before any
