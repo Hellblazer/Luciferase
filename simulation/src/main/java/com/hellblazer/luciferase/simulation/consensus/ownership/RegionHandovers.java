@@ -651,13 +651,9 @@ public final class RegionHandovers {
                        .isEmpty()) {
                 continue;
             }
-            var collected = region.reports.get(report.from());
-            if (collected == null || !collected.complete()
-                                     && (collected.fromEpoch != report.fromEpoch() || collected.parts != report.parts())) {
-                collected = new Collected(report);
-                region.reports.put(report.from(), collected);
-            }
-            if (!collected.complete() && collected.fromEpoch == report.fromEpoch()) {
+            // What is not whole and of an earlier epoch of the reporter went when applied() read of the new one.
+            var collected = region.reports.computeIfAbsent(report.from(), from0 -> new Collected(report));
+            if (!collected.complete() && collected.parts == report.parts()) {
                 collected.got.putIfAbsent(report.part(), report);
             }
         }

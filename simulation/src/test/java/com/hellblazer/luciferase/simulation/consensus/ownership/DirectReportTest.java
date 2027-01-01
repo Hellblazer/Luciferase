@@ -278,6 +278,30 @@ class DirectReportTest {
     }
 
     /**
+     * The epoch and the run that a report names for C both have to be what B's new host has for it. The run follows from
+     * the epoch, so that only a fault in the code could give another.
+     */
+    @Test
+    void aPartThatNamesAnotherEpochOrRunOfItsRegionIsDropped() {
+        var h = world();
+        crossToC(h, "x");
+        fail(h, 1, 3);
+        reportAllBut(h, C);
+        var real = reportsIn(h.reports(2), C, B).getFirst();
+        for (var other : List.of(new Report(C, real.run() + 1, real.fromEpoch(), B, real.epoch(), 0, 1, real.arrivals(),
+                                            real.accepted()),
+                                 new Report(C, real.run(), real.fromEpoch() + 1, B, real.epoch(), 0, 1,
+                                            real.arrivals(), real.accepted()),
+                                 new Report(C, real.run(), real.fromEpoch(), B, real.epoch() + 1, 0, 1,
+                                            real.arrivals(), real.accepted()))) {
+            h.deliver(2, new Backups.Send(h.host(B).self(), new Reports(List.of(other))));
+            assertFalse(mayStart(h), other.toString());
+        }
+        h.deliver(2, new Backups.Send(h.host(B).self(), new Reports(List.of(real))));
+        assertTrue(mayStart(h));
+    }
+
+    /**
      * Parts add up only if they are of one report. C is taken over between them: a part of the old host's and one of the
      * new host's make none. Then B is taken over again: a part that was made for the takeover before does not count for
      * this one.
