@@ -9,6 +9,9 @@ import java.math.BigDecimal;
  */
 final class Tris {
 
+    /** One over the least square of the sine of an angle at which the plain cross product of its sides is trusted. */
+    private static final double WIDE = 64;
+
     private Tris() {
     }
 
@@ -135,14 +138,24 @@ final class Tris {
             set(out, t[a], t[a + 1], t[a + 2]);
             return;
         }
-        double nx = normal(t, 0), ny = normal(t, 1), nz = normal(t, 2);
+        // Where the two sides from this corner are well apart in direction, their cross product is the normal as well
+        // as it can be had, and cheaply. Where they are not, it is worked out with care.
+        double nx = uy * wz - uz * wy, ny = uz * wx - ux * wz, nz = ux * wy - uy * wx;
         var nn = nx * nx + ny * ny + nz * nz;
+        var sound = WIDE * nn > (ux * ux + uy * uy + uz * uz) * (wx * wx + wy * wy + wz * wz);
+        if (!sound) {
+            nx = normal(t, 0);
+            ny = normal(t, 1);
+            nz = normal(t, 2);
+            nn = nx * nx + ny * ny + nz * nz;
+            double ab = squaredSide(t, 0, 3), bc = squaredSide(t, 3, 6), ca = squaredSide(t, 6, 0);
+            // the product of the two shortest sides
+            var least = ab >= bc ? (ab >= ca ? bc * ca : ab * bc) : (bc >= ca ? ab * ca : ab * bc);
+            sound = nn > 1e-24 * least;
+        }
         // how far the foot is inside each side, times the squared length of the normal
         double inAb = -1, inCa = -1, inBc = -1;
-        double ab = squaredSide(t, 0, 3), bc = squaredSide(t, 3, 6), ca = squaredSide(t, 6, 0);
-        // the product of the two shortest sides
-        var least = ab >= bc ? (ab >= ca ? bc * ca : ab * bc) : (bc >= ca ? ab * ca : ab * bc);
-        if (nn > 1e-24 * least) {
+        if (sound) {
             inAb = (ny * uz - nz * uy) * qx + (nz * ux - nx * uz) * qy + (nx * uy - ny * ux) * qz;
             inCa = (wy * nz - wz * ny) * qx + (wz * nx - wx * nz) * qy + (wx * ny - wy * nx) * qz;
             inBc = nn - inAb - inCa;
