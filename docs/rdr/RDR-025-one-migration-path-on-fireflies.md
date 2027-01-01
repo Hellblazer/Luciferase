@@ -1092,8 +1092,8 @@ world runs on, but it has no planned stop with a last save, it cannot be carried
 over to another format, and after a stop of all nodes it goes back to the last
 complete save, from before the region was stopped. The owner decided that the
 entities of that region are lost. These consequences for the rest of the world
-were not put to him. Whether they stand, or a world may be saved without such a
-region, is a question for him ("Replan of phase 3 for the owner").
+were put to him on 2027-01-01, and he decided that a world may be saved without
+such a region. How is not designed ("Replan of phase 3 for the owner").
 
 The evidence for the narrower rule is seven complete runs of the TLA+ model
 without a fault (the model's page `stopped-regions.md` of 2026-12-31, sha256
@@ -5809,19 +5809,31 @@ joins. RDR-027 takes fixed regions first, so the moves come last.
 
 What the owner is still asked:
 
-- Whether a stopped region may stop all saves, for good if nobody has its base
-  ("A node and both its keepers dying together"), or a world may be saved
-  without such a region. The second needs a rule for what others owe to it, and
-  none is designed.
-- Whether `prepare` refuses by default where it only warns today, so that the
-  operator has to name an older save ("How a save is published"). RDR-027 leaves
-  that to him.
+- Decided on 2027-01-01: a world may be saved without a stopped region whose
+  base nobody has ("A node and both its keepers dying together"). The save
+  records the region as lost. That needs a rule for what others owe to it. None
+  is designed; it is designed when direct handover gets saves.
+- Decided on 2027-01-01: `prepare` refuses by default where it only warns today,
+  and the operator names the older save to go on ("How a save is published").
+  Not built yet.
 - The lower floor for the tests that leave with increment 5, when it comes to
   that. He has decided that the path through the log stays until saves and
   region moves work on direct handover. D11 does not cover these classes, and
   the floor needs his approval in any case.
 - A new rental, if the code of the node is to be tested on real machines after
-  2027-01-03, 17:00 UTC.
+  2027-01-03, 17:00 UTC. Decided on 2027-01-01: the present machines go, and he
+  is asked again when increment 8 is reviewed.
+
+Also decided on 2027-01-01, for the first code of the node:
+
+- Direct handover needs two nodes. A backup is confirmed only with a keeper, and
+  a keeper is another node, so in a world of one node no backup is confirmed and
+  nothing runs. Such a world stays on the path through the log.
+- A keeper goes on holding all that it has of an ended run until the maps name
+  that run no more, the backups that can no longer be confirmed too.
+- A region that was taken over and cannot start, because the reports contradict
+  one another or its confirmed backup lacks it, is reported and waits. No
+  operator command starts or stops it before increment 7.
 
 ### Phase 4: What `Luciferase-ut59r` must supply
 
