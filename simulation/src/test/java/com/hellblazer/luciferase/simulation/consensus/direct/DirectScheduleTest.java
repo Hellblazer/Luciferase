@@ -199,7 +199,7 @@ class DirectScheduleTest {
      * there for certain.
      */
     @ParameterizedTest
-    @ValueSource(longs = { 1, 2, 3, 4 })
+    @ValueSource(longs = { 2, 3, 5, 8 })
     void theNodeCodeAgreesWithThePureLogicThroughTakeovers(long seed) {
         withTakeovers(seed);
         for (int step = 0; step < STEPS; step++) {
@@ -224,7 +224,7 @@ class DirectScheduleTest {
      * and an operator starts it again.
      */
     @ParameterizedTest
-    @ValueSource(longs = { 3, 15, 20, 25 })
+    @ValueSource(longs = { 4, 122, 160, 211 })
     void theNodeCodeAgreesWithThePureLogicThroughStopsAndRestarts(long seed) {
         losses = true;
         withTakeovers(seed);
@@ -1147,12 +1147,9 @@ class DirectScheduleTest {
             return canonical(post.handover()) + " arrives: " + outcome;
         }
         if (post.pureReports() != null) {
-            // The node code drops a report of a region that it has not restored, and the reporter sends it again. The
-            // pure logic would keep it, so it is not given one.
-            var kept = post.pureReports().stream().filter(r -> node.has(r.to())).toList();
-            kept.forEach(node::take);
+            post.pureReports().forEach(node::take);
             post.reports().forEach(send -> real.deliver(post.from(), send));
-            reported += kept.size();
+            reported += post.pureReports().size();
             return "reports of node " + post.from() + " arrive at node " + post.to();
         }
         post.pureSummaries().forEach(node::take);

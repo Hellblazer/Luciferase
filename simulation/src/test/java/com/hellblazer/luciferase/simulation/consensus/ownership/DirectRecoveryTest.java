@@ -482,6 +482,28 @@ class DirectRecoveryTest {
         assertEquals(Set.of("x"), h.node(2).store(B).keySet());
     }
 
+    /**
+     * While the answer to a stop is awaited the region is not restored, and the reports for it are taken all the same. The
+     * log refuses the stop, and the region may start on them as soon as it is restored.
+     */
+    @Test
+    void theReportsThatComeWhileAStopIsAskedForAreKept() {
+        var h = withTheKeepersGone();
+        says(h, 0);
+        says(h, 5);
+        var stop = ask(h).orElseThrow();
+        h.restart(5);
+        h.readAll();
+        h.takeOverTheRest(0);
+        h.reportAll();
+        assertFalse(h.submit(2, stop).regionsSkipped().isEmpty(), "node 5 has not answered in its new run");
+        h.readAll();
+
+        restoreB(h);
+
+        assertTrue(h.mayStart(2, B));
+    }
+
     /** One that has started the region never asks for its stop, whatever it is told. */
     @Test
     void aHostThatHasStartedTheRegionNeverAsks() {

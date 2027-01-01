@@ -208,16 +208,40 @@ public final class DirectHarness {
     /** The node applies the next entry of the log. False if it has applied all. */
     public boolean read(int i) {
         var node = nodes.get(i);
+        if (!apply(node)) {
+            return false;
+        }
+        tellHandovers(node);
+        return true;
+    }
+
+    /**
+     * The node reads all entries, and its crossing logic sees only what the maps are after the last one, as on a node
+     * that takes a checkpoint.
+     */
+    void readAsOne(int i) {
+        var node = nodes.get(i);
+        while (apply(node)) {
+            // to the end
+        }
+        tellHandovers(node);
+    }
+
+    /** The next entry, into all of the node but its crossing logic. */
+    private boolean apply(Node node) {
         if (node.read == log.size()) {
             return false;
         }
         var result = node.maps.apply(OwnershipCodec.decode(log.get(node.read), WorldKind.DIRECT), node.read + 1);
         node.read++;
         node.states.applied(result, node.maps, node.run, r -> List.of(), new HandoverStates(node.self));
-        node.handovers.applied(node.maps, node.run, name -> Optional.ofNullable(node.own.get(name)));
         node.recovery.applied(result, node.maps, node.run);
         node.backups.applied(node.maps);
         return true;
+    }
+
+    private static void tellHandovers(Node node) {
+        node.handovers.applied(node.maps, node.run, name -> Optional.ofNullable(node.own.get(name)));
     }
 
     /** How many entries the log has. */

@@ -10,6 +10,7 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
 import java.util.function.LongFunction;
+import java.util.stream.LongStream;
 
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -33,10 +34,10 @@ class DirectRandomCoursesTest {
     private static final int SEEDS = 20;
     private static final int STEPS = 1_500;
 
-    /** Runs each seed and adds up what happened. */
-    private static Map<String, Integer> run(LongFunction<DirectRandomWorld> course) {
+    /** Runs each seed, and the further ones that a set names, and adds up what happened. */
+    private static Map<String, Integer> run(LongFunction<DirectRandomWorld> course, long... further) {
         var sum = new LinkedHashMap<String, Integer>();
-        for (long seed = 0; seed < SEEDS; seed++) {
+        for (long seed : LongStream.concat(LongStream.range(0, SEEDS), LongStream.of(further)).toArray()) {
             DirectRandomWorld world;
             try {
                 world = course.apply(seed);
@@ -70,12 +71,13 @@ class DirectRandomCoursesTest {
     /** Four nodes with two regions each, two of which may fail, and others that are put out and still act. */
     @Test
     void nothingIsLostOrRunTwice() {
+        // Few of these courses have a report that goes in parts: seeds 35 and 99 do, and are run too.
         var sum = run(seed -> {
             var world = new DirectRandomWorld(4, 2, seed, false, false);
             world.populate();
             world.run(STEPS, 2, 0);
             return world;
-        });
+        }, 35, 99);
         atLeast(sum, "crossings", 700);
         atLeast(sum, "takeovers", 25);
         atLeast(sum, "takeoversToSeveral", 18);

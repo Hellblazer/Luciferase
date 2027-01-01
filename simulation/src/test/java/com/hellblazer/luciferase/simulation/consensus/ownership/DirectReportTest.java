@@ -336,6 +336,179 @@ class DirectReportTest {
         assertTrue(mayStart(h));
     }
 
+    // Reports that come before the region is restored.
+
+    /**
+     * B's host dies, and C reports before B's new host has B's backup. The report is kept: B starts on it once the backup
+     * has come, with no repeat.
+     */
+    @Test
+    void aReportThatComesBeforeTheBackupCounts() {
+        var h = world();
+        crossToC(h, "x");
+        move(h, "x", "in the report");
+        h.evict(1);
+        h.takeOver(1, 3);
+        h.readAll();
+        h.reportAll();
+        assertFalse(mayStart(h), "B is not restored");
+
+        h.fetch(3, B);
+        assertEquals(List.of(B), h.restore(3));
+
+        assertTrue(mayStart(h), "nothing has to be sent again");
+        startB(h);
+        assertEquals(Map.of(first("x"), owes(C, 1, "in the report")), owedByB(h));
+        assertTrue(h.node(3).store(B).isEmpty());
+    }
+
+    /**
+     * Seven nodes. R's host dies and node 4 has R, without its backup yet. Q's report comes, and then Q's host dies with
+     * both keepers of Q's backup, so that Q is stopped. Q's confirmed backup is newer than the one that R's backup names,
+     * so that R can't do without a report of Q's: the one that came before R was restored is the one.
+     */
+    @Test
+    void aRegionWhoseReporterIsLostBeforeTheBackupComesStartsOnTheReportThatCame() {
+        var h = new DirectHarness(7, 1);
+        h.backupAll();
+        var r = DirectHarness.region(0);
+        var q = DirectHarness.region(1);
+        h.born(0, r, "e", "v0");
+        h.confirm(h.backup(0, List.of(5, 6)));
+        h.readAll();
+        h.confirm(h.backup(1, List.of(2, 3)));
+        h.readAll();
+        h.evict(0);
+        h.takeOver(0, 4);
+        h.readAll();
+        h.report(1);
+
+        h.fetch(4, r);
+        h.restore(4);
+        for (int i : new int[] { 2, 3, 4, 5, 6 }) {
+            h.report(i);
+        }
+        h.evict(2);
+        h.evict(3);
+        h.evict(1);
+        h.takeOver(1, 5);
+        h.readAll();
+        h.stop(q);
+        h.readAll();
+        h.reportAll();
+
+        assertTrue(h.mayStart(4, r));
+        assertTrue(h.tryStart(4, r));
+    }
+
+    /** B's host dies, node 3 has B without its backup, and all others report. Nodes 0 and 4 keep that backup. */
+    private static DirectHarness reportedEarly() {
+        var h = world();
+        crossToC(h, "x");
+        h.confirm(h.backup(1, List.of(0, 4)));
+        h.readAll();
+        h.evict(1);
+        h.takeOver(1, 3);
+        h.readAll();
+        h.reportAll();
+        assertEquals(Set.of(A, C, DirectHarness.region(3), DirectHarness.region(4)), held(h, 3));
+        return h;
+    }
+
+    private static Set<UUID> held(DirectHarness h, int node) {
+        return h.node(node).handovers().reportersHeld(B);
+    }
+
+    /** The keepers of B's backup die too, and B is stopped. */
+    private static void stopB(DirectHarness h) {
+        h.evict(0);
+        h.evict(4);
+        h.readAll();
+        h.stop(B);
+    }
+
+    private static RegionRestart restartOfB(DirectHarness h, int target) {
+        var stopped = h.head().placement().hosting(B).orElseThrow();
+        return new RegionRestart(B, stopped.epoch(), h.head().base(B).orElseThrow().backup(), h.node(target).self());
+    }
+
+    @Test
+    void whatCameForARegionGoesWhenItIsStopped() {
+        var h = reportedEarly();
+
+        stopB(h);
+        h.readAll();
+
+        assertEquals(Set.of(), held(h, 3));
+    }
+
+    /** Stopped and started again on the same node, which reads both at once. Nothing from before counts. */
+    @Test
+    void whatCameForARegionGoesWithItsEpoch() {
+        var h = reportedEarly();
+        stopB(h);
+        h.submit(2, restartOfB(h, 3));
+
+        h.readAsOne(3);
+
+        assertEquals(Set.of(), held(h, 3));
+        h.fetch(3, B);
+        assertEquals(List.of(B), h.restore(3));
+        assertFalse(mayStart(h), "the reports were for the epoch before");
+        h.takeOverTheRest(2); // the regions of the keepers
+        h.reportAll();
+        assertTrue(mayStart(h));
+    }
+
+    @Test
+    void whatCameForARegionGoesWhenAnotherNodeHasIt() {
+        var h = reportedEarly();
+        stopB(h);
+        h.submit(2, restartOfB(h, 2));
+
+        h.readAsOne(3);
+
+        assertEquals(Set.of(), held(h, 3));
+    }
+
+    /** Neither by the run that is over, nor for a report that comes to it afterwards. */
+    @Test
+    void aNodeWhoseRunIsOverHoldsNoReports() {
+        var h = reportedEarly();
+        var late = h.reports(2);
+
+        h.evict(3);
+        h.read(3);
+        while (h.read(3)) {
+            // to the end
+        }
+        assertEquals(Set.of(), held(h, 3));
+        late.stream().filter(s -> s.target().equals(h.node(3).self())).forEach(s -> h.deliver(2, s));
+        assertEquals(Set.of(), held(h, 3));
+    }
+
+    /**
+     * Once B has started nothing is held for it, and nothing more is taken, also while the maps still show it waiting. A
+     * report to a node that does not have the region is not taken either.
+     */
+    @Test
+    void nothingIsHeldForARegionThatHasStartedOrIsElsewhere() {
+        var h = world();
+        crossToC(h, "x");
+        fail(h, 1, 3);
+        var toB = reportsIn(h.reports(2), C, B).getFirst();
+        h.deliver(2, new Backups.Send(h.node(0).self(), new Reports(List.of(toB))));
+        assertEquals(Set.of(), held(h, 0), "node 0 does not have B");
+        h.reportAll();
+        assertFalse(held(h, 3).isEmpty());
+
+        startB(h);
+
+        assertEquals(Set.of(), held(h, 3));
+        h.reportAll();
+        assertEquals(Set.of(), held(h, 3));
+    }
+
     // What the start makes of the reports.
 
     /**

@@ -15,6 +15,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.OptionalLong;
 import java.util.Set;
+import java.util.SortedMap;
 import java.util.SortedSet;
 import java.util.TreeMap;
 import java.util.TreeSet;
@@ -192,8 +193,6 @@ public final class RegionHandovers {
         private       boolean                                   started;
         /** Why it will not be started, or null. */
         private       RecoveryFault.Contradiction               fault;
-        /** Of a region that was taken over and not started: the reports that have come, by the region that reports. */
-        private final TreeMap<UUID, Collected>                  reports  = new TreeMap<>();
 
         private Region(UUID id, long epoch) {
             this.id = id;
@@ -219,6 +218,10 @@ public final class RegionHandovers {
         private boolean complete() {
             return got.size() == parts;
         }
+    }
+
+    /** What has come for one epoch of a region that has not started, by the region that reports. */
+    private record Reported(long epoch, TreeMap<UUID, Collected> from) {
     }
 
     /** The reporting region and the region that it reports for. */
@@ -258,6 +261,12 @@ public final class RegionHandovers {
     /** By target region, what is owed to it in bytes: a running sum. */
     private final TreeMap<UUID, Long>      owedBytes    = new TreeMap<>();
     private final TreeMap<Reporting, Frozen> frozen     = new TreeMap<>();
+    /**
+     * By region of this node's that has not started: the reports that have come for it. They are taken also before the
+     * region is restored here, so that a reporter that is lost before the backup has come is not waited for. They go when
+     * the region is stopped, changes its epoch or its host, or starts.
+     */
+    private final TreeMap<UUID, Reported>  reported     = new TreeMap<>();
     private final int                      messageLimit;
     private final Set<Rule>                leftOut;
     private       long                     run;
@@ -330,12 +339,16 @@ public final class RegionHandovers {
                                      .orElse(null);
             }
         }
+        // A stopped region has no host, and keeps its epoch.
+        reported.entrySet()
+                .removeIf(e -> !hosted.contains(e.getKey())
+                               || maps.placement().hosting(e.getKey()).orElseThrow().epoch() != e.getValue().epoch());
         // Parts of a report whose reporter has gone to another epoch never become one. A report that is whole stays.
-        for (var region : regions.values()) {
-            region.reports.entrySet()
-                          .removeIf(e -> !e.getValue().complete()
-                                         && maps.placement().hosting(e.getKey()).orElseThrow().epoch()
-                                            != e.getValue().fromEpoch);
+        for (var come : reported.values()) {
+            come.from()
+                .entrySet()
+                .removeIf(e -> !e.getValue().complete()
+                               && maps.placement().hosting(e.getKey()).orElseThrow().epoch() != e.getValue().fromEpoch);
         }
         frozen.entrySet().removeIf(e -> {
             var reporting = regions.get(e.getKey().from());
@@ -435,11 +448,21 @@ public final class RegionHandovers {
 
     /** Whether a restored region may be started: a whole report is here from every region that owes it one. */
     boolean mayStart(UUID region, OwnershipMaps maps) {
-        var held = regions.get(region);
-        return held != null && mayStart(region, maps, other -> {
-            var collected = held.reports.get(other);
-            return collected != null && collected.complete();
-        });
+        return mayStart(region, maps, whole(region)::containsKey);
+    }
+
+    /** The reports for the region of which all parts are here, by the region that reports. */
+    private SortedMap<UUID, Collected> whole(UUID region) {
+        var whole = new TreeMap<UUID, Collected>();
+        var come = reported.get(region);
+        if (come != null) {
+            come.from().forEach((from, collected) -> {
+                if (collected.complete()) {
+                    whole.put(from, collected);
+                }
+            });
+        }
+        return whole;
     }
 
     /**
@@ -460,7 +483,7 @@ public final class RegionHandovers {
             throw new IllegalStateException("the region " + region + " may not start on " + self
                                             + (held == null || held.fault == null ? "" : ": " + held.fault));
         }
-        var reports = held.reports.entrySet().stream().filter(e -> e.getValue().complete()).toList();
+        var reports = List.copyOf(whole(region).entrySet());
         for (var report : reports) {
             for (var part : report.getValue().got.values()) {
                 for (var arrived : part.arrivals()) {
@@ -511,7 +534,7 @@ public final class RegionHandovers {
                                       - OwnershipCodec.sizeOf(entry.getKey(), was), Long::sum);
             entry.setValue(now);
         }
-        held.reports.clear();
+        reported.remove(region);
         held.restored = null;
         held.started = true;
         return Optional.of(residents);
@@ -668,18 +691,21 @@ public final class RegionHandovers {
     }
 
     /**
-     * Reports came in, or parts of them. One counts only for a region that is restored here and not started, under its
-     * present epoch, and from the host that the reporting region has by these maps, at the epoch and in the run that they
-     * have for it; anything else is dropped, and the reporter sends it again. A report that is whole stays, whatever
-     * becomes of its reporter.
+     * Reports came in, or parts of them. One counts only for a region that this node hosts by these maps and that has not
+     * started, restored here or not, under its present epoch, and from the host that the reporting region has by these
+     * maps, at the epoch and in the run that they have for it; anything else is dropped, and the reporter sends it again.
+     * A report that is whole stays, whatever becomes of its reporter.
      *
      * @param from the sender, from its TLS identity
      */
     public void take(Digest from, Reports reports, OwnershipMaps maps) {
+        var hosted = maps.ownership().isCurrent(self, run) ? maps.placement().hostedBy(self, run) : List.<UUID>of();
         for (var report : reports.reports()) {
-            var region = regions.get(report.to());
-            if (region == null || region.restored == null || region.epoch != report.epoch()
-                || report.from().equals(report.to())) {
+            var to = report.to();
+            var held = regions.get(to);
+            // One with lists and nothing restored was never taken over, or has started.
+            if (!hosted.contains(to) || held != null && held.restored == null || report.from().equals(to)
+                || maps.placement().hosting(to).orElseThrow().epoch() != report.epoch()) {
                 continue;
             }
             var source = maps.placement().get(report.from());
@@ -691,7 +717,9 @@ public final class RegionHandovers {
                 continue;
             }
             // What is not whole and of an earlier epoch of the reporter went when applied() read of the new one.
-            var collected = region.reports.computeIfAbsent(report.from(), from0 -> new Collected(report));
+            var collected = reported.computeIfAbsent(to, t -> new Reported(report.epoch(), new TreeMap<>()))
+                                    .from()
+                                    .computeIfAbsent(report.from(), f -> new Collected(report));
             if (!collected.complete() && collected.parts == report.parts()) {
                 collected.got.putIfAbsent(report.part(), report);
             }
@@ -701,6 +729,12 @@ public final class RegionHandovers {
     /** Whether there are lists of the region here: it was never without a backup, or it has been restored. */
     boolean hasLists(UUID region) {
         return regions.containsKey(region);
+    }
+
+    /** The regions of which a report, or a part of one, is held for this region. */
+    Set<UUID> reportersHeld(UUID region) {
+        var come = reported.get(region);
+        return come == null ? Set.of() : Set.copyOf(come.from().keySet());
     }
 
     /** The restored regions that will not be started, and why. */
@@ -1232,5 +1266,6 @@ public final class RegionHandovers {
         rememberedBy.clear();
         owedBytes.clear();
         frozen.clear();
+        reported.clear();
     }
 }
