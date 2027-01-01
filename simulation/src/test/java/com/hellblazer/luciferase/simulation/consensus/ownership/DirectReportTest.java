@@ -735,7 +735,7 @@ class DirectReportTest {
         h.reportAll();
 
         assertFalse(h.mayStart(3, A));
-        assertEquals(List.of(missing(B, RegionHandovers.Cause.FAULTED_HERE)), missing(h, A));
+        assertEquals(List.of(missing(B, RegionHandovers.Cause.LACKED_BY_ITS_BACKUP)), missing(h, A));
     }
 
     /**
@@ -754,9 +754,47 @@ class DirectReportTest {
 
         var logged = errorsOf(RegionHandovers.class, h::reportAll);
 
-        assertTrue(logged.stream().anyMatch(m -> m.contains(d + " will never report")), logged.toString());
+        assertTrue(logged.stream().anyMatch(m -> m.contains("the report of " + d) && m.contains("too big")),
+                   logged.toString());
         assertFalse(mayStart(h));
-        assertEquals(List.of(missing(d, RegionHandovers.Cause.FAULTED_HERE)), missing(h, B));
+        assertEquals(List.of(missing(d, RegionHandovers.Cause.TOO_BIG_TO_REPORT)), missing(h, B));
+    }
+
+    /**
+     * D's report for B cannot be sent, because what it has from B has grown too big for a message. It stays as it was made
+     * while the two regions keep their epochs, also when the state is smaller again. A new epoch of B makes it anew, from
+     * the state as it is then; and so does a new epoch of D, whose new host has the state of D's last confirmed backup.
+     */
+    @Test
+    void aNewEpochOfEitherRegionMakesTheReportAnew() {
+        var h = world(SMALL);
+        var d = DirectHarness.region(3);
+        h.born(B, "x", "born");
+        h.confirmed(1);
+        assertEquals(RegionHandovers.Outcome.ACCEPTED, h.take(h.node(1).self(), h.handOver(B, "x", d).handover()));
+        var store = h.host(d).store(d);
+        store.put("x", DirectHarness.state("x".repeat(2 * SMALL)));
+        fail(h, 1, 4); // D stays on node 3
+        h.reportAll();
+        var node = h.node(3);
+        store.put("x", DirectHarness.state("smaller again"));
+        assertTrue(reportsOf(node, d, B).isEmpty(), "the one that was made");
+
+        fail(h, 4, 0); // a new epoch of B
+        var anew = reportsOf(node, d, B);
+        assertFalse(anew.isEmpty());
+        assertEquals(h.head().placement().hosting(B).orElseThrow().epoch(), anew.getFirst().epoch());
+        assertEquals(DirectHarness.state("smaller again"), anew.getFirst().arrivals().getFirst().state());
+
+        h.confirm(h.backup(3, List.of(0, 2))); // nodes 1 and 4 are gone
+        h.readAll();
+        var before = h.head().placement().hosting(d).orElseThrow().epoch();
+        fail(h, 3, 2); // and one of D
+        assertTrue(h.node(2).handovers().hasLists(d), "restored");
+        var restored = reportsOf(h.node(2), d, B);
+        assertFalse(restored.isEmpty());
+        assertTrue(restored.getFirst().fromEpoch() > before);
+        assertTrue(restored.getFirst().arrivals().getFirst().confirmed(), "D's backup has x");
     }
 
     // What the start makes of the reports.

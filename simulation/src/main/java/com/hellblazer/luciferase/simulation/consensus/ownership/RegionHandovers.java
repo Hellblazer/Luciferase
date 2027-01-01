@@ -114,8 +114,18 @@ public final class RegionHandovers {
     public enum Cause {
         /** Its region is stopped: it reports once an operator has started it again. */
         STOPPED,
-        /** It is hosted here and will never report: its backup lacks it, or its report is too big for a message. */
-        FAULTED_HERE,
+        /**
+         * It is hosted here, and the backup that it waits for lacks it. That is for good: with a copy of the backup no
+         * stop is asked for it, and every new host of it is given the same backup.
+         */
+        LACKED_BY_ITS_BACKUP,
+        /**
+         * It is hosted here, and one item of its report is too big for a message. One entity, with all that is said of
+         * it, fits in any message ({@code EntityIdentifiers}), so that only a fault in the code makes such an item. A
+         * takeover of either region makes the report anew, from a newer state or from the last confirmed backup; until
+         * then both wait.
+         */
+        TOO_BIG_TO_REPORT,
         /** Nothing is wrong with it that this node knows of. */
         NOT_HEARD
     }
@@ -486,18 +496,22 @@ public final class RegionHandovers {
         if (held == null) {
             return List.of();
         }
-        return unheard(held, maps, whole(region)::containsKey).stream().map(other -> {
-            var cause = stopped(other, maps) ? Cause.STOPPED
-                        : neverReports(other, held, maps) ? Cause.FAULTED_HERE : Cause.NOT_HEARD;
-            return new MissingReport(other, cause);
-        }).toList();
+        return unheard(held, maps, whole(region)::containsKey).stream()
+                                                             .map(other -> new MissingReport(other,
+                                                                                             why(other, held, maps)))
+                                                             .toList();
     }
 
-    /** Whether this node hosts the region and its backup lacks it, or its report for the other cannot be sent. */
-    private boolean neverReports(UUID region, Region to, OwnershipMaps maps) {
+    /** Why the report of the region for the other is not here. */
+    private Cause why(UUID region, Region to, OwnershipMaps maps) {
+        if (stopped(region, maps)) {
+            return Cause.STOPPED;
+        }
+        if (Long.valueOf(maps.placement().hosting(region).orElseThrow().epoch()).equals(lacking.get(region))) {
+            return Cause.LACKED_BY_ITS_BACKUP;
+        }
         var made = frozen.get(new Reporting(region, to.id));
-        return Long.valueOf(maps.placement().hosting(region).orElseThrow().epoch()).equals(lacking.get(region))
-               || made != null && made.parts().isEmpty();
+        return made != null && made.parts().isEmpty() ? Cause.TOO_BIG_TO_REPORT : Cause.NOT_HEARD;
     }
 
     /** Says on whom a region waits, once each time that changes. */
@@ -722,8 +736,9 @@ public final class RegionHandovers {
                                                                                 : OwnershipCodec.sizeOfAccepted((Crossing) item),
                           room, room, tooBig::add);
         if (!tooBig.isEmpty()) {
-            log.error("Fault: the report of {} for {} cannot be sent, {} is too big for a message: {} will never report "
-                      + "for it, and it goes on waiting", whole.from(), whole.to(), tooBig.getFirst(), whole.from());
+            log.error("Fault in the code: the report of {} for {} cannot be sent, {} is too big for a message. Both wait "
+                      + "until one of them is taken over, which makes the report anew", whole.from(), whole.to(),
+                      tooBig.getFirst());
             return List.of();
         }
         var parts = new ArrayList<Report>();
