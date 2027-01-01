@@ -425,9 +425,11 @@ If any chosen keeper is at or above the threshold and a complete image
 awaits only the log, send nothing. Otherwise, when a chosen keeper is at
 or above the threshold, find the newest unconfirmed image naming exactly
 the chosen keepers. Resend that same image only to keepers that have not
-acknowledged it or whose acknowledging run has ended by the worker's own
-maps. An acknowledgement in a run that these maps do not know yet stands:
-the worker is behind the log then. If no such image exists, send the new
+acknowledged it, whose acknowledging run has ended by the worker's own
+maps, or whose acknowledging run these maps do not know yet. An
+acknowledgement in a run that they do not know yet stands: the worker is
+behind the log then. The image goes again so that such a keeper is noticed
+if it falls silent. If no such image exists, send the new
 image. This allows a full keeper at most one additional image for each set
 of chosen keepers that it has no unconfirmed image with, a single keeper
 included, however often runs end. The threshold never permits dropping an
