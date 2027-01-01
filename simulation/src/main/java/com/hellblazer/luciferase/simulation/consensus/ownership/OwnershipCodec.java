@@ -108,15 +108,25 @@ public final class OwnershipCodec {
         return batch;
     }
 
-    /** The bytes of what one node sends another beside the log. */
+    /** The bytes of what one node sends another beside the log, in a world whose entities go through it. */
     public static byte[] encodeMessage(NodeMessage message) {
-        var record = NodeMessageRecord.newBuilder().setFormat(Batch.FORMAT);
+        return message(NodeMessageRecord.newBuilder().setFormat(Batch.FORMAT), message).toByteArray();
+    }
+
+    /** The same in a direct world: of its format, and naming the world. */
+    public static byte[] encodeMessage(NodeMessage message, UUID world) {
+        return message(NodeMessageRecord.newBuilder().setFormat(Batch.DIRECT_FORMAT).setWorld(world(world)), message)
+        .toByteArray();
+    }
+
+    private static NodeMessageRecord message(NodeMessageRecord.Builder record, NodeMessage message) {
         switch (message) {
             case HandoverState state -> record.setState(handover(state));
             case Backup backup -> record.setBackup(backup(backup));
             case BackupKept kept -> record.setKept(BackupKeptRecord.newBuilder()
                                                                    .setRun(kept.run())
-                                                                   .setName(backup(kept.name())));
+                                                                   .setName(backup(kept.name()))
+                                                                   .setKeeperRun(kept.keeperRun()));
             case BackupAsk ask -> {
                 var asked = BackupAskRecord.newBuilder().setNode(digest(ask.node())).setRun(ask.run());
                 if (ask.name() != null) {
@@ -126,7 +136,10 @@ public final class OwnershipCodec {
             }
             case BackupAnswer answer -> {
                 var ask = answer.ask();
-                var answered = BackupAnswerRecord.newBuilder().setNode(digest(ask.node())).setRun(ask.run());
+                var answered = BackupAnswerRecord.newBuilder()
+                                                 .setNode(digest(ask.node()))
+                                                 .setRun(ask.run())
+                                                 .setKeeperRun(answer.keeperRun());
                 if (ask.name() != null) {
                     answered.setName(backup(ask.name()));
                 }
@@ -147,7 +160,7 @@ public final class OwnershipCodec {
                 record.setGive(asked);
             }
         }
-        return record.build().toByteArray();
+        return record.build();
     }
 
     /**
@@ -155,27 +168,51 @@ public final class OwnershipCodec {
      * @throws IllegalArgumentException    the bytes are not a message between nodes
      */
     public static NodeMessage decodeMessage(byte[] bytes) {
-        NodeMessageRecord record;
-        try {
-            record = NodeMessageRecord.parseFrom(bytes);
-        } catch (InvalidProtocolBufferException e) {
-            throw new IllegalArgumentException("not a message between nodes", e);
-        }
+        var record = messageRecord(bytes);
         if (record.getFormat() != Batch.FORMAT) {
             throw new UnknownBatchFormatException(record.getFormat());
         }
+        return message(record);
+    }
+
+    /**
+     * A message of the direct world of that name.
+     *
+     * @throws UnknownBatchFormatException the message is not of the format of a direct world
+     * @throws IllegalArgumentException    the bytes are not a message between nodes, or one of another world
+     */
+    public static NodeMessage decodeMessage(byte[] bytes, UUID world) {
+        var record = messageRecord(bytes);
+        if (record.getFormat() != Batch.DIRECT_FORMAT) {
+            throw new UnknownBatchFormatException(record.getFormat(), Batch.DIRECT_FORMAT);
+        }
+        require(record.hasWorld() && world(record.getWorld()).equals(world), "a message of another world");
+        return message(record);
+    }
+
+    private static NodeMessageRecord messageRecord(byte[] bytes) {
+        try {
+            return NodeMessageRecord.parseFrom(bytes);
+        } catch (InvalidProtocolBufferException e) {
+            throw new IllegalArgumentException("not a message between nodes", e);
+        }
+    }
+
+    private static NodeMessage message(NodeMessageRecord record) {
         return switch (record.getMessageCase()) {
             case STATE -> handover(record.getState());
             case BACKUP -> backup(record.getBackup());
             case KEPT -> new BackupKept(record.getKept().getRun(), name(record.getKept().hasName(),
-                                                                       record.getKept().getName()));
+                                                                       record.getKept().getName()),
+                                        record.getKept().getKeeperRun());
             case ASK -> new BackupAsk(digest(record.getAsk().getNode()), record.getAsk().getRun(),
                                       name(record.getAsk().hasName(), record.getAsk().getName()));
             case ANSWER -> {
                 var answer = record.getAnswer();
                 yield new BackupAnswer(new BackupAsk(digest(answer.getNode()), answer.getRun(),
                                                      name(answer.hasName(), answer.getName())),
-                                       answer.hasBackup() ? backup(answer.getBackup()) : null);
+                                       answer.hasBackup() ? backup(answer.getBackup()) : null,
+                                       answer.getKeeperRun());
             }
             case GIVEN -> new RegionGiven(record.getGiven().getRun(), region(record.getGiven().getState()));
             case GIVE -> new RegionAsk(digest(record.getGive().getTarget()),
@@ -224,6 +261,11 @@ public final class OwnershipCodec {
                           record.getRegionsList().stream().map(OwnershipCodec::region).toList(),
                           record.getGivenList().stream().map(OwnershipCodec::region).toList(),
                           record.getStatesList().stream().map(OwnershipCodec::handover).toList(), bases);
+    }
+
+    /** The bytes that a message with this backup has at least: the backup's own. */
+    static int sizeOf(Backup backup) {
+        return backup(backup).getSerializedSize();
     }
 
     static WorldId world(UUID world) {

@@ -127,7 +127,8 @@ public final class RegionStates {
                 regions.add(new RegionState(region, now.epoch(), present(region, maps, current, entities)));
             }
         }
-        return new Backup(self, run, new BackupName(tick, maps.height()), regions, held(), entities.states());
+        return new Backup(self, run, new BackupName(tick, maps.height()), regions, held(), entities.states(),
+                          maps.kind() == WorldKind.DIRECT ? maps.bases() : Map.of());
     }
 
     /** What the node has of the region: not the copy of a snapshot of an entity whose state has not come yet. */
@@ -232,6 +233,9 @@ public final class RegionStates {
 
     /** What there is for the wait. A region that a closed run's backup does not have goes on from what the maps hold. */
     private RegionState state(UUID region, Hosting.Wait wait) {
+        if (wait.isNoBackupYet()) {
+            return new RegionState(region, wait.epoch(), List.of()); // nobody ran it: it starts empty
+        }
         if (!wait.held()) {
             if (wait.from().equals(self)) {
                 var own = held.get(region);

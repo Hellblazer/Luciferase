@@ -471,20 +471,30 @@ public final class OwnershipMaps {
         if (was.isPresent() && was.get().tick() >= confirmation.name().tick()) {
             return;
         }
-        var keepers = confirmation.keepers().runs();
-        ApplyResult.RegionSkipReason reason = null;
-        if (keepers.containsKey(self) || keepers.keySet().stream().anyMatch(ownership::isPadding)) {
-            reason = ApplyResult.RegionSkipReason.KEEPERS;
-        } else if (!keepers.entrySet().stream().allMatch(k -> ownership.isCurrent(k.getKey(), k.getValue()))) {
-            reason = ApplyResult.RegionSkipReason.KEEPER_RUN;
-        } else if (keepers.isEmpty() || keepers.size() != keepersWanted(self)) {
-            reason = ApplyResult.RegionSkipReason.KEEPERS;
-        }
-        if (reason != null) {
-            effects.skip(confirmation, reason);
+        var reason = refusalOfKeepers(self, confirmation.keepers());
+        if (reason.isPresent()) {
+            effects.skip(confirmation, reason.get());
             return;
         }
         ownership.confirm(self, run, confirmation);
+    }
+
+    /**
+     * Why these maps would not take a confirmation of a backup of {@code node} that names these keepers; empty if they
+     * would. A node asks before it says one ({@link SubmitRule}).
+     */
+    Optional<ApplyResult.RegionSkipReason> refusalOfKeepers(Digest node, Keepers named) {
+        var keepers = named.runs();
+        if (keepers.containsKey(node) || keepers.keySet().stream().anyMatch(ownership::isPadding)) {
+            return Optional.of(ApplyResult.RegionSkipReason.KEEPERS);
+        }
+        if (!keepers.entrySet().stream().allMatch(k -> ownership.isCurrent(k.getKey(), k.getValue()))) {
+            return Optional.of(ApplyResult.RegionSkipReason.KEEPER_RUN);
+        }
+        if (keepers.isEmpty() || keepers.size() != keepersWanted(node)) {
+            return Optional.of(ApplyResult.RegionSkipReason.KEEPERS);
+        }
+        return Optional.empty();
     }
 
     /**
@@ -493,7 +503,7 @@ public final class OwnershipMaps {
      * is counted is open runs: a node that the seed places and that has not opened a run is not counted, else a world
      * of three, one of whose nodes never starts, would confirm no backup, since a node without a run cannot be put out.
      */
-    private long keepersWanted(Digest node) {
+    long keepersWanted(Digest node) {
         return Math.min(Backups.KEEPERS, ownership.nodes()
                                                   .entrySet()
                                                   .stream()

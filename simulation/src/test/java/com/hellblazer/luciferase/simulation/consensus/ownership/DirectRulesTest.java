@@ -939,8 +939,8 @@ class DirectRulesTest {
     // What a node of a direct world writes.
 
     /**
-     * It names no confirmation yet: what it is told of its backups has no keepers, and the log of a direct world would
-     * refuse one without them. What a world of this kind does not hold it refuses itself, before it submits.
+     * It does not say a confirmation that names no keepers: the log of a direct world would refuse it. What a world of
+     * this kind does not hold it refuses itself, before it submits.
      */
     @Test
     void aNodeOfADirectWorldWritesItsBatchesInItsFormat() {
@@ -967,10 +967,10 @@ class DirectRulesTest {
 
     /**
      * B has taken up A1 from A's backup, so its region states have an arrival to report. In a direct world it is not
-     * said yet: an arrival names the backup that it rests on, which the node does not know here.
+     * said without a backup of B's own: an arrival names the one that it rests on.
      */
     @Test
-    void aNodeOfADirectWorldSaysNoArrivalYet() throws InvalidProtocolBufferException {
+    void aNodeOfADirectWorldSaysNoArrivalWithoutABackupOfItsOwn() throws InvalidProtocolBufferException {
         start(B, C);
         assertTaken(confirm(B, RUN_B, 7, keptBy(A, RUN_A, C, RUN_C)));
         arrive(B, RUN_B, B1, 7);
