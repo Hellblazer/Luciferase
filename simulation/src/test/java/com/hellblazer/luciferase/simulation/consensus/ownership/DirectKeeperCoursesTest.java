@@ -28,8 +28,8 @@ import static org.junit.jupiter.api.Assertions.*;
 /**
  * Random courses of one node that backs up to two of two to four other members, with links cut and healed, members that
  * die, are put out and come back, and answers that take up to six seconds. The log is never late. After everything is
- * back, a new backup of the node's has to be confirmed. Both additions to the bound are needed for that: without either
- * one, courses stand still for good.
+ * back, a new backup of the node's has to be confirmed. The repeat to a full keeper is needed for that: without it
+ * courses stand still for good.
  */
 @Timeout(60)
 class DirectKeeperCoursesTest {
@@ -292,12 +292,6 @@ class DirectKeeperCoursesTest {
         var courses = courses(0, true, all());
         assertEquals(0, courses.still());
         assertTrue(courses.slowest() <= 20_000, () -> "slowest " + courses.slowest());
-        assertEquals(4, courses.outstanding(), "no more than four ever count, and four do");
-    }
-
-    @Test
-    void coursesStandStillWhileWhatCannotBeConfirmedCounts() {
-        assertTrue(courses(0, true, EnumSet.of(DirectBackups.Rule.UNCONFIRMABLE_DO_NOT_COUNT)).still() > 0);
     }
 
     @Test
@@ -305,11 +299,14 @@ class DirectKeeperCoursesTest {
         assertTrue(courses(0, true, EnumSet.of(DirectBackups.Rule.REPEATS_WHILE_FULL)).still() > 0);
     }
 
-    /** With links alone cut, so that no run ends: the confirmed backup and at most four more, however many members. */
+    /**
+     * With links alone cut, so that no run ends: a keeper holds at most the confirmed backup, four more, and one for each
+     * further member.
+     */
     private static void heldWhileNoRunEnds(int others) {
         var courses = courses(others, false, all());
         assertEquals(0, courses.still());
-        assertEquals(5, courses.held());
+        assertEquals(3 + others, courses.held());
     }
 
     @Test
@@ -318,12 +315,12 @@ class DirectKeeperCoursesTest {
     }
 
     @Test
-    void aKeeperHoldsAtMostFiveBackupsOfANodeWithThreeOtherMembers() {
+    void aKeeperHoldsAtMostSixBackupsOfANodeWithThreeOtherMembers() {
         heldWhileNoRunEnds(3);
     }
 
     @Test
-    void aKeeperHoldsAtMostFiveBackupsOfANodeWithFourOtherMembers() {
+    void aKeeperHoldsAtMostSevenBackupsOfANodeWithFourOtherMembers() {
         heldWhileNoRunEnds(4);
     }
 
@@ -348,12 +345,10 @@ class DirectKeeperCoursesTest {
     }
 
     /**
-     * Never more than one link is cut and no run ends: with four other members or more, the log is not left without a
-     * confirmation for long. With three there is a case left, which this does not cover: two keepers hold four backups
-     * each that name the third, the third is cut off, and what is sent again is the newest, which lacks only the third.
-     * An older one that lacks only a member that can be reached is not sent, and the wait lasts as long as the cut.
+     * Never more than so many links are cut at once, each for 1 to 30 s, and no run ends, so that two members can be
+     * reached all the time: the log is not left without a confirmation for long.
      */
-    private static void oneLinkCutAtATime(int others) {
+    private static void linksCut(int others, int atOnce) {
         long worst = 0;
         int over = 0, held = 0;
         for (int seed = 0; seed < COURSES; seed++) {
@@ -361,32 +356,52 @@ class DirectKeeperCoursesTest {
             course.answers = 0;
             course.pass(20);
             course.gap = 0;
-            for (int cut = 0; cut < 8; cut++) {
-                var member = course.order.get(course.random.nextInt(others));
-                member.linked = false;
-                course.pass(4 + course.random.nextInt(120));
-                member.linked = true;
-                course.pass(course.random.nextInt(40));
+            var back = new HashMap<Member, Integer>();
+            for (int step = 0; step < 900; step++) {
+                for (var member : course.order) {
+                    if (back.getOrDefault(member, -1) == step) {
+                        member.linked = true;
+                        back.remove(member);
+                    }
+                }
+                if (back.size() < atOnce && course.random.nextInt(8) == 0) {
+                    var member = course.order.get(course.random.nextInt(others));
+                    if (member.linked) {
+                        member.linked = false;
+                        back.put(member, step + 4 + course.random.nextInt(117));
+                    }
+                }
+                course.step();
             }
             worst = Math.max(worst, course.gap);
-            over += course.gap > 8000 ? 1 : 0;
+            over += course.gap > 9000 ? 1 : 0;
             held = Math.max(held, course.held);
         }
-        log.info("{} courses of one cut link at a time, {} others: longest without a confirmation {} ms, over 8 s {}, "
-                 + "held {}", COURSES, others, worst, over, held);
+        log.info("{} courses of links cut, {} others, {} at once: longest without a confirmation {} ms, over 9 s {}, "
+                 + "held {}", COURSES, others, atOnce, worst, over, held);
         long longest = worst;
         int most = held;
         assertTrue(longest <= 10_000, () -> "without a confirmation for " + longest + " ms");
-        assertTrue(most <= 5, () -> "held " + most);
+        assertTrue(most <= 3 + others, () -> "held " + most);
+    }
+
+    @Test
+    void withOneLinkOfThreeCutAtATimeTheConfirmationsGoOn() {
+        linksCut(3, 1);
     }
 
     @Test
     void withOneLinkOfFourCutAtATimeTheConfirmationsGoOn() {
-        oneLinkCutAtATime(4);
+        linksCut(4, 1);
     }
 
     @Test
-    void withOneLinkOfFiveCutAtATimeTheConfirmationsGoOn() {
-        oneLinkCutAtATime(5);
+    void withTwoLinksOfFourCutAtATimeTheConfirmationsGoOn() {
+        linksCut(4, 2);
+    }
+
+    @Test
+    void withTwoLinksOfFiveCutAtATimeTheConfirmationsGoOn() {
+        linksCut(5, 2);
     }
 }

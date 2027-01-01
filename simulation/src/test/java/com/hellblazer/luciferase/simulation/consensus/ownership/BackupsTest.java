@@ -280,6 +280,48 @@ class BackupsTest {
         assertNull(((BackupAnswer) all.get(B).asked(C, asked, over).getFirst().message()).backup());
     }
 
+    /** The maps name a closed run while an entity still waits for its state, also once it hosts no region. */
+    @Test
+    void theyAreKeptWhileAnEntityWaitsForTheRun() {
+        var beside = new UUID(0, 2);
+        var maps = new OwnershipMaps();
+        var seed = List.of(new PlacementEntry(REGION, TetreeKey.create((byte) 2, 0, 0), A),
+                           new PlacementEntry(beside, TetreeKey.create((byte) 2, 1, 0), B));
+        for (var node : List.of(A, B, C, D)) {
+            maps.apply(new Batch(Batch.FORMAT, new BatchId(node, RUN, 0), false, node.equals(A) ? seed : List.of(), null,
+                                 0, List.of(), List.of(), 0), maps.height() + 1);
+        }
+        all.get(B).keep(A, backup(2), maps);
+        // an entity goes to B's region, and B waits for its state; then A gives its region to C
+        var move = new Move("e", 0, REGION, 1, beside, TestNode.state(1));
+        maps.apply(new Batch(Batch.FORMAT, new BatchId(A, RUN, 1), false, List.of(), null, 0, List.of(move), List.of(),
+                             0), maps.height() + 1);
+        var give = new RegionMove(C, List.of(new RegionMove.Given(REGION, 1)), List.of());
+        maps.apply(new Batch(Batch.FORMAT, new BatchId(A, RUN, 2), false, List.of(), null, 0, List.of(), List.of(),
+                             List.of(), List.of(), List.of(), new RegionItems(null, List.of(), give, List.of()), 0),
+                   maps.height() + 1);
+        var region = maps.placement().hosting(REGION).orElseThrow();
+        maps.apply(new Batch(Batch.FORMAT, new BatchId(C, RUN, 1), false, List.of(), null, 0, List.of(), List.of(),
+                             List.of(), List.of(), List.of(),
+                             new RegionItems(null, List.of(new RegionArrival(REGION, region.epoch())), null, List.of()),
+                             0), maps.height() + 1);
+        maps.apply(new Batch(Batch.FORMAT, new BatchId(B, RUN, 1), false, List.of(), null, 0, List.of(), List.of(),
+                             List.of(), List.of(),
+                             List.of(new Silent(A, RUN, maps.ownership().node(A).orElseThrow().beats(), true)), 0),
+                   maps.height() + 1);
+        assertTrue(maps.ownership().isClosed(A, RUN));
+        assertTrue(maps.placement().hostedBy(A, RUN).isEmpty() && maps.placement().awaitedFrom(A, RUN).isEmpty()
+                   && maps.placement().stoppedFrom(A, RUN).isEmpty(), "no region of the run is left");
+        all.get(B).applied(maps);
+        var asked = new BackupAsk(A, RUN, null);
+        assertNotNull(((BackupAnswer) all.get(B).asked(C, asked, maps).getFirst().message()).backup(),
+                      "B waits for the entity's state");
+        maps.apply(new Batch(Batch.FORMAT, new BatchId(B, RUN, 2), false, List.of(), null, 0, List.of(), List.of(),
+                             List.of(new Arrival("e", 1)), List.of(), 0), maps.height() + 1);
+        all.get(B).applied(maps);
+        assertNull(((BackupAnswer) all.get(B).asked(C, asked, maps).getFirst().message()).backup());
+    }
+
     @Test
     void theMessagesComeBackFromTheirBytes() {
         var full = new Backup(A, RUN, new BackupName(4, 9),

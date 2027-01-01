@@ -32,18 +32,20 @@ import java.util.stream.Stream;
  * <p>
  * A new backup names two keepers in rendezvous order, passing over one that is silent: one that has left a backup
  * unanswered for two intervals and has answered nothing of this node's in that time. With too few that are not silent,
- * the silent one that was sent something longest ago is named too, so that each is tried again. A keeper gets no new
- * backup while {@link #UNCONFIRMED} that it was sent are not confirmed and could still be, and while that leaves the
- * node without keepers it sends the newest that could be confirmed again to those that have not answered it. The sender
- * applies this bound: while no run ends and none opens, and the keeper has applied the log as far as the sender has, a
- * keeper so holds no more than the confirmed backup of a node and that many others. A keeper bounds only what comes of
- * a run that its maps do not have yet.
+ * the silent one that was sent something longest ago is named too, so that each is tried again.
  * <p>
- * The bound leaves cases in which nothing new is confirmed until a silent keeper answers or the log puts it out. A
- * member that joins, or is seen again, only once the keeper that answers is full changes nothing: a new backup needs
- * two with room, and what is sent again is for the silent one. And where two keepers are full of backups that name a
- * third that cannot be reached, what is sent again is the newest, which lacks only the third, also when an older one
- * lacks only a member that could answer.
+ * A keeper is full when {@link #UNCONFIRMED} that it was sent in its present run are not confirmed, whether the log
+ * could still take them or not. If one of the two is full, nothing goes while a backup that all its keepers have
+ * answered only waits for the log. Else the newest backup that names exactly these two and that the log would take is
+ * sent again, to those of them that have not answered it; with none of that kind the new one goes all the same. So a
+ * full keeper gets one more only with a partner with which it has none waiting, which may be confirmed at once.
+ * <p>
+ * The sender applies this bound. While no run ends and none opens, and the keeper has applied the log as far as the
+ * sender has, a keeper so holds at most the confirmed backup of a node, {@link #UNCONFIRMED} more, and one for each
+ * further member that it was paired with: with n other members, n + 3 in all for n of two or more, and five with one.
+ * Each run that ends or opens can add one. A keeper bounds only what comes of a run that its maps do not have yet.
+ * The node holds a copy of each of its own that is not confirmed: with n other members, two keepers wanted and no run
+ * ending, at most n(n + 2) / 2 of them beside the confirmed one. A run that ends or opens adds to that.
  * <p>
  * A keeper drops a backup when the log has confirmed a newer one and no base of the maps names it, and all that it has
  * of a closed run when the maps name that run no more. The sender drops its own copy when the log has confirmed a
@@ -57,14 +59,15 @@ public final class DirectBackups {
     /** The most bytes of one message that the connections between members take: gRPC's limit unless it is raised. */
     static final int ONE_CALL = 4 * 1024 * 1024;
 
-    /** So many backups that a keeper was sent, not confirmed and still able to be, and it gets no new one. */
+    /**
+     * So many backups that a keeper was sent in its present run and that are not confirmed, and it gets a new one only
+     * with a partner with which it has none that the log would take.
+     */
     static final int UNCONFIRMED = 4;
 
     /** A rule of the bound that a test leaves out, to show what it is for. */
     enum Rule {
-        /** A backup that the log would refuse now does not count against its keepers. */
-        UNCONFIRMABLE_DO_NOT_COUNT,
-        /** While the bound allows no new backup, the newest that could be confirmed is sent again. */
+        /** Where one of the keepers is full, the backup that the two have together is sent again. */
         REPEATS_WHILE_FULL
     }
 
@@ -97,14 +100,13 @@ public final class DirectBackups {
     }
 
     /**
-     * Who is to get a new backup now.
+     * Who is to get a backup now.
      *
-     * @param keepers none while no backup can go
-     * @param full    that it is the bound that stands in the way, and not the view or the log
+     * @param keepers none while nothing can go
+     * @param again   the backup that goes to them again, one of them being full; null where they get the new one
      */
-    private record Choice(List<Digest> keepers, boolean full) {
-        private static final Choice NONE = new Choice(List.of(), false);
-        private static final Choice FULL = new Choice(List.of(), true);
+    private record Choice(List<Digest> keepers, Own again) {
+        private static final Choice NONE = new Choice(List.of(), null);
     }
 
     private final Digest                                        self;
@@ -138,7 +140,7 @@ public final class DirectBackups {
     /**
      * Whether it is time for the next backup of this run: after the interval, and at once when a keeper of the newest
      * one that was sent has left the view or the run that it was sent to, or when more keepers can be named than that
-     * one had, if a backup can be sent then.
+     * one had, if a new backup can be sent then: one that would be sent again waits for the interval.
      */
     public boolean due(long run, OwnershipMaps maps, Collection<Digest> view) {
         if (this.run == null || this.run != run || lastMade == null
@@ -148,7 +150,8 @@ public final class DirectBackups {
         if (tooBig != null) {
             return false;
         }
-        var next = choose(maps, view).keepers();
+        var choice = choose(maps, view);
+        var next = choice.again() == null ? choice.keepers() : List.<Digest>of();
         var gone = sentTo.entrySet()
                          .stream()
                          .anyMatch(k -> !view.contains(k.getKey()) || !maps.ownership()
@@ -158,8 +161,9 @@ public final class DirectBackups {
 
     /**
      * This is the node's new backup. It is sent to as many keepers as the log asks a confirmation for, or to none while
-     * the view does not have so many, since the log would not take it, or while it is too large for one call. While the
-     * bound holds it back, what is returned is the newest that could be confirmed, for those that have not answered it.
+     * the view does not have so many, since the log would not take it, or while it is too large for one call. Where one
+     * of the keepers is full and the two have a backup together that the log would take, it is that one which is
+     * returned, for those of them that have not answered it; and while only the log is awaited, nothing is.
      */
     public List<Backups.Send> made(Backup backup, OwnershipMaps maps, Collection<Digest> view) {
         if (!backup.node().equals(self)) {
@@ -171,19 +175,27 @@ public final class DirectBackups {
         measure(backup);
         var choice = choose(maps, view);
         if (choice.keepers().isEmpty()) {
-            return choice.full() ? repeats(maps, now) : List.of();
+            return List.of();
+        }
+        if (choice.again() != null) {
+            sentTo = runs(choice.keepers(), maps);
+            return repeat(choice.again(), now);
         }
         if (tooBig != null) {
             return List.of();
         }
-        sentTo = choice.keepers()
-                       .stream()
-                       .collect(Collectors.toMap(Function.identity(),
-                                                 k -> maps.ownership().node(k).orElseThrow().run(), (a, b) -> a,
-                                                 LinkedHashMap::new));
+        sentTo = runs(choice.keepers(), maps);
         own.put(backup.name().tick(), new Own(backup, now, sentTo, new HashMap<>()));
         sentTo.forEach((keeper, keeperRun) -> awaits(keeper, keeperRun, now));
         return choice.keepers().stream().map(k -> new Backups.Send(k, backup)).toList();
+    }
+
+    /** The keepers, each with the run that the maps have open, in the order given. */
+    private static Map<Digest, Long> runs(List<Digest> keepers, OwnershipMaps maps) {
+        return keepers.stream()
+                      .collect(Collectors.toMap(Function.identity(),
+                                                k -> maps.ownership().node(k).orElseThrow().run(), (a, b) -> a,
+                                                LinkedHashMap::new));
     }
 
     private void measure(Backup backup) {
@@ -201,9 +213,10 @@ public final class DirectBackups {
     }
 
     /**
-     * Who is to get a new backup: as many as the maps ask for, of the other members of the view with an open run that
-     * are no padding members, and that the bound lets have one. While only the log is awaited for a backup that all its
-     * keepers have answered, a full keeper is not replaced.
+     * Who is to get a backup: as many as the maps ask for, of the other members of the view with an open run that are
+     * no padding members, whether they are full or not. Where one of them is full, it is nobody while only the log is
+     * awaited for a backup that all its keepers have answered, and else the one that they have together goes again, if
+     * the log would take one.
      */
     private Choice choose(OwnershipMaps maps, Collection<Digest> view) {
         int wanted = Math.toIntExact(maps.keepersWanted(self));
@@ -217,15 +230,26 @@ public final class DirectBackups {
         if (wanted == 0 || eligible.size() < wanted) {
             return Choice.NONE;
         }
-        var first = pick(eligible, wanted, maps);
-        if (first.stream().allMatch(k -> outstanding(k, maps) < UNCONFIRMED)) {
-            return new Choice(first, false);
+        var keepers = pick(eligible, wanted, maps);
+        if (keepers.stream().allMatch(k -> outstanding(k, maps) < UNCONFIRMED)) {
+            return new Choice(keepers, null);
         }
         if (awaitsTheLog(maps)) {
             return Choice.NONE;
         }
-        var open = eligible.stream().filter(k -> outstanding(k, maps) < UNCONFIRMED).toList();
-        return open.size() < wanted ? Choice.FULL : new Choice(pick(open, wanted, maps), false);
+        return new Choice(keepers, together(keepers, maps).orElse(null));
+    }
+
+    /** The newest backup that names exactly these and that the log would take. */
+    private Optional<Own> together(List<Digest> keepers, OwnershipMaps maps) {
+        var named = Set.copyOf(keepers);
+        return own.tailMap(confirmedTick(maps), false)
+                  .descendingMap()
+                  .values()
+                  .stream()
+                  .filter(b -> b.sent().keySet().equals(named))
+                  .filter(b -> couldBeConfirmed(b, maps))
+                  .findFirst();
     }
 
     /**
@@ -267,7 +291,7 @@ public final class DirectBackups {
         return maps.refusalOfKeepers(self, new Keepers(runs)).isEmpty();
     }
 
-    /** How many unconfirmed backups that count against the bound the keeper was sent. */
+    /** How many backups that the log has not confirmed the keeper was sent in the run that the maps have open. */
     int outstanding(Digest keeper, OwnershipMaps maps) {
         if (run == null) {
             return 0;
@@ -275,8 +299,8 @@ public final class DirectBackups {
         return (int) own.tailMap(confirmedTick(maps), false)
                         .values()
                         .stream()
-                        .filter(b -> b.sent().containsKey(keeper))
-                        .filter(b -> leftOut.contains(Rule.UNCONFIRMABLE_DO_NOT_COUNT) || couldBeConfirmed(b, maps))
+                        .filter(b -> b.sent().containsKey(keeper)
+                                     && maps.ownership().isCurrent(keeper, b.sent().get(keeper)))
                         .count();
     }
 
@@ -286,22 +310,12 @@ public final class DirectBackups {
                && maps.refusalOfKeepers(self, confirmed.keepers()).isEmpty();
     }
 
-    /** The newest backup that could be confirmed, again, to those of its keepers that have not answered it. */
-    private List<Backups.Send> repeats(OwnershipMaps maps, long now) {
+    /** The backup again, to those of its keepers that have not answered it. */
+    private List<Backups.Send> repeat(Own backup, long now) {
         if (leftOut.contains(Rule.REPEATS_WHILE_FULL)) {
             return List.of();
         }
-        var newest = own.tailMap(confirmedTick(maps), false)
-                        .descendingMap()
-                        .values()
-                        .stream()
-                        .filter(b -> couldBeConfirmed(b, maps))
-                        .findFirst();
-        if (newest.isEmpty()) {
-            return List.of();
-        }
         var sends = new ArrayList<Backups.Send>();
-        var backup = newest.get();
         backup.sent().forEach((keeper, keeperRun) -> {
             if (!backup.answered().containsKey(keeper)) {
                 awaits(keeper, keeperRun, now);
@@ -347,8 +361,9 @@ public final class DirectBackups {
     }
 
     /**
-     * What {@link SubmitRule.Inputs#confirmed} takes: the newest backup of the run that all its keepers have answered,
-     * with them, and that the log would take. The log has confirmed it only once the maps say so.
+     * What {@link SubmitRule.Inputs#confirmed} takes: the newest backup of the run that all its keepers have answered
+     * and that the log would take, with them. With none of that kind it is what it was before, which the maps may refuse.
+     * The log has confirmed a backup only once the maps say so.
      */
     public SubmitRule.Confirmed confirmed(long run) {
         return this.run != null && this.run == run ? confirmed : SubmitRule.Confirmed.NOTHING;

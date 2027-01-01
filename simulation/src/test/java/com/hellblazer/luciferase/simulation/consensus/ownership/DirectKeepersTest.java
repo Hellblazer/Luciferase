@@ -727,6 +727,53 @@ class DirectKeepersTest {
         assertEquals(Optional.empty(), a.backups.tooBig());
     }
 
+    /** A backup that no call takes was sent to nobody: the keepers that count for what is due are the last ones. */
+    @Test
+    void aBackupThatNoCallTakesLeavesWhoWasSentToLast() {
+        start(B, C, D);
+        var a = node(A);
+        var all = Set.copyOf(view);
+        send(A);
+        var big = new Backup(A, RUN_A, new BackupName(2, 2), List.of(new RegionState(A1, 0, residents(80_000))),
+                             List.of(), List.of());
+        a.backups.made(big, maps, view);
+        view.retainAll(Set.of(A));
+        var small = new Backup(A, RUN_A, new BackupName(3, 3), List.of(), List.of(), List.of());
+        assertEquals(List.of(), a.backups.made(small, maps, view));
+        view.addAll(all);
+        assertFalse(a.backups.due(RUN_A, maps, view), "the two that have the first one are there");
+    }
+
+    /** A node that is given another run drops what it has of the earlier: none of it counts against a keeper. */
+    @Test
+    void theCopiesOfAnEarlierRunAreDroppedWithTheFirstBackupOfAnother() {
+        start(B, C);
+        mute.addAll(List.of(B, C));
+        send(A);
+        for (int i = 0; i < 3; i++) {
+            later(A);
+        }
+        var next = new Backup(A, RUN_A + 1, new BackupName(100, height), List.of(), List.of(), List.of());
+        assertEquals(2, node(A).backups.made(next, maps, view).size());
+        assertEquals(Optional.empty(), node(A).backups.own(RUN_A + 1, 4));
+        assertEquals(1, node(A).backups.outstanding(B, maps));
+    }
+
+    /** A copy of the region states has its own fetched backups. */
+    @Test
+    void aCopyOfTheRegionStatesDoesNotShareWhatIsFetched() {
+        start(B, C, D, E);
+        var k = ranked(B, C, D, E);
+        var one = k.get(2);
+        var name = shareOut(one, k.get(3));
+        node(one).states.receive(fetch(one, A1));
+        var copy = node(one).states.copy();
+        node(one).states.receive(new Backup(A, RUN_A, new BackupName(name.tick() + 1, name.height()), List.of(),
+                                            List.of(), List.of()));
+        assertEquals(2, node(one).states.fetched(A, RUN_A).size());
+        assertEquals(1, copy.fetched(A, RUN_A).size());
+    }
+
     @Test
     void aReadWithAnotherRunLeavesTheNodesCopies() {
         start(B, C, D);
@@ -1084,6 +1131,7 @@ class DirectKeepersTest {
         send(A);
         later(A);
         assertEquals(Set.of(k.get(0), k.get(2)), targets(later(A)));
+        submit(A); // the log takes it, so that the bound is out of the way
         restart(k.get(1));
         assertEquals(Set.of(k.get(0), k.get(1)), targets(later(A)));
         assertEquals(Set.of(k.get(0), k.get(1)), targets(later(A)), "one interval");
@@ -1108,24 +1156,47 @@ class DirectKeepersTest {
     }
 
     /**
-     * Two pairs in turn until all four keepers have four. The log puts the fourth out: only the third has room, and the
-     * newest that could be confirmed is sent to the first two again. The third was sent something before that.
+     * Two pairs in turn until all four keepers have four. The log puts the fourth out. The first two are full and have a
+     * backup together, which is sent again. That is the last thing that they were sent, so the third has now waited
+     * longer than the second, and the first and the third, which have none together, get a new one.
      */
     @Test
     void aRepeatCountsAsTheLastThingThatAKeeperWasSent() {
         start(B, C, D, E);
         var k = ranked(B, C, D, E);
+        fourEachForTwoPairs(k);
+        evict(k.get(3));
+        var repeated = later(A);
+        assertEquals(Set.of(k.get(0), k.get(1)), targets(repeated));
+        assertEquals(7, tickOf(repeated), "the newest that names these two");
+        var next = later(A);
+        assertEquals(Set.of(k.get(0), k.get(2)), targets(next), "the third has waited longer than the second");
+        assertTrue(tickOf(next) > 8, "and a new one");
+    }
+
+    /**
+     * After a repeat it is the pair that it went to that counts, also for what is due at once. Else the last backup that
+     * was made would name a keeper that is gone, and the next would go at once to the pair that the repeat made the
+     * nearest.
+     */
+    @Test
+    void afterARepeatNothingIsDueBeforeTheInterval() {
+        start(B, C, D, E);
+        var k = ranked(B, C, D, E);
+        fourEachForTwoPairs(k);
+        evict(k.get(3));
+        assertEquals(Set.of(k.get(0), k.get(1)), targets(later(A)));
+        assertFalse(node(A).backups.due(RUN_A, maps, view));
+    }
+
+    /** All silent: backups 1, 2, 5, 7 go to the first two, and 3, 4, 6, 8 to the other two. */
+    private void fourEachForTwoPairs(List<Digest> k) {
         mute.addAll(k);
         send(A);
         for (int i = 0; i < 7; i++) {
             later(A);
         }
-        evict(k.get(3));
-        for (int i = 0; i < 2; i++) {
-            assertEquals(Set.of(k.get(0), k.get(1)), targets(later(A)), "a repeat");
-        }
-        restart(k.get(0));
-        assertEquals(Set.of(k.get(0), k.get(2)), targets(later(A)), "the third has waited longer than the second");
+        assertEquals(List.of(4, 4, 4, 4), k.stream().map(m -> node(A).backups.outstanding(m, maps)).toList());
     }
 
     @Test
@@ -1216,9 +1287,12 @@ class DirectKeepersTest {
         assertTrue(tickOf(next) > 4);
     }
 
-    /** With two partners gone silent the answering keeper is full; there are two others. */
+    /**
+     * With two partners gone silent the answering keeper is full. It stays a keeper, and gets one more with a partner
+     * with which it has nothing waiting: that one is confirmed at once.
+     */
     @Test
-    void aFullKeeperGivesWayToTwoOthersWhereThereAreTwo() {
+    void aFullKeeperGetsOneMoreWithAPartnerWithWhichItHasNothingWaiting() {
         start(B, C, D, E);
         var k = ranked(B, C, D, E);
         mute.addAll(List.of(k.get(1), k.get(2)));
@@ -1227,29 +1301,39 @@ class DirectKeepersTest {
         assertEquals(Set.of(k.get(0), k.get(2)), targets(later(A)));
         assertEquals(Set.of(k.get(0), k.get(2)), targets(later(A)));
         assertEquals(4, node(A).backups.outstanding(k.get(0), maps));
-        assertEquals(Set.of(k.get(1), k.get(3)), targets(later(A)));
+        var fifth = later(A);
+        assertEquals(Set.of(k.get(0), k.get(3)), targets(fifth), "the full one still, and the other that answers");
+        assertEquals(5, tickOf(fifth), "a new one");
+        submit(A);
+        assertEquals(5, maps.ownership().confirmed(A, RUN_A).orElseThrow().tick());
     }
 
     /**
-     * What one keeper holds of a node, with no confirmation in between: four, and four more for every run of the other
-     * keeper that ends, since those sent with it can no longer be confirmed and no longer count.
+     * What one keeper holds of a node, with no confirmation in between: four, and one more for every run of the other
+     * keeper that ends, since those sent with it can no longer be confirmed and the new run has none. What was sent to
+     * the earlier run of a keeper does not count against its present one.
      */
     @Test
-    void aKeeperHoldsFourMoreForEveryRunOfTheOtherKeeperThatEnds() {
+    void aKeeperHoldsOneMoreForEveryRunOfTheOtherKeeperThatEnds() {
         start(B, C);
         mute.add(C);
         for (int ends = 0; ends < 3; ends++) {
             for (int i = 0; i < 6; i++) {
                 later(A);
             }
-            assertEquals(4 * (ends + 1), node(B).backups.held(A, RUN_A));
-            assertEquals(4, node(A).backups.outstanding(B, maps));
+            assertEquals(4 + ends, node(B).backups.held(A, RUN_A));
+            assertEquals(4 + ends, node(A).backups.outstanding(B, maps));
             restart(C);
+            assertEquals(0, node(A).backups.outstanding(C, maps), "its new run was sent nothing");
         }
     }
 
+    /**
+     * A backup that the log would refuse now counts against its keepers like every other, so the keeper that answers
+     * stays full. A partnership with which it has nothing that could be confirmed gets a new one all the same.
+     */
     @Test
-    void aBackupThatTheMapsWouldRefuseDoesNotCount() {
+    void aBackupThatTheMapsWouldRefuseCountsAllTheSame() {
         start(B, C);
         var a = node(A);
         mute.add(C);
@@ -1259,11 +1343,28 @@ class DirectKeepersTest {
         }
         assertEquals(4, a.backups.outstanding(B, maps));
         evict(C); // the log wants one keeper now, and all four name two, one of them in a run that is over
-        assertEquals(0, a.backups.outstanding(B, maps));
+        assertEquals(4, a.backups.outstanding(B, maps));
         var next = later(A);
         assertEquals(Set.of(B), targets(next));
         assertEquals(5, tickOf(next));
-        assertEquals(1, a.backups.outstanding(B, maps));
+        assertEquals(5, a.backups.outstanding(B, maps));
+    }
+
+    /** A backup that names the two but an earlier run of one is not repeated: the log would refuse it. */
+    @Test
+    void whereNoBackupOfThePairCouldBeConfirmedAFullKeeperGetsANewOne() {
+        start(B, C);
+        mute.addAll(List.of(B, C));
+        send(A);
+        for (int i = 0; i < 3; i++) {
+            later(A);
+        }
+        restart(C);
+        var next = later(A);
+        assertEquals(Set.of(B, C), targets(next));
+        assertEquals(5, tickOf(next));
+        assertEquals(5, node(A).backups.outstanding(B, maps));
+        assertEquals(1, node(A).backups.outstanding(C, maps));
     }
 
     @Test
@@ -1281,6 +1382,22 @@ class DirectKeepersTest {
         submit(A);
         assertFalse(a.backups.due(RUN_A, maps, view), "sent to is that of the last backup that was sent");
         assertEquals(Set.of(k.get(0), k.get(1)), targets(later(A)));
+    }
+
+    /** A complete backup that only waits for the log: a full keeper gets nothing, also with a new partner. */
+    @Test
+    void whileABackupOnlyWaitsForTheLogAFullKeeperGetsNoneWithANewPartnerEither() {
+        start(B, C, D);
+        var k = ranked(B, C, D);
+        send(A);
+        for (int i = 0; i < 3; i++) {
+            later(A);
+        }
+        view.remove(k.get(1));
+        assertFalse(node(A).backups.due(RUN_A, maps, view));
+        assertEquals(List.of(), later(A));
+        submit(A);
+        assertEquals(Set.of(k.get(0), k.get(2)), targets(later(A)));
     }
 
     @Test
@@ -1342,9 +1459,15 @@ class DirectKeepersTest {
         mute.addAll(List.of(B, C));
         var old = node(C).run();
         restart(C);
-        var name = ((Backup) send(A).getFirst().message()).name();
+        send(A);
+        for (int i = 0; i < 2; i++) {
+            later(A);
+        }
+        var name = ((Backup) later(A).getFirst().message()).name();
         node(A).backups.kept(C, new BackupKept(RUN_A, name, old), maps);
-        assertEquals(1, node(A).backups.outstanding(B, maps), "the backup can still be confirmed");
+        var repeated = later(A);
+        assertEquals(4, tickOf(repeated), "the fourth can still be confirmed");
+        assertEquals(Set.of(B, C), targets(repeated), "and C has not answered it");
     }
 
     /** With none left that all answered and that the log would take, what the log has is what is said. */
@@ -1367,11 +1490,11 @@ class DirectKeepersTest {
         send(A);
         mute.addAll(List.of(B, C));
         restart(C); // the log takes nothing that names its earlier run
-        for (int i = 2; i <= 5; i++) {
+        for (int i = 2; i <= 4; i++) {
             assertEquals(i, tickOf(later(A)));
         }
         var repeated = later(A);
-        assertEquals(5, tickOf(repeated));
+        assertEquals(4, tickOf(repeated), "with the one that names the earlier run, the other has four");
         assertEquals(Set.of(B, C), targets(repeated));
     }
 
@@ -1386,19 +1509,29 @@ class DirectKeepersTest {
         assertEquals(List.of(), later(A));
     }
 
+    /**
+     * All are silent and each is tried in turn. Where one of the two that are chosen is full, the newest backup that
+     * names exactly those two is sent again: not a newer one that names another pair, and no new one. A repeat is not
+     * due before the interval, also when a keeper of the last backup has left the view.
+     */
     @Test
-    void oneKeeperWithRoomIsNotEnoughWhereTwoAreAskedFor() {
+    void aFullKeeperIsSentAgainTheNewestThatNamesItAndThisPartner() {
         start(B, C, D);
         var k = ranked(B, C, D);
+        var a = node(A);
         mute.addAll(k);
         send(A);
         for (int i = 0; i < 4; i++) {
-            later(A); // the three pairs in turn, until two of the keepers have four
+            later(A); // the third is in the third backup, and the first two are in the fifth
         }
-        assertEquals(List.of(4, 4, 2), k.stream().map(m -> node(A).backups.outstanding(m, maps)).toList());
+        assertEquals(List.of(4, 4, 2), k.stream().map(m -> a.backups.outstanding(m, maps)).toList());
+        view.remove(k.get(1));
+        assertFalse(a.backups.due(RUN_A, maps, view), "what would go is a repeat");
+        view.add(k.get(1));
         var next = later(A);
-        assertEquals(5, tickOf(next), "the newest again");
-        assertEquals(Set.of(k.get(0), k.get(1)), targets(next), "not a new one to the third alone");
+        assertEquals(Set.of(k.get(0), k.get(2)), targets(next), "the one that was sent something longest ago");
+        assertEquals(3, tickOf(next), "the newest that names these two");
+        assertEquals(Optional.empty(), a.backups.own(RUN_A, 6));
     }
 
     @Test
@@ -1418,12 +1551,9 @@ class DirectKeepersTest {
         assertTrue(a.backups.silent(C, maps));
     }
 
-    /**
-     * A stall that the bound leaves: a keeper that joins only once the one that answers is full changes nothing, until
-     * the log puts the silent one out.
-     */
+    /** A keeper that joins once the one that answers is full makes a pair that has no backup yet, and it gets one. */
     @Test
-    void aThirdMemberThatJoinsOnlyWhenTheAnsweringKeeperIsFullRestoresNothing() {
+    void aThirdMemberThatJoinsWhenTheAnsweringKeeperIsFullGetsTheNextBackupWithIt() {
         start(B, C);
         mute.add(C);
         send(A);
@@ -1431,16 +1561,16 @@ class DirectKeepersTest {
             later(A);
         }
         join(D);
-        var repeated = later(A);
-        assertEquals(4, tickOf(repeated));
-        assertEquals(Set.of(C), targets(repeated), "the third has room, and one is not enough");
-        evict(C);
-        assertEquals(Set.of(B, D), targets(later(A)));
+        var next = later(A);
+        assertEquals(Set.of(B, D), targets(next));
+        assertTrue(tickOf(next) > 4);
+        submit(A);
+        assertEquals(tickOf(next), maps.ownership().confirmed(A, RUN_A).orElseThrow().tick());
     }
 
-    /** The same with a third that was out of view for a while; here it ends when the silent keeper answers. */
+    /** The same with a third that was out of view for a while. */
     @Test
-    void aThirdMemberThatIsSeenAgainOnlyWhenTheAnsweringKeeperIsFullRestoresNothing() {
+    void aThirdMemberThatIsSeenAgainWhenTheAnsweringKeeperIsFullGetsTheNextBackupWithIt() {
         start(B, C, D);
         view.remove(D);
         mute.add(C);
@@ -1449,13 +1579,11 @@ class DirectKeepersTest {
             later(A); // out of view for six intervals
         }
         view.add(D);
-        var repeated = later(A);
-        assertEquals(4, tickOf(repeated));
-        assertEquals(Set.of(C), targets(repeated));
-        mute.remove(C);
-        later(A);
+        var next = later(A);
+        assertEquals(Set.of(B, D), targets(next));
+        assertTrue(tickOf(next) > 4);
         submit(A);
-        assertEquals(4, maps.ownership().confirmed(A, RUN_A).orElseThrow().tick());
+        assertEquals(tickOf(next), maps.ownership().confirmed(A, RUN_A).orElseThrow().tick());
     }
 
     // Messages.
