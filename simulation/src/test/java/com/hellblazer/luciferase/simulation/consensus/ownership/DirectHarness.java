@@ -243,13 +243,22 @@ public final class DirectHarness {
     // Entities.
 
     public void born(UUID region, String id, String content) {
-        var node = host(region);
+        born(hostIndex(region), region, id, content);
+    }
+
+    /** Born at this node, whatever the log has as the region's host. */
+    void born(int i, UUID region, String id, String content) {
+        var node = nodes.get(i);
         node.handovers.born(region, id, node.maps);
         node.store(region).put(id, state(content));
     }
 
     public RegionHandovers.Removed remove(UUID region, String id) {
-        var node = host(region);
+        return remove(hostIndex(region), region, id);
+    }
+
+    RegionHandovers.Removed remove(int i, UUID region, String id) {
+        var node = nodes.get(i);
         var removed = node.handovers.remove(region, id, node.maps);
         if (removed.removed()) {
             node.store(region).remove(id);
@@ -259,7 +268,11 @@ public final class DirectHarness {
 
     /** The node that has the region takes the entity out of its store and hands it over, if it may. */
     public RegionHandovers.Departure handOver(UUID region, String id, UUID to) {
-        var node = host(region);
+        return handOver(hostIndex(region), region, id, to);
+    }
+
+    RegionHandovers.Departure handOver(int i, UUID region, String id, UUID to) {
+        var node = nodes.get(i);
         var state = node.store(region).get(id);
         var departure = node.handovers.handOver(region, id, state, to, node.maps);
         if (departure.handover() != null) {
@@ -269,7 +282,11 @@ public final class DirectHarness {
     }
 
     public Optional<RegionHandovers.Refused> mayHandOver(UUID region, String id, UUID to) {
-        var node = host(region);
+        return mayHandOver(hostIndex(region), region, id, to);
+    }
+
+    Optional<RegionHandovers.Refused> mayHandOver(int i, UUID region, String id, UUID to) {
+        var node = nodes.get(i);
         return node.handovers.mayHandOver(region, id, node.store(region).get(id), to, node.maps);
     }
 
@@ -279,7 +296,7 @@ public final class DirectHarness {
         var sum = 0L;
         for (int r = 0; r < regions(); r++) {
             for (var owed : node.handovers.records(region(r)).owed().entrySet()) {
-                if (!head.placement().hosting(owed.getValue().to()).orElseThrow().isStopped()) {
+                if (!node.maps.placement().hosting(owed.getValue().to()).orElseThrow().isStopped()) {
                     sum += OwnershipCodec.sizeOf(owed.getKey(), owed.getValue());
                 }
             }
@@ -637,6 +654,41 @@ public final class DirectHarness {
         var result = say(pending.node(), items);
         assertEquals(List.of(), result.regionsSkipped(), "the log takes it");
         return result;
+    }
+
+    /**
+     * Submits the confirmation that the node's {@link DirectBackups} has ready, if the log does not have it. The backup
+     * that it confirmed, if the log took it. Nobody reads the log here.
+     */
+    Optional<Backup> submitConfirmation(int i) {
+        var node = nodes.get(i);
+        var confirmed = node.backups.confirmed(node.run);
+        var name = confirmed.name();
+        if (name == null || head.ownership().confirmed(node.self, node.run).equals(Optional.of(name))) {
+            return Optional.empty();
+        }
+        var backup = node.own.get(new BaseName(node.self, node.run, name));
+        var arrivals = backup.regions()
+                             .stream()
+                             .filter(r -> node.maps.placement().hosting(r.region()).orElseThrow().awaited() != null)
+                             .map(r -> new RegionArrival(r.region(), r.epoch(), name.tick()))
+                             .toList();
+        say(i, new RegionItems(name, confirmed.keepers(), arrivals, null, List.of()));
+        return head.ownership().confirmed(node.self, node.run).equals(Optional.of(name)) ? Optional.of(backup)
+                                                                                        : Optional.empty();
+    }
+
+    /** Puts the node out, if two others are there to call it silent. */
+    boolean tryEvict(int dead) {
+        var self = nodes.get(dead).self;
+        var witnesses = nodes.stream()
+                             .filter(n -> n != nodes.get(dead) && head.ownership().isCurrent(n.self, n.run))
+                             .count();
+        if (witnesses < 2 || !head.ownership().isCurrent(self, nodes.get(dead).run)) {
+            return false;
+        }
+        evict(dead);
+        return true;
     }
 
     private ApplyResult say(int i, RegionItems items) {
