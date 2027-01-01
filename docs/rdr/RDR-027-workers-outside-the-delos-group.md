@@ -1045,6 +1045,9 @@ Keepers protect a worker's running state.
    a single region. Refuse an invalid holder set, a stopped region,
    a missing host run or a takeover still awaiting the new host's
    confirmed image. This last condition is stricter than the cut model.
+
+   **Lost region, direction decided 2027-01-01.** A future save may record a stopped region as lost and omit its state when nobody has its base. Until the design specifies who may declare permanent loss, how to handle outstanding deliveries to that region and what a load restores, a stopped region still prevents a save. Neither a timeout nor a Stop establishes permanent loss.
+
 2. Each host freezes its part or refuses while applying the mark.
    Persist and retry the same part to both holders. Bind it to the
    incarnation, mark, assignments, epochs and original host run.
@@ -1165,14 +1168,7 @@ identifiers have no time order. Report unreachable nodes, missing or
 gapped lists, conflicting results and complete marks without usable
 files. Never describe a partial scan as establishing the latest save.
 
-**Operator choice.** Today `prepare` warns about a newer save. The
-proposal requires an explicit older mark recorded in the plan for
-historical recovery or fallback when a newer complete mark lacks files.
-RDR-025 at `35eb2bb18` extends this to scans that cannot exclude a
-newer mark. Require an explicit choice for an unreachable node, a gap
-after the newest candidate or an unlisted folder, even if every listed
-node replies. Report missing roster members too.
-That change to refusal by default needs owner review. Restart remains operator-controlled. Handling lost lists,
+**Operator choice, decided 2027-01-01.** On the path through the log, `prepare` still warns about a newer save. The decision is to refuse by default if a newer complete save exists or discovery cannot exclude one. This includes an unreachable potential holder, a gap in a node’s list after the newest candidate or an unlisted save folder. Report missing roster members even if every listed node replies. To proceed with an older save, the operator must name the verified mark in the restart plan. This includes fallback when files of a newer complete mark are missing. An explicit choice cannot waive verification or resolve conflicting evidence. This change is not yet implemented. Restart remains operator-controlled. Handling lost lists,
 bounding their growth and proving roster completeness after changes
 of membership remain open. Report exhausted space and keep undecided
 files. A newer log entry alone cannot authorize their removal.
@@ -1642,8 +1638,7 @@ loads, verify that takeover during filling restores the saved state
 and that the log order determines which reports are required.
 If a required base is missing, block dependent recovery and follow the
 search and Stop procedure in step 3. No destructive remedy is authorized.
-Resolve permanent loss policy before implementing any such remedy. Keep the operator choice
-on older saves open until the owner rules on it.
+Before implementing any such remedy, specify the permanent loss declaration and the treatment of outstanding deliveries and verify recovery from the resulting save. Apply the operator choice above to older saves.
 
 Node integration requires the matching recovery rules in RDR-025. The separate
 machine crossing test remains a merge requirement. Enable distributed
