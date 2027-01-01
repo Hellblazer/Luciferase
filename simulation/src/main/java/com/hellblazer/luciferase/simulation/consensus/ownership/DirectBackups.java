@@ -41,14 +41,15 @@ import java.util.stream.Stream;
  * the same. The same backup so serves for the later runs of its keepers, and nothing goes while the only answer that is
  * of no use yet names a run that this node's maps do not have: it is behind the log then.
  * <p>
- * The sender applies this bound: it is on what is sent and not yet confirmed. Once the keeper has applied the log as far
- * as the sender has, it so holds at most, beside those that a base of the maps names, the confirmed backup of a run,
- * {@link #UNCONFIRMED} more, and one for each further member that it was paired with: with n other members, n + 3 in all
- * for n of two or more, and five with one. It does not matter how often a member starts again or opens a run, nor how far
- * the sender is behind the log. A keeper that is behind the log itself holds in addition those that were confirmed since,
- * about one a second: it drops none before its own maps show a newer one confirmed. Where the log at times had only one
- * other member with an open run, it is one more. n counts every member that there was since the last confirmation. A
- * keeper bounds only what comes of a run that its maps do not have yet.
+ * The sender applies this bound: it is on what is sent and not yet confirmed. Of each run of the sender's that its maps
+ * have or still name, a keeper that has applied the log as far as the sender has so holds at most, beside those that a
+ * base of the maps names, the confirmed backup, {@link #UNCONFIRMED} more, and one for each further member that it was
+ * paired with: with n other members, n + 3 for n of two or more, and five with one. An earlier run that the maps still
+ * name adds its own to those of the open run. It does not matter how often a keeper starts again or opens a run, nor
+ * how far the sender is behind the log. A keeper that is behind the log itself holds in addition those that were
+ * confirmed since, about one a second: it drops none before its own maps show a newer one confirmed. Where the log at
+ * times had only one other member with an open run, it is one more. n counts every member that there was since the last
+ * confirmation. A keeper bounds only what comes of a run that its maps do not have yet.
  * The node holds a copy of each of its own that is not confirmed: with n other members and two keepers wanted all the
  * time, at most n(n + 2) / 2 of them beside the confirmed one; where at times only one was wanted, n(n + 7) / 2.
  * <p>
@@ -65,8 +66,8 @@ public final class DirectBackups {
     static final int ONE_CALL = 4 * 1024 * 1024;
 
     /**
-     * So many backups that a keeper was sent and that are not confirmed, and it gets a new one only with a partner with
-     * which it has none of them.
+     * So many backups that a keeper was sent and that are not confirmed, and it gets a new one only if none of them went
+     * to exactly the keepers that the new one names.
      */
     static final int UNCONFIRMED = 4;
 
@@ -338,7 +339,8 @@ public final class DirectBackups {
      * A member says that it keeps a backup of this node's. It counts in the run that it says, and not if that run is
      * over here. Any such answer ends the member's silence. Runs are random values, so a higher one is not a newer one.
      * One that the maps do not have yet is newer than the one that they have open, since they forget no closed run: an
-     * answer in the open run does not replace one in such a run.
+     * answer in the open run does not replace one in such a run. Of two runs that the maps do not have yet, the answer
+     * that comes last counts; if that is the older one, the backup goes again once the maps have caught up.
      */
     public void kept(Digest from, BackupKept message, OwnershipMaps maps) {
         if (run == null || run != message.run() || maps.ownership().isClosed(from, message.keeperRun())) {
@@ -350,7 +352,7 @@ public final class DirectBackups {
             return;
         }
         var earlier = backup.answered().get(from);
-        if (earlier != null && !maps.ownership().isClosed(from, earlier) && !maps.ownership().isCurrent(from, earlier)
+        if (earlier != null && !maps.ownership().isClosed(from, earlier)
             && maps.ownership().isCurrent(from, message.keeperRun())) {
             return; // a late one: the maps do not have the run of the earlier answer yet, so it is the newer run
         }
