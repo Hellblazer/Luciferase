@@ -4,6 +4,7 @@ package com.hellblazer.luciferase.lucien.collision;
 import com.hellblazer.luciferase.lucien.BoxTree;
 
 import java.util.function.IntConsumer;
+import java.util.function.IntPredicate;
 import java.util.function.IntToDoubleFunction;
 
 /**
@@ -59,6 +60,23 @@ final class Boxes {
             }
             return true;
         });
+    }
+
+    /**
+     * Whether some box that meets or touches the box from {@code from} to {@code to} passes {@code test}. No box is tried
+     * after the first that does.
+     */
+    boolean any(double[] from, double[] to, IntPredicate test) {
+        if (tree == null) {
+            for (var i = 0; i < low.length; i++) {
+                if (meets(i, from, to) && test.test(i)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+        return !tree.visit((float) from[0], (float) from[1], (float) from[2], (float) to[0], (float) to[1],
+                           (float) to[2], i -> !(meets(i, from, to) && test.test(i)));
     }
 
     private boolean meets(int i, double[] from, double[] to) {

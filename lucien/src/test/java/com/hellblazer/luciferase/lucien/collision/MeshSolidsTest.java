@@ -663,15 +663,45 @@ class MeshSolidsTest {
 
     /**
      * A sphere whose angles are worked out in float does not close at its seam, and resting near the origin it is not
-     * matched there. Bodies of a few of its triangles are then placed against one of tens of thousands of pieces, and
-     * each place asked about looks at most of them. That is counted against the budget, so the build ends.
+     * matched there. Bodies of a few of its triangles are then placed against one of tens of thousands of pieces. Looking
+     * for the piece a place lies on ends at the first, and the build ends: run without either that or the charge for what
+     * is looked at, it did not in minutes, or was over the budget.
      */
     @ParameterizedTest
     @ValueSource(floats = { 1, 5 })
-    void placingOneBodyAgainstAnotherIsChargedForWhatItLooksAt(float bottom) {
+    void aFloatSphereOpenAtItsSeamIsBuiltWithinItsBudget(float bottom) {
         var solids = MeshSolids.of(floatSphere(48, 64, 1, bottom));
-        assertThat(solids.fallback()).isEqualTo(MeshSolids.Fallback.OVER_BUDGET);
-        assertThat(solids.solids()).isZero();
+        assertThat(solids.fallback()).isEqualTo(MeshSolids.Fallback.NONE);
+        assertThat(solids.solids()).isEqualTo(1);
+    }
+
+    /**
+     * Whether a body comes within reach of a place is asked while building, for one body against another, and what it
+     * costs is the triangles measured. The first within reach ends the search.
+     */
+    @Test
+    void askingWhetherABodyIsWithinReachIsChargedForEachTriangleMeasured() {
+        var sides = 100;
+        var vertices = new double[sides + 2][];
+        vertices[sides] = new double[] { 0, 1, 0 }; // the apex
+        vertices[sides + 1] = new double[3];
+        var faces = new int[2 * sides][];
+        for (var i = 0; i < sides; i++) {
+            var turn = 2 * Math.PI * i / sides;
+            vertices[i] = new double[] { (float) Math.cos(turn), 0, (float) Math.sin(turn) };
+            faces[2 * i] = new int[] { sides, (i + 1) % sides, i };
+            faces[2 * i + 1] = new int[] { sides + 1, i, (i + 1) % sides };
+        }
+        var cone = new Cells(vertices, faces, Budget.forTriangles(faces.length), false).bodies.get(0);
+
+        var on = Budget.forTriangles(faces.length);
+        assertThat(cone.within(new double[] { 0, 1, 0 }, 1e-6, on)).isTrue();
+        assertThat(on.steps()).isEqualTo(1);
+
+        // on the axis, in the box of every side and on none of them
+        var off = Budget.forTriangles(faces.length);
+        assertThat(cone.within(new double[] { 0, .5, 0 }, 1e-6, off)).isFalse();
+        assertThat(off.steps()).isEqualTo(sides);
     }
 
     /** A sphere resting on {@code y = bottom}, angles and sines taken in float as graphics code takes them. */

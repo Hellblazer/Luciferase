@@ -725,14 +725,19 @@ final class Body {
         boxes().meeting(from, to, each);
     }
 
-    /** Whether the surface comes within {@code reach} of p; {@code budget} is charged for each triangle measured. */
+    /**
+     * Whether the surface comes within {@code reach} of p. The first triangle that does ends the search, and
+     * {@code budget} is charged for each one measured.
+     */
     boolean within(double[] p, double reach, Budget budget) {
         var q = new double[3];
-        return boxes().nearest(p, reach, j -> {
+        var from = new double[] { p[0] - reach, p[1] - reach, p[2] - reach };
+        var to = new double[] { p[0] + reach, p[1] + reach, p[2] + reach };
+        return boxes().any(from, to, j -> {
             budget.step();
             Tris.closest(p, surface[j], q);
-            return Math.sqrt(Tris.distance2(p, q));
-        }) >= 0;
+            return Math.sqrt(Tris.distance2(p, q)) <= reach;
+        });
     }
 
     /** The region a point off the surface is in. */
