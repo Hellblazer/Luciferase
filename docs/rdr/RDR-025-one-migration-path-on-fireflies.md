@@ -2629,6 +2629,22 @@ entity over while the next region has no confirmed backup, as it does for a
 stopped one. The entity waits at the boundary, at the latest at L beyond it
 ("The entity between proposal and decision").
 
+*When a region's backup counts as confirmed.* If the log records the
+confirmation of a backup and the regions in it in separate entries, a region's
+backup counts as confirmed only once both have been applied: the confirmation,
+and the entry that says that the region is in that backup (the region's
+arrival). This holds for the first confirmation of a region, for its base, and
+for who owes no report. It holds as well where an entity's arrival in the region
+has to be confirmed: before its sender may forget it, and before it may cross
+again. While a region still waits, the confirmation alone changes none of this.
+It is no new condition for running a region that was taken over with a kept
+backup. Once its host has the copy and the reports and the other conditions for
+running hold, that region may run and accept entities before its own arrival.
+Until that arrival the senders keep what they sent, because if the host fails
+before it, the region starts from the kept backup again. Births, deaths and
+other changes in the region itself since the kept backup are then lost, as after
+any crash.
+
 *During a load* it is different. A region that is to be filled has no confirmed
 backup yet and still has entities, those of the save. If it is taken over before
 its first confirmation, its new host fills it from the save again and does not
@@ -7341,7 +7357,7 @@ that never runs them.
 The model's author checked the two orders of the opening and the item: complete
 without a fault in 224,812 distinct states, with any delay in reading the log
 and at most two takeovers, one opening and three confirmations
-(`never-opened.md`, `2697a9e0`). Two nodes run the region if the absent node
+(`never-opened.md`, `3c3007c5`). Two nodes run the region if the absent node
 goes by the seed. An accepted entity's region goes to another node if the
 opening gives back what was given away, or if the log checks neither the run
 nor the epoch. The model has one such region and one entity. The condition on
@@ -7798,3 +7814,13 @@ because the owner decides on them.
   checks, the effect, the absent node opening before, after and between
   batches, what the model shows, and the increments that build it. No code
   changes with it.
+- 2026-12-31: Amended, with the owner's approval of that day, to say when a
+  region's backup counts as confirmed: once both the confirmation and the
+  region's arrival in that backup are applied. The same paragraph is in
+  RDR-027. A region taken over with a kept backup may run before its own
+  arrival, as before. A reviewer's 84,000 random courses of the pure logic,
+  with the confirmation and the arrival as separate entries, show no fault,
+  and show one when a sender forgets, an entity crosses again or a region
+  without a backup runs on the confirmation alone. The page on a node that
+  never opens a run is cited by the sum of its corrected text, in which one
+  line on the cost changed. No code changes with it.

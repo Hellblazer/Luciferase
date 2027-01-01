@@ -137,7 +137,7 @@ message KeeperRecord {
 // The host waits for the region's state from `run` of `from`. `held`: that run is closed, and the state is in
 // `backup`; without one the host goes on from what the maps hold. In a direct world (format 7) a wait is either
 // `no_backup`, with nothing else: the region was seeded and no confirmed backup has it yet; or held, with a backup and
-// its keepers.
+// its keepers. What a stopped region keeps of its wait is written the same way (`HostingRecord.stopped`).
 message RegionWaitRecord {
     MemberDigest from = 1;
     fixed64 run = 2;
@@ -147,12 +147,14 @@ message RegionWaitRecord {
     BackupRecord backup = 6;
     repeated KeeperRecord keepers = 7;      // format 7: who keeps `backup`
     bool no_backup = 8;                     // format 7
+    repeated BubbleId without = 9;          // format 7: regions that owe no report to this one, in identifier order
 }
 
 message HostingRecord {
     SourceRun run = 1;                      // empty: the host has not opened a run
     uint64 epoch = 2;
     RegionWaitRecord awaited = 3;
+    RegionWaitRecord stopped = 4;           // format 7: the region is stopped, on this backup
 }
 
 message RegionEpoch {
@@ -195,12 +197,52 @@ message TakeoverRecord {
     repeated OwedState states = 6;
 }
 
+// A backup of a run by its name.
+message BaseNameRecord {
+    MemberDigest node = 1;
+    fixed64 run = 2;
+    BackupRecord backup = 3;
+}
+
+// A node that has no copy of a backup, in the run in which it said so.
+message AnswerRecord {
+    MemberDigest node = 1;
+    fixed64 run = 2;
+}
+
+// Format 7: the host of the region asks for it to be stopped.
+message RegionStopRecord {
+    BubbleId region = 1;
+    uint64 epoch = 2;
+    BaseNameRecord base = 3;
+    repeated AnswerRecord answered = 4;     // in node order, each node once
+}
+
+// Format 7: the operator has a stopped region started again.
+message RegionRestartRecord {
+    BubbleId region = 1;
+    uint64 epoch = 2;
+    BaseNameRecord base = 3;
+    MemberDigest target = 4;
+}
+
+// Format 7: on the operator's command a region of a node that never opened a run goes to another node.
+message UnopenedTakeoverRecord {
+    BubbleId region = 1;
+    MemberDigest absent = 2;
+    uint64 epoch = 3;
+    MemberDigest target = 4;
+}
+
 message RegionItemsRecord {
     BackupRecord confirmed = 1;
     repeated RegionEpoch arrivals = 2;
     RegionMoveRecord move = 3;
     repeated TakeoverRecord takeovers = 4;
     repeated KeeperRecord keepers = 5;      // format 7: who keeps `confirmed`
+    repeated RegionStopRecord stops = 6;    // format 7
+    repeated RegionRestartRecord restarts = 7;  // format 7
+    repeated UnopenedTakeoverRecord unopened = 8;   // format 7
 }
 
 message ConfirmedBackup {

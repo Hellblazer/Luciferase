@@ -113,11 +113,14 @@ public record ApplyResult(Status status, List<Moved> moved, List<Removed> remove
     }
 
     public enum RegionSkipReason {
-        /** The region is not hosted by the sender's run at that epoch. */
+        /**
+         * The region is not hosted by the sender's run at that epoch. Of an {@link UnopenedTakeover}: it is not placed on
+         * the node that the item names, at that epoch.
+         */
         NOT_HOST,
         /** The sender still waits for the region's state. */
         AWAITED,
-        /** No wait of that epoch: it has ended. */
+        /** No wait of that epoch: it has ended. Of a stop, also a wait for a first backup, which is not one to stop on. */
         NOT_AWAITED,
         /** The receiving node's run is not open, or it has the padding mark. */
         TARGET_NOT_OPEN,
@@ -127,7 +130,7 @@ public record ApplyResult(Status status, List<Moved> moved, List<Removed> remove
         RUN_OPEN,
         /** The run has other regions than the takeover names, or there is nothing left of it to take over. */
         OTHER_REGIONS,
-        /** The run called a newer backup confirmed. */
+        /** The run called a newer backup confirmed. A takeover of a direct world that names none counts as older. */
         OLD_BACKUP,
         /**
          * A confirmation of a direct world that does not name the keepers that the maps ask for: two other nodes with an
@@ -136,7 +139,10 @@ public record ApplyResult(Status status, List<Moved> moved, List<Removed> remove
         KEEPERS,
         /** A confirmation of a direct world that names a keeper in a run that is not the keeper's open one. */
         KEEPER_RUN,
-        /** An arrival of a direct world whose backup, or a later one of the run, the log has not confirmed. */
+        /**
+         * An arrival of a direct world whose backup, or a later one of the run, the log has not confirmed; or a takeover
+         * of a direct world that names a backup that the log has not confirmed for the run.
+         */
         NOT_CONFIRMED,
         /**
          * A save in a world that has none, a direct world. Of a {@link Batch.Mark#SAVE} or {@link Batch.Mark#STOP} mark
@@ -145,13 +151,26 @@ public record ApplyResult(Status status, List<Moved> moved, List<Removed> remove
          */
         NO_SAVE,
         /** The world is being loaded: until it is, a region changes hands by a takeover only. */
-        LOADING
+        LOADING,
+        /** A stop or a restart names another backup than the one that the region waits for or was stopped on. */
+        OTHER_BASE,
+        /** A stop while the run in which a keeper of the backup confirmed it is open: that keeper has it. */
+        KEEPER_OPEN,
+        /** A stop that does not say of every other node with an open run that it has no copy. */
+        UNANSWERED,
+        /** A restart of a region that is not stopped at the epoch that it names. */
+        NOT_STOPPED,
+        /**
+         * An {@link UnopenedTakeover} of a region that has a run, so its host has opened one since, or that is stopped.
+         */
+        NOT_UNOPENED
     }
 
     /**
      * @param what the item, a {@link RegionMove}, a {@link RegionArrival}, a {@link Takeover}, a {@link Correction}; in
-     *             a direct world also the {@link Confirmation}, the {@link Batch.Mark} whose save is refused, or the
-     *             {@code Digest} of the save to load
+     *             a direct world also the {@link Confirmation}, the {@link RegionStop}, the {@link RegionRestart}, the
+     *             {@link UnopenedTakeover}, the {@link Batch.Mark} whose save is refused, or the {@code Digest} of the
+     *             save to load
      */
     public record RegionSkipped(Object what, RegionSkipReason reason) {
     }

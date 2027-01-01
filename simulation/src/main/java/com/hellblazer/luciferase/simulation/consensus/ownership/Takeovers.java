@@ -27,7 +27,9 @@ import java.util.UUID;
  * because the entities that have crossed into its regions stand still until these have a new host.
  * <p>
  * A member that finds a run {@link #due} asks the others for their newest backup of it, waits a while for the answers and
- * passes {@link #of} to {@link SubmitRule}. Two takeovers of one run do no harm: the log skips the second.
+ * passes {@link #of} to {@link SubmitRule}. In a direct world there is nothing to ask before that: {@link #of} takes the
+ * backup from the maps. Two takeovers of one run do no harm: the log skips the second. A run of which only stopped
+ * regions are left is not due.
  */
 public final class Takeovers {
 
@@ -95,7 +97,9 @@ public final class Takeovers {
     }
 
     /**
-     * The takeover of {@code due}.
+     * The takeover of {@code due}. In a direct world it names the backup that the maps confirm for the run, if they
+     * confirm one, and nothing else of any backup: each region is started from the base that the maps keep for it, which
+     * its new host fetches by name.
      *
      * @param backup  the newest backup of that run that any member has, or null if none has one. One that is older than the
      *                last that the run called confirmed counts as none
@@ -115,6 +119,11 @@ public final class Takeovers {
         }
         var lost = placement.hostedBy(node, run);
         var shares = share(lost, maps, targets);
+        if (maps.kind() == WorldKind.DIRECT) {
+            return new Takeover(node, run, ownership.confirmed(node, run).orElse(null),
+                                lost.stream().map(r -> new Takeover.Taken(r, shares.get(r), false)).toList(), List.of(),
+                                List.of());
+        }
         var arrived = new HashSet<UUID>();
         var corrections = new ArrayList<Correction>();
         var states = new ArrayList<Takeover.Owed>();
@@ -166,7 +175,8 @@ public final class Takeovers {
         targets.forEach(t -> load.put(t, 0));
         placement.entries()
                  .stream()
-                 .filter(e -> !given.contains(e.bubble()))
+                 .filter(e -> !given.contains(e.bubble())
+                              && !placement.hosting(e.bubble()).orElseThrow().isStopped())
                  .forEach(e -> load.computeIfPresent(e.node(), (n, l) -> l + 1));
         var piece = new TreeMap<Digest, Integer>(OwnershipMap.NODE_ORDER);
         load.keySet().forEach(t -> piece.put(t, 0));
