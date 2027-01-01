@@ -127,6 +127,25 @@ class RegionsToGiveTest {
         assertFalse(ask(R1, C), "it goes to B");
     }
 
+    /**
+     * A direct world's log refuses a move of a region, so a node is asked for none: its border would close and stay
+     * closed.
+     */
+    @Test
+    void noRegionIsGivenInADirectWorld() {
+        var direct = new DirectHarness(3, 1);
+        var source = direct.node(0);
+        var target = direct.node(1).self();
+        var view = Set.of(source.self(), target, direct.node(2).self());
+        var region = DirectHarness.region(0);
+        var given = new RegionsToGive(source.self());
+        long epoch = source.maps().placement().hosting(region).orElseThrow().epoch();
+        assertTrue(Takeovers.receivers(source.maps(), view).contains(target), "the target could have it");
+
+        assertFalse(given.ask(region, epoch, target, source.maps(), source.run(), TICK, view));
+        assertEquals(Set.of(), given.closed(), "the border stays open");
+    }
+
     @Test
     void regionsForOneNodeGoTogetherAndThoseForAnotherAfterThem() {
         ask(R1, B);
