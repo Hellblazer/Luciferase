@@ -664,8 +664,8 @@ class MeshSolidsTest {
     /**
      * A sphere whose angles are worked out in float does not close at its seam, and resting near the origin it is not
      * matched there. Bodies of a few of its triangles are then placed against one of tens of thousands of pieces. Looking
-     * for the piece a place lies on ends at the first, and the build ends: run without either that or the charge for what
-     * is looked at, it did not in minutes, or was over the budget.
+     * for the piece a place lies on ends at the first. Looking for the nearest instead, the build did not end in minutes,
+     * and with each triangle measured counted it was over its budget.
      */
     @ParameterizedTest
     @ValueSource(floats = { 1, 5 })
