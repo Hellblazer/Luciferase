@@ -280,7 +280,7 @@ public final class RegionStates {
         for (var region : maps.placement().hostedBy(self, run)) {
             var now = maps.placement().hosting(region).orElseThrow();
             var wait = now.awaited();
-            if (has(region, now) || !keptBackup(wait)) {
+            if (!keptBackup(wait)) {
                 continue;
             }
             named(wait).filter(b -> b.region(region, wait.epoch()).isEmpty())
@@ -310,7 +310,7 @@ public final class RegionStates {
     }
 
     private static boolean keptBackup(Hosting.Wait wait) {
-        return wait != null && wait.held() && !wait.isNoBackupYet();
+        return wait != null && wait.held();
     }
 
     /**

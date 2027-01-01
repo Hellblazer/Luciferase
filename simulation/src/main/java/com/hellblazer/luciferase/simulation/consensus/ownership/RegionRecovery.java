@@ -123,8 +123,7 @@ public final class RegionRecovery {
      */
     public void applied(ApplyResult result, OwnershipMaps maps, long run) {
         if (run != this.run) {
-            without.clear();
-            asked.clear();
+            without.clear(); // and what was asked goes below: no region of another run is among this one's
             this.run = run;
         }
         for (var skipped : result.regionsSkipped()) {
@@ -149,6 +148,6 @@ public final class RegionRecovery {
     /** The region's wait for a kept backup, or null. A stopped region waits for none. */
     private static Hosting.Wait waitOf(UUID region, OwnershipMaps maps) {
         var wait = maps.placement().hosting(region).map(Hosting::awaited).orElse(null);
-        return wait == null || !wait.held() || wait.isNoBackupYet() ? null : wait;
+        return wait == null || !wait.held() ? null : wait;
     }
 }

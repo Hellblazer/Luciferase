@@ -251,8 +251,8 @@ public final class RegionHandovers {
         }
     }
 
-    /** A report as it was first made, in its parts, and the epochs of the two regions then. */
-    private record Frozen(long fromEpoch, long epoch, List<Report> parts) {
+    /** A report as it was first made, in its parts, and the epoch then of the region that it is for. */
+    private record Frozen(long epoch, List<Report> parts) {
     }
 
     /**
@@ -376,10 +376,11 @@ public final class RegionHandovers {
                 .removeIf(e -> !e.getValue().complete()
                                && maps.placement().hosting(e.getKey()).orElseThrow().epoch() != e.getValue().fromEpoch);
         }
+        // A report that no longer counts goes, and is made anew where one is wanted. A region of this node's that gets
+        // another epoch has been dropped above: it does not get one and stay.
         frozen.entrySet().removeIf(e -> {
-            var reporting = regions.get(e.getKey().from());
             var to = e.getKey().to();
-            return reporting == null || reporting.epoch != e.getValue().fromEpoch() || !recovering(to, maps)
+            return !regions.containsKey(e.getKey().from()) || !recovering(to, maps)
                    || maps.placement().hosting(to).orElseThrow().epoch() != e.getValue().epoch();
         });
         var waiting = List.copyOf(early.values());
@@ -408,8 +409,7 @@ public final class RegionHandovers {
             var hosting = maps.placement().hosting(id).orElseThrow();
             var wait = hosting.awaited();
             if (regions.containsKey(id) || stopAsked.contains(id) && !leftOut.contains(Rule.WAITS_FOR_THE_ANSWER_TO_A_STOP)
-                || wait == null || !wait.held()
-                || wait.isNoBackupYet()) {
+                || wait == null || !wait.held()) {
                 continue;
             }
             var name = new BaseName(wait.from(), wait.run(), wait.backup());
@@ -450,17 +450,18 @@ public final class RegionHandovers {
      * @param reported whether a report of that region for this takeover is in
      */
     boolean mayStart(UUID region, OwnershipMaps maps, Predicate<UUID> reported) {
-        var held = waiting(region, maps);
+        var held = waiting(region);
         return held != null && held.fault == null
                && (leftOut.contains(Rule.WAITS_FOR_ALL_REPORTS) || unheard(held, maps, reported).isEmpty());
     }
 
-    /** The region if it is restored here and waits to be started, by these maps; else null. */
-    private Region waiting(UUID region, OwnershipMaps maps) {
+    /**
+     * The region if it is restored here and waits to be started; else null. {@link #applied} has dropped one that is
+     * stopped, gone or of another epoch, and one that is restored and not started still waits, by the maps too.
+     */
+    private Region waiting(UUID region) {
         var held = regions.get(region);
-        var hosting = maps.placement().hosting(region).orElse(null);
-        return held == null || held.restored == null || hosting == null || hosting.epoch() != held.epoch
-               || hosting.awaited() == null ? null : held;
+        return held == null || held.restored == null ? null : held;
     }
 
     /** The regions that owe the region a report, and have not. */
@@ -480,7 +481,7 @@ public final class RegionHandovers {
      * what this node knows of why. Empty for any other region.
      */
     public List<MissingReport> missingReports(UUID region, OwnershipMaps maps) {
-        var held = waiting(region, maps);
+        var held = waiting(region);
         if (held == null) {
             return List.of();
         }
@@ -629,7 +630,7 @@ public final class RegionHandovers {
         return maps.placement()
                    .hosting(region)
                    .map(Hosting::awaited)
-                   .filter(wait -> wait.held() && !wait.isNoBackupYet())
+                   .filter(Hosting.Wait::held)
                    .isPresent();
     }
 
@@ -676,13 +677,13 @@ public final class RegionHandovers {
         var epoch = maps.placement().hosting(to).orElseThrow().epoch();
         var key = new Reporting(region.id, to);
         var made = frozen.get(key);
-        if (made == null || made.fromEpoch() != region.epoch || made.epoch() != epoch) {
+        if (made == null) {
             var arrivals = region.accepted.entrySet()
                                           .stream()
                                           .filter(e -> e.getValue().from().equals(to))
                                           .map(e -> arrived(region, e.getKey(), stateOf))
                                           .toList();
-            made = new Frozen(region.epoch, epoch, parts(new Report(region.id, run, region.epoch, to, epoch, 0, 1,
+            made = new Frozen(epoch, parts(new Report(region.id, run, region.epoch, to, epoch, 0, 1,
                                                                     arrivals,
                                                                     new TreeSet<>(region.accepted.keySet()))));
             frozen.put(key, made);
@@ -700,12 +701,8 @@ public final class RegionHandovers {
         if (!Long.valueOf(crossing.number()).equals(region.numbers.get(id))) {
             return new Report.Arrived(crossing, false, null, region.died.contains(id));
         }
-        var state = region.restored == null ? stateOf.apply(region.id, id)
-                                            : region.restored.stream()
-                                                             .filter(e -> e.entityId().equals(id))
-                                                             .map(RegionState.Resident::state)
-                                                             .findFirst()
-                                                             .orElse(null);
+        // A region that is restored and not started gets nothing, so all that it accepted is in its base.
+        var state = stateOf.apply(region.id, id);
         if (state == null) {
             throw new IllegalStateException(id + " is in the lists of " + region.id + " and not in its store");
         }
@@ -819,6 +816,15 @@ public final class RegionHandovers {
     Set<UUID> reportersHeld(UUID region) {
         var come = reported.get(region);
         return come == null ? Set.of() : Set.copyOf(come.from().keySet());
+    }
+
+    /** The regions for which a report of this region is kept, as it was made. */
+    Set<UUID> reportsKept(UUID from) {
+        return frozen.keySet()
+                     .stream()
+                     .filter(k -> k.from().equals(from))
+                     .map(Reporting::to)
+                     .collect(Collectors.toSet());
     }
 
     /** The restored regions that will not be started, and why. */

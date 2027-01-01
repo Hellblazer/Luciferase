@@ -564,6 +564,57 @@ class DirectRecoveryTest {
         assertTrue(ask(h).isPresent());
     }
 
+    /**
+     * The node does not read the entry that takes the stop by itself, but only what came of it and of the operator's
+     * restart on this same node. The request is over, and does not keep the region from being restored.
+     */
+    @Test
+    void aRequestIsOverWhenItsRegionIsReadToBeAtAnotherEpoch() {
+        var h = withTheKeepersGone();
+        says(h, 0);
+        says(h, 5);
+        assertEquals(List.of(), h.submit(2, ask(h).orElseThrow()).regionsSkipped());
+        var stopped = h.head().placement().hosting(B).orElseThrow();
+        var again = new RegionRestart(B, stopped.epoch(), h.head().base(B).orElseThrow().backup(), h.node(2).self());
+        assertEquals(List.of(), h.submit(2, again).regionsSkipped());
+
+        h.checkpoint(2);
+
+        assertEquals(Set.of(), h.node(2).recovery().asked());
+    }
+
+    /** A node whose run is over restores nothing, also what it has fetched and what the maps still place on it. */
+    @Test
+    void aNodeWhoseRunIsOverRestoresNothing() {
+        var h = new DirectHarness(5, 1);
+        h.backupAll();
+        h.evict(1);
+        h.takeOver(1, 2);
+        h.readAll();
+        h.fetch(2, B);
+        var node = h.node(2);
+        var wait = hosting(h, B).awaited();
+        var backup = node.states().fetched(new BaseName(wait.from(), wait.run(), wait.backup()));
+        assertTrue(backup.isPresent());
+        h.evict(2);
+        h.readAll();
+
+        assertEquals(List.of(), node.handovers().restore(node.maps(), name -> backup, Set.of()));
+    }
+
+    /** What was said to a run of the node that is over is gone: the next run asks the others again. */
+    @Test
+    void whatWasSaidToARunThatIsOverIsGone() {
+        var h = withTheKeepersGone();
+        says(h, 0);
+        says(h, 5);
+        var node = h.node(2);
+
+        node.recovery().applied(ApplyResult.ignored(ApplyResult.Status.APPLIED), node.maps(), node.run() + 1);
+
+        assertEquals(Optional.empty(), ask(h));
+    }
+
     /** A request goes with its region: another node has it before the log has seen the request. */
     @Test
     void aRequestForARegionThatHasGoneToAnotherNodeIsOver() {
@@ -1013,6 +1064,34 @@ class DirectRecoveryTest {
         h.readAll();
         assertTrue(hosting(h, B).isStopped());
         assertEquals(List.of(), node.handovers().faults(), "the region has gone");
+        assertEquals(0, node.handovers().owedBytes(node.maps()));
+    }
+
+    /**
+     * The log takes a stop of a region that its host has restored, which no node asks for. The region goes, and what it
+     * owes is no longer the node's.
+     */
+    @Test
+    void whatARegionThatGoesOwesIsNoLongerTheNodes() {
+        var h = new DirectHarness(5, 1);
+        h.backupAll();
+        h.born(B, "g", "g");
+        go(h, B, "g", A);
+        h.confirm(h.backup(1, List.of(3, 4)));
+        h.readAll();
+        h.evict(1);
+        h.takeOver(1, 2);
+        h.readAll();
+        restoreB(h);
+        var node = h.node(2);
+        assertTrue(node.handovers().owedBytes(node.maps()) > 0);
+
+        h.evict(3);
+        h.evict(4);
+        h.readAll();
+        h.stop(B);
+        h.readAll();
+
         assertEquals(0, node.handovers().owedBytes(node.maps()));
     }
 

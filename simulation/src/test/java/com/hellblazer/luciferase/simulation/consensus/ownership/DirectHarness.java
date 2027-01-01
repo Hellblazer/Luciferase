@@ -242,6 +242,22 @@ public final class DirectHarness {
         return true;
     }
 
+    /**
+     * The node reads all entries, and its search for backups and its crossing logic are told only what the maps are after
+     * the last one, as on a node that takes a checkpoint.
+     */
+    void checkpoint(int i) {
+        var node = nodes.get(i);
+        while (node.read < log.size()) {
+            var result = node.maps.apply(OwnershipCodec.decode(log.get(node.read), WorldKind.DIRECT), node.read + 1);
+            node.read++;
+            node.states.applied(result, node.maps, node.run, r -> List.of(), new HandoverStates(node.self));
+        }
+        node.recovery.applied(ApplyResult.ignored(ApplyResult.Status.APPLIED), node.maps, node.run);
+        node.backups.applied(node.maps);
+        tellHandovers(node);
+    }
+
     private static void tellHandovers(Node node) {
         node.handovers.applied(node.maps, node.run, name -> Optional.ofNullable(node.own.get(name)));
     }

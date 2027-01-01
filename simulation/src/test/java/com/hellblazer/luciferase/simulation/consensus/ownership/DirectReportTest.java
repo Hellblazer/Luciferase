@@ -513,6 +513,104 @@ class DirectReportTest {
         assertEquals(Set.of(), held(h, 3));
     }
 
+    /** Made up: a node makes the parts of a report once, so that all of them say in how many they are. */
+    @Test
+    void partsThatDoNotAgreeOnTheirNumberMakeNoReport() {
+        var h = world();
+        fail(h, 1, 3);
+        reportAllBut(h, C);
+
+        craftFromC(h, 0, 2);
+        craftFromC(h, 1, 3);
+        assertFalse(mayStart(h));
+
+        craftFromC(h, 1, 2);
+        assertTrue(mayStart(h));
+    }
+
+    private static void craftFromC(DirectHarness h, int part, int parts) {
+        var node = h.node(3);
+        var from = h.head().placement().hosting(C).orElseThrow();
+        var to = h.head().placement().hosting(B).orElseThrow();
+        var report = new Report(C, h.host(C).run(), from.epoch(), B, to.epoch(), part, parts, List.of(), new TreeSet<>());
+        node.handovers().take(h.node(2).self(), new Reports(List.of(report)), node.maps());
+    }
+
+    /** Made up: a region makes no report for itself. */
+    @Test
+    void aRegionsReportForItselfIsNotTaken() {
+        var h = world();
+        h.born(B, "x", "born");
+        h.confirmed(1);
+        fail(h, 1, 3);
+        var node = h.node(3);
+        var epoch = h.head().placement().hosting(B).orElseThrow().epoch();
+        var report = new Report(B, node.run(), epoch, B, epoch, 0, 1, List.of(),
+                                new TreeSet<>(List.of(new Crossing("x", 1))));
+        node.handovers().take(node.self(), new Reports(List.of(report)), node.maps());
+        h.reportAll();
+
+        startB(h);
+
+        assertEquals(Set.of("x"), node.store(B).keySet());
+    }
+
+    /**
+     * A report is kept as it was made while it counts. It goes with the region that it is from and with the arrival of
+     * the region that it is for, and a region that is stopped and restored again here reports anew, under its new epoch.
+     */
+    @Test
+    void aReportThatNoLongerCountsIsMadeAnewOrNotKept() {
+        var h = new DirectHarness(7, 1);
+        h.backupAll();
+        var r = DirectHarness.region(0);
+        var q = DirectHarness.region(1);
+        h.confirm(h.backup(0, List.of(5, 6)));
+        h.readAll();
+        h.confirm(h.backup(1, List.of(2, 3)));
+        h.readAll();
+        h.evict(0);
+        h.takeOver(0, 4);
+        h.readAll();
+        h.fetch(4, r);
+        h.restore(4);
+        h.evict(1);
+        h.takeOver(1, 5);
+        h.readAll();
+        h.fetch(5, q);
+        h.restore(5);
+        var node = h.node(5);
+        assertFalse(reportsOf(node, q, r).isEmpty()); // made, and not sent
+        assertTrue(node.handovers().reportsKept(q).contains(r));
+
+        h.report(2); // while they live: their regions report for r
+        h.report(3);
+        h.evict(2);
+        h.evict(3);
+        h.readAll();
+        h.stop(q);
+        h.readAll();
+        assertEquals(Set.of(), node.handovers().reportsKept(q), "the region has gone");
+
+        h.startAgain(q, 5);
+        h.fetch(5, q);
+        assertEquals(List.of(q), h.restore(5));
+        var epoch = h.head().placement().hosting(q).orElseThrow().epoch();
+        var anew = reportsOf(node, q, r);
+        assertFalse(anew.isEmpty());
+        anew.forEach(report -> assertEquals(epoch, report.fromEpoch()));
+
+        h.reportAll();
+        assertTrue(h.tryStart(4, r));
+        h.confirm(h.backup(4, List.of(5, 6)));
+        h.readAll();
+        assertFalse(node.handovers().reportsKept(q).contains(r), "r has arrived");
+    }
+
+    private static List<Report> reportsOf(DirectHarness.Node node, UUID from, UUID to) {
+        return reportsIn(node.handovers().reports(node.maps(), (region, id) -> node.store(region).get(id)), from, to);
+    }
+
     // On whom a region waits.
 
     /** What the class logs as an error while the action runs. */

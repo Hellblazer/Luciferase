@@ -664,6 +664,44 @@ class DirectHandoversTest {
                    .orElseThrow();
     }
 
+    /**
+     * Node 0 owes a handover, keeps a report that it has made, has a summary that is ahead of the log and remembers what
+     * node 3 said of it. All of that is of its run, which ends.
+     */
+    @Test
+    void aNodeWhoseRunIsOverHoldsNothingOfIt() {
+        var h = new DirectHarness(5, 1);
+        h.backupAll();
+        var a = region(0);
+        var b = region(1);
+        var e = region(4);
+        h.born(a, "x", "one");
+        h.confirmed(0);
+        go(h, a, "x", b);
+        h.evict(4);
+        h.takeOver(4, 3);
+        h.readAll();
+        var node = h.node(0);
+        node.handovers().reports(node.maps(), (region, id) -> node.store(region).get(id));
+        var ofNode2 = h.head().base(region(2)).orElseThrow().backup();
+        var never = new BaseName(ofNode2.node(), ofNode2.run(), new BackupName(Long.MAX_VALUE, 0));
+        node.handovers().take(h.node(2).self(), summary(never, b, epoch(h, b), a, null), node.maps());
+        node.handovers().take(h.node(3).self(), new Summaries(List.of(), new TreeSet<>(Set.of(a))), node.maps());
+        assertTrue(node.handovers().owedBytes(node.maps()) > 0);
+        assertEquals(Set.of(e), node.handovers().reportsKept(a));
+        assertEquals(1, node.handovers().waiting());
+        assertEquals(Set.of(a), node.handovers().rememberedBy(h.node(3).self()));
+
+        h.evict(0);
+        h.readAll();
+
+        assertEquals(0, node.handovers().owedBytes(node.maps()));
+        assertEquals(Set.of(), node.handovers().reportsKept(a));
+        assertEquals(0, node.handovers().waiting());
+        assertEquals(Set.of(), node.handovers().rememberedBy(h.node(3).self()));
+        assertFalse(node.handovers().hasLists(a));
+    }
+
     @Test
     void aWaitingSummaryGoesWithTheEpochAndTheRunOfItsSender() {
         var h = world();
