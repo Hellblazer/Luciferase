@@ -178,6 +178,92 @@ class FarCornerTest {
     }
 
     /**
+     * With a corner far off, each face is allowed its own rounding where a line crosses it, and a gap has to be wider
+     * than the allowance of both the faces it lies between. Here the faces over the gap are at x = 16 and beyond, where a
+     * last place is twice what it is just under 16, where the faces below it are. The gap of one such last place is
+     * within what the upper faces allow, whichever way a line comes, though not within what the lower ones do.
+     */
+    @Test
+    void aGapWithinTheRoundingOfOneOfItsFacesIsNone() {
+        var under = Math.nextDown(Math.nextDown(16f));
+        var one = Math.nextUp(16f);
+        var three = Math.nextUp(Math.nextUp(one));
+        assertThat(pillow(under, one, 1e4f).solids()).isZero();
+        assertThat(pillow(under, three, 1e4f).solids()).isEqualTo(1);
+    }
+
+    /**
+     * Where floats are far finer than the mesh is large, faces are still no thinner apart than a part in 1e12 of it: the
+     * crossings of lines are no better known than that.
+     */
+    @Test
+    void aGapFarUnderThePrecisionOfTheCrossingsIsNone() {
+        for (var far : new float[] { 7, 1e4f }) {
+            assertThat(tent(1e-13f, far).solids()).as("far corner at %s", far).isZero();
+            assertThat(tent(1e-15f, far).solids()).as("far corner at %s", far).isZero();
+            assertThat(tent(1e-9f, far).solids()).as("far corner at %s", far).isEqualTo(1);
+        }
+    }
+
+    /**
+     * Three sides of a tetrahedron, the corners of the fourth side's neighbour so far off that it is a line to within
+     * their rounding: nothing is left between the other two to hold anything.
+     */
+    @Test
+    void aFaceThatIsALineToWithinItsRoundingHoldsNothing() {
+        var data = new TriangleMeshData();
+        data.addVertex(new Point3f(1, -1, Math.nextUp(1f)));
+        data.addVertex(new Point3f(1e-20f, 3e38f, 0));
+        data.addVertex(new Point3f(Float.MIN_VALUE, 0, 0));
+        data.addVertex(new Point3f(1e20f, -3e38f, 0));
+        data.addTriangle(2, 3, 1);
+        data.addTriangle(2, 0, 3);
+        data.addTriangle(1, 0, 2);
+        var solids = MeshSolids.of(data);
+        assertThat(solids.fallback()).isEqualTo(MeshSolids.Fallback.NONE);
+        assertThat(solids.solids()).isZero();
+    }
+
+    /**
+     * Two fans over one four-sided rim at x = {@code rim}, one about a middle at x = {@code over} and one about a middle
+     * in the plane of the rim; the third corner of the rim is {@code far} off along both y and z.
+     */
+    private static MeshSolids pillow(float rim, float over, float far) {
+        var data = new TriangleMeshData();
+        var corners = new int[4];
+        float[][] at = { { 0, 0 }, { 10, 0 }, { far, far }, { 0, 10 } };
+        for (var i = 0; i < at.length; i++) {
+            corners[i] = data.addVertex(new Point3f(rim, at[i][0], at[i][1]));
+        }
+        var above = data.addVertex(new Point3f(over, 5, 5));
+        var below = data.addVertex(new Point3f(rim, 5, 5));
+        for (var i = 0; i < at.length; i++) {
+            var j = (i + 1) % at.length;
+            data.addTriangle(above, corners[i], corners[j]);
+            data.addTriangle(corners[j], corners[i], below);
+        }
+        return MeshSolids.of(data);
+    }
+
+    /** The same over a rim at y = 0, the upper middle {@code up} above it. */
+    private static MeshSolids tent(float up, float far) {
+        var data = new TriangleMeshData();
+        var corners = new int[4];
+        float[][] at = { { 0, 0 }, { 10, 0 }, { far, far }, { 0, 10 } };
+        for (var i = 0; i < at.length; i++) {
+            corners[i] = data.addVertex(new Point3f(at[i][0], 0, at[i][1]));
+        }
+        var above = data.addVertex(new Point3f(5, up, 5));
+        var below = data.addVertex(new Point3f(5, 0, 5));
+        for (var i = 0; i < at.length; i++) {
+            var j = (i + 1) % at.length;
+            data.addTriangle(above, corners[j], corners[i]);
+            data.addTriangle(corners[i], corners[j], below);
+        }
+        return MeshSolids.of(data);
+    }
+
+    /**
      * An open surface with one corner of its rim drawn far off encloses nothing. The sides that run to that corner are
      * known by its rounding, which is wider than the surface is; matched by that, the corners beside an opening are taken
      * for one and it is welded shut.
