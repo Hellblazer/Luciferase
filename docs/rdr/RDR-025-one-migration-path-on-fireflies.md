@@ -1092,8 +1092,8 @@ world runs on, but it has no planned stop with a last save, it cannot be carried
 over to another format, and after a stop of all nodes it goes back to the last
 complete save, from before the region was stopped. The owner decided that the
 entities of that region are lost. These consequences for the rest of the world
-were not put to him. Whether they stand, or a world may be saved without such a
-region, is a question for him ("Replan of phase 3 for the owner").
+were put to him on 2027-01-01, and he decided that a world may be saved without
+such a region. How is not designed ("Replan of phase 3 for the owner").
 
 The evidence for the narrower rule is seven complete runs of the TLA+ model
 without a fault (the model's page `stopped-regions.md` of 2026-12-31, sha256
@@ -4008,7 +4008,8 @@ been open, and nobody makes a part. The reasons are these:
   the first reason in this list holds until its new host has a confirmed backup.
   So a stopped region refuses every mark, and if nobody has its base, no mark is
   ever complete again in this world ("A node and both its keepers dying
-  together"). Whether that stands is a question for the owner.
+  together"). The owner decided on 2027-01-01 that it does not stand: a world
+  may be saved without such a region. Until that is designed, the refusal holds.
 - A holder has no open run, or there is only one although a second node has an
   open run.
 
@@ -4417,8 +4418,8 @@ Open in this: what `prepare` does when the lists themselves are lost with the
 disks, beyond reporting it, and how long a list may grow. How `prepare` gets at
 the lists and the save roots of other nodes is not designed: there is no message
 or service for it, and no row in the table below. That it refuses by default,
-where it only warns today, is a change for the operator, and RDR-027 leaves it
-to the owner.
+where it only warns today, is a change for the operator. The owner decided on
+2027-01-01 that it refuses by default. That is not built yet.
 
 What changes, class by class. A new `format` of the log, 7 at the earliest,
 covers the first five rows. As built is what was read in the code above.
@@ -5809,19 +5810,38 @@ joins. RDR-027 takes fixed regions first, so the moves come last.
 
 What the owner is still asked:
 
-- Whether a stopped region may stop all saves, for good if nobody has its base
-  ("A node and both its keepers dying together"), or a world may be saved
-  without such a region. The second needs a rule for what others owe to it, and
-  none is designed.
-- Whether `prepare` refuses by default where it only warns today, so that the
-  operator has to name an older save ("How a save is published"). RDR-027 leaves
-  that to him.
+- Decided on 2027-01-01: a world may be saved without a stopped region whose
+  base nobody has ("A node and both its keepers dying together"). The save
+  records the region as lost. That needs a rule for what others owe to it, and
+  somebody has to declare the region lost for good, since nobody can prove that
+  no backup is left. Neither is designed; both are designed when direct handover
+  gets saves.
+- Decided on 2027-01-01: `prepare` refuses by default where it only warns today,
+  and the operator names the older save to go on ("How a save is published").
+  Not built yet.
 - The lower floor for the tests that leave with increment 5, when it comes to
   that. He has decided that the path through the log stays until saves and
   region moves work on direct handover. D11 does not cover these classes, and
   the floor needs his approval in any case.
 - A new rental, if the code of the node is to be tested on real machines after
-  2027-01-03, 17:00 UTC.
+  2027-01-03, 17:00 UTC. Decided on 2027-01-01: the present machines go, and he
+  is asked again when increment 8 is reviewed.
+
+Also decided on 2027-01-01, for the first code of the node:
+
+- Direct handover needs two nodes. A backup is confirmed only with a keeper, and
+  a keeper is another node, so in a world that never had a second node no backup
+  is confirmed and nothing runs. Such a world stays on the path through the log.
+  This is not the case of two nodes of which one is lost: regions that have a
+  confirmed backup run on there, and nothing new is confirmed.
+- A keeper goes on holding all that it has of an ended run until the maps name
+  that run no more, the backups that can no longer be confirmed too.
+- A region that was taken over and cannot start, because the reports contradict
+  one another or its confirmed backup lacks it, is reported as a fault that
+  names the region and the crossing or the backup, and it does not run. Both
+  come only of a fault in the code. No command for such a region is designed:
+  the operator's restart covers stopped regions only, and a stop needs a lost
+  backup.
 
 ### Phase 4: What `Luciferase-ut59r` must supply
 
@@ -6355,7 +6375,8 @@ New ones:
   with and without a copy of its base. **Verify**: each mark is refused with
   that reason and reported, the last complete save stays, and marks become
   complete again once an operator has started the region and its new host has a
-  confirmed backup.
+  confirmed backup. Without a copy this holds only until saves without such a
+  region are designed (owner, 2027-01-01).
 - **Scenario**: the next region has no live host, or what the region owes has
   reached its bound. **Verify**: the entity waits, at the latest at L beyond the
   boundary, and goes on when there is a host or room.
