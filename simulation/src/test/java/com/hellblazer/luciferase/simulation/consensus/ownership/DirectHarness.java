@@ -36,6 +36,7 @@ public final class DirectHarness {
         final   Map<BaseName, Backup>                   own   = new LinkedHashMap<>();
         private RegionHandovers                         handovers;
         private RegionStates                            states;
+        private RegionRecovery                          recovery;
         private long                                    run;
         private long                                    sequence;
         private long                                    tick;
@@ -51,6 +52,7 @@ public final class DirectHarness {
             this.sequence = 0;
             this.handovers = new RegionHandovers(self, owedBytes);
             this.states = new RegionStates(self);
+            this.recovery = new RegionRecovery(self, handovers::hasLists);
             store.clear();
             own.clear();
         }
@@ -61,6 +63,10 @@ public final class DirectHarness {
 
         public RegionHandovers handovers() {
             return handovers;
+        }
+
+        public RegionRecovery recovery() {
+            return recovery;
         }
 
         public RegionStates states() {
@@ -181,6 +187,7 @@ public final class DirectHarness {
         node.read++;
         node.states.applied(result, node.maps, node.run, r -> List.of(), new HandoverStates(node.self));
         node.handovers.applied(node.maps, node.run, name -> Optional.ofNullable(node.own.get(name)));
+        node.recovery.applied(result, node.maps, node.run);
         return true;
     }
 
@@ -322,7 +329,7 @@ public final class DirectHarness {
     /** The node restores what it can from the backups that it has fetched. */
     public List<UUID> restore(int i) {
         var node = nodes.get(i);
-        return node.handovers.restore(node.maps, node.states::fetched);
+        return node.handovers.restore(node.maps, node.states::fetched, node.recovery.asked());
     }
 
     /** The node starts a restored region: the residents go into its store, and its next backup has the region. */
@@ -465,6 +472,18 @@ public final class DirectHarness {
         var result = say(indexOf(host.self), new RegionItems(null, Keepers.NONE, List.of(), null, List.of(), List.of(stop),
                                                              List.of(), List.of()));
         assertEquals(List.of(), result.regionsSkipped(), "the log takes it");
+    }
+
+    /** The node submits the stop that it asks for; whether the log takes it is in the result. */
+    ApplyResult submit(int i, RegionStop stop) {
+        return say(i, new RegionItems(null, Keepers.NONE, List.of(), null, List.of(), List.of(stop), List.of(),
+                                      List.of()));
+    }
+
+    /** The operator's restart of a stopped region, through the node. */
+    ApplyResult submit(int i, RegionRestart restart) {
+        return say(i, new RegionItems(null, Keepers.NONE, List.of(), null, List.of(), List.of(), List.of(restart),
+                                      List.of()));
     }
 
     /** A backup of the node, confirmed, and all nodes up to date. */

@@ -14,6 +14,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.OptionalLong;
+import java.util.Set;
 import java.util.SortedSet;
 import java.util.TreeMap;
 import java.util.TreeSet;
@@ -263,10 +264,12 @@ public final class RegionHandovers {
      * region owes counts against the limit at once, and nobody asks the limit whether it may. The residents' states are
      * held here until the start. To be called after {@link #applied}, and again when a backup has been fetched.
      *
-     * @param fetched the backups of other runs that the node has
+     * @param fetched   the backups of other runs that the node has
+     * @param stopAsked the regions whose stop the node has asked for and has not read the log's answer to
+     *                  ({@link RegionRecovery#asked}): such a region is not restored, and so not started
      * @return the regions that this call restored
      */
-    public List<UUID> restore(OwnershipMaps maps, Function<BaseName, Optional<Backup>> fetched) {
+    public List<UUID> restore(OwnershipMaps maps, Function<BaseName, Optional<Backup>> fetched, Set<UUID> stopAsked) {
         var restored = new ArrayList<UUID>();
         if (!maps.ownership().isCurrent(self, run)) {
             return restored;
@@ -274,7 +277,8 @@ public final class RegionHandovers {
         for (var id : maps.placement().hostedBy(self, run)) {
             var hosting = maps.placement().hosting(id).orElseThrow();
             var wait = hosting.awaited();
-            if (regions.containsKey(id) || wait == null || !wait.held() || wait.isNoBackupYet()) {
+            if (regions.containsKey(id) || stopAsked.contains(id) || wait == null || !wait.held()
+                || wait.isNoBackupYet()) {
                 continue;
             }
             var name = new BaseName(wait.from(), wait.run(), wait.backup());
@@ -368,6 +372,11 @@ public final class RegionHandovers {
             }
         });
         return first.map(crossing -> new RecoveryFault.Contradiction(region, held.epoch, reporter, crossing));
+    }
+
+    /** Whether there are lists of the region here: it was never without a backup, or it has been restored. */
+    boolean hasLists(UUID region) {
+        return regions.containsKey(region);
     }
 
     /** The restored regions that will not be started, and why. */

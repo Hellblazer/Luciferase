@@ -9,6 +9,7 @@ import org.junit.jupiter.api.Timeout;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalLong;
 import java.util.Set;
@@ -378,6 +379,184 @@ class DirectRecoveryTest {
         assertTrue(node.handovers().owedBytes(node.maps()) > before);
         assertEquals(h.owedAfresh(2), node.handovers().owedBytes(node.maps()));
         assertEquals(Optional.of(RegionHandovers.Refused.OVER_LIMIT), h.mayHandOver(C, "z", A));
+    }
+
+    // A copy that counts as lost.
+
+    /** Six nodes. B's last backup is kept by nodes 3 and 4. Node 1 that made it is dead, and node 2 has B. */
+    private static DirectHarness withTwoKeepers() {
+        var h = new DirectHarness(6, 1);
+        h.backupAll();
+        h.born(B, "x", "x");
+        var pending = h.backup(1, List.of(3, 4));
+        h.confirm(pending);
+        h.readAll();
+        h.evict(1);
+        h.takeOver(1, 2);
+        h.readAll();
+        return h;
+    }
+
+    /** {@link #withTwoKeepers}, and both keepers are dead too: no run in which B's backup was confirmed is open. */
+    private static DirectHarness withTheKeepersGone() {
+        var h = withTwoKeepers();
+        h.evict(3);
+        h.evict(4);
+        h.readAll();
+        return h;
+    }
+
+    private static BaseName baseOfB(DirectHarness h) {
+        return h.head().base(B).orElseThrow().backup();
+    }
+
+    /** The node says that it has no copy, in the run that it is in. */
+    private static void says(DirectHarness h, int node) {
+        h.node(2).recovery().hasNoCopy(baseOfB(h), h.node(node).self(), h.node(node).run());
+    }
+
+    private static Optional<RegionStop> ask(DirectHarness h) {
+        var node = h.node(2);
+        return node.recovery()
+                   .askToStop(B, node.maps(), node.run(), base -> node.states().fetched(base).isPresent());
+    }
+
+    /**
+     * The stop is asked only when no keeper is in the run in which it confirmed, every other node has said in its run that
+     * it has no copy, and the node has none itself.
+     */
+    @Test
+    void aStopIsAskedOnlyWhenTheCopyCountsAsLost() {
+        var h = withTwoKeepers();
+        var node = h.node(2);
+        assertEquals(Set.of(baseOfB(h)), node.recovery().wanted(node.maps(), node.run()).keySet());
+        h.evict(3);
+        h.readAll();
+        List.of(0, 4, 5).forEach(i -> says(h, i));
+        assertEquals(Optional.empty(), ask(h), "keeper 4 is in the run in which it has the backup");
+
+        h.evict(4);
+        h.readAll();
+        h.node(2).recovery().hasNoCopy(baseOfB(h), h.node(5).self(), h.node(5).run() - 1);
+        assertEquals(Optional.empty(), ask(h), "node 5 answered in an earlier run");
+        says(h, 5);
+        assertEquals(Optional.empty(),
+                     node.recovery().askToStop(B, node.maps(), node.run(), base -> true), "the node has it");
+
+        var stop = ask(h).orElseThrow();
+        assertEquals(new RegionStop(B, hosting(h, B).epoch(), baseOfB(h),
+                                    Map.of(h.node(0).self(), h.node(0).run(), h.node(4).self(), h.node(4).run(),
+                                           h.node(5).self(), h.node(5).run())), stop);
+    }
+
+    /**
+     * A host that has asked for the stop does not restore the region before it has read the log's answer, whatever comes
+     * in meanwhile. It asks the same again until then, so that a request that got lost is made up for. Refused, the copy
+     * that came is there.
+     */
+    @Test
+    void aHostThatHasAskedForAStopDoesNotStartTheRegion() {
+        var h = withTheKeepersGone();
+        says(h, 0);
+        says(h, 5);
+        var stop = ask(h).orElseThrow();
+        h.fetch(2, B);
+
+        assertEquals(List.of(), h.restore(2));
+        assertThrows(IllegalStateException.class, () -> h.start(2, B));
+        assertEquals(Optional.of(stop), ask(h), "the same again, also now that the copy is here");
+
+        h.restart(5); // it did not answer in the run that it is in now
+        h.readAll();
+        assertEquals(Optional.of(stop), ask(h), "the log has decided nothing yet");
+        var result = h.submit(2, stop);
+        assertEquals(List.of(ApplyResult.RegionSkipReason.UNANSWERED),
+                     result.regionsSkipped().stream().map(ApplyResult.RegionSkipped::reason).toList());
+        h.readAll();
+
+        assertEquals(List.of(B), h.restore(2));
+        h.start(2, B);
+        assertEquals(Set.of("x"), h.node(2).store(B).keySet());
+    }
+
+    /** One that has started the region never asks for its stop, whatever it is told. */
+    @Test
+    void aHostThatHasStartedTheRegionNeverAsks() {
+        var h = withTheKeepersGone();
+        restoreB(h);
+        h.start(2, B);
+        says(h, 0);
+        says(h, 5);
+
+        var node = h.node(2);
+        assertEquals(Optional.empty(), node.recovery().askToStop(B, node.maps(), node.run(), base -> false));
+        assertTrue(node.recovery().wanted(node.maps(), node.run()).isEmpty());
+    }
+
+    /** After a refusal all are asked again: what was said before does not count for the next request. */
+    @Test
+    void aRefusedStopIsAskedForAgainOfAll() {
+        var h = withTheKeepersGone();
+        says(h, 0);
+        says(h, 5);
+        var stop = ask(h).orElseThrow();
+        h.restart(5);
+        h.readAll();
+        h.submit(2, stop);
+        h.readAll();
+
+        assertEquals(Optional.empty(), ask(h));
+        says(h, 5);
+        assertEquals(Optional.empty(), ask(h), "what node 0 said before the refusal is gone");
+        says(h, 0);
+        assertTrue(ask(h).isPresent());
+    }
+
+    /** A request goes with its region: another node has it before the log has seen the request. */
+    @Test
+    void aRequestForARegionThatHasGoneToAnotherNodeIsOver() {
+        var h = withTheKeepersGone();
+        says(h, 0);
+        says(h, 5);
+        var stop = ask(h).orElseThrow();
+
+        h.evict(2);
+        h.takeOver(2, 0);
+        h.readAll();
+
+        assertEquals(Set.of(), h.node(2).recovery().asked());
+        assertEquals(Optional.empty(), ask(h));
+        assertEquals(List.of(ApplyResult.RegionSkipReason.NOT_HOST),
+                     h.submit(0, stop).regionsSkipped().stream().map(ApplyResult.RegionSkipped::reason).toList());
+    }
+
+    /**
+     * The log takes the stop. A copy that came in the meantime serves the operator's restart, whose new host starts the
+     * region from it.
+     */
+    @Test
+    void aStopThatTheLogTakesLeavesTheCopyForTheOperator() {
+        var h = withTheKeepersGone();
+        says(h, 0);
+        says(h, 5);
+        var stop = ask(h).orElseThrow();
+        h.fetch(2, B);
+        assertEquals(List.of(), h.submit(2, stop).regionsSkipped());
+        h.readAll();
+        var node = h.node(2);
+
+        assertTrue(hosting(h, B).isStopped());
+        assertEquals(Optional.empty(), ask(h));
+        assertEquals(Set.of(), node.recovery().asked());
+        assertEquals(List.of(), h.restore(2));
+        assertTrue(node.states().fetched(stop.base()).isPresent());
+
+        h.submit(0, new RegionRestart(B, hosting(h, B).epoch(), stop.base(), h.node(0).self()));
+        h.readAll();
+        h.fetch(0, B);
+        assertEquals(List.of(B), h.restore(0));
+        h.start(0, B);
+        assertEquals(Set.of("x"), h.node(0).store(B).keySet());
     }
 
     // A contradiction in the reports.
