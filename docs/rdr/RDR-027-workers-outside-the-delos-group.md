@@ -388,20 +388,25 @@ and height. Naming the set in the confirmation changes the log format.
 
 **How many unconfirmed images a keeper is sent.** A worker first chooses
 the keepers of its next image by the rule for a silent keeper in RDR-025,
-"How much a keeper holds". For each keeper, count all unconfirmed images
-sent by this worker in its current run across all runs of that keeper. The
-threshold is configurable and defaults to four. If every chosen keeper is
-below the threshold, send the new image.
+"How much a keeper holds". An image is unconfirmed here if it is newer
+than the last image of the worker's current run that the log has
+confirmed. For each keeper, count all unconfirmed images sent by this
+worker in its current run across all runs of that keeper. The threshold is
+configurable and defaults to four. If every chosen keeper is below the
+threshold, send the new image.
 
 If any chosen keeper is at or above the threshold and a complete image
 awaits only the log, send nothing. Otherwise, when a chosen keeper is at
 or above the threshold, find the newest unconfirmed image naming exactly
 the chosen keepers. Resend that same image only to keepers that have not
-acknowledged it or whose acknowledging run has ended. If no such image
-exists, send the new image. This allows a full keeper at most one
-additional image per new partner, however often runs end. The threshold
-never permits dropping an acknowledged image. A keeper may refuse an image
-before acknowledging it if its maps do not yet know the owner's run.
+acknowledged it or whose acknowledging run has ended by the worker's own
+maps. An acknowledgement in a run that these maps do not know yet stands:
+the worker is behind the log then. If no such image exists, send the new
+image. This allows a full keeper at most one additional image for each set
+of chosen keepers that it has no unconfirmed image with, a single keeper
+included, however often runs end. The threshold never permits dropping an
+acknowledged image. A keeper may refuse an image before acknowledging it
+if its maps do not yet know the owner's run.
 
 **First fixed-region real-time trial.** The pure transfer logic assumes
 one receiver per region, ordered application of the log and volatile
