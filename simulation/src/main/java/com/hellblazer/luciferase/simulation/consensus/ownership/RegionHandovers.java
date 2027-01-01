@@ -1364,7 +1364,7 @@ public final class RegionHandovers {
 
     /**
      * A backup that {@link #annotate} has been through: it has the lists of its regions. Only such a one is sent to
-     * keepers ({@link DirectBackups#made(Annotated, OwnershipMaps, Collection)}) and confirmed
+     * keepers ({@link DirectBackups#made(Annotated, OwnershipMaps, Collection)}), and only what was sent is confirmed
      * ({@link DirectBackups#confirmation}). Nothing else makes one.
      */
     public static final class Annotated {

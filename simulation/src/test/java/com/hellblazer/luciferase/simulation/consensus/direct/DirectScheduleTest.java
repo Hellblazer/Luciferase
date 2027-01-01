@@ -1186,9 +1186,9 @@ class DirectScheduleTest {
         assertTrue(head.apply(it.pure()));
         log.add(it.pure());
         if (takeovers) {
-            real.confirmAsItStands(it.real());
+            real.confirmNamedAsItStands(it.real());
         } else {
-            real.confirm(it.real());
+            real.confirmNamed(it.real());
         }
     }
 

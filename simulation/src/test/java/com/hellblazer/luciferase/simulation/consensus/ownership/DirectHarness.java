@@ -35,7 +35,6 @@ public final class DirectHarness {
         final   OwnershipMaps                           maps  = new OwnershipMaps(WorldKind.DIRECT);
         final   Map<UUID, TreeMap<String, EntityState>> store = new TreeMap<>();
         final   Map<BaseName, Backup>                   own   = new LinkedHashMap<>();
-        private final Map<BaseName, RegionHandovers.Annotated> listed = new LinkedHashMap<>();
         private RegionHandovers                         handovers;
         private RegionStates                            states;
         private RegionRecovery                          recovery;
@@ -59,7 +58,6 @@ public final class DirectHarness {
             this.backups = new DirectBackups(self, BackupTimes.DEFAULT, new TestClock(1000L));
             store.clear();
             own.clear();
-            listed.clear();
         }
 
         public OwnershipMaps maps() {
@@ -106,7 +104,7 @@ public final class DirectHarness {
     private final java.util.Set<RegionHandovers.Rule> leftOut;
     private final List<Node>    nodes = new ArrayList<>();
     private final OwnershipMaps head  = new OwnershipMaps(WorldKind.DIRECT);
-    /** Every backup that was made: a keeper would have it when the node that made it does not any more. */
+    /** Every backup that was made, for {@link #fetch}. */
     private final Map<BaseName, Backup> made = new LinkedHashMap<>();
     private final List<byte[]>  log   = new ArrayList<>();
 
@@ -450,12 +448,30 @@ public final class DirectHarness {
 
     /**
      * The node that a takeover gave the region gets the backup that the region waits for, through the entry that a node
-     * takes a fetched backup by. Here it comes from the harness, as it would from a keeper.
+     * takes a fetched backup by. Here it comes from the harness, whether or not a member still has it, so that a course
+     * which takes it this way cannot see a backup that every holder has lost. {@link #copy} says who has it.
      */
     public void fetch(int i, UUID region) {
         var node = nodes.get(i);
         var wait = node.maps.placement().hosting(region).orElseThrow().awaited();
         node.states.receive(made.get(new BaseName(wait.from(), wait.run(), wait.backup())));
+    }
+
+    /** The backup, as a member with an open run has it: one that keeps it, or has fetched it. Empty if none has. */
+    Optional<Backup> copy(BaseName name) {
+        for (int i = 0; i < nodes.size(); i++) {
+            if (!isOpen(i)) {
+                continue;
+            }
+            var member = nodes.get(i);
+            var held = member.backups.kept(name.node(), name.run(), name.name().tick())
+                                     .filter(b -> b.name().equals(name.name()))
+                                     .or(() -> member.states.fetched(name));
+            if (held.isPresent()) {
+                return held;
+            }
+        }
+        return Optional.empty();
     }
 
     /** The backup that the region waits for by the maps of this node, if the node hosts it. */
@@ -617,9 +633,6 @@ public final class DirectHarness {
         }
         backup = (Backup) wire(backup);
         node.own.put(new BaseName(node.self, node.run, backup.name()), backup);
-        if (listed != null) {
-            node.listed.put(new BaseName(node.self, node.run, backup.name()), listed);
-        }
         made.put(new BaseName(node.self, node.run, backup.name()), backup);
         return new Pending(i, backup, keepers, listed);
     }
@@ -647,12 +660,33 @@ public final class DirectHarness {
                 node.backups.kept(keeper.self, (BackupKept) wire(answer.message()), node.maps);
             }
         }
-        var confirmed = node.backups.confirmed(node.run);
-        if (backup.name().equals(confirmed.name())) {
-            say(i, DirectBackups.confirmation(pending.annotated(), confirmed.keepers(), node.maps));
-        }
+        node.backups.confirmation(node.maps)
+                    .filter(entry -> backup.name().equals(entry.confirmed()))
+                    .ifPresent(entry -> say(i, entry));
         readAll();
         return head.ownership().confirmed(node.self, node.run).equals(Optional.of(backup.name()));
+    }
+
+    /**
+     * The node gives the backup to its {@link DirectBackups}, as a node does, which sends it to those of the named
+     * keepers that it chooses. They keep it and answer.
+     */
+    void sendBackup(Pending pending) {
+        var node = nodes.get(pending.node());
+        var view = new ArrayList<Digest>();
+        view.add(node.self);
+        pending.keepers().forEach(k -> view.add(nodes.get(k).self));
+        node.backups.made(pending.annotated(), node.maps, view)
+                    .forEach(send -> keepAt(pending.node(), indexOf(send.target()), (Backup) send.message()));
+    }
+
+    /** The keeper gets the backup and keeps it, and the node gets its answer. */
+    private void keepAt(int from, int to, Backup backup) {
+        var node = nodes.get(from);
+        var keeper = nodes.get(to);
+        for (var answer : keeper.backups.keep(node.self, (Backup) wire(backup), keeper.run, keeper.maps)) {
+            node.backups.kept(keeper.self, (BackupKept) wire(answer.message()), node.maps);
+        }
     }
 
     /** The entry that confirms the backup, with the arrivals that rest on it. */
@@ -674,33 +708,73 @@ public final class DirectHarness {
                      "the log takes it");
     }
 
-    /** What the node's entry says that confirms this backup, with these keepers in the runs that they are in. */
+    /** What the node's entry says once the keepers have answered for this backup. */
     private RegionItems entryFor(Pending pending) {
+        var node = nodes.get(pending.node());
+        sendBackup(pending);
+        var entry = node.backups.confirmation(node.maps).orElseThrow();
+        assertEquals(pending.backup().name(), entry.confirmed(), "the keepers have answered for it");
+        return entry;
+    }
+
+    /**
+     * The entry for a course that names the keepers itself and submits at once, also while the node's maps are behind,
+     * where a node would wait. The named keepers get the backup, and the arrivals are those of the one rule
+     * ({@link SubmitRule.Confirmed#arrivals}). What a course does with it sees nothing of the keepers that a node chooses
+     * and of what it waits for.
+     */
+    public void confirmNamed(Pending pending) {
+        assertEquals(List.of(), sayNamed(pending).regionsSkipped(), "the log takes it");
+    }
+
+    /** {@link #confirmNamed}, as {@link #confirmAsItStands} is to {@link #confirm}. */
+    public void confirmNamedAsItStands(Pending pending) {
+        var node = nodes.get(pending.node());
+        var backup = pending.backup();
+        sayNamed(pending);
+        assertEquals(Optional.of(backup.name()), head.ownership().confirmed(node.self, backup.run()),
+                     "the log takes it");
+    }
+
+    private ApplyResult sayNamed(Pending pending) {
+        var node = nodes.get(pending.node());
+        var backup = pending.backup();
+        var keepers = send(pending);
+        var rule = new SubmitRule.Confirmed(backup.name(), SubmitRule.Confirmed.of(backup).regions(), keepers);
+        return say(pending.node(), new RegionItems(backup.name(), keepers,
+                                                   rule.arrivals(node.maps), null, List.of()));
+    }
+
+    /** The backup to each of the named keepers, whatever the node would choose: who they are, in their present runs. */
+    private Keepers send(Pending pending) {
         var keepers = new LinkedHashMap<Digest, Long>();
-        pending.keepers().forEach(k -> keepers.put(nodes.get(k).self, nodes.get(k).run));
-        return DirectBackups.confirmation(pending.annotated(), new Keepers(keepers), nodes.get(pending.node()).maps);
+        pending.keepers().forEach(k -> {
+            keepAt(pending.node(), k, pending.backup());
+            keepers.put(nodes.get(k).self, nodes.get(k).run);
+        });
+        return new Keepers(keepers);
+    }
+
+    /**
+     * An entry that no node can make by its {@link DirectBackups}: it names these keepers, which get the backup, and
+     * these arrivals, whatever the backup has.
+     */
+    private ApplyResult madeUp(Pending pending, List<RegionArrival> arrivals) {
+        var result = say(pending.node(), new RegionItems(pending.backup().name(), send(pending), arrivals, null,
+                                                         List.of()));
+        assertEquals(List.of(), result.regionsSkipped(), "the log takes it");
+        return result;
     }
 
     /** The entry that confirms the backup and applies an arrival of this region, whatever the backup has. */
     public ApplyResult confirmAndArrive(Pending pending, UUID region) {
-        var keepers = new LinkedHashMap<Digest, Long>();
-        pending.keepers().forEach(k -> keepers.put(nodes.get(k).self, nodes.get(k).run));
-        var arrival = new RegionArrival(region, head.placement().hosting(region).orElseThrow().epoch(),
-                                        pending.backup().name().tick());
-        var result = say(pending.node(), new RegionItems(pending.backup().name(), new Keepers(keepers),
-                                                         List.of(arrival), null, List.of()));
-        assertEquals(List.of(), result.regionsSkipped(), "the log takes it");
-        return result;
+        return madeUp(pending, List.of(new RegionArrival(region, head.placement().hosting(region).orElseThrow().epoch(),
+                                                         pending.backup().name().tick())));
     }
 
     /** The entry that confirms the backup and applies no arrival. */
     public ApplyResult confirmWithoutArrivals(Pending pending) {
-        var keepers = new LinkedHashMap<Digest, Long>();
-        pending.keepers().forEach(k -> keepers.put(nodes.get(k).self, nodes.get(k).run));
-        var items = new RegionItems(pending.backup().name(), new Keepers(keepers), List.of(), null, List.of());
-        var result = say(pending.node(), items);
-        assertEquals(List.of(), result.regionsSkipped(), "the log takes it");
-        return result;
+        return madeUp(pending, List.of());
     }
 
     /**
@@ -709,16 +783,14 @@ public final class DirectHarness {
      */
     Optional<Backup> submitConfirmation(int i) {
         var node = nodes.get(i);
-        var confirmed = node.backups.confirmed(node.run);
-        var name = confirmed.name();
-        if (name == null || head.ownership().confirmed(node.self, node.run).equals(Optional.of(name))) {
+        var entry = node.backups.confirmation(node.maps).orElse(null);
+        if (entry == null
+            || head.ownership().confirmed(node.self, node.run).equals(Optional.of(entry.confirmed()))) {
             return Optional.empty();
         }
-        var backup = node.own.get(new BaseName(node.self, node.run, name));
-        say(i, DirectBackups.confirmation(node.listed.get(new BaseName(node.self, node.run, name)), confirmed.keepers(),
-                                          node.maps));
-        return head.ownership().confirmed(node.self, node.run).equals(Optional.of(name)) ? Optional.of(backup)
-                                                                                        : Optional.empty();
+        say(i, entry);
+        return head.ownership().confirmed(node.self, node.run).equals(Optional.of(entry.confirmed()))
+               ? Optional.of(node.own.get(new BaseName(node.self, node.run, entry.confirmed()))) : Optional.empty();
     }
 
     /** Puts the node out, if two others are there to call it silent. */

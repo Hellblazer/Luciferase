@@ -679,10 +679,11 @@ class DirectRecoveryTest {
         return h;
     }
 
+    /** What the node would say in the log, once the keepers have answered for this backup. */
     private static RegionItems confirmation(DirectHarness h, DirectHarness.Pending pending) {
-        var keepers = new LinkedHashMap<Digest, Long>();
-        pending.keepers().forEach(k -> keepers.put(h.node(k).self(), h.node(k).run()));
-        return DirectBackups.confirmation(pending.annotated(), new Keepers(keepers), h.node(pending.node()).maps());
+        h.sendBackup(pending);
+        var node = h.node(pending.node());
+        return node.backups().confirmation(node.maps()).orElseThrow();
     }
 
     /** Node 1 dies too, and node 2 recovers all that it can. */
@@ -737,18 +738,22 @@ class DirectRecoveryTest {
         assertEquals(Set.of("e"), afterTheNextTakeover(h));
     }
 
-    /** No one outside the crossing logic can make the type, and nothing public takes a bare backup to send. */
+    /**
+     * No one outside the crossing logic can make the type, nothing public takes a bare backup to send, and nothing of a
+     * backup is passed to what confirms one.
+     */
     @Test
     void onlyABackupThatHasItsListsCanBeSentAndConfirmed() {
         assertTrue(Arrays.stream(RegionHandovers.Annotated.class.getDeclaredConstructors())
                          .allMatch(c -> Modifier.isPrivate(c.getModifiers())));
         assertTrue(Arrays.stream(DirectBackups.class.getMethods())
-                         .filter(m -> m.getName().equals("made") || m.getName().equals("confirmation"))
+                         .filter(m -> m.getName().equals("made"))
                          .noneMatch(m -> Arrays.asList(m.getParameterTypes()).contains(Backup.class)));
-        assertEquals(2, Arrays.stream(DirectBackups.class.getMethods())
-                              .filter(m -> Arrays.asList(m.getParameterTypes())
-                                                 .contains(RegionHandovers.Annotated.class))
-                              .count(), "made and confirmation");
+        assertEquals(List.of(List.of(OwnershipMaps.class)),
+                     Arrays.stream(DirectBackups.class.getMethods())
+                           .filter(m -> m.getName().equals("confirmation"))
+                           .map(m -> List.of(m.getParameterTypes()))
+                           .toList());
     }
 
     // Who has to report.

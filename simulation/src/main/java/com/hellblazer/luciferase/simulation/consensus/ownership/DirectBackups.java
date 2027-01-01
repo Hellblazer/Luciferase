@@ -172,34 +172,18 @@ public final class DirectBackups {
     }
 
     /**
-     * What the entry says that confirms a backup: its name, who keeps it, and the arrival of each region of it that the
-     * node still waits for by these maps. A region of the backup without its arrival would be started again, after the
-     * node's failure, from a backup of before; an arrival of a region that the backup lacks would end the wait for a
-     * state that no copy has. So both come from the backup.
-     * <p>
-     * The log cannot see what a backup holds. It takes the arrivals that the host says, and trusts them.
-     *
-     * @param maps the node's
-     */
-    public static RegionItems confirmation(RegionHandovers.Annotated backup, Keepers keepers, OwnershipMaps maps) {
-        var made = backup.backup();
-        var arrivals = made.regions()
-                           .stream()
-                           .filter(r -> maps.placement().hosting(r.region()).orElseThrow().awaited() != null)
-                           .map(r -> new RegionArrival(r.region(), r.epoch(), made.name().tick()))
-                           .toList();
-        return new RegionItems(made.name(), keepers, arrivals, null, List.of());
-    }
-
-    /**
      * This is the node's new backup. It is sent to as many keepers as the log asks a confirmation for, or to none while
      * the view does not have so many, since the log would not take it, or while it is too large for one call. Where one
      * of the keepers is full and the two have a backup together, it is that one which is returned, for those of them that
-     * have not answered it in a run that could still count; and while only the log is awaited, nothing is.
+     * have not answered it in a run that could still count; and while only the log is awaited, nothing is. Nothing is
+     * done with a backup of a run that is over by these maps.
      */
     List<Backups.Send> made(Backup backup, OwnershipMaps maps, Collection<Digest> view) {
         if (!backup.node().equals(self)) {
             throw new IllegalArgumentException("a backup of another node: " + backup.node());
+        }
+        if (maps.ownership().isClosed(self, backup.run())) {
+            return List.of();
         }
         is(backup.run());
         long now = clock.nanoTime();
@@ -410,6 +394,28 @@ public final class DirectBackups {
      */
     public SubmitRule.Confirmed confirmed(long run) {
         return this.run != null && this.run == run ? confirmed : SubmitRule.Confirmed.NOTHING;
+    }
+
+    /**
+     * What the entry says that confirms the backup that the keepers have answered for ({@link #confirmed}): its name,
+     * who keeps it, and the arrivals that rest on it ({@link SubmitRule.Confirmed#arrivals}). Empty while there is no
+     * such backup, and when the maps have ended its run. All of it is what this class has from {@link #made} and from the
+     * keepers' answers, so a backup that was not sent, or that is of another run or node, cannot be named, and no name
+     * goes with the keepers of another backup.
+     * <p>
+     * {@link SubmitRule} builds its batches from the same two things, {@link #confirmed} and the arrivals of it.
+     * <p>
+     * The log cannot see what a backup holds or who has it. It takes what the host says, and trusts it. So
+     * {@link RegionItems} stays open to build: it is what the log is told, read from bytes like any entry.
+     *
+     * @param maps the node's
+     */
+    public Optional<RegionItems> confirmation(OwnershipMaps maps) {
+        if (confirmed.name() == null || !maps.ownership().isCurrent(self, run)) {
+            return Optional.empty();
+        }
+        return Optional.of(new RegionItems(confirmed.name(), confirmed.keepers(), confirmed.arrivals(maps),
+                                           null, List.of()));
     }
 
     /**
