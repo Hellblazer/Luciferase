@@ -177,6 +177,61 @@ class FarCornerTest {
         }
     }
 
+    /**
+     * An open surface with one corner of its rim drawn far off encloses nothing. The sides that run to that corner are
+     * known by its rounding, which is wider than the surface is; matched by that, the corners beside an opening are taken
+     * for one and it is welded shut.
+     */
+    @Test
+    void anOpenSurfaceWithOneCornerFarOffHoldsNothing() {
+        for (var shape : new String[] { "bowl", "saddle", "roof", "tent" }) {
+            for (var far : new float[] { 1e7f, 3e7f, 1e8f, 1e20f }) {
+                for (var n : new int[] { 8, 32 }) {
+                    for (var doubled : new boolean[] { false, true }) {
+                        var solids = MeshSolids.of(openSurface(shape, n, far, doubled));
+                        assertThat(solids.fallback()).isEqualTo(MeshSolids.Fallback.NONE);
+                        assertThat(solids.solids()).as("%s %s, far %s, double %s", shape, n, far, doubled).isZero();
+                    }
+                }
+            }
+        }
+    }
+
+    /** A grid of n by n squares over 100 by 100, bent to the shape, one way round or both, a rim corner drawn out. */
+    private static TriangleMeshData openSurface(String shape, int n, float far, boolean doubled) {
+        var data = new TriangleMeshData();
+        var id = new int[n + 1][n + 1];
+        for (var i = 0; i <= n; i++) {
+            for (var j = 0; j <= n; j++) {
+                float x = 100f * i / n - 50, z = 100f * j / n - 50;
+                var y = switch (shape) {
+                    case "saddle" -> (float) (1e-3 * (x * x - z * z));
+                    case "roof" -> 5 - Math.abs(x) / 10;
+                    case "tent" -> 5 - (Math.abs(x) + Math.abs(z)) / 10;
+                    default -> (float) (1e-3 * (x * x + z * z));
+                };
+                if (i == n && j == n / 2) {
+                    x = 50 * far;
+                    y = 0;
+                    z = 0;
+                }
+                id[i][j] = data.addVertex(new Point3f(x, y, z));
+            }
+        }
+        for (var i = 0; i < n; i++) {
+            for (var j = 0; j < n; j++) {
+                int a = id[i][j], b = id[i + 1][j], c = id[i + 1][j + 1], d = id[i][j + 1];
+                data.addTriangle(a, b, c);
+                data.addTriangle(a, c, d);
+                if (doubled) {
+                    data.addTriangle(a, c, b);
+                    data.addTriangle(a, d, c);
+                }
+            }
+        }
+        return data;
+    }
+
     private static Point3f onThePlane(double x, double y) {
         return new Point3f((float) x, (float) y, (float) (.3 * x + .7 * y + 1));
     }

@@ -39,6 +39,11 @@ final class Cells {
      * size some million times.
      */
     private static final double FLAT  = 8;
+    /**
+     * How many times the last place of what is about a corner of an open side its tolerance may be, whatever the rounding
+     * of the side it is on. Last places are powers of two, so this is six of them.
+     */
+    private static final double LOCAL = 64;
     private static final int    DEPTH = 40;
 
     final Budget                           budget;
@@ -832,9 +837,24 @@ final class Cells {
         });
     }
 
-    /** Give each corner of a side that one triangle has its tolerance, by axis. */
+    /**
+     * Give each corner of a side that one triangle has its tolerance, by axis: the rounding of that side, but no more
+     * than {@link #LOCAL} last places of what is about the corner, its own coordinates or the shortest side of a
+     * triangle there. A side that runs to a corner far off is known by that corner's rounding, which is nothing to go by
+     * next to the near one: corners an opening apart would be taken for one and the opening welded shut.
+     */
     private void rimTolerances(int[] set, boolean turned, BitSet rim) {
         var sides = new Sides(set, ring);
+        var shortest = new double[originals]; // of the sides of the triangles at each corner, squared
+        Arrays.fill(shortest, Double.MAX_VALUE);
+        for (var i : set) {
+            for (var x = 0; x < 3; x++) {
+                int a = tri[i][x], b = tri[i][(x + 1) % 3];
+                var l = Tris.distance2(corners.at(a), corners.at(b));
+                shortest[a] = Math.min(shortest[a], l);
+                shortest[b] = Math.min(shortest[b], l);
+            }
+        }
         for (var e = 0; e < sides.count(); e++) {
             if (sides.many(e) != 1) {
                 continue;
@@ -855,10 +875,12 @@ final class Cells {
                 if (tolerance[c] == null) {
                     tolerance[c] = new double[3];
                 }
+                var p = corners.at(c);
+                var here = Math.max(Math.abs(p[0]), Math.max(Math.abs(p[1]), Math.abs(p[2])));
+                var most = LOCAL * ulp(Math.max(here, Math.sqrt(shortest[c])));
                 for (var k = 0; k < 3; k++) {
-                    tolerance[c][k] = Math.max(tolerance[c][k],
-                                               2 * Math.max(wide, Math.max(ulp(corners.at(a)[k]),
-                                                                           ulp(corners.at(b)[k]))));
+                    var side = Math.max(wide, Math.max(ulp(corners.at(a)[k]), ulp(corners.at(b)[k])));
+                    tolerance[c][k] = Math.max(tolerance[c][k], 2 * Math.min(most, side));
                 }
             }
         }
