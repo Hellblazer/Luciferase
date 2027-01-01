@@ -29,6 +29,43 @@ final class Tris {
         return cross(minus(b, a), minus(c, a));
     }
 
+    /**
+     * One component of the normal of the triangle, the cross product of two of its sides in the order the corners have.
+     * It is worked out from the corner opposite the longest side as the triangle is seen along that axis: the two sides
+     * there are the two shortest, and the component is not lost as it is from two long ones all but parallel, nor by a
+     * corner far off taking the others' coordinates with it into its differences.
+     */
+    private static double normal(double[] t, int axis) {
+        int i = (axis + 1) % 3, j = (axis + 2) % 3;
+        double ab = seen(t, 0, 3, i, j), bc = seen(t, 3, 6, i, j), ca = seen(t, 6, 0, i, j);
+        var o = ab >= bc ? (ab >= ca ? 6 : 3) : (bc >= ca ? 0 : 3);
+        int b = (o + 3) % 9, c = (o + 6) % 9;
+        return differenceOfProducts(t[b + i] - t[o + i], t[c + j] - t[o + j], t[b + j] - t[o + j],
+                                    t[c + i] - t[o + i]);
+    }
+
+    /** The squared length of the side from a to b as it is seen along the axis that is neither i nor j. */
+    private static double seen(double[] t, int a, int b, int i, int j) {
+        double x = t[b + i] - t[a + i], y = t[b + j] - t[a + j];
+        return x * x + y * y;
+    }
+
+    private static double squaredSide(double[] t, int a, int b) {
+        double x = t[b] - t[a], y = t[b + 1] - t[a + 1], z = t[b + 2] - t[a + 2];
+        return x * x + y * y + z * z;
+    }
+
+    /** The cross product of two sides of the triangle, in the order its corners have, into a new array. */
+    static double[] normal(double[] t) {
+        return new double[] { normal(t, 0), normal(t, 1), normal(t, 2) };
+    }
+
+    /** a b - c d, to within a place or two of it however much the two cancel. */
+    private static double differenceOfProducts(double a, double b, double c, double d) {
+        var cd = c * d;
+        return Math.fma(a, b, -cd) + Math.fma(-c, d, cd);
+    }
+
     static double length(double[] a) {
         return Math.sqrt(dot(a, a));
     }
@@ -81,21 +118,25 @@ final class Tris {
     }
 
     /**
-     * The nearest point of the triangle to p, into {@code out}. All is worked out from the corner nearest p, so that p is
-     * not lost in the coordinates of a far one. It is the foot of p in the triangle's plane when that is inside all three
-     * sides, else the nearest of the sides the foot is beyond, each walked from its end nearer p. A triangle of no area,
-     * or next to none, has its sides only.
+     * The nearest point of the triangle to p, into {@code out}. The foot of p is found from the corner nearest p, so
+     * that p is not lost in the coordinates of a far one; the normal of the triangle is worked out a component at a time,
+     * from whichever corner serves for it ({@link #normal(double[], int)}). It is the foot of p in the triangle's plane when that is inside all three sides,
+     * else the nearest of the sides the foot is beyond, each walked from its end nearer p. A triangle of no area, or
+     * next to none, has its sides only.
      */
     static void closest(double[] p, double[] t, double[] out) {
         var a = nearest(p, t);
         int b = (a + 3) % 9, c = (a + 6) % 9;
         double ux = t[b] - t[a], uy = t[b + 1] - t[a + 1], uz = t[b + 2] - t[a + 2];
         double wx = t[c] - t[a], wy = t[c + 1] - t[a + 1], wz = t[c + 2] - t[a + 2];
-        double nx = uy * wz - uz * wy, ny = uz * wx - ux * wz, nz = ux * wy - uy * wx;
+        double nx = normal(t, 0), ny = normal(t, 1), nz = normal(t, 2);
         var nn = nx * nx + ny * ny + nz * nz;
         // how far the foot is inside each side, times the squared length of the normal
         double inAb = -1, inCa = -1, inBc = -1;
-        if (nn > 1e-24 * (ux * ux + uy * uy + uz * uz) * (wx * wx + wy * wy + wz * wz)) {
+        double ab = squaredSide(t, 0, 3), bc = squaredSide(t, 3, 6), ca = squaredSide(t, 6, 0);
+        // the product of the two shortest sides
+        var least = ab >= bc ? (ab >= ca ? bc * ca : ab * bc) : (bc >= ca ? ab * ca : ab * bc);
+        if (nn > 1e-24 * least) {
             double qx = p[0] - t[a], qy = p[1] - t[a + 1], qz = p[2] - t[a + 2];
             inAb = (ny * uz - nz * uy) * qx + (nz * ux - nx * uz) * qy + (nx * uy - ny * ux) * qz;
             inCa = (wy * nz - wz * ny) * qx + (wz * nx - wx * nz) * qy + (wx * ny - wy * nx) * qz;
@@ -168,14 +209,12 @@ final class Tris {
         if (sideSeenAlongX(t, 3, 6, p) != s || sideSeenAlongX(t, 6, 0, p) != s) {
             return 0;
         }
-        var a = nearest(p, t);
-        int b = (a + 3) % 9, c = (a + 6) % 9;
-        var nx = (t[b + 1] - t[a + 1]) * (t[c + 2] - t[a + 2]) - (t[b + 2] - t[a + 2]) * (t[c + 1] - t[a + 1]);
+        var nx = normal(t, 0);
         if (nx == 0) {
             return 0;
         }
-        var ny = (t[b + 2] - t[a + 2]) * (t[c] - t[a]) - (t[b] - t[a]) * (t[c + 2] - t[a + 2]);
-        var nz = (t[b] - t[a]) * (t[c + 1] - t[a + 1]) - (t[b + 1] - t[a + 1]) * (t[c] - t[a]);
+        double ny = normal(t, 1), nz = normal(t, 2);
+        var a = nearest(p, t);
         var x = t[a] - (ny * (p[1] - t[a + 1]) + nz * (p[2] - t[a + 2])) / nx;
         return x > p[0] ? s : 0;
     }
@@ -215,12 +254,9 @@ final class Tris {
         if (passes(t, 3, 6, p, d) != s || passes(t, 6, 0, p, d) != s) {
             return null;
         }
-        var o = nearest(p, t);
-        int b = (o + 3) % 9, c = (o + 6) % 9;
-        double[] a = { t[o] - p[0], t[o + 1] - p[1], t[o + 2] - p[2] };
-        double[] u = { t[b] - t[o], t[b + 1] - t[o + 1], t[b + 2] - t[o + 2] };
-        double[] v = { t[c] - t[o], t[c + 1] - t[o + 1], t[c + 2] - t[o + 2] };
-        var n = cross(u, v);
+        var from = nearest(p, t);
+        double[] a = { t[from] - p[0], t[from + 1] - p[1], t[from + 2] - p[2] };
+        var n = normal(t);
         var along = dot(n, d);
         return along == 0 ? null : new Crossing(s, dot(n, a) / along);
     }

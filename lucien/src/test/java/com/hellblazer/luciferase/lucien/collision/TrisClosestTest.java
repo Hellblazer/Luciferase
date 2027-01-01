@@ -20,13 +20,16 @@ class TrisClosestTest {
 
     private static final MathContext PLACES = new MathContext(150);
 
-    /** Two corners a width apart and one a length from them, the point within a few units of the near ones. */
+    /**
+     * Two corners a width apart and one a length from them, the point within a few units of the near ones, of the far
+     * one, or of the middle. Near the far corner the two sides that meet there are the long ones, all but parallel.
+     */
     @Test
     void longThinTriangles() {
         var random = new Random(9);
-        for (var length : new float[] { 1e2f, 1e4f, 1e6f, 1e9f }) {
-            for (var width : new float[] { 1f, 1e-2f, 1e-4f }) {
-                var worst = 0.0;
+        for (var length : new float[] { 1e2f, 1e4f, 1e6f, 1e8f, 1e9f }) {
+            for (var width : new float[] { 1f, 1e-2f, 1e-3f }) {
+                var worst = new double[3];
                 for (var i = 0; i < 1500; i++) {
                     var u = unit(random);
                     var s = unit(random);
@@ -37,16 +40,111 @@ class TrisClosestTest {
                         t[3 + k] = (float) (base[k] + width * s[k]);
                         t[6 + k] = (float) (base[k] + length * u[k]);
                     }
+                    var end = i / 4 % 3; // the near end, the far one, the middle
                     var along = i % 4 == 0 ? random.nextDouble() * Math.min(length, 100) : 0;
                     var p = new double[3];
                     for (var k = 0; k < 3; k++) {
-                        p[k] = base[k] + along * u[k] + 4 * random.nextDouble() - 2;
+                        var from = end == 0 ? base[k] + along * u[k]
+                                            : end == 1 ? t[6 + k] - along * u[k] : (t[k] + t[6 + k]) / 2;
+                        p[k] = from + 4 * random.nextDouble() - 2;
                     }
-                    worst = Math.max(worst, error(p, turned(t, i)));
+                    worst[end] = Math.max(worst[end], error(p, turned(t, i)));
                 }
-                assertThat(worst).as("length %s width %s", length, width).isLessThan(1e-6);
+                for (var end = 0; end < 3; end++) {
+                    assertThat(worst[end]).as("length %s width %s, %s", length, width,
+                                              new String[] { "near end", "far end", "middle" }[end])
+                                          .isLessThan(1e-6);
+                }
             }
         }
+        // one seen: nearly 4e8 long and under a hundredth wide, the point by its far end
+        double[] seen = { -0.016105874f, 0.036471557f, 0.017706065f, -0.021859933f, 0.04056041f, 0.0106228385f,
+                          3.8184682E8f, -5.6691885E8f, 7.2992877E8f };
+        var p = new double[] { 2.0357637399547493E8, -3.022449804146807E8, 3.891514755310691E8 };
+        assertThat(error(p, seen)).isLessThan(1e-6);
+    }
+
+    /** A ray that crosses a long thin triangle, anywhere along it, is found on the side of the place that it is on. */
+    @Test
+    void raysCrossLongThinTriangles() {
+        var random = new Random(12);
+        for (var length : new float[] { 1e6f, 1e8f, 1e9f }) {
+            for (var width : new float[] { 1f, 1e-2f, 1e-3f }) {
+                var wrongAlongX = 0;
+                var wrongOnALine = 0;
+                for (var i = 0; i < 1500; i++) {
+                    var u = unit(random);
+                    var s = unit(random);
+                    var base = new double[] { 10 * random.nextDouble(), 10 * random.nextDouble(), 10 * random.nextDouble() };
+                    var t = new double[9];
+                    for (var k = 0; k < 3; k++) {
+                        t[k] = (float) base[k];
+                        t[3 + k] = (float) (base[k] + width * s[k]);
+                        t[6 + k] = (float) (base[k] + length * u[k]);
+                    }
+                    // a place half a unit along x from a point inside the triangle
+                    double w = .02 + .96 * random.nextDouble(), v = (1 - w) * (.1 + .8 * random.nextDouble());
+                    var p = new double[3];
+                    for (var k = 0; k < 3; k++) {
+                        p[k] = t[k] + v * (t[3 + k] - t[k]) + w * (t[6 + k] - t[k]);
+                    }
+                    p[0] += random.nextBoolean() ? .5 : -.5;
+                    var turned = turned(t, i);
+                    var truth = crossesAlongX(turned, p);
+                    if (Tris.crossingAlongX(turned, p) != truth) {
+                        wrongAlongX++;
+                    }
+                    var on = Tris.crossing(turned, p, new double[] { 1, 0, 0 });
+                    if ((on != null && on.depth() > 0 ? on.sign() : 0) != truth) {
+                        wrongOnALine++;
+                    }
+                }
+                assertThat(wrongAlongX).as("along x, length %s width %s", length, width).isZero();
+                assertThat(wrongOnALine).as("on a line, length %s width %s", length, width).isZero();
+            }
+        }
+    }
+
+    /**
+     * No area: two corners in one place, all three, or three on a line. Among the lines are ones whose corners are so
+     * unlike in size that the differences between them are rounded, so that the normal worked out is not nothing though
+     * the triangle's is. A triangle whose normal is next to nothing beside its sides is taken by its sides too: the one
+     * seen at the end is three float corners all but on a line, where the foot in its plane is 1.9 off.
+     */
+    @Test
+    void trianglesOfNoArea() {
+        var random = new Random(21);
+        var worst = 0.0;
+        for (var i = 0; i < 20000; i++) {
+            var line = new int[] { 1 + random.nextInt(7), 1 + random.nextInt(7), 1 + random.nextInt(7) };
+            var t = new double[9];
+            var far = 0.0;
+            for (var corner = 0; corner < 3; corner++) {
+                var along = (1 + random.nextInt(7)) * Math.scalb(1.0, random.nextInt(3) == 0 ? 50 + random.nextInt(12)
+                                                                                           : random.nextInt(3));
+                far = Math.max(far, along);
+                for (var k = 0; k < 3; k++) {
+                    t[3 * corner + k] = (float) (along * line[k]);
+                }
+            }
+            if (i % 5 == 1) {
+                System.arraycopy(t, 0, t, 3, 3);
+            } else if (i % 25 == 2) {
+                System.arraycopy(t, 0, t, 3, 3);
+                System.arraycopy(t, 0, t, 6, 3);
+            }
+            var p = new double[3];
+            for (var k = 0; k < 3; k++) {
+                p[k] = 40 * random.nextDouble() - 5;
+            }
+            worst = Math.max(worst, error(p, turned(t, i)));
+        }
+        assertThat(worst).isLessThan(1e-9);
+        double[] seen = { 2.0077430215540736E16, -2.150281819193344E16, -2.251799813685248E16,
+                          -1.606194417243259E17, 1.7202254553546752E17, 1.8014398509481984E17, 71.32936096191406,
+                          -76.39335632324219, -80.0 };
+        var p = new double[] { -67.39154873119489, 65.10736528715869, 68.05289282193738 };
+        assertThat(error(p, seen)).isLessThan(1e-9);
     }
 
     /** Triangles of every shape in a small box, among them ones of no area, with the point anywhere about. */
@@ -125,6 +223,33 @@ class TrisClosestTest {
         var v = new double[] { random.nextGaussian(), random.nextGaussian(), random.nextGaussian() };
         var length = Math.sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
         return new double[] { v[0] / length, v[1] / length, v[2] / length };
+    }
+
+    /** Whether the ray from p along +x goes through the triangle, and which way it faces there, worked out exactly. */
+    private static int crossesAlongX(double[] t, double[] point) {
+        var p = decimals(point, 0);
+        var a = decimals(t, 0);
+        var b = decimals(t, 3);
+        var c = decimals(t, 6);
+        var u = minus(b, a);
+        var v = minus(c, a);
+        var n = new BigDecimal[] { u[1].multiply(v[2]).subtract(u[2].multiply(v[1])),
+                                   u[2].multiply(v[0]).subtract(u[0].multiply(v[2])),
+                                   u[0].multiply(v[1]).subtract(u[1].multiply(v[0])) };
+        var s = turn(p, a, b);
+        if (n[0].signum() == 0 || s == 0 || turn(p, b, c) != s || turn(p, c, a) != s) {
+            return 0;
+        }
+        var ahead = dot(n, minus(a, p)).signum() * n[0].signum();
+        return ahead > 0 ? s : 0;
+    }
+
+    /** Which way round a and b p is, seen along x. */
+    private static int turn(BigDecimal[] p, BigDecimal[] a, BigDecimal[] b) {
+        return a[1].subtract(p[1])
+                   .multiply(b[2].subtract(p[2]))
+                   .subtract(a[2].subtract(p[2]).multiply(b[1].subtract(p[1])))
+                   .signum();
     }
 
     private static double exact(double[] point, double[] t) {
