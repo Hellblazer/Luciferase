@@ -38,7 +38,7 @@ final class Boxes {
             scale = 1;
             return;
         }
-        var width = Double.MIN_NORMAL;
+        var width = 0.0;
         for (var k = 0; k < 3; k++) {
             var from = Double.POSITIVE_INFINITY;
             var to = Double.NEGATIVE_INFINITY;
@@ -49,7 +49,7 @@ final class Boxes {
             origin[k] = from;
             width = Math.max(width, to - from);
         }
-        scale = SPAN / width;
+        scale = width > 0 ? SPAN / width : 1; // all at one point: there is nothing to scale
         index = new SFCArrayIndex<>(new SequentialLongIDGenerator());
         for (var i = 0; i < low.length; i++) {
             var centre = new Point3f((float) into(0, (low[i][0] + high[i][0]) / 2),

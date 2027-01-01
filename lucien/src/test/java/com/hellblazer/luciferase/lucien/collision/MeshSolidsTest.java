@@ -318,6 +318,23 @@ class MeshSolidsTest {
         }
     }
 
+    /** With nothing to measure the mesh by, the index must still be given places it can hold. */
+    @ParameterizedTest
+    @CsvSource({ "33, 0", "1000, 0", "100, 1", "100, -3.5" })
+    void trianglesAllAtOnePointEncloseNothing(int triangles, float at) {
+        var mesh = new Mesh();
+        var point = new Point3f(at, at, at);
+        for (var i = 0; i < triangles; i++) {
+            mesh.triangle(mesh.apart(point), mesh.apart(point), mesh.apart(point));
+        }
+        var solids = Watchdog.within(20, triangles + " triangles at one point", () -> MeshSolids.of(mesh.data()));
+        assertThat(solids.fallback()).isEqualTo(MeshSolids.Fallback.NONE);
+        assertThat(solids.solids()).isZero();
+        assertThat(solids.inside(new Point3d(at, at, at))).isFalse();
+        assertThat(solids.distance(new Point3d(at, at, at))).isZero();
+        assertThat(solids.distance(new Point3d(at + 3, at, at))).isEqualTo(3.0);
+    }
+
     /**
      * A corner that cuts two sides of a triangle enters both: the ring folds there and the fold is taken out. Kept to
      * one side only, the triangle's ring differs from its neighbours' and the box is left open.
