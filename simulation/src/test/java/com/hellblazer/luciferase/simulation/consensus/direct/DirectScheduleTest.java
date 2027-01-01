@@ -4,6 +4,7 @@
 package com.hellblazer.luciferase.simulation.consensus.direct;
 
 import com.hellblazer.luciferase.simulation.consensus.direct.LogEntry.Confirm;
+import com.hellblazer.luciferase.simulation.consensus.direct.LogEntry.PutOut;
 import com.hellblazer.luciferase.simulation.consensus.direct.Message.Handover;
 import com.hellblazer.luciferase.simulation.consensus.direct.Message.Summary;
 import com.hellblazer.luciferase.simulation.consensus.ownership.Backups;
@@ -11,6 +12,7 @@ import com.hellblazer.luciferase.simulation.consensus.ownership.DirectHarness;
 import com.hellblazer.luciferase.simulation.consensus.ownership.Handovers;
 import com.hellblazer.luciferase.simulation.consensus.ownership.RegionHandovers;
 import com.hellblazer.luciferase.simulation.consensus.ownership.Summaries;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -39,8 +41,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * <p>
  * What it cannot see. No node crashes, restarts or is taken over, so no epoch or run changes, and nothing of restore,
  * reports or stops runs: those come with takeovers, in a later increment. Nor does it see how backups are kept and
- * confirmed: it names the keepers and submits the confirming entry itself. And its settling reads every node's log
- * before any summary is sent, so it cannot see what a node that is behind in the log fails to settle.
+ * confirmed: it names the keepers and submits the confirming entry itself. While it settles, one node
+ * stays some entries behind in the log, so that what such a node fails to settle shows.
  */
 @Timeout(60)
 class DirectScheduleTest {
@@ -51,6 +53,8 @@ class DirectScheduleTest {
     private static final int STEPS    = 10000;
     /** What a node may owe here: room for a few entities, so that departures are held back now and then. */
     private static final int LIMIT    = 1000;
+    /** The entries that a node which stays behind has not read. */
+    private static final int LAG      = 5;
 
     /** A message on the way, as each side has it. */
     private record Post(int from, int to, Handover<String> pureHandover,
@@ -62,8 +66,8 @@ class DirectScheduleTest {
     }
 
     private final Map<Integer, DirectNode<String>> pure      = new TreeMap<>();
-    private final DirectHarness                    real      = new DirectHarness(NODES, PER_NODE, LIMIT);
-    private final List<Confirm>                    log       = new ArrayList<>();
+    private       DirectHarness                    real      = new DirectHarness(NODES, PER_NODE, LIMIT);
+    private final List<LogEntry>                   log       = new ArrayList<>();
     private final int[]                            read      = new int[NODES];
     private final Map<Integer, Pending>            pending   = new HashMap<>();
     private final List<Post>                       net       = new ArrayList<>();
@@ -107,7 +111,7 @@ class DirectScheduleTest {
             var what = step();
             compare("seed " + seed + ", step " + step + ": " + what);
         }
-        settle();
+        settle((int) (seed % NODES));
         compare("seed " + seed + ", at the end");
 
         assertEquals(crossings, accepted, "every departure arrived, and once");
@@ -132,6 +136,92 @@ class DirectScheduleTest {
         assertTrue(readSettled >= 10, "entries that a waiting summary acted on: " + readSettled);
         // A death of one that had arrived: it is noted, and forgotten with the arrival (checked at the end).
         assertTrue(deathsOfArrivals >= 20, "deaths after an accepted crossing: " + deathsOfArrivals);
+    }
+
+    /**
+     * No message is lost and no node fails, but node 0 reads the log {@link #LAG} entries behind for good. Each round
+     * every node has a backup confirmed, an entity that is born on node 0 goes to node 1 and one the other way, and all
+     * that is owed and said arrives. Every one of them can go: what is owed gets settled.
+     */
+    @Test
+    void aNodeThatStaysBehindTheLogStillSettles() {
+        random = new Random(27);
+        real = new DirectHarness(NODES, PER_NODE, 4000);
+        for (int n = 0; n < NODES; n++) {
+            backup(n);
+            confirm(n);
+        }
+        readAll();
+        for (int round = 0; round < 400; round++) {
+            for (int n = 0; n < NODES; n++) {
+                backup(n);
+                confirm(n);
+            }
+            for (int n = 0; n < NODES; n++) {
+                readAllBut(n, n == 0 ? LAG : 0);
+            }
+            for (var way : new int[][] { { 0, 2 }, { 2, 0 } }) {
+                var entity = bear(way[0]);
+                var what = "round " + round + ": " + id(entity) + " goes from " + way[0] + " to " + way[1];
+                assertTrue(pure.get(host(way[0])).mayHandOver(way[0], entity, way[1]), what);
+                assertEquals(Optional.empty(), real.mayHandOver(DirectHarness.region(way[0]), id(entity),
+                                                                DirectHarness.region(way[1])), what);
+                handOver(way[0], entity, way[1], what);
+            }
+            for (int n = 0; n < NODES; n++) {
+                send(n);
+                summaries(n);
+            }
+            while (!net.isEmpty()) {
+                deliver(false);
+            }
+            for (var region : new int[] { 0, 2 }) { // so that the backups stay small
+                while (residents(region).size() > 6) {
+                    die(region, residents(region).getFirst());
+                }
+            }
+            compare("round " + round);
+        }
+        assertEquals(800, crossings);
+        for (var region : new int[] { 0, 2 }) {
+            var records = real.records(host(region), DirectHarness.region(region));
+            assertTrue(records.owed().size() < 20, records.owed().size() + " owed by " + region);
+            assertTrue(records.accepted().size() < 20, records.accepted().size() + " remembered by " + region);
+        }
+    }
+
+    /** Node 2 is put out and nobody has taken over its regions. */
+    @Test
+    void nothingGoesToARegionWhoseHostIsPutOut() {
+        random = new Random(27);
+        for (int n = 0; n < NODES; n++) {
+            backup(n);
+            confirm(n);
+        }
+        readAll();
+        var gone = bear(0);
+        var stays = bear(1);
+        var other = bear(2);
+        handOver(0, gone, 4, "before node 2 is put out");
+        evict(2);
+        readAllBut(0, 0);
+        for (var to : new int[] { 4, 5 }) {
+            assertTrue(!pure.get(0).mayHandOver(1, stays, to), "node 0 has read that node 2 is out");
+            assertEquals(Optional.of(RegionHandovers.Refused.TARGET_HOST_GONE),
+                         real.mayHandOver(DirectHarness.region(1), id(stays), DirectHarness.region(to)));
+            assertTrue(pure.get(1).mayHandOver(2, other, to), "node 1 has not");
+            assertEquals(Optional.empty(),
+                         real.mayHandOver(DirectHarness.region(2), id(other), DirectHarness.region(to)));
+        }
+        readAllBut(1, 0);
+        for (var to : new int[] { 4, 5 }) {
+            assertTrue(!pure.get(1).mayHandOver(2, other, to), "now it has");
+            assertEquals(Optional.of(RegionHandovers.Refused.TARGET_HOST_GONE),
+                         real.mayHandOver(DirectHarness.region(2), id(other), DirectHarness.region(to)));
+        }
+        send(0); // what is owed stays owed, on both sides, and goes to the host that the maps name
+        assertEquals(1, net.size());
+        compare("with node 2 put out");
     }
 
     // One step of the schedule
@@ -192,13 +282,18 @@ class DirectScheduleTest {
         if (!node.runs(region) || alive.size() >= 18) {
             return "nothing";
         }
+        return id(bear(region)) + " is born in " + region;
+    }
+
+    private EntityKey bear(int region) {
+        var node = pure.get(host(region));
         var entity = node.expect(region);
         var content = "s" + random.nextInt(1000);
         node.bear(region, entity, content);
         real.born(DirectHarness.region(region), id(entity), content);
         keys.put(id(entity), entity);
         alive.add(id(entity));
-        return id(entity) + " is born in " + region;
+        return entity;
     }
 
     private String cross(int region) {
@@ -227,13 +322,17 @@ class DirectScheduleTest {
             }
             return what + " (it may not: " + refused.get() + ")";
         }
-        var expected = node.handOver(region, entity, to);
-        var departure = real.handOver(DirectHarness.region(region), id(entity), DirectHarness.region(to));
-        assertEquals(canonical(expected), canonical(departure.handover()), what);
-        crossings++;
+        handOver(region, entity, to, what);
         wentAfterWaiting += waiting.remove(id(entity)) ? 1 : 0;
         withinNode += host(region) == host(to) ? 1 : 0;
         return what;
+    }
+
+    private void handOver(int region, EntityKey entity, int to, String what) {
+        var expected = pure.get(host(region)).handOver(region, entity, to);
+        var departure = real.handOver(DirectHarness.region(region), id(entity), DirectHarness.region(to));
+        assertEquals(canonical(expected), canonical(departure.handover()), what);
+        crossings++;
     }
 
     private String kill(int region) {
@@ -242,13 +341,17 @@ class DirectScheduleTest {
             return "nothing";
         }
         var entity = here.get(random.nextInt(here.size()));
+        die(region, entity);
+        return id(entity) + " dies in " + region;
+    }
+
+    private void die(int region, EntityKey entity) {
         pure.get(host(region)).kill(region, entity);
         var noted = real.records(host(region), DirectHarness.region(region)).died().size();
         assertTrue(real.remove(DirectHarness.region(region), id(entity)).removed());
         deathsOfArrivals += real.records(host(region), DirectHarness.region(region)).died().size() - noted;
         alive.remove(id(entity));
         dead.add(id(entity));
-        return id(entity) + " dies in " + region;
     }
 
     private String change(int region) {
@@ -310,12 +413,9 @@ class DirectScheduleTest {
         var something = new TreeSet<String>();
         var anything = new TreeSet<String>();
         for (var s : expected) {
-            var got = s.got() == null || s.got().upTo() == 0 && s.got().beyond().isEmpty()
-                      ? "-" : s.got().upTo() + "+" + s.got().beyond();
-            var text = canonical(s.from(), s.to(), s.given(), new TreeSet<>(s.owedSlots()), crossings(s.owed()), got,
-                                 crossings(s.accepted()));
+            var text = text(s);
             anything.add(text);
-            if (s.given() > 0 || !s.owed().isEmpty() || !got.equals("-") || !s.accepted().isEmpty()) {
+            if (s.given() > 0 || !s.owed().isEmpty() || !got(s).equals("-") || !s.accepted().isEmpty()) {
                 something.add(text);
             }
         }
@@ -323,11 +423,21 @@ class DirectScheduleTest {
         assertTrue(anything.containsAll(said), "node " + n + " says " + said + ", the pure logic " + anything);
         for (int to = 0; to < NODES; to++) {
             var target = to;
-            var pureOnes = expected.stream().filter(s -> host(s.to()) == target).toList();
+            var pureOnes = expected.stream().filter(s -> host(s.to()) == target && said.contains(text(s))).toList();
             if (!pureOnes.isEmpty() || sends.containsKey(to)) {
                 net.add(new Post(n, to, null, null, pureOnes, sends.get(to)));
             }
         }
+    }
+
+    private static String got(Message.Summary<?> s) {
+        return s.got() == null || s.got().upTo() == 0 && s.got().beyond().isEmpty()
+               ? "-" : s.got().upTo() + "+" + s.got().beyond();
+    }
+
+    private static String text(Message.Summary<?> s) {
+        return canonical(s.from(), s.to(), s.given(), new TreeSet<>(s.owedSlots()), crossings(s.owed()), got(s),
+                         crossings(s.accepted()));
     }
 
     /** Takes one message off the net, loses it, or delivers it, and may keep it to come again. */
@@ -353,6 +463,8 @@ class DirectScheduleTest {
             var expected = node.take(post.pureHandover());
             var outcome = real.take(real.node(post.from()).self(), post.handover());
             assertEquals(expected.name(), outcome.name(), canonical(post.handover()));
+            // Here no identifier is used twice, so that there is nothing to conflict.
+            assertTrue(expected != DirectNode.Outcome.CONFLICT, canonical(post.handover()));
             accepted += expected == DirectNode.Outcome.ACCEPTED ? 1 : 0;
             known += expected == DirectNode.Outcome.KNOWN ? 1 : 0;
             return canonical(post.handover()) + " arrives: " + outcome;
@@ -397,6 +509,21 @@ class DirectScheduleTest {
         return sum;
     }
 
+    /**
+     * The others find the node silent, and the log puts it out. The node code's log has an entry for each node that says
+     * so, the pure one has one entry that puts it out, and before it as many that change nothing.
+     */
+    private void evict(int silent) {
+        var before = real.logSize();
+        real.evict(silent);
+        for (int i = real.logSize() - before; i > 1; i--) {
+            log.add(new PutOut(silent, -1));
+        }
+        var out = new PutOut(silent, head.run(silent));
+        assertTrue(head.apply(out));
+        log.add(out);
+    }
+
     private boolean read(int n) {
         var before = kept(n);
         var more = read[n] < log.size();
@@ -417,10 +544,22 @@ class DirectScheduleTest {
         }
     }
 
-    /** Nothing gets lost any more: all that is owed arrives and is settled, and all that is remembered is forgotten. */
-    private void settle() {
-        for (int round = 0; round < 6; round++) {
-            readAll();
+    /** The node reads all but the last {@code lag} entries. */
+    private void readAllBut(int n, int lag) {
+        while (read[n] < log.size() - lag) {
+            read(n);
+        }
+    }
+
+    /**
+     * Nothing gets lost any more: all that is owed arrives and is settled, and all that is remembered is forgotten. One
+     * node stays {@link #LAG} entries behind in the log all the while.
+     */
+    private void settle(int behind) {
+        for (int round = 0; round < 16; round++) {
+            for (int n = 0; n < NODES; n++) {
+                readAllBut(n, n == behind ? LAG : 0);
+            }
             for (int n = 0; n < NODES; n++) {
                 send(n);
             }
@@ -431,7 +570,9 @@ class DirectScheduleTest {
                 backup(n);
                 confirm(n);
             }
-            readAll();
+            for (int n = 0; n < NODES; n++) {
+                readAllBut(n, n == behind ? LAG : 0);
+            }
             for (int n = 0; n < NODES; n++) {
                 summaries(n);
             }

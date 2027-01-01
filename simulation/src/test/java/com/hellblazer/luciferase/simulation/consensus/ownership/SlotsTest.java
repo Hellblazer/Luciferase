@@ -34,6 +34,13 @@ class SlotsTest {
         assertFalse(theLast.covers(max - 1));
         assertEquals(new Slots(1, 0, new TreeMap<>(Map.of(max - 1, max))), theLast.with(max - 1));
         assertEquals(all, theLast.closed(max, Set.of()));
+        // Nothing is beyond the highest: no sum wraps round.
+        assertEquals(all, all.with(5));
+        assertEquals(all, all.with(max));
+        assertEquals(all, all.closed(max, Set.of(5L)));
+        // Runs that begin inside one that reaches the highest slot join it.
+        var fromThree = new Slots(1, 0, new TreeMap<>(Map.of(3L, max)));
+        assertEquals(new Slots(1, 0, new TreeMap<>(Map.of(2L, max))), fromThree.closed(8, Set.of(1L, 5L)));
     }
 
     @Test

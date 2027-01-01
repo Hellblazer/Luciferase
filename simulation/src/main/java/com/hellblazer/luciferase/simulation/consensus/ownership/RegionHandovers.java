@@ -29,25 +29,33 @@ import java.util.function.Function;
  * are called under it too, with the store changed in the same hold. So no backup has an entity both as a resident and as
  * owed, and none misses one that is on its way.
  * <p>
+ * <b>An entity id is never used again.</b> That is the caller's contract, and the rule for which summary counts holds only
+ * under it. A summary counts also when a later backup is the base by then, and it lists what came before the last takeover
+ * of its target by entity id and number. Were an id born again after such a takeover, that list would settle the new
+ * entity's handover of the same number, and the entity would be lost. What is remembered, a repeated removal and what the
+ * reports of a takeover take out go by the id too. {@link #born} refuses an id that
+ * the node still knows of, and an arrival of one that the receiving region knows is a {@link Outcome#CONFLICT}; no more
+ * than that is caught.
+ * <p>
  * <b>No clock.</b> Nothing here repeats by itself, and nothing here knows of time. The caller asks for {@link #handovers}
  * and {@link #summaries} from time to time, and each call gives all that is owed and all there is to say, to the hosts
  * that the maps name then. A node has to drive that from a clock that goes on while the simulated time stands: a receiver
  * that is behind refuses, and a source that repeats only as its simulated time advances would then wait for it for ever.
  * <p>
  * Of a region that the node has taken over with a backup nothing is done here yet: it does not run ({@link #runs}), and
- * {@link #annotate} refuses a backup that has it, since that backup would say that the region owes nothing. The records
- * of its last backup have to be restored here before the node makes its first.
+ * {@link #annotate} refuses a backup that has it, since that backup would say that the region owes nothing. Increment 5
+ * restores the records of its last backup here, and leaves a region that still waits for reports out of the node's
+ * backup, so that the node can go on backing up its other regions; that region's confirmed backup stays the old one.
  * <p>
- * Open with the model's author, for the increments that restore a region and that run this in a node:
+ * For later increments:
  * <ul>
- * <li>A receiver accepts without bound, and the limit counts only what is owed, so a backup can grow past the 4 MiB that a
- * message may have.</li>
- * <li>An arrival that was accepted, and a death noted with it, are remembered for ever if the sender never confirms a
- * backup again.</li>
- * <li>A removal has no route to another node: {@link #remove} names the region that the entity is owed to, and nothing
- * takes the removal there.</li>
- * <li>A handover to a region whose host is evicted is taken, and counts against the node's limit until a new host settles
- * it.</li>
+ * <li>Before this runs in a node, a backup that is too big for one message is split for sending, and a receiver that would
+ * go over a set size refuses. Two full nodes that owe each other then never move, so it has to be reported, and the
+ * largest backup has to be a setting that a person can raise.</li>
+ * <li>What is accepted, and the deaths noted with it, grow for as long as the sender confirms no backup. The slots given
+ * since the sender's own confirmed backup are to count against the limit.</li>
+ * <li>{@link #take(Digest, Summaries, OwnershipMaps)} replaces what a node remembers with each message: if one is split,
+ * a later part with nothing in it must not wipe what an earlier one said.</li>
  * </ul>
  * <p>
  * The caller tells it of each applied batch ({@link #applied}). Not thread-safe.
@@ -67,6 +75,8 @@ public final class RegionHandovers {
         NO_SUCH_TARGET,
         /** An operator has to start the target again. */
         TARGET_STOPPED,
+        /** The run that hosts the target is over in this node's maps, so that nobody runs it until a takeover. */
+        TARGET_HOST_GONE,
         /** The target has never had a confirmed backup, so nothing may be in it yet. */
         TARGET_WITHOUT_BACKUP,
         /** No confirmed backup of the region has the entity under its present number. */
@@ -85,12 +95,26 @@ public final class RegionHandovers {
         /** It is recorded already, or long done with. */
         KNOWN,
         /** Nothing is recorded. The source keeps it and sends it again. */
-        REFUSED
+        REFUSED,
+        /**
+         * Another entity has this identifier here, or came with this crossing: identifiers were used twice. Nothing is
+         * recorded and the slot stays open, so the source keeps the entity and goes on sending. No repeat will help: from
+         * increment 6 the node reports it, once for each crossing. Only the receiving region is looked at, so an
+         * identifier that is forgotten there is not caught.
+         */
+        CONFLICT
     }
 
     /**
-     * What came of a removal. One that is not removed here is not gone: while it is on its way neither side has it as a
-     * resident, so the caller goes on trying at both.
+     * What came of a removal. Only a resident is removed here, by a call on its node. A removal is done once a region has
+     * reported it and a backup of that region made afterwards is confirmed under the same epoch; if the region is taken
+     * over before that, the entity may be back and the caller tries again. This record carries no epoch and no tick, so a
+     * caller cannot see that before increment 6.
+     * <p>
+     * For an entity on its way the answer names the region that it is owed to, and removes nothing. The caller tries
+     * again on the node of that region: nothing carries the call there. That an entity is not found proves no removal, and
+     * a repeated call does not say whether an earlier one removed it. A caller that has lost an answer may give up, and
+     * then reports "not found".
      *
      * @param removed whether the entity was a resident and is one no more: the caller takes it out of its store
      * @param owedTo  if not removed, the region that it is owed to, if this region owes it
@@ -235,14 +259,28 @@ public final class RegionHandovers {
 
     /**
      * An entity is born in the region. The caller puts its state into its store.
+     * <p>
+     * The caller's contract is an id that was newly minted ({@link CreatedEntities#create}) and was never used for another
+     * entity. The node refuses one that it still knows of: of a resident of any of its regions, of one that a region
+     * still owes, or of one whose death a region keeps. An id that all have forgotten, or that another node has, it cannot
+     * catch, and the rule for which summary counts holds only if the id is never used again.
      *
-     * @throws IllegalStateException the region does not run, or has the entity already
+     * @throws IllegalStateException the region does not run, or a region here knows of the id
      */
     public void born(UUID region, String entityId, OwnershipMaps maps) {
         var held = running(region, maps);
-        if (held.numbers.putIfAbsent(EntityIds.require(entityId), 0L) != null) {
-            throw new IllegalStateException(entityId + " is in the region " + region + " already");
+        EntityIds.require(entityId);
+        if (regions.values().stream().anyMatch(r -> knows(r, entityId))) {
+            throw new IllegalStateException(entityId + " is known on " + self + " already");
         }
+        held.numbers.put(entityId, 0L);
+    }
+
+    /** It is a resident of the region, or owed by it, or has died in it. */
+    private static boolean knows(Region region, String entityId) {
+        var owed = region.owed.ceilingKey(new Crossing(entityId, 1));
+        return region.numbers.containsKey(entityId) || region.died.contains(entityId)
+               || owed != null && owed.entityId().equals(entityId);
     }
 
     /** The number of the resident's last handover, 0 for one born here. */
@@ -282,8 +320,9 @@ public final class RegionHandovers {
      * Whether the entity may start for the other region now. It waits for a confirmed backup of its arrival, between two
      * regions of one node as well; one that was born here and never came does not wait.
      * <p>
-     * A target whose host is gone is not refused: the entity is owed to it, and goes to the host that a takeover gives the
-     * region.
+     * A target whose host's run is over in these maps is refused, so that the entity stays where it is seen, and not in a
+     * list. Before the maps have that, it goes. What is owed already stays owed, and goes to the host that a takeover
+     * gives the region.
      *
      * @param state what the entity is now, which the limit is measured by
      * @return why not, or empty
@@ -303,6 +342,11 @@ public final class RegionHandovers {
         }
         if (target.get().isStopped()) {
             return Optional.of(Refused.TARGET_STOPPED);
+        }
+        var targetRun = target.get().run().run();
+        if (targetRun.isPresent()
+            && maps.ownership().isClosed(maps.placement().get(to).orElseThrow().node(), targetRun.getAsLong())) {
+            return Optional.of(Refused.TARGET_HOST_GONE);
         }
         if (maps.base(to).isEmpty()) {
             return Optional.of(Refused.TARGET_WITHOUT_BACKUP);
@@ -398,10 +442,15 @@ public final class RegionHandovers {
         if (got.covers(handover.slot())) {
             return Outcome.KNOWN;
         }
-        region.got.put(handover.from(), got.with(handover.slot()));
-        // It can have come under a slot of an earlier epoch.
         var crossing = handover.crossing();
-        if (region.accepted.containsKey(crossing)) {
+        var earlier = region.accepted.get(crossing);
+        // An honest repeat under another slot comes from the same region, under a later epoch than the accepted one.
+        if (earlier == null ? region.numbers.containsKey(crossing.entityId())
+                            : !earlier.from().equals(handover.from()) || earlier.epoch() >= handover.epoch()) {
+            return Outcome.CONFLICT;
+        }
+        region.got.put(handover.from(), got.with(handover.slot()));
+        if (earlier != null) { // under a slot of an earlier epoch
             return Outcome.KNOWN;
         }
         region.accepted.put(crossing, new HandoverRecords.Accepted(handover.from(), handover.epoch(), handover.slot()));
@@ -444,7 +493,8 @@ public final class RegionHandovers {
                 if (to.equals(region.id) || target.isEmpty() || stopped(to, maps)) {
                     continue;
                 }
-                summaries.computeIfAbsent(target.get().node(), n -> new ArrayList<>()).add(summary(region, to));
+                var epoch = maps.placement().hosting(to).orElseThrow().epoch();
+                summaries.computeIfAbsent(target.get().node(), n -> new ArrayList<>()).add(summary(region, to, epoch));
             }
         }
         rememberedBy.clear();
@@ -477,7 +527,11 @@ public final class RegionHandovers {
         return partners;
     }
 
-    private static Summary summary(Region region, UUID to) {
+    /**
+     * @param epoch the present one of {@code to}. Of the arrivals only those from before it are listed: what came under it
+     *              is in the slots, and another entity that leaves with the same crossing is not taken for it
+     */
+    private static Summary summary(Region region, UUID to, long epoch) {
         var records = region.base.records();
         var slots = new TreeSet<Long>();
         var owed = new TreeSet<Crossing>();
@@ -489,7 +543,7 @@ public final class RegionHandovers {
         });
         var accepted = new TreeSet<Crossing>();
         records.accepted().forEach((crossing, a) -> {
-            if (a.from().equals(to)) {
+            if (a.from().equals(to) && a.epoch() < epoch) {
                 accepted.add(crossing);
             }
         });
@@ -498,8 +552,13 @@ public final class RegionHandovers {
     }
 
     /**
-     * Summaries came in. Each counts once this node has come to the entry that confirms its backup, and no longer than
-     * that is the last; one that is ahead of the log here waits for it.
+     * Summaries came in. Each counts once this node has come to the entry that confirms its backup, and also when a later
+     * backup of the same run and epoch is confirmed by then: what it says is as true of that one. One that is ahead of the
+     * log here waits for it. Of those that wait the first is kept for each pair of regions: if it were the newest, a node
+     * that stays behind the log would never come to the entry of any. The one that waits has no effect, and goes once its
+     * backup is confirmed, or its epoch or its run is over; then the next one can wait. All of this holds only if an entity id is never used
+     * again (see the class). What a node says that it remembers takes the place of what it said before, so one message has
+     * all of it.
      *
      * @param from the sender, from its TLS identity
      */
@@ -514,20 +573,25 @@ public final class RegionHandovers {
 
     private void take(Summary summary, OwnershipMaps maps) {
         var region = regions.get(summary.to());
-        // One of a region that is placed nowhere is not kept: a sender may name any number of them.
-        if (region == null || !runs(region, maps) || maps.placement().get(summary.from()).isEmpty()) {
+        if (region == null || !runs(region, maps)) {
             return;
         }
         var base = maps.base(summary.from());
-        if (base.isPresent() && base.get().backup().equals(summary.image())
+        if (base.isPresent() && holds(base.get().backup(), summary.image())
             && maps.placement().hosting(summary.from()).orElseThrow().epoch() == summary.epoch()) {
             settle(region, summary);
-        } else if (mayStillBeConfirmed(summary.image(), maps)) {
-            // Under one epoch a region has one host, so that the ticks of its backups can be compared.
-            early.merge(new Pair(summary.from(), summary.to()), summary,
-                        (a, b) -> b.epoch() > a.epoch() || b.epoch() == a.epoch()
-                                                           && b.image().name().tick() > a.image().name().tick() ? b : a);
+        } else if (maps.placement().hosting(summary.from()).map(now -> summary.epoch() >= now.epoch()).orElse(false)
+                   && mayStillBeConfirmed(summary.image(), maps)) {
+            // Only one that can still count waits: none of an epoch that is over, and none of a region that is placed
+            // nowhere, of which a sender may name any number.
+            early.putIfAbsent(new Pair(summary.from(), summary.to()), summary);
         }
+    }
+
+    /** It is this backup, or a later one of the same run. */
+    private static boolean holds(BaseName confirmed, BaseName image) {
+        return confirmed.node().equals(image.node()) && confirmed.run() == image.run()
+               && confirmed.name().tick() >= image.name().tick();
     }
 
     private static boolean mayStillBeConfirmed(BaseName image, OwnershipMaps maps) {

@@ -31,7 +31,10 @@ sealed interface Message<S> {
 
     /**
      * What a confirmed backup of region {@code from} says of its dealings with region {@code to}: what it has given and still
-     * owes, and what it has got. It counts only together with the entry of the log that confirms {@code image}.
+     * owes, and what it has got. It counts once the receiver has come to the entry of the log that confirms {@code image},
+     * and also when a later backup of that node and run is confirmed by then, under the same epoch.
+     *
+     * @param accepted what it had accepted from {@code to} under an earlier epoch of that region than the present one
      */
     record Summary<S>(UUID world, ImageName image, int from, long epoch, int to, long given, Set<Long> owedSlots,
                       Set<Crossing> owed, Slots got, Set<Crossing> accepted) implements Message<S> {

@@ -180,6 +180,18 @@ public final class DirectHarness {
         return true;
     }
 
+    /** How many entries the log has. */
+    public int logSize() {
+        return log.size();
+    }
+
+    /** The node applies all but the last {@code lag} entries. */
+    public void readAllBut(int i, int lag) {
+        while (nodes.get(i).read < log.size() - lag) {
+            read(i);
+        }
+    }
+
     public void readAll() {
         for (int i = 0; i < nodes.size(); i++) {
             while (read(i)) {

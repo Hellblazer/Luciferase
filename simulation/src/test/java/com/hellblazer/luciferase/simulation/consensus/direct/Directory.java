@@ -268,6 +268,11 @@ final class Directory {
         return image.run() >= run(image.node()) && (last == null || last.run() < image.run() || last.number() < image.number());
     }
 
+    /** The log has come to the end of the run that made the backup. */
+    boolean isOver(ImageName image) {
+        return image.run() < run(image.node()) || image.run() == run(image.node()) && !open(image.node());
+    }
+
     /** It was taken over, and its new host has no confirmed backup of it yet. */
     boolean recovering(int region) {
         var r = regions.get(region);

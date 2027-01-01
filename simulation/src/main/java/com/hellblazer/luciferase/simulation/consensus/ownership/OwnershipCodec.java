@@ -507,14 +507,19 @@ public final class OwnershipCodec {
     private static Summary summary(SummaryRecord record) {
         require(record.hasNode() && record.hasName() && record.hasFrom() && record.hasTo(),
                 "a summary with a part missing");
+        var slots = new TreeSet<Long>(record.getOwedSlotsList());
+        var owed = record.getOwedList()
+                         .stream()
+                         .map(OwnershipCodec::crossing)
+                         .collect(Collectors.toCollection(TreeSet::new));
+        require(record.getGiven() >= 0, "fewer than no slots given");
+        require(slots.size() == record.getOwedSlotsCount() && owed.size() == record.getOwedCount()
+                && slots.size() == owed.size(), "the owed slots and the owed handovers are not one for one");
+        require(slots.isEmpty() || slots.first() >= 1 && slots.last() <= record.getGiven(),
+                "an owed slot that was not given");
         return new Summary(new BaseName(digest(record.getNode()), record.getRun(), backup(record.getName())),
                            bubble(record.getFrom()), record.getEpoch(), bubble(record.getTo()), record.getGiven(),
-                           new TreeSet<>(record.getOwedSlotsList()),
-                           record.getOwedList()
-                                 .stream()
-                                 .map(OwnershipCodec::crossing)
-                                 .collect(Collectors.toCollection(TreeSet::new)),
-                           record.hasGot() ? slots(record.getGot()) : null,
+                           slots, owed, record.hasGot() ? slots(record.getGot()) : null,
                            record.getAcceptedList()
                                  .stream()
                                  .map(OwnershipCodec::crossing)

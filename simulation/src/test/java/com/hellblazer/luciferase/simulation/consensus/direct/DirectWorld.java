@@ -489,7 +489,8 @@ final class DirectWorld {
         }
         switch (message) {
             case Handover<String> h -> {
-                if (to.take(h) != DirectNode.Outcome.REFUSED) {
+                var outcome = to.take(h);
+                if (outcome == DirectNode.Outcome.ACCEPTED || outcome == DirectNode.Outcome.KNOWN) {
                     var from = nodes.get(head.host(h.from()));
                     if (from != null) {
                         from.received(h);

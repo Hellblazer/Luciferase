@@ -22,6 +22,7 @@ import static com.hellblazer.luciferase.simulation.consensus.ownership.DirectHar
 import static com.hellblazer.luciferase.simulation.consensus.ownership.DirectHarness.region;
 import static com.hellblazer.luciferase.simulation.consensus.ownership.DirectHarness.state;
 import static com.hellblazer.luciferase.simulation.consensus.ownership.RegionHandovers.Outcome.ACCEPTED;
+import static com.hellblazer.luciferase.simulation.consensus.ownership.RegionHandovers.Outcome.CONFLICT;
 import static com.hellblazer.luciferase.simulation.consensus.ownership.RegionHandovers.Outcome.KNOWN;
 import static com.hellblazer.luciferase.simulation.consensus.ownership.RegionHandovers.Outcome.REFUSED;
 import static com.hellblazer.luciferase.simulation.consensus.ownership.RegionHandovers.Refused;
@@ -163,6 +164,32 @@ class DirectHandoversTest {
         assertEquals(0, owed(h, A0));
     }
 
+    @Test
+    void nothingGoesToARegionWhoseHostIsPutOut() {
+        var h = world();
+        h.born(A0, "a", "one");
+        h.born(A0, "b", "one");
+        go(h, A0, "a", B0);
+        h.evict(1);
+        assertEquals(Optional.empty(), h.mayHandOver(A0, "b", B0), "the maps here do not say it yet");
+        h.readAll();
+        assertEquals(Optional.of(Refused.TARGET_HOST_GONE), h.mayHandOver(A0, "b", B0));
+        assertEquals(Refused.TARGET_HOST_GONE, h.handOver(A0, "b", B0).refused());
+        assertEquals(state("one"), h.host(A0).store(A0).get("b"), "it stays");
+        assertEquals(1, owed(h, A0), "what is owed stays owed");
+        var node = h.node(0);
+        assertEquals(1, node.handovers().handovers(node.maps()).size(), "and is sent");
+    }
+
+    @Test
+    void norToOneWhoseHostHasStartedAgain() {
+        var h = world();
+        h.born(A0, "a", "one");
+        h.restart(1);
+        h.readAll();
+        assertEquals(Optional.of(Refused.TARGET_HOST_GONE), h.mayHandOver(A0, "a", B0));
+    }
+
     // Runs only with a backup
 
     @Test
@@ -246,7 +273,7 @@ class DirectHandoversTest {
     }
 
     @Test
-    void ofTheSummariesThatWaitTheNewestIsKept() {
+    void ofTheSummariesThatWaitTheFirstIsKept() {
         var h = world();
         h.born(A0, "a", "one");
         assertEquals(ACCEPTED, take(h, go(h, A0, "a", B0)));
@@ -263,24 +290,50 @@ class DirectHandoversTest {
             // node 1 is behind
         }
         var newer = node.handovers().summaries(node.maps());
-        newer.stream().filter(s -> s.target().equals(h.node(1).self())).forEach(s -> h.deliver(0, s));
         older.stream().filter(s -> s.target().equals(h.node(1).self())).forEach(s -> h.deliver(0, s));
+        newer.stream().filter(s -> s.target().equals(h.node(1).self())).forEach(s -> h.deliver(0, s));
         h.readAll();
+        assertEquals(1, remembered(h, B0), "the first says that it is still owed");
+        newer.stream().filter(s -> s.target().equals(h.node(1).self())).forEach(s -> h.deliver(0, s));
         assertEquals(0, remembered(h, B0));
     }
 
+    /** Node 1 is never nearer to the end of the log than two rounds of backups. */
     @Test
-    void anOutdatedSummaryChangesNothing() {
+    void aNodeThatStaysBehindTheLogSettles() {
         var h = world();
-        var before = h.node(1).maps().base(B0).orElseThrow().backup();
+        for (int round = 0; round < 40; round++) {
+            h.born(A0, "a" + round, "one");
+            assertEquals(ACCEPTED, take(h, go(h, A0, "a" + round, B0)));
+            h.born(B0, "b" + round, "one");
+            assertEquals(ACCEPTED, take(h, go(h, B0, "b" + round, A0)));
+            for (int n = 0; n < 3; n++) {
+                h.confirm(h.backup(n));
+            }
+            for (int n = 0; n < 3; n++) {
+                for (int i = 0; i < 3 && (n != 1 || round > 1); i++) {
+                    h.read(n);
+                }
+            }
+            h.summaries(0, 1);
+            h.summaries(1, 0);
+        }
+        assertTrue(owed(h, A0) < 10, owed(h, A0) + " owed by the one that it has to do with");
+        assertTrue(owed(h, B0) < 10, owed(h, B0) + " owed by the one that is behind");
+        assertTrue(remembered(h, A0) < 10);
+        assertTrue(remembered(h, B0) < 10);
+    }
+
+    @Test
+    void aSummaryOfAnEarlierBackupCounts() {
+        var h = world();
         h.born(A0, "a", "one");
-        var handover = go(h, A0, "a", B0);
+        go(h, A0, "a", B0);
+        h.confirmed(1);
+        var earlier = h.node(1).maps().base(B0).orElseThrow().backup();
         h.confirmed(1);
         var latest = h.node(1).maps().base(B0).orElseThrow().backup();
         var claim = new Slots(epoch(h, A0), 1, new TreeMap<>());
-        var outdated = summary(before, B0, epoch(h, B0), A0, claim);
-        h.node(0).handovers().take(h.node(1).self(), outdated, h.node(0).maps());
-        assertEquals(1, owed(h, A0));
         var wrongEpoch = summary(latest, B0, epoch(h, B0) + 1, A0, claim);
         h.node(0).handovers().take(h.node(1).self(), wrongEpoch, h.node(0).maps());
         assertEquals(1, owed(h, A0));
@@ -291,7 +344,13 @@ class DirectHandoversTest {
         assertEquals(1, owed(h, A0), "slots of a stream that is over");
         h.node(0).handovers().take(h.node(2).self(), summary(latest, B0, epoch(h, B0), A0, claim), h.node(0).maps());
         assertEquals(1, owed(h, A0), "not from the node that made the backup");
-        h.node(0).handovers().take(h.node(1).self(), summary(latest, B0, epoch(h, B0), A0, claim), h.node(0).maps());
+        var another = new BaseName(latest.node(), latest.run() + 1, earlier.name());
+        h.node(0).handovers().take(h.node(1).self(), summary(another, B0, epoch(h, B0), A0, claim), h.node(0).maps());
+        assertEquals(1, owed(h, A0), "not of the run that made the confirmed backup");
+        var elsewhere = new BaseName(h.node(2).self(), latest.run(), earlier.name());
+        h.node(0).handovers().take(h.node(2).self(), summary(elsewhere, B0, epoch(h, B0), A0, claim), h.node(0).maps());
+        assertEquals(1, owed(h, A0), "not of the node that made it");
+        h.node(0).handovers().take(h.node(1).self(), summary(earlier, B0, epoch(h, B0), A0, claim), h.node(0).maps());
         assertEquals(0, owed(h, A0));
     }
 
@@ -375,32 +434,229 @@ class DirectHandoversTest {
     }
 
     @Test
+    void anArrivalNeverReplacesAnotherEntity() {
+        var h = world();
+        h.born(B0, "a", "resident");
+        h.born(A0, "a", "other");
+        var sent = go(h, A0, "a", B0);
+        assertEquals(CONFLICT, take(h, sent));
+        assertEquals(CONFLICT, take(h, new Handover(A0, epoch(h, A0), B0, sent.slot(), sent.crossing(), null, true)));
+        assertEquals(state("resident"), h.host(B0).store(B0).get("a"));
+        assertTrue(records(h, B0).died().isEmpty());
+        assertTrue(records(h, B0).got().isEmpty(), "its slot stays open");
+        h.confirmed(1);
+        h.summaries(1, 0);
+        assertEquals(1, owed(h, A0), "the source keeps it");
+    }
+
+    @Test
+    void theSameCrossingOfAnotherEntityIsNotKnown() {
+        var h = world();
+        h.born(A0, "a", "one");
+        assertEquals(ACCEPTED, take(h, go(h, A0, "a", B0)));
+        h.born(C0, "a", "of another region");
+        assertEquals(CONFLICT, take(h, go(h, C0, "a", B0)), "another region under the same epoch");
+        h.remove(B0, "a");
+        var first = records(h, A0).owed().firstKey();
+        assertEquals(CONFLICT, take(h, new Handover(A0, epoch(h, A0), B0, 2, first, state("born again"), false)),
+                     "the same region under the same epoch");
+        h.confirmed(1);
+        h.summaries(1, 2);
+        assertEquals(1, owed(h, C0), "the source keeps it");
+        h.evict(2);
+        h.takeOver(2, 0);
+        h.readAll();
+        assertEquals(CONFLICT, take(h, new Handover(C0, epoch(h, C0), B0, 1, first, state("under a later epoch"), false)),
+                     "another region under a later epoch");
+    }
+
+    @Test
+    void whatIsRememberedOfAnotherEntityDoesNotSettleTheConflict() {
+        var h = world();
+        h.born(A0, "a", "one");
+        assertEquals(ACCEPTED, take(h, go(h, A0, "a", B0)));
+        h.confirmed(1);
+        h.summaries(1, 0);
+        assertEquals(0, owed(h, A0));
+        h.remove(B0, "a");
+        h.born(A0, "a", "born again"); // against the contract: node 0 has forgotten the first
+        assertEquals(CONFLICT, take(h, go(h, A0, "a", B0)));
+        for (int i = 0; i < 3; i++) {
+            h.confirmed(1);
+            h.summaries(1, 0);
+            assertEquals(1, owed(h, A0), "the source keeps it");
+        }
+    }
+
+    @Test
+    void aSummaryListsOnlyArrivalsFromBeforeTheLastTakeover() {
+        var h = world();
+        h.born(A0, "a", "one");
+        assertEquals(ACCEPTED, take(h, go(h, A0, "a", B0)));
+        h.confirmed(1);
+        assertEquals(Set.of(), toA0(h).accepted(), "the slot says it");
+        assertTrue(toA0(h).got().covers(1));
+        h.evict(0);
+        h.takeOver(0, 2);
+        h.readAll();
+        assertEquals(Set.of(new Crossing("a", 1)), toA0(h).accepted());
+    }
+
+    /** What node 1 says of B0 to A0. */
+    private static Summary toA0(DirectHarness h) {
+        var node = h.node(1);
+        return node.handovers()
+                   .summaries(node.maps())
+                   .stream()
+                   .flatMap(send -> ((Summaries) send.message()).summaries().stream())
+                   .filter(s -> s.from().equals(B0) && s.to().equals(A0))
+                   .findFirst()
+                   .orElseThrow();
+    }
+
+    @Test
+    void aWaitingSummaryGoesWithTheEpochAndTheRunOfItsSender() {
+        var h = world();
+        var node = h.node(1);
+        var ofNode0 = h.head().base(A0).orElseThrow().backup();
+        var never = new BaseName(ofNode0.node(), ofNode0.run(), new BackupName(1000, 0));
+        node.handovers().take(h.node(0).self(), summary(never, A0, epoch(h, A0), B0, null), node.maps());
+        assertEquals(1, node.handovers().waiting());
+        h.evict(0);
+        h.readAll();
+        assertEquals(0, node.handovers().waiting(), "the run is over");
+        h.takeOver(0, 2);
+        h.readAll();
+        var ofNode2 = h.head().base(C0).orElseThrow().backup();
+        // Node 2's backup is confirmed and is not what A0 starts from, so that a summary of it can never count.
+        node.handovers().take(h.node(2).self(), summary(ofNode2, A0, epoch(h, A0), B0, null), node.maps());
+        assertEquals(0, node.handovers().waiting(), "of a backup that the run is past, so that it cannot come");
+        var later = new BaseName(ofNode2.node(), ofNode2.run(), new BackupName(1000, 0));
+        node.handovers().take(h.node(2).self(), summary(later, A0, epoch(h, A0) - 1, B0, null), node.maps());
+        assertEquals(0, node.handovers().waiting(), "the epoch is over, and the run is not");
+        node.handovers().take(h.node(2).self(), summary(later, A0, epoch(h, A0), B0, null), node.maps());
+        assertEquals(1, node.handovers().waiting());
+    }
+
+    @Test
     void aCrossingThatComesAgainUnderAnotherSlotIsKnown() {
         var h = world();
         h.born(A0, "a", "one");
         var handover = go(h, A0, "a", B0);
         assertEquals(ACCEPTED, take(h, handover));
         h.remove(B0, "a");
+        h.evict(0);
+        h.takeOver(0, 2); // whose region begins its slots again
+        h.readAll();
         var reslotted = new Handover(A0, epoch(h, A0), B0, 5, handover.crossing(), handover.state(), false);
         assertEquals(KNOWN, take(h, reslotted));
         assertTrue(h.host(B0).store(B0).isEmpty());
     }
 
-    @Test
-    void aLaterEpochOfTheSenderForgetsWhatCameUnderAnEarlierOne() {
+    /** A0 has x, which came from B0, and node 2 has taken over what node 1 had. */
+    private static DirectHarness withTheSendersRegionTakenOver() {
         var h = world();
         h.born(B0, "x", "one");
         assertEquals(ACCEPTED, take(h, go(h, B0, "x", A0)));
-        var before = epoch(h, B0);
         h.evict(1);
         h.takeOver(1, 2);
         h.readAll();
+        return h;
+    }
+
+    @Test
+    void aLaterEpochOfTheSenderForgetsWhatCameUnderAnEarlierOne() {
+        var h = withTheSendersRegionTakenOver();
+        h.fetch(2, B0);
+        h.confirm(h.backupWithoutLists(2, List.of(0)));
+        h.readAll();
         var node = h.node(0);
-        var base = node.maps().base(B0).orElseThrow().backup();
+        var base = node.maps().base(B0).orElseThrow();
+        assertEquals(epoch(h, B0), base.epoch(), "the new host's own");
         assertEquals(1, remembered(h, A0));
         // Crafted: the new host of B0 says nothing of its own yet. Under the new epoch it has given no slot.
-        node.handovers().take(h.node(1).self(), summary(base, B0, before + 1, A0, null), node.maps());
+        node.handovers().take(h.node(2).self(), summary(base.backup(), B0, base.epoch(), A0, null), node.maps());
         assertEquals(0, remembered(h, A0));
+    }
+
+    /**
+     * No message is lost and no node fails, but node 0 reads the log five entries behind for good. Each round every node
+     * has a backup confirmed, an entity goes each way between A0 and B0, and all that is owed and said arrives.
+     */
+    @Test
+    void withANodeFiveEntriesBehindForGoodEveryDepartureGoes() {
+        var h = new DirectHarness(3, 2, 4000);
+        h.backupAll();
+        var directions = List.of(List.of(A0, B0), List.of(B0, A0));
+        var gone = 0;
+        for (int round = 0; round < 400; round++) {
+            for (int n = 0; n < 3; n++) {
+                h.confirm(h.backup(n));
+            }
+            for (int n = 0; n < 3; n++) {
+                h.readAllBut(n, n == 0 ? 5 : 0);
+            }
+            for (var way : directions) {
+                var id = "e" + round + way.getFirst();
+                h.born(way.getFirst(), id, "one");
+                assertEquals(null, h.handOver(way.getFirst(), id, way.getLast()).refused(), "round " + round);
+                gone++;
+            }
+            for (int n = 0; n < 3; n++) {
+                var from = n;
+                h.send(from);
+                var node = h.node(from);
+                node.handovers().summaries(node.maps()).forEach(s -> h.deliver(from, s));
+            }
+            if (round >= 5) { // so that the backups stay small
+                for (var way : directions) {
+                    assertTrue(h.remove(way.getLast(), "e" + (round - 5) + way.getFirst()).removed());
+                }
+            }
+        }
+        assertEquals(800, gone);
+        for (var region : List.of(A0, B0)) {
+            assertTrue(owed(h, region) < 20, owed(h, region) + " owed");
+            assertTrue(remembered(h, region) < 20, remembered(h, region) + " remembered");
+        }
+    }
+
+    @Test
+    void aHandoverUnderAHugeSlotCostsNothing() {
+        var h = world();
+        var slots = new long[] { 4_000_000, Long.MAX_VALUE };
+        for (var slot : slots) {
+            var handover = new Handover(A0, epoch(h, A0), B0, slot, new Crossing("x" + slot, 1), state("one"), false);
+            assertEquals(ACCEPTED, take(h, handover));
+        }
+        var expected = new Slots(epoch(h, A0), 0, new TreeMap<>(Map.of(slots[0], slots[0], slots[1], slots[1])));
+        assertEquals(expected, records(h, B0).got().get(A0), "what lies below stays open, and is not written out");
+        var size = bytes(h.backup(1).backup()).length;
+        assertTrue(size < 2000, "the backup has " + size + " bytes");
+    }
+
+    /** The one that waits first, and for a backup that never comes, goes with its run, or no other could wait. */
+    @Test
+    void aWaitingSummaryIsDroppedWithItsRun() {
+        var h = world();
+        h.born(B0, "x", "one");
+        assertEquals(ACCEPTED, take(h, go(h, B0, "x", A0)));
+        var old = epoch(h, B0);
+        var before = h.node(0).maps().base(B0).orElseThrow().backup();
+        var node = h.node(0);
+        var never = new BaseName(before.node(), before.run(),
+                                 new BackupName(Long.MAX_VALUE, before.name().height()));
+        node.handovers().take(h.node(1).self(), summary(never, B0, old, A0, null), node.maps());
+        h.evict(1);
+        h.takeOver(1, 2);
+        h.readAll();
+        var pending = h.backup(2, List.of(0));
+        h.confirmAndArrive(pending, B0); // node 0 reads none of that
+        var later = new BaseName(h.node(2).self(), h.node(2).run(), pending.backup().name());
+        node.handovers().take(h.node(2).self(), summary(later, B0, old + 1, A0, null), node.maps());
+        assertEquals(1, remembered(h, A0));
+        h.readAll();
+        assertEquals(0, remembered(h, A0), "the one of the new host could wait");
     }
 
     // Refusals
@@ -829,6 +1085,29 @@ class DirectHandoversTest {
                                List.of(new RegionState(A0, epoch(h, A0) + 1, List.of())), List.of(), List.of(),
                                Map.of());
         assertThrows(IllegalStateException.class, () -> node.handovers().annotate(stale));
+    }
+
+    @Test
+    void anIdThatAnyRegionOfTheNodeStillHasAnythingOfIsNotBornAgain() {
+        var h = world();
+        h.born(A0, "resident", "one");
+        assertThrows(IllegalStateException.class, () -> h.born(A1, "resident", "two"), "in another region of it");
+        h.born(A0, "owed", "one");
+        var owed = go(h, A0, "owed", B0);
+        assertThrows(IllegalStateException.class, () -> h.born(A0, "owed", "two"), "while it is owed");
+        assertThrows(IllegalStateException.class, () -> h.born(A1, "owed", "two"), "by another region of it");
+        // Born again it would go under the same number, and what the first one counts as owed would never be taken off.
+        assertEquals(ACCEPTED, take(h, owed));
+        h.confirm(h.backup(1));
+        h.readAll();
+        h.summaries(1, 0);
+        assertEquals(0, h.node(0).handovers().owedBytes(h.node(0).maps()));
+        h.born(B0, "died", "one");
+        assertEquals(ACCEPTED, take(h, go(h, B0, "died", A0)));
+        assertTrue(h.remove(A0, "died").removed());
+        assertEquals(Set.of("died"), records(h, A0).died());
+        assertThrows(IllegalStateException.class, () -> h.born(A1, "died", "two"), "while its death is kept");
+        assertTrue(h.host(A1).store(A1).isEmpty());
     }
 
     @Test

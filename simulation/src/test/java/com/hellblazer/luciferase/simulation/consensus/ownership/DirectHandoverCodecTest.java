@@ -162,6 +162,42 @@ class DirectHandoverCodecTest {
     }
 
     @Test
+    void aSummaryWhoseNumbersCannotBeHonestIsRefused() throws InvalidProtocolBufferException {
+        var image = new BaseName(World.digest("A"), 7, new BackupName(3, 11));
+        var summary = new Summary(image, A, 2, B, 3, new TreeSet<>(Set.of(1L, 3L)),
+                                  new TreeSet<>(Set.of(new Crossing("a", 2), new Crossing("b", 1))), null,
+                                  new TreeSet<>());
+        var record = NodeMessageRecord.parseFrom(
+        OwnershipCodec.encodeMessage(new Summaries(List.of(summary), new TreeSet<>()), WORLD));
+        var whole = record.getSummaries().getSummaries(0);
+        var nothing = whole.toBuilder().clearOwedSlots().clearOwed();
+        var wrong = List.of(
+        nothing.clone().setGiven(-1),                                        // above what a count can be
+        whole.toBuilder().setOwedSlots(0, 0),                                // slots are given from 1 on
+        whole.toBuilder().setOwedSlots(1, 4),                                // not given
+        whole.toBuilder().setOwedSlots(0, -1),
+        whole.toBuilder().addOwedSlots(2),                                   // a slot without a handover
+        whole.toBuilder().addOwed(whole.getOwed(0).toBuilder().setNumber(9)), // a handover without a slot
+        whole.toBuilder().setOwedSlots(1, 1),                                // a slot twice
+        whole.toBuilder().setOwed(1, whole.getOwed(0)),                      // a handover twice
+        // Twice, and counted once they would be one for one: only the count of the records tells.
+        whole.toBuilder().setOwedSlots(0, 1).setOwedSlots(1, 1).removeOwed(1),
+        whole.toBuilder().setOwed(1, whole.getOwed(0)).clearOwedSlots().addOwedSlots(1));
+        for (var changed : wrong) {
+            var bytes = record.toBuilder()
+                              .setSummaries(record.getSummaries().toBuilder().setSummaries(0, changed))
+                              .build()
+                              .toByteArray();
+            refused(() -> OwnershipCodec.decodeMessage(bytes, WORLD));
+        }
+        var honest = record.toBuilder()
+                           .setSummaries(record.getSummaries().toBuilder().setSummaries(0, nothing))
+                           .build()
+                           .toByteArray();
+        OwnershipCodec.decodeMessage(honest, WORLD);
+    }
+
+    @Test
     void anEntryThatIsThereTwiceIsRefused() throws InvalidProtocolBufferException {
         var record = NodeMessageRecord.parseFrom(
         OwnershipCodec.encodeMessage(new RegionGiven(7, region(records())), WORLD));
@@ -220,6 +256,15 @@ class DirectHandoverCodecTest {
                               .toByteArray();
             refused(() -> OwnershipCodec.decodeMessage(bytes, WORLD));
         }
+        var below = handovers.getGot(0).toBuilder().setSlots(slots.toBuilder().clearBeyond().setUpTo(-1));
+        var bytes = record.toBuilder()
+                          .setGiven(given.toBuilder()
+                                         .setState(given.getState()
+                                                        .toBuilder()
+                                                        .setHandovers(handovers.toBuilder().setGot(0, below))))
+                          .build()
+                          .toByteArray();
+        refused(() -> OwnershipCodec.decodeMessage(bytes, WORLD));
     }
 
     private static void refused(Executable what) {
