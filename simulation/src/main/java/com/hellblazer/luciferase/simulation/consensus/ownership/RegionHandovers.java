@@ -78,6 +78,30 @@ public final class RegionHandovers {
 
     private static final Logger log = LoggerFactory.getLogger(RegionHandovers.class);
 
+    /** The rules that a test leaves out, one at a time, to show what each is for. Nothing else leaves one out. */
+    enum Rule {
+        /** An entity goes on only once a confirmed backup has its arrival. */
+        WAITS_UNTIL_CONFIRMED,
+        /** What is owed is kept until a confirmed backup of the receiver has it, not only until the receiver has it. */
+        OWES_UNTIL_CONFIRMED,
+        /** What was accepted is kept after the entity has gone on or died. */
+        REMEMBERS_WHAT_LEFT,
+        /** Slots that the sender's confirmed backup does not owe any more are closed before their crossings go. */
+        CLOSES_SLOTS,
+        /** A handover from before the last takeover of its region is refused. */
+        REFUSES_OLD_EPOCHS,
+        /** A crossing that came already under an earlier epoch is known again. */
+        KNOWS_CROSSINGS_AGAIN,
+        /** A region that was taken over runs only once all others have reported. */
+        WAITS_FOR_ALL_REPORTS,
+        /** A stopped region's report is done without only if the backup names its last confirmed one. */
+        EXCUSES_ONLY_WHOSE_LAST_BACKUP_WAS_KNOWN,
+        /** A host that has asked for the stop of its region does not restore it before it has read the answer. */
+        WAITS_FOR_THE_ANSWER_TO_A_STOP,
+        /** What others have, and no confirmed backup of theirs, is owed to them again. */
+        OWES_WHAT_IS_REPORTED
+    }
+
     /** What is left free of a message for the lengths that grow with what is in it. */
     private static final int SLACK = 32;
 
@@ -235,6 +259,7 @@ public final class RegionHandovers {
     private final TreeMap<UUID, Long>      owedBytes    = new TreeMap<>();
     private final TreeMap<Reporting, Frozen> frozen     = new TreeMap<>();
     private final int                      messageLimit;
+    private final Set<Rule>                leftOut;
     private       long                     run;
 
     public RegionHandovers(Digest self) {
@@ -252,6 +277,11 @@ public final class RegionHandovers {
 
     /** @param messageLimit how long a message may be; only a test sets it */
     RegionHandovers(Digest self, int limit, int messageLimit) {
+        this(self, limit, messageLimit, Set.of());
+    }
+
+    RegionHandovers(Digest self, int limit, int messageLimit, Set<Rule> leftOut) {
+        this.leftOut = Set.copyOf(leftOut);
         this.self = Objects.requireNonNull(self, "self");
         this.limit = limit;
         this.messageLimit = messageLimit;
@@ -338,7 +368,8 @@ public final class RegionHandovers {
         for (var id : maps.placement().hostedBy(self, run)) {
             var hosting = maps.placement().hosting(id).orElseThrow();
             var wait = hosting.awaited();
-            if (regions.containsKey(id) || stopAsked.contains(id) || wait == null || !wait.held()
+            if (regions.containsKey(id) || stopAsked.contains(id) && !leftOut.contains(Rule.WAITS_FOR_THE_ANSWER_TO_A_STOP)
+                || wait == null || !wait.held()
                 || wait.isNoBackupYet()) {
                 continue;
             }
@@ -392,13 +423,14 @@ public final class RegionHandovers {
                    .stream()
                    .map(PlacementEntry::bubble)
                    .allMatch(other -> other.equals(region) || without.contains(other) || excused(held, other, maps)
-                                      || reported.test(other));
+                                      || reported.test(other) || leftOut.contains(Rule.WAITS_FOR_ALL_REPORTS));
     }
 
-    private static boolean excused(Region region, UUID other, OwnershipMaps maps) {
+    private boolean excused(Region region, UUID other, OwnershipMaps maps) {
         var known = region.base.bases().get(other);
-        return known != null && stopped(other, maps)
-               && maps.base(other).map(base -> base.backup().equals(known)).orElse(false);
+        return stopped(other, maps)
+               && (leftOut.contains(Rule.EXCUSES_ONLY_WHOSE_LAST_BACKUP_WAS_KNOWN)
+                   || known != null && maps.base(other).map(base -> base.backup().equals(known)).orElse(false));
     }
 
     /** Whether a restored region may be started: a whole report is here from every region that owes it one. */
@@ -462,7 +494,7 @@ public final class RegionHandovers {
                         if (held.owed.containsKey(crossing)) {
                             settled(held, crossing);
                         }
-                    } else if (!held.owed.containsKey(crossing)) {
+                    } else if (!held.owed.containsKey(crossing) && !leftOut.contains(Rule.OWES_WHAT_IS_REPORTED)) {
                         var owed = new HandoverRecords.Owed(report.getKey(), 0, arrived.state(), arrived.dead());
                         held.owed.put(crossing, owed);
                         owedBytes.merge(owed.to(), (long) OwnershipCodec.sizeOf(crossing, owed), Long::sum);
@@ -757,6 +789,7 @@ public final class RegionHandovers {
                 if (number > 0 && held.accepted.containsKey(new Crossing(entityId, number))) {
                     held.died.add(entityId);
                 }
+                forgetWhatLeft(held, entityId);
                 return new Removed(true, Optional.empty());
             }
         }
@@ -803,7 +836,8 @@ public final class RegionHandovers {
         if (maps.base(to).isEmpty()) {
             return Optional.of(Refused.TARGET_WITHOUT_BACKUP);
         }
-        if (number != 0 && (held.base == null || !number.equals(held.base.numbers().get(entityId)))) {
+        if (number != 0 && (held.base == null || !number.equals(held.base.numbers().get(entityId)))
+            && !leftOut.contains(Rule.WAITS_UNTIL_CONFIRMED)) {
             return Optional.of(Refused.NOT_CONFIRMED);
         }
         var owed = owedBytes(maps);
@@ -826,7 +860,15 @@ public final class RegionHandovers {
         var owed = new HandoverRecords.Owed(to, held.given.merge(to, 1L, Long::sum), state, false);
         held.owed.put(crossing, owed);
         owedBytes.merge(to, (long) OwnershipCodec.sizeOf(crossing, owed), Long::sum);
+        forgetWhatLeft(held, entityId);
         return new Departure(handover(held, crossing, owed), null);
+    }
+
+    /** Does nothing, unless a test leaves out that the arrivals of an entity are remembered after it has gone. */
+    private void forgetWhatLeft(Region region, String entityId) {
+        if (leftOut.contains(Rule.REMEMBERS_WHAT_LEFT)) {
+            region.accepted.keySet().removeIf(c -> c.entityId().equals(entityId));
+        }
     }
 
     private static Handover handover(Region region, Crossing crossing, HandoverRecords.Owed owed) {
@@ -898,8 +940,11 @@ public final class RegionHandovers {
             return Outcome.REFUSED;
         }
         var source = maps.placement().get(handover.from());
-        if (source.isEmpty() || !source.get().node().equals(from)
-            || maps.placement().hosting(handover.from()).orElseThrow().epoch() != handover.epoch()) {
+        if (source.isEmpty() || !source.get().node().equals(from)) {
+            return Outcome.REFUSED;
+        }
+        var epoch = maps.placement().hosting(handover.from()).orElseThrow().epoch();
+        if (handover.epoch() > epoch || handover.epoch() < epoch && !leftOut.contains(Rule.REFUSES_OLD_EPOCHS)) {
             return Outcome.REFUSED;
         }
         var got = got(region, handover.from(), handover.epoch());
@@ -914,7 +959,7 @@ public final class RegionHandovers {
             return Outcome.CONFLICT;
         }
         region.got.put(handover.from(), got.with(handover.slot()));
-        if (earlier != null) { // under a slot of an earlier epoch
+        if (earlier != null && !leftOut.contains(Rule.KNOWS_CROSSINGS_AGAIN)) { // under a slot of an earlier epoch
             return Outcome.KNOWN;
         }
         region.accepted.put(crossing, new HandoverRecords.Accepted(handover.from(), handover.epoch(), handover.slot()));
@@ -955,13 +1000,14 @@ public final class RegionHandovers {
             if (region.base == null || region.base.epoch() != region.epoch) {
                 continue;
             }
-            for (var to : partners(region, maps)) {
+            var records = leftOut.contains(Rule.OWES_UNTIL_CONFIRMED) ? region.records() : region.base.records();
+            for (var to : partners(region, records, maps)) {
                 var target = maps.placement().get(to);
                 if (to.equals(region.id) || target.isEmpty() || stopped(to, maps)) {
                     continue;
                 }
                 var epoch = maps.placement().hosting(to).orElseThrow().epoch();
-                summaries.computeIfAbsent(target.get().node(), n -> new ArrayList<>()).add(summary(region, to, epoch));
+                summaries.computeIfAbsent(target.get().node(), n -> new ArrayList<>()).add(summary(region, records, to, epoch));
             }
         }
         rememberedBy.clear();
@@ -999,9 +1045,8 @@ public final class RegionHandovers {
     }
 
     /** The regions that the region's base has something to say to, and those of the nodes that ask. */
-    private SortedSet<UUID> partners(Region region, OwnershipMaps maps) {
+    private SortedSet<UUID> partners(Region region, HandoverRecords records, OwnershipMaps maps) {
         var partners = new TreeSet<UUID>();
-        var records = region.base.records();
         records.owed().values().forEach(o -> partners.add(o.to()));
         records.accepted().values().forEach(a -> partners.add(a.from()));
         partners.addAll(records.got().keySet());
@@ -1022,8 +1067,7 @@ public final class RegionHandovers {
      * @param epoch the present one of {@code to}. Of the arrivals only those from before it are listed: what came under it
      *              is in the slots, and another entity that leaves with the same crossing is not taken for it
      */
-    private static Summary summary(Region region, UUID to, long epoch) {
-        var records = region.base.records();
+    private static Summary summary(Region region, HandoverRecords records, UUID to, long epoch) {
         var slots = new TreeSet<Long>();
         var owed = new TreeSet<Crossing>();
         records.owed().forEach((crossing, o) -> {
@@ -1110,11 +1154,13 @@ public final class RegionHandovers {
                               .map(Map.Entry::getKey)
                               .toList();
         done.forEach(c -> settled(region, c));
-        var closed = got(region, summary.from(), summary.epoch()).closed(summary.given(), summary.owedSlots());
-        if (closed.isEmpty()) {
-            region.got.remove(summary.from());
-        } else {
-            region.got.put(summary.from(), closed);
+        if (!leftOut.contains(Rule.CLOSES_SLOTS)) {
+            var closed = got(region, summary.from(), summary.epoch()).closed(summary.given(), summary.owedSlots());
+            if (closed.isEmpty()) {
+                region.got.remove(summary.from());
+            } else {
+                region.got.put(summary.from(), closed);
+            }
         }
         region.accepted.entrySet().removeIf(e -> {
             var accepted = e.getValue();

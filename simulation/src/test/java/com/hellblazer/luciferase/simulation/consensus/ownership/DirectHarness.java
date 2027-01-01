@@ -52,7 +52,7 @@ public final class DirectHarness {
         private void start(long run) {
             this.run = run;
             this.sequence = 0;
-            this.handovers = new RegionHandovers(self, owedBytes, messageLimit);
+            this.handovers = new RegionHandovers(self, owedBytes, messageLimit, leftOut);
             this.states = new RegionStates(self);
             this.recovery = new RegionRecovery(self, handovers::hasLists);
             this.backups = new DirectBackups(self, BackupTimes.DEFAULT, new TestClock(1000L));
@@ -101,6 +101,7 @@ public final class DirectHarness {
     private final int           owedBytes;
     private final int           messageLimit;
     private final int           perNode;
+    private final java.util.Set<RegionHandovers.Rule> leftOut;
     private final List<Node>    nodes = new ArrayList<>();
     private final OwnershipMaps head  = new OwnershipMaps(WorldKind.DIRECT);
     /** Every backup that was made: a keeper would have it when the node that made it does not any more. */
@@ -117,6 +118,17 @@ public final class DirectHarness {
 
     /** With messages cut at {@code messageLimit}, so that a test needs little to have them split. */
     DirectHarness(int count, int perNode, int owedBytes, int messageLimit) {
+        this(count, perNode, owedBytes, messageLimit, java.util.Set.of());
+    }
+
+    /** With crossing logic that leaves these rules out. */
+    DirectHarness(int count, int perNode, java.util.Set<RegionHandovers.Rule> leftOut) {
+        this(count, perNode, RegionHandovers.OWED_BYTES, DirectBackups.ONE_CALL, leftOut);
+    }
+
+    private DirectHarness(int count, int perNode, int owedBytes, int messageLimit,
+                          java.util.Set<RegionHandovers.Rule> leftOut) {
+        this.leftOut = leftOut;
         this.messageLimit = messageLimit;
         this.owedBytes = owedBytes;
         this.perNode = perNode;

@@ -572,7 +572,7 @@ class DirectRecoveryTest {
     }
 
     /** The copies of A go to nodes 5 and 6, those of the others to two of nodes 1 to 4 that are still there. */
-    private static List<Integer> keepersOf(DirectHarness h, int node) {
+    static List<Integer> keepersOf(DirectHarness h, int node) {
         return node == 0 ? List.of(5, 6)
                          : IntStream.rangeClosed(1, 4)
                                     .filter(i -> i != node && h.head()
@@ -583,21 +583,21 @@ class DirectRecoveryTest {
                                     .toList();
     }
 
-    private static Backup backedUp(DirectHarness h, int node) {
+    static Backup backedUp(DirectHarness h, int node) {
         var pending = h.backup(node, keepersOf(h, node));
         h.confirm(pending);
         h.readAll();
         return pending.backup();
     }
 
-    private static void die(DirectHarness h, int dead, int target) {
+    static void die(DirectHarness h, int dead, int target) {
         h.evict(dead);
         h.takeOver(dead, target);
         h.readAll();
     }
 
     /** Every other node with an open run says that it has no copy, and the host has the region stopped. */
-    private static void stop(DirectHarness h, UUID region) {
+    static void stop(DirectHarness h, UUID region) {
         var node = h.host(region);
         var base = h.head().base(region).orElseThrow().backup();
         for (int i = 0; i < h.size(); i++) {
@@ -615,13 +615,13 @@ class DirectRecoveryTest {
     }
 
     /** A's node and its two keepers are gone, and A is on node {@code target}. */
-    private static void loseTheKeepersOfA(DirectHarness h, int target) {
+    static void loseTheKeepersOfA(DirectHarness h, int target) {
         die(h, 5, 4);
         die(h, 6, 4);
         die(h, 0, target);
     }
 
-    private static void restore(DirectHarness h, int node, UUID region) {
+    static void restore(DirectHarness h, int node, UUID region) {
         h.fetch(node, region);
         assertTrue(h.restore(node).contains(region));
     }
