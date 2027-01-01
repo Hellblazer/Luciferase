@@ -522,6 +522,7 @@ public final class DirectHarness {
         var node = nodes.get(i);
         var residents = node.handovers.start(region, node.maps);
         residents.ifPresent(all -> {
+            node.store(region).clear(); // they replace what the store has
             all.forEach(e -> node.store(region).put(e.entityId(), e.state()));
             node.states.started(region, node.maps);
             assertEquals(owedAfresh(i), node.handovers.owedBytes(node.maps), "what node " + i + " owes");

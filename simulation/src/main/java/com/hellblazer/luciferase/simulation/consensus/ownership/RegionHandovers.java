@@ -116,14 +116,17 @@ public final class RegionHandovers {
         STOPPED,
         /**
          * It is hosted here, and the backup that it waits for lacks it. That is for good: with a copy of the backup no
-         * stop is asked for it, and every new host of it is given the same backup.
+         * stop is asked for it, and every new host of it is given the same backup. Only the node that hosts the region
+         * knows it; to every other one it is {@link #NOT_HEARD}.
          */
         LACKED_BY_ITS_BACKUP,
         /**
-         * It is hosted here, and one item of its report is too big for a message. One entity, with all that is said of
-         * it, fits in any message ({@code EntityIdentifiers}), so that only a fault in the code makes such an item. A
-         * takeover of either region makes the report anew, from a newer state or from the last confirmed backup; until
-         * then both wait.
+         * It is hosted here, and its report cannot be sent: one item of it is too big for a message, or it would take
+         * more than {@link Report#MAX_PARTS} parts. One entity, with all that is said of it, fits in any message
+         * ({@code EntityIdentifiers}), so that only a fault in the code makes such an item; and a report of real
+         * messages stays far below the most parts. A takeover of either region makes the report anew, from a newer state
+         * or from the last confirmed backup; until then both wait. Only the node that hosts the region knows it; to
+         * every other one it is {@link #NOT_HEARD}.
          */
         TOO_BIG_TO_REPORT,
         /** Nothing is wrong with it that this node knows of. */
@@ -302,6 +305,8 @@ public final class RegionHandovers {
      */
     private final TreeMap<UUID, Long>      lacking      = new TreeMap<>();
     private final TreeMap<UUID, Said>      said         = new TreeMap<>();
+    /** What was last said as an error, of those that a region waits for and that need more than time. */
+    private final TreeMap<UUID, Said>      saidAsError  = new TreeMap<>();
     private final int                      messageLimit;
     private final Set<Rule>                leftOut;
     private       long                     run;
@@ -461,18 +466,23 @@ public final class RegionHandovers {
      * @param reported whether a report of that region for this takeover is in
      */
     boolean mayStart(UUID region, OwnershipMaps maps, Predicate<UUID> reported) {
-        var held = waiting(region);
+        var held = waiting(region, maps);
         return held != null && held.fault == null
                && (leftOut.contains(Rule.WAITS_FOR_ALL_REPORTS) || unheard(held, maps, reported).isEmpty());
     }
 
     /**
-     * The region if it is restored here and waits to be started; else null. {@link #applied} has dropped one that is
-     * stopped, gone or of another epoch, and one that is restored and not started still waits, by the maps too.
+     * The region if it is restored here and waits to be started, also by these maps; else null. {@link #applied} drops
+     * one that is stopped or of another epoch, and maps that are newer than the ones it was last told of can have done
+     * either since.
      */
-    private Region waiting(UUID region) {
+    private Region waiting(UUID region, OwnershipMaps maps) {
         var held = regions.get(region);
-        return held == null || held.restored == null ? null : held;
+        if (held == null || held.restored == null) {
+            return null;
+        }
+        var hosting = maps.placement().hosting(region).orElseThrow();
+        return hosting.epoch() != held.epoch || hosting.isStopped() ? null : held;
     }
 
     /** The regions that owe the region a report, and have not. */
@@ -489,10 +499,16 @@ public final class RegionHandovers {
 
     /**
      * On whom a region waits that is restored here and not started: the regions whose whole report is not here, each with
-     * what this node knows of why. Empty for any other region.
+     * what this node knows of why. Empty for any other region, and for one that these maps have stopped or given another
+     * epoch since {@link #applied} was last told of them.
+     * <p>
+     * That a region will not report is known only on the node that hosts it ({@link Cause}): elsewhere it is one that
+     * has not been heard from.
+     *
+     * @param maps the node's, after {@link #applied}
      */
     public List<MissingReport> missingReports(UUID region, OwnershipMaps maps) {
-        var held = waiting(region);
+        var held = waiting(region, maps);
         if (held == null) {
             return List.of();
         }
@@ -514,15 +530,25 @@ public final class RegionHandovers {
         return made != null && made.parts().isEmpty() ? Cause.TOO_BIG_TO_REPORT : Cause.NOT_HEARD;
     }
 
-    /** Says on whom a region waits, once each time that changes. */
+    /**
+     * Says on whom a region waits, once each time that changes. To wait for reports that have only not come is what
+     * follows every takeover, so it is no error; one that is stopped, or will not report, is. A wait for the others that
+     * goes on too long is for the node to report, which has a clock.
+     */
     private void say(UUID region, OwnershipMaps maps) {
         var missing = missingReports(region, maps);
         if (missing.isEmpty()) {
             return;
         }
-        var now = new Said(regions.get(region).epoch, missing);
-        if (!now.equals(said.put(region, now))) {
-            log.error("The region {} of {} cannot start: it waits for the reports of {}", region, self, missing);
+        var epoch = regions.get(region).epoch;
+        var all = new Said(epoch, missing);
+        if (!all.equals(said.put(region, all))) {
+            log.debug("The region {} of {} cannot start yet: it waits for the reports of {}", region, self, missing);
+        }
+        var stuck = new Said(epoch, missing.stream().filter(m -> m.cause() != Cause.NOT_HEARD).toList());
+        if (!stuck.equals(saidAsError.put(region, stuck)) && !stuck.missing().isEmpty()) {
+            log.error("The region {} of {} cannot start: it waits for the reports of {}, which time alone will not bring",
+                      region, self, stuck.missing());
         }
     }
 
@@ -533,7 +559,12 @@ public final class RegionHandovers {
                    || known != null && maps.base(other).map(base -> base.backup().equals(known)).orElse(false));
     }
 
-    /** Whether a restored region may be started: a whole report is here from every region that owes it one. */
+    /**
+     * Whether a restored region may be started: a whole report is here from every region that owes it one. False also for
+     * one that these maps have stopped or given another epoch since {@link #applied} was last told of them.
+     *
+     * @param maps the node's, after {@link #applied}
+     */
     public boolean mayStart(UUID region, OwnershipMaps maps) {
         var may = mayStart(region, maps, whole(region)::containsKey);
         if (!may) {
@@ -563,7 +594,9 @@ public final class RegionHandovers {
      * report has under a higher number is taken out; what a report has confirmed is owed no more; what a report has as
      * there, or removed, and the backup does not owe, is owed to the reporter as the report has it; what the backup owes
      * already it goes on owing with its own state; and the slots of the new epoch begin at one. Then the region runs. The
-     * caller puts the residents into its store and tells {@link RegionStates#started}, under the one lock.
+     * caller puts the residents into its store and tells {@link RegionStates#started}, under the one lock. They replace
+     * what its store has of the region, which they do not add to: what is left there from an earlier time that the node
+     * had the region is not in its lists, and {@link #annotate} throws for it.
      * <p>
      * That a resident goes out on what <i>any</i> report has accepted, and not only on the arrivals that came from this
      * region, is a guard that peers which keep to the rules do not need. An entity that another region has accepted since
@@ -573,14 +606,17 @@ public final class RegionHandovers {
      * older than Q's arrival of the entity, so that no confirmed backup of Q's has it: it did not go on from Q, and no
      * other region has accepted it.
      *
+     * @param maps the node's, after {@link #applied}
      * @return who is in the region, or empty for a fault
      * @throws IllegalStateException the region may not start
      */
     public Optional<List<RegionState.Resident>> start(UUID region, OwnershipMaps maps) {
         var held = regions.get(region);
         if (!mayStart(region, maps)) {
-            throw new IllegalStateException("the region " + region + " may not start on " + self
-                                            + (held == null || held.fault == null ? "" : ": " + held.fault));
+            var why = held != null && held.restored != null && waiting(region, maps) == null
+                      ? ": these maps have stopped it or given it another epoch since applied() was told of them"
+                      : held == null || held.fault == null ? "" : ": " + held.fault;
+            throw new IllegalStateException("the region " + region + " may not start on " + self + why);
         }
         var reports = List.copyOf(whole(region).entrySet());
         for (var report : reports) {
@@ -741,6 +777,12 @@ public final class RegionHandovers {
                       tooBig.getFirst());
             return List.of();
         }
+        if (packed.size() > Report.MAX_PARTS) {
+            log.error("Fault: the report of {} for {} would take {} parts, more than {}, and is not sent. Both wait "
+                      + "until one of them is taken over, which makes the report anew", whole.from(), whole.to(),
+                      packed.size(), Report.MAX_PARTS);
+            return List.of();
+        }
         var parts = new ArrayList<Report>();
         for (var some : packed) {
             parts.add(new Report(whole.from(), whole.run(), whole.fromEpoch(), whole.to(), whole.epoch(), parts.size(),
@@ -811,6 +853,11 @@ public final class RegionHandovers {
                        .hosting(report.from())
                        .filter(h -> h.epoch() == report.fromEpoch() && h.isOf(report.run()))
                        .isEmpty()) {
+                continue;
+            }
+            if (report.parts() > Report.MAX_PARTS) {
+                log.error("Fault: a report of {} for {} from {} claims {} parts, more than {}: it is dropped",
+                          report.from(), to, from, report.parts(), Report.MAX_PARTS);
                 continue;
             }
             // What is not whole and of an earlier epoch of the reporter went when applied() read of the new one.

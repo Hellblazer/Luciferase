@@ -45,6 +45,17 @@ public record Report(UUID from, long run, long fromEpoch, UUID to, long epoch, i
         }
     }
 
+    /**
+     * The most parts that a report may have: the sender makes no bigger one, and the receiver keeps none that claims
+     * more. A real report stays well below it. With messages of 4 MiB and items of at most about 5 KB it has about 50
+     * parts where 100 nodes send, about 500 where 1,000 do, and about 2,000 if all 1,000 had also taken over full
+     * backups. Those figures are by reading and estimate, not measured.
+     * <p>
+     * It catches nonsense only. It does not protect memory against a sender that is out to fill it, since 4,096 full
+     * parts are 16 GiB; a limit in bytes for each sending node is a question of its own.
+     */
+    static final int MAX_PARTS = 4096;
+
     public Report {
         Objects.requireNonNull(from, "from");
         Objects.requireNonNull(to, "to");

@@ -615,17 +615,25 @@ class DirectReportTest {
 
     /** What the class logs as an error while the action runs. */
     private static List<String> errorsOf(Class<?> by, Runnable action) {
+        return logged(Level.ERROR, by, action);
+    }
+
+    /** What the class logs at that level while the action runs. */
+    private static List<String> logged(Level level, Class<?> by, Runnable action) {
         var logger = (ch.qos.logback.classic.Logger) LoggerFactory.getLogger(by);
         var events = new ListAppender<ILoggingEvent>();
         events.start();
+        var was = logger.getLevel();
+        logger.setLevel(Level.DEBUG);
         logger.addAppender(events);
         try {
             action.run();
         } finally {
             logger.detachAppender(events);
+            logger.setLevel(was);
         }
         return events.list.stream()
-                          .filter(e -> e.getLevel() == Level.ERROR)
+                          .filter(e -> e.getLevel() == level)
                           .map(ILoggingEvent::getFormattedMessage)
                           .toList();
     }
@@ -641,7 +649,7 @@ class DirectReportTest {
 
     /**
      * B waits at mayStart, and says on whom: every region whose report is not in. It says it once, and again when that
-     * changes.
+     * changes. Reports that have only not come yet are the normal wait after a takeover, and no error.
      */
     @Test
     void aRegionThatWaitsSaysOnWhom() {
@@ -655,18 +663,18 @@ class DirectReportTest {
         assertEquals(all, missing(h, B));
         assertEquals(List.of(), missing(h, C), "C was not taken over");
 
-        var first = errorsOf(RegionHandovers.class, () -> {
+        Runnable twice = () -> {
             assertFalse(mayStart(h));
             assertFalse(mayStart(h));
-        });
+        };
+        var first = new ArrayList<String>();
+        assertEquals(List.of(), errorsOf(RegionHandovers.class,
+                                         () -> first.addAll(logged(Level.DEBUG, RegionHandovers.class, twice))));
         assertEquals(1, first.size(), first.toString());
         assertTrue(first.getFirst().contains(B.toString()) && first.getFirst().contains(C.toString()), first.getFirst());
 
         h.report(2);
-        var second = errorsOf(RegionHandovers.class, () -> {
-            assertFalse(mayStart(h));
-            assertFalse(mayStart(h));
-        });
+        var second = logged(Level.DEBUG, RegionHandovers.class, twice);
         assertEquals(1, second.size(), second.toString());
         assertFalse(second.getFirst().contains(C.toString()), second.getFirst());
 
@@ -694,9 +702,8 @@ class DirectReportTest {
         h.readAll();
         h.fetch(4, r);
         h.restore(4);
-        for (int i : new int[] { 2, 3, 4, 5, 6 }) {
-            h.report(i);
-        }
+        h.report(2);
+        h.report(3);
         h.evict(2);
         h.evict(3);
         h.evict(1);
@@ -704,23 +711,34 @@ class DirectReportTest {
         h.readAll();
         h.stop(q);
         h.readAll();
-        h.reportAll();
 
-        assertFalse(h.mayStart(4, r));
+        var errors = errorsOf(RegionHandovers.class, () -> {
+            assertFalse(h.mayStart(4, r));
+            assertFalse(h.mayStart(4, r));
+        });
+        assertEquals(1, errors.size(), "a stopped region is an error: " + errors);
+        assertTrue(errors.getFirst().contains(q.toString()), errors.getFirst());
+        assertTrue(missing(h, r).size() > 1, "others have not reported yet");
+        assertFalse(errors.getFirst().contains(DirectHarness.region(5).toString()), "those it only waits for: " + errors);
+
+        h.reportAll();
+        assertEquals(List.of(), errorsOf(RegionHandovers.class, () -> assertFalse(h.mayStart(4, r))),
+                     "the same region is stopped: said already");
         assertEquals(List.of(missing(q, RegionHandovers.Cause.STOPPED)), missing(h, r));
     }
 
     /**
-     * B's backup, as node 3 has it, lacks B, so that B never has lists and never reports. A is taken over after B and
+     * B's backup, as node 4 has it, lacks B, so that B never has lists and never reports. A is taken over after B and
      * waits for it. The fault report of B says that it will not report, and A names it.
      */
     @Test
     void aRegionWhoseBackupLacksItIsNamedAsFaultedHere() {
-        var h = world();
+        var h = new DirectHarness(7, 1);
+        h.backupAll();
         h.evict(1);
-        h.takeOver(1, 3);
+        h.takeOver(1, 4);
         h.readAll();
-        var node = h.node(3);
+        var node = h.node(4);
         var wait = node.maps().placement().hosting(B).orElseThrow().awaited();
         node.states().receive(new Backup(wait.from(), wait.run(), wait.backup(), List.of(), List.of(), List.of()));
         var reported = errorsOf(RegionStates.class, () -> node.states().takeUp(node.maps(), node.run()));
@@ -728,14 +746,22 @@ class DirectReportTest {
                    reported.toString());
 
         h.evict(0);
-        h.takeOver(0, 3);
+        h.takeOver(0, 4);
         h.readAll();
-        h.fetch(3, A);
-        assertEquals(List.of(A), h.restore(3));
+        h.fetch(4, A);
+        assertEquals(List.of(A), h.restore(4));
         h.reportAll();
 
-        assertFalse(h.mayStart(3, A));
+        var errors = errorsOf(RegionHandovers.class, () -> assertFalse(h.mayStart(4, A)));
+        assertEquals(1, errors.size(), "a region that will not report is an error: " + errors);
         assertEquals(List.of(missing(B, RegionHandovers.Cause.LACKED_BY_ITS_BACKUP)), missing(h, A));
+
+        // B is stopped and started again on node 5. Only the node that hosts it can tell that its backup lacks it.
+        h.evict(2); // the keepers of B's backup, so that the log takes a stop
+        h.evict(3);
+        h.stop(B);
+        h.startAgain(B, 5);
+        assertEquals(List.of(missing(B, RegionHandovers.Cause.NOT_HEARD)), missing(h, A));
     }
 
     /**
@@ -952,5 +978,167 @@ class DirectReportTest {
         assertThrows(IllegalArgumentException.class, () -> new Report.Arrived(first("a"), true, null, true));
         assertThrows(IllegalArgumentException.class,
                      () -> new Report.Arrived(first("a"), false, DirectHarness.state("here"), true));
+    }
+
+    // A report that is not whole.
+
+    /**
+     * B has no backup yet when A is taken over, so A does without its report. B sends one all the same, and one part of
+     * it comes. It counts for nothing, also at the start: here it lists, under a higher number, an entity that is in A.
+     */
+    @Test
+    void aPartOfAReportThatIsNotWaitedForCountsForNothingAtTheStart() {
+        var h = new DirectHarness(5, 1);
+        for (int i : new int[] { 0, 2, 3, 4 }) {
+            h.confirmed(i);
+        }
+        h.born(A, "x", "born");
+        h.confirmed(0);
+        fail(h, 0, 3);
+        h.reportAll();
+        var node = h.node(3);
+        var wait = node.maps().placement().hosting(A).orElseThrow().awaited();
+        assertTrue(wait.without().contains(B));
+        var x = new Crossing("x", 1);
+        var part = new Report(B, h.node(1).run(), node.maps().placement().hosting(B).orElseThrow().epoch(), A,
+                              node.maps().placement().hosting(A).orElseThrow().epoch(), 0, 2, List.of(),
+                              new TreeSet<>(List.of(x)));
+        node.handovers().take(h.node(1).self(), new Reports(List.of(part)), node.maps());
+        assertTrue(node.handovers().reportersHeld(A).contains(B), "the part is held");
+
+        var residents = node.handovers().start(A, node.maps()).orElseThrow();
+        assertEquals(List.of("x"), residents.stream().map(RegionState.Resident::entityId).toList());
+    }
+
+    // Maps that are newer than what the node has applied.
+
+    /** A restored region that the log has stopped, or given on, since the node last applied it, is not started. */
+    @Test
+    void aRegionThatTheMapsHaveStoppedOrGivenOnSinceIsNotStarted() {
+        var stopped = world();
+        fail(stopped, 1, 4);
+        stopped.reportAll();
+        var node = stopped.node(4);
+        assertTrue(node.handovers().mayStart(B, node.maps()));
+        stopped.evict(2); // the keepers of B's backup, so that the log takes a stop
+        stopped.evict(3);
+        stopped.stop(B);
+        assertRefused(node, stopped.head());
+
+        var taken = world();
+        fail(taken, 1, 3);
+        taken.reportAll();
+        var other = taken.node(3);
+        taken.evict(3);
+        taken.takeOver(3, 2);
+        assertRefused(other, taken.head());
+    }
+
+    private static void assertRefused(DirectHarness.Node node, OwnershipMaps newer) {
+        assertFalse(node.handovers().mayStart(B, newer));
+        assertEquals(List.of(), node.handovers().missingReports(B, newer));
+        var refusal = assertThrows(IllegalStateException.class, () -> node.handovers().start(B, newer));
+        assertTrue(refusal.getMessage().contains("applied"), refusal.getMessage());
+    }
+
+    // The store of a region that starts.
+
+    /** What the caller has in its store of the region from before is not in it after the start. */
+    @Test
+    void theStoreOfAStartedRegionHasWhoStartReturnsAndNoOtherEntity() {
+        var h = world();
+        h.born(B, "x", "born");
+        h.confirmed(1);
+        fail(h, 1, 3);
+        h.reportAll();
+        h.node(3).store(B).put("left", DirectHarness.state("from before"));
+        startB(h);
+        assertEquals(Set.of("x"), h.node(3).store(B).keySet());
+        h.confirmed(3); // annotate takes the store for what it is
+    }
+
+    // How many parts a report may have.
+
+    /**
+     * A world in which D has accepted so many crossings from C, and a message holds one of them and no more; then B dies
+     * and node 4 has it. D reports for B what it has accepted, one crossing in each part.
+     */
+    private static DirectHarness reportOfParts(int crossings) {
+        var x = new Crossing("e00000", 1);
+        var bare = new Report(DirectHarness.region(3), 103, 2, B, 2, 0, 1, List.of(), new TreeSet<>());
+        var item = OwnershipCodec.sizeOfAccepted(x);
+        int limit = OwnershipCodec.sizeOfMessage(new Reports(List.of())) + 2 * 32 + OwnershipCodec.sizeOf(bare) + item
+                    + item / 2;
+        var h = new DirectHarness(5, 1, 64 * RegionHandovers.OWED_BYTES, limit);
+        h.backupAll();
+        var d = DirectHarness.region(3);
+        for (int i = 0; i < crossings; i++) {
+            var id = String.format("e%05d", i);
+            h.born(C, id, "");
+            assertEquals(RegionHandovers.Outcome.ACCEPTED,
+                         h.take(h.node(2).self(), h.handOver(C, id, d).handover()));
+        }
+        fail(h, 1, 4);
+        return h;
+    }
+
+    /** A report of as many parts as a report may have is sent, and counts. */
+    @Test
+    void aReportOfTheMostPartsIsSentAndCounts() {
+        var h = reportOfParts(Report.MAX_PARTS);
+        var d = DirectHarness.region(3);
+        var parts = reportsOf(h.node(3), d, B);
+        assertEquals(4096, parts.size());
+        assertTrue(parts.stream().allMatch(p -> p.parts() == 4096));
+        h.reportAll();
+        assertTrue(mayStart(h), () -> missing(h, B).toString());
+    }
+
+    /** One part more, and D does not send it: a fault, and B names D as a region whose report is too big. */
+    @Test
+    void aReportOfOnePartMoreIsNotSent() {
+        var h = reportOfParts(Report.MAX_PARTS + 1);
+        var d = DirectHarness.region(3);
+        var errors = errorsOf(RegionHandovers.class, () -> assertTrue(reportsOf(h.node(3), d, B).isEmpty()));
+        assertTrue(errors.stream().anyMatch(m -> m.contains(d.toString()) && m.contains("parts")), errors.toString());
+        h.reportAll();
+        assertFalse(mayStart(h));
+        assertEquals(List.of(), missing(h, B).stream().filter(m -> !m.region().equals(d)).toList());
+    }
+
+    /**
+     * The receiver drops a report that claims more parts, and that one only: the others of the message are taken. It is
+     * read like any other, so that the message is not lost with it.
+     */
+    @Test
+    void aReportThatClaimsMorePartsIsDroppedAlone() {
+        var h = world();
+        fail(h, 1, 3);
+        var node = h.node(3);
+        var epoch = node.maps().placement().hosting(B).orElseThrow().epoch();
+        var most = claiming(h, A, 0, epoch, Report.MAX_PARTS);
+        var over = claiming(h, C, 2, epoch, Report.MAX_PARTS + 1);
+        var e = DirectHarness.region(4);
+        var errors = errorsOf(RegionHandovers.class, () -> {
+            var read = (Reports) DirectHarness.wire(new Reports(List.of(over)));
+            node.handovers().take(h.node(2).self(), read, node.maps());
+        });
+        node.handovers().take(h.node(0).self(), new Reports(List.of(most)), node.maps());
+
+        assertEquals(Set.of(A), node.handovers().reportersHeld(B));
+        assertEquals(1, errors.size(), errors.toString());
+        var said = errors.getFirst();
+        assertTrue(said.contains(C.toString()) && said.contains(B.toString())
+                   && said.contains(h.node(2).self().toString()), said);
+
+        var honest = claiming(h, e, 4, epoch, 1);
+        var big = claiming(h, e, 4, epoch, Integer.MAX_VALUE);
+        node.handovers().take(h.node(4).self(), new Reports(List.of(big, honest)), node.maps());
+        assertEquals(Set.of(A, e), node.handovers().reportersHeld(B), "the next one of the message is taken");
+    }
+
+    private static Report claiming(DirectHarness h, UUID from, int host, long epoch, int parts) {
+        return new Report(from, h.node(host).run(), h.head().placement().hosting(from).orElseThrow().epoch(), B, epoch, 0,
+                          parts, List.of(), new TreeSet<>());
     }
 }
