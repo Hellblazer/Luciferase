@@ -6,12 +6,12 @@
 <title>The escape · Event-driven simulation · Luciferase</title>
 <meta name="description" content="How Luciferase models motion, delayed observations and ownership in an event-driven simulation.">
 <link rel="stylesheet" href="site.css">
-<link rel="stylesheet" href="time.css?v=pursuit6">
+<link rel="stylesheet" href="time.css?v=grid1">
 <link rel="stylesheet" href="film.css">
 <script defer src="shoal.js?v=pursuit6"></script>
 <script defer src="pursuit-cut.js?v=pursuit6"></script>
-<script defer src="hunt-scene.js?v=pursuit6"></script>
-<script defer src="time.js?v=escape1"></script>
+<script defer src="hunt-scene.js?v=grid1"></script>
+<script defer src="time.js?v=grid1"></script>
 </head>
 <body id="time">
 <a class="skip" href="#main">Skip to content</a>
@@ -69,7 +69,7 @@
 </div>
 <dialog id="theatre" aria-label="Expanded simulation"></dialog>
 <noscript>The interactive hunt requires JavaScript. The observations below describe the opening run.</noscript>
-<figcaption>Each pass lasts 26 seconds. Switch passes at any point to compare the same instant. The dashed line shows the predator’s old heading. In the second pass, a tetrahedron marks its current cell. Copper belongs to West and green to East. Open <em>Inspect the hunt</em> for the measurements behind this browser model of <a href="#drivers">RDR-026</a>.</figcaption>
+<figcaption>Each pass lasts 26 seconds. Switch passes at any point to compare the same instant. The dashed line shows the predator’s old heading. In the second pass, the four triangular faces around the hunter outline its cell in the <a href="#handover">spatial grid</a>. Copper means West controls the hunter. Green means East does. Open <em>Inspect the hunt</em> for the measurements behind this browser model of <a href="#drivers">RDR-026</a>.</figcaption>
 </figure>
 <section id="chase">
 <h2>The second approach</h2>
@@ -88,15 +88,19 @@
 </section>
 <section id="handover">
 <h2>The crossing</h2>
-<p>In the opening hunt, West records the hunter’s position when it strikes. During the short interval before the strike takes effect, the hunter crosses into East. The center of the strike stays behind in West.</p>
+<p>Which fish are close enough for the hunter to see? A <a href="framework.html">spatial index</a> groups animals by location so a search can skip distant parts of the water. The grid shows how that grouping works inside West and East.</p>
+<p>The map divides each region into four cubes along each axis. Each cube splits into <a href="refinement.html">six tetrahedra</a>. That’s why the grid has diagonals. The bright edges outline the one tetrahedron that contains the hunter. The faint lines show nearby cells. The fish can swim straight through them.</p>
+<p>Try the three stops in the opening hunt. At <strong>Strike</strong> (1,345 ms), West records where the hunter launched. At <strong>New cell</strong> (1,462 ms), the outline changes shape but stays copper. At <strong>Crossing</strong> (1,498 ms), the hunter passes through the translucent plane. The outline turns green as East takes control.</p>
 <figure id="partition" hidden>
-<canvas id="atlas" role="img" aria-label="Hunter crossing into East"></canvas>
-<div class="transport"><button id="migration">Crossing</button><input id="space" type="range" min="0" max="4800" value="0" aria-label="Regional time in milliseconds"><output id="space-time"></output></div>
+<div class="map-key"><span><i class="west"></i>West</span><span><i class="east"></i>East</span><span><i class="plane"></i>Region boundary</span></div>
+<canvas id="atlas" aria-describedby="map-note" role="img" aria-label="Hunter crossing into East"></canvas>
+<div class="map-stops" role="group" aria-label="Compare the hunter’s position"><button id="launch-cell">Strike</button><button id="new-cell">New cell</button><button id="migration">Crossing</button></div>
+<div class="transport"><input id="space" type="range" min="0" max="4800" value="0" aria-label="Regional time in milliseconds"><output id="space-time"></output></div>
 <div id="counts"></div>
-<figcaption>The bright edges enclose the hunter’s tetrahedron. The translucent plane separates West and East at x = 0. On larger screens the inset shows both regions from above. White tracks the hunter and gold tracks its prey. Drag to rotate.</figcaption>
+<figcaption id="map-note">The dashed ring shows the hunter’s reach from the launch point. Drag to rotate the map or move the slider to follow the hunter. T0 through T5 identify the six orientations within each cube, so the same label recurs in other cubes. The overhead inset, when visible, shows the hunter in white and its prey in gold.</figcaption>
 </figure>
 <p id="transfer"></p>
-<p>Each controller owns a cube. The drawing divides each axis into four intervals and splits each smaller cube into <a href="refinement.html">six tetrahedra</a>. Crossing a triangular face changes the cell that contains the hunter. Only crossing the regional plane changes which controller runs it.</p>
+<p>The plane at <em>x</em> = 0 marks the region boundary. In this browser model, control changes as soon as the hunter crosses it. The strike still measures reach from the point where West launched it.</p>
 <p>The new controller takes responsibility for the hunter’s outstanding attempt. The deadline stays the same. In the proposed <a href="https://github.com/Hellblazer/Luciferase/blob/942ab9971f591eaff6cb3cf34e735fe9042e3fb2/docs/rdr/RDR-026-event-driven-simulation-on-a-live-spatial-index.md#L468">handover protocol</a> neither controller runs the animal in transit.</p>
 </section>
 <section id="experiment">

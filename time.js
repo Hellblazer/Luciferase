@@ -6,7 +6,7 @@
   const orbit={yaw:0,pitch:0},map={yaw:0,pitch:0};
   const ms=t=>t+' ms',fmt=n=>n.toFixed(2);
   const coords=p=>p.map(fmt).join(', ');
-  let referenceR=50,run,base,crossing,jumps,mode='track',t=0,frame,last,elapsed;
+  let referenceR=50,run,base,crossing,cellChange,jumps,mode='track',t=0,frame,last,elapsed;
   const distance=(r,time,shot=r.attempt)=>length(sub(r.at(r.agents[shot.id],time),shot.point));
   function status(r){
     const a=r.shotAt(t);
@@ -93,6 +93,11 @@
   function atlas(){
     Reef.render($('atlas'),run,t,'map',map);
     const hunter=run.at(run.agents[0],t);
+    const cell=containingTet(hunter);
+    for(const [id,time] of [['launch-cell',run.attempt?.t],['new-cell',cellChange],['migration',crossing]]){
+      $(id).setAttribute('aria-pressed',String(time===t));
+    }
+    $('atlas').setAttribute('aria-label',ms(t)+'. '+owner(hunter)+' controls the hunter. Its highlighted cell is T'+cell.type+'.');
     for(const [i,side] of ['West','East'].entries()){
       let n=0,ghosts=0,lastTurn=0;
       for(const a of run.agents){
@@ -104,7 +109,7 @@
           if(leg.t<=t&&owner(leg.p)===side){lastTurn=leg.t;break;}
         }
       }
-      $('counts').children[i].innerHTML='<strong>'+side+' · '+n+' animals · '+ghosts+' copies</strong>Last turn at '+ms(lastTurn)+(owner(hunter)===side?' · Hunter in T'+containingTet(hunter).type:'');
+      $('counts').children[i].innerHTML='<strong>'+side+' · '+n+(n===1?' animal':' animals')+' · '+ghosts+(ghosts===1?' copy':' copies')+'</strong>Last turn at '+ms(lastTurn)+(owner(hunter)===side?' · Hunter in T'+cell.type:'');
     }
   }
   function inspect(){
@@ -283,6 +288,21 @@
       ...run.dodges.map((d,i)=>[d.t,'Dodge '+(i+1)]),
       ...run.attempts.slice(1).flatMap(q=>[[q.t,'Strike 2'],[q.test,'Test 2'],[q.reply,'Result 2']])].filter(([u])=>u!=null).sort((a,b)=>a[0]-b[0]);
     document.querySelector('.jumps').innerHTML=jumps.map(([u,name])=>'<button value="'+u+'">'+name+'<small>'+u+'</small></button>').join('');
+    // Find the first change of cell after launch that leaves control unchanged.
+    cellChange=undefined;
+    if(a){
+      const hunter=run.agents[0],from=run.at(hunter,a.t),start=containingTet(from);
+      for(let u=a.t+1;u<=Math.min(run.finish,a.test);u++){
+        const p=run.at(hunter,u);
+        if(owner(p)!==owner(from))break;
+        const next=containingTet(p);
+        if(next.type!==start.type||next.origin.some((v,i)=>v!==start.origin[i])){
+          cellChange=u;break;
+        }
+      }
+    }
+    $('launch-cell').disabled=!a;
+    $('new-cell').hidden=cellChange==null;
     $('migration').disabled=crossing==null;
     $('transfer').textContent=crossing==null?'The hunter stays in West.':'The hunter enters East at '+ms(crossing)+'. '+(!a?'':crossing<a.t?'It strikes after the crossing.':crossing<a.reply?'It struck in West at '+ms(a.t)+'. East receives the result at '+ms(a.reply)+'.':'It already knows the outcome by then.');
     $('results').innerHTML=[base,run].map((r,i)=>'<div><strong style="color:'+(i?'#ac431e':'#006c70')+'">'+(i?'Selected':'Reference')+' · '+ms(r.S)+' / '+ms(r.R)+'</strong>'+(r.attempt?'Fish '+r.attempt.id+(r.attempt.hit?' caught':' escaped the first strike')+' · '+fmt(r.attempt.distance)+' units ('+fmt(Math.abs(r.attempt.distance-radius))+(r.attempt.hit?' inside':' beyond')+')':'No strike')+'</div>').join('');
@@ -312,6 +332,8 @@
   $('earlier').onclick=()=>go(run.decision(t).t-120);
   $('later').onclick=()=>go(run.decision(t).next);
   document.querySelector('.jumps').onclick=e=>{const b=e.target.closest('button');if(b)go(+b.value);};
+  $('launch-cell').onclick=()=>go(run.attempt.t);
+  $('new-cell').onclick=()=>go(cellChange);
   $('migration').onclick=()=>{go(crossing);atlas();};
   function show(name,time){
     go(time);view(name);$('tank').scrollIntoView({block:'center'});$('play').focus({preventScroll:true});

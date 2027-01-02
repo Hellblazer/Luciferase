@@ -147,10 +147,11 @@ const Reef=(()=>{
         if(face.every(q=>q[2]>.15))path(face,'#7ed9e520','#b3f6ffb0',1);
         line([border[0],border[1]],'#daf9ff',1.3,[5,3]);
       }
+      if(atlas)c.globalAlpha=1;
       for(let i=0;i<4;i++){
         const v=current.filter((_,k)=>k!==i).map(project);
         if(v.every(q=>q[2]>.15))path(v,tint);
-        for(let j=i+1;j<4;j++)line([current[i],current[j]],accent,1.4);
+        for(let j=i+1;j<4;j++)line([current[i],current[j]],accent,atlas?2:1.4);
       }
       c.restore();
     }

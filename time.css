@@ -76,3 +76,15 @@ body:has(#theatre[open]) {overflow:hidden}
  #time #water span {font-size:.95rem}
 }
 @media(max-width:480px){#time #tank .transport{flex-wrap:wrap} #time #seek{order:4;flex-basis:100%} #time #clock{margin-left:auto}}
+
+.map-key,.map-stops {display:flex;align-items:center;flex-wrap:wrap;gap:.4rem 1.2rem}
+.map-key {background:#082d35;color:#edfafa;padding:.55rem .85rem;font-size:1rem}
+.map-key span {display:inline-flex;align-items:center;gap:.4rem}
+.map-key i {width:1.15rem;border-top:3px solid}
+.map-key .west {border-color:#ffb888}
+.map-key .east {border-color:#72ebdf}
+.map-key .plane {height:.9rem;border:1px solid #b3f6ff;background:#7ed9e524}
+.map-stops {margin-top:.65rem;gap:.4rem}
+#time .map-stops button[aria-pressed=true] {background:var(--teal);color:var(--paper)}
+#partition .transport {margin:.15rem 0 .5rem}
+#time #space {margin-left:0}
