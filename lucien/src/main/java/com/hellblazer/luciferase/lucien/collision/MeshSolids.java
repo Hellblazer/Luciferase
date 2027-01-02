@@ -8,51 +8,69 @@ import javax.vecmath.Point3d;
 import java.util.Arrays;
 
 /**
- * What a triangle mesh encloses, worked out from its triangles alone: whether a point is in something solid, and how far
- * it is from the nearest triangle. The mesh need not be closed, turned one way or free of doubled, crossing or unwelded
- * triangles. A hole the shape of one triangle is filled, so a soup that looks closed but for a missing face reads solid,
- * at large sizes as at ordinary ones.
+ * What a triangle mesh encloses, worked out from its triangles alone: whether a point is in something solid, how many
+ * solids there are, and how far the point is from the nearest triangle. The mesh need not be closed or turned one way.
+ * Doubled, crossing and unwelded triangles are accepted, and some give wrong answers: see below. A hole the shape of
+ * one triangle is filled, however large.
  * <p>
- * Each corner is taken as known only to its float rounding, which grows with its distance from the origin, and some
- * meshes with a solid inside read as holding nothing for it, with {@link Fallback#NONE}. Of those measured:
+ * Nothing is welded. Corners on open sides are matched where they are within 2 float steps, measured at the length of
+ * the longest side there or at the size of the coordinates, whichever is coarser: a box 1,000 units wide with one face
+ * set 0.00024 off reads as closed.
+ * <p>
+ * <b>Known wrong answers.</b> All come with {@link Fallback#NONE}. The counts are from test meshes built to find
+ * faults, not from real content.
  * <ul>
- * <li>A sphere whose angles were worked out in float, resting on or centred at the origin. Its last column of corners
- * does not land on its first: they are up to 3 float steps of their largest coordinate apart, or up to 11 where
- * {@code 2f * (float) PI * n / n} is not {@code 2f * (float) PI}, as at 11, 22 or 23 sectors, and 2 steps are matched.
- * Of 855 spheres of 8 to 64 sectors, 375 read solid centred at the origin, 412 resting on it and 835 at (10, 10, 10). A
- * large one may be over the budget instead.</li>
- * <li>A tetrahedron with corners a few tens of units from the origin, others of them pulled out to a million times as
- * far off or more. With a face missing, so that the hole is to be filled: of 100 with one or two corners pulled out, 6
- * to 11 at a million times and 87 or more at ten million. Whole, seldom, and from some ten million: where two or three
- * are pulled out on opposite sides of the origin, 28 of the 180 choices tried on one tetrahedron, and none of 100,000
- * random ones.</li>
- * <li>A thin closed slab with one rim corner of each face far off, where it is more than about half the spacing of its
- * rim corners thick and the far corners are some 1e16 times that spacing off or more.</li>
- * <li>A closed beam of strips of short triangles, a long edge through the origin that its two faces split at a hundred
- * points each, each working them out in float from its own end: none of 20 such beams, a hundredth as wide as long,
- * read solid.</li>
+ * <li>Corners further apart than that are not matched, and the mesh often reads empty: 1,485 of 1,600 noisy buildings
+ * with unshared corners moved 2 or 4 steps are wrong somewhere, and a box cut face by face and moved 2 to 6 steps
+ * nearly always reads empty at its centre.</li>
+ * <li>A solid given twice, cut into triangles two different ways, can read air inside: 10% of copies exactly on each
+ * other, 31% at 1 to 4 steps apart, 75% at 5 to 24. Two identical copies read solid.</li>
+ * <li>A closed part inside another reads as a hollow, whichever way its triangles face, also where it touches the outer
+ * surface from inside: a crate modelled inside a solid block is air. Random overlapping boxes are wrong in 10% of sets
+ * when one may lie inside another, and in none when none does.</li>
+ * <li>Crates flush against the walls of a hollow room and against one another can be read partly as the room's
+ * air.</li>
+ * <li>A wall shared by two cells and given once can leave enclosed cells reading air: wrong somewhere in half to all of
+ * the meshes of four such families.</li>
+ * <li>Walls that cross, or boxes that share an edge, can leave places wrong: 2%, 27% and 77% of meshes with 6, 10 and
+ * 16 crossing walls on one grid, and 17% with 30 boxes round one edge.</li>
+ * <li>A part closed only by a neighbour's face, such as a five-faced lean-to on a box or against a wall inside a room,
+ * nearly always reads empty.</li>
+ * <li>A hole bigger than one triangle is not filled: with two triangles missing, 16 of 36 test buildings are
+ * wrong.</li>
+ * <li>One stray triangle on an edge of a box with a wide opening makes it read solid, where without it the box reads
+ * air.</li>
+ * <li>A hollow with walls 1 or 2 float steps thick usually reads solid through its whole cavity, and at 3 or 4 steps
+ * often does. Nested float spheres with an unclosed seam do so with thicker walls too.</li>
+ * <li>A slab 2 float steps thick reads solid at 95% of inside points with exact corners, and at 12% with corners moved
+ * one step.</li>
+ * <li>A sphere built from float angles can read empty: of 855, 375 read solid centred at the origin, 412 resting on it,
+ * 835 at (10, 10, 10). With the angle summed step by step, 875 of 1,116 read empty.</li>
+ * <li>A slit beside a far corner can read as shut: up to 1.5% of the side with a corner 100,000 side-lengths away, 25%
+ * at 10 million. A 0.015 gap at the end of a bar 1 wide and 100,000 long reads shut.</li>
+ * <li>Tetrahedra with very far corners, thin slabs with very far rim corners, and beams split by their two faces in
+ * float can read empty.</li>
+ * <li>The answer can depend on triangle order: 2% of test meshes answer differently in two orders. On a few thin slabs,
+ * order takes the answer from solid everywhere to solid nowhere.</li>
  * </ul>
  * <p>
- * And some openings beside a far corner are taken shut, and read solid, the corners of the opening being allowed the
- * rounding of the far one: a unit octahedron with one corner pulled far off and another beside it split apart, for all
- * of 100 with the corner 1e5 off and split by 0.01, all with 1e6 and 0.1, and 68 with 1e7 and 0.3; a box with a slit
- * down one face, beside a corner 1e7 box widths out or more, with the slit up to half the side.
- * <p>
- * The build is held to a budget of counted work, which grows with the number of triangles. A build that is over it is
- * made again on a second budget of the same size, this time taking out what is whole once corners are matched before any
- * side is cut. A mesh over that too is answered as open sheets: nothing is inside it, and distances are as ever. That is
- * logged, and {@link #fallback()} says so. Meshes over both are those whose triangles cross one another all over;
- * buildings whose corners are four or more float steps apart, or one or two steps apart with many triangles missing;
- * solids nested some hundreds deep; and meshes that fill one of the build's lists.
+ * <b>Reported, or thrown.</b> The build is held to a budget of counted work, which grows with the number of triangles.
+ * A build that is over it is made again on a second budget of the same size, this time taking out what is whole once
+ * corners are matched before any side is cut. A mesh over that too is answered as open sheets: nothing is inside it,
+ * and distances are as ever. That is logged, and {@link #fallback()} says so. Meshes whose triangles cross one another
+ * all over end up there, as do solids nested some hundreds deep and meshes that fill one of the build's lists. A noisy
+ * building need not: many that are read wrongly are answered with {@link Fallback#NONE}. A hostile mesh can take long
+ * before it is given up: 93 s for 100,000 triangles on one laptop. A corner or a point asked about that is not finite
+ * throws {@code IllegalArgumentException}.
  * <p>
  * No finite mesh makes the build throw, given the heap. The pieces a build cuts and the lists it makes as it works are
  * capped ({@code Budget}). With the pieces at their ceiling and every list at its cap they come to about 2.6 GB, and
  * about 6 KB more for each triangle of the mesh, by estimates of what an entry takes; they are not all held at once.
- * The triangles themselves and what is built on them take some kilobytes each besides. An {@code OutOfMemoryError} is
- * not caught.
+ * The triangles themselves and what is built on them take some kilobytes each besides. A build can use about 2 GB: a
+ * lattice of 49,669 triangles runs out of a 512 MB heap. An {@code OutOfMemoryError} is not caught.
  * <p>
- * Immutable once built, and may be asked from many threads. It stands beside {@link MeshShape} and changes nothing of how
- * a mesh collides.
+ * Immutable once built, and may be asked from many threads. It stands beside {@link MeshShape} and changes nothing of
+ * how a mesh collides.
  */
 public final class MeshSolids {
 

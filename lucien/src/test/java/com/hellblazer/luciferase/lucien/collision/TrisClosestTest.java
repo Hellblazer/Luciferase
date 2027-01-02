@@ -218,7 +218,9 @@ class TrisClosestTest {
 
     /**
      * The answer is the least over all the triangles, each worked out in doubles. A triangle with corners far off
-     * counts in what the answer may be wrong by wherever it passes about as near as the nearest does.
+     * counts in what the answer may be wrong by wherever it passes about as near as the nearest does: here one 1.01
+     * off is worked out as 0.96, and answered though the nearest is 1 off. That is past what the nearest's own size
+     * allows, and within 16 last places of the far one's.
      */
     @Test
     void theBoundGoesWithTheLargestCornerOfAnyTriangleThatComesNear() {
@@ -236,7 +238,8 @@ class TrisClosestTest {
         assertThat(exact(p, near)).isEqualTo(1);
         var truth = Math.min(exact(p, near), exact(p, far));
         var distance = MeshSolids.of(data).distance(new Point3d(p[0], p[1], p[2]));
-        assertThat(distance).isCloseTo(truth, within(Math.max(bound(p, near), bound(p, far))));
+        var farPlaces = 16 * 0x1p-52 * 3 * 0x1p50; // 12: the term of the bound that goes with the far one's corners
+        assertThat(Math.abs(distance - truth)).isGreaterThan(bound(p, near)).isLessThanOrEqualTo(farPlaces);
     }
 
     /** A triangle with two corners far off is answered by its sides, units off where it passes the point. */
@@ -253,6 +256,8 @@ class TrisClosestTest {
         var distance = MeshSolids.of(data).distance(new Point3d(p[0], p[1], p[2]));
         assertThat(exact(p, t)).isCloseTo(5.02, within(.02));
         assertThat(distance).isCloseTo(exact(p, t), within(bound(p, t)));
+        // the bound is 141 here, and what is answered is far inside it: by its sides it is nearly 14 off, not more
+        assertThat(distance).isBetween(exact(p, t), exact(p, t) + 20);
     }
 
     /** How far off the distance is, as a share of the most {@link MeshSolids#distance} says it may be. */
@@ -322,6 +327,45 @@ class TrisClosestTest {
                           -76.39335632324219, -80.0 };
         var p = new double[] { -67.39154873119489, 65.10736528715869, 68.05289282193738 };
         assertThat(error(p, seen)).isLessThan(1e-9);
+    }
+
+    /**
+     * A place beyond a corner, as seen along both the sides from it, is answered by that corner, to the bit. Worked out
+     * by way of the plane and the sides instead, one in a few tens is a last place or so off it.
+     */
+    @Test
+    void beyondACornerIsThatCorner() {
+        var random = new Random(1);
+        var beyond = 0;
+        for (var i = 0; i < 20_000; i++) {
+            var t = new double[9];
+            for (var k = 0; k < 9; k++) {
+                t[k] = (float) (4 * random.nextDouble());
+            }
+            var normal = Tris.cross(new double[] { t[3] - t[0], t[4] - t[1], t[5] - t[2] },
+                                    new double[] { t[6] - t[0], t[7] - t[1], t[8] - t[2] });
+            var corner = 3 * random.nextInt(3);
+            var off = random.nextInt(21) - 10;
+            var p = new double[3];
+            for (var k = 0; k < 3; k++) {
+                p[k] = t[corner + k] + off * normal[k] / Math.sqrt(Tris.dot(normal, normal));
+            }
+            var a = Tris.nearest(p, t);
+            if (!beyond(p, t, a, (a + 3) % 9) || !beyond(p, t, a, (a + 6) % 9)) {
+                continue;
+            }
+            beyond++;
+            var out = new double[3];
+            Tris.closest(p, t, out);
+            assertThat(out).as("case %s", i).containsExactly(t[a], t[a + 1], t[a + 2]);
+        }
+        assertThat(beyond).as("places beyond a corner").isGreaterThan(1_000);
+    }
+
+    /** Whether p is not past the corner at {@code a} towards the one at {@code b}. */
+    private static boolean beyond(double[] p, double[] t, int a, int b) {
+        return (p[0] - t[a]) * (t[b] - t[a]) + (p[1] - t[a + 1]) * (t[b + 1] - t[a + 1])
+               + (p[2] - t[a + 2]) * (t[b + 2] - t[a + 2]) <= 0;
     }
 
     /** Triangles of every shape in a small box, among them ones of no area, with the point anywhere about. */

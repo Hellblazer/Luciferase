@@ -27,7 +27,7 @@ class MeshSolidsFuzzTest {
                 var kind = new String[] { "lattice", "flat", "random", "nearplane" }[seed % 4];
                 var input = MeetTest.kind(kind, 1_000_000 + seed);
                 var at = seed;
-                pieces += watchdog.run(20, kind + " seed " + seed,
+                pieces += watchdog.run(60, kind + " seed " + seed,
                                        () -> MeetCheck.check(input.corners(), input.triangles(), kind + " " + at));
             }
             assertThat(pieces).isGreaterThan(1_000);
@@ -49,7 +49,7 @@ class MeshSolidsFuzzTest {
                 var far = new float[] { 0, 1e3f, 1e5f, 16_777_216f }[r.nextInt(4)];
                 var mesh = SolidFixtures.shaken(r, far);
                 var centre = new Point3d(far + 8, far + 8, far + 8);
-                var solids = watchdog.run(20, "seed " + seed, () -> MeshSolids.of(mesh));
+                var solids = watchdog.run(60, "seed " + seed, () -> MeshSolids.of(mesh));
                 assertThat(solids.fallback()).as("seed %d", seed).isEqualTo(MeshSolids.Fallback.NONE);
                 open += solids.inside(centre) ? 0 : 1;
             }

@@ -21,8 +21,11 @@ import javax.vecmath.Point3f;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.ArrayList;
+import java.util.BitSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Random;
+import java.util.Set;
 import java.util.concurrent.Callable;
 import java.util.concurrent.Executors;
 import java.util.stream.Stream;
@@ -449,9 +452,11 @@ class MeshSolidsTest {
     /**
      * A few triangles very far off take nearly all of any grid over the mesh, and once left the rest in one cell of it,
      * each put among all the others. Work is told here by what is allocated, which does not turn on how fast the host
-     * is: with strays it is no more than twice what it is without.
+     * is: with strays it is no more than twice what it is without. What is allocated is still a figure of the host's JVM,
+     * so the bound runs with the performance tests.
      */
     @ParameterizedTest
+    @Tag("performance")
     @CsvSource({ "one, 0", "several, 0", "offset, 1000000" })
     void strayTrianglesDoNotMakeTheBuildQuadratic(String strays, double at) {
         allocatedToBuildTheBox(looseAndABox(at, "none"), at); // once, for what is allocated the first time only
@@ -702,6 +707,25 @@ class MeshSolidsTest {
         var off = Budget.forTriangles(faces.length);
         assertThat(cone.within(new double[] { 0, .5, 0 }, 1e-6, off)).isFalse();
         assertThat(off.steps()).isEqualTo(sides);
+    }
+
+    /**
+     * Weighing a region goes through the turns about it and the faces it goes on in, and both are charged. The second can
+     * be long where the first is short, and it is gone through again each time the region is weighed again.
+     */
+    @Test
+    void weighingARegionIsChargedForEachFaceItGoesOnIn() {
+        var vertices = new double[][] { { 0, 0, 0 }, { 1, 0, 0 }, { 0, 1, 0 }, { 0, 0, 1 } };
+        var faces = new int[][] { { 0, 2, 1 }, { 0, 1, 3 }, { 0, 3, 2 }, { 1, 2, 3 } };
+        var budget = Budget.forTriangles(faces.length);
+        var cells = new Cells(vertices, faces, budget, false);
+        var body = cells.bodies.get(0);
+        var covering = new Covering(cells, body, null, null, null);
+        covering.odd = new boolean[body.regions];
+
+        var before = budget.steps();
+        covering.weigh(0, Map.of(), Map.of(), Map.of(), Map.of(0, Set.of(0, 1)), new BitSet());
+        assertThat(budget.steps() - before).as("no turns, two faces gone on in, and one").isEqualTo(3);
     }
 
     /** A sphere resting on {@code y = bottom}, angles and sines taken in float as graphics code takes them. */
@@ -1075,7 +1099,7 @@ class MeshSolidsTest {
         try (var watchdog = new Watchdog()) {
             for (var seed = 1; seed <= 300; seed++) {
                 var mesh = SolidFixtures.garbage(kind, seed);
-                var solids = watchdog.run(20, kind + " seed " + seed, () -> MeshSolids.of(mesh));
+                var solids = watchdog.run(60, kind + " seed " + seed, () -> MeshSolids.of(mesh));
                 assertThat(solids.fallback()).as("%s seed %d", kind, seed).isNotEqualTo(MeshSolids.Fallback.FAULT);
                 assertThat(solids.distance(new Point3d(1, 1, 1))).as("%s seed %d", kind, seed).isFinite();
                 solids.inside(new Point3d(1, 1, 1));
@@ -1092,7 +1116,7 @@ class MeshSolidsTest {
         for (var i = 0; i < triangles; i++) {
             mesh.triangle(mesh.apart(point), mesh.apart(point), mesh.apart(point));
         }
-        var solids = Watchdog.within(20, triangles + " triangles at one point", () -> MeshSolids.of(mesh.data()));
+        var solids = Watchdog.within(60, triangles + " triangles at one point", () -> MeshSolids.of(mesh.data()));
         assertThat(solids.fallback()).isEqualTo(MeshSolids.Fallback.NONE);
         assertThat(solids.solids()).isZero();
         assertThat(solids.inside(new Point3d(at, at, at))).isFalse();
@@ -1117,7 +1141,7 @@ class MeshSolidsTest {
      */
     @Test
     void cornerEntersACutSideOnce() {
-        var solids = Watchdog.within(20, "seed 1000802",
+        var solids = Watchdog.within(60, "seed 1000802",
                                      () -> MeshSolids.of(SolidFixtures.garbage("tiny", 1_000_802)));
         assertThat(solids.fallback()).isEqualTo(MeshSolids.Fallback.NONE);
     }

@@ -40,7 +40,7 @@ final class Covering {
     private final double[]           areas;
     private final int                regions;
     private final int                outer;
-    private boolean[]                odd;
+    boolean[]                        odd;
 
     Covering(Cells cells, Body body, Sides sides, Map<Integer, int[]> orders, double[] areas) {
         this.cells = cells;
@@ -358,8 +358,8 @@ final class Covering {
         });
     }
 
-    private Told weigh(int r, Map<Integer, Integer> many, Map<Integer, List<Turn>> turns, Map<Integer, Double> kept,
-                       Map<Integer, Set<Integer>> goesOn, BitSet once) {
+    Told weigh(int r, Map<Integer, Integer> many, Map<Integer, List<Turn>> turns, Map<Integer, Double> kept,
+               Map<Integer, Set<Integer>> goesOn, BitSet once) {
         var gap = kept.getOrDefault(r, 0.0);
         var over = 0.0;
         var apart = new HashMap<Integer, Set<Integer>>(); // regions on either hand where the outside is opposite

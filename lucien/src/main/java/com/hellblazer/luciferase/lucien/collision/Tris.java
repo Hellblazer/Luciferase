@@ -137,7 +137,8 @@ final class Tris {
         double qx = p[0] - t[a], qy = p[1] - t[a + 1], qz = p[2] - t[a + 2];
         if (qx * ux + qy * uy + qz * uz <= 0 && qx * wx + qy * wy + qz * wz <= 0) {
             // p is beyond that corner, as seen along both its sides: nothing of the triangle is nearer. What follows
-            // finds the same, so no test can tell this is here; it is for speed, 6 ns a call against 14 on a laptop
+            // finds the same corner, now and then a last place or so off it. It is also faster, 6 ns a call against 14
+            // on a laptop
             set(out, t[a], t[a + 1], t[a + 2]);
             return;
         }
