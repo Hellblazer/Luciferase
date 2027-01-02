@@ -1,0 +1,15 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+#film {margin:1.2rem 0 2rem; padding:0 0 1rem; border-top:0}
+#film video {display:block; width:100%; aspect-ratio:16/9; max-height:78vh; max-height:78svh; background:#031b2a}
+#film figcaption {margin-top:.25rem; max-width:none}
+.film-files, #film-scenes:not([hidden]) {display:flex; align-items:center; flex-wrap:wrap; gap:.35rem 1.15rem}
+.film-files span {margin-right:auto}
+.film-files a {display:inline-flex; min-height:44px; align-items:center}
+#time #film-scenes {gap:.45rem}
+#time #film-scenes button:hover {border-color:currentColor}
+#film-note {margin:.8rem 0 0}
+#film + .row h2 {margin-top:0}
+@media(max-width:580px){
+  .film-files span {flex-basis:100%; margin-top:.45rem}
+  .film-files {gap:.1rem .85rem}
+}

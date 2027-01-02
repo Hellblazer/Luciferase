@@ -228,8 +228,22 @@
     t=Math.min(stop,Math.round(elapsed));draw();
     if(t===stop)pause();else frame=requestAnimationFrame(tick);
   }
+  const film=$('escape');
+  if(film){
+    film.addEventListener('play',pause);
+    const scenes=$('film-scenes');
+    scenes.hidden=false;
+    scenes.addEventListener('click',event=>{
+      const button=event.target.closest('button[data-second]');
+      if(!button)return;
+      film.currentTime=Number(button.dataset.second);
+      film.scrollIntoView({block:'nearest'});
+      film.play().catch(()=>film.focus());
+    });
+  }
   function play(){
     if(frame)return pause();
+    film?.pause();
     if(t===stop){
       t=0;
       $('pass').value='0';
